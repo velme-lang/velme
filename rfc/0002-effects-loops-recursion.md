@@ -6,11 +6,11 @@
   - **Syntax and goals:** R-SYN-05, R-SYN-11, R-SYN-14, R-SYN-15, §2.2, §4 (new R-SYN-25–28); R-GOAL-03, R-GOAL-13, R-GOAL-14, R-GOAL-16, R-GOAL-17 (new R-GOAL-24–31). R-GOAL-11 is cited but unchanged.
   - **Types, checks, builtins:** R-TYP-34 (new); R-CHK-16 (new); R-BLT-02, R-BLT-03, R-BLT-05, R-BLT-09 (new R-BLT-13–17).
   - **IR:** R-IR-01, -02, -06, -09, -10, -12–17, -22, -26 (new R-IR-27–32).
-  - **Synthesis:** R-SYNTH-08, -14, -17, -22, -38, -50–59 (new R-SYNTH-74–80).
+  - **Synthesis:** R-SYNTH-08, -14, -17, -22, -38, -50–59 (new R-SYNTH-68–74).
   - **Runtime and sandbox:** R-RUN-05, -06, -09, -12–14, -17, -19, -24, -25 (new R-RUN-29–39); R-SBX-02, -03, -05, -08, -09, -10, -11, -17, -19, §5, §6, §8; R-SBX-04 and -06 cited.
   - **Artifacts:** R-ART-23, -24, -26, -27, -28 (new R-ART-29–30).
   - **Security:** R-SEC-02–04, R-SEC-08; T-15 (amended), T-16–T-21 (new R-SEC-14–18).
-  - **CLI and errors:** R-CLI-02, -05, -10, -11, -16, -27 (new R-CLI-31–35); `reference/90` codes, `VL0902` cited.
+  - **CLI and errors:** R-CLI-02, -05, -10, -11, -16, -27 (new R-CLI-30–34); `reference/90` codes, `VL0902` cited.
   - **Decisions and questions:** D-8, D-22, D-24, D-27, D-29, D-30, D-51, D-84, D-87, D-90, D-112, D-113, D-123 amended or cited; D-53, D-54, D-88, D-114, D-134 cited; D-172–186 new; Q-14 closed; Q-18 and Q-26 cited; Q-36–40 new.
 - **Invalidates locks:** yes, in one coordinated `0.3.0-alpha.1` release.
 
@@ -91,7 +91,7 @@ goal FetchWeather(city: Text) -> Text?:
 - `pure` stays reserved, with no meaning.
 - The sorted effect set is a signature member, `effects`, omitted when empty (the D-165 pattern). It therefore enters the goal's `contract_key` and its callers' keys.
 
-#### 1.2 Grants, limits and options (R-SEC-14–15, R-CLI-31–32)
+#### 1.2 Grants, limits and options (R-SEC-14–15, R-CLI-30–31)
 
 ```toml
 [effects]
@@ -215,7 +215,7 @@ An effect result is still charged fuel and memory (§1.3), so a goal's own budge
 - Text only, and no append mode.
 - Human output lists `Saved out/paris.txt`. `--json` adds `results[].saved` (additive, R-CLI-27).
 
-#### 1.5 What the model sees (R-SYNTH-74)
+#### 1.5 What the model sees (R-SYNTH-68)
 
 The prompt gains an **Effects** section only for a goal that declares effects, about 25 tokens per operation. It lists that goal's operations with their signatures, plus two rule lines:
 
@@ -302,7 +302,7 @@ A user type named `OutputFile`, `HttpResponse` or `HttpHeader` is `VL0203`, with
 **Waves and traces:**
 
 - A block's wave is 1 plus the maximum wave of everything it references. The taken arm runs in sub-waves, and bindings in other arms appear as `not_taken`.
-- The trace gains a `gate` event (condition text, value, arm taken).
+- The trace gains a `gate` entry: each condition evaluated with its value, and the index of the arm taken (D-189).
 - `velme explain` renders "When …: / Otherwise:".
 - The static call count takes the most expensive arm.
 
@@ -345,7 +345,7 @@ The run counters of `[effects.limits]` (`read_max_ops`, `fetch_max_ops`, `write_
 
 **The watchdog** (`VL0603`) excludes time spent waiting on effects. Fetch time is bounded by `fetch_max_wait`: when it runs out, the current attempt stops and the request fails with `VL0609` naming `fetch_max_wait`. That failure depends on timing, so it is recorded like an effect failure and is not a monotone verdict. Reads open regular files only, so their wait is bounded by `read_max_ops` × `read_max_bytes`; a FIFO, device or socket is `VL0608`.
 
-### 4. Recursion inside a goal (R-IR-31–32, R-RUN-35–36, R-SYNTH-75–77)
+### 4. Recursion inside a goal (R-IR-31–32, R-RUN-35–36, R-SYNTH-69–71)
 
 ```json
 {"kind":"letfn","fns":[{"name":"ways","params":[["n",{"t":"Number"}]],"output":{"t":"Number"},
@@ -402,7 +402,7 @@ return ways(steps)
 
 ### 5. Verification, recording and replay
 
-#### 5.1 Effects in build and test (R-SYN-28, R-SYNTH-78–80)
+#### 5.1 Effects in build and test (R-SYN-28, R-SYNTH-72–74)
 
 ```velme
     examples:
@@ -436,7 +436,7 @@ Consequences:
 - R-ART-28's input string for an example with stubs becomes `{"given": […], "inputs": …}`.
 - The prompt shows each `given` value up to 1 KiB, then `…`.
 
-#### 5.2 Recording and replay (R-RUN-37–38, R-CLI-33–35)
+#### 5.2 Recording and replay (R-RUN-37–38, R-CLI-32–34)
 
 **The trace** (R-RUN-19, additive) gains `effect` events:
 
@@ -576,7 +576,7 @@ The suite adds, each run on both backends with equal output, trace and figures:
 
 **What stays the same:** existing source keeps its meaning. A goal with no `effects` line is pure, and none of the new forms appear unless written.
 
-**The one rebuild:** locks go stale once, through the IR and builtins compatibility units. P4b re-blesses the repository fixtures without provider calls and creates `language/spec/0.3/`.
+**The one rebuild:** locks go stale once, through the IR and builtins compatibility units. P4b re-blesses the repository fixtures without provider calls. P4a creates `language/spec/0.3/`, and `0.2/` stays frozen as released.
 
 **Until P4o:** effectful goals can be run only from hand-written IR installed by a test helper (the M3 precedent). P4k–P4n don't claim effectful builds.
 
@@ -589,21 +589,21 @@ The suite adds, each run on both backends with equal output, trace and figures:
 | VL0311 | BranchMismatch | Every choice in this block must make the same values — `{name}` is missing from the `{arm}` choice. | 1 |
 | VL0505 | EffectNotGiven | This example doesn't say what `{call}` gives. Add `given:` with `{call} == …`. | 3 |
 | VL0608 | EffectFailed | `{goal}` couldn't {action} `{target}`: {reason}. | 3 |
-| VL0609 | EffectLimitExceeded | This run went past `{key}` = {cap} for `{effect}`. / For `fetch_max_wait`: This run spent more than {cap} fetching (depends on network speed). (help: raise `{key}` in `[effects.limits]`, up to {ceiling}; values in human units) | 3 |
+| VL0609 | EffectLimitExceeded | This run spent more than {cap} fetching (depends on network speed). (help: raise `fetch_max_wait` in `[effects.limits]`, up to {ceiling}; values in human units) | 3 |
 | VL0610 | NestingTooDeep | `{goal}`'s code called itself too deeply (more than {cap} levels). / `{goal}`'s code nested too deeply: its lists inside lists needed more than {cap} of working space at once. | 3 |
-| VL0611 | RunFuelExceeded | The whole run took too many steps and was stopped. | 3 |
+| VL0611 | RunLimitExceeded | This run went past a whole-run limit and was stopped. (help lists `max_goal_calls`, `max_run_fuel`, `max_run_output_bytes` and the project's effect run counters, and which can be raised in `[effects.limits]`) | 3 |
 | VL0612 | WriteConflict | Two goals saved different text to `{path}`, so nothing was saved. | 3 |
 | VL0802 | EffectNotAllowed | This project doesn't let goals use `{effect}`. / Run `velme allow` to let this project use: {list}. / `{effect}` can't be used with `--offline`. | 3 |
 | VL0803 | EffectOutOfScope | `{goal}` tried to {action} `{target}`, which this project doesn't allow. | 3 |
 | VL0904 | ReplayUnavailable | This record can't be replayed: {reason}. | 64 |
 
-`VL0605` and `VL0601` keep their meanings: `VL0605` may now come from run-time metering. `VL0801` gains its first IR source, an `effect` node the signature doesn't declare, and a second module source, an effect import the IR doesn't declare. A bad `[effects]`, `[effects.limits]` or `[effects.options]` value is the existing `VL0902`; no new code.
+`VL0605` and `VL0601` keep their meanings: `VL0605` keeps only its static meanings, and run-time metering reports `VL0611` (D-187). `VL0801` gains its first IR source, an `effect` node the signature doesn't declare, and a second module source, an effect import the IR doesn't declare. A bad `[effects]`, `[effects.limits]` or `[effects.options]` value is the existing `VL0902`; no new code.
 
 ### 9. Invariant text
 
 - **INV-3:** Same source + same inputs + same locked artifacts + same effect results (the run seed and clock included) ⇒ same result and same trace, on every backend. A goal whose call subtree declares no effects is pure: same inputs ⇒ same result. The reference interpreter defines the semantics; any other backend must match it.
 - **INV-4:** Goals have no ambient authority. A goal uses only its inputs, its declared calls, whitelisted built-ins and host functions, and the effects its signature declares (`effects`) and the project grants in `velme.toml`, within the user's approval. The runtime refuses any other effect, and build and test perform none.
-- **INV-5:** Every execution is bounded: per-invocation fuel, memory, recursion depth, scratch stack, list size and output size; whole-run goal calls, call depth and fuel; per-capability effect operations, bytes, files and fetch time, each configurable up to a fixed ceiling; and a wall-clock watchdog. Limits the source decides are checked statically; the rest are metered deterministically at run time, except fetch time.
+- **INV-5:** Every execution is bounded: per-invocation fuel, memory, recursion depth, scratch stack, list size and output size; whole-run goal calls, call depth, fuel, retained output bytes and the trace's rendered value bytes; per-capability effect operations, bytes, files and fetch time, each configurable up to a fixed ceiling; and a wall-clock watchdog. Limits the source decides are checked statically; the rest are metered deterministically at run time, except fetch time.
 - **INV-6:** The set of possible calls is fixed by source before synthesis, and the goal graph is acyclic. A goal calls only goals named in its own `call` block: as a binding, once per item of a `for`, or in the `when`/`choose` arm its source condition selects. Synthesized IR cannot add, remove, reorder or select calls (D-5).
 - **P-5** (renamed **Small core first**): recursion inside a goal, loops and conditionals over calls, and effects came in 0.3 (RFC 0002) after the straight-line DAG was stable. Generics and modules still wait.
 
@@ -639,10 +639,10 @@ New acceptance criteria are numbered from the current maxima: AC-SYN-21+, GOAL-1
 
 | Slice | Scope (open behaviours) | Tier |
 |---|---|---|
-| P4a | Spec edits only (this RFC's rules, AC rows, D/Q rows, `reference/90`, `runtime/31`, `tooling/41`). | Opus · high (orchestrator) |
-| P4b | Version 0.3: header/config acceptance and `VL0106` help, IR/builtins/notation versions, keywords leave the reserved list, AC-SYN-05, fixture re-bless, CHANGELOG, spec mirror (7). | Sonnet · medium |
-| P4c | `when`/`otherwise`/`choose`: grammar, scoping and `T?` typing, `VL0311`, condition lowering and IR, gate scheduling and budget, trace `gate`/`not_taken`, explain, static worst case, key normalization (8). | Opus · high |
-| P4d | `for` and run limits: grammar and typing, IR `each`, concurrent iterations under D-9, parent charging, runtime `max_goal_calls`, `max_run_fuel` with `VL0611`, the monotone verdict and truncated trace, explain and index (8). | Opus · high |
+| P4a | Spec edits only (this RFC's rules, AC rows, D/Q rows, `reference/90`, `runtime/31`, `tooling/41`), and the `language/spec/0.3/` mirror. | Opus · high (orchestrator) |
+| P4b | Version 0.3: header/config acceptance and `VL0106` help, IR/builtins/notation versions, keywords leave the reserved list, AC-SYN-05, fixture re-bless, CHANGELOG (6). | Sonnet · medium |
+| P4c | `when`/`otherwise`/`choose`: grammar, scoping and `T?` typing, `VL0311`, condition lowering and IR, gate scheduling and budget, trace `gate` (`conds`, `taken`)/`not_taken`, explain, static worst case, key normalization, synthesis of gates: the Locals rendering and the request's `gates` with `call_forms` (D-190) (9). | Opus · high |
+| P4d | `for` and run limits: grammar and typing, IR `call` with `"for"` (R-IR-30), concurrent iterations under D-9, parent charging, runtime `max_goal_calls`, `max_run_fuel` with `VL0611`, the monotone verdict and the stopped trace (`trace.stopped`/`stopped_by`, `calls[]` omitted, no notes), explain and index, the trace value budget (D-191), synthesis of `for`: the Locals rendering and `LocalBinding.for` (D-190) (10). | Opus · high |
 | P4e | Local recursion in IR and the interpreter: schema, validator stages 2–4, `apply` fuel and order, `VL0610`, the scratch stack for every collection node and `decode` (counter, budget, its D-88 step, the second `VL0610` message, 0.2 figures unchanged), the R-RUN-25 stack test, golden IR (8). | Opus · high |
 | P4f | Notation grammar 2: `def` parsing and lowering, `notation-15`, hints, prompt line, token AC, fuzz (6). | Sonnet · high, then Opus review |
 | P4g | Scratch stack on WASM: the region and base frame, frame headers and links, push and pop with reason 6, the host's frame walk for visiting indices and `to_text`, `StoreLimits` and D-90/D-113/R-SBX-19 text, differential cases at the `VL0610` point, the per-run cost measured against D-134's workloads with the 4 MiB fallback decided and recorded (7). | Opus · high |
@@ -651,11 +651,11 @@ New acceptance criteria are numbered from the current maxima: AC-SYN-21+, GOAL-1
 | P4j | JSON and text builtins on WASM: type-directed decode, skip counter, number parsing, list frames growing on the scratch stack, two-pass encode, differential corpus (6). | Opus · high |
 | P4k | Effect declarations: grammar, `VL0310`, transitive `VL0309`, signature/key/manifest `effects`, IR `effects` and `effect` node at stages 3/5/6, prompt section with `HttpResponse` only under `fetch`, explain (8). | Opus · high |
 | P4l | Effect runtime I, config and approval: `EffectHandler`, `[effects]` with absolute and wildcard entries, `[effects.limits]`/`[effects.options]` with ceilings and `VL0902`, approval hash and `approvals.toml`, `velme allow` display, `--allow-effects`, `VL0802` and `--offline` (7). | Opus · high (security) |
-| P4m | Effect runtime II, local effects: clock, `--seed` and random derivation, read and list path sandbox with the symlink options, run counters and `VL0609`, staging and commit with `VL0612` and write limits, `saved` output, watchdog exclusion (8). | Opus · high (security) |
+| P4m | Effect runtime II, local effects: clock, `--seed` and random derivation, read and list path sandbox with the symlink options, run counters and `VL0611`, effect operations refused after a stop, staging and commit with `VL0612` and write limits, `saved` output, watchdog exclusion (8). | Opus · high (security) |
 | P4n | Effect runtime III, fetch: host rules and the floor, redirects, proxy option, retries and backoff with `Retry-After`, `fetch_max_wait`, `HttpResponse` building and header caps, `fetch_text` mapping with `VL0608`/`VL0803`, threat rows T-16–21 (8). | Opus · high (security) |
-| P4o | Verification with effects: `given` grammar and typing, stub handler, `VL0505`, generated results with `HttpResponse` statuses, R-ART-28 input string, prompt `given` cap, re-verification (7). | Opus · medium |
+| P4o | Verification with effects: `given` grammar and typing, stub handler, `VL0505`, generated results with `HttpResponse` statuses, R-ART-28 input string, prompt `given` cap, re-verification, `[effects.limits]` at their ceilings during verification (8). | Opus · medium |
 | P4p | Effect imports on WASM: the seven imports and their marshalling, charging order, `effect_take`, handler in `Store` data, path and ordinal, import scan against `effects`, R-SBX-08/09 and T-15 text, differential cases with stub handlers (8). It gets its own architect review before commit. | Opus · high (security) |
-| P4q | Recording and replay: trace `effect` events, `[effects.record]`, `--record`, `--replay`/`--live`, `VL0904`, goldens (6). The format is a public contract, so it gets an architect review before commit. | Sonnet · medium |
+| P4q | Recording and replay: trace `effect` events, `[effects.record]`, `--record`, `--replay`/`--live`, `VL0904`, replay of stopped (`VL0611`) and commit-outcome records, goldens (7). The format is a public contract, so it gets an architect review before commit. | Sonnet · medium |
 
 ## Alternatives and drawbacks
 
@@ -703,6 +703,27 @@ New acceptance criteria are numbered from the current maxima: AC-SYN-21+, GOAL-1
 | INV-8 | Kept: `effects` and `given` enter keys; grants, limits, options and record policy don't. |
 | INV-9 | No new crate edge. `velme-wasm` reaches the handlers through the `velme-builtins` trait. |
 | INV-10 | Twelve new codes; no code is reused. Config errors reuse `VL0902` in its existing meaning. |
+
+## Amendments from the P4a review (owner, 2026-11-09)
+
+P4a's architect review found points this RFC left open; the owner accepted every recommendation (D-172's note). The spec is authoritative where it differs from the text above:
+
+- **D-187:** every run-time-metered whole-run cap (`max_goal_calls` and a metered `calls=`, `max_run_fuel`, `max_run_output_bytes`, and the four effect run counters) reports one code, `VL0611 RunLimitExceeded`; which cap a run reaches first depends on timing, so the key goes only in the timing field `trace.stopped_by` and `-v`. `VL0605` keeps its static meanings; `VL0609` keeps only `fetch_max_wait`.
+- **D-188:** `max_run_output_bytes` = 256 MiB bounds the outputs a run retains.
+- **D-189:** the trace additions stay inside `velme-cli/1`: optional `gates[]`, `effects[]` and call `index`; a binding not taken is no call; the stop marker is `trace.stopped`.
+- `max_wall_clock` rises to 300 s (D-51 revised), keeping the margin over `max_run_fuel`.
+- A `when` arm's argument paths are narrowed by its condition (R-TYP-22); `otherwise` narrows nothing.
+- `split`/`to_number` edge cases, `decode_json`'s type-name argument in checks, `velme allow [FILE]` with a prompt or `--yes`, generated effect draws keyed by operation and arguments (not path), and the other derived answers are in the spec rules the review names.
+- R-SYNTH ids are 68–74 and R-CLI ids 30–34 (the first draft overlapped the current maxima).
+
+## Amendments from the P4a recheck (owner, 2026-11-15)
+
+The P4a recheck found further gaps; the owner decided three, and the rest are spec alignments. The spec is authoritative:
+
+- **D-190:** composite synthesis carries `for` and gate bindings: an optional `LocalBinding.for {item, list}` and a top-level `gates[]` under `request_version` `0.2`, `describe`'s `"call_forms": true` (else `VL0406`), and both forms in the prompt's Locals row. P4c owns gates, P4d `for`, each extending the request schema.
+- **D-191:** a trace value budget: once a trace's rendered values reach 256 MiB, the slot that would pass it and every later one keeps `truncated: true` without its value (source order, deterministic). P4d owns it.
+- **Verification at ceilings (D-178):** build, test and re-verification apply every `[effects.limits]` key at its fixed ceiling; `velme run` applies the project's values. P4o owns it.
+- A `gate` entry is `{form, conds: [{text, value}], taken, not_taken}` (D-189). After a stop, `results[].calls[]` is omitted, the diagnostic has no notes, no further effect operation is performed, and `stopped_by` is an open string (D-187). Replay of a `VL0611` record or a commit-outcome record is not `VL0607` (D-179). Commit writes through directory handles (R-SEC-14). `fresh_seed` reads its 8 bytes little-endian. A condition naming `result` has its own `VL0101` message. P4a creates `language/spec/0.3/`.
 
 ## Spec gaps and contradictions found
 

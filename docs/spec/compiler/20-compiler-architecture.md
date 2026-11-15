@@ -1,6 +1,6 @@
 # 20 — Compiler Architecture
 
-**Status:** v0.2 · **Area:** CMP
+**Status:** v0.3 · **Area:** CMP
 **Read when:** creating or wiring a crate, deciding where code belongs, adding a compiler phase, or changing how diagnostics are produced or rendered.
 **Depends on:** [SPEC](../SPEC.md), [21-ir](21-ir.md), [22-spellbook-synthesis](22-spellbook-synthesis.md), [90-errors-glossary](../reference/90-errors-glossary.md)
 
@@ -17,23 +17,26 @@ public compiler API that the CLI, a future LSP and the playground share. Syntax 
 |---|---|---|
 | `velme-diagnostics` | `Diagnostic` type, `VLnnnn` code enum, labels/spans, ariadne + JSON renderers | — |
 | `velme-syntax` | indentation-aware lexer, Chumsky parser, AST with spans, literal parsing | `diagnostics` |
-| `velme-builtins` | built-in catalog: names, signatures, pure Rust implementations, `builtins_version`; the cost table (D-54); the execution types both backends share: `Limits`, `Spent`, `Interrupt`, `Error`, `Failure` and the wording of their diagnostics (D-114) | `diagnostics` |
+| `velme-builtins` | built-in catalog: names, signatures, pure Rust implementations, `builtins_version`; the cost table (D-54); the effect operation catalog (part of `builtins_version`); the execution types both backends share: `Limits`, `Spent`, `Interrupt`, `Error`, `Failure` and the wording of their diagnostics, and the `EffectHandler` trait with its value types (D-114, D-184) | `diagnostics` |
 | `velme-sema` | name resolution, type checking, narrowing, call-graph build + cycle check → typed semantic model (HIR) | `syntax`, `builtins`, `diagnostics` |
 | `velme-ir` | IR types, JSON Schema (schemars), canonical JSON, validator, lowering HIR → IR for compiler-owned parts | `sema`, `builtins`, `diagnostics` |
 | `velme-check` | lowering of `check`/`examples` and domain predicates to IR; predicate evaluation on the interpreter, source-literal checks, membership walk called only by `velme-runtime`, failure reports (D-80, D-164) | `ir`, `interp`, `sema`, `builtins`, `diagnostics` |
-| `velme-interp` | reference interpreter for IR (fuel-metered, pure); re-exports the execution types of `velme-builtins` (D-114) | `ir`, `builtins`, `diagnostics` |
+| `velme-interp` | reference interpreter for IR (fuel-metered; pure but for `effect` nodes, which it performs only through the `EffectHandler` it is given, `runtime/30` R-RUN-05); re-exports the execution types of `velme-builtins` (D-114) | `ir`, `builtins`, `diagnostics` |
 | `velme-synth` | Spellbook: `SynthProvider` trait, providers, prompt builder, retry loop, verification pipeline, test-input generator and declaration-local scarcity probe (D-164); domain predicates evaluated via `velme-check` | `ir`, `check`, `interp`, `sema`, `builtins` (the catalog for `SynthRequest.builtins`, D-98), `diagnostics` |
-| `velme-wasm` | IR → core WASM emitter, Wasmtime sandbox host (M7) | `ir`, `builtins`, `diagnostics` |
-| `velme-runtime` | VibeVM: goal registry, call planner, scheduler, budgets, trace, artifact store, lockfile | `ir`, `check`, `interp`, `wasm`, `synth`, `sema` (its API takes `hir::Program`, §6, D-80), `builtins` (budget caps, D-77), `diagnostics` |
+| `velme-wasm` | IR → core WASM emitter, Wasmtime sandbox host (M7); its effect imports call the `EffectHandler` it is given (`runtime/31` §6.3, D-184) | `ir`, `builtins`, `diagnostics` |
+| `velme-runtime` | VibeVM: goal registry, call planner, scheduler, budgets, trace, artifact store, lockfile; the effect handlers (real, stub, generated, replay), staged writes and run records (`runtime/30` §4.1, §8.1) | `ir`, `check`, `interp`, `wasm`, `synth`, `sema` (its API takes `hir::Program`, §6, D-80), `builtins` (budget caps, D-77), `diagnostics` |
 | `velme-cli` | binary `velme`: argument parsing, config, rendering, exit codes | any of the above |
 | `velme-test-support` | golden runner, fixture loaders, scripted provider helpers, the typed valid-IR generator and differential harness (D-118) (dev-dependency only) | any library crate |
 
 **R-CMP-01** Crate dependencies follow the table and INV-9. A dependency not listed there is an architecture change
 (stop and raise it). Enforced by a `cargo xtask deps` check (or `cargo-deny` bans) in the gate.
 **R-CMP-02** No library crate depends on `velme-cli`, `clap`, a terminal library or an LLM vendor SDK. Vendor HTTP code
-lives only inside the provider module of `velme-synth` behind the `SynthProvider` trait (INV-7).
+lives only inside the provider module of `velme-synth` behind the `SynthProvider` trait (INV-7). The `fetch` handler's
+HTTPS client in `velme-runtime` (RFC 0002 §6, T-6) is no vendor code: it reuses the HTTPS client `velme-synth`
+already uses.
 **R-CMP-03** Only `velme-cli` prints, reads environment variables or chooses exit codes. Libraries return values and
-`Diagnostic`s.
+`Diagnostic`s. For `fetch` under `fetch_proxy = "env"`, the CLI reads `HTTPS_PROXY`/`NO_PROXY` and passes the proxy
+settings into the runtime's fetch handler (`tooling/40` R-CLI-30).
 **R-CMP-04** A new crate needs a real API or ownership boundary; a module inside an existing crate is the default.
 
 ```
@@ -64,8 +67,8 @@ lives only inside the provider module of `velme-synth` behind the `SynthProvider
 | 1 | Lex | source text | tokens incl. `INDENT`/`DEDENT`, block scalars | `syntax` | no |
 | 2 | Parse | tokens | AST, every node with a `Span` (file id, byte range) | `syntax` | no |
 | 3 | Resolve | AST | symbol tables (types, goals, bindings), version header resolved | `sema` | no |
-| 4 | Type-check | resolved AST | typed HIR: goal signatures, typed call bindings, typed checks/examples, budgets | `sema` | no |
-| 5 | Call graph | HIR | goal DAG (acyclic, VL0304), per-goal binding DAG and waves | `sema` | no |
+| 4 | Type-check | resolved AST | typed HIR: goal signatures with their effects, typed call bindings (gate blocks and `for` included), typed checks/examples with their `given` stubs, budgets | `sema` | no |
+| 5 | Call graph | HIR | goal DAG (acyclic, VL0304), transitive effect sets (VL0309), per-goal binding DAG and waves | `sema` | no |
 | 6 | Classify | HIR + graph | per goal: `leaf` / `composite` / `wired` (D-4) | `sema` | no |
 | 7 | Synthesis request | HIR of one goal + child signatures | `SynthRequest` (22 §3) | `synth` | — |
 | 8 | Synthesize | `SynthRequest` | candidate IR JSON (cache/lock first) | `synth` | **yes** (only phase) |
@@ -94,9 +97,9 @@ The HIR is the stable contract between front end and back ends:
 | `Program` | language version, types, goals (in source order), file id |
 | `RecordType` | name, ordered fields `(name, Type)`, span |
 | `Type` | `Number`, `Text`, `Boolean`, `Nothing`, `Optional(T)`, `List(T)`, `Record(TypeId)` |
-| `Goal` | name, params, output type, kind (`leaf`/`composite`/`wired`), `plan` (normalized, D-21), `call` bindings, `checks`, `examples`, `budget`, spans |
-| `Binding` | name, callee `GoalId`, typed args (references to inputs or earlier bindings), result type, wave number |
-| `Check` / `Example` | typed expression tree over inputs, bindings and `result` (language/13) |
+| `Goal` | name, params, output type, kind (`leaf`/`composite`/`wired`), `effects` (sorted capabilities, `language/12` R-GOAL-24), `plan` (normalized, D-21), `call` bindings, `checks`, `examples`, `budget`, spans |
+| `Binding` | name, callee `GoalId`, typed args (references to inputs or earlier bindings), result type, wave number; for a `for` binding the list it iterates and the item name; for a binding in a gate arm, its block, arm and typed condition (`compiler/21` R-IR-29–30) |
+| `Check` / `Example` | typed expression tree over inputs, bindings and `result` (language/13); an example also holds its typed `given` stubs (`language/10` R-SYN-28) |
 
 **R-CMP-11** HIR carries resolved ids, not names; spans survive into HIR so later phases (verification, runtime check
 failures) can point back at source.
@@ -155,8 +158,10 @@ pub fn explain(p: &hir::Program, g: GoalId) -> Explanation;                     
 
 **R-CMP-18** `analyze` is synchronous, allocation-bounded and fast enough for keystroke-level use by an editor
 (target: < 50 ms for a 1 000-line file, `delivery/51`).
-**R-CMP-19** Everything that can reach the network takes the provider's `SynthBackend` (`compiler/22` R-SYNTH-25) as an explicit argument; passing `None` (the
-`--locked`/offline path) makes synthesis impossible by construction (INV-7).
+**R-CMP-19** Everything that can reach a provider takes the provider's `SynthBackend` (`compiler/22` R-SYNTH-25) as an explicit argument; passing `None` (the
+`--locked`/offline path) makes synthesis impossible by construction (INV-7). The only other network path is `run`'s
+real `fetch` handler, used only for a run whose entry goal's subtree declares `fetch`; `--offline` refuses that run
+(`VL0802`), and check, build and test never perform an effect (`compiler/22` R-SYNTH-74).
 **R-CMP-20** `build` lives in `velme-runtime`, which owns lock/store staleness and the `compiler/22` R-SYNTH-02 lookup
 order, calling `velme-synth` only for goals that need synthesis (D-54). `velme-synth` exposes a `ChildRunner` trait
 that `velme-runtime` implements and passes into synthesis, so verification (`compiler/22` R-SYNTH-14) can run a
@@ -176,3 +181,4 @@ takes the whole candidate goal and runs it through `velme-runtime`'s scheduler, 
 | AC-CMP-07 | `analyze` on a 1 000-line program from a seeded generator completes in < 50 ms on the reference machine (`delivery/51` §6), asserted by an ignored release-mode test that `cargo xtask gate` runs (D-130, D-131). |
 | AC-CMP-08 | `velme-synth`'s public API takes no `&dyn ArtifactStore`; a `cargo xtask deps` check confirms no new dependency edge outside §2 (D-54). |
 | AC-CMP-09 | Crate-boundary checks keep draws/probe in `velme-synth`, predicate evaluation and membership implementation in `velme-check`, and membership-walk invocation in `velme-runtime`; no backend → check or check → synth edge/import is introduced. `velme check` probes without constructing a provider (R-CMP-01, D-164). Tested by D4 (runtime), D5 (probe). |
+| AC-CMP-10 | `velme-interp` and `velme-wasm` reach effects only through the `EffectHandler` trait of `velme-builtins`; `cargo xtask deps` finds no edge from either to `velme-runtime` or `velme-check` (INV-9, D-184). |

@@ -1,6 +1,6 @@
 # 41 — Security & Learner Privacy
 
-**Status:** v0.2 · **Area:** SEC
+**Status:** v0.3 · **Area:** SEC
 **Read when:** touching a trust boundary (IR validation, host functions, sandbox limits, artifact loading, provider
 calls), handling secrets, adding telemetry, or preparing a release.
 **Depends on:** [SPEC](../SPEC.md), [21-ir](../compiler/21-ir.md), [22-spellbook-synthesis](../compiler/22-spellbook-synthesis.md), [31-wasm-sandbox](../runtime/31-wasm-sandbox.md), [32-artifacts-cache](../runtime/32-artifacts-cache.md)
@@ -16,21 +16,87 @@ sandbox escape, validator bypass or secret leak.
 
 ## 2. Capability model (INV-4)
 
-| A goal can | A goal cannot (v0.1) |
+| A goal can | A goal cannot (v0.3) |
 |---|---|
-| read its inputs | read or write files |
-| bind local values | open network connections |
-| use call bindings of goals in its own `call` block (INV-6) | read environment variables |
-| use whitelisted built-ins (`language/14`) | spawn processes, read the clock |
-| use whitelisted host functions (`runtime/31`) | call any other host API or WASI |
+| read its inputs | use an effect its signature doesn't declare (`effects`), or one the project doesn't grant or the user hasn't approved |
+| bind local values | read files outside a `read` grant, or write files except by returning `OutputFile` values under a `write` grant |
+| use call bindings of goals in its own `call` block (INV-6) | make any request but an HTTPS GET to a granted host (plain `http` only to a granted loopback port) |
+| use whitelisted built-ins (`language/14`) | read environment variables or secrets, or send authenticated requests (Q-36) |
+| use whitelisted host functions (`runtime/31`) | spawn processes, write to stdout, use other HTTP methods, or read a live clock (Q-37) |
+| from 0.3, use the effects its signature declares and the project grants in `velme.toml`, within the user's approval (INV-4, D-173) | call any other host API or WASI |
 
-**R-SEC-02** The host exposes an explicit allowlist of host functions to a WASM module (`runtime/31` §5); a module that
-imports anything else is refused with `VL0801 CapabilityDenied` before it is compiled (D-116). No WASI context is
-linked in v0.1.
+**R-SEC-02** The host exposes an explicit allowlist of host functions to a WASM module (`runtime/31` §5), the seven
+effect imports of 0.3 included; a module that imports anything else, or an effect import whose capability isn't in its
+goal's IR `effects`, is refused with `VL0801 CapabilityDenied` before it is compiled (D-116, D-184). No WASI context is
+linked.
 **R-SEC-03** The IR validator (`compiler/21`) rejects any node, builtin or name outside the goal's allowed set before
-execution; `Call` nodes are rejected in synthesized IR (D-5).
-**R-SEC-04** Future capabilities (`effects: random, clock, storage, network`) each require an explicit declaration in
-source, an RFC, and appear in the artifact manifest. `effects` is reserved (D-24).
+execution; `Call` nodes are rejected in synthesized IR (D-5), and an `effect` node whose capability isn't in the goal's
+`effects` is `VL0801` (stage 5, D-173).
+**R-SEC-04** The capabilities are `clock`, `random`, `read`, `fetch` and `write`, each with a closed set of operations
+that is part of `builtins_version` (`language/14`, D-173). A goal uses one only by declaring it in source (`effects`),
+it appears in the artifact manifest (`runtime/32` R-ART-29), and a new capability or operation needs an RFC. Secrets,
+environment variables and authenticated requests (Q-36), and other HTTP methods, stdout, processes and a live clock
+(Q-37), are Future.
+
+### 2.1 Effects (0.3)
+
+**R-SEC-14** Grants, scope and the fixed floor (D-173, D-175). Effect config may widen reach, never change meaning
+(`tooling/40` R-CLI-30).
+- **Granted paths** (`read`, `write`) use `/`, are non-empty and have no `.` or `..` component. A relative entry is
+  under the project root and is not `.velme` or anything inside it. An absolute entry, outside the project, is allowed,
+  but it makes that capability need the user's approval, `read` included (R-SEC-15).
+- **Operation paths** are project-relative, or absolute inside an absolute grant, at most 1 024 bytes, and inside a
+  granted directory of the operation's capability. A `..` component is always refused. Symbolic links are not followed
+  unless `read_follow_symlinks` or `write_follow_symlinks` is `true`; then the link's target must resolve inside a grant
+  of the same capability. A write never names `velme.toml`, `velme.lock`, anything under `.velme/` or a `*.velme`
+  file. Reads open regular files only; a FIFO, device or socket is `VL0608`.
+- **Writes** are checked at staging (`VL0803` fails the staging invocation) and again at commit, with no link followed
+  unless `write_follow_symlinks` is `true`, since a link can appear between the two (T-17). Commit walks each path
+  from the grant root by directory handle, never following a link unless `write_follow_symlinks` allows it (`openat`
+  with `O_NOFOLLOW`, directories it creates included), and writes and renames within that handle, so the path checked
+  is the path written. Commit creates missing
+  directories inside the grant and replaces existing files; a refused path or a failed temporary write leaves nothing
+  written (`runtime/30` R-RUN-34).
+- **Hosts** (`fetch`): an entry is an exact host name, compared as text, or a wildcard `*.example.com`, which matches any
+  host ending in `.example.com` with at least one more label, and not `example.com` itself. Plain `http` is allowed
+  only to a loopback host whose port is granted (`"localhost:8080"`). An address that resolves to a link-local range or
+  a cloud metadata address (for example 169.254.169.254) is always refused, on every redirect hop; a literal address in
+  those ranges and a known metadata host name (such as `metadata.google.internal`) are refused before any lookup. With
+  `fetch_proxy = "env"`, Velme still resolves each host, every redirect hop included, itself, and refuses link-local or
+  metadata answers before sending the request through the proxy. Requests send only a fixed `User-Agent`; redirects and
+  proxies follow `[effects.options]`, and every redirect hop is checked against the grant and the floor.
+- **The fixed floor**, which no config changes: protected files are never writable; link-local and metadata addresses
+  are always refused; `..` in an operation's argument is always refused; plain `http` goes only to a granted loopback
+  port; paths are at most 1 024 bytes and URLs at most 2 048 bytes; the semantics are fixed (a missing file is
+  `nothing`, text is UTF-8, `list_files` is sorted and non-recursive).
+- A path or host outside the grant, or refused by the floor, is `VL0803` at the operation. It depends only on the
+  arguments, so it is deterministic.
+
+**R-SEC-15** Approval (D-173, D-175). Before the entry goal runs, the runtime compares its transitive effect set with the
+effective grant: the project grant, narrowed by the user's approval. A missing capability is `VL0802`, and no goal runs.
+`fetch` and `write` always need the user's approval, and `read` does when its grant has an absolute entry, for D-50's
+reason: a cloned project must not grant itself network or write access. `clock`, `random` and project-only `read` need
+none. Approval is given by `velme allow`, which records the project root and the BLAKE3 of the canonical JSON (D-21) of
+the *resolved* effect config of the effective project config (every capability, every limit and option with its
+default filled in, sizes in bytes and times in milliseconds, grant lists in written order, `[effects.record]` left
+out), in the user-level `approvals.toml`, or for one run by `--allow-effects` (`tooling/40` R-CLI-31). A changed grant, limit or option needs
+approving again. `velme allow` lists hosts, directories, wildcards (spelled out) and outside entries prominently, and
+every limit or option that differs from its default, then records nothing until the user confirms: "y" at its prompt
+on a terminal, or `--yes` (required off a terminal). `approvals.toml` lives in the user-level config directory, keyed
+by the canonical absolute project root, and is readable and writable by its owner only (`tooling/40` R-CLI-31).
+**R-SEC-16** Effect imports on WASM (T-15, D-184). An effect import's argument slot is bounds-, length- and UTF-8-checked
+before any I/O; its result is written only by `effect_take`, into memory emitted code allocated, after its fuel and
+memory are charged; the host never re-enters the module; and the effect handler checks the grant again at each call
+(`runtime/31` §5.1, R-SBX-09).
+**R-SEC-17** Resource bounds on effects (T-20, D-175, D-181). Every effect limit has a default and a fixed ceiling, and a
+value above its ceiling or below its floor is `VL0902` (`fetch_retries` takes 0..5; every other limit is at least 1
+byte or 1 ms after conversion; `runtime/30` R-RUN-31). The run counters (`read_max_ops`,
+`fetch_max_ops`, `write_max_files`, `write_max_bytes`) give monotone verdicts, reported as `VL0611` like every whole-run cap (D-187); each fetch attempt is bounded
+by `fetch_timeout`, and the wall time with at least one fetch in flight by `fetch_max_wait`; every effect result is charged fuel and memory.
+**R-SEC-18** Hostile responses (T-21, D-177). A response body is capped at `fetch_max_bytes` after decompression;
+headers are capped at 64 and at 16 KiB in total, and a response past either cap is `VL0608`; `set-cookie` headers are
+dropped; a body that isn't UTF-8 is `VL0608`; and effect values shown in human output are escaped like any string Velme
+did not produce (`tooling/40` R-CLI-17, T-13).
 
 ## 3. Threat model
 
@@ -50,13 +116,20 @@ source, an RFC, and appear in the artifact manifest. `effects` is reserved (D-24
 | T-12 | Tampered but structurally valid artifact/lock pair | an edited `.velme/artifacts/*.json` committed in a PR with a lock entry recomputed to match, so the hash check alone would pass | every load cross-checks the manifest against the lock entry and current source, and `build`/`velme test --locked` re-run the goal's examples and generated inputs before trusting a stored artifact | D-46, `runtime/32` R-ART-10/14 |
 | T-13 | Terminal escape injection | external backend reply body or a synthesized value contains `\x1b]52;c;…\x07` (clipboard write) or a Unicode bidi override | every string Velme didn't produce is escaped (control/ANSI/OSC/bidi) before human-mode display | D-47, `tooling/40` §3.5 |
 | T-14 | Cloned project runs up the user's API bill | a project's `velme.toml` requests an expensive model with a high `max_calls_per_build`, and a learner builds it without reading it | user-level config sets ceilings (`allowed_models`, `max_calls_per_build`, `max_retries`, `max_output_tokens`) that a project's settings can only tighten, never loosen; the build notice names what the project requested; residual: a project may choose among the providers the user has configured, Q-28 | D-50, D-111, `compiler/22` R-SYNTH-27..29, `tooling/40` R-CLI-11 |
-| T-15 | A module reaches the host through its imports | a module imports `wasi_snapshot_preview1.fd_write` or a host function beyond the scalar whitelist; or a whitelisted import is handed a non-canonical `Number`, a pointer outside scratch or a text past its bytes, to make the host do unbounded work or write where it shouldn't | imports scanned against the 15-entry whitelist after validation and before compilation (`VL0801`, never compiled); the linker defines those 15 and no WASI; each does constant work with the `velme-builtins` code, except `pow`, bounded (D-168); every `Number` goes through the canonical check, `to_text` checks its pointer and length, and a failing import traps with its own error (`VL0602`/`VL0606`/`VL0607`); a whitelisted import with another signature fails at link (`VL0607`, never run); the result read back is bounds- and size-checked against the bytes and the items a run could have made; Wasmtime fuel counts every byte bulk memory moves, bounded by `M ×` the memory limit | INV-4, R-SEC-02, D-112, D-116, D-120, `runtime/31` R-SBX-06/09/11, §6 |
+| T-15 | A module reaches the host through its imports (amended 0.3) | a module imports `wasi_snapshot_preview1.fd_write`, a host function beyond the whitelist, or an effect import its IR doesn't declare; or a whitelisted import is handed a non-canonical `Number`, a pointer outside scratch, a text past its bytes or an effect argument past its cap, to make the host do unbounded work or write where it shouldn't | imports scanned against the 22-entry whitelist after validation and before compilation (`VL0801`, never compiled), effect imports also against the IR's `effects`; the linker defines those 22 and no WASI; each scalar import does constant work with the `velme-builtins` code, except `pow`, bounded (D-168); effect imports' argument slots are bounds-, length- and UTF-8-checked before any I/O, their results written only by `effect_take` into memory emitted code allocated, after fuel and memory are charged, with no re-entry into the module (R-SEC-16); every `Number` goes through the canonical check, `to_text` checks its pointer and length, and a failing import traps with its own error (`VL0602`/`VL0606`/`VL0607`); a whitelisted import with another signature fails at link (`VL0607`, never run); the result read back is bounds- and size-checked against the bytes and the items a run could have made; Wasmtime fuel counts every byte bulk memory moves, bounded by `M ×` the memory limit | INV-4, R-SEC-02, R-SEC-16, D-112, D-116, D-120, D-184, `runtime/31` R-SBX-06/09/11, §5.1, §6 |
+| T-16 | A cloned project grants itself network or write access | a cloned repo's `velme.toml` grants `fetch` to its own host and `write` to a directory, and a learner runs it without reading it | `fetch`, `write` and `read` with an outside entry need the user's approval of the grant's hash (D-50 precedent); a changed grant, limit or option needs approving again; outside entries and wildcards shown prominently; nothing recorded without an explicit "y" or `--yes`, in an owner-only `approvals.toml` outside the project | INV-4, R-SEC-15, D-173, D-175, `tooling/40` R-CLI-31 |
+| T-17 | Path escape | `read_text("data/../../.ssh/id_rsa")`, a link under `data/` pointing at `~/.ssh`, or an `OutputFile` saved to `velme.lock` | no `..`; links not followed unless an option says so, and then only into a grant of the same capability; absolute paths only through an approved grant; protected files never writable | R-SEC-14, D-173, D-175 |
+| T-18 | Server-side request forgery | a fetch of `http://169.254.169.254/`, or of a granted host that redirects or resolves to a metadata address | link-local and metadata refused after DNS and on every redirect hop; literal addresses and known metadata names refused before lookup; with the `env` proxy, Velme resolves each host itself and refuses those answers before sending; plain `http` only to a granted loopback port; wildcards spelled out at approval. Residual with a proxy: the proxy may resolve a name differently from Velme (DNS rebinding between the two lookups, or split-horizon DNS on the proxy's side) | R-SEC-14, D-173, D-175 |
+| T-19 | Exfiltration of read data through a fetch URL | a goal reads a granted file and puts its text in the query of a fetch to a granted host | residual within the approved hosts; approval names them; effect values never reach a provider | R-SEC-08, R-SEC-15 |
+| T-20 | Resource exhaustion through effects or their config | a loop of fetches, or a project asking for a 1 h fetch budget and 1 GiB of writes | every limit has a fixed ceiling (`VL0902` above it); monotone run counters; per-attempt timeout and total wait; results charged fuel and memory. Residual: a user may approve large values without reading them | R-SEC-17, D-175, D-181 |
+| T-21 | Hostile responses | a compressed body that expands to gigabytes, thousands of headers, a `set-cookie`, escape sequences in a body | body cap after decompression, header count and byte caps, `set-cookie` dropped, terminal escaping of displayed values (T-13) | R-SEC-18, D-177 |
 
 **R-SEC-11** Any change that adds a host function, relaxes a validator rule or raises a system cap is an
 architecture-review change (INV-4/INV-5), with a threat-table update in the same PR.
 
 Pre-1.0 target (not a v0.1 gate): `cargo-vet` (or `cargo-crev`) audits for the Wasmtime and HTTP dependency chains
-(T-6), the two largest and most security-sensitive transitive graphs in the workspace.
+(T-6), the two largest and most security-sensitive transitive graphs in the workspace. From 0.3 the HTTPS client
+`velme-synth` uses also sits in `velme-runtime`, for `fetch` (D-173).
 
 Wasmtime is a hard dependency, with no build without it. A Wasmtime security advisory is answered by a prompt bump,
 which only invalidates compiled-module caches, since their key includes Wasmtime's compatibility hash (R-SBX-13, T-6,
@@ -80,8 +153,11 @@ a service that echoes it in a message text gets it replaced by `***` before anyt
 ## 5. Learner privacy (D-37)
 
 **R-SEC-08** The CLI sends data to exactly one place: the synthesis provider the user configured, only during
-synthesis, and only the prompt contents defined in `compiler/22` (signature, schemas, plan, checks, examples).
-Inputs passed to `run` are never sent. With `ollama` that place is the server at the URL the user configured, by flag,
+synthesis, and only the prompt contents defined in `compiler/22` (signature, schemas, plan, checks, examples). The one
+carve-out, from 0.3, is at run time: a goal's own `fetch` effects send their requests to the hosts the project grants
+and the user approved (R-SEC-14, R-SEC-15). Inputs passed to `run` are never sent to a provider, and values produced by
+effects are never sent to a provider: build and test perform no effect, and `given` stubs are author text (D-178).
+Coach (Future) must treat run records as untrusted. With `ollama` that place is the server at the URL the user configured, by flag,
 environment or user-level config only, never the project's (the local machine by default); with `external` it is the user's own service at the URL they configured.
 **R-SEC-09** No telemetry, analytics or crash report leaves the machine in the open-source distribution. Local
 telemetry (timings, cache hits) is written only under `.velme/` and only with `-v`/`--json` or when the user opts in.
@@ -123,6 +199,13 @@ would contact no provider prints nothing (D-92).
 | AC-SEC-04 | Editing one byte of a locked artifact yields `VL0703 ArtifactCorrupt` on the next `run`. |
 | AC-SEC-05 | With a sentinel key in `VELME_API_KEY`, no output stream, trace, artifact, fixture or log contains it (also AC-CLI-08). |
 | AC-SEC-06 | A `velme run` with `--input` data makes no provider request containing any input value. |
-| AC-SEC-07 | A goal exceeding each budget dimension (fuel, memory, calls, depth, list size, output size) terminates with its specific `VL06xx` code. Calls and depth are static, decided before any backend runs, so "on WASM" covers fuel, memory, list size and output size (D-117). |
+| AC-SEC-07 | A goal exceeding each budget dimension (fuel, memory, calls, depth, list size, output size) terminates with its specific `VL06xx` code. Calls in a subtree with no `for`, and depth, are static, decided before any backend runs, so "on WASM" covers fuel, memory, list size and output size (D-117); a metered run past `max_goal_calls` is `VL0611` (D-187). |
 | AC-SEC-08 | Oversized or over-deep input JSON is rejected with `VL0902` before type decoding. |
 | AC-SEC-09 | A `velme build` with a scripted provider that makes one request prints the R-SEC-12 notice exactly once; a second, fully cached build prints none. |
+| AC-SEC-10 | A `read_text`, `list_files` or `OutputFile` path with a `..` component, outside its capability's grant, or naming `velme.toml`, `velme.lock`, `.velme/…` or a `*.velme` file for a write, is `VL0803` and nothing is read or written (R-SEC-14). |
+| AC-SEC-11 | A symbolic link inside a `read` grant pointing outside it is refused with `VL0803` while `read_follow_symlinks` is `false`; with `true` it is followed only when its target resolves inside a `read` grant; `write_follow_symlinks` behaves the same for `write` (R-SEC-14). |
+| AC-SEC-12 | A fetch of a literal link-local or metadata address, of `metadata.google.internal`, of a host resolving to such an address, or through a redirect hop to one, is `VL0803` and no request reaches it; so is a fetch under `fetch_proxy = "env"` whose host resolves to one, before the proxy is contacted (R-SEC-14). |
+| AC-SEC-13 | Plain `http` to a non-loopback host, or to a loopback port the grant doesn't name, is `VL0803`; `*.example.com` admits `a.example.com` and refuses `example.com`; a request carries no header besides the fixed `User-Agent` (R-SEC-14). |
+| AC-SEC-14 | A cloned project whose `velme.toml` grants `fetch` or `write`, or `read` with an absolute entry, fails with `VL0802` before any goal runs until approved, and fails again after any change to `[effects]`, `[effects.limits]` or `[effects.options]`; a project granting only `clock`, `random` and project `read` runs without approval (R-SEC-15). |
+| AC-SEC-15 | A `velme build` and `velme test` of goals that declare `read` and `fetch` perform no effect and need no grant, and no provider request contains an effect result (R-SEC-08). |
+| AC-SEC-16 | A response whose body passes `fetch_max_bytes` after decompression, with 65 headers, or with more than 16 KiB of headers is `VL0608`; a `set-cookie` header never appears in an `HttpResponse`; a body holding ESC renders escaped in human output (R-SEC-18). |

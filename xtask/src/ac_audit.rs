@@ -3,7 +3,9 @@
 //! Uncovered criteria are listed, and fail only under `--strict` (AC-QA-03, D-139); a retired row (its text starts with
 //! `**Retired**`, ids never reused) needs no test, and a test citing one fails like one citing an unknown criterion; tests
 //! citing an unknown criterion,
-//! and ignored tests outside the perf files `cargo xtask gate` runs, always fail.
+//! and ignored tests outside the perf files `cargo xtask gate` runs, always fail. A criterion listed in
+//! `xtask/ac-pending.txt` (D-139's spec-first exception: added by a spec-only slice, with the slice that implements it)
+//! may stay uncovered under `--strict`; a listed one that is covered, or isn't defined, fails until its line is removed.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -14,6 +16,8 @@ use anyhow::{Context, Result};
 /// Directories (relative to the repository root) scanned for test function names.
 const TEST_ROOTS: &[&str] = &["crates", "tests", "xtask/tests"];
 const SPEC_ROOT: &str = "docs/spec";
+/// Criteria a spec-only slice added ahead of their tests, one `AC-… <slice>` per line (`#` starts a comment).
+const PENDING_FILE: &str = "xtask/ac-pending.txt";
 
 /// Result of one audit run; ids are upper-case (`AC-REL-02`).
 pub struct Report {
@@ -27,6 +31,12 @@ pub struct Report {
     pub unknown: BTreeSet<String>,
     /// Retired criteria a test still cites.
     pub cites_retired: BTreeSet<String>,
+    /// Criteria listed in `xtask/ac-pending.txt`, which `--strict` lets stay uncovered.
+    pub pending: BTreeSet<String>,
+    /// Pending criteria that have a test now (remove their line).
+    pub pending_covered: BTreeSet<String>,
+    /// Pending criteria no spec table defines live.
+    pub pending_unknown: BTreeSet<String>,
     /// Ignored `ac_*` tests outside a [`crate::gate::PERF_CRATES`] `tests/perf.rs`, which no gate runs: (file relative
     /// to the root, test name).
     pub ignored: BTreeSet<(PathBuf, String)>,
@@ -38,12 +48,19 @@ impl Report {
         self.defined.difference(&self.covered).cloned().collect()
     }
 
+    /// Uncovered criteria that aren't pending: the ones `--strict` fails on.
+    pub fn uncovered_not_pending(&self) -> BTreeSet<String> {
+        self.uncovered().difference(&self.pending).cloned().collect()
+    }
+
     /// Whether the audit passes; `strict` also requires every criterion to be covered.
     pub fn passes(&self, strict: bool) -> bool {
         self.unknown.is_empty()
             && self.cites_retired.is_empty()
             && self.ignored.is_empty()
-            && (!strict || self.covered.len() == self.defined.len())
+            && self.pending_covered.is_empty()
+            && self.pending_unknown.is_empty()
+            && (!strict || self.uncovered_not_pending().is_empty())
     }
 }
 
@@ -79,14 +96,35 @@ pub fn audit(root: &Path) -> Result<Report> {
         .filter(|id| !retired.contains(*id))
         .cloned()
         .collect();
+    let pending = pending_criteria(root)?;
+    let pending_covered = pending.intersection(&covered).cloned().collect();
+    let pending_unknown = pending.difference(&defined).cloned().collect();
     Ok(Report {
         defined,
         retired,
         covered,
         unknown,
         cites_retired,
+        pending,
+        pending_covered,
+        pending_unknown,
         ignored,
     })
+}
+
+/// The ids in [`PENDING_FILE`] (first word of each non-comment line); none when the file is absent.
+fn pending_criteria(root: &Path) -> Result<BTreeSet<String>> {
+    let path = root.join(PENDING_FILE);
+    if !path.is_file() {
+        return Ok(BTreeSet::new());
+    }
+    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(text
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or_default().trim())
+        .filter_map(|l| l.split_whitespace().next())
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Whether `file` is `crates/<c>/tests/perf.rs` for a crate whose perf tests `cargo xtask gate` runs, ignored ones

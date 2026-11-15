@@ -1,22 +1,25 @@
 # 14 — Built-in Functions
 
-**Status:** v0.2 · **Area:** BLT
-**Read when:** adding or changing a built-in, implementing one in a backend, writing the builtins section of the synthesis prompt, or bumping `builtins_version`.
-**Depends on:** [SPEC](../SPEC.md), [11-types](11-types.md), [13-check-dsl](13-check-dsl.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-22, D-36)
+**Status:** v0.3 · **Area:** BLT
+**Read when:** adding or changing a built-in or an effect operation, implementing one in a backend, writing the builtins section of the synthesis prompt, or bumping `builtins_version`.
+**Depends on:** [SPEC](../SPEC.md), [11-types](11-types.md), [13-check-dsl](13-check-dsl.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-22, D-36, D-173, D-177, D-183)
 
 ## 1. Purpose & boundaries
 
 Built-ins are the only operations available to synthesized IR beyond operators, records and lists, and the only
-functions a check may call. They are pure, deterministic and total except for the listed errors (INV-3, INV-4). The IR
+functions a check may call. They are pure, deterministic and total except for the listed errors (INV-3, INV-4). The
+effect operations of §6 share the catalog but are not built-ins: they reach outside the program, and only IR of a
+goal that declares their capability may perform them. The IR
 node shapes that invoke them are in [21-ir](../compiler/21-ir.md); host-function exposure in the WASM sandbox is in
 [31-wasm-sandbox](../runtime/31-wasm-sandbox.md).
 
-**R-BLT-01** The catalog below is the single source of truth, defined once as data in `velme-builtins` and consumed by
+**R-BLT-01** The catalog below, §6's effect operations included, is the single source of truth, defined once as data in `velme-builtins` and consumed by
 sema, the IR validator, the synthesis prompt, the interpreter and the WASM backend (CC-CONST). A name not in the catalog
 is `VL0202` in a check and `VL0402 IRInvalid` in IR.
 
 **R-BLT-02** "checks" = callable from `check` items (and lowered checks); "IR" = callable from synthesized IR. Nothing is
-callable from a `call` block (R-GOAL-08).
+callable from a `call` block (R-GOAL-08). Effect operations (§6) are callable only from the IR of a goal that declares
+their capability, as `effect` nodes (`compiler/21` R-IR-28), and never from checks (R-CHK-03).
 
 ## 2. Value built-ins
 
@@ -40,10 +43,47 @@ length of a `Text` argument (or the larger of input/output where noted). `⌈x�
 | `to_text` | `(Number) -> Text` | ✓ | ✓ | 1 + ⌈output bytes/64⌉ | plain decimal rendering (R-TYP-08) |
 | `range` | `(n: Number) -> List<Number>` | ✓ | ✓ | 1 + n | `[0, 1, …, n-1]`; `n` integer-valued and `≥ 0` else `VL0602`; `n` above the list limit → `VL0606` |
 | `random` | `(seed: Number, index: Number) -> Number` | ✓ | ✓ | 1 | §3 |
+| `decode_json` | `(text: Text, T) -> T?` | ✓ | ✓ | 1 + ⌈bytes/64⌉ + 1 per JSON value | R-BLT-13; IR node `decode` |
+| `encode_json` | `(T) -> Text` | ✓ | ✓ | 1 + ⌈output bytes/64⌉ + 1 per value | R-BLT-14 |
+| `split` | `(text: Text, sep: Text) -> List<Text>` | ✓ | ✓ | 1 + ⌈text bytes × max(1, sep bytes)/64⌉ + 1 per result item; the product pays for a naive search on both backends (R-SBX-05) and equals the plain Text rule for a one-byte separator (D-52, D-83) | R-BLT-16 |
+| `to_number` | `(Text) -> Number?` | ✓ | ✓ | 1 + ⌈bytes/64⌉ (D-83) | R-BLT-16 |
+| `header` | `(r: HttpResponse, name: Text) -> Text?` | ✓ | ✓ | 1 + ⌈name bytes/64⌉ (lowercasing) + for each header scanned up to and including the match (all if none), what Text `==` costs (D-83) | R-BLT-17 |
 
-**R-BLT-03** Remainder/modulo, transcendental functions (`sqrt`, `sin`, `log`) and Text
-ordering/searching are not in 0.2 (D-36). `pow(x, n)` computes x^n exactly and rounds half-to-even once (R-TYP-04, D-168); negative n is 1 / x^|n| rounded once, not the rounded x^|n| inverted. Adding another function is a `builtins_version` bump (§5) and, for any whose decimal
+**R-BLT-03** Remainder/modulo, transcendental functions (`sqrt`, `sin`, `log`), Text ordering and Text searching
+other than `split` are not in 0.3 (D-36; list index, slice and text search are Q-39). `pow(x, n)` computes x^n exactly and rounds half-to-even once (R-TYP-04, D-168); negative n is 1 / x^|n| rounded once, not the rounded x^|n| inverted. Adding another function is a `builtins_version` bump (§5) and, for any whose decimal
 result must be rounded, a language decision on the rounding rule.
+
+### 2.1 JSON and text (D-183)
+
+**R-BLT-13** `decode_json(text, T) -> T?` is the IR node `{"kind":"decode","text":E,"as":T}` (`compiler/21`). It
+follows the JSON mapping of D-23 (`language/11` §10), except that **unknown object members are ignored**, because API
+responses carry extra fields. A type mismatch, a missing required field, a duplicate of a declared field, malformed
+JSON or an inexact number gives `nothing`; duplicates among ignored members are not checked. `T` is a body annotation
+type (no Domain, R-IR-25), is not optional at the top level, and must be reachable under D-84, so decoding into a record
+not in the signature belongs in a pure child goal. Domain-typed fields come back as base values; output membership
+(`runtime/30` R-RUN-26) checks them, as for any record a body builds. Skipped members are walked iteratively
+(R-RUN-25). While keywords can't be field names (Q-24), a JSON member named like one, such as `type`, can
+only be ignored.
+
+**R-BLT-14** `encode_json(v) -> Text` produces canonical JSON (`compiler/21` R-IR-21).
+
+**R-BLT-15** `decode_json` and `encode_json` are callable from checks and from IR. In a check, `decode_json`'s second
+argument is a type **name**, read as a type in that position only: a record name, or `Number`, `Text` or `Boolean`.
+`List<T>` and `T?` can't be written there in 0.3 (wrap them in a record), and a Domain name is `VL0204`. IR's `as`
+takes any body annotation type (R-BLT-13), and the notation reads it with `compiler/22` R-SYNTH-69's annotation
+grammar, `list[T]` included (R-SYNTH-52).
+
+**R-BLT-16** `split(text, sep) -> List<Text>` and `to_number(text) -> Number?` join them, so CSV-like text is usable
+without a parser. `split` cuts `text` at every occurrence of `sep`, left to right without overlap, and keeps empty
+fields: `split("a,,b", ",") == ["a", "", "b"]`, a trailing separator gives a trailing `""`, and `split("", ",") ==
+[""]`. An empty `sep` is `VL0602` ("split text by an empty separator"), and a result past `max_list_size` is `VL0606`.
+`to_number` accepts exactly `-?[0-9]+(\.[0-9]+)?`: leading zeros are allowed, and a `+`, an exponent, surrounding or
+inner whitespace, `,` and `_` are not, so `to_number(" 12")` is `nothing` (strip the text first). A value Velme can't
+hold exactly (more than 28 fractional digits, or a coefficient past 2⁹⁶) is `nothing`, as `decode_json`'s inexact
+rule (R-BLT-13); `-0` and `-0.0` give `0` (`language/11` §3).
+
+**R-BLT-17** `header(r, name) -> Text?` is pure: the value of the first header of `r` whose name equals `name`
+lowercased, or `nothing`. Header names in an `HttpResponse` are already lowercased, in received order (§6).
 
 ## 3. `random` (D-22)
 
@@ -65,8 +105,9 @@ random = r × 10^-18                       # exact Number (scale 18), in [0, 1)
 ```
 
 **R-BLT-05** `seed` must be integer-valued (R-TYP-07); `index` must be integer-valued and `≥ 0`. Otherwise
-`VL0602 ArithmeticError`. There is no zero-argument `random()` and no runtime-supplied seed in v0.1 (D-22): a goal
-that needs randomness takes a `seed` parameter.
+`VL0602 ArithmeticError`. There is no zero-argument `random()` (D-22): a goal that needs randomness takes a `seed`
+parameter, or declares `random` and takes its seed from `fresh_seed()`, which the runtime derives from the recorded run
+seed (§6, D-173).
 
 **R-BLT-06** Reference vectors (binding on every backend):
 
@@ -84,7 +125,9 @@ A plan such as "create `count` bounce strengths from 5 through 10 using the seed
 ## 4. Collection primitives (IR only)
 
 These take an IR lambda ([21-ir](../compiler/21-ir.md)) and are how synthesized code iterates — learners never write
-loops. Lambdas are non-recursive and may read enclosing inputs, locals and lambda parameters.
+loops. Lambdas are non-recursive and may read enclosing inputs, locals and lambda parameters; recursion inside a goal
+uses local functions (`letfn`/`apply`, `compiler/21` R-IR-31–32), which a lambda may apply. Every collection primitive
+works on the scratch stack while it runs (`runtime/30` R-RUN-39).
 
 | Name | Signature | Fuel (excl. lambda body) | Behaviour |
 |---|---|---|---|
@@ -116,8 +159,8 @@ built-ins additive (R-BLT-09): a program never breaks because a later `builtins_
 
 ## 5. `builtins_version`
 
-**R-BLT-09** The catalog has a version `builtins_version` (`MAJOR.MINOR`, starting `0.1`), recorded in every artifact
-manifest and in the synthesis cache key (D-11, INV-8).
+**R-BLT-09** The catalog, including §6's operation catalog, has a version `builtins_version` (`MAJOR.MINOR`, starting
+`0.1`; `0.3` in Velme 0.3, D-185), recorded in every artifact manifest and in the synthesis cache key (D-11, INV-8).
 
 | Change | Version effect |
 |---|---|
@@ -127,9 +170,39 @@ manifest and in the synthesis cache key (D-11, INV-8).
 | fix an implementation bug so a backend matches this spec | no bump; differential tests ([51-testing-quality](../delivery/51-testing-quality.md)) must catch the mismatch first |
 
 **R-BLT-10** The synthesis prompt lists exactly the "IR" built-ins of the current version, with signatures
-([22-spellbook-synthesis](../compiler/22-spellbook-synthesis.md)).
+([22-spellbook-synthesis](../compiler/22-spellbook-synthesis.md)), and, only for a goal that declares effects, the
+operations of its declared capabilities (R-SYNTH-68).
 
-## 6. Acceptance criteria
+## 6. Effect operations (D-173, D-177)
+
+Each capability has a closed set of operations. A goal performs one only if it declares the capability
+(`language/12` R-GOAL-24); the project's grant, limits and options (`tooling/41`, `tooling/40`) decide whether and how
+far it reaches. In the notation, operations are called by name like built-ins (R-SYNTH-52).
+
+| Capability | Operation | Result | Notes |
+|---|---|---|---|
+| `clock` | `now_ms()` | `Number` | Milliseconds since the Unix epoch (UTC), read **once per run**; every call in the run returns that value. |
+| `random` | `fresh_seed()` | `Number` | A whole number in [0, 2⁶³), derived from the run seed (below). Use it with `random(seed, index)` (§3). |
+| `read` | `read_text(path)` | `Text?` | `nothing` if the file doesn't exist. UTF-8 only. A file past `read_max_bytes` is `VL0608`, its reason naming `read_max_bytes` with help to raise it (`runtime/30` R-RUN-32). |
+| `read` | `list_files(dir)` | `List<Text>` | Regular files directly in `dir` (links as `read_follow_symlinks` says), as paths in the grant's form, in byte order. A missing or non-directory `dir` is `VL0608`, since `[]` would hide a typo (P-3); more than `max_list_size` entries is `VL0606`. |
+| `fetch` | `fetch(url)` | `HttpResponse` | HTTPS GET. Every HTTP status is a value. Body at most `fetch_max_bytes`. |
+| `fetch` | `fetch_text(url)` | `Text?` | HTTPS GET. The body on 2xx, `nothing` on 404 or 410, `VL0608` on any other status after retries. |
+| `write` | — | — | No operation. A goal declaring `write` saves the `OutputFile` values in its output (`runtime/30` R-RUN-33). |
+
+`fresh_seed()` takes BLAKE3 of the canonical `{"n": k, "path": P, "run_seed": S}` and returns its first 8 bytes read as a
+little-endian u64, shifted right by 1. `S` is the run seed, from `--seed N` or the operating system's RNG, and recorded; `P` is the
+invocation path, a JSON array from the run's root goal (`[]` for the root) in which each step is a binding name and a
+`for` iteration adds its index as a number after it, e.g. `["reports", 2, "weather"]` (a gate arm adds no step, since
+only one arm runs and binding names are otherwise unique in the goal, `language/12` R-GOAL-10, R-GOAL-28, `VL0306`); `k` is the call's ordinal within its invocation, counting every effect
+operation from 0. The whole document is hashed as canonical JSON (D-21), so a name and an index can't be confused. So concurrent goals get distinct seeds, and the result never depends on scheduling
+(INV-3).
+
+An `HttpResponse`'s headers are capped at 64 and 16 KiB in total, `set-cookie` is dropped, and a response past either
+cap is `VL0608`. `fetch` returns the final response whatever its status; a 3xx that the redirect options don't follow
+is returned as it is. Paths, hosts, limits, retries and failures are `runtime/30` R-RUN-31–32 and `tooling/41`
+R-SEC-14–15; fuel and memory for a result are `compiler/21` R-IR-28.
+
+## 7. Acceptance criteria
 
 | ID | Criterion |
 |---|---|
@@ -152,3 +225,16 @@ manifest and in the synthesis cache key (D-11, INV-8).
 | AC-BLT-17 | `pow` computes exact-then-round half-to-even once: a case where it differs from repeated rounded multiplication, a negative-n case where it differs from `1 / pow(x, \|n\|)`, and a half-to-even tie. |
 | AC-BLT-18 | `pow(2, 1.5)`, `pow(2, 1001)`, `pow(0, -1)`, `pow(10, 29)` and overflow `pow(2, 1000)` fail with `VL0602`. |
 | AC-BLT-19 | `pow(x, 0)` costs 1 fuel; `pow(x, 1)` costs 2; `pow(x, 1000)` and `pow(x, -1000)` cost 11 fuel, deterministically on every backend. |
+| AC-BLT-20 | `decode_json("{\"name\": \"A\", \"score\": 1, \"extra\": [1]}", Player)` for `Player(name: Text, score: Number)` returns `Player(name: "A", score: 1)`, ignoring the unknown member (R-BLT-13). |
+| AC-BLT-21 | `decode_json` returns `nothing` for malformed JSON, a missing required field, a duplicate of a declared field, a field of the wrong type and the inexact number `1e-29`; a duplicate among ignored members still decodes (R-BLT-13). |
+| AC-BLT-22 | `decode_json` into a record with an `Age`-typed field returns the base value for `-5`; a goal returning that record as its output fails `VL0504` (R-BLT-13). |
+| AC-BLT-23 | IR `decode` whose `as` is optional at the top level yields `VL0402`; one naming a Domain yields `VL0401` (`compiler/21` R-IR-25, R-BLT-13). |
+| AC-BLT-24 | `encode_json` of a record renders canonical JSON (R-IR-21), and `decode_json(encode_json(v), T) == v` for a record, a list and a nested optional (R-BLT-14). |
+| AC-BLT-25 | `decode_json` of a 65-byte text holding 3 JSON values costs `1 + 2 + 3` fuel, and `encode_json` of a value rendered as 65 bytes in 3 values costs `1 + 2 + 3`, on every backend (R-BLT-13–14). |
+| AC-BLT-26 | `decode_json` and `encode_json` type-check in a check item, `decode_json(t, Player)` and `decode_json(t, Number)` among them; in a check, `decode_json(t, Age)` for a Domain `Age` yields `VL0204`, and `List<Player>` or `Player?` as the second argument is rejected (R-BLT-15). |
+| AC-BLT-27 | `split("a,b", ",") == ["a", "b"]`, `split("a,,b", ",") == ["a", "", "b"]`, `split("a,", ",") == ["a", ""]`, `split("", ",") == [""]`, and `split("a", "")` yields `VL0602`; `to_number("12.5") == 12.5` and `to_number("007") == 7`, while `to_number` of `"abc"`, `"+1"`, `"1e3"`, `" 12"`, `"12 "`, `"1,000"`, `"1_000"`, `".5"`, `"5."` and of a text with 29 fractional digits is `nothing` (R-BLT-16). |
+| AC-BLT-28 | `header(r, "Content-Type")` returns the value of the first `content-type` header of `r`, and `nothing` when there is none (R-BLT-17). |
+| AC-BLT-29 | Two `fresh_seed()` calls in one invocation under `--seed 7` return the §6 derivation for two ordinals of the same path, differ from each other, and differ between two iterations of a `for`; the first call's ordinal is 0, and the second iteration of `reports = for c in cities: Weather(c)` hashes `P` = `["reports", 1]` (§6). |
+| AC-BLT-30 | Two `now_ms()` calls in one run, in different goals, return the same value (§6). |
+| AC-BLT-31 | IR with an `effect` node whose `op` is not in §6 yields `VL0402`; the prompt of a goal with no `effects` line lists no operation (R-BLT-01, R-BLT-10). |
+| AC-BLT-32 | `to_number` of a 65-byte text costs `1 + 2` fuel; `split` of a 64-byte text by `","` into 3 items costs `1 + 1 + 3`, and by a 2-byte separator `1 + 2 + ` the item count; `header(r, "Content-Type")` matching the second header costs `1 + 1` plus two Text `==` costs; the figures are equal on both backends (§2). |

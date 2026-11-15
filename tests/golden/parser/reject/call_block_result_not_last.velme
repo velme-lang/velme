@@ -1,4 +1,4 @@
-# covers: call_block, binding
+# covers: call_block, call_item, binding, goal_call
 # `result` names a binding that isn't the last (R-GOAL-23), and a binding without `=`.
 goal A(p: Player) -> Number:
     call:

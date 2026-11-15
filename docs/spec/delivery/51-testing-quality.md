@@ -1,6 +1,6 @@
 # 51 — Testing & Quality Gates
 
-**Status:** v0.2 · **Area:** QA
+**Status:** v0.3 · **Area:** QA
 **Read when:** writing tests, adding a golden file, fuzz target or benchmark, or running the local quality gate.
 **Depends on:** [SPEC](../SPEC.md), [50-roadmap](50-roadmap.md), [22-spellbook-synthesis](../compiler/22-spellbook-synthesis.md), all specs (each owns its `AC-*`)
 
@@ -13,7 +13,9 @@ generated inputs, check runner) is owned by `compiler/22`; this file covers test
 `ac_goal_03_self_call_is_rejected`, or `#[test] fn ac_rdm_05_cycle_fails()`. The coverage audit (§5) fails on any
 unmapped criterion.
 **R-QA-02** The default test suite needs no network, no API key and no Docker. It is deterministic: no wall-clock
-assertions, no unseeded randomness, no dependence on test execution order.
+assertions, no unseeded randomness, no dependence on test execution order. From 0.3 an effect in a test comes from a
+stub, generated or replay handler, or a loopback server granted as `localhost:<port>`, never the internet or a real
+clock (D-173, D-178).
 
 ## 2. Test layers
 
@@ -23,11 +25,11 @@ assertions, no unseeded randomness, no dependence on test execution order.
 | **Golden** | parser → AST JSON; diagnostics → rendered text + JSON; source → IR; `explain`/`trace` output | `insta` snapshots, inputs under `tests/golden/<kind>/*.velme` | R-QA-03 |
 | **Property** | parser round-trip (print → parse), canonical-JSON stability, type-checker never panics, interpreter determinism | `proptest` with fixed seeds in CI | failing seeds committed as regression cases |
 | **Fuzz** | targets `parse` (parser), `validate` (IR validator, arbitrary JSON), `differential` (typed valid IR + inputs on both backends, M7) | `cargo-fuzz` in `fuzz/`, on a pinned nightly toolchain | 60 s smoke per target in a CI job; the stable test `ac_qa_06_*` replays the committed corpora and checks that the workflow lists every target (D-118) |
-| **Differential** | interpreter vs WASM on the same IR + inputs: equal value, equal full diagnostic, equal fuel and memory used (`runtime/31` R-SBX-15) | `velme-test-support` harness and typed valid-IR generator, shared by proptest and the fuzz target | all golden IR + examples + generated IR (M7, D-118) |
+| **Differential** | interpreter vs WASM on the same IR + inputs: equal value, equal full diagnostic, equal fuel and memory used (`runtime/31` R-SBX-15) | `velme-test-support` harness and typed valid-IR generator, shared by proptest and the fuzz target | all golden IR + examples + generated IR (M7, D-118); from 0.3 also the cases of `runtime/31` §8: loops and gates, local recursion, the scratch stack, JSON builtins, effectful leaves with stub handlers, and effect events' paths and ordinals (D-184) |
 | **Integration** | CLI end-to-end on `examples/` using the `replay` provider and committed locks | `assert_cmd` + `insta` | covers the AC-RDM set |
 | **Examples-as-tests** | every file in `examples/` passes `velme test --locked` against its directory's committed `velme.lock` and `.velme/artifacts` | a `velme-cli` integration test, run by the gate's test step | an example that stops working fails the gate; the committed locks and artifacts are built on the `replay` provider and checked byte-equal by `the_committed_example_locks_and_artifacts_are_what_replay_builds`, which re-blesses them under `VELME_BLESS_FIXTURES=1` whenever the compiler version changes (D-141) |
 | **Live LLM** | real provider synthesis of the success-criteria programs | by hand through the CLI against `anthropic`, recorded into a scratch directory | a manual gate step only (D-13): the gate report holds the transcripts, the model version and the lock, nothing is committed, and there is no live test target in v0.1 (D-148) |
-| **Benchmarks** | compile time, interpreter throughput, scheduler overhead, WASM compile + run | `criterion` (default features off) in a `benches/` folder inside each crate it measures, from M8 (D-130) | report-only and not part of PR CI; no nightly tracking before v0.1.0-alpha (D-132). The §6 targets are asserted by ignored release-mode tests `ac_cmp_07_*` and `ac_qa_07_*`, each taking the best of N runs (the WASM ratio row the median of interleaved paired runs), which `cargo xtask gate` runs (R-QA-07, D-130). M7 has one ignored release-mode test that prints fuel/s for both backends: the number goes in the gate report, and it fails only if the maximum budget would take over 60 s (D-51, D-118) |
+| **Benchmarks** | compile time, interpreter throughput, scheduler overhead, WASM compile + run | `criterion` (default features off) in a `benches/` folder inside each crate it measures, from M8 (D-130) | report-only and not part of PR CI; no nightly tracking before v0.1.0-alpha (D-132). The §6 targets are asserted by ignored release-mode tests `ac_cmp_07_*` and `ac_qa_07_*`, each taking the best of N runs (the WASM ratio row the median of interleaved paired runs), which `cargo xtask gate` runs (R-QA-07, D-130). M7 has one ignored release-mode test that prints fuel/s for both backends: the number goes in the gate report, and it fails only if the maximum budget (`max_run_fuel` from 0.3) would take longer than `max_wall_clock` (300 s from 0.3, 60 s before) (D-51, D-118) |
 
 **R-QA-03** Golden snapshots are updated only with `cargo insta review` (or `INSTA_UPDATE=always` for a bulk rename),
 and every snapshot change appears in the PR diff for review. Never hand-edit a `.snap` file.
@@ -43,7 +45,8 @@ human and JSON rendering.
 | Test | Assertion |
 |---|---|
 | repeat-run | 100 runs of each success-criteria program: byte-identical result JSON and trace (excluding durations) |
-| parallel-vs-sequential | scheduler with 1 worker vs N workers: identical result, trace, failure code (D-9) |
+| parallel-vs-sequential | scheduler with 1 worker vs N workers: identical result, trace, failure code (D-9); from 0.3 also `for` iterations, and a run past `max_goal_calls`, `max_run_fuel`, `max_run_output_bytes` or an effect run counter gets the same `VL0611` and message with any worker count (the monotone verdict, D-181, D-187) |
+| effects | same source, inputs, lock and effect results (run seed and clock included, through a stub or replay handler) ⇒ byte-identical result and trace on both backends; a goal with no effects in its subtree is unchanged by the seed (INV-3, D-173) |
 | cross-backend | interpreter vs WASM: identical value, full diagnostic, fuel and memory used (differential layer, D-118) |
 | fingerprint stability | fixed program → fixed hash, committed as a snapshot; changes only with a version bump |
 | random | `random(seed, index)` reference vectors committed (`language/14`) |
@@ -80,6 +83,10 @@ function name under `crates/**` and `tests/**`, lowercasing ids. It fails when a
 citing unknown criteria, which always fail. An `#[ignore]`d test counts only in a `crates/<c>/tests/perf.rs` that
 `cargo xtask gate` runs; one anywhere else is listed with its file and always fails (D-139). Without `--strict` it lists the criteria with no test but does not fail;
 from M8's exit `cargo xtask verify` runs it with `--strict`, so a new criterion ships with its test (D-139).
+The one exception is a spec-only slice, which may add criteria, codes and grammar productions ahead of their
+implementation if each is listed as pending with its owning slice (`xtask/ac-pending.txt`, `PENDING_CODES`,
+`PENDING_PRODUCTIONS`); the audit and those tests tolerate only listed items, fail on a listed item that is now
+implemented, and the lists are empty at the phase gate (D-139).
 
 ## 6. Performance targets
 

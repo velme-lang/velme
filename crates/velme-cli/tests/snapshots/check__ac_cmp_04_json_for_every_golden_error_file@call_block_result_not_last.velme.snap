@@ -15,9 +15,9 @@ input_file: tests/golden/parser/reject/call_block_result_not_last.velme
       "severity": "error",
       "span": {
         "column": 9,
-        "end": 170,
+        "end": 192,
         "line": 5,
-        "start": 164
+        "start": 186
       }
     },
     {
@@ -29,9 +29,9 @@ input_file: tests/golden/parser/reject/call_block_result_not_last.velme
       "severity": "error",
       "span": {
         "column": 15,
-        "end": 266,
+        "end": 288,
         "line": 10,
-        "start": 261
+        "start": 283
       }
     }
   ],

@@ -1,8 +1,8 @@
 # 10 — Syntax & Grammar
 
-**Status:** v0.2 · **Area:** SYN
+**Status:** v0.3 · **Area:** SYN
 **Read when:** writing or changing the lexer or parser, adding syntax, reading a parse diagnostic, or adding golden parser tests.
-**Depends on:** [SPEC](../SPEC.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-7, D-8, D-18, D-19, D-24, D-25)
+**Depends on:** [SPEC](../SPEC.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-7, D-8, D-18, D-19, D-24, D-25, D-173, D-178, D-180, D-181, D-185)
 
 ## 1. Purpose & boundaries
 
@@ -41,14 +41,17 @@ where `#` is ordinary text.
 
 | Kind | Words |
 |---|---|
-| Keywords (velme/0.2) | `language type goal call plan check examples budget where and or not if then every some in has is empty nothing true false result` |
-| Contextual words | `value` binds the tested value in a domain condition; `one of` follows a domain's base type; `whole` follows `is` (optionally `not`). Elsewhere these remain names. |
-| Reserved (D-24, D-87) | `pure effects when choose otherwise import module fallback retry optional assume sample for` |
+| Keywords (velme/0.3) | `language type goal call plan check examples budget effects for when choose otherwise where and or not if then every some in has is empty nothing true false result` |
+| Contextual words | `value` binds the tested value in a domain condition; `one of` follows a domain's base type; `whole` follows `is` (optionally `not`); the capability names `clock random read fetch write` follow `effects` (R-SYN-25); `given` follows an example's expected value (R-SYN-28). Elsewhere these remain names. |
+| Reserved (D-24, D-87) | `pure import module fallback retry optional assume sample` |
 | Built-in type names | `Number Text Boolean Nothing List` — ordinary names resolved by sema, not keywords |
 
-**R-SYN-05** Using a reserved word as a name, or as a block/modifier, is `VL0104 ReservedWord` with the message "`when`
-is coming in a later Velme version". Using a keyword as a name is `VL0101`. `result` as a parameter, field or quantifier
-variable is `VL0101` (D-4): unlike a truly reserved word, `result` is already meaningful in v0.1 (D-62), so misusing it
+**R-SYN-05** Using a reserved word as a name, or as a block/modifier, is `VL0104 ReservedWord` with the message
+"`optional` is coming in a later Velme version". Using a keyword as a name is `VL0101`. `effects`, `for`, `when`,
+`choose` and `otherwise` left the reserved list in 0.3 and became keywords (D-185), so using one as a name is now
+`VL0101`; it was already an error (`VL0104`), so no program breaks. `pure` stays reserved, with no meaning (D-8).
+D-87 reserved `for` for example groups; it is now the call-loop keyword, so Q-26 needs a contextual `for` in
+`examples:` or another word. `result` as a parameter, field or quantifier variable is `VL0101` (D-4): unlike a truly reserved word, `result` is already meaningful in v0.1 (D-62), so misusing it
 is an ordinary syntax error, not "coming in a later version" — `VL0104` stays reserved for the D-24 words.
 
 **R-SYN-06** Naming conventions — `PascalCase` for types and goals, `snake_case` for fields, parameters and bindings —
@@ -74,7 +77,8 @@ consistent width is accepted; 4 is recommended and used by the formatter.
 ignored (implicit line joining), so long parameter lists and literals may span lines.
 
 **R-SYN-11** `INDENT` is legal only after a line ending in `:` that opens a block (`type`, `goal`, `call`, `check`,
-`examples`). An unexpected indent is `VL0102`.
+`examples`, and in 0.3 `when`, `otherwise`, `choose` and `given`). An unexpected indent is `VL0102`. A `for` binding
+(R-SYN-27) has its `:` mid-line and opens no block.
 
 ### 3.1 Inline plan
 
@@ -119,15 +123,25 @@ base_type      = "List" "<" type_expr ">" | NAME ;
 goal_decl      = "goal" NAME "(" [ param { "," param } [ "," ] ] ")" "->" type_expr ":"
                  NEWLINE INDENT goal_body DEDENT ;
 param          = NAME ":" type_expr ;
-goal_body      = [ budget_line ] [ call_block ] [ plan_block ] [ check_block ] [ examples_block ] ;
+goal_body      = [ effects_line ] [ budget_line ] [ call_block ] [ plan_block ] [ check_block ] [ examples_block ] ;
+
+effects_line   = "effects" NAME { "," NAME } NEWLINE ;           (* NAME: a capability, R-SYN-25 *)
 
 budget_line    = "budget" budget_item { budget_item } NEWLINE ;
 budget_item    = NAME "=" NUMBER [ UNIT ] ;
 
-call_block     = "call" ":" NEWLINE INDENT binding { binding } DEDENT ;
-binding        = ( NAME | "result" ) "=" NAME "(" [ call_arg { "," call_arg } [ "," ] ] ")" NEWLINE ;
+call_block     = "call" ":" NEWLINE INDENT call_item { call_item } DEDENT ;
+call_item      = binding | when_block | choose_block ;
+binding        = ( NAME | "result" ) "=" ( goal_call | for_call ) NEWLINE ;
+goal_call      = NAME "(" [ call_arg { "," call_arg } [ "," ] ] ")" ;
+for_call       = "for" NAME "in" path ":" goal_call ;
 call_arg       = path | literal ;
 path           = NAME { "." NAME } ;
+
+when_block     = when_arm [ otherwise_arm ] ;
+choose_block   = "choose" ":" NEWLINE INDENT when_arm { when_arm } [ otherwise_arm ] DEDENT ;
+when_arm       = "when" expr ":" NEWLINE INDENT binding { binding } DEDENT ;
+otherwise_arm  = "otherwise" ":" NEWLINE INDENT binding { binding } DEDENT ;
 
 plan_block     = "plan" ":" ( TEXT NEWLINE | "|" NEWLINE BLOCK_TEXT ) ;
 
@@ -135,7 +149,9 @@ check_block    = "check" ":" NEWLINE INDENT check_item { check_item } DEDENT ;
 check_item     = "-" expr NEWLINE ;
 
 examples_block = "examples" ":" NEWLINE INDENT example_item { example_item } DEDENT ;
-example_item   = "-" NAME "(" [ literal { "," literal } [ "," ] ] ")" "==" literal NEWLINE ;
+example_item   = "-" NAME "(" [ literal { "," literal } [ "," ] ] ")" "==" literal ( NEWLINE | given_block ) ;
+given_block    = "given" ":" NEWLINE INDENT given_stub { given_stub } DEDENT ;
+given_stub     = NAME "(" [ literal { "," literal } [ "," ] ] ")" "==" literal NEWLINE ;   (* NAME: an operation *)
 
 (* ---- literals (examples, call arguments) ---- *)
 literal        = [ "-" ] NUMBER | TEXT | "true" | "false" | "nothing"
@@ -162,17 +178,18 @@ primary        = NUMBER | TEXT | "true" | "false" | "nothing" | "result"
 arg            = [ NAME ":" ] expr ;          (* named ⇒ record literal; sema decides, §4.2 *)
 ```
 
-**R-SYN-14** Goal body blocks appear at most once each and in the order `budget`, `call`, `plan`, `check`, `examples`.
-A block out of order or repeated is `VL0101` with a hint naming the expected order.
+**R-SYN-14** Goal body blocks appear at most once each and in the order `effects`, `budget`, `call`, `plan`, `check`,
+`examples` (D-173). A block out of order or repeated is `VL0101` with a hint naming the expected order.
 
 **R-SYN-15** `T??` is `VL0101`. A header naming another language or a version this compiler doesn't support is
 `VL0106 UnsupportedLanguageVersion`, and so is a version written in another form, such as `velme/1`. The only accepted
-header is `language: velme/0.2`; no header means 0.2, recorded in the artifact (INV-8). A `velme/0.1` header is
-`VL0106` with help "Change the header to `language: velme/0.2` and rebuild the lock." (D-160). That migration help applies only to `velme/0.1`; newer or otherwise unsupported versions retain
-the version diagnostic without advice to downgrade.
+header is `language: velme/0.3`; no header means 0.3, recorded in the artifact (INV-8). Every older known header,
+`velme/0.1` and `velme/0.2`, is `VL0106` with help "Change the header to `language: velme/0.3` and rebuild the lock."
+(D-185, the D-160 pattern). That migration help applies only to older known versions; newer or unknown versions
+retain the version diagnostic without advice to downgrade (P-6).
 
 **R-SYN-21** The header's `VERSION` is compared to the compiler's supported versions as text, never decoded as a
-`Number`: `velme/0.20` and `velme/0.2` are different versions even though `0.20 == 0.2` numerically. A version the
+`Number`: `velme/0.30` and `velme/0.3` are different versions even though `0.30 == 0.3` numerically. A version the
 compiler doesn't support is `VL0106` (R-SYN-15).
 
 **R-SYN-23** Domains are named declarations, never inline field, parameter or output constraints (D-151). Examples:
@@ -194,6 +211,47 @@ that syntax is deferred as Q-34. A bare `type X = Text` is not an unchecked alia
 **R-SYN-24** `where` is a keyword everywhere (`VL0101` as a name). `value`, `one`, `of` and `whole` remain legal
 parameter, field and binding names outside their contextual positions (§2.2); `value.value` can read a record field
 named `value`. `is whole` has comparison precedence and cannot chain, just like `is empty`.
+
+**R-SYN-25** The `effects` line is the first line of a goal's body, before `budget` (R-SYN-14): `effects` followed by
+one or more capability names separated by commas, e.g. `effects fetch, write`. `effects` is a keyword; the capability
+names `clock`, `random`, `read`, `fetch` and `write` are contextual and remain legal names elsewhere. An unknown or
+repeated capability name is `VL0310 InvalidEffects` (`language/12` R-GOAL-24).
+
+**R-SYN-26** A `call` block may hold conditional blocks between its bindings (D-180):
+
+```text
+    call:
+        total = Subtotal(order.items)
+        when order.member:
+            price = MemberPrice(total)
+        otherwise:
+            price = ListPrice(total)
+        choose:
+            when total > 500:
+                gift = BigGift(order)
+            when total > 100:
+                gift = SmallGift(order)
+        result = Receipt(price, gift)
+```
+
+A `when` block is one `when <condition>:` arm, optionally followed at the same indentation by an `otherwise:` arm. A
+`choose:` block holds one or more `when` arms and an optional `otherwise:` arm. A condition is a check expression
+(`expr`, `language/13` R-CHK-16). An arm holds bindings, `for` bindings included; blocks don't nest in 0.3, so a
+`when` or `choose` inside an arm is `VL0101`, and so is an `otherwise:` that doesn't follow a `when` arm.
+
+**R-SYN-27** A `for` binding calls a goal once per item of a list (D-181): `result = for c in cities: CityReport(c)`,
+on one line. `for` lines don't nest: the part after `:` is one goal call, so a second `for` there is `VL0101`.
+
+**R-SYN-28** An example item may end in `given:` instead of a newline, opening a block of stubs, one per line (D-178):
+
+```text
+    examples:
+        - FetchWeather("Paris") == "{\"t\": 21}" given:
+            fetch_text("https://api.example.com/v1/weather?city=Paris") == "{\"t\": 21}"
+```
+
+Each stub is `op(literals) == literal`, where `op` names an effect operation (`language/14` §6). `given` is contextual
+and remains a legal name elsewhere. What a stub means is `language/12` R-GOAL-31.
 
 ### 4.1 Precedence (lowest → highest)
 
@@ -245,10 +303,10 @@ outcome on the whole corpus (D-25).
 | AC-SYN-02 | A tab in leading whitespace yields `VL0103` at that line; the rest of the file is still parsed. |
 | AC-SYN-03 | A dedent to a width not on the stack yields `VL0102`. |
 | AC-SYN-04 | `plan: \|` content keeps internal blank lines and `#` characters, strips common indentation, and ends at the first line at or below the `plan` column. |
-| AC-SYN-05 | `goal A(when: Number) -> Number:` yields `VL0104` whose message says the word is coming in a later version. |
+| AC-SYN-05 | `goal A(optional: Number) -> Number:` yields `VL0104` whose message says the word is coming in a later version. |
 | AC-SYN-06 | `"abc` followed by a newline yields `VL0105`; `"\q"` yields `VL0101`. |
 | AC-SYN-07 | A file with three unrelated syntax errors reports all three, in source order, and no cascaded `VL0301`. |
-| AC-SYN-08 | `language: velme/0.2` and no header both compile as 0.2; `language: velme/0.1` yields `VL0106` with help to change the header and rebuild the lock; newer unsupported headers do not receive that migration help (D1). |
+| AC-SYN-08 | `language: velme/0.3` and no header both compile as 0.3; `language: velme/0.1` and `language: velme/0.2` each yield `VL0106` with help to change the header to `velme/0.3` and rebuild the lock; newer unsupported headers do not receive that migration help (P4b). |
 | AC-SYN-09 | `a < b < c` in a check yields `VL0101`; `not a and b` parses as `(not a) and b`; `a or b and c` as `a or (b and c)`. |
 | AC-SYN-10 | `if a then b or c` parses as `if a then (b or c)`; `every x in xs has x > 0 and x < 9` quantifies the whole conjunction. |
 | AC-SYN-11 | A parameter list split across lines inside `( )` parses as if written on one line. |
@@ -257,7 +315,13 @@ outcome on the whole corpus (D-25).
 | AC-SYN-14 | A file with a UTF-8 BOM followed by valid source compiles with no diagnostics; a byte sequence that isn't valid UTF-8 yields `VL0901`. |
 | AC-SYN-15 | A file containing a lone `\r` not followed by `\n` yields `VL0101`; a file using only `\r\n` line endings parses identically to the same source with `\n`. |
 | AC-SYN-16 | A `NUMBER` literal with 29 fractional digits yields `VL0101` ("too many decimal places"); one whose coefficient exceeds `2^96` yields `VL0101` ("too big"). |
-| AC-SYN-17 | `Player??` yields `VL0101`; `language: velme/0.20` yields `VL0106` while `language: velme/0.2` compiles (R-SYN-21, D1). |
+| AC-SYN-17 | `Player??` yields `VL0101`; `language: velme/0.30` yields `VL0106` while `language: velme/0.3` compiles (R-SYN-21, P4b). |
 | AC-SYN-18 | `Player(name: "A", 3)` (mixed named and positional arguments) yields `VL0101`; `sum(1, 2)` in a check parses as a built-in call and `Player(name: "A", jump_height: 3, score: 1)` as a record literal. |
 | AC-SYN-19 | The four R-SYN-23 forms parse, including a multiword Text member and a record condition reading two fields; an inline `age: Number where …` is `VL0101` (D2). Parenthesized multi-line `one of (…)` is rejected with `VL0101` (Q-34, D2). |
 | AC-SYN-20 | `where` as a parameter is `VL0101`; parameters named `value`, `one`, `of`, `whole` and a field accessed as `value.value` are accepted; `x is whole` groups at comparison precedence and `x is whole == true` cannot chain (D2). |
+| AC-SYN-21 | `effects fetch, write` as the first line of a goal body parses; an `effects` line written after `budget` yields `VL0101` with a hint listing the block order (R-SYN-14, R-SYN-25). |
+| AC-SYN-22 | `effects`, `for`, `when`, `choose` and `otherwise` used as a parameter name each yield `VL0101`, not `VL0104`; parameters named `clock`, `random`, `read`, `fetch`, `write` and `given` are accepted (R-SYN-05, R-SYN-25, R-SYN-28). |
+| AC-SYN-23 | The R-SYN-26 example parses, and its AST holds a `when` block with an `otherwise` arm and a `choose` block with two `when` arms, matching the golden file. |
+| AC-SYN-24 | A `when` block inside a `when` arm yields `VL0101`; an `otherwise:` with no `when` arm before it yields `VL0101` (R-SYN-26). |
+| AC-SYN-25 | `reports = for c in cities: CityReport(c)` parses as a `for` binding; `x = for a in xs: for b in ys: F(b)` yields `VL0101` (R-SYN-27). |
+| AC-SYN-26 | The R-SYN-28 example parses with one stub; a stub whose argument is a path instead of a literal yields `VL0101`. |

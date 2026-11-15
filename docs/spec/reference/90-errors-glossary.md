@@ -21,17 +21,17 @@ diagnostic's data.
 
 | Code | Name | Raised in | Meaning | Learner message (sample) | Was |
 |---|---|---|---|---|---|
-| VL0101 | UnexpectedToken | syntax | parser met a token it can't use here, incl. `result` named before a goal's last call binding or used as a call argument (D-62, `language/12` R-GOAL-23) | I didn't expect `{found}` here — I was looking for {expected}. / `result` can only name the last binding. | A001 |
+| VL0101 | UnexpectedToken | syntax | parser met a token it can't use here, incl. `result` named before a goal's last call binding, used as a call argument or in a condition, or bound in an arm of a block with no `otherwise` (D-62, `language/12` R-GOAL-23) | I didn't expect `{found}` here — I was looking for {expected}. / `result` can only name the last binding. / `result` needs an `otherwise:` arm that binds it too. / A condition can't use `result`: the goal hasn't made it yet. | A001 |
 | VL0102 | InconsistentIndentation | syntax | dedent to a width no enclosing block uses | This line's indentation doesn't line up with the lines above it. | A001 |
 | VL0103 | TabIndentation | syntax | tab in leading whitespace (D-19) | Please indent with spaces, not tabs. | A001 |
 | VL0104 | ReservedWord | syntax | reserved future word used (D-24) | `{word}` is coming in a later Velme version — try another name. | — |
 | VL0105 | UnterminatedText | syntax | text literal missing closing quote | This text starts with `"` but never ends. | A001 |
-| VL0106 | UnsupportedLanguageVersion | syntax | header is not exactly `velme/0.2`, including `velme/0.1` | This file is written for `{version}`, but this Velme understands `velme/0.2`. Only for a `velme/0.1` header add help: Change the header to `language: velme/0.2` and rebuild the lock. | — |
+| VL0106 | UnsupportedLanguageVersion | syntax | header is not exactly `velme/0.3`, including `velme/0.2` and `velme/0.1` (D-185) | This file is written for `{version}`, but this Velme understands `velme/0.3`. Only for an older known header (`velme/0.1`, `velme/0.2`) add help: Change the header to `language: velme/0.3` and rebuild the lock. | — |
 | VL0107 | LintWarning | syntax, names/types | warning: naming convention (`language/10` R-SYN-06), bidi control character in text (R-SYN-22), declaration named like a built-in (D-64) (D-69) | `{name}` works, but Velme style writes it `{suggestion}`. | — |
 | VL0201 | UnknownType | names/types | type name not declared | I don't know a type called `{name}`. | A003 |
-| VL0202 | UnknownName | names/types | identifier not in scope | I don't know what `{name}` is here. | — |
-| VL0203 | DuplicateDeclaration | names/types | type/goal/field/parameter declared twice | `{name}` is already defined on line {line}. | — |
-| VL0204 | TypeMismatch | names/types | value's type differs from the expected type, a source literal violates a domain's set/simple constraints or HIR-checked residual condition, or a closed-set comparison names a non-member literal (R-TYP-31–32), including a domain-typed constant inside a record or list literal of a `check` item (D-171), or a list item of a different domain than the list's element | Expected {expected}, but got {found}. Domain non-member: `{value}` isn't a valid `{domain}`: {reason}. | A004 |
+| VL0202 | UnknownName | names/types | identifier not in scope; an effect operation named in a check (`language/13` R-CHK-03) | I don't know what `{name}` is here. (help, for an effect operation: "`now_ms` uses the `clock` effect, and checks never use effects (R-CHK-03)", naming the operation and its capability) | — |
+| VL0203 | DuplicateDeclaration | names/types | type/goal/field/parameter declared twice, or a user type named like a prelude record `OutputFile`, `HttpResponse` or `HttpHeader`, with a rename hint (`language/11` R-TYP-34), or a second `given:` stub for the same operation and arguments in one example ("already given on line N", `language/12` R-GOAL-31) | `{name}` is already defined on line {line}. | — |
+| VL0204 | TypeMismatch | names/types | value's type differs from the expected type, a source literal violates a domain's set/simple constraints or HIR-checked residual condition, or a closed-set comparison names a non-member literal (R-TYP-31–32), including a domain-typed constant inside a record or list literal of a `check` item (D-171), or a list item of a different domain than the list's element; a `when` condition that isn't Boolean (`language/13` R-CHK-16); a conditional binding with no `otherwise` arm, of type `T?`, passed where `T` is expected, with help suggesting `otherwise:` (`language/12` R-GOAL-28); a `given:` stub that doesn't type against its operation (R-GOAL-31); a `for` over a path that isn't a list ("Expected a list, but got {found}"), with help suggesting `otherwise:` for a `List<T>?` bound by a block with no `otherwise` (`language/12` R-GOAL-29) | Expected {expected}, but got {found}. Domain non-member: `{value}` isn't a valid `{domain}`: {reason}. | A004 |
 | VL0205 | UnknownField | names/types | record has no such field | A `{type}` doesn't have a field called `{field}`. | — |
 | VL0206 | InvalidOperandType | names/types | operator applied to unsupported types | `{op}` can't be used with {left} and {right}. | A004 |
 | VL0207 | NullableAccess | names/types | field access on un-narrowed `T?` (D-6) | `{expr}` might be empty — check `is not empty` first. | — |
@@ -43,11 +43,14 @@ diagnostic's data.
 | VL0303 | InvalidCall | calls/graph | call not allowed here (e.g. goal used outside its `call` block, self-call outside `examples`) | `{goal}` can only be used after it's listed in `call:`. | A006 |
 | VL0304 | CallCycle | calls/graph | cycle in the goal call graph, incl. self-call | These goals call each other in a circle: {cycle}. | A005 |
 | VL0305 | BindingUsedBeforeDefinition | calls/graph | binding referenced before its line | `{name}` is used before it's made — move its line up. | — |
-| VL0306 | DuplicateBinding | calls/graph | two bindings share a name, or a binding shadows an input | `{name}` is already used in this goal. | — |
+| VL0306 | DuplicateBinding | calls/graph | two bindings share a name, a binding shadows an input, or a `for` variable reuses an input or binding name (`language/12` R-GOAL-29) | `{name}` is already used in this goal. | — |
 | VL0307 | GoalHasNoBody | calls/graph | goal has neither `plan` nor `result` binding (D-4) | `{goal}` needs a `plan:` that says what it should do. | — |
 | VL0308 | InvalidBudget | calls/graph | `budget` line has an unknown key or unit, a bad (including any `.`, D-78) or repeated value, or a value above the system cap (D-8, `language/12` R-GOAL-20) | `budget` can only make limits smaller — `{key}` can be at most `{cap}`. | — |
+| VL0309 | EffectNotDeclared | calls/graph | a goal's `effects` line lacks an effect one of its `call` children declares (`language/12` R-GOAL-25, D-186) | `{goal}` calls `{child}`, which uses `{effect}` — add `{effect}` to `{goal}`'s `effects` line. | — |
+| VL0310 | InvalidEffects | calls/graph | an unknown or repeated capability name in an `effects` line (R-GOAL-24), or a `given:` stub naming an effect outside the goal's subtree (R-GOAL-31) (D-186) | `{name}` isn't an effect Velme knows. Effects are: clock, random, read, fetch, write. / This example gives `{op}`, but `{goal}` doesn't use `{effect}`. | — |
+| VL0311 | BranchMismatch | calls/graph | the arms of one `when` or `choose` block don't bind the same names (R-GOAL-28, D-186) | Every choice in this block must make the same values — `{name}` is missing from the `{arm}` choice. | — |
 | VL0401 | IRSchemaInvalid | IR/synthesis | the reply is not a `{"body"}` document, or the body fails the IR schema (D-103), or a notation body breaks a `notation-N` rule (`compiler/22` R-SYNTH-54, D-152) | The generated program wasn't in the right shape. | A007 |
-| VL0402 | IRInvalid | IR/synthesis | IR schema-valid but fails validation (names, types, capabilities, `Call`) | The generated program broke a rule: {rule}. | A007 |
+| VL0402 | IRInvalid | IR/synthesis | IR schema-valid but fails validation (names, types, capabilities, `Call`), including an unknown effect `op` (stage 3, D-63) | The generated program broke a rule: {rule}. | A007 |
 | VL0403 | SynthesisFailed | IR/synthesis | no accepted IR after max retries, or `max_calls_per_build` reached; states the cause (`compiler/22` R-SYNTH-31) | Velme couldn't build `{goal}`: {cause} ({count} of {tries} tries). | A008 |
 | VL0404 | ProviderUnavailable | IR/synthesis | provider unreachable, rate-limited, or `--offline` with a goal that isn't fresh in the lock | Velme couldn't reach the AI helper to build `{goal}`. / With `--offline`: `{goal}` needs building, and `--offline` is on. (help: run `velme build` without `--offline`) | — |
 | VL0405 | ProviderNotConfigured | IR/synthesis | no provider/model/API key/external URL configured, an API key or `VELME_EXTERNAL_TOKEN` that can't be one, the Ollama server lacking the model, the provider rejecting the key, or the `external` backend rejecting the token or wanting one (a 401 or 403), or the Anthropic API not knowing the model (a 404), or the provider rejecting a generation request with another `4xx` (`compiler/22` R-SYNTH-07, D-150), or a model outside the user's `allowed_models` (`tooling/40` R-CLI-26) | I can't write `{goal}` because no AI provider is set up. The CLI names what is missing instead: "The {provider} provider needs {an API key, a model or a URL}, and there isn't one." (help: the flag or `{env_var}` to set), "The API key in `{env_var}` can't be used." / "The token in `VELME_EXTERNAL_TOKEN` can't be used." (help: a token is 16 or more visible ASCII characters with no spaces: fix the variable, or unset it), "The Ollama server doesn't have the model `{model}`.", "The Anthropic API doesn't know the model `{model}`.", "The model `{model}` isn't in your allowed models." (help: you allow {list}; pick one with `--model` or `VELME_MODEL`); a rejected key: "I can't write `{goal}` because the API key was rejected."; a rejected token: "I can't write `{goal}` because the external backend rejected the token." (help: check the token in `VELME_EXTERNAL_TOKEN`, or unset it if the backend needs none); a 401 or 403 with no token sent: "I can't write `{goal}` because the external backend wants a token." (help: set `VELME_EXTERNAL_TOKEN` to the token the backend expects); a rejected request: "I can't write `{goal}` because the provider rejected the request (HTTP {status})." (help: check that the model takes this kind of request, or choose another model with `--model`; note: `The provider said: "{message}"`, the API's own message with the key taken out, cleaned and bounded, when it gave one), or "I can't write `{goal}` because the provider rejected the request." when no status is known (a script's `rejected`) | — |
@@ -59,22 +62,31 @@ diagnostic's data.
 | VL0502 | ExampleFailed | checks | an `examples:` item produced a different value | For {given}, `{goal}` gave {got} but the example expects {expected}. | A009 |
 | VL0503 | VerificationFailed | checks | candidate IR failed checks/examples during build (per-attempt; final is VL0403, except a compiler-built wired goal that fails its own examples or checks, whose final code is VL0503) | The generated program didn't pass `{check}` for {input}. | A009 |
 | VL0504 | OutputOutsideDomain | checks | a goal output is outside its declared domain, deeply, before its own checks; a condition value error counts as non-membership, budget failures keep their code (R-RUN-26) | `{goal}` returned a value outside `{domain}` at `{path}`: {reason}. | — |
+| VL0505 | EffectNotGiven | checks | an example performs an effect that no `given:` stub answers, `now_ms` and `fresh_seed` included (`language/12` R-GOAL-31, D-186); in a build it is a failed attempt, wrapped in `VL0503` and retried, and two attempts in a row missing the same call end the goal with `VL0403` naming `VL0505` and the call (`compiler/22` R-SYNTH-72); under `velme test` against a lock it is reported itself | This example doesn't say what `{call}` gives. Add `given:` with `{call} == …`. | — |
 | VL0601 | BudgetExceeded | runtime | fuel exhausted (deterministic, D-10); a domain predicate out of budget while values are generated or probed, alone or past the totals of R-SYNTH-67 (D-167) | `{goal}` took too many steps and was stopped. For a domain: Checking whether a value is a `{domain}` took too many steps. | A010 |
-| VL0602 | ArithmeticError | runtime | divide by zero, overflow, non-integer or out-of-range integer argument (D-22, D-36) | `{goal}` tried to {op}, which has no answer. | — |
-| VL0603 | Timeout | runtime | wall-clock watchdog fired (non-reproducible, D-10) | `{goal}` ran too long and was stopped. | A011 |
+| VL0602 | ArithmeticError | runtime | divide by zero, overflow, non-integer or out-of-range integer argument, `split` by an empty separator (D-22, D-36, `language/14` R-BLT-16) | `{goal}` tried to {op}, which has no answer. | — |
+| VL0603 | Timeout | runtime | wall-clock watchdog fired (non-reproducible, D-10); time spent waiting on effects is excluded | `{goal}` ran too long and was stopped. | A011 |
 | VL0604 | MemoryLimitExceeded | runtime | memory limit reached | `{goal}` needed more memory than it's allowed. | A012 |
-| VL0605 | CallLimitExceeded | runtime | `max_goal_calls` or `max_call_depth` exceeded | Too many goals were called while running `{goal}`. (`max_goal_calls`) / Goals call each other too deeply while running `{goal}`. (`max_call_depth`) | A010 |
+| VL0605 | CallLimitExceeded | runtime | `max_goal_calls`, a goal's `calls=` or `max_call_depth` exceeded, found statically by `velme check` (for `max_goal_calls` and `calls=`, a subtree with no `for`, counting each gate block's most expensive arm); a subtree with a `for` is metered at run time, and crossing that is `VL0611` (D-181, D-187) | Too many goals were called while running `{goal}`. (`max_goal_calls`) / Goals call each other too deeply while running `{goal}`. (`max_call_depth`) | A010 |
 | VL0606 | SizeLimitExceeded | runtime | list size or output size cap exceeded | `{goal}` made a list or answer that's too big. | A010 |
 | VL0607 | InternalError | any | invariant violated inside Velme (a bug), including generated/example input membership failure (R-RUN-28); or, under `--backend wasm`, a leaf goal the WASM backend can't run (R-SBX-02, R-SBX-16, D-117, D-121) | Something went wrong inside Velme. Please report it: {report_url}. A decline, which is not a bug, has its own message and no report link (D-123): The WASM backend can't run `{goal}` yet. Note: the backend has no code for {why}; run it without `--backend wasm`. | — |
+| VL0608 | EffectFailed | runtime | an effect failed for a reason outside the program: a transport failure that survived the retries (DNS, TLS, connection, timeout, too many redirects, a body or headers past their cap, a body that isn't UTF-8), a `fetch_text` final status other than 2xx, 404 or 410, or a `read` of a file that isn't regular (a FIFO, device or socket); a `list_files` of a missing or non-directory `dir` (`language/14` §6); a `read_text` file past `read_max_bytes`, the reason naming it with help to raise it (`runtime/30` R-RUN-32); a commit's temporary write or rename that fails, naming the path (`runtime/30` R-RUN-34) (D-177, D-186) | `{goal}` couldn't {action} `{target}`: {reason}. | — |
+| VL0609 | EffectLimitExceeded | runtime | `fetch_max_wait` ran out (timing, not a monotone verdict; `runtime/30` R-RUN-32); the run counters of `[effects.limits]` report `VL0611` (D-175, D-186, D-187) | This run spent more than {cap} fetching (depends on network speed). (help: raise `fetch_max_wait` in `[effects.limits]`, up to {ceiling}; values in human units) | — |
+| VL0610 | NestingTooDeep | runtime | local recursion deeper than `max_recursion_depth` = 256 frames, or a scratch-stack push past `SCRATCH_STACK_BYTES`; on WASM, `velme_reason` 5 and 6 (D-182, D-184, D-186) | `{goal}`'s code called itself too deeply (more than {cap} levels). / `{goal}`'s code nested too deeply: its lists inside lists needed more than {cap} of working space at once. | — |
+| VL0611 | RunLimitExceeded | runtime | a run-time-metered whole-run cap was crossed: `max_goal_calls` or a goal's `calls=` in a subtree with a `for`, `max_run_fuel`, `max_run_output_bytes`, or a run counter of `[effects.limits]` (`read_max_ops`, `fetch_max_ops`, `write_max_files`, `write_max_bytes`); one code for all, since which cap a run reaches first depends on timing, and the key reached first goes only in the trace's `stopped_by` and `-v` output (`runtime/30` R-RUN-31); outranks every other failure (D-181, D-186, D-187, D-188) | This run went past a whole-run limit and was stopped. (help: the limits are `max_goal_calls` = 10 000 invocations, `max_run_fuel` = 5 × 10⁹ steps, `max_run_output_bytes` = 256 MiB of results, and the project's `read_max_ops`, `fetch_max_ops`, `write_max_files` and `write_max_bytes`, or a goal's `budget calls=`; the four run counters can be raised in `[effects.limits]` up to their ceilings, and a goal's `budget calls=` up to the system cap) | — |
+| VL0612 | WriteConflict | runtime | two different texts staged for one path; nothing is written (D-174, D-186) | Two goals saved different text to `{path}`, so nothing was saved. | — |
 | VL0701 | ArtifactUnavailable | artifacts | referenced artifact missing from store | The built version of `{goal}` is missing — run `velme build`. | A013 |
 | VL0702 | LockStale | artifacts | lock entry missing or changed, or a locked artifact that no longer passes its examples (`--locked`, `run`, `test`, `artifact`) | `{goal}` changed since it was last built — run `velme build`. A goal with no entry: `{goal}` has no verified build in `velme.lock` — run `velme build`. A goal that fails re-verification: `{goal}` no longer passes its examples — run `velme build`. | — |
 | VL0703 | ArtifactCorrupt | artifacts | artifact bytes don't match their hash, are longer than any artifact, or aren't the canonical JSON the store writes (`runtime/32` R-ART-10) | The built version of `{goal}` was changed or damaged. | — |
-| VL0801 | CapabilityDenied | capabilities | IR or module requests an ungranted capability/host function | `{goal}` tried to use `{capability}`, which goals aren't allowed to use. | A014 |
+| VL0801 | CapabilityDenied | capabilities | IR or module requests an ungranted capability/host function: an IR `effect` node whose capability the goal's `effects` doesn't declare (validation stage 5), or a WASM effect import the IR's `effects` doesn't declare (D-173, D-184) | `{goal}` tried to use `{capability}`, which goals aren't allowed to use. | A014 |
+| VL0802 | EffectNotAllowed | capabilities | before the entry goal runs, its transitive effect set isn't within the effective grant (the project grant narrowed by the user's approval), or a run whose subtree declares `fetch` is under `--offline`; no goal runs (D-173, D-186) | This project doesn't let goals use `{effect}`. / Run `velme allow` to let this project use: {list}. / `{effect}` can't be used with `--offline`. | — |
+| VL0803 | EffectOutOfScope | capabilities | an operation's path or host is outside the grant or refused by the fixed floor; deterministic, since it depends only on the arguments (D-175, D-186) | `{goal}` tried to {action} `{target}`, which this project doesn't allow. | — |
 | VL0901 | FileError | CLI/IO | source/config/input file unreadable (a user-level config or `external_ca_file` included), or on a path that isn't UTF-8; `velme.lock` unreadable, malformed, of another format or not a regular file; a stored artifact that isn't a regular file, or a `.velme` directory that is a symbolic link (`runtime/32` R-ART-09); a replay fixture or `replay.json` that is a link, not a regular file, too large or unreadable (`compiler/22` R-SYNTH-43) | I couldn't open `{path}`. | — |
-| VL0902 | InvalidInput | CLI/IO | input JSON fails base shape or deep domain membership (R-RUN-28), or config doesn't match expected shape (D-23), including an unsupported `project.language` (R-CLI-29); only `velme/0.1` gets help to change the setting to `velme/0.2` and rebuild the lock; a config file with bad TOML, an unknown key, a wrong type or an out-of-range value, or a service URL or `external_url`/`ollama_url` in a project's `velme.toml` (D-105); an invalid flag, `--build` with `--locked`, a provider flag without `--build`, or an unknown `--backend` value (D-108, D-117); an `external` URL that is plain `http` to a host other than `localhost`, 127.0.0.0/8 or `[::1]`, has another scheme or user information, or does not parse (D-101) | Input `{name}` should be {expected}, but got {found}. / Input `{path}` is outside `{domain}`: {reason}. / `{key}` in `{file}` should be {expected}, but got {found}. / `{flag}` can't be used here: {reason}. / Input `{name}` isn't valid JSON. / The input isn't valid JSON. / The input is too big. / The input should be a record with one field per input, but got {found}. / `{goal}` has no input called `{name}`. | — |
+| VL0902 | InvalidInput | CLI/IO | input JSON fails base shape or deep domain membership (R-RUN-28), or config doesn't match expected shape (D-23), including an unsupported `project.language` (R-CLI-29); only an older known version (`velme/0.1`, `velme/0.2`) gets help to change the setting to `velme/0.3` and rebuild the lock; a bad `[effects]`, `[effects.limits]`, `[effects.options]` or `[effects.record]` value: a wrong type, an unknown key or option, a value above its ceiling or below its floor (`fetch_retries` takes 0..5; every other limit is at least 1 byte or 1 ms after conversion), or a limit string with no unit or an unknown one, whose help lists the units (D-175); a config file with bad TOML, an unknown key, a wrong type or an out-of-range value, or a service URL or `external_url`/`ollama_url` in a project's `velme.toml` (D-105); an invalid flag, `--build` with `--locked`, a provider flag without `--build`, or an unknown `--backend` value (D-108, D-117); an `external` URL that is plain `http` to a host other than `localhost`, 127.0.0.0/8 or `[::1]`, has another scheme or user information, or does not parse (D-101) | Input `{name}` should be {expected}, but got {found}. / Input `{path}` is outside `{domain}`: {reason}. / `{key}` in `{file}` should be {expected}, but got {found}. / `{flag}` can't be used here: {reason}. / Input `{name}` isn't valid JSON. / The input isn't valid JSON. / The input is too big. / The input should be a record with one field per input, but got {found}. / `{goal}` has no input called `{name}`. | — |
 | VL0903 | GoalNotFound | CLI/IO | `--goal` names no goal in the file | There's no goal called `{name}`. Did you mean `{suggestion}`? | — |
+| VL0904 | ReplayUnavailable | CLI/IO | `--replay` given a record of another `execution_id` or format, or one whose `read`/`fetch` payloads aren't all `full`; with `--live`, a re-read payload whose digest changed, naming the first (D-179, D-186) | This record can't be replayed: {reason}. | — |
 
-Severity: all codes above are errors in v0.1 except `VL0107`, the one warning (D-69). Further warnings
+Severity: all codes above are errors except `VL0107`, the one warning (D-69). Further warnings
 use the same groups with names ending in `Warning`.
 
 ## 3. Runtime result and failure kinds
@@ -92,10 +104,17 @@ Each goal invocation ends in exactly one outcome (`runtime/30` §5):
 | `MemoryLimitExceeded` | VL0604 | yes (limit is deterministic on each backend) |
 | `Timeout` | VL0603 | **no** (D-10) |
 | `CapabilityDenied` | VL0801 | yes |
+| `EffectFailed` | VL0608 | no (environment) |
+| `EffectLimitExceeded` | VL0609 | no (timing, `fetch_max_wait`) |
+| `NestingTooDeep` | VL0610 | yes |
+| `RunLimitExceeded` | VL0611 | yes (which cap was reached first is not, so it isn't part of the outcome) |
+| `WriteConflict` | VL0612 | yes |
+| `EffectOutOfScope` | VL0803 | yes at staging. A link or DNS refusal at an operation is recorded as an effect failure, and one at commit depends on the file system |
 | `Unavailable` | VL0701 / VL0404 | no (environment) |
 | `ChildFailed(binding, kind)` | child's code | as child (D-9) |
 
-Original `Failure(error)` and `ValidationFailed` map to the specific kinds above.
+Original `Failure(error)` and `ValidationFailed` map to the specific kinds above. A `VL0611` ends the whole run and
+outranks every other failure, whichever cap was crossed (D-181, D-187); `VL0612` fails a run whose goals all succeeded (D-174).
 
 **R-ERR-04** Domain membership diagnostics name the domain and first deep value path; predicate value errors
 are retained as causes of `VL0902`/`VL0504`, and of `VL0204` for a source literal (R-TYP-31). Declaration failures give the invalid-declaration reason (`VL0209`);
@@ -111,9 +130,12 @@ retaining `VL0504` as its cause; final synthesis exhaustion remains `VL0403`, an
 | Word | Status |
 |---|---|
 | `language type goal call plan check examples budget result nothing true false and or not is empty every some in has if then` | v0.1 keywords |
-| `pure effects when choose otherwise import module fallback retry optional assume sample for` | reserved (D-24, D-87) → `VL0104` |
+| `where` | keyword since 0.2 (`language/10` R-SYN-24) |
+| `effects for when choose otherwise` | keywords since 0.3, formerly reserved (D-185) → `VL0101` as a name |
+| `pure import module fallback retry optional assume sample` | reserved (D-24, D-87) → `VL0104` |
 
-Exact lexical rules (which words are contextual) are owned by `language/10`.
+Exact lexical rules (which words are contextual: `value`, `one of`, `whole`, `given` and the capability names) are
+owned by `language/10`.
 
 ## 5. Component names
 
@@ -128,18 +150,40 @@ Exact lexical rules (which words are contextual) are owned by `language/10`.
 
 | Term | Meaning |
 |---|---|
-| **goal** | a typed, named unit of behaviour: signature + optional `call`, `plan`, `check`, `examples`, `budget` |
+| **goal** | a typed, named unit of behaviour: signature + optional `effects`, `budget`, `call`, `plan`, `check`, `examples` |
 | **leaf goal** | goal with no `call` block; its whole body is synthesized IR |
 | **composite goal** | goal with a `call` block; the DAG is compiled, the tail is synthesized (D-5) |
 | **wired goal** | composite goal whose `call` block binds `result`; no synthesis (D-4) |
 | **tail** | the synthesized IR expression computing a composite goal's output from inputs and bindings |
-| **binding** | a name bound to a call's result in a `call` block |
+| **binding** | a name bound to a call's result in a `call` block; for a `for` binding, the list of its calls' results |
+| **`for` binding** | a binding that calls a goal once per item of a list, the iterations running concurrently in one wave (D-181) |
+| **conditional block** | a `when`/`otherwise` or `choose` block in a `call` block, which picks one arm by its source conditions (D-180) |
+| **arm** | one `when` or `otherwise` branch of a conditional block; the bindings of an arm not taken are not calls, and the block's `gate` trace entry lists them as `not_taken` (D-189) |
+| **gate** | a conditional block's condition, evaluated at run time on the parent's budget; traced as a `gate` entry with each condition evaluated and its value, and the index of the arm taken (`runtime/30` R-RUN-29, D-189) |
 | **call DAG** | dependency graph of a goal's bindings; acyclic by construction (INV-6) |
 | **wave** | set of bindings whose dependencies are all complete; run concurrently |
 | **plan** | natural-language intent; input to synthesis, documentation for wired goals |
 | **check** | deterministic assertion over inputs, bindings and `result` (INV-2) |
 | **example** | an equality between a call of the goal on literals and an expected value (D-7) |
-| **narrowing** | refining `T?` to `T` after `is not empty` in a check (D-6) |
+| **narrowing** | refining `T?` to `T` after `is not empty` in a check or a condition (D-6) |
+| **effect** | a goal's use of the world beyond its inputs (the clock, a fresh seed, files, HTTPS, saved files), declared with `effects`, granted by the project and performed only at run time (INV-4, D-173) |
+| **capability** | one of the effect kinds `clock`, `random`, `read`, `fetch`, `write`, each with a closed set of operations (`language/14` §6) |
+| **effect operation** | an operation of a capability, such as `fetch_text(url)`; an IR `effect` node, never callable from checks |
+| **grant** | the `[effects]` table of `velme.toml`: what each capability may reach (directories, hosts); with `[effects.limits]` and `[effects.options]`, effect config, which may widen reach but never change meaning (D-175) |
+| **approval** | the user's record, made by `velme allow` in the user-level `approvals.toml`, of a project's grant hash; needed for `fetch`, `write` and a `read` grant with an absolute entry; `--allow-effects` approves one run |
+| **effective grant** | the project grant narrowed by the user's approval; the entry goal's effect set must fit it (`VL0802`) |
+| **fixed floor** | the effect rules no config changes: protected files never written, link-local and metadata addresses refused, no `..`, plain `http` only to a granted loopback port, path and URL length caps, fixed semantics |
+| **prelude type** | a record type always visible with no declaration: `OutputFile`, `HttpResponse`, `HttpHeader` (`language/11` R-TYP-34) |
+| **staged write** | an `OutputFile` found in the output of a goal that declares `write`, saved only after the whole run succeeds (D-174) |
+| **`given` stub** | a line `op(literals) == literal` under an example's `given:`, stating an effect's result for verification (D-178) |
+| **run seed** | one run's seed, from `--seed` or the operating system, recorded; `fresh_seed()` derives from it |
+| **invocation path** | a JSON array from the run's root goal (`[]` for the root) to one goal invocation: each step a binding name, followed by its index as a number for a `for` iteration, e.g. `["reports", 2, "weather"]`; a gate arm adds no step; with the ordinal, it identifies each effect event (`runtime/30` R-RUN-05) |
+| **ordinal** | the count of effect operations within one invocation, from 0, a failing one included |
+| **effect handler** | the `EffectHandler` trait in `velme-builtins`: real, stub, generated or replay; one handler serves both backends |
+| **run record** | a `velme-run/1` file written by `--record` and re-executed by `--replay` (D-179) |
+| **local function** | a function inside one goal's IR (`letfn`, called by `apply`) that may recurse; fuel-metered, at most 256 frames deep, never calls goals (D-182) |
+| **scratch stack** | the last-in, first-out working space of collection nodes: a frame of 64 + 24 × n bytes per open node, at most `SCRATCH_STACK_BYTES` = 16 MiB per invocation, outside `max_memory` (D-182) |
+| **monotone verdict** | a run-wide counter's cap failure, deterministic despite concurrency because a partial run starts only invocations the complete run also starts and the counter only grows (D-181) |
 | **IR** | Velme intermediate representation; typed JSON the LLM emits and the validator accepts (INV-1) |
 | **artifact** | immutable, content-addressed accepted IR plus manifest (INV-8) |
 | **manifest** | artifact metadata: versions, fingerprints, provider/model, verification record |
@@ -153,7 +197,7 @@ Exact lexical rules (which words are contextual) are owned by `language/10`.
 | **budget** | per-goal resource limits; `budget` lines only tighten system caps (D-8) |
 | **fuel** | deterministic step counter; exhaustion is `BudgetExceeded` |
 | **epoch** | Wasmtime's coarse interruption tick driving the wall-clock watchdog |
-| **host function** | function the runtime exposes to WASM modules; allowlisted (INV-4) |
+| **host function** | function the runtime exposes to WASM modules; allowlisted, the effect imports included (INV-4) |
 | **reference interpreter** | `velme-interp`; defines execution semantics (P-4) |
 | **differential test** | same IR + inputs on interpreter and WASM, results must match |
 | **golden test** | snapshot of a deterministic output (AST, diagnostics, IR, trace) |
@@ -167,5 +211,5 @@ Exact lexical rules (which words are contextual) are owned by `language/10`.
 | AC-ERR-03 | Every rendered diagnostic ends its first line with `[VLnnnn]` and its `--json` form carries the same code. |
 | AC-ERR-04 | Invalid declarations render `VL0209` with the precise reason and scarce domains render `VL0210` with `n/64`, using identical codes in human and JSON output (R-ERR-04). Tested by D2 (`VL0209`) and D5 (`VL0210`). |
 | AC-ERR-05 | Deep input/output failures render `VL0902`/`VL0504` with domain, path and value-error cause; predicate budget errors are not relabelled, and synthesis preserves membership failure as verification feedback (R-ERR-04). Tested by D4. |
-| AC-ERR-06 | A `velme/0.1` header renders existing `VL0106` and help to use `language: velme/0.2` and rebuild the lock; newer unsupported headers receive no downgrade advice. Config `project.language` uses `VL0902` and the same migration wording for the setting (R-SYN-15, R-CLI-29). Tested by D1. |
+| AC-ERR-06 | A `velme/0.1` or `velme/0.2` header renders existing `VL0106` and help to use `language: velme/0.3` and rebuild the lock; newer unsupported headers receive no downgrade advice. Config `project.language` uses `VL0902` and the same migration wording for the setting (R-SYN-15, R-CLI-29). Tested by P4b. |
 | AC-ERR-07 | A source domain non-member uses "`{value}` isn't a valid `{domain}`: {reason}."; a base-typed argument from goal `X` expected as `Age` adds "declare `X`'s output as `Age`" in human/JSON help (R-ERR-04, R-TYP-31). Tested by D2. |
