@@ -1,6 +1,6 @@
 # 50 — Roadmap, MVP Scope & Success Criteria
 
-**Status:** v0.2 · **Area:** RDM
+**Status:** v0.3 · **Area:** RDM
 **Read when:** deciding what to build next, whether something is in the MVP, or what "done" means for v0.1.
 **Depends on:** [SPEC](../SPEC.md), [51-testing-quality](51-testing-quality.md), all language/compiler/runtime specs (each owns its `AC-*`)
 
@@ -14,6 +14,10 @@ branch, `mN-verified` tag; D-66). This file is the stable definition both follow
 **R-RDM-02** Each phase ends at a Stop & Verify Gate with its exit criteria green and its `AC-*` ids covered by
 tests (R-QA-01), before the next phase starts. Every `AC-*` id in the spec is owned by exactly one phase's exit criteria
 in §2 (a criterion split across backends names each part); the coverage audit (`delivery/51` §5) uses that ownership.
+Criteria added after the MVP name their phase instead: in their own row ("Tested by D4"), or, for the criteria RFC 0002
+adds for 0.3 (AC-SYN-21+, AC-GOAL-19+, AC-TYP-33, AC-CHK-17, AC-BLT-20+, AC-IR-22+, AC-SYNTH-74+, AC-RUN-18+,
+AC-SBX-10+, AC-ART-17+, AC-SEC-10+, AC-CLI-31+), phase P4 of `docs/plan`, never the M-phase whose `AC-X-*` the id would
+otherwise match.
 **R-RDM-03** Every phase is testable without the phases after it: before M5 there is no LLM — IR is hand-written in
 fixtures, installed into the store and `velme.lock` by a `velme-test-support` helper (D-16), so `velme run` works from
 M3; before M7 the interpreter is the only backend.
@@ -59,10 +63,11 @@ Leaf execution comes before the DAG runtime (F-15, D-16).
 
 | Excluded | Status | Note |
 |---|---|---|
-| Recursion (self or mutual) | Future | rejected `VL0304` |
-| Loops, `when`/`choose` conditional calls | Future | keywords reserved (D-24) |
-| Networking, filesystem, databases inside goals | Future | INV-4 |
-| User-defined effects | Future | `effects` reserved |
+| Recursion between goals (self or mutual) | rejected (RFC 0002) | rejected `VL0304` (R-GOAL-11); recursion inside a goal (`letfn`) came in 0.3 (D-182) |
+| Loops, `when`/`choose` conditional calls | 0.3 | RFC 0002 (D-180, D-181) |
+| Reading files, HTTPS GET and saving files inside goals | 0.3 | declared and granted effects, RFC 0002 (INV-4, D-173, D-174) |
+| Databases, other HTTP methods, processes, secrets inside goals | Future | Q-36, Q-37 |
+| User-defined effects | Future | 0.3 has five built-in capabilities (D-173) |
 | Automatic production hot swap | Future | Coach, `runtime/32` |
 | Multiple LLM agents, fine-tuning | Future | provider trait allows later |
 | Package ecosystem, modules/imports | Future | D-18 single file; design: Q-16 |
@@ -123,7 +128,7 @@ goal Main(x: Number) -> Number:
 | Tree-sitter grammar, LSP, VS Code extension | D-25 corpus parity |
 | Further providers, provider routing | trait already neutral |
 | Component Model + WIT, typed cross-goal components | v0.2+ |
-| Conditional calls, effects, modules | each through an RFC (`delivery/52`) |
+| Modules | through an RFC (`delivery/52`); conditional calls and effects came in 0.3 (RFC 0002) |
 | Remote artifact store (Redis + object storage + PostgreSQL), Velme Cloud | separate private repos |
 | User-level `allowed_providers`, restricting which configured providers a project may choose | Q-28, closed for v0.1 without it (D-127) |
 | `--offline` rebuilding a wired goal whose children are all fresh | Q-29, a later relaxation; `VL0404` in v0.1 (D-128) |

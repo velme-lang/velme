@@ -138,3 +138,34 @@ fn ac_qa_03_audit_counts_an_ignored_test_only_in_a_gate_perf_file() {
     );
     assert!(!report.passes(false));
 }
+
+/// D-139's spec-first exception: a pending criterion may stay uncovered under strict.
+#[test]
+fn ac_qa_03_audit_lets_a_pending_criterion_stay_uncovered() {
+    let dir = common::fresh_dir("ac_audit_pending").expect("fresh dir");
+    common::write(&dir, "docs/spec/x.md", SPEC_TABLE).expect("write fixture");
+    common::write(&dir, "crates/a/src/lib.rs", &test_fn("xyz_01_a")).expect("write fixture");
+    common::write(&dir, "xtask/ac-pending.txt", "# comment\nAC-XYZ-02 P9z  # later\n").expect("write fixture");
+    let report = ac_audit::audit(&dir).expect("audit");
+    assert_eq!(report.pending.iter().collect::<Vec<_>>(), ["AC-XYZ-02"]);
+    assert!(report.uncovered_not_pending().is_empty());
+    assert!(report.passes(true));
+}
+
+/// A pending criterion that has a test, or that no table defines, fails until its line is removed.
+#[test]
+fn ac_qa_03_audit_fails_on_a_stale_pending_line() {
+    let dir = common::fresh_dir("ac_audit_pending_stale").expect("fresh dir");
+    common::write(&dir, "docs/spec/x.md", SPEC_TABLE).expect("write fixture");
+    common::write(
+        &dir,
+        "crates/a/src/lib.rs",
+        &(test_fn("xyz_01_a") + &test_fn("xyz_02_b")),
+    )
+    .expect("write fixture");
+    common::write(&dir, "xtask/ac-pending.txt", "AC-XYZ-02 P9z\nAC-XYZ-07 P9z\n").expect("write fixture");
+    let report = ac_audit::audit(&dir).expect("audit");
+    assert_eq!(report.pending_covered.iter().collect::<Vec<_>>(), ["AC-XYZ-02"]);
+    assert_eq!(report.pending_unknown.iter().collect::<Vec<_>>(), ["AC-XYZ-07"]);
+    assert!(!report.passes(false));
+}

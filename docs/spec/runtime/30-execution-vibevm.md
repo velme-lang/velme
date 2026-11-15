@@ -1,13 +1,14 @@
 # 30 — Execution: VibeVM & Reference Interpreter
 
-**Status:** v0.2 · **Area:** RUN
-**Read when:** working on the interpreter, the composite-goal scheduler, budgets, failure handling, determinism, traces or `velme explain`.
+**Status:** v0.3 · **Area:** RUN
+**Read when:** working on the interpreter, the composite-goal scheduler, budgets, failure handling, determinism, traces, effects at run time, recording and replay, or `velme explain`.
 **Depends on:** [SPEC](../SPEC.md), [compiler/21](../compiler/21-ir.md), [language/12](../language/12-goals-calls.md), [language/13](../language/13-check-dsl.md), [32-artifacts-cache](32-artifacts-cache.md)
 
 ## 1. Purpose & boundaries
 
 VibeVM runs verified IR artifacts: it plans a composite goal's calls as a DAG, runs independent calls concurrently,
-enforces budgets, evaluates checks and records a deterministic trace. The **reference interpreter** in `velme-interp`
+enforces budgets, evaluates checks, performs the effects a goal declares through one handler, commits the files a run
+saves, and records a deterministic trace. The **reference interpreter** in `velme-interp`
 defines what IR means (P-4); the WASM backend ([31](31-wasm-sandbox.md)) must agree with it (INV-3). Artifact
 identity and loading are in [32](32-artifacts-cache.md).
 
@@ -17,12 +18,13 @@ identity and loading are in [32](32-artifacts-cache.md).
 |---|---|---|
 | GoalRegistry | goal id → signature, kind, artifact hash (from `velme.lock`), dependencies (hashes are held by the manifest, 32 §3) | `velme-runtime` |
 | ArtifactStore | load + re-validate artifacts by hash (32) | `velme-runtime` |
-| CallPlanner | per composite goal: binding DAG → waves (static, from HIR/IR `args`) | `velme-runtime` |
+| CallPlanner | per composite goal: binding DAG → waves (static, from HIR/IR `args` and conditions; gates and `for`, R-RUN-29–30) | `velme-runtime` |
 | Scheduler | runs ready bindings on a bounded worker pool; applies D-9 on failure | `velme-runtime` |
+| EffectHandler | performs, stubs, generates or replays an effect operation; checks the grant and the effect limits; records the event (R-RUN-05, D-184) | trait in `velme-builtins` (D-114); handlers in `velme-runtime` |
 | Executor | evaluates one goal body: interpreter (default) or WASM (M7) | `velme-interp`, `velme-wasm` |
 | CheckRunner | evaluates lowered checks and examples on every run (D-20), always on the reference interpreter (D-80) | `velme-check` |
-| BudgetManager | static call/depth limits, per-invocation fuel/memory/size, wall-clock watchdog | `velme-runtime` |
-| Trace | ordered execution record; source of `velme trace`, debugging and telemetry | `velme-runtime` |
+| BudgetManager | static call/depth limits, per-invocation fuel/memory/size/recursion/scratch stack, run counters (R-RUN-31), wall-clock watchdog | `velme-runtime` |
+| Trace | ordered execution record; source of `velme trace`, `--record`, debugging and telemetry | `velme-runtime` |
 
 ## 3. Interpreter semantics (reference)
 
@@ -61,10 +63,24 @@ The additional membership traversal cost is part of this same cost model (R-RUN-
 |---|---|---|
 | `DOMAIN_VISIT_FUEL` | 1 | each visited type/value pair, including domain/base and container wrappers |
 
-**R-RUN-05** No I/O, clock, randomness or global state is reachable from the interpreter (INV-4); `random` is a pure
-builtin of its arguments (D-22).
-**R-RUN-25** Validated IR never fails for lack of stack, on any backend: its recursion is statically bounded.
-Evaluation nests at most one level per expression level — `compiler/21` §7's 128 for a goal body; for a lowered check
+**R-RUN-05** No I/O, clock, randomness or global state is reachable from the interpreter except through an `effect`
+node (`compiler/21` R-IR-28), which the validator admits only for an operation of a capability the goal declares
+(INV-4). The interpreter performs it only by calling the `EffectHandler` the runtime passes in, with the invocation
+path, the ordinal, the operation and its arguments; the trait and its value types live in `velme-builtins` (D-114),
+and the real, stub, generated and replay handlers in `velme-runtime` (D-173, D-184). The **invocation path** `P` is a
+JSON array from the run's root goal (`[]` for the root): each step is a binding name, and a `for` iteration adds its
+index as a number after it, e.g. `["reports", 2, "weather"]`; a gate arm adds no step, since only one arm runs and binding
+names are otherwise unique in the goal (`language/12` R-GOAL-10, R-GOAL-28, `VL0306`). The **ordinal** `k` counts every effect operation of one invocation from 0, a failing
+one included. The same `P` and `k` key records and `effect` events; stubs answer by operation and arguments instead
+(`language/12` R-GOAL-31). `now_ms()` is read once per run, and every call in the run returns that value.
+`fresh_seed()` is the first 8 bytes of the BLAKE3 of the canonical `{"n": k, "path": P, "run_seed": S}`, read as a
+little-endian u64 and shifted right by 1, `S` being the run seed (`--seed N` or the operating system's RNG, and recorded), so
+concurrent goals get distinct seeds and no result depends on scheduling (INV-3). `random` stays a pure builtin of its
+arguments (D-22).
+**R-RUN-25** Validated IR never fails for lack of stack, on any backend: its nesting is bounded, statically for the
+expression levels below and at run time for local recursion (`max_recursion_depth`, R-RUN-35), which adds at most
+256 × 64 levels (256 frames, each a function body of at most 64 levels, `compiler/21` R-IR-31) on top of the figure
+below. Evaluation nests at most one level per expression level — `compiler/21` §7's 128 for a goal body; for a lowered check
 or example, the one source line it comes from, within `language/10` D-71's 32 levels of nesting and 256 chained
 operators, times the few nodes a surface form lowers to (`language/13` R-CHK-11). Validating, comparing, rendering,
 encoding and dropping a value, and the validator's walk over its type, nest one level per level of the value. An
@@ -74,28 +90,74 @@ R-TYP-18) and 512 `MAX_JSON_DEPTH`, which bounds the stored IR document, so a li
 spells (the artifact holding it adds one level, `runtime/32` R-ART-10). A goal body adds at most `MAX_NODES` / 2 = 5 000
 levels to that, since each level takes a node and one under it; the most it can reach is 3 331 levels by `map`
 (`(MAX_NODES − 5) / 3`: a `let`, the first binding, three nodes per level and a use) on top of a literal nearly 512
-deep. A goal's output nests no deeper than its declared type. The CLI runs every command on a thread with a 64 MiB
-stack, which a test at that deepest value checks (a debug build needs between 4 and 8 MiB); the M4 worker pool and the
-M7 WASM backend (31 §3) must size their stacks for max(T, 512) + 5 000 value levels, or walk values iteratively.
+deep. A goal's output nests no deeper than its declared type. `decode` walks the members it skips iteratively, so
+unknown JSON nests no stack (`language/14` R-BLT-13–16). The CLI runs every command on a thread with a 64 MiB
+stack, which a test at that deepest value checks (a debug build needs between 4 and 8 MiB), and a second test at the
+deepest local recursion (256 frames of 64-level bodies); the M4 worker pool and the
+M7 WASM backend (31 §3) must size their stacks for max(T, 512) + 5 000 value levels plus that recursion, or walk values
+iteratively. The WASM figure is `runtime/31` §6.1's (`MAX_FN_LOCALS`, D-184).
+
+**R-RUN-35** Local functions (`letfn`/`apply`, `compiler/21` R-IR-31–32): `apply` charges its entry fuel (`VL0601`),
+evaluates its arguments left to right, then checks the depth. A depth above `max_recursion_depth` = 256 frames per
+invocation is `VL0610`, and the function's body does not run. Functions never call goals, so they spend no goal
+calls and leave the goal graph unchanged (R-GOAL-11).
+**R-RUN-36** Frames of local recursion are not charged memory (§7.1). Tail calls aren't special. Termination comes
+from fuel (`max_fuel`, `VL0601`), not from any static bound on the recursion (D-182).
 
 ## 4. Composite goal execution
 
 ```
 run(goal, input)
+  0  entry goal only: compare its transitive effect set with the effective grant (tooling/41 R-SEC-14–15)
+                                                             fail → VL0802, no goal runs
   1  look up artifact via lock → load + validate (32)          fail → Unavailable / ValidationFailed
   2  decode/validate input (requested goal or verification entry only), including deep domain membership; debit invocation fuel (D-23, R-RUN-28)
                                                              fail → VL0902 (budget errors retain their code)
-  3  build waves from `calls` args (R-IR-10)
-  4  for each wave: run all its bindings concurrently (each = recursive run of the child)
+  3  build waves from `calls` args and conditions (R-IR-10)
+  4  for each wave: evaluate its call arguments and conditions, then run all its bindings concurrently
+     (each = recursive run of the child; a gate's taken arm in sub-waves, each sub-wave's arguments
+     evaluated when it starts; a `for` once per item, R-RUN-29–30)
   5  collect results in source order; on failure apply D-9
   6  evaluate the tail `body` with inputs + bindings as locals
   7  validate output domain membership, deeply              fail → VL0504
   8  run checks on (inputs, bindings, result)                  fail → VL0501
-  9  enforce output size; return value + trace
+  9  enforce output size; stage the output's `OutputFile`s if the goal declares `write` (R-RUN-33); return value + trace
+ 10  top-level run only, once it has succeeded: commit the staged files (R-RUN-34)
 ```
 
 **R-RUN-06** Waves are computed statically: a binding's wave is 1 + the max wave of the bindings its args reference
-(inputs are wave 0). Source order never implies execution order (§9); the learner-visible model is the wave list.
+(inputs are wave 0). A `when`/`choose` block's wave is 1 + the max wave of everything it references, its conditions
+and every arm's arguments included; the taken arm's bindings run in sub-waves of that wave (R-RUN-29). A `for`
+binding's iterations are siblings in its one wave (R-RUN-30). Source order never implies execution order (§9); the
+learner-visible model is the wave list.
+
+**R-RUN-29** Conditional calls (`language/12` R-GOAL-27–28, `compiler/21` R-IR-29, D-180). A block's conditions are
+evaluated by `velme-runtime` through `velme-check` on the parent invocation's budget, like call arguments (D-91),
+when the block's wave starts, in source order. A `choose` block's conditions are evaluated only up to the first true
+one; later ones are not evaluated, charged or traced, as `and`/`or` short-circuit (D-89). The taken arm is the `when`
+arm if its condition is true, else the `otherwise` arm; for `choose`, the first true `when` arm, else the `otherwise`
+arm. With no arm taken (no `otherwise`), every binding of the block is `nothing` (its `T?` type, or `T` when that is already optional, R-GOAL-28). The
+arguments of an arm not taken are never evaluated, and its bindings run nothing: they are not calls, so they produce no
+`call` event and no `results[].calls[]` entry, and are listed in the `gate` entry's `not_taken` (the human view prints
+them as "not taken"). Each sub-wave of the taken arm has its arguments evaluated, in source order on the parent's
+budget, when that sub-wave starts. A value error in a condition fails the parent with its own diagnostic, not wrapped
+in a child's, and every binding of the block is `skipped` (R-RUN-17); one in a sub-wave's arguments fails the parent
+the same way, and the arm's remaining bindings are `skipped`. The trace gains a `gate` entry per block evaluated (§8),
+`{form, conds: [{text, value}], taken, not_taken}` (D-189): `form` is `"when"` or `"choose"`; `conds` lists each
+condition evaluated, in source order (one for `when`, up to the first true one for `choose`), with its source text
+and value; `taken` is the 0-based index of the arm taken, counting arms in source order with `otherwise` last, absent
+when no arm is taken; `not_taken` lists the bindings of the arms not taken. On a condition's value error, `conds` ends
+at the failing condition, which has no `value`, and there is no `taken`. `velme explain` renders the block as
+"When …:" and "Otherwise:" with each arm's lines under it. A goal's subtree with no `for` is checked statically by
+`velme check` (each gate block's most expensive arm); one with a `for` is metered at run time (R-RUN-31).
+
+**R-RUN-30** Loops (`language/12` R-GOAL-29–30, `compiler/21` R-IR-30, D-181). `name = for x in list: Child(…)`
+calls the child once per item of the list, in list order, binding `x` to the item for that call's arguments only;
+`[]` makes no call. The iterations are siblings in the binding's wave: they run concurrently on the worker pool, and
+D-9 applies among them, the lowest failing index being the one reported (R-RUN-09). The binding's value is the list
+of the children's outputs, in list order. Assembling it charges the parent invocation 16 bytes plus the items' memory
+(§7.1, D-89) and 1 fuel per item. Each iteration's `call` trace event gains `index`, its item's index from 0, and
+`velme explain` renders the line as "For each c in cities: …".
 **R-RUN-07** Concurrency runs on Tokio; interpreter evaluation (CPU-bound) runs on a bounded blocking pool sized by
 `--jobs` (default: available CPUs). Results are identical for every `--jobs` value, including 1 (INV-3).
 **R-RUN-08** No memoization across calls in v0.1: the same child called twice with equal arguments runs twice (keeps
@@ -150,13 +212,56 @@ bug (`VL0607`), not user JSON `VL0902` or an ordinary non-member counterexample,
 their codes. The runtime calls this walk only at the requested JSON or verification/example entry, not again for
 statically typed inter-goal arguments; every producer's output is checked as above.
 
+### 4.1 Effects at run time (v0.3)
+
+A goal's effects, their operations and results are `language/12` R-GOAL-24–26 and `language/14`'s catalog; grants,
+the fixed floor and approval are `tooling/41` R-SEC-14–15. This section is what the runtime does with them. A path or
+host outside the grant, or refused by the floor, is `VL0803`, which depends only on the arguments.
+
+**R-RUN-32** Fetch retries and fetch time (D-176). A request is retried at most `fetch_retries` times (R-RUN-31), and
+only after a timeout, a connection reset, a DNS failure, or a final status of 429, 502, 503 or 504; no other 4xx
+status is ever retried, and only GET exists. The backoff is exponential and deterministic, 0.5 s, 1 s, 2 s and so on,
+with no jitter. A `Retry-After` header in delta-seconds form replaces that attempt's backoff, capped at
+`fetch_timeout`; its HTTP-date form is ignored and the backoff applies (reading it would need a clock). Every attempt
+and every wait counts toward `fetch_max_wait`; the request counts once toward `fetch_max_ops`. Only the final result is
+traced and recorded, with the retry count (R-RUN-37). The watchdog's (`VL0603`) clock stops while at least one effect
+is waiting, and `fetch_max_wait` bounds the wall time during which at least one fetch is in flight (the union of those
+intervals, not their sum), so the paused time is what `fetch_max_wait` bounds: when it runs out, the current attempts
+stop and the requests fail with `VL0609` naming `fetch_max_wait`. That failure depends on timing, so it is recorded
+like an effect failure and is not a monotone verdict (R-RUN-31). Reads open regular files only, so their wait is
+bounded by `read_max_ops` × `read_max_bytes`; a FIFO, device or socket is `VL0608`. A file past `read_max_bytes` is
+`VL0608` too, its reason naming `read_max_bytes` with help to raise it, like a body past `fetch_max_bytes` (D-177); it
+is an effect result and is recorded as one.
+
+**R-RUN-33** Staging writes (`language/11` R-TYP-34, D-174). A goal declaring `write` saves files only by returning
+`OutputFile` values. When such a goal succeeds (output membership and checks pass), its output is walked in type
+order, like R-RUN-26, and every `OutputFile` found is **staged**, each path checked against the `write` grant and the
+floor (`VL0803`, failing the staging invocation; it depends only on the path). Staging counts toward `write_max_files`
+and `write_max_bytes` per run (`VL0611`, R-RUN-31); each text is already capped by `max_output_bytes`. **Staging
+order** is canonical, never completion order: invocations in invocation-path order (source order of bindings, `for`
+index ascending, depth-first), then each output's type-order walk.
+
+**R-RUN-34** Committing writes. Staged files are committed only after the whole top-level run succeeds, in staging
+order and in two phases. First, every file is written to a temporary file in its target directory, creating missing
+directories inside the grant, with each path checked again against the grant and the floor, no link followed unless
+`write_follow_symlinks` says so (`tooling/41` R-SEC-14, T-17). Commit walks each path from the grant root by
+directory handle, never following a link unless `write_follow_symlinks` allows it (`openat` with `O_NOFOLLOW`,
+directories it creates included), and writes and renames within that handle, so the path checked is the path
+written. A path refused there is `VL0803` and a failed temporary
+write `VL0608`, each naming the path; either way every temporary is removed and nothing is written. Then all are renamed into place, replacing existing files. A
+rename failing part-way (rare) is `VL0608` naming the path, the files already saved being listed in `saved` and in a
+note. Identical duplicates (same path, same text) collapse into the first in staging order; two different texts for
+one path is `VL0612`, and nothing is written. A run that fails writes nothing. Reads never see this run's writes, so effectful goals stay free to run concurrently. Text only, and no
+append mode. Each saved file is listed in the run's output (`Saved out/paris.txt`; `--json` `results[].saved`,
+`tooling/40` R-CLI-27).
+
 ## 5. Failure semantics
 
 | Outcome | Meaning | Codes |
 |---|---|---|
 | `Success(value)` | body and checks passed | — |
-| `Failure(error)` | the goal ran and failed | `VL0501`, `VL0504`, `VL0602`, `VL0902`, `VL0607` |
-| `BudgetExceeded` | a deterministic limit was hit | `VL0601` fuel, `VL0604` memory, `VL0605` calls, `VL0606` size |
+| `Failure(error)` | the goal ran and failed | `VL0501`, `VL0504`, `VL0602`, `VL0608` effect, `VL0612` write conflict, `VL0803` out of scope, `VL0609` for `fetch_max_wait` (timing-dependent, R-RUN-32), `VL0902`, `VL0607`; `VL0802` when the entry goal's effects aren't granted (§4 step 0), and then no goal ran |
+| `BudgetExceeded` | a deterministic limit was hit | `VL0601` fuel, `VL0604` memory, `VL0605` calls or depth (static, at `velme check`), `VL0606` size, `VL0610` recursion or scratch stack, `VL0611` any run-time-metered whole-run cap (R-RUN-31) |
 | `Timeout` | wall-clock watchdog fired — **non-reproducible** (D-10) | `VL0603` |
 | `ValidationFailed` | a loaded artifact failed re-validation or its hash | `VL0402`, `VL0703` |
 | `Unavailable` | no artifact for the goal (not built / not locked) | `VL0701` |
@@ -165,18 +270,27 @@ statically typed inter-goal arguments; every producer's output is checked as abo
 completion — no cancellation — and no later wave starts (D-9). The reported failure is that of the **lowest
 source-order** binding that failed among the wave(s) that ran; every other failure in those waves is listed as a note,
 in source order. A binding in a wave that never started appears in the trace as `skipped`, not `cancelled`. A wave
-whose call arguments fail to evaluate never starts either: the parent's own failure is reported (R-RUN-17, D-91).
+whose call arguments fail to evaluate never starts either: the parent's own failure is reported (R-RUN-17, D-91). The
+same holds for a gate condition's value error, whose arms are `skipped` (R-RUN-29). Among the iterations of one `for`
+binding, the lowest failing index is reported, the others as notes in index order (R-RUN-30). A run-wide cap crossed
+(`VL0611`, whichever cap it was) outranks every other failure and carries no notes (R-RUN-31).
 **R-RUN-10** The parent's failure wraps the child's: `BuildPlayerSummary failed because FindBadge failed: …`, keeping the
 child's code as the root cause. The top-level exit status uses the root cause's code (tooling/40).
 **R-RUN-11** `fallback`, `retry` and optional calls are Future (reserved, D-24).
 
 ## 6. Determinism (INV-3)
 
-**R-RUN-12** Same source + input + locked artifacts + seed ⇒ same result value, same outcome code and same trace
-(modulo timing fields) — across runs, `--jobs` values, OSes and backends.
-**R-RUN-13** Pure goals have no implicit clock, network, environment or randomness; seeds are explicit inputs (D-22).
-**R-RUN-14** Only `Timeout` may differ between runs; it is flagged `reproducible: false` in the trace and is never
-cached or used as a verification verdict (D-10).
+**R-RUN-12** Same source + input + locked artifacts + same effect results (the run seed and the clock included) ⇒
+same result value, same outcome code and same trace (modulo timing fields) — across runs, `--jobs` values, OSes and
+backends. A goal whose call subtree declares no effects needs only the same inputs. The run-wide caps keep this
+under concurrency (R-RUN-31), and one handler with one ordinal sequence serves both backends (R-RUN-05).
+**R-RUN-13** A goal whose call subtree declares no effects is pure: it has no clock, network, file system, environment
+or randomness, and its seeds are explicit inputs (D-22). A goal with effects reaches the clock, randomness, files and
+the network only through the operations of the capabilities it declares (R-RUN-05).
+**R-RUN-14** Apart from effect results, which R-RUN-12 takes as given and a record keeps (R-RUN-37), only `Timeout`
+may differ between runs; it is flagged `reproducible: false` in the trace and is never cached or used as a
+verification verdict (D-10). An effect failure that depends on timing (`VL0608`, `VL0609` for `fetch_max_wait`) is
+an effect result: it is traced and recorded as one.
 **R-RUN-15** Failure messages render values with the canonical number format and sorted-by-declaration record fields,
 so diagnostic text is itself deterministic.
 
@@ -186,36 +300,91 @@ so diagnostic text is itself deterministic.
 |---|---|---|---|---|
 | `max_fuel` | 10 000 000 Velme fuel | per goal invocation | runtime, deterministic | `VL0601` |
 | `max_memory` | 64 MiB | per goal invocation (value bytes, §7.1) | runtime, deterministic | `VL0604` |
-| `max_goal_calls` | 128 | whole run tree | **statically** at `velme check` (call graph is static) | `VL0605` |
+| `max_recursion_depth` | 256 frames | per goal invocation (local functions, R-RUN-35) | runtime, deterministic | `VL0610` |
+| `SCRATCH_STACK_BYTES` | 16 MiB | per goal invocation (open scratch frames, §7.2) | runtime, deterministic | `VL0610` |
+| `max_goal_calls` | 10 000 | whole run tree | **statically** at `velme check` for a subtree with no `for` (`VL0605`); metered at run time for one with a `for` (R-RUN-31, `VL0611`) | `VL0605` / `VL0611` |
+| `max_run_fuel` | 5 × 10⁹ Velme fuel | whole run tree (every invocation's fuel) | runtime, monotone (R-RUN-31) | `VL0611` |
+| `max_run_output_bytes` | 256 MiB | whole run tree (every invocation's canonical output size) | runtime, monotone (R-RUN-31, D-188) | `VL0611` |
 | `max_call_depth` | 32 | whole run tree | statically | `VL0605` |
 | `max_list_size` | 10 000 items | any list value | runtime | `VL0606` |
 | `max_output_bytes` | 1 MiB | canonical JSON of a goal's result | runtime | `VL0606` |
-| `max_wall_clock` | 60 s | whole top-level run; each `velme test` example is its own run | watchdog, safety net only (D-51) | `VL0603` |
+| `[effects.limits]` | R-RUN-31's table | whole run, per capability | runtime, monotone (R-RUN-31); `fetch_max_wait` timing-dependent (R-RUN-32) | `VL0611`; `VL0609` for `fetch_max_wait` |
+| `max_wall_clock` | 300 s | whole top-level run, time waiting on effects excluded (R-RUN-32); each `velme test` example is its own run | watchdog, safety net only (D-51) | `VL0603` |
 
 **R-RUN-16** A goal's `budget` line (language/12) can only tighten these caps for that goal's own invocation:
 `cpu=Nms` → `max_fuel = N × 100 000` (fixed conversion constant `FUEL_PER_MS`, not measured, so deterministic);
 `memory=` → `max_memory`; `calls=`/`depth=` → limits for the subtree rooted at that goal. A value above the system cap
 is rejected by `velme check` with `VL0308 InvalidBudget` (language/12 R-GOAL-20).
 **R-RUN-17** Fuel and memory are per invocation, not a shared pool, so concurrent siblings cannot affect each other's
-outcome (INV-3). The whole tree is still bounded: ≤ 128 invocations × per-invocation limits, plus the watchdog. A
-wave's call arguments are all evaluated, in source order, on the parent invocation's budget — after the earlier waves'
-and before any call of the wave starts (§4 step 4); if one fails, the parent fails with its own diagnostic, not
+outcome (INV-3). The whole run is still bounded: at most `max_goal_calls` invocations, `max_run_fuel` fuel and
+`max_run_output_bytes` of retained outputs in all (R-RUN-31, one code `VL0611`), plus the watchdog. A
+wave's call arguments and gate conditions (up to the first true condition of each `choose`) are all evaluated, in source
+order, on the parent invocation's budget — after the earlier waves' and before any call of the wave starts (§4 step 4);
+a gate's taken arm has each sub-wave's arguments evaluated the same way when that sub-wave starts (R-RUN-29); if one fails, the parent fails with its own diagnostic, not
 wrapped in a child's, and every call of that wave is `skipped` (D-91). A wave therefore starts only if all of it can,
 which keeps "the waves that ran" well defined (R-RUN-09) and the trace independent of where a failure fell.
 **R-RUN-18** Budget constants are defined once in `velme-builtins` (a leaf crate, so `velme check` can enforce them
-statically, D-77) and referenced by name by the runtime, the CLI, the prompt builder (22 §4) and tests.
-**R-RUN-24** The static bound of R-RUN-17 (at most `max_goal_calls` × `max_fuel` = 1.28 × 10⁹ fuel, about 12.8 s at
-`FUEL_PER_MS`) is the whole run's deterministic limit; `max_wall_clock` sits well above it and guards only against a
-Velme bug or an overloaded host, never a verification verdict (D-51). Its clock is injectable, so tests drive it with
+statically, D-77) and referenced by name by the runtime, the CLI, the prompt builder (22 §4) and tests;
+`max_run_fuel`, `max_recursion_depth` and `SCRATCH_STACK_BYTES` included (D-54).
+**R-RUN-24** `max_run_fuel` = 5 × 10⁹ fuel (50 s at `FUEL_PER_MS`, R-RUN-31) is the whole run's deterministic limit,
+replacing 0.2's static product of `max_goal_calls` × `max_fuel` (D-181 revises D-51). Programs within 0.2's limits
+(at most 128 × 10⁷ fuel) can never reach it. `max_wall_clock` (300 s) sits well above it, a margin of 6× at
+`FUEL_PER_MS` for a slow machine or debug build, and guards only against a
+Velme bug or an overloaded host, never a verification verdict (D-51); it excludes time spent waiting on effects,
+which `fetch_max_wait` bounds instead (R-RUN-32). Its clock is injectable, so tests drive it with
 a fake clock instead of real time (R-QA-02).
+
+**R-RUN-31** Run limits (D-181, D-175, D-187, D-188). Four kinds of run-wide counter only grow during a run: the goal
+invocations started (`max_goal_calls` = 10 000, tightened by a goal's `calls=` for its subtree), the fuel every
+invocation spends (`max_run_fuel` = 5 × 10⁹), the output bytes the run retains (`max_run_output_bytes` = 256 MiB: the
+sum of every invocation's canonical output size, already measured for `max_output_bytes`), and the effect counters of
+`[effects.limits]` (`read_max_ops`, `fetch_max_ops`, `write_max_files`, `write_max_bytes`). A goal's subtree with no `for` is checked statically by `velme check` (each
+gate block's most expensive arm); one with a `for` is metered at run time. A non-root goal's `calls=` in a metered
+subtree is metered per invocation of that goal: the invocations started in that invocation's subtree, itself
+included, are counted, and crossing it stops the run like any run-wide cap (the monotone argument below holds per
+subtree), with the same code as every other run-wide cap. `max_call_depth` stays static. **Their verdicts are deterministic despite concurrency:** a partial run starts only invocations that the
+complete run also starts, since wave starts, loop lengths and arm choices depend only on values, given the same
+effect results; each counter only grows; so "the counter passed its cap" holds exactly when the complete run needs
+more than the cap. That makes "some cap was crossed" deterministic, never *which* one: a run whose complete execution
+would exceed two caps crosses whichever comes first in wall-clock order. So every run-time-metered cap reports one code
+(D-187). When a cap is crossed, the run starts no more invocations and lets the running ones finish. The effect
+operation that would pass an effect counter is not performed, and after any cap is crossed every further effect
+operation fails at once with `VL0611`, unperformed, so a stopped run sends no more network traffic. It then reports
+`VL0611 RunLimitExceeded`, whose help lists these limits and says which can be raised in `[effects.limits]`, and which
+outranks every other failure. The key reached first is a timing field: it goes only in the `trace` object's
+`stopped_by` (excluded from comparisons, like durations) and in `-v` output, never in the code, message or `--json`
+diagnostic. `stopped_by` is a string, the key (`max_run_fuel`, `read_max_ops`, …) or `calls:<Goal>` for a goal's
+`calls=` budget, and `-v` prints the same value; it is an open set, not a schema enum, so a later cap is additive
+(`tooling/40` R-CLI-27 closes enums within `velme-cli/1`). The trace keeps only the root `goal` event (`calls: []`, `checks: []`, outcome `failed`), and the `trace`
+object is marked `"stopped": true`, since which calls happened to run depends on timing (§8). After a stop,
+`results[].calls[]` is omitted, the `VL0611` diagnostic carries no notes from other failures (R-RUN-09's notes don't
+apply), and the human view lists no calls. The root event keeps its own `inputs`, `fuel` and `memory` and its
+`gates[]`: they are deterministic, because the first wave of the root in which a cap is crossed is the first whose
+complete total passes it.
+
+`[effects.limits]` (`tooling/40` R-CLI-30 owns its syntax and units; a bad value is `VL0902`). Each key has a default and a
+fixed ceiling, and config may widen reach, never change meaning (D-175). An effect result is still charged fuel and
+memory (`compiler/21` R-IR-28), so a goal's own budget may be the tighter limit.
+
+| Key | Default | Ceiling | What it bounds |
+|---|---|---|---|
+| `read_max_bytes` | 1 MiB | 64 MiB | one `read_text` result |
+| `read_max_ops` | 256 | 10 000 | `read_text` and `list_files` calls per run |
+| `fetch_max_bytes` | 1 MiB | 64 MiB | one response body, after decompression |
+| `fetch_max_ops` | 256 | 10 000 | `fetch` and `fetch_text` calls per run; a retried request counts once |
+| `fetch_timeout` | 10 s | 120 s | one attempt, redirects included |
+| `fetch_max_wait` | 120 s | 1 h | wall time in a run with at least one fetch in flight, every attempt and backoff included (R-RUN-32; timing-dependent, not monotone) |
+| `fetch_retries` | 2 | 5 | extra attempts per request (R-RUN-32) |
+| `write_max_files` | 1 000 | 100 000 | staged files per run (R-RUN-33) |
+| `write_max_bytes` | 16 MiB | 1 GiB | staged bytes per run (R-RUN-33) |
 
 ### 7.1 Memory accounting
 
 The interpreter charges each Text, List and Record it creates by a fixed size function (Number 16, Boolean 8, Nothing
 0, `T?` 8 + `T`, Text 16 + ⌈bytes/8⌉ · 8, List 16 + Σ items, Record 16 + Σ fields — never less than the value's bytes
 in the WASM ABI's 8-byte-aligned slots, 31 §3). The WASM backend keeps in linear memory only the values charged here,
-each in no more than its charged size, plus the invocation's inputs, literal data segments and a fixed stack of
-scratch frames (31 §3, D-90, D-113, D-119), and its `StoreLimits` backstop allows for those besides `max_memory`
+each in no more than its charged size, plus the invocation's inputs, literal data segments and the scratch-stack
+region (§7.2; 31 §3, D-90, D-113, D-119, D-184), and its `StoreLimits` backstop allows for those besides `max_memory`
 (31 §6), so it can't fire before `VL0604`. A Number, Boolean or optional scalar result on its own is charged nothing, since only Text, List and
 Record values live in linear memory; scalars count at the sizes above inside a List or Record (D-89). The 8 of `T?`
 is charged only for a List item or Record field of optional type; a standalone `T?` result of any kind is charged as
@@ -233,6 +402,39 @@ the **cumulative bytes allocated** during the invocation, not the peak of live b
 of the semantics; the WASM backend charges the same numbers (31 R-SBX-05), not its linear-memory size. Building a
 value one item at a time with `reduce` + `concat` therefore allocates `O(n²)` bytes; the synthesis prompt steers
 plans toward `map`/`filter`/`range` instead (compiler/22 §4).
+An effect result is charged as a value the invocation creates, once its fuel is paid (`compiler/21` R-IR-28, D-89);
+a `decode` or `encode_json` result is charged its size here too. Local-function frames (R-RUN-36) and scratch frames
+(§7.2) are never charged memory.
+
+### 7.2 Scratch stack
+
+**R-RUN-39** The working space of collection nodes is a last-in, first-out **scratch stack**, on both engines, for
+every collection node (`map`, `filter`, `find`, `reduce`, `all`, `any`, `sort_by`, and the comprehensions that lower
+to them), not only under `letfn` (D-182). A local function called inside a `map` runs its own collection nodes while
+the caller's is still open, so each needs its own frame.
+
+- **Frames:** a collection node pushes a frame of **64 + 24 × n** bytes, n being the length of the list it visits,
+  when it starts, and pops it when it ends, failing or not. A list being decoded (`decode`) pushes 64 bytes at its `[`
+  and grows its frame by 24 bytes per item appended, with the same budget check at each growth; a list inside an item
+  pushes above it and pops before the outer list appends again.
+- **Budget:** the frames open at once may total at most **`SCRATCH_STACK_BYTES` = 16 MiB** per invocation, a shared
+  constant (D-54). One counter covers all evaluation in `velme-interp`: goal bodies, call arguments and conditions,
+  checks and example expressions. The stack is **not charged as memory**: it has its own budget, so `max_memory` and
+  every 0.2 memory figure are unchanged.
+- **Failure:** a push or growth past the budget is `VL0610`, worded "nested too deeply" (`reference/90`), and the node
+  visits nothing.
+- **Order** (D-88's steps): the node's entry fuel (`VL0601`), then its `list` argument, then the push (`VL0610`), then
+  step (2), visiting the elements, where `VL0602`, `VL0606` and `VL0604` arise, then the remaining fuel. So the push
+  comes after the node's entry fuel and before any element, size or memory check.
+- **Same on both engines:** the interpreter tracks the identical counter as the WASM region (`runtime/31` §6.1). It is
+  deterministic because it depends only on the specified evaluation order: a frame lives exactly from its node's start
+  to its end, and nodes start and end in R-RUN-02's order. The lifetime is lexical, so the counter is a plain sum of
+  open frames with no liveness analysis, unlike the live-bytes peak D-53 rejected.
+- **0.2 programs never reach it:** collection nodes nest at most `MAX_COLLECTION_NESTING` = 4 inside one another's
+  lambdas (one in another's `list` position has ended before the outer node pushes), so at most 5 frames are open,
+  each at most 64 + 24 × 10 000 = 240 064 bytes: 1 200 320 bytes in all. A check line at D-71's 32 levels of nesting
+  stays under too (7.7 MB). Only `letfn` recursion through a lambda can stack more: 16 MiB holds about 69 frames over
+  10 000-item lists, or 256 recursion levels over lists of about 2 700 items.
 
 ## 8. Trace
 
@@ -240,18 +442,67 @@ A trace is a tree of events, ordered by **source order**, never by completion ti
 
 | Event | Fields |
 |---|---|
-| `goal` | goal, artifact hash, kind, inputs, outcome, fuel used, memory used (cumulative bytes allocated, §7.1), duration (non-deterministic, excluded from comparisons) |
-| `call` | binding, child goal, wave, args, outcome (`ok` / `failed` / `skipped`), value, nested `goal` |
+| `goal` | goal, artifact hash, kind, inputs, outcome, fuel used, memory used (cumulative bytes allocated, §7.1), duration (non-deterministic, excluded from comparisons); optional `gates[]` and `effects[]` (below); after a run-wide cap, the root's has `calls: []`, `checks: []` and outcome `failed`, and the `trace` object gains `"stopped": true` and `stopped_by`, the key reached first as an open string (the key, or `calls:<Goal>`; a timing field, excluded from comparisons, R-RUN-31) |
+| `call` | binding, child goal, wave, `index` (optional) for a `for` iteration (R-RUN-30), args, outcome (`ok` / `failed` / `skipped`), value, nested `goal`; a binding of an arm not taken is not a call and has none (R-RUN-29) |
+| `gate` | an entry of its goal's `gates[]`, in source order: `form` (`"when"` / `"choose"`), `conds` (each condition evaluated, in source order, as `{text, value}`; the failing one, on a value error, last and without `value`), `taken` (0-based arm index in source order, `otherwise` last; absent when no arm is taken or a condition failed), and `not_taken`, the bindings of the arms not taken (R-RUN-29) |
+| `effect` | an entry of its invocation's `goal` `effects[]`, in ordinal order: `path`, `ordinal`, `op`, `args`, and `result` or `failure`, plus `retries` for a fetch; payloads as `[effects.record]` says (R-RUN-37) |
 | `check` | source text, span, passed, values of every sub-expression referenced in a failure |
 | `failure` | code, message, root-cause path (`BuildPlayerSummary › FindBadge`) |
 
 **R-RUN-19** Trace JSON is versioned and additive-only; `velme trace --json` emits it; `velme run` renders the human
-view on failure (layout: each call with ✓/✗ and value, then the failed check with expected vs received).
+view on failure (layout: each call with ✓/✗ and value, then the failed check with expected vs received). A `goal`
+event's `gates[]` and `effects[]`, a call's `index` and the `trace` object's `stopped` and `stopped_by` are 0.3's additions, all
+optional, so the `velme-cli/1` envelope and trace `version` 1 still hold (D-111, D-189). `docs/schemas/velme-cli-1.schema.json`
+documents each as an optional member (`stopped` as `{"const": true}`, like `truncated`), added by the slice that
+emits it: P4c `gates[]`, P4d `index`, `stopped` and `stopped_by`, P4m `results[].saved` and P4q `effects[]`. After a
+run-wide cap (R-RUN-31) the trace holds only the root event, and the `trace` object is marked `"stopped": true`;
+`truncated` keeps its meaning, a value slot whose value is left out because it passed a size cap (R-RUN-20), never a
+stopped run.
 **R-RUN-20** Values in the human view are truncated (lists > 10 items, text > 80 chars) with a count of what was
 elided, and a whole value is cut after 1 000 bytes of its rendering, ending in `…`, so a deep value renders in bounded
-time; the JSON form is complete up to `max_output_bytes`, and encoding stops once it passes that.
+time; the JSON form is complete up to `max_output_bytes`, and encoding stops once it passes that. A whole trace's
+rendered values are bounded too (INV-5, D-191): the value slots (each goal event's `inputs` and `value`, each call
+event's `args` and `value`, each check's values and each `effect` event's `args` and `result`) are rendered in the
+trace's source order, and once their JSON reaches `MAX_TRACE_VALUE_BYTES` = 256 MiB in total, the slot that would
+pass it and every later one keeps `"truncated": true` and drops its value. The cut depends only on values and source
+order, so it is identical for every `--jobs` and backend (INV-3). The cap is fixed, not configurable, and never
+enters `contract_key`, since no verdict reads a trace. A `--record` document is not cut: replay needs its payloads.
 **R-RUN-21** Traces are local. Telemetry is a local aggregation of traces (counts, durations); nothing is sent
 anywhere in v0.1 (tooling/41).
+
+### 8.1 Recording and replay (v0.3)
+
+**R-RUN-37** Effect events and the record policy (D-179). Each effect operation, a failing one included, adds an
+`effect` event to the trace (§8). Its payloads are kept as `[effects.record]` says per capability, by the table below
+(the key's syntax is `tooling/40` R-CLI-30's, the flags R-CLI-32–34's), and the human view truncates them as R-RUN-20
+does.
+
+| Capability | Policy |
+|---|---|
+| `clock`, `random` | Always recorded in full: one `now_ms` and one `run_seed` per run. |
+| `read`, `fetch` | Default `digest`: arguments in full, plus `{"digest":"b3:…","bytes":n}`. A `fetch` digest covers the headers and the body; the status is kept in full. `full` keeps the payload. `none` keeps only digests of the arguments and of the result. |
+| `write` | Saved files are results, which the trace already holds. |
+
+The trace holds inputs and call values in full (up to R-RUN-20's trace value budget), so the policy controls only raw
+effect payloads; a digest is not a privacy guarantee.
+**R-RUN-38** `velme run|trace --record RUN.json` writes a `velme-run/1` document: the format, goal, `execution_id`,
+versions, inputs, the effective effect config (the resolved grant, limits and options that `tooling/40` R-CLI-31's
+approval hashes), `run_seed`, `now_ms`, the effect events, and the outcome code with a digest of the result. It is
+written, atomically, whenever the entry goal started (after §4 step 0), a failed run included with its failure
+outcome; nothing is written when step 0 or a flag fails. It isn't an `OutputFile`, so R-RUN-34 doesn't apply.
+`velme run --replay RUN.json` re-executes with the recorded results, through the replay handler (R-RUN-05), applying
+the recorded effect scope and limits (no I/O happens), and never writes a file. It refuses with `VL0904` a record of
+another `execution_id` or format, or, without `--live`, one where any read or fetch payload isn't `full`. With
+`--live`, `full` payloads are taken from the record and not re-read; a `digest` or `none` payload is performed again,
+its argument digest checked and its result digest compared, and `VL0904` names the first that changed. Live reads and
+fetches need the current grant and approval like any run (INV-4), `--offline` with a live fetch is `VL0802`, and the
+current effective effect config must equal the recorded one, else `VL0904` ("the project's effect settings changed
+since this record"). A run that diverges from its record under an equal `execution_id` and an equal effect config is
+`VL0607`, a Velme bug. Two outcomes are not divergence, since the record can't pin them. In a record whose outcome is
+`VL0611`, which holds only the effect events performed before the stop (a timing-dependent set), an operation with no
+recorded event stops the replay as a crossed cap (`VL0611`). Replay stops before commit (R-RUN-34): a record whose
+outcome came from commit (`VL0803` or `VL0608` there) replays to the outcome of the run before commit and reports it
+with a note naming the recorded commit failure. `VL0612` is detected as in a run, before commit.
 
 ## 9. Explain mode
 
@@ -260,6 +511,8 @@ one binding in a wave → "First: …" / "Then: …"; several → "At the same t
 first sentence. Binding lines use the child's plan first sentence, or "run `Child`" if it has none.
 **R-RUN-23** All three bindings of `BuildPlayerSummary` are in wave 1, so the explanation is a
 single "At the same time:" group, not "First … At the same time …".
+A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` binding as "For each c in cities: …"
+(R-RUN-30).
 
 ## 10. Acceptance criteria
 
@@ -270,15 +523,43 @@ single "At the same time:" group, not "First … At the same time …".
 | AC-RUN-03 | Two siblings both fail: the reported failure is always the lower source-order binding, and both siblings' real outcomes (not `skipped`) appear in the trace, across 100 runs with random scheduling delays (D-9). |
 | AC-RUN-04 | Result and trace (excluding durations) are byte-identical for `--jobs 1` and `--jobs 8` on the golden programs, including two failing siblings where the slower one is first in source order (D-9). |
 | AC-RUN-05 | An over-budget leaf (a `reduce` over `range(10000)` whose lambda reduces over `range(10000)`) fails with `VL0601` deterministically, with the same fuel figure every run — AC-RDM-07. |
-| AC-RUN-06 | A call tree needing 129 invocations is rejected by `velme check` with `VL0605` before any execution. |
+| AC-RUN-06 | A call tree with no `for` needing 10 001 invocations is rejected by `velme check` with `VL0605` before any execution; one needing 10 000 passes the check (D-181). |
 | AC-RUN-07 | A failing check reports the assertion text, the expected and received values — AC-RDM-06. |
 | AC-RUN-08 | `x / 0` in a leaf yields `VL0602`; no partial or special value appears in any output. |
 | AC-RUN-09 | `budget cpu=1ms` on a goal whose run needs more than 100 000 fuel yields `VL0601`; the same goal without the line succeeds. |
 | AC-RUN-10 | `velme explain` output for `BuildPlayerSummary` and `CreateLevelSummary` matches the golden text; no provider is constructed. |
 | AC-RUN-11 | A wall-clock timeout produces `VL0603` with `reproducible: false` in the trace and no artifact or cache write. |
-| AC-RUN-12 | With an injected fake clock, a run is stopped with `VL0603` (`reproducible: false`) only once the clock passes 60 s; a run of 128 invocations each using its full `max_fuel` under a clock advancing at `FUEL_PER_MS` completes without `VL0603` (D-51). |
+| AC-RUN-12 | With an injected fake clock, a run is stopped with `VL0603` (`reproducible: false`) only once the clock passes 300 s; a run of 128 invocations each using its full `max_fuel` under a clock advancing at `FUEL_PER_MS` completes without `VL0603` (D-51). |
 | AC-RUN-13 | Every leaf, wired and composite output is checked before its own checks; invalid nested record fields, list items and present optionals produce `VL0504` with the first path, while `nothing` passes an optional domain (R-RUN-26). Tested by D4. |
 | AC-RUN-14 | Closed sets, Number bounds/whole, Text scalar length and residual cross-field predicates reject invalid outputs; a value-error condition is non-membership, a failed child propagates, and no own check runs afterward (R-RUN-26). Tested by D4. |
 | AC-RUN-15 | Domain-free values have no membership overhead; exact fuel debits use `DOMAIN_VISIT_FUEL`, repeated paths and predicate/Text costs. Closed-set lookup allocates no per-check List; predicate allocations count identically on both backends. Exhaustion at an injected debit is `VL0601`; values, paths, fuel and memory failures agree (R-RUN-27). Tested by D4. |
 | AC-RUN-16 | Deep invalid JSON domains produce `VL0902` before body execution, including predicate value errors; valid inputs/optional `nothing` pass. Verification/examples use the identical fuel-charging entry walk, but invalid generated/example input membership is `VL0607`; budget errors retain their codes (R-RUN-28). Tested by D4. |
 | AC-RUN-17 | A body receives only fuel left after input validation; output validation uses the backend-reported remainder. Verification/examples and run agree on `max_fuel_observed`, exhaustion debit and diagnostics for interpreter/WASM bodies; neither backend imports/depends on `velme-check` (R-RUN-27–28). Tested by D4. |
+| AC-RUN-18 | A `when` block runs only its taken arm's calls: with the condition true the `when` arm's, with it false the `otherwise` arm's; bindings of the other arm have no `call` event and are listed in the `gate` entry's `not_taken`, and that one `gates[]` entry is `{form: "when", conds: [{text, value}], taken, not_taken}`, `taken` being 0 or 1; the arm not taken's arguments are never evaluated (R-RUN-29). |
+| AC-RUN-19 | A `choose` block runs the first true `when` arm in source order even when a later one is true too; with none true and no `otherwise`, its bindings are `nothing` and its `gate` entry has no `taken`; with none true and an `otherwise`, that arm runs; a condition after the first true one is not evaluated, charged or traced (`conds` ends at the first true one), so one that would fail `VL0602` there doesn't (R-RUN-29). |
+| AC-RUN-20 | A condition that fails with a value error fails the parent with the condition's own diagnostic, not a child's, and every binding of the block is `skipped`; the block's `gate` entry's `conds` ends at the failing condition, without `value`, and has no `taken` (R-RUN-29, R-RUN-09). |
+| AC-RUN-21 | A gate block referencing a binding of wave 1 runs in wave 2, and its taken arm's bindings that depend on each other run in successive sub-waves; `velme explain` renders it as "When …:" / "Otherwise:" (R-RUN-06, R-RUN-29). |
+| AC-RUN-22 | `for` over a 3-item list calls the child 3 times and binds the outputs in list order, each `call` event carrying `index` 0, 1, 2; over `[]` it calls nothing and binds `[]`; `velme explain` renders "For each … in …:" (R-RUN-30). |
+| AC-RUN-23 | Iterations 1 and 2 of a `for` both fail: the reported failure is index 1's across 100 runs with random scheduling delays and `--jobs 1` and `8`, and every iteration's real outcome appears in the trace (R-RUN-30, D-9). |
+| AC-RUN-24 | Assembling a `for` result charges the parent invocation 16 bytes plus the items' memory and 1 fuel per item: a parent whose `budget` leaves too little fails with `VL0604` or `VL0601` at that step, with the same figures every run (R-RUN-30). |
+| AC-RUN-25 | A `for` over 10 001 items stops with `VL0611` at run time, while a `for` whose run needs exactly 10 000 invocations succeeds; a `calls=` budget tightens the metered cap for that goal's subtree, counted per invocation of that goal, itself included (R-RUN-31). |
+| AC-RUN-26 | A run whose invocations together spend more than `max_run_fuel` stops with `VL0611`, outranking a child failure in the same run; the trace holds only the root `goal` event, with `calls: []`, and is marked `"stopped": true`; a run whose complete execution would pass both `max_run_fuel` and `read_max_ops` reports `VL0611` with the same message whichever it reaches first, `stopped_by` naming that key; code, message and trace (`stopped_by` excluded) are identical for `--jobs 1` and `--jobs 8` across 100 runs with random scheduling delays, with `results[].calls[]` omitted and no notes on the diagnostic (R-RUN-31). |
+| AC-RUN-27 | Under an injected fake clock advancing at `FUEL_PER_MS`, a run reaching `max_run_fuel` stops with `VL0611`, never `VL0603` (R-RUN-24). |
+| AC-RUN-28 | In a `velme run` whose handler is a test stub, the 257th `read_text` of a run is `VL0611`, `stopped_by` and `-v` naming `read_max_ops`, deterministically across `--jobs` values, and neither it nor any later effect operation is performed; a project raising `read_max_ops` to 300 lets the same run succeed; a value above the ceiling is `VL0902` (R-RUN-31). |
+| AC-RUN-29 | A fetch answered 503, 503, 200 by a local test server returns the 200 response after waits of 0.5 s and 1 s on an injected clock, counts once toward `fetch_max_ops`, and leaves one `effect` event with retry count 2; a 404 or 400 is never retried; `Retry-After: 1` waits 1 s (R-RUN-32). |
+| AC-RUN-30 | A fetch run past `fetch_max_wait` fails with `VL0609` naming `fetch_max_wait`, and the failure is traced and recorded as an effect event; time waiting on a fetch never counts toward the watchdog's 300 s (R-RUN-32). |
+| AC-RUN-31 | `read_text` on a FIFO inside a `read` grant is `VL0608` (R-RUN-32). |
+| AC-RUN-32 | A goal declaring `write` that returns two `OutputFile`s stages them; the files exist only after the whole run succeeds, written atomically in canonical staging order, with the same `Saved` lines and `results[].saved` order for `--jobs 1` and `8`; a missing directory inside the grant is created and an existing file replaced; a link placed at a staged path between staging and commit is refused at commit with `VL0803` and nothing is written; a run whose later sibling fails writes nothing (R-RUN-33, R-RUN-34). |
+| AC-RUN-33 | Two goals saving the same text to one path write it once; two goals saving different texts to one path fail the run with `VL0612` and write nothing (R-RUN-34). |
+| AC-RUN-34 | Staging a file past `write_max_files` or bytes past `write_max_bytes` is `VL0611`, `stopped_by` naming the key, and nothing is written (R-RUN-33, R-RUN-31). |
+| AC-RUN-35 | A local function recursing 256 frames deep returns; at 257 the run fails with `VL0610` ("called itself too deeply"), and the 257th body never runs; `apply` charges its entry fuel before evaluating its arguments, and the arguments before the depth check, so an argument failing with `VL0602` at depth 257 reports `VL0602` (R-RUN-35). |
+| AC-RUN-36 | Recursion that never stops fails with `VL0601`, not a stack overflow; local-function frames add nothing to the memory figure (R-RUN-36). |
+| AC-RUN-37 | The CLI runs the deepest local recursion (256 frames of 64-level function bodies) on its 64 MiB stack without overflow (R-RUN-25). |
+| AC-RUN-38 | A collection node whose push takes the open scratch frames past 16 MiB fails with `VL0610` ("nested too deeply") after its entry fuel and `list` argument and before any element is visited: with fuel for only the entry it is `VL0601`, and an element that would fail `VL0602`, `VL0606` or `VL0604` is never reached (R-RUN-39). |
+| AC-RUN-39 | Every 0.2 golden program's fuel and memory figures are unchanged by the scratch stack, and a check line nested 32 levels deep over 10 000-item lists stays within `SCRATCH_STACK_BYTES` (R-RUN-39). |
+| AC-RUN-40 | Two runs with `--seed 7` give the same `fresh_seed()` values, which equal the BLAKE3 derivation of R-RUN-05 over their path and ordinal; two concurrent goals' first `fresh_seed()` differ; every `now_ms()` in one run returns one value (R-RUN-05). |
+| AC-RUN-41 | `--record` writes a `velme-run/1` document with the format, goal, `execution_id`, versions, inputs, the effective effect config, `run_seed`, `now_ms`, effect events and outcome; with `digest` a `read` event keeps its arguments and `{"digest","bytes"}`, with `full` the payload, with `none` only digests (R-RUN-37, R-RUN-38). |
+| AC-RUN-42 | Replaying a `full` record gives the same result and trace (durations excluded) with no file read, fetch or write; a record with a `digest` payload, or of another `execution_id`, is refused with `VL0904`; with `--live`, a file changed since the record is `VL0904` naming it; plain replay applies the recorded limits, not the project's; `--live` after the project's effect config changed is `VL0904`; a failed run writes its record with the failure outcome; a `VL0611` record whose replay reaches an operation it lacks replays to `VL0611`, and a record whose outcome is a commit-time `VL0803` replays to the pre-commit outcome with a note naming it, neither being `VL0607` (R-RUN-38). |
+| AC-RUN-43 | A goal with no `effects` in its subtree gives the same result and trace with any `--seed` and on any day (R-RUN-13). |
+| AC-RUN-44 | A `for` whose 300 iterations each return a 1 MiB output stops with `VL0611` once the outputs retained pass `max_run_output_bytes` (256 MiB), `stopped_by` naming it, with code and trace identical for `--jobs 1` and `8`; every 0.2 golden program stays far below it (R-RUN-31, D-188). |
+| AC-RUN-45 | `velme trace --json` of a run whose `for` passes a 1 MiB argument to each of 300 iterations keeps every slot's value, in source order, until the rendered values reach `MAX_TRACE_VALUE_BYTES` (256 MiB), then marks the slot that would pass it and every later slot `"truncated": true` with no value; the first cut slot is the same for `--jobs 1` and `8`, the run's result is unchanged, and every 0.2 golden program's trace is uncut (R-RUN-20, D-191). |

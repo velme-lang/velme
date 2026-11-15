@@ -25,9 +25,43 @@ fn listed() -> BTreeSet<(String, String)> {
         .collect()
 }
 
+/// Codes `reference/90` already lists for a slice of the phase in progress that hasn't implemented them yet, with that
+/// slice (D-139's spec-first exception). The slice that adds a code to the enum removes its entry here; a listed code
+/// that is already in the enum fails `ac_err_01`.
+const PENDING_CODES: &[(&str, &str)] = &[
+    ("VL0309", "P4k"),
+    ("VL0310", "P4k"),
+    ("VL0311", "P4c"),
+    ("VL0505", "P4o"),
+    ("VL0608", "P4m"),
+    ("VL0609", "P4m"),
+    ("VL0610", "P4e"),
+    ("VL0611", "P4d"),
+    ("VL0612", "P4m"),
+    ("VL0802", "P4l"),
+    ("VL0803", "P4m"),
+    ("VL0904", "P4q"),
+];
+
+/// Whether `code` is in [`PENDING_CODES`].
+fn pending(code: &str) -> bool {
+    PENDING_CODES.iter().any(|(c, _)| *c == code)
+}
+
 #[test]
 fn ac_err_01_code_enum_matches_reference_90() {
-    let in_spec = listed();
+    let all = listed();
+    for (code, slice) in PENDING_CODES {
+        assert!(
+            all.iter().any(|(c, _)| c == code),
+            "pending {code} ({slice}) isn't listed in reference/90"
+        );
+        assert!(
+            !Code::ALL.iter().any(|c| c.as_str() == *code),
+            "{code} is in the enum now: remove it from PENDING_CODES"
+        );
+    }
+    let in_spec: BTreeSet<(String, String)> = all.into_iter().filter(|(c, _)| !pending(c)).collect();
     let in_enum: BTreeSet<(String, String)> = Code::ALL
         .iter()
         .map(|c| (c.as_str().to_owned(), c.name().to_owned()))
@@ -74,7 +108,11 @@ fn codes_in(text: &str) -> Vec<&str> {
 /// no snapshot names a code that isn't listed.
 #[test]
 fn ac_qa_04_every_listed_code_has_a_human_and_a_json_snapshot() {
-    let listed: BTreeSet<String> = listed().into_iter().map(|(code, _)| code).collect();
+    let listed: BTreeSet<String> = listed()
+        .into_iter()
+        .map(|(code, _)| code)
+        .filter(|c| !pending(c))
+        .collect();
     let mut files = Vec::new();
     snapshots(&root().join("crates"), &mut files);
     files.sort();

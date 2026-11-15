@@ -1,8 +1,8 @@
 # 13 — The `check` Assertion Language
 
-**Status:** v0.2 · **Area:** CHK
-**Read when:** changing check type rules, check evaluation, check failure reports, or how checks are lowered for the runtime.
-**Depends on:** [SPEC](../SPEC.md), [10-syntax-grammar](10-syntax-grammar.md) §4, [11-types](11-types.md), [14-builtins](14-builtins.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-6, D-20)
+**Status:** v0.3 · **Area:** CHK
+**Read when:** changing check type rules, check evaluation, check failure reports, `when` conditions, or how checks are lowered for the runtime.
+**Depends on:** [SPEC](../SPEC.md), [10-syntax-grammar](10-syntax-grammar.md) §4, [11-types](11-types.md), [14-builtins](14-builtins.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-6, D-20, D-180)
 
 ## 1. Purpose & boundaries
 
@@ -35,7 +35,12 @@ check:
 A quantifier variable that repeats a visible name is `VL0306 DuplicateBinding`. Unknown names are `VL0202 UnknownName`.
 
 **R-CHK-03** Checks call only built-ins marked "checks" in [14-builtins](14-builtins.md). Calling a goal from a check is
-`VL0303 InvalidCall`: a check observes one execution, it never starts another.
+`VL0303 InvalidCall`: a check observes one execution, it never starts another. Effect operations (`language/14` §6)
+are never callable from a check, which therefore never performs an effect (INV-2, D-173). One named in a check is
+`VL0202` with the help "`now_ms` uses the `clock` effect, and checks never use effects (R-CHK-03)", naming the
+operation and its capability, since the name is in the catalog. `decode_json`'s second argument in a check is a type
+name, a record name or `Number`, `Text` or `Boolean`, read as a type in that position only; `List<T>`, `T?` and a
+Domain name can't be written there (`language/14` R-BLT-15).
 
 ## 3. Constructs
 
@@ -166,6 +171,17 @@ WASM body produced the value. A predicate returning false or raising a value err
 "not a member"; input/output reports retain that cause. Budget exhaustion keeps its budget code (R-CHK-08),
 and an internal error remains `VL0607`. Conditions are never LLM-judged (INV-2).
 
+### 6.2 Conditions of conditional calls (D-180)
+
+**R-CHK-16** The condition of a `when` arm (`language/12` R-GOAL-27) is a check expression in this chapter's language.
+It must have type `Boolean` (`VL0204`). Its scope is the goal's parameters and the bindings on earlier lines, with
+narrowing (R-TYP-22); it has no `result`, and naming it there is `VL0101` ("A condition can't use `result`: the goal hasn't made it
+yet.", `language/12` R-GOAL-23). It is lowered by R-CHK-11, stored in the compiler-owned `calls` of the goal's
+IR (`compiler/21` R-IR-29), and evaluated by `velme-runtime` through `velme-check` on the parent's budget, like call
+arguments (D-91, `runtime/30` R-RUN-29). A value error in a condition fails the parent with its own diagnostic, not
+`VL0501` (unlike R-CHK-07), and the block's arms are `skipped`. An arm's call arguments are narrowed by its own
+condition being true, as R-TYP-22 narrows a `then` branch; an `otherwise` arm gets no narrowing (`language/12` R-GOAL-27).
+
 ## 7. Acceptance criteria
 
 | ID | Criterion |
@@ -186,3 +202,6 @@ and an internal error remains `VL0607`. Conditions are never LLM-judged (INV-2).
 | AC-CHK-14 | A domain condition sees only `value` and check-local names; a record condition relating two fields passes; a goal input, call binding or `result` referenced there yields `VL0209` (D2). |
 | AC-CHK-15 | Top-level conjunction extraction finds Number bounds/whole and Text length bounds, including reversed literal comparisons; forward plus reversed bounds in the same direction yield `VL0209`. Computed Number and Text length bounds (e.g. `value.length <= other_expr`), `or` and record relations stay residual; only negative/fractional literal Text length bounds yield `VL0209` (D2). |
 | AC-CHK-16 | A residual condition returning false or dividing by zero rejects membership with its cause; fuel exhaustion remains `VL0601`; interpreter/WASM body execution uses the same HIR predicate evaluator (D4). |
+| AC-CHK-17 | A `when` condition `order.coupon.valid` with `coupon: Coupon?` yields `VL0207`, `when order.coupon is not empty and order.coupon.valid:` type-checks (R-CHK-16). |
+| AC-CHK-18 | A `when total / count > 1:` condition with `count` = 0 fails the parent with `VL0602`, not `VL0501`, and the block's bindings are `skipped` in the trace (R-CHK-16). |
+| AC-CHK-19 | A check calling `now_ms()` is rejected with `VL0202`, like any operation not marked "checks", with the help "`now_ms` uses the `clock` effect, and checks never use effects" (R-CHK-03, `language/14` R-BLT-01). |

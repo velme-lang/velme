@@ -1,8 +1,8 @@
 # 11 — Types
 
-**Status:** v0.2 · **Area:** TYP
+**Status:** v0.3 · **Area:** TYP
 **Read when:** changing type checking, assignability, equality, `Number` arithmetic, narrowing, or the JSON value mapping.
-**Depends on:** [SPEC](../SPEC.md), [10-syntax-grammar](10-syntax-grammar.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-3, D-6, D-23, D-36)
+**Depends on:** [SPEC](../SPEC.md), [10-syntax-grammar](10-syntax-grammar.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-3, D-6, D-23, D-36, D-174, D-177, D-183)
 
 ## 1. Purpose & boundaries
 
@@ -107,7 +107,20 @@ missing names. Nullable fields are not implicitly `nothing` (P-3).
 are `VL0208 RecursiveType`, reporting the cycle path.
 
 **R-TYP-19** Type and goal names share one declaration namespace per file and may not shadow built-in type names
-(`VL0203`). Unknown type names are `VL0201 UnknownType`.
+or the prelude record types of R-TYP-34 (`VL0203`). Unknown type names are `VL0201 UnknownType`.
+
+**R-TYP-34** Three **prelude record types** are always visible, with no declaration (D-174, D-177, D-183):
+
+```text
+OutputFile(path: Text, text: Text)
+HttpResponse(status: Number, headers: List<HttpHeader>, body: Text)
+HttpHeader(name: Text, value: Text)
+```
+
+They are plain records: any goal may build and return them, and checks and examples see them like any record. A
+goal that declares `write` saves the `OutputFile` values in its output (`runtime/30` R-RUN-33); `fetch` returns an
+`HttpResponse`, whose header names are lowercased and in received order (`language/14` §6). A user type named
+`OutputFile`, `HttpResponse` or `HttpHeader` is `VL0203`, with a hint to rename it.
 
 ### 7.1 Domain types (D-151, D-158, D-159)
 
@@ -222,6 +235,9 @@ One mapping is used by `velme run` input/output, `examples`, fixtures and IR lit
 | record | object | exactly the declared fields; unknown or missing keys → `VL0902` naming them |
 | domain | its base's JSON | no tag or wrapper; membership checked on input (R-CLI-29) and output (R-RUN-26) |
 
+`decode_json` (`language/14` R-BLT-13) follows this mapping with two differences: unknown object members are
+ignored, and a value that doesn't decode gives `nothing` instead of `VL0902` (D-183).
+
 **R-TYP-23** Encoding is canonical: records emit fields in declaration order, numbers per R-TYP-08. Hashing uses the
 canonical form of D-21 (sorted keys) — a separate, internal encoding.
 
@@ -274,3 +290,4 @@ size is distinct from the 16-member generated coverage guarantee.
 | AC-TYP-30 | After simple expected-type checking, a source literal violating a residual Number/Text or cross-field record predicate is `VL0204` with its cause, including nested example/call literals; valid constants pass, value errors reject and budget/internal codes remain unchanged. No call-boundary runtime check is added (R-TYP-31). Tested by D4. |
 | AC-TYP-31 | A record-domain constructor in a check/condition has the underlying record type and is not membership-checked there; the same value at an input/output/source-literal position is checked (R-TYP-28). Tested by D2 (typing), D4 (membership). |
 | AC-TYP-32 | `type Adult = Person where …`, for a named record `Person`, is `VL0209`; a record domain uses `type Adult where …:` with its own indented fields (R-TYP-28–29). Tested by D2. |
+| AC-TYP-33 | A check `- result == OutputFile(path: "out/a.txt", text: "x")` type-checks with no `OutputFile` declared in the file; `type HttpResponse:` declared by the user yields `VL0203` with a rename hint (R-TYP-34). |

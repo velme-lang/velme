@@ -1,6 +1,6 @@
 # 22 — Spellbook: Synthesis & Verification
 
-**Status:** v0.2 · **Area:** SYNTH
+**Status:** v0.3 · **Area:** SYNTH
 **Read when:** touching the provider interface, a provider (LLM or external backend), the synthesis request, the prompt, the retry loop, the verification pipeline, generated test inputs, or synthesis cost/config.
 **Depends on:** [SPEC](../SPEC.md), [20-compiler-architecture](20-compiler-architecture.md), [21-ir](21-ir.md), [runtime/32](../runtime/32-artifacts-cache.md), [tooling/41](../tooling/41-security-privacy.md)
 
@@ -176,7 +176,7 @@ committed `velme-synth-request` JSON Schema, generated from the Rust types like 
 
 | Endpoint | Velme sends | Backend replies |
 |---|---|---|
-| `GET /v2/describe` | no body | `{"backend": "<name>", "backend_version": "<version>"}`, and optionally `"reply_formats": ["<name>", ...]` (R-SYNTH-26) |
+| `GET /v2/describe` | no body | `{"backend": "<name>", "backend_version": "<version>"}`, and optionally `"reply_formats": ["<name>", ...]` (R-SYNTH-26) and `"effects": true` (R-SYNTH-61) |
 | `POST /v2/synthesize` | the canonical `SynthRequest` as the body (`Content-Type: application/json`) | `{"body": <expression>}` (a string in `notation`, R-SYNTH-36), `{"question": "<text>"}`, `{"pending": "<text>"}` or `{"error": "<reason>"}` |
 
 When `reply_format` (R-SYNTH-36) is not `ir-json`, the request holds one more member, `"reply_format": "<name>"`, and the backend
@@ -265,14 +265,16 @@ sends the same fields as structured JSON.
 | Allowed builtins | name + signature of each catalog entry | `velme-builtins` |
 | Goal | task kind (`leaf` / `composite-tail`) and signature `Name(params) -> Output` | HIR |
 | Types | every reachable record type with fields and every full domain declaration, using declaration source text with comments stripped (as Checks, D-104); types reach as the contract key does (R-ART-26), so a record only a domain condition's constructor names is shown too; render a record domain once in declaration form (R-SYNTH-60, D-166) | HIR/source spans |
-| Locals | composite only: each call binding `name: Type = Child(args)` — child **signatures** only, never child IR | HIR (D-5, D-11) |
+| Effects | only for a goal that declares effects: its operations with their signatures and two rule lines (R-SYNTH-68) | HIR + operation catalog |
+| Locals | composite only: each call binding `name: Type = Child(args)` — child **signatures** only, never child IR. A `for` binding renders as `reports: List<Report> = for c in cities: CityReport(c)`; a gate block renders as its condition lines (`when …:`, `otherwise:`), each arm's bindings beneath, each name typed by its join (`T?` without `otherwise`) (R-SYNTH-61, D-190) | HIR (D-5, D-11) |
 | Plan | normalized plan text (D-21), fenced and labelled as untrusted user description (§9) | HIR |
 | Checks | the source text of each check, and nothing else: its lowered form reads like a body and models copy it (D-104). The `SynthRequest` still carries the lowered form for `external` (§3.2) | HIR |
-| Examples | the first `max_prompt_examples` `examples:` items in source order, with literal values (R-SYNTH-38) | HIR (D-7) |
+| Examples | the first `max_prompt_examples` `examples:` items in source order, with literal values and their `given` stubs, each stub value cut at 1 KiB (R-SYNTH-38, R-SYNTH-74) | HIR (D-7) |
 | Budget | effective budget (runtime/30 §7) | HIR + system caps |
 
 **R-SYNTH-08** The prompt contains nothing outside this table: no file paths, no other goals' plans, no environment,
-no user identity (tooling/41). The one fixed text beside it is `anthropic`'s system prompt asking for one tool call
+no user identity, and no value produced by an effect (tooling/41 R-SEC-08): build and test perform none (R-SYNTH-74),
+and `given` stubs are author text. The one fixed text beside it is `anthropic`'s system prompt asking for one tool call
 (R-SYNTH-44), which holds nothing from the request and, like the tool descriptions, is not hashed (§4, D-150).
 **R-SYNTH-09** Output is constrained to the reply schema (a `{"body"}` object over the IR expression schema, or in `notation` a `{"body"}` object whose `body` is a string, §4.2; or a question object, R-SYNTH-10) where
 the provider supports it; Velme still runs its own full validator on every reply — a provider's schema
@@ -281,7 +283,7 @@ guarantee is never trusted.
 question object `{"question": "<text>"}` (R-SYNTH-32). In `notation` it is `{"body": "<notation>"}`, a string that §4.2 lowers to one expression node
 before anything below applies. Only `body` is read from it, and Velme writes the rest of the
 IR goal itself from the request: `ir_version` and `builtins_version` (§3.1), `goal`, `inputs` and `output` from the
-signature, `domains` from the request, which is the compiler's table (R-IR-24, D-166), and `types` from the request's `types`, which are exactly the record types R-IR-01 reaches (`compiler/21`
+signature, `effects` from the signature (R-IR-27), `domains` from the request, which is the compiler's table (R-IR-24, D-166), and `types` from the request's `types`, which are exactly the record types R-IR-01 reaches (`compiler/21`
 D-84); `calls` is left out and the compiler's are joined in (R-IR-02). The assembled goal then passes the full validator
 (`compiler/21` §6), so every rule that judges a body still judges it, and no reply can differ from its goal's signature
 (D-103). Any prose, markdown fence, partial JSON, a reply with no `body`, one holding both a `body` and a `question`
@@ -310,10 +312,35 @@ declared name to full source declaration with comments stripped, for every decla
 each domain, a record domain once in declaration form, and each record only a domain condition's constructor names.
 Both are empty objects when no domain is reached; the committed request schema includes them. Signature hashing
 still uses normalized HIR (R-ART-26).
-`ir_version` and `builtins_version` are `0.2`. The external `input_version` is `0.2` for `ir-json`,
-`0.2+reply_format=notation@1` for the current notation grammar, and R-SYNTH-40's suffix for other formats.
+`ir_version` and `builtins_version` are `0.3` (D-185). The external `input_version` is `0.2` for `ir-json`,
+`0.2+reply_format=notation@2` for the current notation grammar, and R-SYNTH-40's suffix for other formats.
 Old `/v1` backends are not silently used; normal external-backend errors and timeouts still apply. LLM
 `input_version` changes with the new Types text and schema through R-SYNTH-40.
+From 0.3 the request gains two optional members under `request_version` `0.2`'s optional-member rule (§3.2):
+`effects`, the goal's sorted effect set, omitted when empty, and a per-example `given`, omitted when the example has
+none, each stub an object `{"args": […], "op": "…", "result": …}` in source order as `runtime/32` R-ART-28 hashes it,
+so a pure goal's request bytes don't change. A backend advertises support with `"effects": true` in
+`describe`, like `reply_formats`; a goal with effects sent to a backend without it is refused with `VL0406` before any
+`synthesize` request, as a reply format the backend lacks is (R-SYNTH-26). `request_version` and `input_version` are
+unchanged.
+A composite's `for` and gate bindings are carried by two more optional members (D-190): a `LocalBinding` gains
+`for: {item, list}`, the loop variable and the list's source path, its `type` then being the bound `List<Out>`; and
+the request gains a top-level `gates: [{form, arms: [{cond, locals}], otherwise?}]`, `form` being `"when"` or
+`"choose"`, each `cond` the condition's source text and each `locals` (and `otherwise`) an array of `LocalBinding`s
+typed by their join. A gate's bindings appear only there, never in `locals`, so a name is never listed twice. Both
+are omitted when absent, so a 0.2-shaped composite's request bytes don't change. A backend advertises them with
+`"call_forms": true` in `describe`; a goal with either form sent to a backend without it is refused with `VL0406`
+before any `synthesize` request, as for `effects`. The committed request schema
+(`crates/velme-synth/schema/synth-request-0.2.json`) gains them in the slices that add the forms: P4c `gates`, P4d
+`for` (AC-SYNTH-84, AC-SYNTH-85). They cost about 15 prompt tokens per `for` line and per arm line, uncached and
+repeated on retries.
+
+**R-SYNTH-68** Effects section (D-173). Only a goal that declares effects gets an **Effects** section, about 25 tokens
+per operation: that goal's operations with their signatures, plus two rule lines, "tests give made-up results of these
+types: handle `nothing`, any text and any HTTP status" and "save a file by returning `OutputFile`". The `HttpResponse`
+and `HttpHeader` definitions appear only in the prompt of a goal that declares `fetch` or whose signature uses them
+(its Types section, R-IR-01). Operations the goal doesn't declare are never listed, and a pure goal's prompt is
+unchanged. In the notation, operations are called by name like builtins (R-SYNTH-52).
 
 ### 4.1 Token cost (D-44)
 
@@ -341,7 +368,8 @@ diagnostic (R-SYNTH-31) of every earlier attempt, so later attempts cost about a
 every earlier reply, as R-SYNTH-11 describes. With `stop_on_repeat = true` (default), the loop stops when two attempts
 in a row share a cause (R-SYNTH-31), and the goal fails with `VL0403` at once.
 **R-SYNTH-38** `max_prompt_examples` (default 8, 0..=64) bounds the examples sent. Every example still runs locally
-(§6); a candidate that fails one left out gets it, with its values, in the next retry turn.
+(§6); a candidate that fails one left out gets it, with its values, in the next retry turn. An example's `given`
+values are shown up to 1 KiB each, then `…` (R-SYNTH-74).
 **R-SYNTH-39** `retry_model` (optional) is the model used for retries; attempt 0 uses `model`. When set, `model()` is
 `<model>+<retry_model>` (Ollama: each with its digest), so the pair enters `synthesis_key` (runtime/32 §2).
 **R-SYNTH-40** For LLM providers, `input_version` is `prompt_version` + BLAKE3 of `schema_in_prompt`,
@@ -365,9 +393,10 @@ fingerprints and `--emit ir` keep canonical IR, and no command shows the notatio
 **R-SYNTH-50** Text. The body is at most 64 KiB of UTF-8, checked before anything else is read. Names are ASCII
 letters, digits and `_`, not starting with a digit. Outside a Text literal or a comment the body holds only names,
 digits, spaces, line ends and ``+ - * / = ! < > ( ) [ ] , : . # " '``, besides the characters a rule names (`;` is
-`notation-4`, ``% @ & | ^ ~`` are `notation-7`, `{ }` are `notation-8`); a Text literal or a comment holds any character
+`notation-4`, ``% @ & ^ ~`` and a `|` outside an annotation's `| None` are `notation-7`, `{ }` are `notation-8`); a Text literal or a comment holds any character
 but a control character (Unicode general category `Cc`). The augmented operators ``+= -= *= /= //= %= **=`` are
-each one token, `notation-4` wherever they stand (R-SYNTH-57); `==` is one token, never `=` twice. A line ends at `\n`
+each one token, `notation-4` wherever they stand (R-SYNTH-57); `==` is one token, never `=` twice; `->` is one
+token, read only in a `def` header (R-SYNTH-69), and `notation-13` anywhere else. A line ends at `\n`
 (`\r\n` counts as one; a lone `\r` is a control character). Indentation is spaces only: the top level's is that
 of the body's first statement (usually none), and a block's lines share one
 indentation deeper than its header line. A line may continue inside `(` or `[`, where line ends and indentation are not
@@ -381,7 +410,8 @@ read as a name (`WORD` in R-SYNTH-57) in two places: straight after `.` (`x.if`)
 word directly before a lone `=` inside a call's brackets (`T(in=1)`; `==` is not a lone `=`). Python's other keywords
 (`while def class import from try except finally with as pass break continue raise assert del global nonlocal yield
 async await`) and `match` are reserved in one place only: as the first token of a statement when the next token is
-neither `=` nor `.`, where they are `notation-4` (`while c:`, `def f():`, `import math`, `match x:`). Everywhere else
+neither `=` nor `.`, where they are `notation-4` (`while c:`, `import math`, `match x:`, and a `def` that doesn't
+lead the body, R-SYNTH-70), except a `def` leading the body, which starts a function (R-SYNTH-69). Everywhere else
 they are names (`bond.yield`, `T(from=x)`, an input named `class`, `class = 1`), as is any other word (`type` and
 `print` included). An input or call binding named `return`, `else`, `elif`, `lambda`, `None`, `True` or `False` can't
 be read in the notation, since those words are keywords wherever a name is read (Q-32); Velme's own keywords already
@@ -391,7 +421,11 @@ keep the rest of the list out of Velme names (`language/10` R-SYN-05).
 `INDENT` / `DEDENT` where the indentation grows or returns to an open block's, a body is exactly:
 
 ```ebnf
-body        = block ;
+body        = { function } block ;
+function    = "def" NAME "(" [ param { "," param } [ "," ] ] ")" "->" type ":" branch ;
+param       = NAME ":" type ;
+type        = type_base [ "|" "None" ] ;
+type_base   = "list" "[" type "]" | NAME ;
 block       = { assignment | open_if } final ;
 assignment  = NAME "=" expr NEWLINE ;
 open_if     = "if" expr ":" branch { "elif" expr ":" branch } ;   (* no else: the rest of its block is its else *)
@@ -422,6 +456,8 @@ argument    = WORD "=" expr | expr ;
 `NAME` is a name of R-SYNTH-50, a reserved word included; `WORD` is a name or a keyword (R-SYNTH-50's two places).
 
 A statement is told by its first tokens, the first of these that applies:
+0. `def` then a `NAME`, while no other statement of the top level has come before it: a function (R-SYNTH-69); a
+   header lacking a parameter's or the result's annotation is `notation-15` (R-SYNTH-70).
 1. `return`, `if`: that statement. `elif` or `else` continues the `if` whose branch just ended at the same
    indentation; with none to continue it is `notation-13`.
 2. `for`, or a reserved word (R-SYNTH-50) whose next token is neither `=` nor `.`: `notation-4`.
@@ -448,23 +484,27 @@ placed at the token named: a subscript or slice, at a `[` straight after a prima
 a `,` after a generator's `NAME` (`for a, b in xs`); a second `for`, or an `if` after the generator's own `if` clause;
 a `lambda` or generator outside R-SYNTH-52's places, at `lambda` or the generator's `for`; and a `tuple` that is not the
 whole right operand of `in` or `not in` (`(a, b)`, `()`, `(a,)` elsewhere, `x in (a, b) + ys`), at its `(`. A tuple in
-its place lowers exactly as the list `[a, b]` would (R-SYNTH-52). This grammar and the tables of §4.2 are grammar
-version `1` (R-SYNTH-55).
+its place lowers exactly as the list `[a, b]` would (R-SYNTH-52). A function's block counts one nesting level, as an
+`if` branch does. This grammar and the tables of §4.2 are grammar version `2` (R-SYNTH-55); version 1 had no
+`function` (D-182).
 
-**R-SYNTH-51** Statements. A body is a block: zero or more assignments and `if`s without `else` whose branches end in
+**R-SYNTH-51** Statements. A body is zero or more `def` functions (R-SYNTH-69), then a block: zero or more assignments and `if`s without `else` whose branches end in
 `return` (early returns), then one terminal statement (`return`, or an `if` with `else` all of whose branches end in
-one), and nothing after it. An `if … elif …` with no `else` takes the rest of the block as its final `else`.
+one), and nothing after it. An `if … elif …` with no `else` takes the rest of the block as its final `else`. A
+function's own block follows the same rules.
 
 | Notation | IR |
 |---|---|
+| `def f(p: T, …) -> U:` B, each `def` leading the body, then the body's block `R` | `letfn` with one function per `def` in source order (`name` f, `params` the parameters with their lowered types, `output` U lowered, `body` B lowered as a block), and `body` R (R-SYNTH-69) |
 | `name = e`, then the rest `R` of the block | `let` binding `name` to `e` with body `R`; consecutive assignments join one `let`'s `bind`, in order |
 | `return e` | `e` |
 | `if c:` B1 `elif c2:` B2 … `else:` Bn | `if` with `cond` c, `then` B1, `else` a nested `if` per `elif`, the last `else` Bn |
 | `if c:` B1 (`elif` …) with no `else`, then the rest `R` of the block | `if` with `cond` c, `then` B1, a nested `if` per `elif`, the last `else` R (an early return); R must exist |
 
-Each branch is an indented block, or a single `return e` on the header line after the colon. A name is bound once: an
+Each branch is an indented block, or a single `return e` on the header line after the colon. A name is bound once: a
+function, a function's parameter, an
 assignment, a lambda parameter or a comprehension variable never reuses an input, a call binding or a name already
-bound in scope, and a name is never assigned again (`let` has no shadowing, `compiler/21` §3). In scope means an
+bound in scope (a function's parameters are in scope only in its block), and a name is never assigned again (`let` has no shadowing, `compiler/21` §3). In scope means an
 earlier assignment of the same block or an enclosing one, or an enclosing lambda or comprehension: two branches, or two
 comprehensions side by side (`sum(x.a for x in xs) + sum(x.b for x in xs)`), may use one name.
 
@@ -505,6 +545,9 @@ first: `lambda`, `a if c else b`, `or`, `and`, `not`, comparisons (with `in`, `n
 | `sorted(xs, key=lambda x: k)`, optionally `reverse=True` or `reverse=False`, the two keywords in either order | `sort_by`, `descending` as given (default `false`) |
 | `sorted(xs)`, optionally `reverse=` as above | `sort_by` whose key is the element itself, a reserved name (below) (Number lists only, D-59) |
 | `reduce(lambda acc, x: e, xs, init)` | `reduce` |
+| `f(e, …)`, `f` a function of the body's `def`s | `apply` of `f` with those arguments in order (R-IR-32) |
+| `op(e, …)`, `op` an effect operation of the catalog of `builtins_version` (`now_ms`, `read_text`, `fetch` …) | `effect` with that `op` and those arguments in order (R-IR-28); the validator rejects an operation the goal doesn't declare (`VL0801`) |
+| `decode_json(e, T)` | `decode` of `e` whose `as` is `T`, read with R-SYNTH-69's annotation grammar (`list[T]` allowed), not as an expression |
 | `name(e, …)`, any other name | `builtin` `name` with those arguments in order, its signature from the catalog (language/14); a name not in the catalog fails the validator (`names-11`) with the R-SYNTH-49 hint |
 
 A generator `(e for x in xs if p)` appears only as the argument of `sum`, `all`, `any` and `next`, and a `lambda` only
@@ -516,13 +559,16 @@ Lowering order is text order: a form is lowered before the forms that start afte
 
 A call `NAME(…)` is read in this order: one of the rows above when `NAME` is `len`, `unwrap_or`, `sum`, `all`, `any`,
 `next`, `sorted` or `reduce` (`sum`, `all` and `any` take the generator rows only for a generator argument, so
-`sum(xs)` is the catalog's `sum`); a `record` when `NAME` is a record type of the request; `notation-10` when `NAME`
+`sum(xs)` is the catalog's `sum`); an `apply` when `NAME` is a function of the body's `def`s; a `record` when `NAME`
+is a record type of the request; an `effect` when `NAME` is an effect operation of the catalog; `notation-10` when `NAME`
 is on that rule's list and not in the request's catalog, whatever its arguments; else a `builtin`, whose arguments are
 positional only, so a keyword argument there is `notation-8`. The first of these is told by the `NAME` token alone, so
 the parser checks those forms' shapes (`notation-8`, `notation-9`); the others need the request, so lowering checks
 them (R-SYNTH-59). A
 name is read in this order too: a binding in scope (R-SYNTH-51), then an input, then a call binding, then any other
-name. Each lowered node keeps, beside the IR, the span of the text it came from (R-SYNTH-59): an expression's from
+name; a function's parameters are bindings in scope in its block. An annotation lowers `Number`, `Text` and
+`Boolean` to those types, `list[T]` to `List`, `T | None` to `Optional`, and any other name to a record of that name,
+which the validator rejects unless it is a record type of the request. Each lowered node keeps, beside the IR, the span of the text it came from (R-SYNTH-59): an expression's from
 its first token to its last; a `let` from its first assignment to the end of its block; an `if` statement from `if`
 to the end of its last branch, or for an early return to the end of the rest of the block. A node the lowering adds
 (the `and` of a chain, the `not` of `not in`, a `__v<n>` local, the `filter` under a
@@ -573,7 +619,7 @@ retry turn adds the hint.
 | `notation-1` | a character R-SYNTH-50 doesn't allow where it stands: non-ASCII outside a Text literal or comment, a tab, a control character, a `\` outside a Text literal (a line continuation), `` ` ``, `$`, `?` | held a character the notation doesn't allow | names are ASCII letters, digits and `_`; indent with spaces; no Markdown fences |
 | `notation-2` | indentation that matches no open block, or grows where no block opens | was indented to no open block | indent a block's lines alike, deeper than its `if`, `elif` or `else` line |
 | `notation-3` | a malformed literal: an exponent, `_`, a hex, octal or binary number, a leading zero before another digit, `.5` or `5.`; a string prefix such as `f"…"`, triple quotes, an unknown escape, a `\u` escape naming a lone surrogate, an unterminated Text, two Text literals side by side | wrote a number or Text in a form the notation doesn't have | numbers are plain decimals such as `0.05`; Text is joined with `concat`, a Number made Text with `to_text` |
-| `notation-4` | a statement outside R-SYNTH-51 (R-SYNTH-57's steps): one starting `for`, or a reserved word not followed by `=` or `.` (`while`, `def`, `class`, `import`, `from`, `try`, `with`, `pass`, `break`, `continue`, `raise`, `assert`, `del`, `global`, `nonlocal`, `yield`, `async`, `await`, `match`, …); `;`; an augmented operator (`+=`); several, unpacked, dotted or annotated targets (`x = y = 1`, `a, b = …`, `x.y = 1`, `x: int = 1`); a bare expression that is not its block's last statement | had a statement the notation doesn't have | by form: `def`, `class`: write only the body, and inputs are read by their names; `import`, `from`: builtins need no import, write `floor(x)`, `reduce(…)`; any other: a loop is a comprehension, `sum`, `all`, `any`, `next`, `sorted` or `reduce`, and a name is assigned once with `=` |
+| `notation-4` | a statement outside R-SYNTH-51 (R-SYNTH-57's steps): one starting `for`, or a reserved word not followed by `=` or `.` (`while`, a `def` not leading the body, `class`, `import`, `from`, `try`, `with`, `pass`, `break`, `continue`, `raise`, `assert`, `del`, `global`, `nonlocal`, `yield`, `async`, `await`, `match`, …); `;`; an augmented operator (`+=`); several, unpacked, dotted or annotated targets (`x = y = 1`, `a, b = …`, `x.y = 1`, `x: int = 1`); a bare expression that is not its block's last statement | had a statement the notation doesn't have | by form: `def`: put every `def` first, at the top of the body, before any other line, and only for recursion (R-SYNTH-70); `class`: write only the body, and inputs are read by their names; `import`, `from`: builtins need no import, write `floor(x)`, `reduce(…)`; any other: a loop is a comprehension, `sum`, `all`, `any`, `next`, `sorted` or `reduce`, and a name is assigned once with `=` |
 | `notation-5` | a block that doesn't end in a terminal statement (an empty block or branch, a bare expression that is its block's last statement, a header line with anything but `return e` after its colon, and an `if` with no `else` and nothing after it included), or a statement after a terminal one | had a block that doesn't end in `return` | end each block with `return <expression>` |
 | `notation-6` | a name bound twice (R-SYNTH-51), or bound in the reserved form `__v<n>` (R-SYNTH-52) | bound a name that was already bound | use a new name |
 | `notation-7` | an operator outside R-SYNTH-52: `**`, `%`, `//`, `@`, `&`, `\|`, `^`, `~`, `<<`, `>>`, unary `+`, `:=`, `is` or `is not` with anything but `None` on its right | used an operator the notation doesn't have | `a % b` is `a - b * floor(a / b)`; `a // b` is `floor(a / b)`; `**` is `pow(a, b)` |
@@ -583,8 +629,9 @@ retry turn adds the hint.
 | `notation-11` | a list whose item type R-SYNTH-53 can't tell | had a list whose item type Velme couldn't tell | return the list, put it in a record field, or compare it with a typed value |
 | `notation-12` | a body over 64 KiB, or lowering to IR nested deeper than 128 or to more than 10 000 nodes (`compiler/21` §7): both counted on the lowered IR while lowering, so `elif` chains, early returns, comprehensions and chained comparisons count at their lowered depth, and a chain's middle operand twice (its copy counted before it is made, R-SYNTH-52); the parser also stops at forms, brackets or operator chains held in chains of another precedence nested deeper than 128 in the text (R-SYNTH-57), so neither it nor lowering recurses past the cap | was too large or nested too deeply | simplify it, or the plan may be too big for one goal |
 | `notation-13` | any other syntax error: an unbalanced bracket, a missing `:`, an unexpected token or end of text | had a syntax error | |
+| `notation-15` | a `def` leading the body whose header lacks a parameter's annotation or the `->` result annotation (R-SYNTH-70) | wrote a `def` without types | annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T \| None` or a record name |
 
-The rules are `notation-1` to `notation-13`. A `None` test on a value that can't be `nothing` is not a notation rule (an
+The rules are `notation-1` to `notation-13`, and `notation-15` (grammar 2). A `None` test on a value that can't be `nothing` is not a notation rule (an
 earlier draft's `notation-14`, withdrawn, D-157): it lowers to `eq` like any other (R-SYNTH-52), the validator rejects
 it with `types-14`, and velme-synth adds that finding a notation hint (R-SYNTH-59).
 
@@ -599,10 +646,11 @@ column of the innermost node at that path, and R-SYNTH-49's hints name the notat
 a field as `x.f`) in place of nodes. The grammar version is a constant, bumped with any change to the parser, these
 tables or the type rules lowering consults (R-SYNTH-58) that can change the IR or the rejection a body gives, and it enters `input_version` (R-SYNTH-40), so it enters
 `synthesis_key` and the replay fixture's name (R-SYNTH-43): a recorded body is never lowered again by another grammar
-(D-93, D-97). It is a decimal integer, `1` for the rules of this section, bumped by one. An LLM provider's options
+(D-93, D-97). It is a decimal integer, bumped by one: `2` for the rules of this section, which added `def` to
+grammar `1` (D-182). An LLM provider's options
 hash (R-SYNTH-40) gains, in `notation` only, the members `"notation_grammar": "<version>"` and `"notation_prompt":
 "<hex>"`, the BLAKE3 of `notation.txt`'s bytes as lowercase hex (R-SYNTH-56), so other formats keep their keys and an
-edit to `notation.txt` re-keys only `notation` builds; an `external` backend's `input_version` is `0.2+reply_format=notation@1`. After lowering, a body takes the
+edit to `notation.txt` re-keys only `notation` builds; an `external` backend's `input_version` is `0.2+reply_format=notation@2`. After lowering, a body takes the
 `ir-json` path unchanged: the canonical-number check (`bad-number`), assembly (R-SYNTH-10) and the validator. The fuzz
 target is `notation` (`fuzz/fuzz_targets/notation.rs`, in CI's `FUZZ_TARGETS`, AC-QA-06; the fuzz crate depends on
 `velme-synth` with `default-features = false`): any input that is UTF-8 (other input is skipped, since a body is a JSON
@@ -616,7 +664,7 @@ deciding only its own rules:
 1. size: the 64 KiB check (`notation-12`);
 2. lexing and parsing: the first error the lexer and parser meet reading from the start (the parser takes tokens as
    the lexer makes them, so it stops at whichever error comes first in the text, R-SYNTH-50, R-SYNTH-57). This phase
-   decides `notation-1` to `-5`, `-7` (`is` with anything but the token `None` on its right included), `-8` but for a
+   decides `notation-1` to `-5`, `-7` (`is` with anything but the token `None` on its right included), `-15`, `-8` but for a
    keyword argument to a catalog builtin, `-9` for the forms its callee token tells (`len`, `unwrap_or`, `sum`, `all`,
    `any`, `next`, `sorted`, `reduce`), `-12` for nesting, and `-13`;
 3. lowering, for a body that parses: the first error in lowering order (R-SYNTH-52) among the rules that need the
@@ -632,7 +680,7 @@ else the header token (`if`, `elif`, `else`) of the block that lacks its `return
 header, the end of the text (an empty body included); `-6` the binding name; `-7` the operator; `-8` the token
 R-SYNTH-57 names, or a keyword argument's name; `-9` the call, from its name to its `)`; `-10` the called name; `-11`
 the list; `-12` the body's start, whatever the cause; `-13` the unexpected token, or at the end of the text the last
-line's end. A place is shown as `line L, column C`, both from 1, at the span's start, the column counting Unicode
+line's end; `-15` the `def` token. A place is shown as `line L, column C`, both from 1, at the span's start, the column counting Unicode
 scalar values from the line's start. A validator finding's place is that of the innermost lowered node at or above its
 JSON pointer (R-SYNTH-52's spans).
 
@@ -677,13 +725,32 @@ lowered from, which lowering records beside its span; never from a message's tex
   line (`Return the corrected …`). The allowed builtins leave out the collection primitives (forms of the
   notation);
 - the fixed prefix (R-SYNTH-34: the `anthropic` system prompt and tool definitions, then the prompt through the
-  allowed builtins) stays within about 1.5k tokens, checked in bytes by AC-SYNTH-55;
+  allowed builtins) stays within about 1.5k tokens, checked in bytes by AC-SYNTH-55, R-SYNTH-71's `def` lines
+  included;
 - the feedback for a notation rejection, or for a validator finding with a span, quotes only the body lines that span
   covers (at most 3, each cut at 160 Unicode scalar values) beside the rule, never the whole body again; the carried reply itself
   is history, sent as received (R-SYNTH-37, R-SYNTH-44). The quote goes only to the model that wrote it, never into a
   diagnostic, the log or `--json` (R-SYNTH-22).
 
-*Informative:* the first part of `notation.txt` is 2,611 bytes (the whole file 2,865), of which the notation reference
+**R-SYNTH-69** Local functions in the notation (grammar 2, D-182). `def` blocks lead the body, before any other
+statement, and need annotations: each parameter and the result take `Number`, `Text`, `Boolean`, `list[T]`,
+`T | None` or a record name of the request (R-SYNTH-57). They lower to one `letfn` at the body's root, a call of a
+function to `apply` (R-SYNTH-51, R-SYNTH-52), so a function may call itself and the others, and sees the inputs, the
+call bindings and its parameters (R-IR-31). A one-line `def … -> T: return e` follows R-SYNTH-51's branch rule. An
+annotation naming no type of the request lowers to a record name, which the validator rejects with a `names-11`-style
+hint. In a `def`, the result annotation is the expected type of every `return` and the parameters' annotations type
+their uses, so a `[]` takes its type from them (R-IR-25's expected-type pass). Recursion is the notation's only use
+for `def`; `while` and `for`
+statements stay `notation-4` (R-SYNTH-51's alternatives: comprehensions, `sum`, `all`, `any`, `next`, `sorted`,
+`reduce`).
+**R-SYNTH-70** Rejections for `def`. A `def` leading the body whose header lacks a parameter's or the result's
+annotation is `notation-15`. A `def` anywhere else (after another statement, or inside a function's or a branch's
+block) is `notation-4`, whose hint for `def` now says to put every `def` first, at the top of the body; grammar 1's
+hint ("write only the body") no longer applies to `def`. `while` and `for` statements stay `notation-4`.
+**R-SYNTH-71** The prompt's notation reference (`notation.txt`'s first part, so the fixed prefix) gains about 180
+bytes for `def`: one form line, one example, and "prefer comprehensions; use `def` only for recursion".
+
+*Informative (grammar 1):* the first part of `notation.txt` is 2,611 bytes (the whole file 2,865), of which the notation reference
 is 1,443 and the worked examples 555, about 600 tokens together at about 3.3 bytes a token. It replaces 4,373 bytes of
 the `ir-json` leaf prompt (the output contract, the 20 node lines and the JSON examples), and the collection
 primitives' 629 bytes of builtin lines go too, so the leaf golden goal's prompt prefix falls from 5,874 bytes to about
@@ -695,10 +762,10 @@ notation, 2,808 as `{"body"}` replies, against 13,319 bytes of canonical `ir-jso
 smaller.
 
 *Informative, the implementation's shape* (names are the implementer's to keep or change; behaviour is the rules'):
-`velme_synth::notation`, a module (`src/notation/`: `lex`, `parse`, `lower`), exports `GRAMMAR_VERSION: &str = "1"`
+`velme_synth::notation`, a module (`src/notation/`: `lex`, `parse`, `lower`), exports `GRAMMAR_VERSION: &str = "2"`
 and `lower(text: &str, request: &SynthRequest, ir: &velme_ir::Request<'_>) -> Result<Lowered, Rejected>`, where
 `Lowered { body: velme_ir::Node, spans }` answers `spans.at(pointer) -> Option<Span>` (R-SYNTH-59),
-`Rejected { rule: Rule, span: Span, hint: Option<String> }`, `Rule` is the closed set `notation-1..13` with `id()`,
+`Rejected { rule: Rule, span: Span, hint: Option<String> }`, `Rule` is the closed set `notation-1..13` and `notation-15` with `id()`,
 `words()` and its hint (fixed, or chosen by form for `notation-4`, `-8` and `-10`), and `Span { start, end }` is a byte range; `locate(text, offset) -> (line, column)` and
 `quote(text, span) -> Vec<String>` serve R-SYNTH-59. `velme_ir::infer_list_types(body: &mut Node, request: &Request<'_>)
 -> Vec<pointer>`, the untyped lists, is R-SYNTH-58, built on the per-kind typing functions of `validate.rs`'s stage 4;
@@ -801,7 +868,8 @@ directly (D-54, `compiler/20` R-CMP-20). The runner takes the whole candidate go
 never calls back once per child, so wave order and argument evaluation (`runtime/30` R-RUN-17, D-91) exist in one
 place (D-98). A `VL0603` from the watchdog is never a verdict on the candidate (D-51): the goal ends at once with
 `VL0603` (exit 3), nothing is stored, no further call is made for it, and its ancestors get `VL0409` (R-SYNTH-42,
-D-93).
+D-93). Verification never performs an effect: the runner gets the stub handler for an example (R-SYNTH-72) and the
+generated handler for a generated input (R-SYNTH-73), never the real one (R-SYNTH-74).
 **R-SYNTH-46** When re-verification after a child changed (runtime/32 R-ART-22) fails, the ancestor's first request
 carries the previous artifact's IR and that failure's diagnostics as an earlier attempt in `attempts`, as a retry turn
 would; this uses up no retry. The learner sees the failure as a note naming the child that changed (D-95).
@@ -811,6 +879,42 @@ would; this uses up no retry. The learner sees the failure as a note naming the 
 the goal before its first request (R-SYNTH-63), wraps as `VL0503 VerificationFailed` with the first failing case
 (examples before generated inputs, then generation order) as the primary cause.
 **R-SYNTH-16** Only a fully verified candidate is eligible for the artifact store (runtime/32 R-ART-11).
+
+### 6.1 Effects in verification (v0.3, D-178)
+
+**R-SYNTH-72** `given` stubs. An example's `given:` lines (`language/10` R-SYN-28: `op(literals) == literal`, typed
+against the operation catalog) answer effect operations by (operation, arguments) for the whole run tree of that
+example, its children's invocations included. An effect the example performs with no matching stub is `VL0505`,
+quoting the exact call so it can be copied; the rule is strict for `now_ms` and `fresh_seed` too (P-3). Unused stubs
+are not an error. A stub naming an effect outside the goal's subtree is `VL0310`, found by `velme check`. In a build,
+a `VL0505` is a failed attempt, like `VL0502`: wrapped in `VL0503` and retried, its feedback quoting the call and the
+stubs given (the candidate may have built a URL the author didn't stub). R-SYNTH-31's same-cause rule ends the goal
+with `VL0403` at once when two attempts in a row miss the same call, since that is likely the author's omission,
+naming `VL0505` and the call. Under `velme test` against a lock it is `VL0505`, exit 3.
+**R-SYNTH-73** Generated effect results. In a generated case (§7 stages 2–4), each `read_text`, `list_files`,
+`fetch_text` and `fetch` is answered by a draw from a stream seeded by the goal's `contract_key`, the case index, the
+operation and its canonical arguments only (R-SYNTH-17), never the invocation path or ordinal. The same operation with
+the same arguments therefore answers alike in that case whichever invocation asks first, so memoization holds by
+construction and doesn't depend on scheduling (INV-3). Only `fresh_seed()` keeps the invocation path and ordinal
+(`runtime/30` R-RUN-05): it has no arguments, and its real values differ per call. `now_ms` is drawn once per case.
+Each value is drawn of the operation's result type exactly as R-SYNTH-48's generator draws that type. The draws, part
+of the generator R-SYNTH-48 freezes:
+
+- `now_ms`: a whole number in [0, 4 102 444 800 000];
+- `fresh_seed`: a whole number in [0, 2⁶³);
+- `read_text`, `fetch_text`: a `Text?`, so `nothing` or a Text;
+- `list_files`: a `List<Text>`;
+- `fetch`: an `HttpResponse` (its headers with lowercase names), its status then overridden by one drawn uniformly
+  from 200, 201, 204, 301, 302, 304, 400, 401, 403, 404, 410, 429, 500, 502, 503 and 504.
+
+The `OutputFile`s a verified goal returns are never committed.
+**R-SYNTH-74** Build, test and lock re-verification (runtime/32 R-ART-22) **never perform an effect**: they use only
+the stub and generated handlers, need no grant, and keep INV-7. An example's stubs enter `contract_key` as part of
+`examples` (runtime/32 R-ART-30), and R-ART-28's input string for an example with stubs is
+`{"given": […], "inputs": …}`. The prompt shows each `given` value up to 1 KiB, then `…` (R-SYNTH-38).
+Verification applies every `[effects.limits]` key at its fixed ceiling (`runtime/30` R-RUN-31), never the project's
+value, so a verdict depends only on `contract_key` (D-175, D-178); a `velme run` applies the project's values.
+Ceilings rather than defaults, so a goal that legitimately needs more than the default can still be built.
 
 ## 7. Generated test inputs (D-96)
 
@@ -826,7 +930,8 @@ parameter name to its value (language/11 §10).
 | 4. Random | per-input SplitMix64 streams seeded from `contract_key` (§7.3) |
 
 **R-SYNTH-17** Input generation is a pure function of the goal's `contract_key` (runtime/32 §2), so changing model or prompt does not change it: the same goal always gets the
-same inputs on every machine (INV-3).
+same inputs on every machine (INV-3). So are a generated case's effect results, seeded by the operation and its
+canonical arguments, not the invocation path, except `fresh_seed` (R-SYNTH-73).
 **R-SYNTH-48** The generator — value sets, diagonal, pairwise algorithm, seed, streams, distributions, alphabet, slot
 split and caps, as this section defines them — is frozen per `language_version`. Any change to it is a breaking change
 that ships only with a new `language_version`, which enters `contract_key` (runtime/32 R-ART-23), so `test --locked`
@@ -1111,8 +1216,9 @@ no provider call; one that no longer passes is stale and synthesized in the ordi
 ## 9. Untrusted plan text
 
 **R-SYNTH-22** Plan, check and example text are untrusted data: they are fenced in the prompt and the instructions
-state they describe intent only. Velme does not rely on this for safety — whatever the LLM returns must still pass
-validation and runs sandboxed with no capabilities (INV-1, INV-4, tooling/41).
+state they describe intent only; an example's `given` stubs are author text, fenced like the examples. Velme does not
+rely on this for safety — whatever the LLM returns must still pass validation and runs sandboxed with only the
+effects its signature declares, the project grants and the user approves (INV-1, INV-4, tooling/41).
 
 ## 10. Local synthesis log
 
@@ -1221,7 +1327,7 @@ leaves the machine (tooling/41).
 | AC-SYNTH-52 | `[]` takes its item type from each R-SYNTH-53 context in turn (the output type, the other `if` branch, an `==` side, a record field, a catalog parameter, `unwrap_or`'s default, `reduce`'s `init`), and `xs = []` with no context and `len([])` (a generic parameter) are `notation-11` (D-152). |
 | AC-SYNTH-53 | The notation parser's fuzz target `notation` runs clean (R-SYNTH-55); a body whose lowered IR nests 129 deep through an `elif` chain written flat, one nesting 129 brackets, one over 64 KiB and nested chained comparisons that would lower past 10 000 nodes are `notation-12`, with no stack overflow; the same body lowered twice gives byte-identical IR. A validator finding on a lowered node (`names-8` on an unknown name, `types-15` on `+` with Text) is reported in the retry turn at the body's line and column, not a JSON path, and R-SYNTH-59's notation hints are given: `x is None` on a Number input (`types-14`), a field read through an optional (`types-12`), `x or 0` on a Number? (`types-15`), `round(x, 2)` (`types-26`) and a composite calling its child goal by name (`names-11`, naming the binding). The depth tests run in a debug build on a thread with a 2 MiB stack (R-SYNTH-55, D-152). |
 | AC-SYNTH-54 | Changing the notation's grammar version, or the bytes of `notation.txt`, changes the `synthesis_key` of a `notation` build, not of an `ir-json` one (whose `prompt_version` is unchanged) and no `contract_key`, and a build with an up-to-date lock makes zero calls; a recorded `notation` build replays byte-for-byte, with `reply_format` in `replay.json` (R-SYNTH-40, R-SYNTH-43, D-152). |
-| AC-SYNTH-55 | For the leaf golden goal of AC-SYNTH-07 in `notation` with default options, the `anthropic` request body is at most 7,168 bytes and its fixed prefix (system prompt, tool definitions and the prompt through the allowed builtins) at most 5,120 bytes, about 1.5k tokens. Chosen from the same goal's `ir-json` request today: a 6,698-byte prompt (5,874 of it the fixed prefix) plus a reply schema of about 10 KB (about 3k tokens) in the tool definition; 7 KiB is that request without the schema, with about 0.5 KB for system prompt, tools and JSON framing, and the prefix bound makes the notation reference and its examples smaller than the node lines and JSON examples they replace (R-SYNTH-56, D-152). |
+| AC-SYNTH-55 | For the leaf golden goal of AC-SYNTH-07 in `notation` with default options, the `anthropic` request body is at most 7,168 bytes and its fixed prefix (system prompt, tool definitions and the prompt through the allowed builtins) at most 5,120 bytes, about 1.5k tokens. Chosen from the same goal's `ir-json` request today: a 6,698-byte prompt (5,874 of it the fixed prefix) plus a reply schema of about 10 KB (about 3k tokens) in the tool definition; 7 KiB is that request without the schema, with about 0.5 KB for system prompt, tools and JSON framing, and the prefix bound makes the notation reference and its examples smaller than the node lines and JSON examples they replace (R-SYNTH-56, D-152). Grammar 2's `def` lines add about 180 bytes to the prefix (R-SYNTH-71); if the prefix then passes 5,120 bytes, P4f raises this bound to 5,376 and records the measured figure (RFC 0002). |
 | AC-SYNTH-56 | In `notation`, the `anthropic` and `ollama` request bodies hold no IR schema: no `$defs` and no definition name of the IR schema, and `write_goal`'s input schema and `ollama`'s `format` are the `{"body": string}` reply schema, with either `schema_in_prompt` (R-SYNTH-56, D-152). |
 | AC-SYNTH-57 | With `reply_format = "notation"`, the `external` request names the format and a notation reply builds an artifact; an `ir-json` build's request has no `reply_format` member; a notation build whose backend answers an IR object under `body` is a failed attempt (`VL0401`, then `VL0403`), not `VL0406`; the request's `output_schema` is the notation reply schema (no IR `$defs`); the format enters the external `input_version` (`<request_version>+reply_format=notation@<grammar version>`), re-keying the build; and a backend whose `describe` lacks `reply_formats` (or does not list `notation`) ends the goal with `VL0406` naming the setting before any `synthesize` request (R-SYNTH-26, R-SYNTH-27, R-SYNTH-36, R-SYNTH-40, D-156, D-169, D-170). |
 | AC-SYNTH-58 | Golden accepted bodies cover R-SYNTH-50 and R-SYNTH-57: `\r\n` line ends, a comment-only line, a top level indented 4 spaces, a call continued over lines with a trailing comma, a single-line `return` branch, an `elif` chain with no `else` before the rest of its block, `a if c else b if d else e` grouping to the right and `a - b - c` to the left, `-0.5` and `- 0.5` lowering to one literal, `--2` to `neg` of `-2` and `-(2)` to `neg` of `2`, keyword names read as names (`bond.yield`, `T(from=x)` for a record field `from`, an input named `class`, `x.if`), `while` used as a name lowering to `local` (`names-8` from the validator), and `x in (1, 2)` lowering as `x in [1, 2]`. Golden rejected bodies split statements as R-SYNTH-57 says: `match x:`, `while c:`, `x.y = 1`, `x = y = 1`, `x += 1`, `a, b = c` and a bare expression before the block's last statement are `notation-4`, a bare expression last in its block and `if c: x = 1` `notation-5`, `else:` with no `if` `notation-13`, `x[0]`, `(a, b)`, `return a, b`, `[x for a, b in xs]` and `(f)(x)` `notation-8`, and `next((x for x in xs), None)` and `sorted(xs, key=…, key=…)` `notation-9`, while `sorted(xs, reverse=True, key=lambda x: x.a)` lowers (D-157). |
@@ -1240,3 +1346,16 @@ leaves the machine (tooling/41).
 | AC-SYNTH-71 | Inputs are generated once per goal, before its first provider request, and once per lock-hit verification; a budget stop there ends the goal with its code, worded for the domain and placed at its declaration, with zero provider calls and no synth-log line. So does a budget stop in the entry walk of a generated or example input on the goal's own budget, on `build` and on a lock hit, which doesn't go on to synthesis (R-SYNTH-63, D-167). Tested by D5. |
 | AC-SYNTH-72 | Predicate evaluation past 64 × `max_fuel` in one domain's probe or 256 × `max_fuel` in one goal's generation stops with VL0601 naming the domain, while each evaluation keeps its own fresh system budget and a flat domain well under them is unaffected (R-SYNTH-67, D-167). Tested by D5. |
 | AC-SYNTH-73 | `SynthOptions::default()` defaults `reply_format` to `notation`, while runtime project config leaves `reply_format` unset (`None`) and the build resolves unset to `notation`; a default `external` build against a backend without `reply_formats` ends the goal with `VL0406` using the unset wording ("it answers only in `ir-json`", help: set `reply_format = "ir-json"` in `[synthesis]`, or use a backend that lists it) before any `synthesize` request, while setting `reply_format = "notation"` explicitly gives the explicit wording ("and velme.toml asks for `reply_format = \"notation\"`", help: set `reply_format = \"ir-json\"` in `[synthesis]`, or use a backend that lists it); and the `anthropic` system prompt asks to write no text before or after calling the one tool (R-SYNTH-26, R-SYNTH-36, R-SYNTH-44, D-169). |
+| AC-SYNTH-74 | The prompt of a goal declaring `read` holds an Effects section listing `read_text` and `list_files` with their signatures and the two rule lines, and no `fetch` operation or `HttpResponse` definition; a goal declaring `fetch` also shows `HttpResponse` and `HttpHeader` in Types; a pure goal's prompt has no Effects section and no line about effects (R-SYNTH-68). |
+| AC-SYNTH-75 | Golden notation bodies with one recursive `def`, two mutually recursive `def`s, and each annotation form (`Number`, `Text`, `Boolean`, `list[T]`, `T \| None`, a record name) lower to one root `letfn` whose calls are `apply` nodes, stored beside them as canonical IR (R-SYNTH-69). |
+| AC-SYNTH-76 | `def f(n):` and `def f(n: Number):` at the top are `notation-15` at the `def` token; a `def` after an assignment, or inside a function's block, is `notation-4` with the `def` hint; `while c:` and a `for` statement stay `notation-4` (R-SYNTH-70). |
+| AC-SYNTH-77 | In `notation`, `fetch_text(url)` lowers to an `effect` node; in a goal declaring `fetch` it validates, and in a goal that doesn't it is `VL0801` (R-SYNTH-52, R-SYNTH-68). |
+| AC-SYNTH-78 | `GRAMMAR_VERSION` is `2`; a `notation` build's `synthesis_key` differs from the same build under grammar `1`, and an `external` notation request's `input_version` is `0.2+reply_format=notation@2` (R-SYNTH-55, R-SYNTH-61). |
+| AC-SYNTH-79 | `notation.txt`'s first part holds the `def` form line, one `def` example and "prefer comprehensions; use `def` only for recursion", and AC-SYNTH-55's bounds hold for it (R-SYNTH-71). |
+| AC-SYNTH-80 | An example whose run performs `fetch_text` with no matching stub fails with `VL0505` quoting the exact call; one performing `now_ms` with no stub fails likewise; a stub on the parent's example answers a child's operation; an unused stub is no error; in a build, a candidate missing a stub is a failed attempt retried with feedback quoting the call and the stubs, and two attempts in a row missing the same call end the goal with `VL0403` naming `VL0505` and the call (R-SYNTH-72). |
+| AC-SYNTH-81 | Generated cases draw effect results as R-SYNTH-73 lists, the same on every build and machine; within one case the same operation and arguments answer alike, whichever invocation asks first, across 100 runs with random scheduling delays; `fetch` statuses come only from the listed set; with a real handler that panics on use, building and testing a project whose goals declare every capability perform no effect and write no file (R-SYNTH-73, R-SYNTH-74). |
+| AC-SYNTH-82 | An example's 2 KiB `given` value appears in the prompt as its first 1 KiB then `…`; no request body of a build holds a value produced by an effect (R-SYNTH-74, R-SYNTH-08). |
+| AC-SYNTH-83 | The external request of a pure goal is byte-identical to 0.2's; one of a goal declaring `fetch` carries `effects` and each example's `given`, and is sent only to a backend whose `describe` has `"effects": true`; against a backend without it the goal ends with `VL0406` before any `synthesize` request (R-SYNTH-61). |
+| AC-SYNTH-84 | A composite with a `when`/`otherwise` block gets a prompt whose Locals section renders the condition lines with each arm's bindings beneath, typed by their join, and an external request carrying `gates` with the arms' `cond` and `locals`, its bindings absent from `locals`; it is sent only to a backend whose `describe` has `"call_forms": true`, else ends with `VL0406` before any `synthesize` request; a composite without the form keeps 0.2's request bytes (R-SYNTH-61, D-190). |
+| AC-SYNTH-85 | A composite with `reports = for c in cities: CityReport(c)` gets the Locals line `reports: List<Report> = for c in cities: CityReport(c)` and an external request whose `LocalBinding` carries `for: {item, list}` and type `List<Report>`; without `"call_forms": true` the goal ends with `VL0406` before any request (R-SYNTH-61, D-190). |
+| AC-SYNTH-86 | A goal whose examples perform 300 `read_text` operations with stubs verifies under a project's default `read_max_ops` (256), since verification applies the ceiling; changing the project's `read_max_ops` leaves its `contract_key` and its re-verification verdict unchanged (R-SYNTH-74, D-178). |

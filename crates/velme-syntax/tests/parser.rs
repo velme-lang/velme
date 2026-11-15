@@ -140,6 +140,19 @@ fn golden_reject() {
     });
 }
 
+/// Productions `language/10` §4 already has for a slice of the phase in progress that doesn't parse them yet, with that
+/// slice (D-139's spec-first exception). The slice that adds golden files covering one removes its entry here.
+const PENDING_PRODUCTIONS: &[(&str, &str)] = &[
+    ("choose_block", "P4c"),
+    ("effects_line", "P4k"),
+    ("for_call", "P4d"),
+    ("given_block", "P4o"),
+    ("given_stub", "P4o"),
+    ("otherwise_arm", "P4c"),
+    ("when_arm", "P4c"),
+    ("when_block", "P4c"),
+];
+
 /// R-SYN-20: every EBNF production in `language/10` §4 is named by a `# covers:` line in an accepting and a
 /// rejecting golden file.
 #[test]
@@ -166,7 +179,20 @@ fn golden_corpus_covers_every_production() {
                 covered.extend(line.split(',').map(|s| s.trim().to_owned()));
             }
         }
-        let missing: Vec<&&str> = productions.iter().filter(|p| !covered.contains(**p)).collect();
+        for (production, slice) in PENDING_PRODUCTIONS {
+            assert!(
+                productions.contains(production),
+                "pending {production} ({slice}) isn't in §4"
+            );
+            assert!(
+                !covered.contains(*production),
+                "{dir}/ covers {production} now: remove it from PENDING_PRODUCTIONS"
+            );
+        }
+        let missing: Vec<&&str> = productions
+            .iter()
+            .filter(|p| !covered.contains(**p) && !PENDING_PRODUCTIONS.iter().any(|(q, _)| q == *p))
+            .collect();
         assert!(missing.is_empty(), "{dir}/ lacks a file covering {missing:?}");
         let unknown: Vec<&String> = covered.iter().filter(|c| !productions.contains(c.as_str())).collect();
         assert!(unknown.is_empty(), "{dir}/ names productions not in §4: {unknown:?}");

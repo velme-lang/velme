@@ -89,6 +89,18 @@ fn run() -> Result<ExitCode> {
             for id in &report.cites_retired {
                 println!("ac-audit: a test cites retired {id}");
             }
+            for id in &report.pending_covered {
+                println!("ac-audit: pending {id} has a test now: remove it from xtask/ac-pending.txt");
+            }
+            for id in &report.pending_unknown {
+                println!("ac-audit: xtask/ac-pending.txt lists {id}, which no spec table defines");
+            }
+            if !report.pending.is_empty() {
+                println!(
+                    "ac-audit: {} criteria pending (xtask/ac-pending.txt)",
+                    report.pending.len()
+                );
+            }
             for (file, test) in &report.ignored {
                 println!(
                     "ac-audit: {} ignores {test}, which no gate runs (only a perf file's may be ignored)",
@@ -96,7 +108,12 @@ fn run() -> Result<ExitCode> {
                 );
             }
             if flag("--list") || flag("--strict") {
-                for id in &uncovered {
+                let shown = if flag("--list") {
+                    uncovered
+                } else {
+                    report.uncovered_not_pending()
+                };
+                for id in &shown {
                     println!("ac-audit: no test for {id}");
                 }
             }

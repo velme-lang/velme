@@ -1,6 +1,6 @@
 # 52 — Repository, Release & Governance
 
-**Status:** v0.2 · **Area:** REL
+**Status:** v0.3 · **Area:** REL
 **Read when:** changing repo layout, adding a crate, editing CI or release workflows, versioning, publishing, licensing,
 or proposing a language change (RFC).
 **Depends on:** [SPEC](../SPEC.md), [51-testing-quality](51-testing-quality.md), [41-security-privacy](../tooling/41-security-privacy.md)
@@ -35,7 +35,8 @@ velme/
 **R-REL-01** A new crate needs a real API or ownership boundary and an update to SPEC.md §5 and INV-9's order; a
 directory alone is never a reason.
 **R-REL-02** At release `0.2.0-alpha.1`, publish `language/spec/0.2/`, a versioned mirror of the language chapters of
-`docs/spec` (D1 creates it; D0 changes only the source specification). Grows later: `editors/{tree-sitter,vscode}/` (post-MVP, D-25), `stdlib/` (when goals
+`docs/spec` (D1 creates it; D0 changes only the source specification); at `0.3.0-alpha.1`, `language/spec/0.3/` (P4a
+creates it, and `0.2/` stays frozen as released, D-185). Grows later: `editors/{tree-sitter,vscode}/` (post-MVP, D-25), `stdlib/` (when goals
 can be imported, Future).
 
 ## 3. Dependency direction (INV-9)
@@ -45,7 +46,8 @@ Layer order: `syntax → sema → ir → (interp, wasm) → runtime → cli`. Th
 their enforcement. `velme-test-support` is a dev-dependency only.
 
 **R-REL-03** `xtask layering` reads `cargo metadata` and fails if any crate depends on one to its right or on
-`velme-cli`; `velme-synth` is the only crate allowed an HTTP client; no core crate depends on a vendor SDK (INV-7).
+`velme-cli`; `velme-synth` is the only crate allowed an HTTP client, and from 0.3 `velme-runtime`, which reuses the same
+HTTPS client for the `fetch` effect (D-173); no core crate depends on a vendor SDK (INV-7).
 `deny.toml` bans duplicate/unsafe sources as a second line.
 **R-REL-04** Provider implementations live behind cargo features of `velme-synth` (`provider-anthropic`,
 `provider-ollama` and `provider-external`, all default on in the CLI); core crates compile with no provider feature
@@ -104,10 +106,11 @@ by commit SHA.
 
 | Version | Example | Bumped when |
 |---|---|---|
-| Language | `velme/0.2` | syntax or semantics change (RFC) |
-| Compiler/CLI | `0.2.0-alpha.1` (semver) | any release |
-| IR | `ir/0.2` | IR schema changes (`compiler/21`) |
-| Builtins | `builtins/0.2` | builtin added/changed (`language/14`) |
+| Language | `velme/0.3` | syntax or semantics change (RFC) |
+| Compiler/CLI | `0.3.0-alpha.1` (semver) | any release |
+| IR | `ir/0.3` | IR schema changes (`compiler/21`) |
+| Builtins | `builtins/0.3` | builtin or effect operation added/changed (`language/14`) |
+| Notation grammar | `2` | reply notation grammar changes (`compiler/22`) |
 | Prompt | `prompt/3` | prompt template changes (`compiler/22`) |
 
 **R-REL-07** Versions are independent and all recorded in every artifact manifest (INV-8). Any bump that changes a
@@ -121,7 +124,11 @@ schema count as public API.
 `velme/0.2` and IR `0.2`, default headerless files to `0.2`, re-bless repository fixtures without provider calls,
 and invalidate `0.1` locks once. Its CHANGELOG entry says **invalidates locks: yes**, explains the header change
 and rebuild, and links the input-domains RFC. Create R-REL-02's `language/spec/0.2/` mirror in D1, not D0.
-Subsequent implementation slices share this release and compatibility break.
+Subsequent implementation slices share this release and compatibility break. Release `0.3.0-alpha.1` is the next such
+break (RFC 0002, D-185): it accepts only `velme/0.3`, IR `0.3`, builtins `0.3` and notation grammar `2`, gives a
+`velme/0.2` header `VL0106` with help to change it and rebuild the lock, re-blesses the repository fixtures without
+provider calls, invalidates `0.2` locks once, and gets `language/spec/0.3/`, created in P4a (`0.2/` stays frozen as released). Its CHANGELOG entry says
+**invalidates locks: yes** and links RFC 0002.
 
 ## 6. Distribution and docs
 
@@ -171,7 +178,8 @@ for the MVP roadmap and language versions; Releases for binaries.
 
 `idea (Discussion) → RFC PR (rfc/NNNN-title.md from template) → discussion → accepted → implementation + tests →
 spec update → released`. Required for: new syntax, semantics changes, new effects/capabilities, IR breaking changes,
-new host functions. Reserved words (D-24) mark expected RFC topics: effects, modules, conditional calls.
+new host functions. Reserved words (D-24) mark expected RFC topics: modules, `fallback`/`retry`, `assume`; effects,
+loops and conditional calls came in 0.3 (RFC 0002, D-185).
 
 **R-REL-11** No syntax or semantics change merges without an accepted RFC and a spec update in the same release.
 
@@ -204,4 +212,4 @@ then filings in the US, EU and target markets.
 | AC-REL-03 | Core crates (all but `velme-cli`) build with `--no-default-features` and no provider SDK in their dependency tree. |
 | AC-REL-04 | A release dry run produces archives for the five targets, checksums and signatures, and two builds of the same commit give binaries with identical checksums (R-REL-13); `ac_rel_04_*` checks that `release.yml` has these steps and the dry-run guard (D-143, D-149). |
 | AC-REL-05 | Every artifact manifest records language, compiler, IR, builtins, prompt and model versions. |
-| AC-REL-06 | The `0.2.0-alpha.1` release reports language/IR/builtins `0.2`, publishes the `language/spec/0.2/` mirror, explains the `0.1` header break and one lock invalidation in CHANGELOG, and re-blesses fixtures without a provider (R-REL-02, R-REL-14). Tested by D1. |
+| AC-REL-06 | The `language/spec/0.3/` mirror is byte-identical to `docs/spec/language`, and `language/spec/0.2/` is unchanged, as released at `0.2.0-alpha.1` (R-REL-02, D-185). |

@@ -1,6 +1,6 @@
 # 32 — Artifacts, Fingerprints, Lockfile & Cache
 
-**Status:** v0.2 · **Area:** ART
+**Status:** v0.3 · **Area:** ART
 **Read when:** computing a fingerprint, reading/writing an artifact or `velme.lock`, deciding whether synthesis is needed, or touching the WASM/derived caches or Coach.
 **Depends on:** [SPEC](../SPEC.md), [compiler/21](../compiler/21-ir.md), [compiler/22](../compiler/22-spellbook-synthesis.md), [30-execution-vibevm](30-execution-vibevm.md)
 
@@ -17,8 +17,8 @@ All hashes are BLAKE3 over canonical JSON (21 R-IR-21), written `b3:<hex>`.
 
 | Identity | Hash of | Used for |
 |---|---|---|
-| `signature` | goal name, param names + types, output type, every reachable record type and full domain declaration (R-ART-26) | `Call.goal_signature`; parents' keys |
-| `contract_key` | normalized goal source (signature, plan per D-21, `call` bindings, checks, examples, budget) + child `signature`s + `language_version` + the compatibility units of `ir_version` and `builtins_version` (D-55, D-85) | lock staleness (§5); generated-input seed (22 §7) |
+| `signature` | goal name, param names + types, output type, declared effects (R-ART-30), every reachable record type and full domain declaration (R-ART-26) | `Call.goal_signature`; parents' keys |
+| `contract_key` | normalized goal source (signature, plan per D-21, `call` bindings, checks, examples with their `given` stubs, budget) + child `signature`s + `language_version` + the compatibility units of `ir_version` and `builtins_version` (D-55, D-85) | lock staleness (§5); generated-input seed (22 §7) |
 | `synthesis_key` | `contract_key` + provider `input_version` (`prompt_version` + options hash, `compiler/22` R-SYNTH-40, or the external `input_version`, R-SYNTH-40) + compiler `MAJOR.MINOR` + provider id + model id (Ollama `<model>@<digest>`, external `<backend>@<backend_version>`; `compiler/22` §3) | artifact-store lookup; replay fixture name |
 | `artifact` | the canonical artifact document (§3) | store address, lock pin |
 | `execution_id` | `artifact` + children's `execution_id`s in binding order | exact tree identity; shown as `artifact_id` in traces |
@@ -33,7 +33,8 @@ build drops that ancestor's lock entry (only where its locked artifact failed an
 a watchdog stop or internal error, which fail the goal and keep the entry, INV-3). Goals above it are blocked and keep
 theirs; `velme run` fails on them naming the goal with no entry (`VL0702`, R-ART-16, D-100). A goal whose own contract
 changed and whose synthesis failed keeps its stale entry. This way a lock never pins a tree that was not verified
-together.
+together. Re-verification never performs an effect and needs no grant: examples answer effects from their `given`
+stubs and generated inputs from generated results (`compiler/22` R-SYNTH-72–74), so it keeps INV-7.
 A leaf goal's lock hit is checked the same way: its examples, checks and generated inputs run again against the locked
 IR with no provider call, and a leaf that fails is stale and goes through ordinary synthesis (D-100). An unchanged,
 passing project still makes no provider call (AC-RDM-08). Because every build re-verifies every locked leaf, a fully
@@ -47,15 +48,19 @@ ir_compatibility, builtins_compatibility}` (D-81), the last two each version's c
 MAJOR.MINOR while MAJOR is 0 (D-85). Source enters as span-free structure, so layout and comments never change it; a
 quantifier variable is its nesting depth, a number literal its R-TYP-08 value, an operator or quantifier its surface
 spelling, a record by its type and field names; `calls` hold each binding, callee name, callee `signature` and
-arguments; `budget` is the effective limits, system caps included: `max_fuel`, `max_memory`, `max_goal_calls`,
-`max_call_depth`, `max_list_size` and `max_output_bytes`. The document is built field by field, never from a Rust
+arguments; a gate block holds its `form`, its arms in source order and its `otherwise` arm, each condition normalized as
+checks are; a `for` binding holds its item name and list path as written; `examples` include each example's `given` stubs (R-ART-30);
+`budget` is the effective limits, system caps included: `max_fuel`, `max_memory`, `max_goal_calls`,
+`max_call_depth`, `max_list_size`, `max_output_bytes`, `max_run_fuel`, `max_run_output_bytes`, `max_recursion_depth` and `scratch_stack_bytes`
+(`SCRATCH_STACK_BYTES`, which decides where `VL0610` fires) (0.3, D-181, D-182, D-185, D-188). The document is built field by field, never from a Rust
 type's derived serialization, and a hard-coded golden key pins it: changing it invalidates every lock.
 
 **R-ART-26** A signature includes each reachable domain's **full declaration**, not just its base or the IR's
 extracted constraints. Include the name, base, ordered closed-set members or complete normalized condition AST,
 and a record domain's fields with their types. Use R-ART-23's span-free HIR normalization and canonical JSON:
 comments/whitespace do not count, member/field/operand order does, and Number spelling normalizes by R-TYP-08.
-The signature document has members `domains`, `goal`, `inputs`, `output`, `types` in that canonical key order.
+The signature document has members `domains`, `effects`, `goal`, `inputs`, `output`, `types` in that canonical key
+order; `effects` is R-ART-30's, omitted when empty.
 `domains` is an array of normalized full domain-declaration nodes in type-name order; it is omitted when no domain is
 reachable, so a domain-free signature, and the keys built on it, keep their D1 values (R-ART-27, D-165). It is not the
 artifact IR's extracted `domains` object. A declaration node is `{"name", "base" | "fields", "one_of" | "where"}`:
@@ -78,10 +83,11 @@ prompt, artifact, goal budget or version field. Dependencies also include types 
 references; collect each name once, excluding the root even if constructor references form a cycle. Thus changing
 a field contract or constructor-referenced declaration changes the record domain's probe seed.
 
-**R-ART-27** The move to language `velme/0.2`, IR `0.2` and CLI `0.2.0-alpha.1` invalidates `0.1` locks once through
-the existing version/key checks; do not accept an old pin as a fresh `0.2` artifact or silently rewrite it on `run`.
-D1 re-blesses in-repo fixtures without provider calls. Subsequent unchanged `0.2` builds retain their keys and pins;
-this is one coordinated compatibility break, not a separate invalidation for each domain implementation slice.
+**R-ART-27** The move to language `velme/0.3`, IR `0.3`, builtins `0.3`, notation grammar `2` and CLI
+`0.3.0-alpha.1` invalidates `0.2` locks once through the existing version/key checks (D-185), as the move to `0.2`
+did `0.1` locks; do not accept an old pin as a fresh `0.3` artifact or silently rewrite it on `run`.
+P4b re-blesses in-repo fixtures without provider calls. Subsequent unchanged `0.3` builds retain their keys and pins;
+this is one coordinated compatibility break, not a separate invalidation for each effects, loops or recursion slice.
 
 ## 3. Artifact document & manifest
 
@@ -91,8 +97,8 @@ this is one coordinated compatibility break, not a separate invalidation for eac
     "format": "velme-artifact/1",
     "goal": "FindBadge", "kind": "leaf",
     "signature": "b3:…", "contract_key": "b3:…", "synthesis_key": "b3:…",
-    "language_version": "0.2", "compiler_version": "0.2.0-alpha.1", "ir_version": "0.2",
-    "builtins_version": "0.2", "prompt_version": "leaf-v1+b3:…",
+    "language_version": "0.3", "compiler_version": "0.3.0-alpha.1", "ir_version": "0.3",
+    "builtins_version": "0.3", "prompt_version": "leaf-v1+b3:…",
     "provider": "anthropic", "model_version": "<provider-reported id>",
     "children": [],
     "verification": { "examples": 3, "generated_inputs": 61, "input_set": "b3:…", "max_fuel_observed": 412 }
@@ -103,7 +109,19 @@ this is one coordinated compatibility break, not a separate invalidation for eac
 
 **R-ART-28** `verification.input_set` is the fingerprint of the goal's whole input set, examples included: `b3:` and the
 BLAKE3 of the canonical JSON array of strings, each string one input's canonical JSON text, in the order the inputs are
-checked (`compiler/22` R-SYNTH-15, R-SYNTH-18).
+checked (`compiler/22` R-SYNTH-15, R-SYNTH-18). An example with `given` stubs contributes instead the canonical JSON
+text of `{"given": […], "inputs": …}`, its stubs and its input (`compiler/22` R-SYNTH-72), each `given` element
+`{"args": […], "op": "…", "result": …}` in source order (canonical JSON, D-21); an example without stubs
+and a generated input keep the plain input text.
+
+**R-ART-29** Every artifact manifest gains `effects`, the goal's sorted declared capabilities as in its IR
+(`compiler/21` R-IR-27), omitted when empty, and keeps `"format": "velme-artifact/1"` (R-ART-24, D-173). A pure goal's
+manifest is therefore unchanged in shape.
+**R-ART-30** Effects in keys (D-173, D-178). The sorted effect set is a signature member, `effects`, omitted when
+empty (the D-165 pattern), so it enters the goal's `contract_key` and, through child signatures, its callers' keys. An
+example's `given` stubs enter `contract_key` as part of `examples`. Effect config never enters any key: `[effects]`,
+`[effects.limits]`, `[effects.options]` and `[effects.record]` change what a run may reach and record, never which
+artifact is valid (INV-8, D-175).
 
 **R-ART-05** The artifact document is deterministic: no timestamps, hostnames, usernames, token counts or retry
 counts (those go to the local synth log, 22 R-SYNTH-23). Two machines accepting the same IR with the same compiler
@@ -111,7 +129,8 @@ version produce the same `artifact` hash; the manifest records `compiler_version
 another hash (D-86).
 **R-ART-24** `format` is `"velme-artifact/1"`, the artifact format; a manifest without it or with another value is no
 artifact this build reads, and is rejected like any document that is no artifact (R-ART-10, D-86). `kind` is `leaf`,
-`composite` or `wired`, the artifact's own spelling.
+`composite` or `wired`, the artifact's own spelling. The optional `effects` member (R-ART-29) is added within
+`velme-artifact/1`.
 **R-ART-06** `stdlib_version` is `builtins_version` in v0.1 — there is no separate standard library.
 **R-ART-07** Wired goals (D-4) produce artifacts too, with `"provider": "compiler"` and no `model_version`, so every
 goal resolves through the lock the same way.
@@ -167,7 +186,7 @@ deleted implicitly.
 ```toml
 # Generated by `velme build`. Commit this file. Do not edit by hand.
 version  = 1
-language = "0.2"
+language = "0.3"
 
 [[goal]]
 file          = "player.velme"
@@ -189,7 +208,7 @@ build produces no diff.
 **R-ART-14** An entry is **stale** when its `contract_key` differs from the one computed from current source, when its
 artifact is missing/corrupt, or when the R-ART-10 cross-check finds the manifest's `goal`/`signature`/`contract_key`
 disagreeing with the lock entry or fails re-validation (D-46). A missing or corrupt artifact file makes it stale for `build` only, which then re-synthesizes; everywhere else that file is `VL0701`/`VL0703` (R-ART-10). The CLI names the cause by comparing key components
-("the plan changed", "`Player` gained a field", "built for language 0.1, file says 0.2", "the stored artifact doesn't
+("the plan changed", "`Player` gained a field", "built for language 0.2, file says 0.3", "the stored artifact doesn't
 match its own lock entry").
 **R-ART-15** `velme build` re-synthesizes only stale or missing goals (post-order, 22 R-SYNTH-01), updates their entries
 and prunes entries for deleted goals. `--locked` performs no synthesis and fails with `VL0702 LockStale` listing every
@@ -203,8 +222,9 @@ missing lock entry is `VL0702`, and a missing or damaged artifact file `VL0701`/
 ## 6. Reproducibility & cache tests (AC-RDM-08, AC-RDM-09)
 
 **R-ART-17** Rebuilding with no source change makes zero provider calls (AC-RDM-08).
-**R-ART-18** Same source + input + lock + seed gives the same result on any machine holding the committed artifacts,
-with no network (AC-RDM-09, INV-3, INV-7).
+**R-ART-18** Same source + input + lock + seed + effect results gives the same result on any machine holding the
+committed artifacts (AC-RDM-09, INV-3), with no network unless the program fetches (INV-7); a `full` run record
+(`runtime/30` R-RUN-38) replays one with no network either.
 
 ## 7. Production store (Future)
 
@@ -248,3 +268,10 @@ traffic sampling, automatic promotion and rollback belong to hosted services, la
 | AC-ART-14 | A declaration hash includes normalized full source, transitive field and condition-constructor declarations, each once and excluding itself, but no goal/model/budget; changing an unrelated goal does not change it (R-ART-26). Tested by D2. |
 | AC-ART-15 | A `0.1` lock is stale under `0.2`, is never silently upgraded by run, and after the coordinated fixture re-bless two unchanged builds reuse the same keys and pins without provider calls (R-ART-27). Tested by D1. |
 | AC-ART-16 | Golden signature JSON pins `domains` before `goal`, `inputs`, `output`, `types`, and omits `domains` when no domain is reachable (a domain-free signature keeps its D1 value); full normalized declarations occur once in type-name order, and parameter/field/output types retain Domain references recursively (R-ART-26). Tested by D2. |
+| AC-ART-17 | A goal declaring `read` gets a manifest with `"effects": ["read"]` and `"format": "velme-artifact/1"`; a pure goal's manifest has no `effects` member (R-ART-29). |
+| AC-ART-18 | Adding `effects fetch` to a child changes its signature, its `contract_key` and its parent's `contract_key`; a golden signature JSON pins `effects` between `domains` and `goal`, and a pure goal's signature has no `effects` member (R-ART-30, R-ART-26). |
+| AC-ART-19 | Changing any value in `[effects]`, `[effects.limits]`, `[effects.options]` or `[effects.record]` changes no signature, `contract_key`, `synthesis_key` or lock entry, and a rebuild makes no provider call (R-ART-30). |
+| AC-ART-20 | Editing an example's `given` stub value changes the goal's `contract_key`; `verification.input_set` hashes that example as `{"given": […], "inputs": …}` and every stub-free example and generated input as its plain input text (R-ART-30, R-ART-28). |
+| AC-ART-21 | The hard-coded golden `contract_key` covers `max_run_fuel`, `max_run_output_bytes`, `max_recursion_depth` and `scratch_stack_bytes` in the budget document; changing any of these constants changes it (R-ART-23). |
+| AC-ART-22 | A `0.2` lock is stale under `0.3` and is never silently upgraded by run; after the coordinated fixture re-bless two unchanged builds reuse the same keys and pins without provider calls (R-ART-27). |
+| AC-ART-23 | Rebuilding a locked project whose goals declare `fetch` and `write`, with no grant and a handler that fails the test on any real I/O, re-verifies every goal from stubs and generated results, writes no file and makes no network call (R-ART-22). |

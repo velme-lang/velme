@@ -1,4 +1,4 @@
-# covers: call_block, binding, call_arg, path, literal
+# covers: call_block, call_item, binding, goal_call, call_arg, path, literal
 # Bindings with path and literal arguments; `result` as the last binding makes the goal wired (R-GOAL-23).
 goal Wired(player: Player, n: Number) -> Text:
     call:
