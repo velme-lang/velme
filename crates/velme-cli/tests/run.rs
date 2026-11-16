@@ -134,7 +134,7 @@ fn made_example(name: &str, example: &str) -> PathBuf {
     for path in irs {
         let mut ir: Value = serde_json::from_str(&read(&path)).expect("IR JSON");
         let goal = ir["goal"].as_str().expect("a goal name").to_owned();
-        let calls = velme_ir::calls(&program, goal_id(&program, &goal)).expect("calls");
+        let calls = velme_check::calls(&program, goal_id(&program, &goal)).expect("calls");
         ir["calls"] = serde_json::to_value(calls).expect("calls as JSON");
         install(&dir, &file, &program, &ir.to_string());
     }
@@ -548,7 +548,7 @@ goal Top(n: Number) -> Number:\n    call:\n        a = Later(n)\n    plan: \"Ret
         ("Top", serde_json::json!({"kind": "local", "name": "a"})),
     ];
     for (goal, body) in bodies {
-        let calls = velme_ir::calls(&program, goal_id(&program, goal)).expect("calls");
+        let calls = velme_check::calls(&program, goal_id(&program, goal)).expect("calls");
         let ir = serde_json::json!({"ir_version": "0.3", "builtins_version": "0.3", "goal": goal, "types": {},
             "domains": {}, "inputs": [["n", number]], "output": number, "calls": calls, "body": body});
         install(&dir, "both.velme", &program, &ir.to_string());
@@ -1074,4 +1074,109 @@ fn a_value_past_the_output_limit_is_truncated_in_the_trace() {
     assert!(trace["inputs"][0].get("value").is_none());
     assert_eq!(trace["outcome"], "failed");
     assert_eq!(trace["failure"]["code"], "VL0606");
+}
+
+/// A `choose` block on the command line (`runtime/30` R-RUN-29): the arm not taken is printed "not taken", has no
+/// `results[].calls[]` entry, and the trace's `gates[]` entry validates against the `velme-cli/1` schema (AC-GOAL-26).
+#[test]
+fn a_conditional_block_runs_one_arm_on_the_command_line() {
+    let source = "language: velme/0.3
+
+goal Subtotal(n: Number) -> Number:
+    plan: \"Return n.\"
+
+goal BigGift(total: Number) -> Number:
+    plan: \"Double the total.\"
+
+goal SmallGift(total: Number) -> Number:
+    plan: \"Add one to the total.\"
+
+goal Checkout(n: Number) -> Number?:
+    call:
+        total = Subtotal(n)
+        choose:
+            when total > 500:
+                gift = BigGift(total)
+            when total > 100:
+                gift = SmallGift(total)
+    plan: \"Return the gift.\"
+";
+    let dir = scratch("conditional_block");
+    let file = dir.join("gates.velme");
+    fs::write(&file, source).expect("source");
+    let program = program(source);
+    let number = serde_json::json!({"t": "Number"});
+    let bodies = [
+        ("Subtotal", "n", serde_json::json!({"kind": "input", "name": "n"})),
+        (
+            "BigGift",
+            "total",
+            serde_json::json!({"kind": "binary", "op": "mul",
+            "left": {"kind": "input", "name": "total"}, "right": {"kind": "literal", "type": number, "value": 2}}),
+        ),
+        (
+            "SmallGift",
+            "total",
+            serde_json::json!({"kind": "binary", "op": "add",
+            "left": {"kind": "input", "name": "total"}, "right": {"kind": "literal", "type": number, "value": 1}}),
+        ),
+        ("Checkout", "n", serde_json::json!({"kind": "local", "name": "gift"})),
+    ];
+    for (goal, input, body) in bodies {
+        let output = if goal == "Checkout" {
+            serde_json::json!({"t": "Optional", "of": number})
+        } else {
+            number.clone()
+        };
+        let calls = velme_check::calls(&program, goal_id(&program, goal)).expect("calls");
+        let ir = serde_json::json!({"ir_version": velme_ir::IR_VERSION,
+            "builtins_version": velme_builtins::BUILTINS_VERSION, "goal": goal, "types": {}, "domains": {},
+            "inputs": [[input, number]], "output": output, "calls": calls, "body": body});
+        install(&dir, "gates.velme", &program, &ir.to_string());
+    }
+    let file = file.to_str().expect("UTF-8 path");
+    let human = velme(&["run", file, "--goal", "Checkout", "--arg", "n=600"]);
+    assert_eq!(
+        (human.stdout.as_str(), human.code),
+        (
+            "Subtotal   ✓\nBigGift    ✓\nSmallGift  not taken\nCheckout   ✓\n\nResult:\n1200\n",
+            0
+        ),
+        "{}",
+        human.stderr
+    );
+    let machine = json(&velme(&["run", file, "--goal", "Checkout", "--arg", "n=600", "--json"]));
+    velme_test_support::schema::assert_cli_envelope(&machine);
+    let calls: Vec<&str> = machine["results"][0]["calls"]
+        .as_array()
+        .expect("calls")
+        .iter()
+        .map(|c| c["goal"].as_str().expect("goal"))
+        .collect();
+    assert_eq!(calls, ["Subtotal", "BigGift"]);
+    let traced = json(&velme(&[
+        "trace", file, "--goal", "Checkout", "--arg", "n=50", "--json",
+    ]));
+    velme_test_support::schema::assert_cli_envelope(&traced);
+    assert_eq!(traced["results"][0]["result"], Value::Null);
+    assert_eq!(
+        traced["results"][0]["trace"]["goal"]["gates"],
+        serde_json::json!([{"form": "choose",
+            "conds": [{"text": "total > 500", "value": false}, {"text": "total > 100", "value": false}],
+            "not_taken": [{"arm": 0, "binding": "gift", "goal": "BigGift"},
+                          {"arm": 1, "binding": "gift", "goal": "SmallGift"}]}])
+    );
+    // A `not_taken` line without its `arm` fails the schema, so the pass above means something; `form` is open
+    // (D-192), so a form 0.3 doesn't have passes.
+    let schema: Value =
+        serde_json::from_str(&read(&repo("docs/schemas/velme-cli-1.schema.json"))).expect("the schema is JSON");
+    let mut bad = traced.clone();
+    bad["results"][0]["trace"]["goal"]["gates"][0]["not_taken"][0]
+        .as_object_mut()
+        .expect("a line")
+        .remove("arm");
+    assert!(!velme_test_support::schema::violations(&schema, &bad).is_empty());
+    let mut later = traced;
+    later["results"][0]["trace"]["goal"]["gates"][0]["form"] = serde_json::json!("match");
+    assert!(velme_test_support::schema::violations(&schema, &later).is_empty());
 }

@@ -16,7 +16,8 @@ use crate::lower::{Lowered, lower_check, lower_example, result_local};
 pub struct Invocation {
     /// One value per parameter.
     pub inputs: Vec<Value>,
-    /// One value per `call` binding, in block order; a wired goal's last one is its `result`.
+    /// One value per name the `call` block makes, in [`Goal::names`] order (a conditional block's name is `nothing`
+    /// when no arm ran); a wired goal's last one is its `result`.
     pub bindings: Vec<Value>,
     /// The goal's output.
     pub result: Value,
@@ -300,7 +301,7 @@ impl<'p> GoalChecks<'p> {
     /// invocation spent of the goal's budget (R-CHK-08).
     fn scope(&self, invocation: &Invocation) -> Result<Evaluator<'_>, Diagnostic> {
         let goal = self.goal;
-        if invocation.inputs.len() != goal.params.len() || invocation.bindings.len() != goal.bindings.len() {
+        if invocation.inputs.len() != goal.params.len() || invocation.bindings.len() != goal.names().count() {
             return Err(Diagnostic::internal_error());
         }
         let mut evaluator = Evaluator::new(Limits {
@@ -316,7 +317,7 @@ impl<'p> GoalChecks<'p> {
             evaluator.bind_input(&param.name, value.clone());
         }
         // A wired goal's `result` binding is the output itself.
-        for (binding, value) in goal.bindings.iter().zip(&invocation.bindings) {
+        for ((_, binding), value) in goal.names().zip(&invocation.bindings) {
             if binding.name != result_local() {
                 evaluator.bind_local(&binding.name, value.clone());
             }
@@ -475,7 +476,7 @@ impl<'r> Report<'r> {
     }
 
     fn children(&self, e: &Expr, parts: &mut Vec<Part>) {
-        for child in children(e) {
+        for child in e.children() {
             self.collect(child, parts);
         }
     }
@@ -507,7 +508,7 @@ impl<'r> Report<'r> {
             }
             return;
         }
-        for child in children(e) {
+        for child in e.children() {
             self.deciders(child, out);
         }
     }
@@ -523,7 +524,7 @@ impl<'r> Report<'r> {
         {
             out.push((e, element));
         }
-        for child in children(e) {
+        for child in e.children() {
             self.failed_in(child, out);
         }
     }
@@ -610,7 +611,7 @@ impl<'r> Report<'r> {
                 diag = diag.with_note(format!("input `{}` = {}", param.name, display_value(value)));
             }
         }
-        for (binding, value) in goal.bindings.iter().zip(&invocation.bindings) {
+        for ((_, binding), value) in goal.names().zip(&invocation.bindings) {
             if !named(&binding.name) {
                 diag = diag.with_note(format!("call `{}` = {}", binding.name, display_value(value)));
             }
@@ -654,31 +655,6 @@ impl<'r> Report<'r> {
             return None;
         };
         Some((op, display_value(received), display_value(expected)))
-    }
-}
-
-/// The direct subexpressions of `e`, in source order.
-pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
-    match &e.kind {
-        ExprKind::Number { .. }
-        | ExprKind::Text { .. }
-        | ExprKind::Bool { .. }
-        | ExprKind::Nothing
-        | ExprKind::Input { .. }
-        | ExprKind::Binding { .. }
-        | ExprKind::Result
-        | ExprKind::Value
-        | ExprKind::Var { .. } => Vec::new(),
-        ExprKind::Builtin { args: items, .. } | ExprKind::Record { fields: items, .. } | ExprKind::List { items } => {
-            items.iter().collect()
-        }
-        ExprKind::Field { base, .. } | ExprKind::Project { base, .. } => vec![base],
-        ExprKind::Unary { operand, .. } | ExprKind::IsEmpty { operand, .. } | ExprKind::IsWhole { operand, .. } => {
-            vec![operand]
-        }
-        ExprKind::Binary { lhs, rhs, .. } => vec![lhs, rhs],
-        ExprKind::If { condition, then } => vec![condition, then],
-        ExprKind::Quantified { collection, body, .. } => vec![collection, body],
     }
 }
 

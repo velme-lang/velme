@@ -1,0 +1,16 @@
+---
+source: crates/velme-cli/tests/codes.rs
+assertion_line: 241
+expression: human.stderr
+input_file: tests/golden/diagnostics/vl0311.velme
+---
+Error: Every choice in this block must make the same values — `fee` is missing from the `otherwise` choice.  [VL0311]
+    ╭─[ vl0311.velme:9:9 ]
+    │
+  9 │ ╭─▶         otherwise:
+ 10 │ ├─▶             price = ListPrice(total)
+    │ │                                          
+    │ ╰────────────────────────────────────────── here
+    │     
+    │     Help: bind `fee` in this arm too, or in none of the block's arms
+────╯

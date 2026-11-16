@@ -1,6 +1,6 @@
 ---
 source: crates/velme-check/tests/lower.rs
-assertion_line: 60
+assertion_line: 68
 expression: out
 ---
 {
@@ -10,7 +10,7 @@ expression: out
     "name": "result"
   },
   "fn": {
-    "param": "ball",
+    "param": "#q0",
     "body": {
       "kind": "binary",
       "op": "ge",
@@ -18,7 +18,7 @@ expression: out
         "kind": "field",
         "of": {
           "kind": "local",
-          "name": "ball"
+          "name": "#q0"
         },
         "field": "bounce"
       },
@@ -40,7 +40,7 @@ every ball in result has ball.bounce >= 5 | result | ball.bounce >= 5 | ball.bou
     "name": "players"
   },
   "fn": {
-    "param": "p",
+    "param": "#q0",
     "body": {
       "kind": "binary",
       "op": "eq",
@@ -48,7 +48,7 @@ every ball in result has ball.bounce >= 5 | result | ball.bounce >= 5 | ball.bou
         "kind": "field",
         "of": {
           "kind": "local",
-          "name": "p"
+          "name": "#q0"
         },
         "field": "name"
       },

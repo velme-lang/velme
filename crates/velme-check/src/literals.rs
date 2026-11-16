@@ -13,7 +13,6 @@ use velme_sema::{not_a_member, reissued};
 
 use crate::lower::lower_literal;
 use crate::membership::{Membership, Refused};
-use crate::run::children;
 
 /// The `VL0204` of every source literal of `program`, whose source is `source`, outside the domain its position expects,
 /// in source order (`VL0209` inside a domain condition); a budget or internal failure keeps its code. `program` has no
@@ -53,7 +52,7 @@ pub fn check_literals(program: &Program, source: &str) -> Vec<Diagnostic> {
             }
             pass.position(&example.expected, &goal.output, &mut found);
         }
-        for check in &goal.checks {
+        for check in goal.gates.iter().flat_map(|g| &g.conds).chain(&goal.checks) {
             pass.literals_in(check, &mut found);
         }
     }
@@ -113,7 +112,7 @@ impl Pass<'_, '_> {
                 }
             }
             _ => {
-                for child in children(e) {
+                for child in e.children() {
                     self.literals_in(child, found);
                 }
             }

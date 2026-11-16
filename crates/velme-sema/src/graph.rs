@@ -84,7 +84,8 @@ pub(crate) fn shortest_cycle<'e, Id: Copy + Ord + 'e>(
     None
 }
 
-/// The run tree below a goal: invocations, itself included, and call depth below it (`language/12` §6). `None` when
+/// The run tree below a goal: invocations, itself included, counting each conditional block's most expensive arm, and
+/// call depth below it (`language/12` §6). `None` when
 /// unknown (it reaches a cycle) or already reported below it for exceeding a system cap, so callers aren't reported
 /// again (CC-ERR-04).
 #[derive(Clone, Copy, Default)]
@@ -116,10 +117,28 @@ fn check_limits(goals: &[Goal], decls: &[&ast::GoalDecl], diags: &mut Vec<Diagno
             continue;
         };
         let below = |b: &crate::hir::Binding| trees.get(b.callee.0).copied().unwrap_or_default();
-        let calls = goal
-            .bindings
-            .iter()
-            .try_fold(1u64, |n, b| Some(n.saturating_add(below(b).calls?)));
+        // A conditional block counts its most expensive arm (R-GOAL-28): each arm's sum, by block and arm.
+        let mut arms: BTreeMap<(usize, usize), u64> = BTreeMap::new();
+        let mut calls = Some(1u64);
+        for b in &goal.bindings {
+            let (Some(n), Some(c)) = (calls, below(b).calls) else {
+                calls = None;
+                break;
+            };
+            match b.arm {
+                Some(arm) => {
+                    let sum = arms.entry((arm.gate, arm.arm)).or_default();
+                    *sum = sum.saturating_add(c);
+                }
+                None => calls = Some(n.saturating_add(c)),
+            }
+        }
+        let mut costliest: BTreeMap<usize, u64> = BTreeMap::new();
+        for ((gate, _), sum) in arms {
+            let most = costliest.entry(gate).or_default();
+            *most = (*most).max(sum);
+        }
+        let calls = calls.map(|n| costliest.values().fold(n, |n, &most| n.saturating_add(most)));
         let depth = goal
             .bindings
             .iter()

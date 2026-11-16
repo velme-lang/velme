@@ -223,7 +223,7 @@ goal Total(items: List<Item>) -> Number:
         let body: serde_json::Value = serde_json::from_str(body).expect("JSON");
         let body = body[key].clone();
         let ir = request.assemble(&body).expect("assembled");
-        let calls = velme_ir::calls(&program, id).expect("calls");
+        let calls = velme_check::calls(&program, id).expect("calls");
         let asked = velme_ir::Request {
             program: &program,
             goal: id,

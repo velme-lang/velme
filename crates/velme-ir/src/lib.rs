@@ -14,14 +14,14 @@ pub use fingerprint::{
     declaration_document, declaration_hash, declarations, execution_id, signature, signature_document, synthesis_key,
 };
 pub use json::{CanonicalError, MAX_JSON_DEPTH, ParseError, from_json_str, from_json_str_within, to_canonical_string};
-pub use lower::{Tables, body_type, calls, goal_tables, ir_type, wired_goal};
+pub use lower::{Tables, body_type, calls, goal_tables, ir_type, placeholder, wired_goal};
 pub use mapping::{
     DecodeError, DecodeProblem, OutputTooBig, SHOWN_CHARS, SHOWN_ITEMS, SHOWN_TOTAL, decode_str, decode_value,
     display_value, encode_value, json_kind,
 };
 pub use node::{
-    BinaryOperator, Bound, Call, CallNode, Domain, Goal, ItemShape, Lambda, Length, LiteralValue, Node, RecordType,
-    ReduceLambda, Type, UnaryOperator,
+    ArmCall, BinaryOperator, Bound, Call, CallNode, Domain, Gate, GateArm, GateForm, Goal, ItemShape, Lambda, Length,
+    LiteralValue, Node, RecordType, ReduceLambda, Type, UnaryOperator,
 };
 pub use validate::{
     CheckScope, Invalid, Origin, Request, Subject, Trusted, TrustedExpr, ValidIr, infer_list_types, validate,

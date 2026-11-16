@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use velme_ir::{
-    CallNode, Fingerprint, Goal, Synthesis, compatibility, contract_key, execution_id, from_json_str, signature,
-    synthesis_key, to_canonical_string,
+    Fingerprint, Goal, Synthesis, compatibility, contract_key, execution_id, from_json_str, signature, synthesis_key,
+    to_canonical_string,
 };
 use velme_sema::hir::{GoalId, Program};
 use velme_sema::{SourceFile, analyze};
@@ -380,7 +380,7 @@ fn golden_ir_call_signatures_are_the_children_signatures() {
     let mut checked = 0;
     insta::glob!("../../../tests/golden/ir/accept", "*.json", |path| {
         let goal: Goal = from_json_str(&read(path)).expect("golden parses");
-        for CallNode::Call(call) in &goal.calls {
+        for call in goal.flat_calls() {
             assert_eq!(
                 call.goal_signature,
                 sig(&program, &call.goal).to_string(),
@@ -589,4 +589,75 @@ fn execution_id_follows_the_child_artifacts() {
     assert_ne!(id, execution_id(parent, &[b, a]));
     assert_ne!(id, execution_id(parent, &[a, parent]));
     assert_ne!(execution_id(parent, &[]), execution_id(a, &[]));
+}
+
+/// A goal with a `choose` block, for the contract-key tests of conditional calls.
+const GATED: &str = "language: velme/0.3
+
+goal Big(t: Number) -> Number:
+    plan: \"Double t.\"
+
+goal Small(t: Number) -> Number:
+    plan: \"Add one to t.\"
+
+goal Pick(n: Number) -> Number:
+    call:
+        choose:
+            when n > 10:
+                g = Big(n)
+            when n > 5:
+                g = Small(n)
+            otherwise:
+                g = Small(n)
+    plan: \"Return g.\"
+";
+
+/// A gate block enters `contract_key` as its form, its conditions as expressions and its arms in order: an edit to any
+/// of them changes the key, and re-spacing a condition doesn't (`runtime/32` R-ART-23, `compiler/21` R-IR-29).
+#[test]
+fn a_gate_block_enters_the_contract_key_normalized() {
+    let base = key(&program(GATED), "Pick");
+    let with = |from: &str, to: &str| {
+        assert!(GATED.contains(from), "{from}");
+        key(&program(&GATED.replacen(from, to, 1)), "Pick")
+    };
+    assert_eq!(with("when n > 10:", "when   n>10 :"), base);
+    assert_eq!(with("when n > 10:", "when (n > 10):"), base);
+    assert_ne!(with("when n > 10:", "when n > 11:"), base);
+    // `choose` with one `when` arm runs what `when` does, but the form is part of the contract.
+    let one = |form: &str, pad: &str| {
+        let arms = format!("{pad}when n > 10:\n{pad}    g = Big(n)\n{pad}otherwise:\n{pad}    g = Small(n)\n");
+        let block = if form == "when" {
+            arms
+        } else {
+            format!("        choose:\n{arms}")
+        };
+        let start = GATED.find("        choose:").expect("the block");
+        let end = GATED.find("    plan: \"Return g.\"").expect("the plan");
+        key(
+            &program(&format!("{}{block}{}", &GATED[..start], &GATED[end..])),
+            "Pick",
+        )
+    };
+    assert_ne!(one("when", "        "), one("choose", "            "));
+    assert_ne!(with("g = Big(n)", "g = Small(n)"), base);
+    assert_ne!(
+        with(
+            "            otherwise:\n                g = Small(n)\n",
+            "            when n > 0:\n                g = Small(n)\n"
+        ),
+        base
+    );
+    let swapped = GATED
+        .replacen(
+            "when n > 10:\n                g = Big(n)",
+            "when n > 5:\n                g = Big(n)",
+            1,
+        )
+        .replacen(
+            "when n > 5:\n                g = Small(n)",
+            "when n > 10:\n                g = Small(n)",
+            1,
+        );
+    assert_ne!(key(&program(&swapped), "Pick"), base);
 }

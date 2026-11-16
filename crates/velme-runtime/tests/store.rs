@@ -10,8 +10,8 @@ use serde_json::Value;
 use velme_builtins::BUILTINS_VERSION;
 use velme_diagnostics::{Code, Span};
 use velme_ir::{
-    CallNode, Fingerprint, IR_VERSION, MAX_JSON_DEPTH, Synthesis, ValidIr, contract_key, from_json_str,
-    from_json_str_within, signature, synthesis_key, to_canonical_string,
+    Fingerprint, IR_VERSION, MAX_JSON_DEPTH, Synthesis, ValidIr, contract_key, from_json_str, from_json_str_within,
+    signature, synthesis_key, to_canonical_string,
 };
 use velme_runtime::{
     ARTIFACTS_DIR, Artifact, ArtifactFormat, Child, Kind, LoadError, MAX_ARTIFACT_BYTES, Manifest, Store, StoreError,
@@ -66,9 +66,8 @@ fn manifest(program: &Program, ir: &ValidIr) -> Manifest {
         backend: None,
         model_version: Some(synthesis.model.to_owned()),
         children: goal
-            .calls
-            .iter()
-            .map(|CallNode::Call(call)| Child {
+            .flat_calls()
+            .map(|call| Child {
                 binding: call.binding.clone(),
                 goal: call.goal.clone(),
                 signature: call.goal_signature.parse().expect("a real signature"),

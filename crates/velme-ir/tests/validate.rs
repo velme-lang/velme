@@ -12,11 +12,12 @@ use velme_diagnostics::render::{JsonDiagnostic, LineIndex, render_human};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::limits::{MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_NODES, MAX_TEXT_BYTES};
 use velme_ir::{
-    CallNode, CheckScope, Fingerprint, Goal, IR_VERSION, MAX_JSON_DEPTH, Node, Origin, Request, ValidIr, calls,
-    from_json_str, signature, validate,
+    CallNode, CheckScope, Fingerprint, Goal, IR_VERSION, MAX_JSON_DEPTH, Node, Origin, Request, ValidIr, from_json_str,
+    signature, validate,
 };
 use velme_sema::hir::{GoalId, Program, Type as HirType};
 use velme_sema::{SourceFile, analyze};
+use velme_test_support::calls;
 
 fn repo(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)
@@ -1040,4 +1041,247 @@ fn flat_pipelines_do_not_nest() {
         "Nested",
         &limit_doc("Nested", json!({"t": "List", "of": {"t": "Number"}}), &body),
     );
+}
+
+// ---- conditional calls (R-IR-29) ----
+
+const GATES: &str = "language: velme/0.3
+
+goal Big(t: Number) -> Number:
+    plan: \"Double t.\"
+
+goal Small(t: Number) -> Number:
+    plan: \"Add one to t.\"
+
+goal Pick(n: Number) -> Number?:
+    call:
+        choose:
+            when n > 10:
+                g = Big(n)
+            when n > 5:
+                g = Small(n)
+    plan: \"Return g.\"
+
+goal Both(n: Number) -> Number:
+    call:
+        when n > 0:
+            g = Big(n)
+        otherwise:
+            g = Small(n)
+    plan: \"Return g.\"
+";
+
+/// The complete IR of `Pick` or `Both` of [`GATES`], with the compiler's calls and `output`.
+fn gated(program: &Program, goal: &str, output: &str) -> Value {
+    let mut doc: Value = from_json_str(&document(
+        goal,
+        json!([["n", {"t": "Number"}]]),
+        from_json_str(output).expect("a type"),
+        r#"{"kind": "local", "name": "g"}"#,
+    ))
+    .expect("a document");
+    doc["calls"] = serde_json::to_value(compiler_calls(program, goal)).expect("calls");
+    doc
+}
+
+/// A block is stored in `calls` as one `gate` node: its `when` arms in source order with their lowered conditions,
+/// `otherwise` last and omitted when absent; its names are bound for the body, `T?` without an `otherwise`.
+#[test]
+fn a_gate_block_is_one_call_node_with_its_arms() {
+    let program = program(GATES);
+    let pick = gated(&program, "Pick", r#"{"t": "Optional", "of": {"t": "Number"}}"#);
+    let gate = &pick["calls"][0];
+    assert_eq!(
+        (gate["kind"].as_str(), gate["form"].as_str()),
+        (Some("gate"), Some("choose"))
+    );
+    assert_eq!(gate["arms"].as_array().map(Vec::len), Some(2));
+    assert_eq!(gate["arms"][1]["calls"][0]["goal"], "Small");
+    assert_eq!(gate["arms"][0]["cond"]["kind"], "binary");
+    assert_eq!(gate.get("otherwise"), None);
+    accepts(&program, "Pick", &pick.to_string());
+    let both = gated(&program, "Both", r#"{"t": "Number"}"#);
+    assert_eq!(both["calls"][0]["form"], "when");
+    assert_eq!(both["calls"][0]["otherwise"][0]["goal"], "Small");
+    accepts(&program, "Both", &both.to_string());
+    // A candidate omits `calls`, and gets the compiler's gate joined in.
+    let mut candidate = both.clone();
+    candidate.as_object_mut().expect("object").remove("calls");
+    let valid = run(&program, "Both", Origin::Candidate, &candidate.to_string()).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(valid.goal().calls, compiler_calls(&program, "Both"));
+    // With no `otherwise`, `g` is `Number?`: a body returning it as `Number` doesn't type.
+    let narrow = gated(&program, "Pick", r#"{"t": "Number"}"#);
+    assert!(run(&program, "Pick", Origin::Complete, &narrow.to_string()).is_err());
+}
+
+/// A `calls` whose gate differs from the compiler's in a condition or an arm is `VL0402` (R-IR-29, R-IR-16).
+#[test]
+fn a_gate_unlike_the_compilers_is_rejected() {
+    let program = program(GATES);
+    let pick = gated(&program, "Pick", r#"{"t": "Optional", "of": {"t": "Number"}}"#);
+    let mut cond = pick["calls"][0]["arms"][0]["cond"].clone();
+    cond["right"] = json!({"kind": "literal", "type": {"t": "Number"}, "value": 11});
+    invalid(&program, "Pick", &edit(pick.clone(), "/calls/0/arms/0/cond", cond));
+    let arms = pick["calls"][0]["arms"].as_array().expect("arms");
+    let swapped = json!([arms[1], arms[0]]);
+    invalid(&program, "Pick", &edit(pick.clone(), "/calls/0/arms", swapped));
+    let small = pick["calls"][0]["arms"][1]["calls"].clone();
+    invalid(&program, "Pick", &edit(pick.clone(), "/calls/0/arms/0/calls", small));
+    let mut form = pick.clone();
+    form["calls"][0]["form"] = json!("when");
+    invalid(&program, "Pick", &form.to_string());
+    // A condition that isn't `Boolean` is refused too.
+    let text = edit(pick, "/calls/0/arms/0/cond", from_json_str(NUMBER).expect("a node"));
+    let diag = invalid(&program, "Pick", &text);
+    assert!(
+        diag.message.contains("Boolean") || diag.notes.iter().any(|n| n.contains("Boolean")),
+        "{diag:#?}"
+    );
+}
+
+/// Review #3 / arch F2: a `when` arm's narrowed argument over a domain is `unwrap_or(path, placeholder)`, and the
+/// placeholder (`""` for a `Text one of …`, `0` for a `Number where 1..100`, a record holding one) is exempt from R-IR-25's literal checks,
+/// so the compiler's own IR validates (D-192).
+#[test]
+fn f2_a_narrowed_arm_argument_over_a_domain_validates() {
+    let source = "language: velme/0.3
+
+type Risk = Text one of \"LOW\", \"HIGH\"
+type Score = Number where value >= 1 and value <= 100
+
+type Coupon:
+    risk: Risk
+
+type Order:
+    risk: Risk?
+    score: Score?
+    coupon: Coupon?
+
+goal Rate(r: Risk) -> Number:
+    plan: \"x\"
+
+goal Weigh(s: Score) -> Number:
+    plan: \"x\"
+
+goal Zero(o: Order) -> Number:
+    plan: \"x\"
+
+goal Redeem(c: Coupon) -> Number:
+    plan: \"x\"
+
+goal G(order: Order) -> Number:
+    call:
+        when order.risk is not empty:
+            result = Rate(order.risk)
+        otherwise:
+            result = Zero(order)
+
+goal H(order: Order) -> Number:
+    call:
+        when order.score is not empty:
+            result = Weigh(order.score)
+        otherwise:
+            result = Zero(order)
+
+goal K(order: Order) -> Number:
+    call:
+        when order.coupon is not empty:
+            result = Redeem(order.coupon)
+        otherwise:
+            result = Zero(order)
+";
+    let program = program(source);
+    for goal in ["G", "H", "K"] {
+        let ir = velme_test_support::wired_goal(&program, goal_id(&program, goal)).expect("a wired goal");
+        let text = serde_json::to_string(&ir).expect("JSON");
+        accepts(&program, goal, &text);
+    }
+}
+
+/// Arch F1: a condition's quantifier variable is named by its nesting depth in the stored `calls`, so renaming it
+/// changes neither `calls` nor `contract_key` and a lock stays loadable (D-192).
+#[test]
+fn f1_a_renamed_quantifier_variable_leaves_calls_unchanged() {
+    let text = |var: &str| {
+        format!(
+            "language: velme/0.3
+
+type Item:
+    qty: Number
+
+goal Big(t: Number) -> Number:
+    plan: \"Double t.\"
+
+goal Pick(items: List<Item>, n: Number) -> Number?:
+    call:
+        when every {var} in items has (some j in items has j.qty > {var}.qty or {var}.qty > 0):
+            g = Big(n)
+    plan: \"Return g.\"
+"
+        )
+    };
+    let (x, i) = (program(&text("x")), program(&text("i")));
+    assert_eq!(compiler_calls(&x, "Pick"), compiler_calls(&i, "Pick"));
+    assert_eq!(
+        velme_ir::contract_key(&x, goal_id(&x, "Pick")).expect("key"),
+        velme_ir::contract_key(&i, goal_id(&i, "Pick")).expect("key")
+    );
+    let calls = serde_json::to_string(&compiler_calls(&x, "Pick")).expect("JSON");
+    assert!(calls.contains("\"#q0\"") && calls.contains("\"#q1\""), "{calls}");
+}
+
+/// Arch F3: `otherwise` is omitted when a block has none; `null` is not one of its spellings (R-IR-24, R-IR-29).
+#[test]
+fn f3_a_null_otherwise_is_a_schema_error() {
+    let program = program(GATES);
+    let mut pick = gated(&program, "Pick", r#"{"t": "Optional", "of": {"t": "Number"}}"#);
+    pick["calls"][0]["otherwise"] = Value::Null;
+    rejects(
+        &program,
+        "Pick",
+        Origin::Complete,
+        &pick.to_string(),
+        Code::IRSchemaInvalid,
+    );
+}
+
+/// Arch F4: a gate's shape is checked before stage 6: one arm for `when`, at least one for `choose`, a call in every
+/// arm and in `otherwise`, the same names in every arm (`structure-7`).
+#[test]
+fn f4_a_misshapen_gate_is_structure_7() {
+    let program = program(GATES);
+    let both = gated(&program, "Both", r#"{"t": "Number"}"#);
+    let pick = gated(&program, "Pick", r#"{"t": "Optional", "of": {"t": "Number"}}"#);
+    let structure = |goal: &str, doc: &Value, at: &str| {
+        let diags = run(&program, goal, Origin::Complete, &doc.to_string()).expect_err("rejected");
+        let diag = diags.first().expect("a diagnostic");
+        assert_eq!(diag.code, Code::IRInvalid, "{diags:#?}");
+        at_path(diag, at);
+    };
+    // A `when` block with two `when` arms.
+    let mut two = both.clone();
+    let arm = two["calls"][0]["arms"][0].clone();
+    two["calls"][0]["arms"].as_array_mut().expect("arms").push(arm);
+    structure("Both", &two, "/calls/0/arms");
+    // A `choose` block with none.
+    let mut none = pick.clone();
+    none["calls"][0]["arms"] = json!([]);
+    structure("Pick", &none, "/calls/0/arms");
+    // An arm, or an `otherwise`, with no call.
+    let mut empty = pick.clone();
+    empty["calls"][0]["arms"][1]["calls"] = json!([]);
+    structure("Pick", &empty, "/calls/0/arms/1/calls");
+    let mut empty = both.clone();
+    empty["calls"][0]["otherwise"] = json!([]);
+    structure("Both", &empty, "/calls/0/otherwise");
+    // An arm binding another name.
+    let mut other = both;
+    other["calls"][0]["otherwise"][0]["binding"] = json!("h");
+    structure("Both", &other, "/calls/0/otherwise");
+}
+
+/// `diag` points at `path`, wherever its note list puts it.
+fn at_path(diag: &Diagnostic, path: &str) {
+    let note = format!("at `{path}`");
+    assert!(diag.notes.contains(&note), "{diag:#?}");
 }

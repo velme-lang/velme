@@ -20,3 +20,6 @@ FindHighestJumpingPlayer
 SummarizeTeam
   signature    b3:d0d3eb618e18d38b1d2d1b1c7080fe009b748453131f63567ab92e13698b75a7
   contract_key b3:886c474425f5c1fc3128e341e9ced862270194f95ab607fd0d9eb1ef1def8734
+RankCaptain
+  signature    b3:518a43a8c300c8d0809084d16432c6d7f06ead4c7cf4aa54dbf778a3aac8fce4
+  contract_key b3:5a26fa243ba497c7917f2f7b3a69dd74aab1c0f896cf6313777aff8882142bef

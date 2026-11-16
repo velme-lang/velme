@@ -1,0 +1,42 @@
+{
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "RankCaptain",
+  "types": {
+    "Player": { "fields": [["name", {"t": "Text"}], ["jump_height", {"t": "Number"}], ["score", {"t": "Number"}]] },
+    "Roster": { "fields": [["players", {"t": "List", "of": {"t": "Record", "name": "Player"}}], ["captain", {"t": "Optional", "of": {"t": "Record", "name": "Player"}}]] }
+  },
+  "domains": {},
+  "inputs": [["roster", {"t": "Record", "name": "Roster"}]],
+  "output": {"t": "Optional", "of": {"t": "Number"}},
+  "calls": [
+    {
+      "kind": "gate",
+      "form": "when",
+      "arms": [
+        {
+          "cond": {
+            "kind": "binary", "op": "and",
+            "left": {"kind": "unary", "op": "not",
+                     "arg": {"kind": "unary", "op": "is_empty",
+                             "arg": {"kind": "field", "of": {"kind": "input", "name": "roster"}, "field": "captain"}}},
+            "right": {"kind": "all",
+                      "list": {"kind": "field", "of": {"kind": "input", "name": "roster"}, "field": "players"},
+                      "fn": {"param": "#q0",
+                             "body": {"kind": "binary", "op": "gt",
+                                      "left": {"kind": "field", "of": {"kind": "local", "name": "#q0"}, "field": "score"},
+                                      "right": {"kind": "literal", "type": {"t": "Number"}, "value": 0}}}}
+          },
+          "calls": [
+            {"kind": "call", "binding": "rank", "goal": "CalculateRank", "goal_signature": "b3:3a2b352b920ac3ac2e2c693a854af1d03582abfe56f2d6cac324e7e9ac6cb273",
+             "args": [{"kind": "unwrap_or",
+                       "of": {"kind": "field", "of": {"kind": "input", "name": "roster"}, "field": "captain"},
+                       "default": {"kind": "literal", "type": {"t": "Record", "name": "Player"},
+                                   "value": {"name": "", "jump_height": 0, "score": 0}}}]}
+          ]
+        }
+      ]
+    }
+  ],
+  "body": {"kind": "local", "name": "rank"}
+}

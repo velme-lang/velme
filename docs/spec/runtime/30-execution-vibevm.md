@@ -140,14 +140,22 @@ arm. With no arm taken (no `otherwise`), every binding of the block is `nothing`
 arguments of an arm not taken are never evaluated, and its bindings run nothing: they are not calls, so they produce no
 `call` event and no `results[].calls[]` entry, and are listed in the `gate` entry's `not_taken` (the human view prints
 them as "not taken"). Each sub-wave of the taken arm has its arguments evaluated, in source order on the parent's
-budget, when that sub-wave starts. A value error in a condition fails the parent with its own diagnostic, not wrapped
-in a child's, and every binding of the block is `skipped` (R-RUN-17); one in a sub-wave's arguments fails the parent
-the same way, and the arm's remaining bindings are `skipped`. The trace gains a `gate` entry per block evaluated (§8),
+budget, when that sub-wave starts. Within a wave, units are opened in source order: a call's arguments; a block's
+conditions, then its taken arm's first sub-wave's arguments. Sub-wave k > 1 of every taken arm of the wave runs
+together, in lockstep, once sub-wave k − 1 of all of them has finished; a failed call doesn't stop the other arms,
+which run their sub-waves to completion (R-RUN-09), and only the lines that use a failed one, directly or not, are
+`skipped`; the first failure in source order fails the parent, and later waves don't start (D-192). A value error in a
+condition fails the parent with its own diagnostic, not wrapped in a child's, and every binding of the block is
+`skipped` (R-RUN-17); one in a sub-wave's arguments fails the parent the same way, and the arm's remaining bindings are
+`skipped`. The trace gains a `gate` entry per block evaluated (§8),
 `{form, conds: [{text, value}], taken, not_taken}` (D-189): `form` is `"when"` or `"choose"`; `conds` lists each
 condition evaluated, in source order (one for `when`, up to the first true one for `choose`), with its source text
 and value; `taken` is the 0-based index of the arm taken, counting arms in source order with `otherwise` last, absent
-when no arm is taken; `not_taken` lists the bindings of the arms not taken. On a condition's value error, `conds` ends
-at the failing condition, which has no `value`, and there is no `taken`. `velme explain` renders the block as
+when no arm is taken; `not_taken` lists the lines of the arms not taken as `{arm, binding, goal}`, `arm` counted as
+`taken` is. Each line of an evaluated block appears exactly once, as a `call` event or in `not_taken` (D-192). On a
+condition's value error, `conds` ends at the failing condition, which has no `value`, there is no `taken`, every line
+is a `skipped` call and `not_taken` is `[]`; a block whose wave never starts has no `gate` entry and every line
+`skipped`. `velme explain` renders the block as
 "When …:" and "Otherwise:" with each arm's lines under it. A goal's subtree with no `for` is checked statically by
 `velme check` (each gate block's most expensive arm); one with a `for` is metered at run time (R-RUN-31).
 
@@ -444,7 +452,7 @@ A trace is a tree of events, ordered by **source order**, never by completion ti
 |---|---|
 | `goal` | goal, artifact hash, kind, inputs, outcome, fuel used, memory used (cumulative bytes allocated, §7.1), duration (non-deterministic, excluded from comparisons); optional `gates[]` and `effects[]` (below); after a run-wide cap, the root's has `calls: []`, `checks: []` and outcome `failed`, and the `trace` object gains `"stopped": true` and `stopped_by`, the key reached first as an open string (the key, or `calls:<Goal>`; a timing field, excluded from comparisons, R-RUN-31) |
 | `call` | binding, child goal, wave, `index` (optional) for a `for` iteration (R-RUN-30), args, outcome (`ok` / `failed` / `skipped`), value, nested `goal`; a binding of an arm not taken is not a call and has none (R-RUN-29) |
-| `gate` | an entry of its goal's `gates[]`, in source order: `form` (`"when"` / `"choose"`), `conds` (each condition evaluated, in source order, as `{text, value}`; the failing one, on a value error, last and without `value`), `taken` (0-based arm index in source order, `otherwise` last; absent when no arm is taken or a condition failed), and `not_taken`, the bindings of the arms not taken (R-RUN-29) |
+| `gate` | an entry of its goal's `gates[]`, in source order: `form` (`"when"` / `"choose"`), `conds` (each condition evaluated, in source order, as `{text, value}`; the failing one, on a value error, last and without `value`), `taken` (0-based arm index in source order, `otherwise` last; absent when no arm is taken or a condition failed), and `not_taken`, the lines of the arms not taken as `{arm, binding, goal}`, `arm` counted as `taken` is (`[]` after a condition's value error; R-RUN-29, D-192) |
 | `effect` | an entry of its invocation's `goal` `effects[]`, in ordinal order: `path`, `ordinal`, `op`, `args`, and `result` or `failure`, plus `retries` for a fetch; payloads as `[effects.record]` says (R-RUN-37) |
 | `check` | source text, span, passed, values of every sub-expression referenced in a failure |
 | `failure` | code, message, root-cause path (`BuildPlayerSummary › FindBadge`) |

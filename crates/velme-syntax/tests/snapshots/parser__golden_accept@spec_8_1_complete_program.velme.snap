@@ -751,8 +751,9 @@ input_file: tests/golden/parser/accept/spec_8_1_complete_program.velme
       },
       "budget": null,
       "call": {
-        "bindings": [
+        "items": [
           {
+            "item": "binding",
             "name": {
               "name": "score",
               "span": [
@@ -791,6 +792,7 @@ input_file: tests/golden/parser/accept/spec_8_1_complete_program.velme
             ]
           },
           {
+            "item": "binding",
             "name": {
               "name": "badge",
               "span": [

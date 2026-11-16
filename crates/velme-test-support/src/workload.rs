@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value as Json, json};
 use velme_builtins::BUILTINS_VERSION;
 use velme_builtins::limits::MAX_GOAL_CALLS;
-use velme_ir::{IR_VERSION, calls};
+use velme_check::calls;
+use velme_ir::IR_VERSION;
 use velme_sema::hir::Program;
 
 use crate::ir_json::{binary, builtin, input, literal, local, number};

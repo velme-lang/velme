@@ -655,14 +655,21 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     finish(&analyzed, &outcome, cli)
 }
 
-/// The call-by-call view of a run (`tooling/40` §3.3): each call of the goal in source order with ✓ or ✗, then the goal
-/// itself; on failure the values of the calls that ran follow their marks, cut as `runtime/30` R-RUN-20 says.
+/// The call-by-call view of a run (`tooling/40` §3.3): each call of the goal in source order with ✓ or ✗, then the
+/// lines of conditional arms not taken, marked "not taken" (`runtime/30` R-RUN-29), then the goal itself; on failure
+/// the values of the calls that ran follow their marks, cut as `runtime/30` R-RUN-20 says.
 fn call_lines(run: &GoalRun) -> String {
     let failed = run.outcome.is_err();
+    let not_taken: Vec<&str> = run
+        .gates
+        .iter()
+        .flat_map(|gate| gate.not_taken.iter().map(|line| line.goal.as_str()))
+        .collect();
     let width = run
         .calls
         .iter()
         .map(|call| call.callee.chars().count())
+        .chain(not_taken.iter().map(|goal| goal.chars().count()))
         .chain([run.goal.chars().count()])
         .max()
         .unwrap_or(0)
@@ -678,6 +685,9 @@ fn call_lines(run: &GoalRun) -> String {
             (CallStatus::Ok, _) => "✓".to_owned(),
         };
         out.push_str(&format!("{:<width$}{shown}\n", call.callee));
+    }
+    for goal in not_taken {
+        out.push_str(&format!("{goal:<width$}not taken\n"));
     }
     let mark = if failed { "✗" } else { "✓" };
     out.push_str(&format!("{:<width$}{mark}\n", run.goal));
@@ -699,7 +709,7 @@ fn explain_goal(cli: &Cli) -> u8 {
         Ok(id) => id,
         Err(diag) => return finish(&analyzed, &Outcome::with(vec![diag]), cli),
     };
-    let Some(text) = explain(program, id) else {
+    let Some(text) = explain(program, id, analyzed.text.as_deref().unwrap_or_default()) else {
         return finish(&analyzed, &Outcome::with(vec![Diagnostic::internal_error()]), cli);
     };
     let outcome = Outcome {
@@ -1369,7 +1379,8 @@ fn code_exit(code: Code) -> u8 {
         | BindingUsedBeforeDefinition
         | DuplicateBinding
         | GoalHasNoBody
-        | InvalidBudget => EXIT_INVALID_PROGRAM,
+        | InvalidBudget
+        | BranchMismatch => EXIT_INVALID_PROGRAM,
         IRSchemaInvalid
         | IRInvalid
         | SynthesisFailed

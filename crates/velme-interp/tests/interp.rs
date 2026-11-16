@@ -201,10 +201,10 @@ fn golden_ir_runs() {
                 .iter()
                 .map(|p| decode(&case["inputs"][&p.name], &p.ty))
                 .collect();
+            // One value per name, a block's of its block's type (R-GOAL-28).
             let bindings = goal
-                .bindings
-                .iter()
-                .map(|b| decode(&case["bindings"][&b.name], &b.ty))
+                .names()
+                .map(|(i, b)| decode(&case["bindings"][&b.name], goal.name_type(i).expect("a name")))
                 .collect();
             let Output { value, fuel, memory } = run(&ir, inputs, bindings, FUEL_ONLY).expect("runs");
             out.push_str(&format!(
@@ -639,7 +639,7 @@ fn the_deepest_value_ir_can_build_fits_the_stack() {
             let program = program(GOALS);
             let doc = document("Present", &deepest);
             let one_more = document("Present", &body(levels + 1));
-            let calls = velme_ir::calls(&program, goal_id(&program, "Present")).expect("calls");
+            let calls = velme_test_support::calls(&program, goal_id(&program, "Present")).expect("calls");
             let request = velme_ir::Request {
                 program: &program,
                 goal: goal_id(&program, "Present"),

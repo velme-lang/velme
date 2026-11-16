@@ -31,7 +31,6 @@ fn listed() -> BTreeSet<(String, String)> {
 const PENDING_CODES: &[(&str, &str)] = &[
     ("VL0309", "P4k"),
     ("VL0310", "P4k"),
-    ("VL0311", "P4c"),
     ("VL0505", "P4o"),
     ("VL0608", "P4m"),
     ("VL0609", "P4m"),

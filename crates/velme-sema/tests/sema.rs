@@ -831,3 +831,219 @@ fn ac_cmp_03_independent_errors_from_three_phases() {
         [Code::UnexpectedToken, Code::UnknownType, Code::CallCycle]
     );
 }
+
+// ---- conditional calls (`language/12` §4.1) ----
+
+/// The goal `name` of the golden `conditional_calls.velme`.
+fn conditional(name: &str) -> velme_sema::hir::Goal {
+    let p = program(&repo_file("tests/golden/sema/accept/conditional_calls.velme"));
+    p.goals
+        .into_iter()
+        .find(|g| g.name == name)
+        .expect("a goal of the golden file")
+}
+
+/// `Half`, `Pair` and `Open(on: Boolean, x: Number)` whose call block is `lines`.
+fn gated(lines: &str) -> String {
+    format!(
+        "goal Half(x: Number) -> Number:\n    plan: \"x\"\n\ngoal Pair(a: Number, b: Number) -> Number:\n    plan: \"x\"\n\n\
+         goal Open(on: Boolean, x: Number) -> Number:\n    call:\n{lines}    plan: \"x\"\n"
+    )
+}
+
+#[test]
+fn ac_goal_23_condition_must_be_boolean() {
+    let d = only(&gated("        when x:\n            a = Half(x)\n"));
+    assert_eq!(d.code, Code::TypeMismatch);
+    assert_eq!(d.message, "Expected Boolean, but got Number.");
+}
+
+/// Arms that bind one name to types with no join are `VL0204`, and the help names both arms (R-GOAL-28, D-192).
+#[test]
+fn arm_types_without_a_join_are_vl0204() {
+    let source = format!(
+        "goal Label(x: Number) -> Text:\n    plan: \"x\"\n\n{}",
+        gated("        when on:\n            price = Half(x)\n        otherwise:\n            price = Label(x)\n")
+    );
+    let d = only(&source);
+    assert_eq!(d.code, Code::TypeMismatch);
+    assert_eq!(d.message, "Expected Number, but got Text.");
+    assert_eq!(
+        d.help.as_deref(),
+        Some(
+            "`price` is Number in `when on` and Text in `otherwise`; every arm's `price` must be the same kind of value"
+        )
+    );
+}
+
+#[test]
+fn ac_goal_24_arms_bind_the_same_names() {
+    // Each name is reported against the arm that lacks it.
+    let (_, diags) = analyze_str(&gated(
+        "        when on:\n            price = Half(x)\n        otherwise:\n            cost = Half(x)\n",
+    ));
+    let found: Vec<(Code, &str)> = diags.iter().map(|d| (d.code, d.message.as_str())).collect();
+    assert_eq!(
+        found,
+        [
+            (
+                Code::BranchMismatch,
+                "Every choice in this block must make the same values — `cost` is missing from the `when on` choice."
+            ),
+            (
+                Code::BranchMismatch,
+                "Every choice in this block must make the same values — `price` is missing from the `otherwise` choice."
+            ),
+        ]
+    );
+    let (_, diags) = analyze_str(&gated(
+        "        choose:\n            when on:\n                a = Half(x)\n            when x > 1:\n                \
+         b = Half(x)\n",
+    ));
+    let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "Every choice in this block must make the same values — `b` is missing from the `when on` choice.",
+            "Every choice in this block must make the same values — `a` is missing from the `when x > 1` choice.",
+        ]
+    );
+}
+
+#[test]
+fn ac_goal_25_name_without_otherwise_is_optional() {
+    let open = "        when on:\n            price = Half(x)\n";
+    let d = only(&gated(&format!("{open}        next = Half(price)\n")));
+    assert_eq!(d.code, Code::TypeMismatch);
+    assert_eq!(d.message, "Expected Number, but got Number?.");
+    assert!(
+        d.help.as_deref().is_some_and(|h| h.contains("add `otherwise:`")),
+        "{d:#?}"
+    );
+    // With `otherwise:` the name is `Number`.
+    let p = program(&gated(&format!(
+        "{open}        otherwise:\n            price = Half(x)\n        next = Half(price)\n"
+    )));
+    let goal = p.goals.iter().find(|g| g.name == "Open").expect("Open");
+    assert_eq!(goal.gates[0].names, [("price".to_owned(), Type::Number)]);
+    // An optional name stays `T?`, never `T??` (R-GOAL-28).
+    let p = program(&gated(&format!("{open}        maybe = Half(x)\n")));
+    let goal = p.goals.iter().find(|g| g.name == "Open").expect("Open");
+    assert_eq!(
+        goal.gates[0].names,
+        [("price".to_owned(), Type::Optional(Box::new(Type::Number)))]
+    );
+}
+
+#[test]
+fn ac_goal_27_final_block_binding_result_is_wired() {
+    let price = conditional("Price");
+    assert_eq!(price.kind, GoalKind::Wired);
+    assert!(price.plan.is_none());
+    let checkout = conditional("Checkout");
+    assert_eq!(checkout.kind, GoalKind::Wired);
+    // A block whose arms bind `result` but isn't last never parses (R-GOAL-23).
+    let d = only(&gated(
+        "        when on:\n            result = Half(x)\n        otherwise:\n            result = Half(x)\n        \
+         y = Half(x)\n",
+    ));
+    assert_eq!(d.code, Code::UnexpectedToken);
+}
+
+#[test]
+fn ac_goal_28_blocks_are_one_node_and_arms_run_in_sub_waves() {
+    let checkout = conditional("Checkout");
+    let waves: Vec<(&str, usize)> = checkout.bindings.iter().map(|b| (b.name.as_str(), b.wave)).collect();
+    assert_eq!(
+        waves,
+        [
+            ("total", 1),
+            ("price", 2),
+            ("price", 2),
+            ("gift", 2),
+            ("gift", 2),
+            ("result", 3)
+        ]
+    );
+    assert_eq!(checkout.gates.iter().map(|g| g.wave).collect::<Vec<_>>(), [2, 2]);
+    // The taken arm's lines that use each other run in sub-waves.
+    let price = conditional("Price");
+    let steps: Vec<(&str, Option<usize>)> = price
+        .bindings
+        .iter()
+        .map(|b| (b.name.as_str(), b.arm.map(|a| a.step)))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("total", None),
+            ("off", Some(1)),
+            ("result", Some(2)),
+            ("off", Some(1)),
+            ("result", Some(2))
+        ]
+    );
+    assert_eq!(price.gates[0].wave, 2);
+}
+
+/// Every arm binds the same names, so the `when` arm's 3 calls are a call of `Trio`, a wired goal making 2 more, and
+/// the `otherwise` arm's 1 is a call of `Half`.
+#[test]
+fn ac_goal_29_most_expensive_arm_counts() {
+    let goal = |calls: &str| {
+        format!(
+            "goal Half(x: Number) -> Number:\n    plan: \"x\"\n\n\
+             goal Trio(x: Number) -> Number:\n    call:\n        a = Half(x)\n        result = Half(a)\n\n\
+             goal G(on: Boolean, x: Number) -> Number:\n    budget calls={calls}\n    call:\n        when on:\n            \
+             a = Trio(x)\n        otherwise:\n            a = Half(x)\n    plan: \"x\"\n"
+        )
+    };
+    let d = only(&goal("3"));
+    assert_eq!(d.code, Code::CallLimitExceeded);
+    assert_eq!(d.notes, ["it would run 4 goals, counting itself, but its limit is 3"]);
+    program(&goal("4"));
+}
+
+#[test]
+fn ac_chk_17_condition_narrows_like_a_check() {
+    let src = |cond: &str| {
+        format!(
+            "type Coupon:\n    valid: Boolean\n\ntype Order:\n    coupon: Coupon?\n\n\
+             goal Half(o: Order) -> Number:\n    plan: \"x\"\n\n\
+             goal G(order: Order) -> Number:\n    call:\n        when {cond}:\n            a = Half(order)\n    \
+             plan: \"x\"\n"
+        )
+    };
+    assert_eq!(only(&src("order.coupon.valid")).code, Code::NullableAccess);
+    program(&src("order.coupon is not empty and order.coupon.valid"));
+}
+
+/// R-GOAL-27: a `when` arm's arguments are narrowed by its own condition; an `otherwise` arm's aren't, nor is a
+/// `choose` arm by an earlier arm's condition being false.
+#[test]
+fn when_arm_arguments_are_narrowed_by_its_condition() {
+    let src = |block: &str| {
+        format!(
+            "type Coupon:\n    code: Text\n\ntype Order:\n    coupon: Coupon?\n\n\
+             goal Redeem(c: Coupon) -> Number:\n    plan: \"x\"\n\n\
+             goal Code(t: Text) -> Number:\n    plan: \"x\"\n\n\
+             goal G(order: Order) -> Number:\n    call:\n{block}    plan: \"x\"\n"
+        )
+    };
+    let p = program(&src(
+        "        when order.coupon is not empty:\n            c = Redeem(order.coupon)\n            \
+         d = Code(order.coupon.code)\n",
+    ));
+    let goal = p.goals.iter().find(|g| g.name == "G").expect("G");
+    assert_eq!(goal.bindings[0].args[0].ty, Type::Record(velme_sema::hir::TypeId(0)));
+    let d = only(&src(
+        "        when order.coupon is not empty:\n            c = Redeem(order.coupon)\n        otherwise:\n            \
+         c = Redeem(order.coupon)\n",
+    ));
+    assert_eq!(d.code, Code::TypeMismatch);
+    let d = only(&src(
+        "        choose:\n            when order.coupon is empty:\n                c = Code(\"none\")\n            \
+         when true:\n                c = Redeem(order.coupon)\n",
+    ));
+    assert_eq!(d.code, Code::TypeMismatch);
+}

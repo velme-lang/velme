@@ -1,5 +1,47 @@
 {
   "$defs": {
+    "ArmCall": {
+      "description": "A call of a gate arm: a call node, tagged `\"kind\": \"call\"`; arms don't nest (R-IR-29).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The call.",
+          "properties": {
+            "args": {
+              "description": "Positional arguments: inputs and earlier bindings only (R-IR-09).",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "description": "The binding name the result is stored under.",
+              "type": "string"
+            },
+            "goal": {
+              "description": "The child goal's name.",
+              "type": "string"
+            },
+            "goal_signature": {
+              "description": "The child's signature fingerprint (R-IR-09).",
+              "type": "string"
+            },
+            "kind": {
+              "const": "call",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "binding",
+            "goal",
+            "goal_signature",
+            "args"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "BinaryOperator": {
       "description": "The operator of a `binary` node (`compiler/21` §3).",
       "oneOf": [
@@ -203,7 +245,7 @@
       "type": "object"
     },
     "CallNode": {
-      "description": "An entry of a goal's `calls`: a call node, tagged `\"kind\": \"call\"` as in an expression (R-IR-09).",
+      "description": "An entry of a goal's `calls`: a call node, tagged `\"kind\": \"call\"` as in an expression (R-IR-09), or a gate block\nat its source position (R-IR-29).",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -241,6 +283,42 @@
             "args"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A `when` or `choose` block (`language/12` R-GOAL-27–28).",
+          "properties": {
+            "arms": {
+              "description": "The `when` arms, in source order: one for `when`, at least one for `choose`.",
+              "items": {
+                "$ref": "#/$defs/GateArm"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "form": {
+              "$ref": "#/$defs/GateForm",
+              "description": "`when` (one arm) or `choose` (the first arm whose condition holds)."
+            },
+            "kind": {
+              "const": "gate",
+              "type": "string"
+            },
+            "otherwise": {
+              "description": "The `otherwise` arm's calls, omitted when the block has none; `null` is not one of its spellings.",
+              "items": {
+                "$ref": "#/$defs/ArmCall"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "form",
+            "arms"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -258,6 +336,44 @@
         },
         {
           "$ref": "#/$defs/RecordDomain"
+        }
+      ]
+    },
+    "GateArm": {
+      "additionalProperties": false,
+      "description": "One `when` arm of a gate block.",
+      "properties": {
+        "calls": {
+          "description": "The calls it selects, in source order: at least one.",
+          "items": {
+            "$ref": "#/$defs/ArmCall"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "cond": {
+          "$ref": "#/$defs/Node",
+          "description": "The condition: a check expression over the inputs and earlier bindings, lowered by `language/13` R-CHK-11."
+        }
+      },
+      "required": [
+        "cond",
+        "calls"
+      ],
+      "type": "object"
+    },
+    "GateForm": {
+      "description": "Which form a gate block has.",
+      "oneOf": [
+        {
+          "const": "when",
+          "description": "`when c:` with an optional `otherwise:`.",
+          "type": "string"
+        },
+        {
+          "const": "choose",
+          "description": "`choose:` with `when` arms.",
+          "type": "string"
         }
       ]
     },

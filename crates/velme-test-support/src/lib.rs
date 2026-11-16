@@ -17,9 +17,11 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 
+/// The compiler's halves of a goal, with gate conditions lowered by `velme-check`, for the crates below it.
+pub use velme_check::{calls, wired_goal};
 use velme_ir::{
-    CallNode, Fingerprint, Goal, Origin, Request, Synthesis, ValidIr, calls, contract_key, from_json_str, signature,
-    synthesis_key, validate,
+    Fingerprint, Goal, Origin, Request, Synthesis, ValidIr, contract_key, from_json_str, signature, synthesis_key,
+    validate,
 };
 use velme_runtime::{ArtifactFormat, Child, Entry, Lock, Manifest, Store, Verification};
 use velme_sema::hir::{GoalId, Program};
@@ -171,9 +173,8 @@ pub fn fixture_manifest(program: &Program, ir: &ValidIr) -> Manifest {
         backend: Some(FIXTURE_BACKEND.to_owned()),
         model_version: Some(model),
         children: goal
-            .calls
-            .iter()
-            .map(|CallNode::Call(call)| Child {
+            .flat_calls()
+            .map(|call| Child {
                 binding: call.binding.clone(),
                 goal: call.goal.clone(),
                 signature: call.goal_signature.parse().expect("a validated signature"),

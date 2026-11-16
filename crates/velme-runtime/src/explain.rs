@@ -3,11 +3,13 @@
 
 use velme_sema::hir::{Goal, GoalId, GoalKind, Program};
 
-use crate::plan::waves;
+use crate::plan::{Unit, steps, waves};
 
-/// The explanation of `goal` (R-RUN-22): a line naming it, then its waves — "First:" / "Then:" for a wave of one
-/// binding, "At the same time:" with a line each for several — and the tail. `None` if `goal` isn't in `program`.
-pub fn explain(program: &Program, goal: GoalId) -> Option<String> {
+/// The explanation of `goal` of `program`, whose source is `source` (R-RUN-22): a line naming it, then its waves —
+/// "First:" / "Then:" for a wave of one binding, "At the same time:" with an item each for several — and the tail. A
+/// conditional block reads "When …:" for each `when` arm and "Otherwise:", each arm's lines under it (R-RUN-29).
+/// `None` if `goal` isn't in `program`.
+pub fn explain(program: &Program, goal: GoalId, source: &str) -> Option<String> {
     let target = program.goals.get(goal.0)?;
     let mut out = format!("{}\n", target.name);
     let plan = target.plan.as_deref().map(first_sentence).filter(|s| !s.is_empty());
@@ -19,17 +21,29 @@ pub fn explain(program: &Program, goal: GoalId) -> Option<String> {
         return Some(out);
     }
     for (n, wave) in waves(target).iter().enumerate() {
-        let lines: Vec<String> = wave.iter().filter_map(|i| binding_line(program, target, *i)).collect();
         // A binding that isn't in the program is a bug of ours, not an empty group.
-        if lines.len() != wave.len() {
-            return None;
-        }
-        match lines.as_slice() {
-            [one] => out.push_str(&format!("{} {one}\n", if n == 0 { "First:" } else { "Then:" })),
+        let units = wave
+            .iter()
+            .map(|unit| unit_lines(program, target, source, *unit))
+            .collect::<Option<Vec<_>>>()?;
+        let first = if n == 0 { "First:" } else { "Then:" };
+        match units.as_slice() {
+            [one] => match one.as_slice() {
+                [line] => out.push_str(&format!("{first} {line}\n")),
+                lines => {
+                    out.push_str(&format!("{first}\n"));
+                    for line in lines {
+                        out.push_str(&format!("  {line}\n"));
+                    }
+                }
+            },
             many => {
                 out.push_str("At the same time:\n");
-                for line in many {
-                    out.push_str(&format!("  - {line}\n"));
+                for lines in many {
+                    for (k, line) in lines.iter().enumerate() {
+                        let bullet = if k == 0 { "- " } else { "  " };
+                        out.push_str(&format!("  {bullet}{line}\n"));
+                    }
                 }
             }
         }
@@ -41,6 +55,27 @@ pub fn explain(program: &Program, goal: GoalId) -> Option<String> {
         (_, None) => {}
     }
     Some(out)
+}
+
+/// The lines of one unit of a wave: a binding's one line, or a conditional block's "When …:" and "Otherwise:" headers,
+/// each with its arm's lines under it in the order they run.
+fn unit_lines(program: &Program, goal: &Goal, source: &str, unit: Unit) -> Option<Vec<String>> {
+    let gate = match unit {
+        Unit::Call(i) => return Some(vec![binding_line(program, goal, i)?]),
+        Unit::Gate(gate) => gate,
+    };
+    let block = goal.gates.get(gate)?;
+    let mut lines = Vec::new();
+    for arm in 0..block.arms() {
+        lines.push(match block.conds.get(arm) {
+            Some(cond) => format!("When {}:", source.get(cond.span.start..cond.span.end)?),
+            None => "Otherwise:".to_owned(),
+        });
+        for i in steps(goal, gate, arm).into_iter().flatten() {
+            lines.push(format!("  {}", binding_line(program, goal, i)?));
+        }
+    }
+    Some(lines)
 }
 
 /// The line of binding `index` of `goal`: the callee's name in words, then its plan's first sentence, or ``run `Child` ``

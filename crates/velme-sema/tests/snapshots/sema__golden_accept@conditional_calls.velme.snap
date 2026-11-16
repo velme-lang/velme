@@ -1,0 +1,900 @@
+---
+source: crates/velme-sema/tests/sema.rs
+expression: "program.expect(\"a program without errors\")"
+input_file: tests/golden/sema/accept/conditional_calls.velme
+---
+{
+  "language_version": "0.3",
+  "types": [
+    {
+      "name": "Item",
+      "fields": [
+        {
+          "name": "price",
+          "ty": "number",
+          "span": [
+            282,
+            295
+          ]
+        }
+      ],
+      "span": [
+        267,
+        295
+      ]
+    },
+    {
+      "name": "Order",
+      "fields": [
+        {
+          "name": "items",
+          "ty": {
+            "list": {
+              "record": 0
+            }
+          },
+          "span": [
+            313,
+            330
+          ]
+        },
+        {
+          "name": "member",
+          "ty": "boolean",
+          "span": [
+            335,
+            350
+          ]
+        },
+        {
+          "name": "coupon",
+          "ty": {
+            "optional": {
+              "record": 2
+            }
+          },
+          "span": [
+            355,
+            370
+          ]
+        }
+      ],
+      "span": [
+        297,
+        370
+      ]
+    },
+    {
+      "name": "Coupon",
+      "fields": [
+        {
+          "name": "code",
+          "ty": "text",
+          "span": [
+            389,
+            399
+          ]
+        }
+      ],
+      "span": [
+        372,
+        399
+      ]
+    },
+    {
+      "name": "Receipt",
+      "fields": [
+        {
+          "name": "price",
+          "ty": "number",
+          "span": [
+            419,
+            432
+          ]
+        },
+        {
+          "name": "gift",
+          "ty": {
+            "optional": "text"
+          },
+          "span": [
+            437,
+            448
+          ]
+        }
+      ],
+      "span": [
+        401,
+        448
+      ]
+    }
+  ],
+  "goals": [
+    {
+      "name": "Subtotal",
+      "params": [
+        {
+          "name": "items",
+          "ty": {
+            "list": {
+              "record": 0
+            }
+          },
+          "span": [
+            464,
+            481
+          ]
+        }
+      ],
+      "output": "number",
+      "kind": "leaf",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [],
+      "plan": "Add up the prices.",
+      "checks": [],
+      "examples": [],
+      "span": [
+        450,
+        524
+      ]
+    },
+    {
+      "name": "MemberPrice",
+      "params": [
+        {
+          "name": "total",
+          "ty": "number",
+          "span": [
+            543,
+            556
+          ]
+        }
+      ],
+      "output": "number",
+      "kind": "leaf",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [],
+      "plan": "Take ten percent off.",
+      "checks": [],
+      "examples": [],
+      "span": [
+        526,
+        602
+      ]
+    },
+    {
+      "name": "ListPrice",
+      "params": [
+        {
+          "name": "total",
+          "ty": "number",
+          "span": [
+            619,
+            632
+          ]
+        }
+      ],
+      "output": "number",
+      "kind": "leaf",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [],
+      "plan": "Keep the total.",
+      "checks": [],
+      "examples": [],
+      "span": [
+        604,
+        672
+      ]
+    },
+    {
+      "name": "BigGift",
+      "params": [
+        {
+          "name": "order",
+          "ty": {
+            "record": 1
+          },
+          "span": [
+            687,
+            699
+          ]
+        }
+      ],
+      "output": "text",
+      "kind": "leaf",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [],
+      "plan": "Pick a big gift.",
+      "checks": [],
+      "examples": [],
+      "span": [
+        674,
+        738
+      ]
+    },
+    {
+      "name": "SmallGift",
+      "params": [
+        {
+          "name": "order",
+          "ty": {
+            "record": 1
+          },
+          "span": [
+            755,
+            767
+          ]
+        }
+      ],
+      "output": "text",
+      "kind": "leaf",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [],
+      "plan": "Pick a small gift.",
+      "checks": [],
+      "examples": [],
+      "span": [
+        740,
+        808
+      ]
+    },
+    {
+      "name": "MakeReceipt",
+      "params": [
+        {
+          "name": "price",
+          "ty": "number",
+          "span": [
+            827,
+            840
+          ]
+        },
+        {
+          "name": "gift",
+          "ty": {
+            "optional": "text"
+          },
+          "span": [
+            842,
+            853
+          ]
+        }
+      ],
+      "output": {
+        "record": 3
+      },
+      "kind": "leaf",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [],
+      "plan": "Write the receipt.",
+      "checks": [],
+      "examples": [],
+      "span": [
+        810,
+        897
+      ]
+    },
+    {
+      "name": "Checkout",
+      "params": [
+        {
+          "name": "order",
+          "ty": {
+            "record": 1
+          },
+          "span": [
+            913,
+            925
+          ]
+        }
+      ],
+      "output": {
+        "record": 3
+      },
+      "kind": "wired",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [
+        {
+          "name": "total",
+          "callee": 0,
+          "args": [
+            {
+              "kind": "field",
+              "base": {
+                "kind": "input",
+                "index": 0,
+                "ty": {
+                  "record": 1
+                },
+                "span": [
+                  974,
+                  979
+                ]
+              },
+              "field": 0,
+              "ty": {
+                "list": {
+                  "record": 0
+                }
+              },
+              "span": [
+                974,
+                985
+              ]
+            }
+          ],
+          "ty": "number",
+          "wave": 1,
+          "span": [
+            957,
+            986
+          ]
+        },
+        {
+          "name": "price",
+          "callee": 1,
+          "args": [
+            {
+              "kind": "binding",
+              "index": 0,
+              "ty": "number",
+              "span": [
+                1046,
+                1051
+              ]
+            }
+          ],
+          "ty": "number",
+          "wave": 2,
+          "arm": {
+            "gate": 0,
+            "arm": 0,
+            "step": 1
+          },
+          "span": [
+            1026,
+            1052
+          ]
+        },
+        {
+          "name": "price",
+          "callee": 2,
+          "args": [
+            {
+              "kind": "binding",
+              "index": 0,
+              "ty": "number",
+              "span": [
+                1102,
+                1107
+              ]
+            }
+          ],
+          "ty": "number",
+          "wave": 2,
+          "arm": {
+            "gate": 0,
+            "arm": 1,
+            "step": 1
+          },
+          "span": [
+            1084,
+            1108
+          ]
+        },
+        {
+          "name": "gift",
+          "callee": 3,
+          "args": [
+            {
+              "kind": "input",
+              "index": 0,
+              "ty": {
+                "record": 1
+              },
+              "span": [
+                1186,
+                1191
+              ]
+            }
+          ],
+          "ty": "text",
+          "wave": 2,
+          "arm": {
+            "gate": 1,
+            "arm": 0,
+            "step": 1
+          },
+          "span": [
+            1171,
+            1192
+          ]
+        },
+        {
+          "name": "gift",
+          "callee": 4,
+          "args": [
+            {
+              "kind": "input",
+              "index": 0,
+              "ty": {
+                "record": 1
+              },
+              "span": [
+                1256,
+                1261
+              ]
+            }
+          ],
+          "ty": "text",
+          "wave": 2,
+          "arm": {
+            "gate": 1,
+            "arm": 1,
+            "step": 1
+          },
+          "span": [
+            1239,
+            1262
+          ]
+        },
+        {
+          "name": "result",
+          "callee": 5,
+          "args": [
+            {
+              "kind": "binding",
+              "index": 1,
+              "ty": "number",
+              "span": [
+                1292,
+                1297
+              ]
+            },
+            {
+              "kind": "binding",
+              "index": 3,
+              "ty": {
+                "optional": "text"
+              },
+              "span": [
+                1299,
+                1303
+              ]
+            }
+          ],
+          "ty": {
+            "record": 3
+          },
+          "wave": 3,
+          "span": [
+            1271,
+            1304
+          ]
+        }
+      ],
+      "gates": [
+        {
+          "form": "when",
+          "conds": [
+            {
+              "kind": "field",
+              "base": {
+                "kind": "input",
+                "index": 0,
+                "ty": {
+                  "record": 1
+                },
+                "span": [
+                  1000,
+                  1005
+                ]
+              },
+              "field": 1,
+              "ty": "boolean",
+              "span": [
+                1000,
+                1012
+              ]
+            }
+          ],
+          "otherwise": true,
+          "names": [
+            [
+              "price",
+              "number"
+            ]
+          ],
+          "wave": 2,
+          "span": [
+            995,
+            1108
+          ]
+        },
+        {
+          "form": "choose",
+          "conds": [
+            {
+              "kind": "binary",
+              "op": "gt",
+              "lhs": {
+                "kind": "binding",
+                "index": 0,
+                "ty": "number",
+                "span": [
+                  1142,
+                  1147
+                ]
+              },
+              "rhs": {
+                "kind": "number",
+                "text": "500",
+                "ty": "number",
+                "span": [
+                  1150,
+                  1153
+                ]
+              },
+              "ty": "boolean",
+              "span": [
+                1142,
+                1153
+              ]
+            },
+            {
+              "kind": "binary",
+              "op": "gt",
+              "lhs": {
+                "kind": "binding",
+                "index": 0,
+                "ty": "number",
+                "span": [
+                  1210,
+                  1215
+                ]
+              },
+              "rhs": {
+                "kind": "number",
+                "text": "100",
+                "ty": "number",
+                "span": [
+                  1218,
+                  1221
+                ]
+              },
+              "ty": "boolean",
+              "span": [
+                1210,
+                1221
+              ]
+            }
+          ],
+          "otherwise": false,
+          "names": [
+            [
+              "gift",
+              {
+                "optional": "text"
+              }
+            ]
+          ],
+          "wave": 2,
+          "span": [
+            1117,
+            1262
+          ]
+        }
+      ],
+      "plan": null,
+      "checks": [],
+      "examples": [],
+      "span": [
+        899,
+        1304
+      ]
+    },
+    {
+      "name": "Redeem",
+      "params": [
+        {
+          "name": "coupon",
+          "ty": {
+            "record": 2
+          },
+          "span": [
+            1318,
+            1332
+          ]
+        }
+      ],
+      "output": "number",
+      "kind": "leaf",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [],
+      "plan": "Give the coupon's discount.",
+      "checks": [],
+      "examples": [],
+      "span": [
+        1306,
+        1384
+      ]
+    },
+    {
+      "name": "Price",
+      "params": [
+        {
+          "name": "order",
+          "ty": {
+            "record": 1
+          },
+          "span": [
+            1397,
+            1409
+          ]
+        }
+      ],
+      "output": "number",
+      "kind": "wired",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [
+        {
+          "name": "total",
+          "callee": 0,
+          "args": [
+            {
+              "kind": "field",
+              "base": {
+                "kind": "input",
+                "index": 0,
+                "ty": {
+                  "record": 1
+                },
+                "span": [
+                  1457,
+                  1462
+                ]
+              },
+              "field": 0,
+              "ty": {
+                "list": {
+                  "record": 0
+                }
+              },
+              "span": [
+                1457,
+                1468
+              ]
+            }
+          ],
+          "ty": "number",
+          "wave": 1,
+          "span": [
+            1440,
+            1469
+          ]
+        },
+        {
+          "name": "off",
+          "callee": 7,
+          "args": [
+            {
+              "kind": "field",
+              "base": {
+                "kind": "input",
+                "index": 0,
+                "ty": {
+                  "record": 1
+                },
+                "span": [
+                  1535,
+                  1540
+                ]
+              },
+              "field": 2,
+              "ty": {
+                "record": 2
+              },
+              "span": [
+                1535,
+                1547
+              ]
+            }
+          ],
+          "ty": "number",
+          "wave": 2,
+          "arm": {
+            "gate": 0,
+            "arm": 0,
+            "step": 1
+          },
+          "span": [
+            1522,
+            1548
+          ]
+        },
+        {
+          "name": "result",
+          "callee": 1,
+          "args": [
+            {
+              "kind": "binding",
+              "index": 1,
+              "ty": "number",
+              "span": [
+                1582,
+                1585
+              ]
+            }
+          ],
+          "ty": "number",
+          "wave": 2,
+          "arm": {
+            "gate": 0,
+            "arm": 0,
+            "step": 2
+          },
+          "span": [
+            1561,
+            1586
+          ]
+        },
+        {
+          "name": "off",
+          "callee": 2,
+          "args": [
+            {
+              "kind": "binding",
+              "index": 0,
+              "ty": "number",
+              "span": [
+                1634,
+                1639
+              ]
+            }
+          ],
+          "ty": "number",
+          "wave": 2,
+          "arm": {
+            "gate": 0,
+            "arm": 1,
+            "step": 1
+          },
+          "span": [
+            1618,
+            1640
+          ]
+        },
+        {
+          "name": "result",
+          "callee": 2,
+          "args": [
+            {
+              "kind": "binding",
+              "index": 3,
+              "ty": "number",
+              "span": [
+                1672,
+                1675
+              ]
+            }
+          ],
+          "ty": "number",
+          "wave": 2,
+          "arm": {
+            "gate": 0,
+            "arm": 1,
+            "step": 2
+          },
+          "span": [
+            1653,
+            1676
+          ]
+        }
+      ],
+      "gates": [
+        {
+          "form": "when",
+          "conds": [
+            {
+              "kind": "is_empty",
+              "operand": {
+                "kind": "field",
+                "base": {
+                  "kind": "input",
+                  "index": 0,
+                  "ty": {
+                    "record": 1
+                  },
+                  "span": [
+                    1483,
+                    1488
+                  ]
+                },
+                "field": 2,
+                "ty": {
+                  "optional": {
+                    "record": 2
+                  }
+                },
+                "span": [
+                  1483,
+                  1495
+                ]
+              },
+              "negated": true,
+              "ty": "boolean",
+              "span": [
+                1483,
+                1508
+              ]
+            }
+          ],
+          "otherwise": true,
+          "names": [
+            [
+              "off",
+              "number"
+            ]
+          ],
+          "wave": 2,
+          "span": [
+            1478,
+            1676
+          ]
+        }
+      ],
+      "plan": null,
+      "checks": [],
+      "examples": [],
+      "span": [
+        1386,
+        1676
+      ]
+    }
+  ]
+}

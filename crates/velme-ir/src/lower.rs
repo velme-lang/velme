@@ -4,49 +4,81 @@
 use std::collections::BTreeMap;
 
 use velme_diagnostics::Diagnostic;
-use velme_sema::hir::{self, Expr, ExprKind, GoalId, Program, Type as HirType};
+use velme_sema::hir::{self, ArmLine, Expr, ExprKind, GoalId, Program, Type as HirType};
 
 use crate::fingerprint::tables;
-use crate::node::{Bound, Call, CallNode, Domain, Goal, ItemShape, Lambda, Length, Node, RecordType, Type};
+use crate::node::{
+    ArmCall, Bound, Call, CallNode, Domain, Gate, GateArm, GateForm, Goal, ItemShape, Lambda, Length, Node, RecordType,
+    Type,
+};
 use crate::{IR_VERSION, signature};
 
 /// The call section of `goal`: one `call` node per binding, in source order, each with its child's signature
-/// (`compiler/21` R-IR-09); empty for a leaf goal. It is what a composite candidate is joined with (R-CMP-08) and what a
-/// complete goal's `calls` must equal (R-IR-16).
-pub fn calls(program: &Program, goal: GoalId) -> Result<Vec<CallNode>, Diagnostic> {
+/// (`compiler/21` R-IR-09), and one `gate` node per conditional block at its place, its conditions lowered by
+/// `condition` (R-IR-29); empty for a leaf goal. It is what a composite candidate is joined with (R-CMP-08) and what a
+/// complete goal's `calls` must equal (R-IR-16). A condition is a check expression, lowered by `language/13` R-CHK-11,
+/// which `velme-check` owns (`compiler/20` §2): it passes that lowering in.
+pub fn calls(
+    program: &Program,
+    goal: GoalId,
+    condition: &dyn Fn(&Expr) -> Result<Node, Diagnostic>,
+) -> Result<Vec<CallNode>, Diagnostic> {
     let goal = program.goals.get(goal.0).ok_or_else(Diagnostic::internal_error)?;
     let mut lowering = Args {
         program,
         goal,
         projections: 0,
+        arm: None,
     };
-    goal.bindings
-        .iter()
-        .map(|binding| {
-            let callee = program
-                .goals
-                .get(binding.callee.0)
-                .ok_or_else(Diagnostic::internal_error)?;
-            let args = binding
-                .args
-                .iter()
-                .map(|arg| lowering.arg(arg))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(Diagnostic::internal_error)?;
-            Ok(CallNode::Call(Call {
-                binding: binding.name.clone(),
-                goal: callee.name.clone(),
-                goal_signature: signature(program, binding.callee)?.to_string(),
-                args,
-            }))
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut lines = goal.bindings.iter().peekable();
+    while let Some(binding) = lines.next() {
+        let Some(arm) = binding.arm else {
+            lowering.arm = None;
+            out.push(CallNode::Call(lowering.call(binding)?));
+            continue;
+        };
+        let gate = goal.gates.get(arm.gate).ok_or_else(Diagnostic::internal_error)?;
+        let mut arms: Vec<Vec<ArmCall>> = vec![Vec::new(); gate.arms()];
+        // The block's lines are contiguous, its arms in turn.
+        let mut line = Some(binding);
+        while let Some(binding) = line {
+            let here = binding.arm.ok_or_else(Diagnostic::internal_error)?;
+            lowering.arm = Some(here);
+            let call = lowering.call(binding)?;
+            arms.get_mut(here.arm)
+                .ok_or_else(Diagnostic::internal_error)?
+                .push(ArmCall::Call(call));
+            line = lines.next_if(|b| b.arm.is_some_and(|a| a.gate == arm.gate));
+        }
+        let otherwise = gate.otherwise.then(|| arms.pop()).flatten();
+        let arms = gate
+            .conds
+            .iter()
+            .zip(arms)
+            .map(|(cond, calls)| {
+                Ok(GateArm {
+                    cond: condition(cond)?,
+                    calls,
+                })
+            })
+            .collect::<Result<Vec<_>, Diagnostic>>()?;
+        out.push(CallNode::Gate(Gate {
+            form: match gate.form {
+                hir::GateForm::When => GateForm::When,
+                hir::GateForm::Choose => GateForm::Choose,
+            },
+            arms,
+            otherwise,
+        }));
+    }
+    Ok(out)
 }
 
-/// The whole IR of the wired goal `goal` (`language/12` R-GOAL-12, D-4): the compiler's `calls`, and as `body` the
-/// binding `result`, which is the goal's output (`compiler/21` R-IR-03). Nothing is synthesized for it, so it has no
-/// provider and needs none.
-pub fn wired_goal(program: &Program, goal: GoalId) -> Result<Goal, Diagnostic> {
+/// The whole IR of the wired goal `goal` (`language/12` R-GOAL-12, D-4): the compiler's `calls` ([`calls`]), and as
+/// `body` the binding `result`, which is the goal's output (`compiler/21` R-IR-03). Nothing is synthesized for it, so
+/// it has no provider and needs none.
+pub fn wired_goal(program: &Program, goal: GoalId, calls: Vec<CallNode>) -> Result<Goal, Diagnostic> {
     let target = program.goals.get(goal.0).ok_or_else(Diagnostic::internal_error)?;
     let (types, domains) = goal_tables(program, goal)?;
     let inputs = target
@@ -67,7 +99,7 @@ pub fn wired_goal(program: &Program, goal: GoalId) -> Result<Goal, Diagnostic> {
         domains,
         inputs,
         output: ir_type(program, &target.output).ok_or_else(Diagnostic::internal_error)?,
-        calls: calls(program, goal)?,
+        calls,
         body: Node::Local {
             name: "result".to_owned(),
         },
@@ -160,12 +192,76 @@ struct Args<'p> {
     goal: &'p hir::Goal,
     /// Lambda parameters made for projections so far, across the whole call section, so each is unique (R-IR-12).
     projections: usize,
+    /// The conditional block's arm the line being lowered is in, if it is in one.
+    arm: Option<ArmLine>,
 }
 
 impl Args<'_> {
-    /// A path from an input or an earlier binding, or a literal (`language/12` R-GOAL-08). A call can't narrow, so no
-    /// argument reads through `unwrap_or`.
+    /// The `call` node of `binding`.
+    fn call(&mut self, binding: &hir::Binding) -> Result<Call, Diagnostic> {
+        let callee = self
+            .program
+            .goals
+            .get(binding.callee.0)
+            .ok_or_else(Diagnostic::internal_error)?;
+        let args = binding
+            .args
+            .iter()
+            .map(|arg| self.arg(arg))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(Diagnostic::internal_error)?;
+        Ok(Call {
+            binding: binding.name.clone(),
+            goal: callee.name.clone(),
+            goal_signature: signature(self.program, binding.callee)?.to_string(),
+            args,
+        })
+    }
+
+    /// A path from an input or an earlier binding, or a literal (`language/12` R-GOAL-08). Only a `when` arm narrows
+    /// (R-GOAL-27): a path present there reads through `unwrap_or`, as IR narrows explicitly (`compiler/21` R-IR-05);
+    /// its default is never evaluated.
     fn arg(&mut self, e: &Expr) -> Option<Node> {
+        let node = self.unnarrowed(e)?;
+        if matches!(self.declared(e)?, Some(HirType::Optional(_))) && !matches!(e.ty, HirType::Optional(_)) {
+            let default = Node::Literal {
+                ty: body_type(self.program, &e.ty)?,
+                value: placeholder(self.program, &e.ty)?.into(),
+            };
+            return Some(Node::Narrow {
+                of: Box::new(node),
+                default: Box::new(default),
+            });
+        }
+        Some(node)
+    }
+
+    /// The declared type of `e` if it is a path, before any narrowing (`language/11` R-TYP-22): a name of a
+    /// conditional block has its block's type outside its arm, its line's inside.
+    fn declared(&self, e: &Expr) -> Option<Option<HirType>> {
+        Some(Some(match &e.kind {
+            ExprKind::Input { index } => self.goal.params.get(*index)?.ty.clone(),
+            ExprKind::Binding { index } => {
+                let binding = self.goal.bindings.get(*index)?;
+                let local = matches!((binding.arm, self.arm), (Some(a), Some(b)) if a.gate == b.gate && a.arm == b.arm);
+                if local {
+                    binding.ty.clone()
+                } else {
+                    self.goal.name_type(*index)?.clone()
+                }
+            }
+            ExprKind::Field { base, field } => {
+                let HirType::Record(id) = base.ty.widened() else {
+                    return None;
+                };
+                self.program.record(*id)?.fields.get(*field)?.ty.clone()
+            }
+            _ => return Some(None),
+        }))
+    }
+
+    /// `e` lowered, without the `unwrap_or` of a narrowed path.
+    fn unnarrowed(&mut self, e: &Expr) -> Option<Node> {
         Some(match &e.kind {
             ExprKind::Number { text } => Node::Literal {
                 ty: Type::Number {},
@@ -239,4 +335,27 @@ impl Args<'_> {
         let HirType::Record(id) = ty else { return None };
         Some(self.program.record(*id)?.fields.get(index)?.name.clone())
     }
+}
+
+/// Some value of `ty`, as the JSON of a literal: the never-evaluated default of a narrowing `unwrap_or` (`compiler/21`
+/// R-IR-05), which the validator takes as a placeholder. Records are never recursive (R-TYP-18), so this ends.
+pub fn placeholder(program: &Program, ty: &HirType) -> Option<serde_json::Value> {
+    use serde_json::Value as Json;
+    Some(match ty {
+        HirType::Number => Json::from(0),
+        HirType::Text => Json::String(String::new()),
+        HirType::Boolean => Json::Bool(false),
+        HirType::Nothing | HirType::Optional(_) => Json::Null,
+        HirType::List(_) => Json::Array(Vec::new()),
+        HirType::Record(id) => Json::Object(
+            program
+                .record(*id)?
+                .fields
+                .iter()
+                .map(|f| Some((f.name.clone(), placeholder(program, &f.ty)?)))
+                .collect::<Option<_>>()?,
+        ),
+        HirType::Domain(_, base) => return placeholder(program, base),
+        HirType::Error => return None,
+    })
 }

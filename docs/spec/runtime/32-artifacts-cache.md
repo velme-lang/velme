@@ -21,7 +21,7 @@ All hashes are BLAKE3 over canonical JSON (21 R-IR-21), written `b3:<hex>`.
 | `contract_key` | normalized goal source (signature, plan per D-21, `call` bindings, checks, examples with their `given` stubs, budget) + child `signature`s + `language_version` + the compatibility units of `ir_version` and `builtins_version` (D-55, D-85) | lock staleness (§5); generated-input seed (22 §7) |
 | `synthesis_key` | `contract_key` + provider `input_version` (`prompt_version` + options hash, `compiler/22` R-SYNTH-40, or the external `input_version`, R-SYNTH-40) + compiler `MAJOR.MINOR` + provider id + model id (Ollama `<model>@<digest>`, external `<backend>@<backend_version>`; `compiler/22` §3) | artifact-store lookup; replay fixture name |
 | `artifact` | the canonical artifact document (§3) | store address, lock pin |
-| `execution_id` | `artifact` + children's `execution_id`s in binding order | exact tree identity; shown as `artifact_id` in traces |
+| `execution_id` | `artifact` + children's `execution_id`s in binding order (for a conditional block, every arm's lines in source order, `otherwise` last) | exact tree identity; shown as `artifact_id` in traces |
 
 **R-ART-01** Nothing is cached, looked up or pinned by goal name alone (INV-8).
 **R-ART-02** Child **signatures**, not child artifacts, enter a parent's keys (D-11): regenerating `CalculateScore`

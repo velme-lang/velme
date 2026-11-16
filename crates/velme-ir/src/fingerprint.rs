@@ -489,19 +489,50 @@ struct Contract<'p> {
 impl<'p> Contract<'p> {
     fn document(&self) -> Option<Json> {
         let goal = self.goal?;
-        let calls = goal
-            .bindings
-            .iter()
-            .map(|b| {
-                let callee = self.program.goals.get(b.callee.0)?;
-                Some(json!({
-                    "binding": b.name,
-                    "goal": callee.name,
-                    "goal_signature": signature_of(self.program, callee)?,
-                    "args": self.exprs(&b.args)?,
-                }))
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let call = |b: &hir::Binding| {
+            let callee = self.program.goals.get(b.callee.0)?;
+            Some(json!({
+                "binding": b.name,
+                "goal": callee.name,
+                "goal_signature": signature_of(self.program, callee)?,
+                "args": self.exprs(&b.args)?,
+            }))
+        };
+        // A gate block holds its form, its `when` arms in source order with their conditions, and its `otherwise`
+        // arm, omitted when it has none (R-ART-23).
+        let mut calls = Vec::new();
+        let mut written = None;
+        for b in &goal.bindings {
+            let Some(arm) = b.arm else {
+                calls.push(call(b)?);
+                continue;
+            };
+            if written == Some(arm.gate) {
+                continue;
+            }
+            written = Some(arm.gate);
+            let gate = goal.gates.get(arm.gate)?;
+            let lines = |k: usize| {
+                goal.bindings
+                    .iter()
+                    .filter(|l| l.arm.is_some_and(|a| a.gate == arm.gate && a.arm == k))
+                    .map(call)
+                    .collect::<Option<Vec<_>>>()
+            };
+            let arms = gate
+                .conds
+                .iter()
+                .enumerate()
+                .map(|(k, cond)| Some(json!({"cond": self.expr(cond)?, "calls": lines(k)?})))
+                .collect::<Option<Vec<_>>>()?;
+            let mut block = serde_json::Map::new();
+            block.insert("form".to_owned(), json!(gate.form.as_str()));
+            block.insert("arms".to_owned(), Json::Array(arms));
+            if gate.otherwise {
+                block.insert("otherwise".to_owned(), Json::Array(lines(gate.conds.len())?));
+            }
+            calls.push(Json::Object(block));
+        }
         let examples = goal
             .examples
             .iter()

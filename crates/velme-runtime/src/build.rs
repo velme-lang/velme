@@ -9,12 +9,12 @@ use std::sync::Arc;
 
 use tokio::runtime::Builder;
 use velme_builtins::Value;
-use velme_check::{Invocation, Membership, Refused};
+use velme_check::{Invocation, Membership, Refused, calls};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_interp::Budget;
 use velme_ir::{
-    CallNode, Fingerprint, Origin, Request, Synthesis, ValidIr, calls, contract_key, signature, synthesis_key,
-    to_canonical_string, validate, wired_goal,
+    Fingerprint, Origin, Request, Synthesis, ValidIr, contract_key, signature, synthesis_key, to_canonical_string,
+    validate,
 };
 use velme_sema::hir::{GoalId, GoalKind, Program};
 use velme_synth::{
@@ -486,7 +486,10 @@ impl<'a> Build<'a> {
     fn wired(&mut self, id: GoalId, name: &str, span: Span) -> GoalOutcome {
         let program = self.input.program;
         let internal = || outcome(name, Status::Failed, vec![Diagnostic::internal_error()]);
-        let (Ok(goal), Ok(compiler_calls)) = (wired_goal(program, id), calls(program, id)) else {
+        let Ok(compiler_calls) = calls(program, id) else {
+            return internal();
+        };
+        let Ok(goal) = velme_ir::wired_goal(program, id, compiler_calls.clone()) else {
             return internal();
         };
         let Ok(text) = to_canonical_string(&goal) else {
@@ -850,10 +853,10 @@ fn post_order(program: &Program) -> Vec<GoalId> {
 pub(crate) fn manifest(program: &Program, id: GoalId, ir: &ValidIr, key: Fingerprint) -> Result<Manifest, Diagnostic> {
     let target = program.goals.get(id.0).ok_or_else(Diagnostic::internal_error)?;
     let goal = ir.goal();
+    // Every call a run may make, a gate's arms' included (INV-6).
     let children = goal
-        .calls
-        .iter()
-        .map(|CallNode::Call(call)| {
+        .flat_calls()
+        .map(|call| {
             Ok(Child {
                 binding: call.binding.clone(),
                 goal: call.goal.clone(),
@@ -955,12 +958,18 @@ pub(crate) fn invoke_registry(
     })
     .map_err(|_| internal())?;
     let result = run.result()?;
-    let bindings = run
-        .calls
-        .iter()
-        .map(|call| match call.run.as_ref().map(|r| &r.outcome) {
-            Some(Ok(value)) => Ok(value.clone()),
-            _ => Err(internal()),
+    // One value per name, in the order the checks' scope has them (`Goal::names`): a block's name is its taken arm's
+    // line, whichever line of the arm it is, or `nothing` when no arm ran (R-GOAL-28, R-RUN-29).
+    let target = program.goals.get(goal.0).ok_or_else(internal)?;
+    let bindings = target
+        .names()
+        .map(|(_, binding)| {
+            let call = run.calls.iter().find(|call| call.binding == binding.name);
+            match (call.and_then(|call| call.run.as_ref()).map(|r| &r.outcome), call) {
+                (Some(Ok(value)), _) => Ok(value.clone()),
+                (None, None) if binding.arm.is_some() => Ok(Value::Nothing),
+                _ => Err(internal()),
+            }
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Invocation {

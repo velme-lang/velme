@@ -42,3 +42,13 @@ goal FindHighestJumpingPlayer(players: List<Player>) -> Player?:
 
 goal SummarizeTeam(players: List<Player>, target: Number) -> TeamStats:
     plan: "Summarize the named players against the target score."
+
+type Roster:
+    players: List<Player>
+    captain: Player?
+
+goal RankCaptain(roster: Roster) -> Number?:
+    call:
+        when roster.captain is not empty and (every p in roster.players has p.score > 0):
+            rank = CalculateRank(roster.captain)
+    plan: "Rank the captain when every player has scored."

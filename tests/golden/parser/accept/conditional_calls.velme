@@ -1,0 +1,30 @@
+# covers: call_block, call_item, binding, when_block, choose_block, when_arm, otherwise_arm
+# The `language/10` R-SYN-26 example (AC-SYN-23): a `when` block with an `otherwise` arm, and a `choose` block with two
+# `when` arms; then a final `when` block binding `result` in both arms (R-GOAL-23), and a `choose` with `otherwise`.
+goal Checkout(order: Order) -> Receipt:
+    call:
+        total = Subtotal(order.items)
+        when order.member:
+            price = MemberPrice(total)
+        otherwise:
+            price = ListPrice(total)
+        choose:
+            when total > 500:
+                gift = BigGift(order)
+            when total > 100:
+                gift = SmallGift(order)
+        result = Receipt(price, gift)
+
+goal Pick(order: Order) -> Receipt:
+    call:
+        choose:
+            when order.member and (every i in order.items has i.price > 0):
+                a = First(order)
+                b = Second(a)
+            otherwise:
+                b = Second(order)
+                a = First(order)
+        when a.ok:
+            result = Wrap(a, b)
+        otherwise:
+            result = Wrap(b, a)

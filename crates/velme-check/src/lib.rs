@@ -3,11 +3,13 @@
 //! body, and the source-literal membership pass (D-164).
 #![forbid(unsafe_code)]
 
+mod gate;
 mod literals;
 mod lower;
 mod membership;
 mod run;
 
+pub use gate::{calls, condition, wired_goal};
 pub use literals::check_literals;
 pub use lower::{Lowered, lower_check, lower_example, result_local};
 pub use membership::{DOMAIN_VISIT_FUEL, Membership, Outside, Refused};

@@ -2,7 +2,8 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use serde_json::{Value, json};
-use velme_ir::{Node, Origin, Request, calls, to_canonical_string, validate_detailed};
+use velme_check::calls;
+use velme_ir::{Node, Origin, Request, to_canonical_string, validate_detailed};
 use velme_synth::{
     Outcome, ReplyFormat, Scripted, Session, Step, SynthOptions, Task, build_request, notation, synthesize,
 };

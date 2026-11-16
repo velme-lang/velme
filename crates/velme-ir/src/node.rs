@@ -772,12 +772,131 @@ pub struct Call {
     pub args: Vec<Node>,
 }
 
-/// An entry of a goal's `calls`: a call node, tagged `"kind": "call"` as in an expression (R-IR-09).
+/// An entry of a goal's `calls`: a call node, tagged `"kind": "call"` as in an expression (R-IR-09), or a gate block
+/// at its source position (R-IR-29).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CallNode {
     /// The call.
     Call(Call),
+    /// A `when` or `choose` block (`language/12` R-GOAL-27–28).
+    Gate(Gate),
+}
+
+/// A call of a gate arm: a call node, tagged `"kind": "call"`; arms don't nest (R-IR-29).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ArmCall {
+    /// The call.
+    Call(Call),
+}
+
+/// A `when`/`choose` block in `calls` (R-IR-29): its `when` arms in source order and its `otherwise` arm, every arm
+/// binding the same names. Compiler-owned like the rest of `calls`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Gate {
+    /// `when` (one arm) or `choose` (the first arm whose condition holds).
+    pub form: GateForm,
+    /// The `when` arms, in source order: one for `when`, at least one for `choose`.
+    #[schemars(length(min = 1))]
+    pub arms: Vec<GateArm>,
+    /// The `otherwise` arm's calls, omitted when the block has none; `null` is not one of its spellings.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    #[schemars(with = "Vec<ArmCall>", length(min = 1))]
+    pub otherwise: Option<Vec<ArmCall>>,
+}
+
+/// One `when` arm of a gate block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GateArm {
+    /// The condition: a check expression over the inputs and earlier bindings, lowered by `language/13` R-CHK-11.
+    pub cond: Node,
+    /// The calls it selects, in source order: at least one.
+    #[schemars(length(min = 1))]
+    pub calls: Vec<ArmCall>,
+}
+
+/// Which form a gate block has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateForm {
+    /// `when c:` with an optional `otherwise:`.
+    When,
+    /// `choose:` with `when` arms.
+    Choose,
+}
+
+impl GateForm {
+    /// The word that opens the block.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GateForm::When => "when",
+            GateForm::Choose => "choose",
+        }
+    }
+}
+
+impl Gate {
+    /// Each arm's calls, in source order, `otherwise` last.
+    pub fn arm_calls(&self) -> impl Iterator<Item = &[ArmCall]> {
+        self.arms
+            .iter()
+            .map(|arm| arm.calls.as_slice())
+            .chain(self.otherwise.as_deref())
+    }
+}
+
+impl ArmCall {
+    /// The call.
+    pub fn call(&self) -> &Call {
+        let ArmCall::Call(call) = self;
+        call
+    }
+}
+
+impl CallNode {
+    /// Its calls in source order: the call, or a gate's arms' in turn with `otherwise` last.
+    pub fn calls(&self) -> impl Iterator<Item = &Call> {
+        let (call, gate) = match self {
+            CallNode::Call(call) => (Some(call), None),
+            CallNode::Gate(gate) => (None, Some(gate)),
+        };
+        call.into_iter().chain(
+            gate.into_iter()
+                .flat_map(|g| g.arm_calls().flatten().map(ArmCall::call)),
+        )
+    }
+
+    /// The names it binds: the call's, or a gate's by its first arm, since every arm binds the same names (R-IR-29).
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        let calls: &[ArmCall] = match self {
+            CallNode::Call(_) => &[],
+            CallNode::Gate(gate) => gate.arm_calls().next().unwrap_or_default(),
+        };
+        let single = match self {
+            CallNode::Call(call) => Some(call.binding.as_str()),
+            CallNode::Gate(_) => None,
+        };
+        single
+            .into_iter()
+            .chain(calls.iter().map(|c| c.call().binding.as_str()))
+    }
+}
+
+impl Goal {
+    /// Every call in source order, a gate's arms in turn with `otherwise` last: one per binding of the compiler's
+    /// HIR, in the same order.
+    pub fn flat_calls(&self) -> impl Iterator<Item = &Call> {
+        self.calls.iter().flat_map(CallNode::calls)
+    }
+
+    /// The names its calls bind, one per name in source order (see [`CallNode::names`]): what its body sees as locals
+    /// besides its inputs.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.calls.iter().flat_map(CallNode::names)
+    }
 }
 
 /// The operator of a `binary` node (`compiler/21` §3).

@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use velme_diagnostics::render::{self, JsonDiagnostic, LineIndex};
 use velme_diagnostics::{Code, Diagnostic};
-use velme_syntax::ast::{Decl, DomainRule, Expr, ExprKind, GoalDecl, LiteralKind, Program};
+use velme_syntax::ast::{
+    CallItem, Decl, DomainRule, Expr, ExprKind, GateBlock, GateForm, GoalDecl, LiteralKind, Program,
+};
 use velme_syntax::{Keyword, SourceFile, parse};
 
 fn repo_root() -> PathBuf {
@@ -143,14 +145,10 @@ fn golden_reject() {
 /// Productions `language/10` §4 already has for a slice of the phase in progress that doesn't parse them yet, with that
 /// slice (D-139's spec-first exception). The slice that adds golden files covering one removes its entry here.
 const PENDING_PRODUCTIONS: &[(&str, &str)] = &[
-    ("choose_block", "P4c"),
     ("effects_line", "P4k"),
     ("for_call", "P4d"),
     ("given_block", "P4o"),
     ("given_stub", "P4o"),
-    ("otherwise_arm", "P4c"),
-    ("when_arm", "P4c"),
-    ("when_block", "P4c"),
 ];
 
 /// R-SYN-20: every EBNF production in `language/10` §4 is named by a `# covers:` line in an accepting and a
@@ -692,6 +690,107 @@ fn ac_syn_20_where_is_a_keyword_and_contextual_words_are_names() {
     assert_eq!(shape(&check_expr("not x + 1 is whole")), "(Not (IsWhole (Add x 1)))");
     let (_, diags) = parse_str("goal G() -> Boolean:\n    check:\n        - x is whole == true\n");
     assert_eq!(codes(&diags), [Code::UnexpectedToken]);
+}
+
+#[test]
+fn ac_syn_23_conditional_blocks_parse_as_in_the_golden_file() {
+    let spec = std::fs::read_to_string(repo_root().join("docs/spec/language/10-syntax-grammar.md"))
+        .expect("language/10 is readable");
+    let example = spec
+        .split("**R-SYN-26**")
+        .nth(1)
+        .and_then(|s| s.split("```text\n").nth(1))
+        .and_then(|s| s.split("```").next())
+        .expect("R-SYN-26 has an example");
+    let golden = std::fs::read_to_string(repo_root().join("tests/golden/parser/accept/conditional_calls.velme"))
+        .expect("golden file is readable");
+    assert!(
+        golden.contains(example),
+        "the golden file holds the R-SYN-26 example verbatim"
+    );
+    let (program, diags) = parse_str(&format!("goal Checkout(order: Order) -> Receipt:\n{example}"));
+    assert!(diags.is_empty(), "{diags:#?}");
+    let items = &only_goal(&program).call.as_ref().expect("a call block").items;
+    let gates: Vec<&GateBlock> = items
+        .iter()
+        .filter_map(|i| match i {
+            CallItem::Gate(g) => Some(g),
+            CallItem::Binding(_) => None,
+        })
+        .collect();
+    let [when, choose] = gates.as_slice() else {
+        panic!("two conditional blocks: {items:#?}")
+    };
+    assert_eq!(
+        (when.form, when.when.len(), when.otherwise.is_some()),
+        (GateForm::When, 1, true)
+    );
+    assert_eq!(
+        (choose.form, choose.when.len(), choose.otherwise.is_some()),
+        (GateForm::Choose, 2, false)
+    );
+    assert!(matches!(
+        items.as_slice(),
+        [
+            CallItem::Binding(_),
+            CallItem::Gate(_),
+            CallItem::Gate(_),
+            CallItem::Binding(_)
+        ]
+    ));
+}
+
+#[test]
+fn ac_syn_24_nested_block_and_lone_otherwise_are_syntax_errors() {
+    let nested = "goal A(p: P) -> Number:\n    call:\n        when p.ok:\n            when p.big:\n                \
+                  x = S(p)\n            y = S(p)\n";
+    let (_, diags) = parse_str(nested);
+    assert_eq!(codes(&diags), [Code::UnexpectedToken], "{diags:#?}");
+    assert!(diags[0].message.contains("can't go inside"), "{}", diags[0].message);
+    let lone = "goal A(p: P) -> Number:\n    call:\n        x = S(p)\n        otherwise:\n            y = S(p)\n";
+    let (_, diags) = parse_str(lone);
+    assert_eq!(codes(&diags), [Code::UnexpectedToken], "{diags:#?}");
+    assert_eq!(diags[0].message, "`otherwise:` needs a `when` arm right before it.");
+}
+
+/// AC-GOAL-37's syntax half: `result` in an arm of a block with no `otherwise`, and in a condition (R-GOAL-23).
+#[test]
+fn ac_goal_37_result_needs_otherwise_and_is_not_a_condition() {
+    let arm = "goal A(p: P) -> Number:\n    call:\n        when p.ok:\n            result = S(p)\n";
+    let (_, diags) = parse_str(arm);
+    assert_eq!(codes(&diags), [Code::UnexpectedToken], "{diags:#?}");
+    assert_eq!(
+        diags[0].message,
+        "`result` needs an `otherwise:` arm that binds it too."
+    );
+    let cond = "goal A(p: P) -> Number:\n    call:\n        when result.x > 0:\n            x = S(p)\n        \
+                otherwise:\n            x = S(p)\n";
+    let (_, diags) = parse_str(cond);
+    assert_eq!(codes(&diags), [Code::UnexpectedToken], "{diags:#?}");
+    assert_eq!(
+        diags[0].message,
+        "A condition can't use `result`: the goal hasn't made it yet."
+    );
+    let wired = "goal A(p: P) -> Number:\n    call:\n        when p.ok:\n            result = S(p)\n        \
+                 otherwise:\n            result = T(p)\n";
+    let (_, diags) = parse_str(wired);
+    assert!(diags.is_empty(), "{diags:#?}");
+}
+
+/// Review #5: `result` is the last line of its arm too; a line after it would run for nothing (R-GOAL-23, D-192).
+#[test]
+fn review_5_result_is_the_last_line_of_its_arm() {
+    let early = "goal A(p: P) -> Number:\n    call:\n        when p.ok:\n            result = S(p)\n            \
+                 x = S(p)\n        otherwise:\n            x = S(p)\n            result = T(p)\n";
+    let (_, diags) = parse_str(early);
+    assert_eq!(codes(&diags), [Code::UnexpectedToken], "{diags:#?}");
+    assert_eq!(diags[0].message, "`result` can only name the last binding.");
+    assert_eq!(
+        diags[0].help.as_deref(),
+        Some("rename this binding, or move it to the end of its arm")
+    );
+    assert_eq!(&early[diags[0].span.start..diags[0].span.end], "result");
+    assert!(diags[0].span.start < early.find("x = S").expect("x"));
 }
 
 /// The parser half of AC-TYP-16; the JSON half is in `velme-ir`'s mapping tests.

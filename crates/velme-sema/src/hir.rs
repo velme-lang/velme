@@ -224,6 +224,27 @@ impl Type {
 }
 
 impl Goal {
+    /// The bindings that stand for the names the `call` block makes, one per name in source order: a conditional
+    /// block's names by its first arm's lines, since every arm binds the same names (R-GOAL-28). An
+    /// [`ExprKind::Binding`] names one of these.
+    pub fn names(&self) -> impl Iterator<Item = (usize, &Binding)> {
+        self.bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.arm.is_none_or(|a| a.arm == 0))
+    }
+
+    /// The type of the name the binding at `index` makes, as the lines after it see it: the callee's output, or for a
+    /// conditional block's line its block's type for the name (R-GOAL-28).
+    pub fn name_type(&self, index: usize) -> Option<&Type> {
+        let binding = self.bindings.get(index)?;
+        let Some(arm) = binding.arm else {
+            return Some(&binding.ty);
+        };
+        let gate = self.gates.get(arm.gate)?;
+        gate.names.iter().find(|(n, _)| *n == binding.name).map(|(_, ty)| ty)
+    }
+
     /// The goal a domain condition is walked as: no inputs, calls, checks or examples, `name` and `span` of the
     /// declaration, so a finding lands there (R-CHK-13).
     pub fn condition_holder(name: &str, output: Type, span: Span) -> Goal {
@@ -234,6 +255,7 @@ impl Goal {
             kind: GoalKind::Leaf,
             budget: Budget::SYSTEM,
             bindings: Vec::new(),
+            gates: Vec::new(),
             plan: None,
             checks: Vec::new(),
             examples: Vec::new(),
@@ -255,8 +277,12 @@ pub struct Goal {
     pub kind: GoalKind,
     /// The limits of its own invocation (R-GOAL-20).
     pub budget: Budget,
-    /// The `call` bindings, in block order; a wired goal's last one is `result` (R-GOAL-12).
+    /// The `call` bindings, in block order, a conditional block's arms in turn with `otherwise` last; a wired goal's
+    /// last one is `result` (R-GOAL-12), or, in a final conditional block, one in each arm (R-GOAL-23).
     pub bindings: Vec<Binding>,
+    /// The `when` and `choose` blocks of the `call` block, in source order (`language/12` §4.1).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<Gate>,
     /// The plan text, normalized (D-21), if it has one.
     pub plan: Option<String>,
     /// The `check` items, each a `Boolean` expression (`language/13` R-CHK-01).
@@ -315,10 +341,71 @@ pub struct Binding {
     pub args: Vec<Expr>,
     /// The callee's output type (R-GOAL-12).
     pub ty: Type,
-    /// When it can run: 1 + the latest wave among the bindings it uses; inputs are wave 0 (R-GOAL-14).
+    /// When it can run: 1 + the latest wave among the bindings it uses; inputs are wave 0 (R-GOAL-14). A conditional
+    /// block's lines have the block's wave.
     pub wave: usize,
+    /// Where it is in a conditional block, if it is in one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arm: Option<ArmLine>,
     /// The whole line.
     pub span: Span,
+}
+
+/// Where a binding is in a conditional block (`language/12` §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ArmLine {
+    /// The block, an index into [`Goal::gates`].
+    pub gate: usize,
+    /// The arm, from 0 in source order, `otherwise` last.
+    pub arm: usize,
+    /// Its sub-wave in the arm, from 1: 1 + the latest sub-wave among the arm's bindings it uses (R-GOAL-14).
+    pub step: usize,
+}
+
+/// A `when` or `choose` block of a `call` block (`language/12` R-GOAL-27–28, D-180). Its lines are in
+/// [`Goal::bindings`], contiguous, each with its [`ArmLine`]; it stands where its first line is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Gate {
+    /// How it was written.
+    pub form: GateForm,
+    /// One condition per `when` arm, in source order, each a `Boolean` check expression (`language/13` R-CHK-16).
+    pub conds: Vec<Expr>,
+    /// Whether it has an `otherwise` arm, its last.
+    pub otherwise: bool,
+    /// The names its arms bind, in its first arm's order, each with the join of its arms' types, optional without an
+    /// `otherwise` arm (R-GOAL-28): what the name means after the block.
+    pub names: Vec<(String, Type)>,
+    /// 1 + the latest wave among everything it references, its conditions and every arm's arguments (R-GOAL-14).
+    pub wave: usize,
+    /// The whole block.
+    pub span: Span,
+}
+
+impl Gate {
+    /// How many arms it has, `otherwise` included.
+    pub fn arms(&self) -> usize {
+        self.conds.len() + usize::from(self.otherwise)
+    }
+}
+
+/// Which conditional block a [`Gate`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateForm {
+    /// `when c:` with an optional `otherwise:`.
+    When,
+    /// `choose:` with `when` arms.
+    Choose,
+}
+
+impl GateForm {
+    /// The word that opens it, as the trace spells it (`runtime/30` §8 `gate`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GateForm::When => "when",
+            GateForm::Choose => "choose",
+        }
+    }
 }
 
 /// A goal parameter.
@@ -355,6 +442,33 @@ pub struct Expr {
     pub span: Span,
 }
 
+impl Expr {
+    /// Its direct subexpressions, in source order.
+    pub fn children(&self) -> Vec<&Expr> {
+        match &self.kind {
+            ExprKind::Number { .. }
+            | ExprKind::Text { .. }
+            | ExprKind::Bool { .. }
+            | ExprKind::Nothing
+            | ExprKind::Input { .. }
+            | ExprKind::Binding { .. }
+            | ExprKind::Result
+            | ExprKind::Value
+            | ExprKind::Var { .. } => Vec::new(),
+            ExprKind::Builtin { args: items, .. }
+            | ExprKind::Record { fields: items, .. }
+            | ExprKind::List { items } => items.iter().collect(),
+            ExprKind::Field { base, .. } | ExprKind::Project { base, .. } => vec![base],
+            ExprKind::Unary { operand, .. } | ExprKind::IsEmpty { operand, .. } | ExprKind::IsWhole { operand, .. } => {
+                vec![operand]
+            }
+            ExprKind::Binary { lhs, rhs, .. } => vec![lhs, rhs],
+            ExprKind::If { condition, then } => vec![condition, then],
+            ExprKind::Quantified { collection, body, .. } => vec![collection, body],
+        }
+    }
+}
+
 /// The forms of [`Expr`]. Surface forms with a built-in meaning are already calls: `x.length` is `length(x)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -383,7 +497,8 @@ pub enum ExprKind {
     },
     /// A `call` binding.
     Binding {
-        /// The index into [`Goal::bindings`].
+        /// The index into [`Goal::bindings`]: the binding that stands for the name ([`Goal::names`]), or in a
+        /// conditional block's arm, the earlier line of that arm that makes it, whose `ty` the name then has.
         index: usize,
     },
     /// The goal's output.
