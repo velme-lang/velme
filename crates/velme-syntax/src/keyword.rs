@@ -59,6 +59,11 @@ keywords! {
     Check = "check",
     Examples = "examples",
     Budget = "budget",
+    Effects = "effects",
+    For = "for",
+    When = "when",
+    Choose = "choose",
+    Otherwise = "otherwise",
     Where = "where",
     And = "and",
     Or = "or",
@@ -78,10 +83,6 @@ keywords! {
     ]
     reserved: [
     Pure = "pure",
-    Effects = "effects",
-    When = "when",
-    Choose = "choose",
-    Otherwise = "otherwise",
     Import = "import",
     Module = "module",
     Fallback = "fallback",
@@ -89,7 +90,6 @@ keywords! {
     Optional = "optional",
     Assume = "assume",
     Sample = "sample",
-    For = "for",
     ]
 }
 

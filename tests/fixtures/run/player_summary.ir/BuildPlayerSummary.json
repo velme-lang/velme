@@ -1,10 +1,87 @@
 {
-  "ir_version": "0.2",
-  "builtins_version": "0.2",
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
   "goal": "BuildPlayerSummary",
-  "types": {"Player": {"fields": [["name", {"t": "Text"}], ["jump_height", {"t": "Number"}], ["score", {"t": "Number"}]]}, "PlayerSummary": {"fields": [["name", {"t": "Text"}], ["score", {"t": "Number"}], ["badge", {"t": "Text"}]]}},
+  "types": {
+    "Player": {
+      "fields": [
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "jump_height",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "score",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "PlayerSummary": {
+      "fields": [
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "score",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "badge",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
   "domains": {},
-  "inputs": [["player", {"t": "Record", "name": "Player"}]],
-  "output": {"t": "Record", "name": "PlayerSummary"},
-  "body": {"kind": "record", "type": "PlayerSummary", "fields": {"name": {"kind": "field", "of": {"kind": "input", "name": "player"}, "field": "name"}, "score": {"kind": "local", "name": "score"}, "badge": {"kind": "local", "name": "badge"}}}
+  "inputs": [
+    [
+      "player",
+      {
+        "t": "Record",
+        "name": "Player"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "PlayerSummary"
+  },
+  "body": {
+    "kind": "record",
+    "type": "PlayerSummary",
+    "fields": {
+      "name": {
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "player"
+        },
+        "field": "name"
+      },
+      "score": {
+        "kind": "local",
+        "name": "score"
+      },
+      "badge": {
+        "kind": "local",
+        "name": "badge"
+      }
+    }
+  }
 }

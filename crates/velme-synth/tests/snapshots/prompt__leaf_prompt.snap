@@ -3,8 +3,8 @@ source: crates/velme-synth/tests/prompt.rs
 expression: "leaf.replace(&prompt_version(), \"<prompt_version>\")"
 ---
 Velme prompt <prompt_version>
-IR version: 0.2
-Builtins version: 0.2
+IR version: 0.3
+Builtins version: 0.3
 
 You write the implementation of one goal for Velme, a tool that turns plain-language plans into programs.
 Give only the reply: no prose around it.

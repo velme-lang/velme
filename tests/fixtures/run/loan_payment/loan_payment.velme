@@ -1,4 +1,4 @@
-language: velme/0.2
+language: velme/0.3
 
 type Principal = Number where value >= 1000 and value <= 1000000
 type AnnualRate = Number where value >= 0.01 and value <= 0.20

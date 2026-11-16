@@ -1,10 +1,47 @@
 {
-  "ir_version": "0.2",
-  "builtins_version": "0.2",
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
   "goal": "CalculateReward",
   "types": {},
   "domains": {},
-  "inputs": [["score", {"t": "Number"}], ["treasures", {"t": "Number"}]],
-  "output": {"t": "Number"},
-  "body": {"kind": "binary", "op": "add", "left": {"kind": "input", "name": "score"}, "right": {"kind": "binary", "op": "mul", "left": {"kind": "input", "name": "treasures"}, "right": {"kind": "literal", "type": {"t": "Number"}, "value": 50}}}
+  "inputs": [
+    [
+      "score",
+      {
+        "t": "Number"
+      }
+    ],
+    [
+      "treasures",
+      {
+        "t": "Number"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Number"
+  },
+  "body": {
+    "kind": "binary",
+    "op": "add",
+    "left": {
+      "kind": "input",
+      "name": "score"
+    },
+    "right": {
+      "kind": "binary",
+      "op": "mul",
+      "left": {
+        "kind": "input",
+        "name": "treasures"
+      },
+      "right": {
+        "kind": "literal",
+        "type": {
+          "t": "Number"
+        },
+        "value": 50
+      }
+    }
+  }
 }

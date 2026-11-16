@@ -155,7 +155,7 @@ expression: "pretty(&request(\"Summary\"))"
       ]
     }
   ],
-  "builtins_version": "0.2",
+  "builtins_version": "0.3",
   "checks": [
     {
       "ir": {
@@ -180,7 +180,7 @@ expression: "pretty(&request(\"Summary\"))"
   "domains": {},
   "examples": [],
   "goal": "Summary",
-  "ir_version": "0.2",
+  "ir_version": "0.3",
   "locals": [
     {
       "args": [

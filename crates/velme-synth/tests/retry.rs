@@ -14,7 +14,7 @@ use velme_synth::{
 };
 use velme_test_support::{LeafRunner, RecordingSleeper, goal_id, program};
 
-const SOURCE: &str = "language: velme/0.2
+const SOURCE: &str = "language: velme/0.3
 
 goal Double(n: Number) -> Number:
     plan: \"Double it.\"
@@ -337,7 +337,7 @@ fn hints(source: &str, goal: &str, format: ReplyFormat, replies: Vec<String>) ->
 /// once per attempt, and none of the reply's text comes back (AC-SYNTH-43, R-SYNTH-49, D-104).
 #[test]
 fn ac_synth_43_feedback_for_a_wrong_name_lists_what_is_available() {
-    const RECORDS: &str = "language: velme/0.2
+    const RECORDS: &str = "language: velme/0.3
 
 type Player:
     name: Text
@@ -1150,7 +1150,7 @@ fn ac_synth_48_a_malformed_reply_keeps_its_reason_and_all_of_them_are_one_cause(
 /// R-SYNTH-63). The walk's own stop on the goal's budget is `ac_synth_71_f1_*` in `velme-runtime`.
 #[test]
 fn ac_synth_71_a_budget_stop_while_generating_makes_no_request_and_no_log_line() {
-    let source = "language: velme/0.2
+    let source = "language: velme/0.3
 
 type Heavy = Number where every i in range(10000) has every j in range(10000) has i + j >= 0
 

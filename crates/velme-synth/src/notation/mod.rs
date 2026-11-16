@@ -11,7 +11,7 @@ use velme_ir::{Node, Request};
 use crate::SynthRequest;
 
 /// The grammar and lowering version (R-SYNTH-55).
-pub const GRAMMAR_VERSION: &str = "1";
+pub const GRAMMAR_VERSION: &str = "2";
 pub(crate) const PROMPT: &str = include_str!("../../prompts/notation.txt");
 const MAX_BYTES: usize = 64 * 1024;
 

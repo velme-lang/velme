@@ -14,7 +14,7 @@ use velme_test_support::{goal_id, install, program, velme_command};
 
 const FILE: &str = "cards.velme";
 
-const SOURCE: &str = "language: velme/0.2
+const SOURCE: &str = "language: velme/0.3
 
 type Score = Number where value >= 0
 type Ratio = Number where 10 / value != 0

@@ -984,7 +984,7 @@ mod tests {
     /// ends the goal with `VL0607`, naming the input, before the first request.
     #[test]
     fn gate_f4_admit_refuses_a_non_member_as_vl0607() {
-        let source = "language: velme/0.2\n\ntype Age = Number where value >= 18\n\ngoal Keep(n: Age) -> Number:\n    plan: \"Return n.\"\n";
+        let source = "language: velme/0.3\n\ntype Age = Number where value >= 18\n\ngoal Keep(n: Age) -> Number:\n    plan: \"Return n.\"\n";
         let program = program(source);
         let goal = goal_id(&program, "Keep");
         let dir = Path::new("unused");
@@ -998,7 +998,7 @@ mod tests {
             options: SynthOptions::default(),
             run: Options::default(),
         };
-        let build = Build::new(&input, Lock::new("velme/0.2"));
+        let build = Build::new(&input, Lock::new("velme/0.3"));
         let runner = Runner { build: &build, goal };
         let member = TestInput {
             json: "{\"n\":20}".to_owned(),

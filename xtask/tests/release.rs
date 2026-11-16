@@ -348,3 +348,30 @@ fn ac_rel_06_spec_mirror_matches_docs_spec_language() {
         }
     }
 }
+
+/// AC-REL-06: `language/spec/0.2/` stays frozen as released at `v0.2.0-alpha.1` (R-REL-02, R-REL-14, D-185).
+#[test]
+fn ac_rel_06_spec_0_2_stays_frozen_as_released() {
+    let tag = "v0.2.0-alpha.1";
+    let rev_check = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", tag])
+        .current_dir(workspace_root().expect("root"))
+        .output()
+        .expect("git rev-parse succeeds");
+    assert!(
+        rev_check.status.success(),
+        "git tag {tag} could not be resolved (shallow clone? run `git fetch --tags` to fetch tags):\n{}",
+        String::from_utf8_lossy(&rev_check.stderr)
+    );
+
+    let output = std::process::Command::new("git")
+        .args(["diff", "--exit-code", tag, "--", "language/spec/0.2"])
+        .current_dir(workspace_root().expect("root"))
+        .output()
+        .expect("git diff succeeds");
+    assert!(
+        output.status.success(),
+        "language/spec/0.2 has changed since {tag}:\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}

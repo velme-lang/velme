@@ -9,7 +9,7 @@ use velme_ir::{Origin, Request, ValidIr, from_json_str, goal_tables, ir_type, to
 use velme_sema::hir::{GoalId, Program};
 use velme_sema::{SourceFile, analyze};
 
-const SOURCE: &str = "language: velme/0.2
+const SOURCE: &str = "language: velme/0.3
 
 type Risk = Text one of \"LOW\", \"HIGH\"
 type Age = Number where value >= 18 and value <= 120 and value is whole
@@ -87,7 +87,7 @@ fn document(program: &Program, goal: &str, body: Value) -> Value {
     let ty = |t| serde_json::to_value(ir_type(program, t).expect("type")).expect("json");
     let inputs: Vec<Value> = target.params.iter().map(|p| json!([p.name, ty(&p.ty)])).collect();
     json!({
-        "ir_version": "0.2", "builtins_version": velme_builtins::BUILTINS_VERSION, "goal": goal,
+        "ir_version": "0.3", "builtins_version": velme_builtins::BUILTINS_VERSION, "goal": goal,
         "types": types, "domains": domains, "inputs": inputs, "output": ty(&target.output), "body": body,
     })
 }

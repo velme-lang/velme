@@ -12,7 +12,7 @@ use velme_synth::{
 use velme_test_support::{goal_id, program, read, repo};
 
 /// The golden goals: a leaf with a check and examples, and a composite over two children.
-const SOURCE: &str = "language: velme/0.2
+const SOURCE: &str = "language: velme/0.3
 
 type Player:
     name: Text
@@ -182,7 +182,7 @@ fn ac_synth_57_an_external_notation_request_carries_the_notation_reply_schema() 
 /// D2 review #3: a record-domain parameter, also under `List` and `?`, brings its record into the request's types.
 #[test]
 fn a_record_domain_parameter_reaches_the_request_types() {
-    let source = "language: velme/0.2
+    let source = "language: velme/0.3
 
 type Offer where value.price >= 0:
     price: Number
@@ -198,7 +198,7 @@ goal Best(offers: List<Offer?>, first: Offer) -> Number:
 
 /// A program whose goals reach a closed set, a Number domain, a record domain and, only through that domain's
 /// condition, a record its constructor builds; comments sit inside the declarations.
-const DOMAINS: &str = "language: velme/0.2
+const DOMAINS: &str = "language: velme/0.3
 
 type Risk = Text one of \"LOW\", \"HIGH\"  # the bureau's two bands
 type Age = Number where value >= 18 and value <= 120

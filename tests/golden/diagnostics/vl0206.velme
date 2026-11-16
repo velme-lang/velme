@@ -1,5 +1,5 @@
 # An operator on types it does not take is VL0206.
-language: velme/0.2
+language: velme/0.3
 
 goal Shout(name: Text) -> Text:
     plan: "Shout the name."

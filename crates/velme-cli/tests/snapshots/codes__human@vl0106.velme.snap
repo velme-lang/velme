@@ -3,12 +3,12 @@ source: crates/velme-cli/tests/codes.rs
 expression: human.stderr
 input_file: tests/golden/diagnostics/vl0106.velme
 ---
-Error: This file is written for `velme/0.1`, but this Velme understands `velme/0.2`.  [VL0106]
+Error: This file is written for `velme/0.1`, but this Velme understands `velme/0.3`.  [VL0106]
    ╭─[ vl0106.velme:2:11 ]
    │
  2 │ language: velme/0.1
    │           ────┬────  
    │               ╰────── here
    │ 
-   │ Help: Change the header to `language: velme/0.2` and rebuild the lock.
+   │ Help: Change the header to `language: velme/0.3` and rebuild the lock.
 ───╯

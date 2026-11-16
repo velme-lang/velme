@@ -1,0 +1,1 @@
+[{"reply":"{\"body\":{\"field\":\"score\",\"kind\":\"field\",\"of\":{\"kind\":\"input\",\"name\":\"player\"}}}","request":"b3:cdabe30d80841caa7aa9969a2863f34a9ffb374af0d8949a732b23fee504d7a5","usage":{"cache_read_tokens":0,"cache_write_tokens":0,"input_tokens":0,"output_tokens":0}}]

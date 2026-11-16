@@ -22,7 +22,7 @@ expression: "serde_json::to_string_pretty(&document).expect(\"serializes\")"
       "kind": "record",
       "type": "Summary"
     },
-    "builtins_version": "0.2",
+    "builtins_version": "0.3",
     "calls": [
       {
         "args": [
@@ -72,7 +72,7 @@ expression: "serde_json::to_string_pretty(&document).expect(\"serializes\")"
         }
       ]
     ],
-    "ir_version": "0.2",
+    "ir_version": "0.3",
     "output": {
       "name": "Summary",
       "t": "Record"
@@ -125,7 +125,7 @@ expression: "serde_json::to_string_pretty(&document).expect(\"serializes\")"
     }
   },
   "manifest": {
-    "builtins_version": "0.2",
+    "builtins_version": "0.3",
     "children": [
       {
         "binding": "score",
@@ -144,17 +144,17 @@ expression: "serde_json::to_string_pretty(&document).expect(\"serializes\")"
       }
     ],
     "compiler_version": "0.1.4",
-    "contract_key": "b3:c53dbf41d85dd565842fa270fe8d47fbad284bbcf3a6407325bae66c07e848be",
+    "contract_key": "b3:1f45fff4498255ecff335fa5a63d09a6dea80d912f5a5b3ca82b09167316ae6c",
     "format": "velme-artifact/1",
     "goal": "BuildPlayerSummary",
-    "ir_version": "0.2",
+    "ir_version": "0.3",
     "kind": "composite",
-    "language_version": "0.2",
+    "language_version": "0.3",
     "model_version": "model-a",
     "prompt_version": "leaf-v1",
     "provider": "anthropic",
     "signature": "b3:ab92627fe12e92ede0753f955cd76067be0814b0ddb4853c220e9baeb72a8100",
-    "synthesis_key": "b3:5b00dbfd9df3fb037ec1db2073664cb5955b832480fe8bd2bd305175bd3bd2c1",
+    "synthesis_key": "b3:8eb30cce99c291e00e3e8eb6c20e9948d5a4b867ff511dde7194bf952c17cd2c",
     "verification": {
       "examples": 3,
       "generated_inputs": 61,

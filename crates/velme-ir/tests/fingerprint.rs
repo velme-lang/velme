@@ -44,7 +44,7 @@ fn key(program: &Program, goal: &str) -> Fingerprint {
     contract_key(program, goal_id(program, goal)).expect("contract key")
 }
 
-const SUMMARY: &str = r#"language: velme/0.2
+const SUMMARY: &str = r#"language: velme/0.3
 
 type Badge:
     label: Text
@@ -139,13 +139,13 @@ fn canonical_json_is_jcs_like_not_jcs() {
 }
 
 /// The `contract_key` of one fixed goal, spelled out: the D-81 document is built by hand, so a change to a Rust
-/// type's serialization can't reach it. Changing this value invalidates every lock. Re-pinned for the 0.2 version
+/// type's serialization can't reach it. Changing this value invalidates every lock. Re-pinned for the 0.3 version
 /// bump (R-ART-27): `language_version` is part of the key document.
 #[test]
 fn contract_key_golden_value() {
     assert_eq!(
         key(&program(SUMMARY), "CalculateScore").to_string(),
-        "b3:c95786dd96f81b75888696e2d9180ae62b5fe6b059b49c79bcb28f2b8bbfc56e"
+        "b3:dddd525d05a4f6d1baeb668611137409582febd394162d3dbf555c14bcf914b4"
     );
 }
 

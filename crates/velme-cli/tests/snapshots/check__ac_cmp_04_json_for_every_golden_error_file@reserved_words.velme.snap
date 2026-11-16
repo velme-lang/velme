@@ -9,7 +9,7 @@ input_file: tests/golden/parser/reject/reserved_words.velme
       "code": "VL0104",
       "file": "reserved_words.velme",
       "labels": [],
-      "message": "`when` is coming in a later Velme version — try another name.",
+      "message": "`pure` is coming in a later Velme version — try another name.",
       "notes": [],
       "severity": "error",
       "span": {
@@ -23,70 +23,14 @@ input_file: tests/golden/parser/reject/reserved_words.velme
       "code": "VL0104",
       "file": "reserved_words.velme",
       "labels": [],
-      "message": "`pure` is coming in a later Velme version — try another name.",
-      "notes": [],
-      "severity": "error",
-      "span": {
-        "column": 5,
-        "end": 88,
-        "line": 3,
-        "start": 84
-      }
-    },
-    {
-      "code": "VL0104",
-      "file": "reserved_words.velme",
-      "labels": [],
-      "message": "`effects` is coming in a later Velme version — try another name.",
-      "notes": [],
-      "severity": "error",
-      "span": {
-        "column": 5,
-        "end": 108,
-        "line": 4,
-        "start": 101
-      }
-    },
-    {
-      "code": "VL0104",
-      "file": "reserved_words.velme",
-      "labels": [],
-      "message": "`choose` is coming in a later Velme version — try another name.",
-      "notes": [],
-      "severity": "error",
-      "span": {
-        "column": 6,
-        "end": 129,
-        "line": 6,
-        "start": 123
-      }
-    },
-    {
-      "code": "VL0104",
-      "file": "reserved_words.velme",
-      "labels": [],
-      "message": "`otherwise` is coming in a later Velme version — try another name.",
-      "notes": [],
-      "severity": "error",
-      "span": {
-        "column": 13,
-        "end": 139,
-        "line": 6,
-        "start": 130
-      }
-    },
-    {
-      "code": "VL0104",
-      "file": "reserved_words.velme",
-      "labels": [],
       "message": "`import` is coming in a later Velme version — try another name.",
       "notes": [],
       "severity": "error",
       "span": {
-        "column": 32,
-        "end": 155,
-        "line": 6,
-        "start": 149
+        "column": 5,
+        "end": 90,
+        "line": 3,
+        "start": 84
       }
     },
     {
@@ -97,10 +41,10 @@ input_file: tests/golden/parser/reject/reserved_words.velme
       "notes": [],
       "severity": "error",
       "span": {
-        "column": 48,
-        "end": 171,
-        "line": 6,
-        "start": 165
+        "column": 5,
+        "end": 109,
+        "line": 4,
+        "start": 103
       }
     },
     {
@@ -111,24 +55,10 @@ input_file: tests/golden/parser/reject/reserved_words.velme
       "notes": [],
       "severity": "error",
       "span": {
-        "column": 9,
-        "end": 218,
-        "line": 8,
-        "start": 210
-      }
-    },
-    {
-      "code": "VL0104",
-      "file": "reserved_words.velme",
-      "labels": [],
-      "message": "`optional` is coming in a later Velme version — try another name.",
-      "notes": [],
-      "severity": "error",
-      "span": {
-        "column": 26,
-        "end": 235,
-        "line": 8,
-        "start": 227
+        "column": 6,
+        "end": 132,
+        "line": 6,
+        "start": 124
       }
     },
     {
@@ -139,10 +69,24 @@ input_file: tests/golden/parser/reject/reserved_words.velme
       "notes": [],
       "severity": "error",
       "span": {
-        "column": 9,
-        "end": 250,
-        "line": 9,
-        "start": 245
+        "column": 15,
+        "end": 138,
+        "line": 6,
+        "start": 133
+      }
+    },
+    {
+      "code": "VL0104",
+      "file": "reserved_words.velme",
+      "labels": [],
+      "message": "`optional` is coming in a later Velme version — try another name.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 30,
+        "end": 156,
+        "line": 6,
+        "start": 148
       }
     },
     {
@@ -153,10 +97,38 @@ input_file: tests/golden/parser/reject/reserved_words.velme
       "notes": [],
       "severity": "error",
       "span": {
-        "column": 24,
-        "end": 266,
-        "line": 9,
-        "start": 260
+        "column": 48,
+        "end": 172,
+        "line": 6,
+        "start": 166
+      }
+    },
+    {
+      "code": "VL0104",
+      "file": "reserved_words.velme",
+      "labels": [],
+      "message": "`sample` is coming in a later Velme version — try another name.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 9,
+        "end": 217,
+        "line": 8,
+        "start": 211
+      }
+    },
+    {
+      "code": "VL0104",
+      "file": "reserved_words.velme",
+      "labels": [],
+      "message": "`pure` is coming in a later Velme version — try another name.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 25,
+        "end": 231,
+        "line": 8,
+        "start": 227
       }
     }
   ],

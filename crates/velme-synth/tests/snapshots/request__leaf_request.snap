@@ -155,7 +155,7 @@ expression: "pretty(&request(\"FindBadge\"))"
       ]
     }
   ],
-  "builtins_version": "0.2",
+  "builtins_version": "0.3",
   "checks": [
     {
       "ir": {
@@ -229,7 +229,7 @@ expression: "pretty(&request(\"FindBadge\"))"
     }
   ],
   "goal": "FindBadge",
-  "ir_version": "0.2",
+  "ir_version": "0.3",
   "locals": [],
   "output_schema": "<reply schema>",
   "plan": "Give the player Gold for a score of at least 1000,\nSilver for a score of at least 500, Bronze otherwise.",

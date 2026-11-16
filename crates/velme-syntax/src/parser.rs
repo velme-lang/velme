@@ -357,7 +357,7 @@ fn check_header(header: &Header, diags: &mut Vec<Diagnostic>) {
             header.language.name, header.version.text
         ),
     );
-    if header.language.name == "velme" && header.version.text == "0.1" {
+    if header.language.name == "velme" && (header.version.text == "0.1" || header.version.text == "0.2") {
         diag = diag.with_help(format!(
             "Change the header to `language: velme/{LANGUAGE_VERSION}` and rebuild the lock."
         ));

@@ -250,7 +250,7 @@ fn ac_syn_07_one_error_per_root_cause() {
     };
     one("type Résumé:\n    x: Number\n", Code::UnexpectedToken);
     one(
-        "goal A() -> Text:\n    when:\n        - true\n    plan: \"x\"\n",
+        "goal A() -> Text:\n    import:\n        - true\n    plan: \"x\"\n",
         Code::ReservedWord,
     );
     one("goal A() -> Text:\n    plan: @\n", Code::UnexpectedToken);
@@ -280,13 +280,28 @@ fn ac_syn_07_one_error_per_root_cause() {
 
 #[test]
 fn ac_syn_05_reserved_parameter_name() {
-    let (_, diags) = parse_str("goal A(when: Number) -> Number:\n    plan: \"p\"\n");
+    let (_, diags) = parse_str("goal A(optional: Number) -> Number:\n    plan: \"p\"\n");
     assert_eq!(codes(&diags), [Code::ReservedWord]);
     let message = &diags.first().expect("one diagnostic").message;
     assert!(
-        message.contains("`when`") && message.contains("later Velme version"),
+        message.contains("`optional`") && message.contains("later Velme version"),
         "{message}"
     );
+
+    // Using a keyword as a name is VL0101 (R-SYN-05, D-185).
+    for kw in ["effects", "for", "when", "choose", "otherwise"] {
+        let (_, diags) = parse_str(&format!("goal A({kw}: Number) -> Number:\n    plan: \"p\"\n"));
+        assert_eq!(codes(&diags), [Code::UnexpectedToken], "param {kw}");
+
+        let (_, diags) = parse_str(&format!("goal {kw}() -> Number:\n    plan: \"p\"\n"));
+        assert_eq!(codes(&diags), [Code::UnexpectedToken], "goal {kw}");
+
+        let (_, diags) = parse_str(&format!("type R:\n    {kw}: Number\n"));
+        assert_eq!(codes(&diags), [Code::UnexpectedToken], "field {kw}");
+
+        let (_, diags) = parse_str(&format!("type {kw}:\n    x: Number\n"));
+        assert_eq!(codes(&diags), [Code::UnexpectedToken], "type {kw}");
+    }
 }
 
 #[test]
@@ -302,7 +317,7 @@ fn ac_syn_07_three_errors_in_source_order() {
 
 #[test]
 fn ac_syn_08_header_version() {
-    let (program, diags) = parse_str("language: velme/0.2\n");
+    let (program, diags) = parse_str("language: velme/0.3\n");
     assert!(diags.is_empty() && program.header.is_some());
     let (program, diags) = parse_str("type A:\n    x: Number\n");
     assert!(diags.is_empty() && program.header.is_none());
@@ -310,9 +325,15 @@ fn ac_syn_08_header_version() {
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(
         diags[0].help.as_deref(),
-        Some("Change the header to `language: velme/0.2` and rebuild the lock.")
+        Some("Change the header to `language: velme/0.3` and rebuild the lock.")
     );
-    let (_, diags) = parse_str("language: velme/0.3\n");
+    let (_, diags) = parse_str("language: velme/0.2\n");
+    assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
+    assert_eq!(
+        diags[0].help.as_deref(),
+        Some("Change the header to `language: velme/0.3` and rebuild the lock.")
+    );
+    let (_, diags) = parse_str("language: velme/0.4\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
 }
@@ -555,9 +576,9 @@ fn ac_syn_16_number_range() {
 fn ac_syn_17_double_optional_and_version_text() {
     let (_, diags) = parse_str("type A:\n    p: Player??\n");
     assert_eq!(codes(&diags), [Code::UnexpectedToken]);
-    let (_, diags) = parse_str("language: velme/0.20\n");
+    let (_, diags) = parse_str("language: velme/0.30\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
-    let (program, diags) = parse_str("language: velme/0.2\n");
+    let (program, diags) = parse_str("language: velme/0.3\n");
     assert!(diags.is_empty() && program.header.is_some());
 }
 
@@ -567,12 +588,18 @@ fn ac_err_06_header_migration_help() {
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(
         diags[0].help.as_deref(),
-        Some("Change the header to `language: velme/0.2` and rebuild the lock.")
+        Some("Change the header to `language: velme/0.3` and rebuild the lock.")
     );
-    let (_, diags) = parse_str("language: velme/0.20\n");
+    let (_, diags) = parse_str("language: velme/0.2\n");
+    assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
+    assert_eq!(
+        diags[0].help.as_deref(),
+        Some("Change the header to `language: velme/0.3` and rebuild the lock.")
+    );
+    let (_, diags) = parse_str("language: velme/0.30\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
-    let (_, diags) = parse_str("language: velme/0.3\n");
+    let (_, diags) = parse_str("language: velme/0.4\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
 }

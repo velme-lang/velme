@@ -384,7 +384,7 @@ type Player:
 fn gate_f1_mixed_domain_list() {
     let goal = |item: &str| {
         let text = format!(
-            "language: velme/0.2\n\n{TEAM}\ngoal MakeTeam(p: Player) -> Team:\n    plan: \"A team.\"\n    check:\n        - {item}\n"
+            "language: velme/0.3\n\n{TEAM}\ngoal MakeTeam(p: Player) -> Team:\n    plan: \"A team.\"\n    check:\n        - {item}\n"
         );
         let (_, diags) = analyze_str(&text);
         diags.into_iter().filter(Diagnostic::is_error).collect::<Vec<_>>()
@@ -407,7 +407,7 @@ fn gate_f1_mixed_domain_list() {
     assert!(goal("result == Team(ages: [p.age, p.age, 3])").is_empty());
     // Nested lists meet the same rule through the inner list's expected type.
     let nested = format!(
-        "language: velme/0.2\n\n{TEAM}type Teams:\n    teams: List<List<Age>>\n\ngoal G(p: Player) -> Teams:\n    plan: \"x\"\n    check:\n        - result == Teams(teams: [[p.age], [p.score]])\n"
+        "language: velme/0.3\n\n{TEAM}type Teams:\n    teams: List<List<Age>>\n\ngoal G(p: Player) -> Teams:\n    plan: \"x\"\n    check:\n        - result == Teams(teams: [[p.age], [p.score]])\n"
     );
     let d: Vec<_> = analyze_str(&nested)
         .1
@@ -420,7 +420,7 @@ fn gate_f1_mixed_domain_list() {
         "{d:#?}"
     );
     // A domain condition reports it as `VL0209`.
-    let condition =         "language: velme/0.2\n\ntype Age = Number where value >= 0 and value <= 120\ntype Score = Number where value >= 0 and value <= 1000\ntype Team:\n    ages: List<Age>\ntype Player where Team(ages: [value.age, value.score]).ages.length == 2:\n    age: Age\n    score: Score\n".to_string();
+    let condition =         "language: velme/0.3\n\ntype Age = Number where value >= 0 and value <= 120\ntype Score = Number where value >= 0 and value <= 1000\ntype Team:\n    ages: List<Age>\ntype Player where Team(ages: [value.age, value.score]).ages.length == 2:\n    age: Age\n    score: Score\n".to_string();
     let d: Vec<_> = analyze_str(&condition)
         .1
         .into_iter()
@@ -461,7 +461,7 @@ fn gate_r2_condition_literals_meet_simple_constraints() {
     let pos = "type Pos = Number where value > 0\ntype Pt:\n    x: Pos\n";
     let q = "type Q = Number where Pt(x: -1).x < value\n";
     for text in [format!("{pos}{q}"), format!("{q}{pos}")] {
-        let (_, diags) = analyze_str(&format!("language: velme/0.2\n\n{text}"));
+        let (_, diags) = analyze_str(&format!("language: velme/0.3\n\n{text}"));
         let errors: Vec<_> = diags.into_iter().filter(Diagnostic::is_error).collect();
         assert_eq!(
             errors.iter().map(|d| d.code).collect::<Vec<_>>(),
@@ -478,13 +478,13 @@ fn gate_r2_condition_literals_meet_simple_constraints() {
     }
     // A member is accepted.
     let (program, diags) = analyze_str(&format!(
-        "language: velme/0.2\n\n{pos}type Q = Number where Pt(x: 1).x < value\n"
+        "language: velme/0.3\n\n{pos}type Q = Number where Pt(x: 1).x < value\n"
     ));
     assert!(diags.iter().all(|d| !d.is_error()), "{diags:#?}");
     assert!(program.is_some());
     // A duplicate-named domain is checked and dropped, and still reports it (CC-ERR-04).
     let (_, diags) = analyze_str(&format!(
-        "language: velme/0.2\n\n{pos}{q}type Q = Number where Pt(x: -1).x < value\n"
+        "language: velme/0.3\n\n{pos}{q}type Q = Number where Pt(x: -1).x < value\n"
     ));
     let codes: Vec<_> = diags.iter().filter(|d| d.is_error()).map(|d| d.code).collect();
     assert!(

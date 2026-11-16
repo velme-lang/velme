@@ -19,7 +19,7 @@ use velme_test_support::{PanicProvider, goal_id, install, program};
 
 const FILE: &str = "loans.velme";
 
-const SOURCE: &str = "language: velme/0.2
+const SOURCE: &str = "language: velme/0.3
 
 type Risk = Text one of \"LOW\", \"HIGH\"
 type Age = Number where value >= 18 and value <= 120 and value is whole
@@ -209,7 +209,7 @@ fn a_domain_program_runs_on_both_back_ends() {
 /// with its own code, at the domain, naming the goal, with no provider built: no verdict on the locked IR.
 #[test]
 fn ac_synth_71_a_budget_stop_while_verifying_a_lock_hit_reaches_no_provider() {
-    let source = "language: velme/0.2
+    let source = "language: velme/0.3
 
 type Busy = Number where every i in range(10000) has every j in range(10000) has i + j >= 0
 
@@ -253,7 +253,7 @@ fn gate_f5_a_walk_timeout_in_admit_is_vl0603() {
             Duration::from_secs(self.0.fetch_add(1000, Ordering::SeqCst))
         }
     }
-    let source = "language: velme/0.2
+    let source = "language: velme/0.3
 
 type Busy = Number where every i in range(10000) has every j in range(2) has i + j >= 0
 
