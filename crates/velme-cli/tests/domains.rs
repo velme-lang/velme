@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use velme_ir::wired_goal;
+use velme_check::wired_goal;
 use velme_test_support::ir_json::{binary, input, literal};
 use velme_test_support::{goal_id, install, program, velme_command};
 

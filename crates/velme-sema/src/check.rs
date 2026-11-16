@@ -11,8 +11,8 @@ use velme_syntax::ast::{self, BinaryOp, CallArg, ExprKind as Ast, LiteralKind, U
 use crate::budget::budget;
 use crate::domain::{self, not_a_member};
 use crate::hir::{
-    Binding, Constraints, DomainRule, DomainType, Example, Expr, ExprKind, Goal, GoalId, GoalKind, RecordType, Type,
-    TypeId, Vars, assignable, compat, domain_mismatch, join, signature_output,
+    ArmLine, Binding, Constraints, DomainRule, DomainType, Example, Expr, ExprKind, Gate, GateForm, Goal, GoalId,
+    GoalKind, RecordType, Type, TypeId, Vars, assignable, compat, domain_mismatch, join, signature_output,
 };
 use crate::resolve::{Declared, DomainSource, Rule, Scope};
 
@@ -189,6 +189,7 @@ pub(crate) fn check_bodies(
     for (goal, (body, budget)) in goals.iter_mut().zip(bodies) {
         goal.kind = body.kind;
         goal.bindings = body.bindings;
+        goal.gates = body.gates;
         goal.checks = body.checks;
         goal.examples = body.examples;
         goal.budget = budget;
@@ -199,6 +200,7 @@ pub(crate) fn check_bodies(
 struct Checked {
     kind: GoalKind,
     bindings: Vec<Binding>,
+    gates: Vec<Gate>,
     checks: Vec<Expr>,
     examples: Vec<Example>,
 }
@@ -215,11 +217,14 @@ struct File<'f> {
 impl File<'_> {
     fn body(&self, decl: &ast::GoalDecl, goal: &Goal, diags: &mut Vec<Diagnostic>) -> Checked {
         let mut body = Body::new(self, goal, diags);
-        let lines = decl.call.as_ref().map_or(&[][..], |c| &c.bindings);
-        let bindings = body.call_block(lines);
-        let kind = match lines.last() {
+        let items = decl.call.as_ref().map_or(&[][..], |c| &c.items);
+        let (bindings, gates) = body.call_block(items);
+        let is_result = |b: &ast::Binding| b.name.name == Keyword::Result.as_str();
+        // `result` is the last binding, or is bound in the arms of a final block (R-GOAL-23).
+        let kind = match items.last() {
             None => GoalKind::Leaf,
-            Some(last) if last.name.name == Keyword::Result.as_str() => GoalKind::Wired,
+            Some(ast::CallItem::Binding(last)) if is_result(last) => GoalKind::Wired,
+            Some(ast::CallItem::Gate(last)) if last.arms().flat_map(|a| &a.bindings).any(is_result) => GoalKind::Wired,
             Some(_) => GoalKind::Composite,
         };
         // R-GOAL-01: a wired goal's plan is only documentation.
@@ -248,6 +253,7 @@ impl File<'_> {
         Checked {
             kind,
             bindings,
+            gates,
             checks,
             examples,
         }
@@ -288,11 +294,9 @@ struct Path<'a> {
 struct Body<'f, 'a> {
     file: &'f File<'f>,
     goal: &'f Goal,
-    /// `call` bindings visible here, in block order: the earlier ones in the `call` block, all but `result` in checks
-    /// (R-GOAL-09, R-CHK-02).
-    bindings: Vec<(&'a str, Type)>,
-    /// The goal each of `bindings` calls, for help naming it (R-TYP-31).
-    callees: Vec<&'f str>,
+    /// `call` names visible here, in block order: the earlier ones in the `call` block (in a conditional block's arm,
+    /// the names before the block and the arm's earlier lines), all but `result` in checks (R-GOAL-09, R-CHK-02).
+    bindings: Vec<Visible<'a>>,
     /// Quantifier variables in scope, outermost first.
     vars: Vec<(&'a str, Type)>,
     /// Paths known to be present here (`language/11` §9).
@@ -300,6 +304,107 @@ struct Body<'f, 'a> {
     /// In a domain condition, the type of `value`; nothing of a goal is then in scope (R-CHK-13).
     value: Option<Type>,
     diags: &'f mut Vec<Diagnostic>,
+}
+
+/// A `call` name in scope.
+#[derive(Clone)]
+struct Visible<'a> {
+    name: &'a str,
+    /// Its type there (R-GOAL-12, R-GOAL-28).
+    ty: Type,
+    /// The [`ExprKind::Binding`] index it is read through.
+    index: usize,
+    /// The goal its line calls, for help naming it (R-TYP-31); `None` for a conditional block's name.
+    callee: Option<GoalId>,
+    /// Whether it is a name of a conditional block with no `otherwise` arm, empty when no arm runs (R-GOAL-28).
+    open: bool,
+}
+
+/// The lines of a `call` block as they are checked.
+struct Lines<'n, 'a> {
+    /// Every line's name, in source order.
+    names: &'n [&'a str],
+    /// How many lines have been checked.
+    at: usize,
+    /// The bindings so far.
+    out: Vec<Binding>,
+}
+
+/// Fills in the waves of a `call` block (`language/12` R-GOAL-14): a binding's wave is 1 + the latest wave among the
+/// bindings it uses, inputs being wave 0; a conditional block's is 1 + the latest among everything it uses, its
+/// conditions and every arm's arguments, and its lines get it, each with its sub-wave in its arm by the same rule.
+fn waves(bindings: &mut [Binding], gates: &mut [Gate]) {
+    let mut i = 0;
+    while let Some(binding) = bindings.get(i) {
+        let Some(arm) = binding.arm else {
+            let wave = 1 + used(&binding.args)
+                .map(|j| wave_of(bindings, gates, j))
+                .max()
+                .unwrap_or(0);
+            if let Some(b) = bindings.get_mut(i) {
+                b.wave = wave;
+            }
+            i += 1;
+            continue;
+        };
+        // The block's lines are contiguous, from `i`.
+        let end = bindings
+            .iter()
+            .skip(i)
+            .position(|b| b.arm.is_none_or(|a| a.gate != arm.gate))
+            .map_or(bindings.len(), |n| i + n);
+        let Some(gate) = gates.get(arm.gate) else { break };
+        let lines = bindings.get(i..end).unwrap_or_default();
+        let outside = gate
+            .conds
+            .iter()
+            .flat_map(|c| used(std::slice::from_ref(c)))
+            .chain(lines.iter().flat_map(|b| used(&b.args)))
+            .filter(|&j| bindings.get(j).is_none_or(|b| b.arm.is_none_or(|a| a.gate != arm.gate)));
+        let wave = 1 + outside.map(|j| wave_of(bindings, gates, j)).max().unwrap_or(0);
+        let mut steps: Vec<usize> = Vec::new();
+        for (k, line) in lines.iter().enumerate() {
+            let step = 1 + used(&line.args)
+                .filter_map(|j| j.checked_sub(i).filter(|&l| l < k))
+                .map(|l| steps.get(l).copied().unwrap_or(0))
+                .max()
+                .unwrap_or(0);
+            steps.push(step);
+        }
+        if let Some(g) = gates.get_mut(arm.gate) {
+            g.wave = wave;
+        }
+        for (b, step) in bindings.get_mut(i..end).unwrap_or_default().iter_mut().zip(steps) {
+            b.wave = wave;
+            if let Some(a) = &mut b.arm {
+                a.step = step;
+            }
+        }
+        i = end;
+    }
+}
+
+/// The wave of the name binding `index` makes, seen from after it: a conditional block's lines have the block's.
+fn wave_of(bindings: &[Binding], gates: &[Gate], index: usize) -> usize {
+    match bindings.get(index) {
+        Some(Binding { arm: Some(arm), .. }) => gates.get(arm.gate).map_or(0, |g| g.wave),
+        Some(b) => b.wave,
+        None => 0,
+    }
+}
+
+/// The [`ExprKind::Binding`] indices `exprs` read.
+fn used(exprs: &[Expr]) -> impl Iterator<Item = usize> + '_ {
+    let mut stack: Vec<&Expr> = exprs.iter().collect();
+    std::iter::from_fn(move || {
+        while let Some(e) = stack.pop() {
+            stack.extend(e.children());
+            if let ExprKind::Binding { index } = e.kind {
+                return Some(index);
+            }
+        }
+        None
+    })
 }
 
 /// A check expression or example literal, both of which can be list and record items.
@@ -334,7 +439,6 @@ impl<'f, 'a> Body<'f, 'a> {
             file,
             goal,
             bindings: Vec::new(),
-            callees: Vec::new(),
             vars: Vec::new(),
             narrowed: Vec::new(),
             value: None,
@@ -342,85 +446,288 @@ impl<'f, 'a> Body<'f, 'a> {
         }
     }
 
-    /// The `call` block (`language/12` §3). Each binding becomes visible to the lines after it and to the checks with
-    /// its callee's output type (R-GOAL-12); one whose callee isn't a goal is left out of the result, but its name
-    /// stays visible so its uses aren't reported again.
-    fn call_block(&mut self, lines: &'a [ast::Binding]) -> Vec<Binding> {
-        let mut out = Vec::new();
-        // The wave of each binding in `self.bindings` (R-GOAL-14).
-        let mut waves = Vec::new();
-        for (i, line) in lines.iter().enumerate() {
-            let name = line.name.name.as_str();
-            if self.goal.params.iter().any(|p| p.name == name) || self.bindings.iter().any(|(n, _)| *n == name) {
-                self.diags.push(
-                    Diagnostic::new(
-                        Code::DuplicateBinding,
-                        line.name.span,
-                        format!("`{name}` is already used in this goal."),
-                    )
-                    .with_help("give this call its own name"),
-                );
-            }
-            let callee = self.callee(&line.callee);
-            let params = match callee.map(|(_, g)| g) {
-                Some(g) if g.params.len() != line.args.len() => {
-                    self.diags
-                        .push(arity(&g.name, g.params.len(), line.args.len(), line.span));
-                    None
+    /// The `call` block (`language/12` §3, §4.1): its bindings, a conditional block's lines included, and its
+    /// conditional blocks. Each name becomes visible to the lines after it and to the checks (R-GOAL-12); a line whose
+    /// callee isn't a goal is left out of the result, but its name stays visible so its uses aren't reported again.
+    fn call_block(&mut self, items: &'a [ast::CallItem]) -> (Vec<Binding>, Vec<Gate>) {
+        // Every line's name in source order: the ones from a line on can't be used on it yet (R-GOAL-09).
+        let names: Vec<&'a str> = items
+            .iter()
+            .flat_map(|item| match item {
+                ast::CallItem::Binding(b) => vec![b],
+                ast::CallItem::Gate(g) => g.arms().flat_map(|a| &a.bindings).collect(),
+            })
+            .map(|b| b.name.name.as_str())
+            .collect();
+        let mut lines = Lines {
+            names: &names,
+            at: 0,
+            out: Vec::new(),
+        };
+        let mut gates = Vec::new();
+        for item in items {
+            match item {
+                ast::CallItem::Binding(line) => {
+                    let (binding, visible) = self.line(line, &mut lines, None);
+                    self.bindings.extend(visible);
+                    lines.out.extend(binding);
                 }
-                Some(g) => Some(&g.params),
-                None => None,
-            };
-            let mut wave = 1;
-            let args = line
-                .args
-                .iter()
-                .enumerate()
-                .map(|(j, arg)| {
-                    let ty = params.and_then(|p| p.get(j)).map_or(Type::Error, |p| p.ty.clone());
-                    let (e, arg_wave) = self.call_arg(arg, &ty, lines.get(i..).unwrap_or_default(), &waves);
-                    wave = wave.max(arg_wave + 1);
-                    e
-                })
-                .collect();
-            let ty = callee.map_or(Type::Error, |(_, g)| g.output.clone());
-            if name == Keyword::Result.as_str() {
-                if !assignable(&ty, &self.goal.output) {
-                    let callee = &line.callee.name;
-                    self.diags.push(
-                        Diagnostic::new(
-                            Code::TypeMismatch,
-                            line.span,
-                            format!(
-                                "Expected {}, but got {}.",
-                                self.type_name(&self.goal.output),
-                                self.type_name(&ty)
-                            ),
-                        )
-                        .with_help(format!(
-                            "`result` is what `{}` gives back, so `{callee}` must give back {} too",
-                            self.goal.name,
-                            self.type_name(&self.goal.output)
-                        )),
-                    );
+                ast::CallItem::Gate(block) => {
+                    let gate = self.gate(block, gates.len(), &mut lines);
+                    gates.push(gate);
                 }
-            } else {
-                self.bindings.push((name, ty.clone()));
-                self.callees.push(callee.map_or("", |(_, g)| g.name.as_str()));
-                waves.push(wave);
-            }
-            if let Some((id, _)) = callee {
-                out.push(Binding {
-                    name: name.to_owned(),
-                    callee: id,
-                    args,
-                    ty,
-                    wave,
-                    span: line.span,
-                });
             }
         }
-        out
+        let mut bindings = lines.out;
+        waves(&mut bindings, &mut gates);
+        (bindings, gates)
+    }
+
+    /// One binding line: its callee, its arguments and its type. Returns the binding, `None` if its callee isn't a
+    /// goal, and the name it makes visible, `None` for `result`.
+    fn line(
+        &mut self,
+        line: &'a ast::Binding,
+        lines: &mut Lines<'_, 'a>,
+        arm: Option<ArmLine>,
+    ) -> (Option<Binding>, Option<Visible<'a>>) {
+        let later = lines.names.get(lines.at..).unwrap_or_default();
+        lines.at += 1;
+        let name = line.name.name.as_str();
+        if self.goal.params.iter().any(|p| p.name == name) || self.bindings.iter().any(|v| v.name == name) {
+            self.diags.push(
+                Diagnostic::new(
+                    Code::DuplicateBinding,
+                    line.name.span,
+                    format!("`{name}` is already used in this goal."),
+                )
+                .with_help("give this call its own name"),
+            );
+        }
+        let callee = self.callee(&line.callee);
+        let params = match callee.map(|(_, g)| g) {
+            Some(g) if g.params.len() != line.args.len() => {
+                self.diags
+                    .push(arity(&g.name, g.params.len(), line.args.len(), line.span));
+                None
+            }
+            Some(g) => Some(&g.params),
+            None => None,
+        };
+        let args = line
+            .args
+            .iter()
+            .enumerate()
+            .map(|(j, arg)| {
+                let ty = params.and_then(|p| p.get(j)).map_or(Type::Error, |p| p.ty.clone());
+                self.call_arg(arg, &ty, later)
+            })
+            .collect();
+        let ty = callee.map_or(Type::Error, |(_, g)| g.output.clone());
+        let index = lines.out.len();
+        let visible = if name == Keyword::Result.as_str() {
+            if !assignable(&ty, &self.goal.output) {
+                let callee = &line.callee.name;
+                self.diags.push(
+                    Diagnostic::new(
+                        Code::TypeMismatch,
+                        line.span,
+                        format!(
+                            "Expected {}, but got {}.",
+                            self.type_name(&self.goal.output),
+                            self.type_name(&ty)
+                        ),
+                    )
+                    .with_help(format!(
+                        "`result` is what `{}` gives back, so `{callee}` must give back {} too",
+                        self.goal.name,
+                        self.type_name(&self.goal.output)
+                    )),
+                );
+            }
+            None
+        } else {
+            Some(Visible {
+                name,
+                ty: ty.clone(),
+                index,
+                callee: callee.map(|(id, _)| id),
+                open: false,
+            })
+        };
+        let binding = callee.map(|(id, _)| Binding {
+            name: name.to_owned(),
+            callee: id,
+            args,
+            ty,
+            wave: 0,
+            arm,
+            span: line.span,
+        });
+        (binding, visible)
+    }
+
+    /// A `when` or `choose` block (`language/12` R-GOAL-27–28): its conditions in the scope before it, each arm's
+    /// lines in that scope plus the arm's earlier lines, a `when` arm's arguments narrowed by its condition, and the
+    /// names every arm binds (`VL0311`), visible after it with the join of their types.
+    fn gate(&mut self, block: &'a ast::GateBlock, index: usize, lines: &mut Lines<'_, 'a>) -> Gate {
+        let conds: Vec<Expr> = block
+            .when
+            .iter()
+            .map(|arm| {
+                let e = self.expr(&arm.condition, None);
+                self.expect_boolean(&e, "a condition must be true or false, like `total > 100`");
+                e
+            })
+            .collect();
+        let before = self.bindings.len();
+        // Each arm, with the names its lines make visible.
+        let mut arms: Vec<(&'a ast::GateArm, Vec<Visible<'a>>)> = Vec::new();
+        let conditions = block.when.iter().map(|w| Some(&w.condition)).chain([None]);
+        for (arm_index, (arm, condition)) in block.arms().zip(conditions).enumerate() {
+            let place = ArmLine {
+                gate: index,
+                arm: arm_index,
+                step: 0,
+            };
+            let mut made = Vec::new();
+            let mut run = |body: &mut Self| {
+                for line in &arm.bindings {
+                    let (binding, visible) = body.line(line, lines, Some(place));
+                    lines.out.extend(binding);
+                    if let Some(visible) = visible {
+                        made.push(visible.clone());
+                        body.bindings.push(visible);
+                    }
+                }
+            };
+            // A `when` arm's arguments are narrowed by its own condition only (R-GOAL-27).
+            match condition {
+                Some(condition) => self.narrowed(condition, true, run),
+                None => run(self),
+            }
+            self.bindings.truncate(before);
+            arms.push((arm, made));
+        }
+        let names = self.arm_names(block, &arms);
+        let otherwise = block.otherwise.is_some();
+        for (name, ty) in &names {
+            let Some(first) = arms.first().and_then(|(_, made)| made.iter().find(|v| v.name == name)) else {
+                continue;
+            };
+            self.bindings.push(Visible {
+                name: first.name,
+                ty: ty.clone(),
+                index: first.index,
+                callee: None,
+                open: !otherwise,
+            });
+        }
+        Gate {
+            form: match block.form {
+                ast::GateForm::When => GateForm::When,
+                ast::GateForm::Choose => GateForm::Choose,
+            },
+            conds,
+            otherwise,
+            names,
+            wave: 0,
+            span: block.span,
+        }
+    }
+
+    /// The names every arm of `block` binds, with the join of their arms' types, optional without an `otherwise` arm
+    /// (R-GOAL-28): `VL0311` for a name an arm lacks, `VL0204` for types with no join. `result` is checked as a line.
+    fn arm_names(
+        &mut self,
+        block: &'a ast::GateBlock,
+        arms: &[(&'a ast::GateArm, Vec<Visible<'a>>)],
+    ) -> Vec<(String, Type)> {
+        let all: Vec<&'a str> = arms
+            .iter()
+            .flat_map(|(arm, _)| arm.bindings.iter().map(|b| b.name.name.as_str()))
+            .fold(Vec::new(), |mut all, name| {
+                if !all.contains(&name) {
+                    all.push(name);
+                }
+                all
+            });
+        let mut names = Vec::new();
+        for name in all {
+            let mut joined: Option<Type> = None;
+            // The arm the name's type was first seen in, for a type disagreement's help.
+            let mut first = String::new();
+            let mut complete = true;
+            for (i, (arm, made)) in arms.iter().enumerate() {
+                let which = match block.when.get(i) {
+                    Some(w) => format!("when {}", self.source(w.condition.span)),
+                    None => "otherwise".to_owned(),
+                };
+                if !arm.bindings.iter().any(|b| b.name.name == name) {
+                    complete = false;
+                    self.diags.push(
+                        Diagnostic::new(
+                            Code::BranchMismatch,
+                            arm.span,
+                            format!(
+                                "Every choice in this block must make the same values — `{name}` is missing from the \
+                                 `{which}` choice."
+                            ),
+                        )
+                        .with_help(format!("bind `{name}` in this arm too, or in none of the block's arms")),
+                    );
+                    continue;
+                }
+                let Some(v) = made.iter().find(|v| v.name == name) else {
+                    continue;
+                };
+                joined = match joined {
+                    None => {
+                        first.clone_from(&which);
+                        Some(v.ty.clone())
+                    }
+                    Some(so_far) => match join(&so_far, &v.ty) {
+                        Some(j) => Some(j),
+                        None => {
+                            let line = arm
+                                .bindings
+                                .iter()
+                                .find(|b| b.name.name == name)
+                                .map_or(arm.span, |b| b.span);
+                            self.diags.push(
+                                Diagnostic::new(
+                                    Code::TypeMismatch,
+                                    line,
+                                    format!(
+                                        "Expected {}, but got {}.",
+                                        self.type_name(&so_far),
+                                        self.type_name(&v.ty)
+                                    ),
+                                )
+                                .with_help(format!(
+                                    "`{name}` is {} in `{first}` and {} in `{which}`; every arm's `{name}` must be the \
+                                     same kind of value",
+                                    self.type_name(&so_far),
+                                    self.type_name(&v.ty)
+                                )),
+                            );
+                            Some(Type::Error)
+                        }
+                    },
+                };
+            }
+            if !complete || name == Keyword::Result.as_str() {
+                continue;
+            }
+            let Some(ty) = joined else { continue };
+            let ty = match ty {
+                ty @ (Type::Optional(_) | Type::Error) => ty,
+                ty if block.otherwise.is_none() => Type::Optional(Box::new(ty)),
+                ty => ty,
+            };
+            names.push((name.to_owned(), ty));
+        }
+        names
     }
 
     /// The goal a binding calls: `VL0301` for an unknown name, `VL0303` for a type or built-in (R-GOAL-05, R-GOAL-08).
@@ -453,12 +760,12 @@ impl<'f, 'a> Body<'f, 'a> {
         None
     }
 
-    /// A call argument assignable to `ty`, and the latest wave among the bindings it uses (R-GOAL-07, R-GOAL-08).
-    /// `later` holds this line and the ones after it, whose names it can't use yet (R-GOAL-09).
-    fn call_arg(&mut self, arg: &'a CallArg, ty: &Type, later: &[ast::Binding], waves: &[usize]) -> (Expr, usize) {
-        let (e, wave) = match arg {
-            CallArg::Literal(literal) => return (self.assigned(literal, ty), 0),
-            CallArg::Path(path) => self.arg_path(path, later, waves),
+    /// A call argument assignable to `ty` (R-GOAL-07, R-GOAL-08). `later` holds the names of this line and the ones
+    /// after it, which it can't use yet (R-GOAL-09).
+    fn call_arg(&mut self, arg: &'a CallArg, ty: &Type, later: &[&str]) -> Expr {
+        let e = match arg {
+            CallArg::Literal(literal) => return self.assigned(literal, ty),
+            CallArg::Path(path) => self.arg_path(path, later),
             CallArg::Expr(e) => {
                 self.diags.push(
                     Diagnostic::new(
@@ -468,7 +775,7 @@ impl<'f, 'a> Body<'f, 'a> {
                     )
                     .with_help("work this out in a goal of its own, and call that goal on an earlier line"),
                 );
-                return (poisoned(e.span), 0);
+                return poisoned(e.span);
             }
         };
         if !assignable(&e.ty, ty) {
@@ -481,11 +788,9 @@ impl<'f, 'a> Body<'f, 'a> {
                 // R-TYP-31: a base value isn't made a member implicitly; the goal producing it should say so.
                 let wanted = self.type_name(domain);
                 diag = match (&e.kind, path_is_root(arg)) {
-                    (ExprKind::Binding { index }, true) => match self.callees.get(*index) {
-                        Some(goal) if !goal.is_empty() => {
-                            diag.with_help(format!("declare `{goal}`'s output as `{wanted}`"))
-                        }
-                        _ => diag,
+                    (ExprKind::Binding { index }, true) => match self.callee_of(*index) {
+                        Some(goal) => diag.with_help(format!("declare `{goal}`'s output as `{wanted}`")),
+                        None => diag,
                     },
                     (ExprKind::Input { index }, true) => match self.goal.params.get(*index) {
                         Some(p) => diag.with_help(format!("declare the input `{}` as `{wanted}`", p.name)),
@@ -493,8 +798,14 @@ impl<'f, 'a> Body<'f, 'a> {
                     },
                     _ => diag,
                 };
+            } else if let Some(name) = self.open_root(&e) {
+                // R-GOAL-28: a name of a block with no `otherwise` arm is empty when no arm runs.
+                diag = diag.with_help(format!(
+                    "`{name}` is empty when no arm of its block runs — add `otherwise:` to that block so it always \
+                     has a value"
+                ));
             } else if matches!(e.ty, Type::Optional(_)) {
-                // A call block can't narrow, unlike a check (`language/11` §9).
+                // A call block narrows only in a `when` arm, by its condition (`language/11` §9, R-GOAL-27).
                 let wanted = self.type_name(&Type::Optional(Box::new(ty.clone())));
                 diag = diag.with_help(format!(
                     "it might be empty, and a call can't check that first — make that input `{wanted}` to accept it"
@@ -502,20 +813,42 @@ impl<'f, 'a> Body<'f, 'a> {
             }
             self.diags.push(diag);
         }
-        (e, wave)
+        e
     }
 
-    /// `name.field…`, starting at an input or an earlier binding.
-    fn arg_path(&mut self, path: &'a ast::Path, later: &[ast::Binding], waves: &[usize]) -> (Expr, usize) {
+    /// The goal the binding at `index` calls, for a name made by a plain line.
+    fn callee_of(&self, index: usize) -> Option<&'f str> {
+        let v = self.bindings.iter().find(|v| v.index == index)?;
+        self.file.goals.get(v.callee?.0).map(|g| g.name.as_str())
+    }
+
+    /// The name `e` reads through, if it is a name of a block with no `otherwise` arm (R-GOAL-28).
+    fn open_root(&self, e: &Expr) -> Option<&'a str> {
+        let mut root = e;
+        while let ExprKind::Field { base, .. } = &root.kind {
+            root = base;
+        }
+        let ExprKind::Binding { index } = root.kind else {
+            return None;
+        };
+        self.bindings
+            .iter()
+            .find(|v| v.index == index && v.open)
+            .map(|v| v.name)
+    }
+
+    /// `name.field…`, starting at an input or an earlier binding; in a `when` arm, read through its condition's
+    /// narrowing (R-GOAL-27).
+    fn arg_path(&mut self, path: &'a ast::Path, later: &[&str]) -> Expr {
         let Some((first, fields)) = path.segments.split_first() else {
-            return (poisoned(path.span), 0);
+            return poisoned(path.span);
         };
         let name = first.name.as_str();
-        let (root, ty, wave) = if let Some((i, p)) = self.goal.params.iter().enumerate().find(|(_, p)| p.name == name) {
-            (Root::Input(i), p.ty.clone(), 0)
-        } else if let Some((i, (_, ty))) = self.bindings.iter().enumerate().find(|(_, (n, _))| *n == name) {
-            (Root::Binding(i), ty.clone(), waves.get(i).copied().unwrap_or(0))
-        } else if later.iter().any(|b| b.name.name == name) {
+        let (root, ty) = if let Some((i, p)) = self.goal.params.iter().enumerate().find(|(_, p)| p.name == name) {
+            (Root::Input(i), p.ty.clone())
+        } else if let Some(v) = self.bindings.iter().find(|v| v.name == name) {
+            (Root::Binding(v.index), v.ty.clone())
+        } else if later.contains(&name) {
             self.diags.push(
                 Diagnostic::new(
                     Code::BindingUsedBeforeDefinition,
@@ -524,14 +857,14 @@ impl<'f, 'a> Body<'f, 'a> {
                 )
                 .with_help("a call can use only the names made on the lines above it"),
             );
-            return (poisoned(path.span), 0);
+            return poisoned(path.span);
         } else {
             let visible = self
                 .goal
                 .params
                 .iter()
                 .map(|p| p.name.as_str())
-                .chain(self.bindings.iter().map(|(n, _)| *n));
+                .chain(self.bindings.iter().map(|v| v.name));
             let help = did_you_mean(name, visible)
                 .unwrap_or_else(|| "a call can use the goal's inputs and the names of the calls above it".to_owned());
             self.diags.push(
@@ -542,11 +875,15 @@ impl<'f, 'a> Body<'f, 'a> {
                 )
                 .with_help(help),
             );
-            return (poisoned(path.span), 0);
+            return poisoned(path.span);
+        };
+        let mut at = Path {
+            root,
+            fields: Vec::new(),
         };
         let mut e = Expr {
             kind: root.kind(),
-            ty,
+            ty: self.narrowed_at(&at, ty),
             span: first.span,
         };
         for field in fields {
@@ -559,7 +896,7 @@ impl<'f, 'a> Body<'f, 'a> {
                 _ => false,
             };
             if may_be_empty {
-                // A call block can't narrow, unlike a check (`language/11` §9), so the check's advice doesn't apply.
+                // Outside a `when` arm a call can't narrow, unlike a check (`language/11` §9, R-GOAL-27).
                 let source = self.source(e.span);
                 let ty = self.type_name(&e.ty);
                 self.diags.push(
@@ -572,7 +909,7 @@ impl<'f, 'a> Body<'f, 'a> {
                         "a call can't check that first — pass `{source}` itself to an input of type `{ty}`"
                     )),
                 );
-                return (poisoned(span), wave);
+                return poisoned(span);
             }
             let (kind, ty) = self.field_of(e, field);
             if matches!(kind, ExprKind::Builtin { .. }) {
@@ -584,11 +921,24 @@ impl<'f, 'a> Body<'f, 'a> {
                     )
                     .with_help("work this out in a goal of its own, and call that goal on an earlier line"),
                 );
-                return (poisoned(span), wave);
+                return poisoned(span);
             }
-            e = Expr { kind, ty, span };
+            at.fields.push(&field.name);
+            e = Expr {
+                kind,
+                ty: self.narrowed_at(&at, ty),
+                span,
+            };
         }
-        (e, wave)
+        e
+    }
+
+    /// `ty` of the path `at`, with `?` removed if the path is narrowed here.
+    fn narrowed_at(&self, at: &Path<'a>, ty: Type) -> Type {
+        match ty {
+            Type::Optional(inner) if self.narrowed.contains(at) => *inner,
+            ty => ty,
+        }
     }
 
     /// R-CHK-01: a check item is `Boolean`.
@@ -836,8 +1186,8 @@ impl<'f, 'a> Body<'f, 'a> {
         if let Some((i, p)) = self.goal.params.iter().enumerate().find(|(_, p)| p.name == name) {
             return Some((Root::Input(i), p.ty.clone()));
         }
-        let (i, (_, ty)) = self.bindings.iter().enumerate().find(|(_, (n, _))| *n == name)?;
-        Some((Root::Binding(i), ty.clone()))
+        let v = self.bindings.iter().find(|v| v.name == name)?;
+        Some((Root::Binding(v.index), v.ty.clone()))
     }
 
     fn path(&self, e: &'a ast::Expr) -> Option<Path<'a>> {
@@ -1516,7 +1866,7 @@ impl<'f, 'a> Body<'f, 'a> {
             .iter()
             .map(|(n, _)| *n)
             .chain(self.goal.params.iter().map(|p| p.name.as_str()))
-            .chain(self.bindings.iter().map(|(n, _)| *n))
+            .chain(self.bindings.iter().map(|v| v.name))
             .chain(["result"]);
         let help = did_you_mean(name, visible)
             .unwrap_or_else(|| "a check can use the goal's inputs, its `call:` names and `result`".to_owned());

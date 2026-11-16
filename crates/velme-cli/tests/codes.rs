@@ -451,7 +451,7 @@ goal Shift(n: Number) -> Score:
 fn vl0504_an_output_outside_its_domain() {
     let dir = project("vl0504", DOMAIN);
     let program = program(DOMAIN);
-    let goal = velme_ir::wired_goal(&program, velme_test_support::goal_id(&program, "Shift")).expect("IR");
+    let goal = velme_check::wired_goal(&program, velme_test_support::goal_id(&program, "Shift")).expect("IR");
     let mut ir = serde_json::to_value(goal).expect("IR");
     ir["body"] = binary("sub", input("n"), literal(1));
     install(&dir, FILE, &program, &ir.to_string());

@@ -15,15 +15,15 @@ use velme_builtins::Value;
 use velme_builtins::limits::MAX_WALL_CLOCK_MS;
 use velme_check::{Membership, Outside, Part, Refused};
 use velme_diagnostics::{Code, Diagnostic, Span};
-use velme_interp::{Budget, Error, Failure, Interrupt, Spent};
+use velme_interp::{Budget, Error, Failure, Interrupt, Limits, Spent};
 use velme_ir::Fingerprint;
-use velme_sema::hir::{Goal, GoalId, GoalKind, Program};
+use velme_sema::hir::{Expr, ExprKind, GateForm, Goal, GoalId, GoalKind, Program};
 use velme_synth::{SystemWallClock, WallClock};
 
 use crate::backend::Backend;
 use crate::clock::{Clock, SystemClock, Watchdog};
 use crate::leaf::{Body, Progress, limits, run_body};
-use crate::plan::waves;
+use crate::plan::{Unit, lines, steps, waves};
 use crate::registry::Registry;
 
 /// Stack of each thread that evaluates a goal, as the CLI's is: the limits bound how deep evaluation and value
@@ -217,6 +217,34 @@ impl CallRun {
     }
 }
 
+/// One conditional block of a goal's invocation that was evaluated (`runtime/30` §8 `gate`, R-RUN-29, D-189).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateRun {
+    /// Which block: its index among the goal's, in source order.
+    pub block: usize,
+    /// `when` or `choose`.
+    pub form: GateForm,
+    /// Each condition evaluated, in source order, as written and with its value: one for `when`, up to the first true
+    /// one for `choose`. On a value error, the failing one is last and has no value.
+    pub conds: Vec<(String, Option<bool>)>,
+    /// The arm taken, from 0 in source order with `otherwise` last; `None` when no arm is taken or a condition failed.
+    pub taken: Option<usize>,
+    /// The lines of the arms not taken, in source order: not calls, so they have no [`CallRun`]. Each line of the block
+    /// is a call or here, once; empty when a condition failed, since then every line is a `skipped` call (D-192).
+    pub not_taken: Vec<NotTaken>,
+}
+
+/// A line of an arm not taken (`runtime/30` §8 `gate`, D-192).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotTaken {
+    /// Its arm, counted as [`GateRun::taken`] is: from 0 in source order, `otherwise` last.
+    pub arm: usize,
+    /// The name it binds.
+    pub binding: String,
+    /// The goal it would call.
+    pub goal: String,
+}
+
 /// One check item of a goal's invocation (`runtime/30` §8 `check`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckRun {
@@ -243,8 +271,11 @@ pub struct GoalRun {
     pub kind: GoalKind,
     /// Its inputs, by parameter name, in order.
     pub inputs: Vec<(String, Value)>,
-    /// One record per `call` binding, in block order, whether or not it ran.
+    /// One record per `call` binding, in block order, whether or not it ran, except the lines of a conditional block's
+    /// arms not taken, which are not calls (R-RUN-29).
     pub calls: Vec<CallRun>,
+    /// One record per conditional block evaluated, in source order (R-RUN-29).
+    pub gates: Vec<GateRun>,
     /// One record per check item in source order, if its checks ran.
     pub checks: Vec<CheckRun>,
     /// Fuel its body used; 0 if it never ran.
@@ -266,6 +297,7 @@ impl GoalRun {
             kind,
             inputs: Vec::new(),
             calls: Vec::new(),
+            gates: Vec::new(),
             checks: Vec::new(),
             fuel: 0,
             memory: 0,
@@ -486,7 +518,14 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
     if shared.registry.get(goal).is_none() {
         return run;
     }
-    let mut values: Vec<Option<Value>> = vec![None; target.bindings.len()];
+    // One slot per name the calls make, which arguments, conditions and the body read: a conditional block's names
+    // are filled by its taken arm, or are `nothing` when no arm runs (R-RUN-29).
+    let names: Vec<&str> = target.names().map(|(_, b)| b.name.as_str()).collect();
+    let slot = |name: &str| names.iter().position(|n| *n == name);
+    let slots: Vec<Option<usize>> = target.bindings.iter().map(|b| slot(&b.name)).collect();
+    let mut values: Vec<Option<Value>> = vec![None; names.len()];
+    // Where each binding's record is in `run.calls`; `None` once its arm is not taken.
+    let mut records: Vec<Option<usize>> = (0..target.bindings.len()).map(Some).collect();
     let limits = limits(target);
     // What this invocation has spent on its input walk and its calls' arguments, which its body spends after (R-RUN-17,
     // R-RUN-27).
@@ -516,93 +555,120 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
         }
     }
     for wave in waves(target) {
-        if shared.timed_out() {
-            return stop_timed_out(&shared, run, target.span, started);
-        }
-        // Arguments are evaluated first, so a wave starts only if all of it can; they are the parent's expressions, so
-        // they run on the pool with its bodies and spend the parent's fuel.
-        let evaluated = {
-            let shared = Arc::clone(&shared);
-            let (inputs, values, wave) = (inputs.clone(), values.clone(), wave.clone());
-            let interrupt = watchdog(&shared);
-            tokio::task::spawn_blocking(move || {
-                let program = &shared.program;
-                let (Some(target), Some(locked)) = (program.goals.get(goal.0), shared.registry.get(goal)) else {
-                    return (Err(Diagnostic::internal_error()), spent);
-                };
-                let mut spent = spent;
-                let mut all = Vec::new();
-                for i in wave {
-                    let budget = Budget::new(limits).after(spent).watched(Some(interrupt.clone()));
-                    let (args, total) = velme_interp::call_args(&locked.ir, i, &inputs, &values, budget);
-                    spent = total;
-                    match args {
-                        Ok(args) => all.push((i, args)),
-                        Err(failure) => return (Err(failure.diagnostic(&target.name, target.span)), spent),
-                    }
-                }
-                (Ok(all), spent)
-            })
-            .await
-        };
-        let (evaluated, total) = match evaluated {
-            Ok(evaluated) => evaluated,
-            Err(_) => return run,
-        };
-        // Spent whether the arguments evaluated or not: a failure's figures are what it spent before stopping.
-        spent = total;
-        (run.fuel, run.memory) = (spent.fuel, spent.memory);
-        let evaluated = match evaluated {
-            Ok(evaluated) => evaluated,
-            Err(diagnostic) => return fail(&shared, run, started, Failed::new(name, vec![diagnostic])),
-        };
-        let mut starts = Vec::new();
-        for (i, args) in evaluated {
-            let Some(binding) = target.bindings.get(i) else {
+        // The arms taken in this wave, whose later sub-waves run after its first (R-RUN-29).
+        let mut arms: Vec<(usize, usize)> = Vec::new();
+        // The calls of the wave that failed, by binding, and the lines left `skipped` because they use one, directly or
+        // not: the other lines of the wave still run to completion (R-RUN-09, D-192).
+        let mut failures: Vec<(usize, Failed)> = Vec::new();
+        let mut blocked: Vec<usize> = Vec::new();
+        let mut work = wave;
+        for step in 1.. {
+            if shared.timed_out() {
+                return stop_timed_out(&shared, run, target.span, started);
+            }
+            // Arguments and conditions are evaluated first, so a wave or sub-wave starts only if all of it can; they are
+            // the parent's expressions, so they run on the pool with its bodies and spend the parent's fuel.
+            let Some(opened) = open(&shared, goal, limits, spent, &inputs, &values, work).await else {
                 return run;
             };
-            starts.push((i, binding.callee, args));
-        }
-        let mut children = JoinSet::new();
-        for (i, callee, args) in starts {
-            if let Some(call) = run.calls.get_mut(i) {
-                call.args.clone_from(&args);
-            }
-            let shared = Arc::clone(&shared);
-            children.spawn(async move { (i, invocation(shared, callee, args, false).await) });
-        }
-        // Every call of the wave runs to completion, whatever the others do (D-9); they finish in any order.
-        let mut done = Vec::new();
-        let mut lost = false;
-        while let Some(joined) = children.join_next().await {
-            match joined {
-                Ok(child) => done.push(child),
-                Err(_) => lost = true,
-            }
-        }
-        done.sort_by_key(|(i, _)| *i);
-        let mut failures = Vec::new();
-        for (i, child) in done {
-            match (&child.outcome, values.get_mut(i), run.calls.get_mut(i)) {
-                (Ok(value), Some(slot), Some(call)) => {
-                    *slot = Some(value.clone());
-                    call.run = Some(child);
+            // Spent whether everything evaluated or not: a failure's figures are what it spent before stopping.
+            spent = opened.spent;
+            (run.fuel, run.memory) = (spent.fuel, spent.memory);
+            for gate in opened.gates {
+                let Some(block) = target.gates.get(gate.block) else {
+                    return run;
+                };
+                // After a condition's value error every line of the block stays, `skipped`.
+                if gate.conds.last().is_some_and(|(_, value)| value.is_some()) {
+                    let arm_of = |i: usize| target.bindings.get(i).and_then(|b| b.arm).map(|a| a.arm);
+                    let dropped: Vec<usize> = lines(target, gate.block).filter(|&i| arm_of(i) != gate.taken).collect();
+                    drop_lines(&mut run, &mut records, &dropped);
+                    match gate.taken {
+                        Some(arm) => arms.push((gate.block, arm)),
+                        None => {
+                            for (name, _) in &block.names {
+                                if let Some(value) = slot(name).and_then(|k| values.get_mut(k)) {
+                                    *value = Some(Value::Nothing);
+                                }
+                            }
+                        }
+                    }
                 }
-                (Err(failed), _, Some(call)) => {
-                    failures.push(failed.clone());
-                    call.run = Some(child);
+                let at = run.gates.partition_point(|g| g.block < gate.block);
+                run.gates.insert(at, gate);
+            }
+            if let Some(diagnostic) = opened.failed {
+                // The parent's own failure; a call of the wave that failed before it is a note.
+                let mut failed = Failed::new(name, vec![diagnostic]);
+                for (_, other) in &failures {
+                    failed.notes.extend(other.as_notes(name));
                 }
-                _ => return run,
+                return fail(&shared, run, started, failed);
+            }
+            let mut children = JoinSet::new();
+            for (i, args) in opened.starts {
+                let Some(binding) = target.bindings.get(i) else {
+                    return run;
+                };
+                if let Some(call) = records.get(i).copied().flatten().and_then(|r| run.calls.get_mut(r)) {
+                    call.args.clone_from(&args);
+                }
+                let (shared, callee) = (Arc::clone(&shared), binding.callee);
+                children.spawn(async move { (i, invocation(shared, callee, args, false).await) });
+            }
+            // Every call of the wave runs to completion, whatever the others do (D-9); they finish in any order.
+            let mut done = Vec::new();
+            let mut lost = false;
+            while let Some(joined) = children.join_next().await {
+                match joined {
+                    Ok(child) => done.push(child),
+                    Err(_) => lost = true,
+                }
+            }
+            done.sort_by_key(|(i, _)| *i);
+            for (i, child) in done {
+                let record = records.get(i).copied().flatten().and_then(|r| run.calls.get_mut(r));
+                let value = slots.get(i).copied().flatten().and_then(|k| values.get_mut(k));
+                match (&child.outcome, value, record) {
+                    (Ok(out), Some(value), Some(call)) => {
+                        *value = Some(out.clone());
+                        call.run = Some(child);
+                    }
+                    (Err(failed), _, Some(call)) => {
+                        failures.push((i, failed.clone()));
+                        blocked.push(i);
+                        call.run = Some(child);
+                    }
+                    _ => return run,
+                }
+            }
+            if lost {
+                return run;
+            }
+            // The taken arms' next sub-wave, in source order, in lockstep across the wave's blocks (R-RUN-29, D-192):
+            // without the lines that use a failed or skipped one, which stay `skipped`.
+            work = Vec::new();
+            for &(gate, arm) in &arms {
+                for i in steps(target, gate, arm).into_iter().nth(step).unwrap_or_default() {
+                    let uses = target.bindings.get(i).map(|b| used(&b.args)).unwrap_or_default();
+                    if uses.iter().any(|u| blocked.contains(u)) {
+                        blocked.push(i);
+                    } else {
+                        work.push(Unit::Call(i));
+                    }
+                }
+            }
+            if work.is_empty() {
+                break;
             }
         }
-        if lost {
-            return run;
-        }
-        if let Some((first, others)) = failures.split_first() {
+        // The first failure in source order fails the parent, the others are its notes (D-9, R-RUN-09).
+        failures.sort_by_key(|(i, _)| *i);
+        if let Some(((_, first), others)) = failures.split_first() {
             let mut path = vec![name.to_owned()];
             path.extend(first.path.iter().cloned());
             let mut notes = first.notes.clone();
-            for other in others {
+            for (_, other) in others {
                 notes.extend(other.as_notes(name));
             }
             let failed = Failed {
@@ -664,4 +730,165 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
         Err(_) => run.timing = Timing::default(),
     }
     run
+}
+
+/// What evaluating a wave's or sub-wave's arguments and conditions on the parent's budget gave (R-RUN-17, R-RUN-29).
+struct Opened {
+    /// Each call to start, with its arguments, in source order.
+    starts: Vec<(usize, Vec<Value>)>,
+    /// Each conditional block evaluated, in source order.
+    gates: Vec<GateRun>,
+    /// The parent's own failure, if an argument or condition failed: then nothing of it starts.
+    failed: Option<Diagnostic>,
+    /// What the invocation has spent in all.
+    spent: Spent,
+}
+
+/// Evaluates `work` of `goal`'s invocation, after `spent`, in source order: a call's arguments; a conditional block's
+/// conditions up to the first true one, then its taken arm's first sub-wave's arguments, since that sub-wave starts
+/// with the wave (R-RUN-29). It stops at the first failure. `None` for a bug of ours.
+async fn open(
+    shared: &Arc<Shared>,
+    goal: GoalId,
+    limits: Limits,
+    spent: Spent,
+    inputs: &[Value],
+    values: &[Option<Value>],
+    work: Vec<Unit>,
+) -> Option<Opened> {
+    let shared = Arc::clone(shared);
+    let (inputs, values) = (inputs.to_vec(), values.to_vec());
+    let interrupt = watchdog(&shared);
+    tokio::task::spawn_blocking(move || {
+        let program = &shared.program;
+        let (target, locked) = (program.goals.get(goal.0)?, shared.registry.get(goal)?);
+        let mut out = Opened {
+            starts: Vec::new(),
+            gates: Vec::new(),
+            failed: None,
+            spent,
+        };
+        let budget = |spent: Spent| Budget::new(limits).after(spent).watched(Some(interrupt.clone()));
+        let args = |i: usize, out: &mut Opened| {
+            let (args, total) = velme_interp::call_args(&locked.ir, i, &inputs, &values, budget(out.spent));
+            out.spent = total;
+            match args {
+                Ok(args) => out.starts.push((i, args)),
+                Err(failure) => out.failed = Some(failure.diagnostic(&target.name, target.span)),
+            }
+        };
+        for unit in work {
+            let g = match unit {
+                Unit::Call(i) => {
+                    args(i, &mut out);
+                    if out.failed.is_some() {
+                        break;
+                    }
+                    continue;
+                }
+                Unit::Gate(g) => g,
+            };
+            let block = target.gates.get(g)?;
+            let mut run = GateRun {
+                block: g,
+                form: block.form,
+                conds: Vec::new(),
+                taken: None,
+                not_taken: Vec::new(),
+            };
+            for (k, cond) in block.conds.iter().enumerate() {
+                let (holds, total) = velme_check::condition(&locked.ir, g, k, &inputs, &values, budget(out.spent));
+                out.spent = total;
+                let text = shared
+                    .source
+                    .get(cond.span.start..cond.span.end)
+                    .unwrap_or_default()
+                    .to_owned();
+                match holds {
+                    Ok(holds) => {
+                        run.conds.push((text, Some(holds)));
+                        if holds {
+                            run.taken = Some(k);
+                            break;
+                        }
+                    }
+                    // A value error fails the parent with the condition's own diagnostic (R-CHK-16).
+                    Err(failure) => {
+                        run.conds.push((text, None));
+                        out.failed = Some(failure.diagnostic(&target.name, cond.span));
+                        break;
+                    }
+                }
+            }
+            if out.failed.is_some() {
+                out.gates.push(run);
+                break;
+            }
+            if run.taken.is_none() && block.otherwise {
+                run.taken = Some(block.conds.len());
+            }
+            run.not_taken = lines(target, g)
+                .filter_map(|i| target.bindings.get(i))
+                .filter_map(|b| Some((b, b.arm?.arm)))
+                .filter(|&(_, arm)| Some(arm) != run.taken)
+                .filter_map(|(b, arm)| {
+                    Some(NotTaken {
+                        arm,
+                        binding: b.name.clone(),
+                        goal: program.goals.get(b.callee.0)?.name.clone(),
+                    })
+                })
+                .collect();
+            let taken = run.taken;
+            out.gates.push(run);
+            for i in taken
+                .and_then(|arm| steps(target, g, arm).into_iter().next())
+                .unwrap_or_default()
+            {
+                args(i, &mut out);
+                if out.failed.is_some() {
+                    break;
+                }
+            }
+            if out.failed.is_some() {
+                break;
+            }
+        }
+        Some(out)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The bindings `args` use, as indices into the goal's bindings.
+fn used(args: &[Expr]) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut stack: Vec<&Expr> = args.iter().collect();
+    while let Some(e) = stack.pop() {
+        if let ExprKind::Binding { index } = e.kind {
+            found.push(index);
+        }
+        stack.extend(e.children());
+    }
+    found
+}
+
+/// Drops the records of the bindings `lines` from `run.calls`: lines of arms not taken, which are not calls
+/// (R-RUN-29). `records` maps each binding to its record, and is kept in step.
+fn drop_lines(run: &mut GoalRun, records: &mut [Option<usize>], lines: &[usize]) {
+    if lines.is_empty() {
+        return;
+    }
+    let mut old: Vec<Option<CallRun>> = std::mem::take(&mut run.calls).into_iter().map(Some).collect();
+    for (i, record) in records.iter_mut().enumerate() {
+        let call = record.and_then(|at| old.get_mut(at)).and_then(Option::take);
+        *record = match call {
+            Some(call) if !lines.contains(&i) => {
+                run.calls.push(call);
+                Some(run.calls.len() - 1)
+            }
+            _ => None,
+        };
+    }
 }

@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use velme_builtins::Value;
 use velme_builtins::execution::{Interrupt, Limits, Spent};
+use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic};
-use velme_ir::{CallNode, Goal, Origin, Request, ValidIr, calls, decode_str, encode_value, from_json_str};
+use velme_ir::{CallNode, Goal, Origin, Request, ValidIr, decode_str, encode_value, from_json_str};
 use velme_runtime::{Backend, Wasm, eval_leaf};
 use velme_sema::hir::{GoalId, Program};
 use velme_wasm::backstop_fuel;

@@ -163,7 +163,9 @@ cannot drift apart (D-108).
 **R-CLI-27** A `results[]` entry describes the goal that was asked for. When that goal calls others, the entry may also
 hold `calls[]`: one `{binding, goal, status}` per child call, in source order (D-9), with `status` as above, plus an
 optional `index` for a `for` iteration (0.3). A binding of a gate arm not taken is not a call and has no entry
-(`runtime/30` R-RUN-29); the human output may still print it as "not taken". After a run stopped by a whole-run cap
+(`runtime/30` R-RUN-29); the human output may still print it as "not taken". `binding` is not unique within
+`calls[]`: after a condition's value error every line of the block is a `skipped` call, and arms share their names, so
+an entry is told apart by its position and `goal` (D-192). After a run stopped by a whole-run cap
 (`VL0611`), `calls[]` is omitted, since which calls ran depends on timing (`runtime/30` R-RUN-31). Child results
 and traces are not repeated there; the human output lists the same calls (§3.3). From 0.3, a successful run whose
 goal declares `write` lists each file it saved, `Saved out/paris.txt`, in human output, and `--json` adds them as

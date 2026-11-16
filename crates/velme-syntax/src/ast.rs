@@ -239,13 +239,87 @@ pub struct Number {
 /// `call_block` (§4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CallBlock {
-    /// The bindings, in order.
-    pub bindings: Vec<Binding>,
+    /// The bindings and conditional blocks, in order.
+    pub items: Vec<CallItem>,
     /// The whole block.
     pub span: Span,
 }
 
-/// `binding` (§4). `result` may name only the last one (R-GOAL-23).
+impl CallBlock {
+    /// Every binding, in source order: a conditional block's arms in turn, `otherwise` last.
+    pub fn bindings(&self) -> impl Iterator<Item = &Binding> {
+        self.items.iter().flat_map(|item| {
+            let (single, gate) = match item {
+                CallItem::Binding(b) => (Some(b), None),
+                CallItem::Gate(g) => (None, Some(g)),
+            };
+            single
+                .into_iter()
+                .chain(gate.into_iter().flat_map(|g| g.arms().flat_map(|a| &a.bindings)))
+        })
+    }
+}
+
+/// `call_item` (§4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "item", rename_all = "snake_case")]
+pub enum CallItem {
+    /// `name = Goal(…)`.
+    Binding(Binding),
+    /// A `when` or `choose` block (R-SYN-26).
+    Gate(GateBlock),
+}
+
+/// `when_block` or `choose_block` (§4, R-SYN-26).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GateBlock {
+    /// How it was written.
+    pub form: GateForm,
+    /// The `when` arms, in order: exactly one for a `when` block, at least one for `choose`.
+    pub when: Vec<WhenArm>,
+    /// The `otherwise:` arm, if it has one.
+    pub otherwise: Option<GateArm>,
+    /// The whole block.
+    pub span: Span,
+}
+
+/// Which conditional block a [`GateBlock`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateForm {
+    /// `when c:` with an optional `otherwise:`.
+    When,
+    /// `choose:` holding `when` arms.
+    Choose,
+}
+
+/// `when_arm` (§4): a condition and the bindings it selects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WhenArm {
+    /// The condition, a check expression (`language/13` R-CHK-16).
+    pub condition: Expr,
+    /// Its bindings.
+    pub arm: GateArm,
+}
+
+/// The bindings of one arm (§4 `when_arm`, `otherwise_arm`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GateArm {
+    /// The bindings, in order.
+    pub bindings: Vec<Binding>,
+    /// The whole arm, from `when` or `otherwise`.
+    pub span: Span,
+}
+
+impl GateBlock {
+    /// The arms in source order, `otherwise` last.
+    pub fn arms(&self) -> impl Iterator<Item = &GateArm> {
+        self.when.iter().map(|w| &w.arm).chain(&self.otherwise)
+    }
+}
+
+/// `binding` (§4). `result` may name only the last one, or the last one of every arm of a final conditional block with
+/// an `otherwise` arm (R-GOAL-23, D-192).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Binding {
     /// The bound name, possibly `result`.

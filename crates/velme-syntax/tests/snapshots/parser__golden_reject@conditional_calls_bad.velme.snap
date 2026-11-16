@@ -1,0 +1,87 @@
+---
+source: crates/velme-syntax/tests/parser.rs
+expression: "serde_json::to_string_pretty(&diagnostics_json(&diags)).expect(\"JSON value serializes\")"
+input_file: tests/golden/parser/reject/conditional_calls_bad.velme
+---
+[
+  {
+    "code": "VL0101",
+    "help": "an arm holds only bindings — move the inner block out, or put the choice in a child goal",
+    "message": "Conditional blocks can't go inside a `when` or `otherwise` arm.",
+    "severity": "error",
+    "span": [
+      455,
+      459
+    ]
+  },
+  {
+    "code": "VL0101",
+    "help": "write `when <condition>:` with its bindings first, then `otherwise:` at the same indentation",
+    "message": "`otherwise:` needs a `when` arm right before it.",
+    "severity": "error",
+    "span": [
+      634,
+      643
+    ]
+  },
+  {
+    "code": "VL0101",
+    "help": "write `when <condition>:` with its bindings first, then `otherwise:` at the same indentation",
+    "message": "`otherwise:` needs a `when` arm right before it.",
+    "severity": "error",
+    "span": [
+      738,
+      747
+    ]
+  },
+  {
+    "code": "VL0101",
+    "help": "test a parameter or an earlier binding",
+    "message": "A condition can't use `result`: the goal hasn't made it yet.",
+    "severity": "error",
+    "span": [
+      883,
+      889
+    ]
+  },
+  {
+    "code": "VL0101",
+    "help": "add `otherwise:` binding `result` as well, so the goal has a result whichever arm runs",
+    "message": "`result` needs an `otherwise:` arm that binds it too.",
+    "severity": "error",
+    "span": [
+      951,
+      957
+    ]
+  },
+  {
+    "code": "VL0101",
+    "help": "rename this binding, or make this block the last part of `call:`",
+    "message": "`result` can only name the last binding.",
+    "severity": "error",
+    "span": [
+      1040,
+      1046
+    ]
+  },
+  {
+    "code": "VL0101",
+    "help": null,
+    "message": "I didn't expect `:` here — I was looking for an expression.",
+    "severity": "error",
+    "span": [
+      1180,
+      1181
+    ]
+  },
+  {
+    "code": "VL0101",
+    "help": "rename this binding, or move it to the end of its arm",
+    "message": "`result` can only name the last binding.",
+    "severity": "error",
+    "span": [
+      1278,
+      1284
+    ]
+  }
+]

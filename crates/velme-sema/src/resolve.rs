@@ -314,6 +314,7 @@ fn goal_signature(decl: &ast::GoalDecl, scope: &Scope<'_>, lines: &LineIndex<'_>
         kind: GoalKind::Leaf,
         budget: Budget::SYSTEM,
         bindings: Vec::new(),
+        gates: Vec::new(),
         plan: decl.plan.as_ref().map(|p| p.text.clone()),
         checks: Vec::new(),
         examples: Vec::new(),

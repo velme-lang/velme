@@ -7,7 +7,8 @@ use std::collections::{BTreeSet, HashSet};
 use velme_builtins::limits::MAX_LIST_SIZE;
 use velme_builtins::memory::{list_bytes, value_bytes};
 use velme_builtins::{BUILTINS_VERSION, CATALOG, Number, Value};
-use velme_ir::{Goal, IR_VERSION, Node, ValidIr, from_json_str, to_canonical_string, wired_goal};
+use velme_ir::{Goal, IR_VERSION, Node, ValidIr, from_json_str, to_canonical_string};
+use velme_test_support::wired_goal;
 use velme_test_support::{goal_id, program, read, repo, valid_ir};
 use wasm_encoder::{
     CodeSection, Function, FunctionSection, HeapType, Instruction, MemorySection, MemoryType, TagKind, TagSection,

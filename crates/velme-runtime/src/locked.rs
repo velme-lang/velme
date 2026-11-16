@@ -4,9 +4,10 @@
 use std::fmt;
 
 use velme_builtins::BUILTINS_VERSION;
+use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_ir::{
-    CallNode, Fingerprint, IR_VERSION, Origin, Request, Type, ValidIr, calls, compatibility, contract_key, ir_type,
+    CallNode, Fingerprint, IR_VERSION, Node, Origin, Request, Type, ValidIr, compatibility, contract_key, ir_type,
     signature, to_canonical_string, validate,
 };
 use velme_sema::hir::{self, GoalId, Program};
@@ -139,16 +140,29 @@ fn changes(program: &Program, id: GoalId, goal: &hir::Goal, artifact: &Artifact)
         causes.push(Cause::Output);
     }
     let now = calls(program, id).ok()?;
-    let same_calls = ir.calls.len() == now.len()
-        && ir
-            .calls
+    // Same blocks in the same places, then the same calls in them (R-IR-29).
+    let same_shape = ir.calls.len() == now.len()
+        && ir.calls.iter().zip(&now).all(|pair| match pair {
+            (CallNode::Call(_), CallNode::Call(_)) => true,
+            (CallNode::Gate(a), CallNode::Gate(b)) => {
+                a.form == b.form && a.arm_calls().map(<[_]>::len).eq(b.arm_calls().map(<[_]>::len))
+            }
+            _ => false,
+        });
+    let (built, wanted): (Vec<_>, Vec<_>) = (
+        ir.flat_calls().collect(),
+        now.iter().flat_map(CallNode::calls).collect(),
+    );
+    let same_calls = same_shape
+        && built.len() == wanted.len()
+        && built
             .iter()
-            .zip(&now)
-            .all(|(CallNode::Call(a), CallNode::Call(b))| a.binding == b.binding && a.goal == b.goal);
+            .zip(&wanted)
+            .all(|(a, b)| a.binding == b.binding && a.goal == b.goal);
     if !same_calls {
         causes.push(Cause::Calls);
     } else {
-        for (CallNode::Call(built), CallNode::Call(call)) in ir.calls.iter().zip(&now) {
+        for (built, call) in built.iter().zip(&wanted) {
             let child = Cause::Child {
                 goal: call.goal.clone(),
             };
@@ -157,12 +171,17 @@ fn changes(program: &Program, id: GoalId, goal: &hir::Goal, artifact: &Artifact)
                 causes.push(child);
             }
         }
-        if ir
-            .calls
-            .iter()
-            .zip(&now)
-            .any(|(CallNode::Call(a), CallNode::Call(b))| a.args != b.args)
-        {
+        let conditions = |calls: &[CallNode]| -> Vec<Node> {
+            calls
+                .iter()
+                .filter_map(|node| match node {
+                    CallNode::Gate(gate) => Some(gate.arms.iter().map(|arm| arm.cond.clone())),
+                    CallNode::Call(_) => None,
+                })
+                .flatten()
+                .collect()
+        };
+        if built.iter().zip(&wanted).any(|(a, b)| a.args != b.args) || conditions(&ir.calls) != conditions(&now) {
             causes.push(Cause::Calls);
         }
     }

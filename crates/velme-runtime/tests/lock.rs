@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use velme_builtins::BUILTINS_VERSION;
+use velme_check::calls;
 use velme_diagnostics::{Code, Span};
-use velme_ir::{Fingerprint, IR_VERSION, calls, to_canonical_string};
+use velme_ir::{Fingerprint, IR_VERSION, to_canonical_string};
 use velme_runtime::{
     Artifact, Cause, Entry, EntryError, LOCK_FILE, LoadError, Lock, LockError, LockedGoal, MAX_LOCK_BYTES,
     RecordChange, Store, Versioned, load,

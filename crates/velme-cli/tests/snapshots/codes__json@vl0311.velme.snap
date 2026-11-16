@@ -1,0 +1,29 @@
+---
+source: crates/velme-cli/tests/codes.rs
+assertion_line: 242
+expression: pretty
+input_file: tests/golden/diagnostics/vl0311.velme
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0311",
+      "file": "vl0311.velme",
+      "help": "bind `fee` in this arm too, or in none of the block's arms",
+      "labels": [],
+      "message": "Every choice in this block must make the same values — `fee` is missing from the `otherwise` choice.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 9,
+        "end": 308,
+        "line": 9,
+        "start": 261
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}

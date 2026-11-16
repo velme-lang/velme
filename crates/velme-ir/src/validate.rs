@@ -23,7 +23,8 @@ use crate::limits::{MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_IR_BYTES, MAX_LIST_IT
 use crate::lower::{body_type, domain_entry, ir_type};
 use crate::mapping::{DecodeProblem, decode_value};
 use crate::node::{
-    BinaryOperator, Call, CallNode, Goal, Lambda, LiteralValue, Node, RecordType, ReduceLambda, Type, UnaryOperator,
+    ArmCall, BinaryOperator, Call, CallNode, Gate, GateForm, Goal, Lambda, LiteralValue, Node, RecordType,
+    ReduceLambda, Type, UnaryOperator,
 };
 use crate::{Fingerprint, IR_VERSION, ParseError, from_json_str, to_canonical_string};
 
@@ -59,11 +60,11 @@ impl ValidIr {
         &self.0
     }
 
-    /// The arguments of the goal's `index`th call, one expression per parameter of the callee, for a back end to
-    /// evaluate before it runs the callee; empty if there is no such call. They were validated with the rest of the
-    /// goal (R-IR-09) and equal the compiler's (R-IR-16).
+    /// The arguments of the goal's `index`th call in [`Goal::flat_calls`] order, one expression per parameter of the
+    /// callee, for a back end to evaluate before it runs the callee; empty if there is no such call. They were
+    /// validated with the rest of the goal (R-IR-09) and equal the compiler's (R-IR-16).
     pub fn call_args(&self, index: usize) -> Vec<Trusted<'_>> {
-        let Some(CallNode::Call(call)) = self.0.calls.get(index) else {
+        let Some(call) = self.0.flat_calls().nth(index) else {
             return Vec::new();
         };
         call.args
@@ -73,6 +74,25 @@ impl ValidIr {
                 types: &self.0.types,
             })
             .collect()
+    }
+
+    /// The condition of `when` arm `arm` of the goal's `gate`th gate block, for `velme-runtime` to evaluate through
+    /// `velme-check` (`compiler/21` R-IR-29); `None` if there is no such arm. It was validated with the rest of the
+    /// goal and equals the compiler's (R-IR-16).
+    pub fn condition(&self, gate: usize, arm: usize) -> Option<Trusted<'_>> {
+        let gate = self
+            .0
+            .calls
+            .iter()
+            .filter_map(|node| match node {
+                CallNode::Gate(gate) => Some(gate),
+                CallNode::Call(_) => None,
+            })
+            .nth(gate)?;
+        Some(Trusted {
+            node: &gate.arms.get(arm)?.cond,
+            types: &self.0.types,
+        })
     }
 
     /// The goal's body, for a back end to evaluate.
@@ -182,9 +202,10 @@ impl<'p> CheckScope<'p> {
             v.compiler_names = true;
             v.placeholders = true;
             let result = Keyword::Result.as_str();
-            // A wired goal's `result` binding is its output.
-            for binding in target.bindings.iter().filter(|b| b.name != result) {
-                v.scope.push((&binding.name, binding.ty.clone()));
+            // A wired goal's `result` binding is its output; a conditional block's name has the block's type.
+            for (i, binding) in target.names().filter(|(_, b)| b.name != result) {
+                let ty = target.name_type(i).cloned().unwrap_or(HirType::Error);
+                v.scope.push((&binding.name, ty));
             }
             v.scope.push((result, target.output.clone()));
             let ty = v.expr(&holder.body, 1, 0);
@@ -737,7 +758,8 @@ impl<'a> Validator<'a> {
         let callees = self
             .calls
             .iter()
-            .filter_map(|CallNode::Call(call)| self.program.goals.iter().find(|g| g.name == call.goal));
+            .flat_map(CallNode::calls)
+            .filter_map(|call| self.program.goals.iter().find(|g| g.name == call.goal));
         let roots = [target]
             .into_iter()
             .chain(callees)
@@ -879,63 +901,170 @@ impl<'a> Validator<'a> {
         self.path.pop();
     }
 
-    /// The call section: each call's goal, arguments and binding (R-IR-09).
+    /// The call section: each call's goal, arguments and binding (R-IR-09), and each gate block's conditions and arms
+    /// (R-IR-29).
     fn calls(&mut self) {
         let goal = self.goal;
         self.compiler_names = self.origin == Origin::Candidate;
         self.path.push("calls".to_owned());
-        for (i, CallNode::Call(call)) in goal.calls.iter().enumerate() {
+        for (i, node) in goal.calls.iter().enumerate() {
             self.path.push(i.to_string());
-            self.count(1);
-            let callee = self.program.goals.iter().find(|g| g.name == call.goal);
-            if let Some(callee) = callee {
-                self.listed(call, callee);
-            } else {
-                let help = did_you_mean(&call.goal, self.program.goals.iter().map(|g| g.name.as_str()));
-                let rule = format!("it calls a goal `{}` that the program doesn't have", call.goal);
-                self.find_at(&["goal"], Stage::Names, "names-4", rule, help);
-            }
-            self.path.push("args".to_owned());
-            let args: Vec<HirType> = call
-                .args
-                .iter()
-                .enumerate()
-                .map(|(j, arg)| self.child(&j.to_string(), arg, 2, 0))
-                .collect();
-            self.path.pop();
-            if let Some(callee) = callee {
-                if args.len() != callee.params.len() {
-                    let rule = format!(
-                        "the call `{}` gives `{}` {} inputs, but it takes {}",
-                        call.binding,
-                        callee.name,
-                        args.len(),
-                        callee.params.len()
-                    );
-                    self.find_at(&["args"], Stage::Types, "types-6", rule, None);
+            match node {
+                CallNode::Call(call) => {
+                    let ty = self.call(call);
+                    self.path.push("binding".to_owned());
+                    self.bind(&call.binding, ty);
+                    self.path.pop();
                 }
-                for (j, (arg, param)) in args.iter().zip(&callee.params).enumerate() {
-                    if !compat(arg, &param.ty) {
-                        let rule = format!(
-                            "the call `{}` gives `{}` {} for `{}`, which needs {}",
-                            call.binding,
-                            callee.name,
-                            self.name(arg),
-                            param.name,
-                            self.name(&param.ty)
-                        );
-                        self.find_at(&["args", &j.to_string()], Stage::Types, "types-7", rule, None);
-                    }
-                }
+                CallNode::Gate(gate) => self.gate(gate),
             }
-            let ty = callee.map_or(HirType::Error, |c| c.output.clone());
-            self.path.push("binding".to_owned());
-            self.bind(&call.binding, ty);
-            self.path.pop();
             self.path.pop();
         }
         self.path.pop();
         self.compiler_names = false;
+    }
+
+    /// One call's goal and arguments; its binding's type, the callee's output.
+    fn call(&mut self, call: &'a Call) -> HirType {
+        self.count(1);
+        let callee = self.program.goals.iter().find(|g| g.name == call.goal);
+        if let Some(callee) = callee {
+            self.listed(call, callee);
+        } else {
+            let help = did_you_mean(&call.goal, self.program.goals.iter().map(|g| g.name.as_str()));
+            let rule = format!("it calls a goal `{}` that the program doesn't have", call.goal);
+            self.find_at(&["goal"], Stage::Names, "names-4", rule, help);
+        }
+        self.path.push("args".to_owned());
+        let args: Vec<HirType> = call
+            .args
+            .iter()
+            .enumerate()
+            .map(|(j, arg)| self.child(&j.to_string(), arg, 2, 0))
+            .collect();
+        self.path.pop();
+        if let Some(callee) = callee {
+            if args.len() != callee.params.len() {
+                let rule = format!(
+                    "the call `{}` gives `{}` {} inputs, but it takes {}",
+                    call.binding,
+                    callee.name,
+                    args.len(),
+                    callee.params.len()
+                );
+                self.find_at(&["args"], Stage::Types, "types-6", rule, None);
+            }
+            for (j, (arg, param)) in args.iter().zip(&callee.params).enumerate() {
+                if !compat(arg, &param.ty) {
+                    let rule = format!(
+                        "the call `{}` gives `{}` {} for `{}`, which needs {}",
+                        call.binding,
+                        callee.name,
+                        self.name(arg),
+                        param.name,
+                        self.name(&param.ty)
+                    );
+                    self.find_at(&["args", &j.to_string()], Stage::Types, "types-7", rule, None);
+                }
+            }
+        }
+        callee.map_or(HirType::Error, |c| c.output.clone())
+    }
+
+    /// A gate block (R-IR-29): each condition a `Boolean` over the names before it, with velme-check's placeholder
+    /// defaults (R-CHK-11); each arm's calls over those names and the arm's earlier ones, a narrowed argument's
+    /// `unwrap_or` default a placeholder too (`velme_ir::placeholder`, D-192); then the names its first arm
+    /// binds, each the join of the arms' types, optional without an `otherwise` arm (`language/12` R-GOAL-28).
+    fn gate(&mut self, gate: &'a Gate) {
+        self.count(1);
+        self.gate_shape(gate);
+        let before = self.scope.len();
+        let placeholders = std::mem::replace(&mut self.placeholders, true);
+        for (k, arm) in gate.arms.iter().enumerate() {
+            self.path.extend(["arms".to_owned(), k.to_string()]);
+            let ty = self.expected_child("cond", &arm.cond, 2, 0, Some(HirType::Boolean));
+            if !compat(&ty, &HirType::Boolean) {
+                let rule = format!("its condition is {}, not Boolean", self.name(&ty));
+                self.find_at(&["cond"], Stage::Types, "types-8", rule, None);
+            }
+            self.path.truncate(self.path.len().saturating_sub(2));
+        }
+        let mut arms: Vec<Vec<(&'a str, HirType)>> = Vec::new();
+        for (k, calls) in gate.arm_calls().enumerate() {
+            let at: Vec<String> = match gate.arms.get(k) {
+                Some(_) => vec!["arms".to_owned(), k.to_string(), "calls".to_owned()],
+                None => vec!["otherwise".to_owned()],
+            };
+            let depth = self.path.len();
+            self.path.extend(at);
+            for (j, call) in calls.iter().enumerate() {
+                self.path.push(j.to_string());
+                let ty = self.call(call.call());
+                self.path.push("binding".to_owned());
+                self.bind(&call.call().binding, ty);
+                self.path.truncate(self.path.len().saturating_sub(2));
+            }
+            self.path.truncate(depth);
+            arms.push(self.scope.drain(before..).collect());
+        }
+        self.placeholders = placeholders;
+        let Some((first, others)) = arms.split_first() else {
+            return;
+        };
+        for (name, ty) in first {
+            let joined = others.iter().try_fold(ty.clone(), |joined, arm| {
+                let (_, ty) = arm.iter().find(|(n, _)| n == name)?;
+                join(&joined, ty)
+            });
+            let joined = match joined {
+                Some(ty) if gate.otherwise.is_none() && !matches!(ty, HirType::Optional(_)) => {
+                    HirType::Optional(Box::new(ty))
+                }
+                Some(ty) => ty,
+                None => {
+                    let rule = format!("its arms don't all bind `{name}` to one type of value");
+                    self.find(Stage::Types, "types-9", rule);
+                    HirType::Error
+                }
+            };
+            self.bind(name, joined);
+        }
+    }
+
+    /// A gate block's shape (R-IR-29, D-192): one `when` arm for `when`, at least one for `choose`; at least one call in
+    /// each arm and in `otherwise`; every arm binding the same names. Stage 6 would catch each against the compiler's
+    /// `calls` too, but a tampered artifact is told what is wrong with it.
+    fn gate_shape(&mut self, gate: &Gate) {
+        let arms = gate.arms.len();
+        let rule = match gate.form {
+            GateForm::When if arms != 1 => Some(format!("it is a `when` block with {arms} `when` arms; it has one")),
+            GateForm::Choose if arms == 0 => Some("it is a `choose` block with no `when` arm".to_owned()),
+            _ => None,
+        };
+        if let Some(rule) = rule {
+            self.find_at(&["arms"], Stage::Structure, "structure-7", rule, None);
+        }
+        let at = |k: usize| match gate.arms.get(k) {
+            Some(_) => vec!["arms".to_owned(), k.to_string(), "calls".to_owned()],
+            None => vec!["otherwise".to_owned()],
+        };
+        fn names(calls: &[ArmCall]) -> Vec<&str> {
+            let mut names: Vec<&str> = calls.iter().map(|c| c.call().binding.as_str()).collect();
+            names.sort_unstable();
+            names
+        }
+        let first = gate.arm_calls().next().map(names);
+        for (k, calls) in gate.arm_calls().enumerate() {
+            let at = at(k);
+            let at: Vec<&str> = at.iter().map(String::as_str).collect();
+            if calls.is_empty() {
+                let rule = "one of its arms makes no call".to_owned();
+                self.find_at(&at, Stage::Structure, "structure-7", rule, None);
+            } else if first.as_ref().is_some_and(|first| *first != names(calls)) {
+                let rule = "its arms don't all bind the same names".to_owned();
+                self.find_at(&at, Stage::Structure, "structure-7", rule, None);
+            }
+        }
     }
 
     /// R-IR-01: `types` lists every record type in the signature of a called goal, as it does for the goal's own.
@@ -961,11 +1090,20 @@ impl<'a> Validator<'a> {
         }
     }
 
-    /// Stage 6 (R-IR-16): `calls` equal the compiler's, call for call.
+    /// Stage 6 (R-IR-16): `calls` equal the compiler's, call for call and gate block for gate block, conditions
+    /// and arms included (R-IR-29).
     fn call_graph(&mut self, expected: &[CallNode]) {
         let found = &self.goal.calls;
         self.path.clear();
         self.path.push("calls".to_owned());
+        let what = |node: &CallNode| match node {
+            CallNode::Call(call) => format!("the call `{}`", call.binding),
+            CallNode::Gate(gate) => format!(
+                "a `{}` block binding {}",
+                gate.form.as_str(),
+                node.names().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
+            ),
+        };
         for i in 0..found.len().max(expected.len()) {
             let (rule, at) = match (found.get(i), expected.get(i)) {
                 (Some(a), Some(b)) if a == b => continue,
@@ -976,21 +1114,22 @@ impl<'a> Validator<'a> {
                     ),
                     Some(i),
                 ),
-                (Some(CallNode::Call(a)), Some(CallNode::Call(b))) => (
+                (Some(a @ CallNode::Gate(_)), Some(CallNode::Gate(_))) => (
                     format!(
-                        "it has the call `{}` where the goal's `call` block has `{}`",
-                        a.binding, b.binding
+                        "{} differs from the one in the goal's `call` block, in a condition or an arm",
+                        what(a)
                     ),
                     Some(i),
                 ),
-                (Some(CallNode::Call(a)), None) => (
-                    format!("it has a call `{}` that the goal's `call` block doesn't", a.binding),
+                (Some(a), Some(b)) => (
+                    format!("it has {} where the goal's `call` block has {}", what(a), what(b)),
                     Some(i),
                 ),
-                (None, Some(CallNode::Call(b))) => (
-                    format!("it leaves out the call `{}` of the goal's `call` block", b.binding),
-                    None,
+                (Some(a), None) => (
+                    format!("it has {} that the goal's `call` block doesn't", what(a)),
+                    Some(i),
                 ),
+                (None, Some(b)) => (format!("it leaves out {} of the goal's `call` block", what(b)), None),
                 (None, None) => continue,
             };
             match at {
@@ -2014,8 +2153,9 @@ fn infer_types(body: &Node, request: &Request<'_>) -> Inference {
             Vec::new(),
         );
         validator.compiler_names = true;
-        for binding in &target.bindings {
-            validator.scope.push((&binding.name, binding.ty.clone()));
+        for (i, binding) in target.names() {
+            let ty = target.name_type(i).cloned().unwrap_or(HirType::Error);
+            validator.scope.push((&binding.name, ty));
         }
         validator.expected = Some(target.output.clone());
         validator.inference = Some(Inference::default());

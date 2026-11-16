@@ -30,7 +30,8 @@ pub use lock::{Entry, LOCK_FILE, LOCK_VERSION, Lock, LockError, MAX_LOCK_BYTES};
 pub use locked::{Cause, EntryError, LockedGoal, RecordChange, Versioned, load};
 pub use registry::Registry;
 pub use sched::{
-    CallRun, CallStatus, CheckRun, Failed, GoalRun, Options, Timing, run_goal, run_goal_peak, run_goal_unchecked,
+    CallRun, CallStatus, CheckRun, Failed, GateRun, GoalRun, NotTaken, Options, Timing, run_goal, run_goal_peak,
+    run_goal_unchecked,
 };
 pub use store::{ARTIFACTS_DIR, GC_MIN_AGE, LoadError, MAX_ARTIFACT_BYTES, Store, StoreError, TMP_DIR, VELME_DIR};
 pub use synth_log::SYNTH_LOG_FILE;

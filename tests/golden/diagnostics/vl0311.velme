@@ -1,0 +1,17 @@
+# The arms of one `when` block bind different names is VL0311 (R-GOAL-28).
+language: velme/0.3
+
+goal Pay(member: Boolean, total: Number) -> Number:
+    call:
+        when member:
+            price = MemberPrice(total)
+            fee = ListPrice(total)
+        otherwise:
+            price = ListPrice(total)
+    plan: "Pay the price."
+
+goal MemberPrice(total: Number) -> Number:
+    plan: "Take ten percent off the total."
+
+goal ListPrice(total: Number) -> Number:
+    plan: "Give the total."

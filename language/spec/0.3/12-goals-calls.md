@@ -77,8 +77,8 @@ cannot cause a call.
 **R-GOAL-12** A binding's type is the callee's output type. A binding named `result` makes the goal **wired**; its type
 must be assignable to the goal's output (`VL0204`).
 
-**R-GOAL-23** `result` may only name the **last** binding of a `call` block (D-62), or a binding in every arm of a
-final conditional block that has an `otherwise` arm (R-GOAL-28). Naming an earlier binding `result`,
+**R-GOAL-23** `result` may only name the **last** binding of a `call` block (D-62), or the last binding of every arm
+of a final conditional block that has an `otherwise` arm (R-GOAL-28, D-192). Naming an earlier binding `result`,
 or using `result` as a call argument (it cannot yet refer to anything), is `VL0101` ("`result` can only name the last
 binding") — a plain syntax error, not `VL0104` (`language/10` R-SYN-05). `result` bound in an arm of a block with no
 `otherwise` arm is `VL0101` too ("`result` needs an `otherwise:` arm that binds it too"), and so is `result` in a
@@ -146,11 +146,12 @@ true, exactly as R-TYP-22 narrows the `then` branch of `if c then …` (argument
 by its own condition only, never by the earlier conditions being false, and nothing is narrowed in an `otherwise` arm.
 
 **R-GOAL-28** Every arm of one block binds the same names (`VL0311 BranchMismatch`, naming the missing name and the
-arm). A name's type is the join of its arms' types (D-163); without an `otherwise` arm it is `T?`, or `T` itself when
+arm). A name's type is the join of its arms' types (D-163); arms whose types have no join are `VL0204`, naming the
+name and the arms (D-192); without an `otherwise` arm it is `T?`, or `T` itself when
 `T` is already optional (so `nothing` then means either "no arm taken" or "the child returned nothing"), and passing
 it where a non-optional type is expected is `VL0204`, with help suggesting `otherwise:`. An arm holds bindings or `for` bindings; blocks don't
-nest. `result` may be bound in every arm of the final block when that block has an `otherwise` arm, which makes a
-wired conditional goal (an exception to R-GOAL-23's "last binding"); without an `otherwise` arm, binding `result` is
+nest. `result` may be bound in every arm of the final block, as each arm's last line, when that block has an
+`otherwise` arm, which makes a wired conditional goal (an exception to R-GOAL-23's "last binding"); without an `otherwise` arm, binding `result` is
 `VL0101` (R-GOAL-23). A goal's subtree with no `for` is checked statically by `velme check` (each gate block's most
 expensive arm); one with a `for` is metered at run time (§6).
 
@@ -489,7 +490,7 @@ threshold make them verified. When `VL0407` asks a question, an example like the
 | AC-GOAL-26 | For the `language/10` R-SYN-26 example run with `total` = 600, `choose` runs `BigGift` only and `SmallGift` has no `call` event and is listed in the `gate` entry's `not_taken`; with `total` = 50, `gift` is `nothing` (R-GOAL-27). |
 | AC-GOAL-27 | A goal whose final `when` block binds `result` in both its arm and its `otherwise` arm is wired and makes no LLM request (R-GOAL-28). |
 | AC-GOAL-28 | For the R-SYN-26 example, `total` is wave 1, both conditional blocks are wave 2 and `result` is wave 3 (R-GOAL-14). |
-| AC-GOAL-29 | In a goal whose subtree has no `for`, a goal whose `when` arm makes 3 calls and whose `otherwise` arm makes 1 counts 4 invocations (itself and the 3); `budget calls=3` on it yields `VL0605` at `velme check`, and `budget calls=4` passes (§6, R-GOAL-28). |
+| AC-GOAL-29 | In a goal whose subtree has no `for`, a goal whose `when` arm calls a wired goal that makes 2 calls and whose `otherwise` arm calls a leaf counts 4 invocations (itself, the wired goal and its 2); `budget calls=3` on it yields `VL0605` at `velme check`, and `budget calls=4` passes (§6, R-GOAL-28). |
 | AC-GOAL-30 | `velme explain` renders a conditional block as "When …: / Otherwise:" and `reports = for c in cities: CityReport(c)` as "For each c in cities: …" (R-GOAL-16). |
 | AC-GOAL-31 | `reports = for c in cities: CityReport(c)` has type `List<Report>` for `CityReport(…) -> Report`, holds the results in list order, and makes no call for `cities` = `[]` (R-GOAL-30). |
 | AC-GOAL-32 | `for player in players: Score(player)` in a goal with a parameter named `player` yields `VL0306` (R-GOAL-29). |

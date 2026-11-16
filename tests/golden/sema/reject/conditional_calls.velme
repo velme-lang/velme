@@ -1,0 +1,63 @@
+# Conditional calls (language/12 §4.1): a condition that isn't Boolean (VL0204), arms that bind different names
+# (VL0311), a name with no `otherwise` passed where a value is needed (VL0204), an `otherwise` arm that isn't
+# narrowed, a field of an optional in a condition (VL0207), and an arm's name used before its line (VL0305).
+language: velme/0.3
+
+type Coupon:
+    valid: Boolean
+
+type Order:
+    total: Number
+    member: Boolean
+    coupon: Coupon?
+
+goal Half(x: Number) -> Number:
+    plan: "Halve x."
+
+goal Redeem(coupon: Coupon) -> Number:
+    plan: "Give the coupon's discount."
+
+goal NotBoolean(order: Order) -> Number:
+    call:
+        when order.total:
+            a = Half(order.total)
+    plan: "p"
+
+goal Mismatch(order: Order) -> Number:
+    call:
+        when order.member:
+            price = Half(order.total)
+        otherwise:
+            cost = Half(order.total)
+    plan: "p"
+
+goal Open(order: Order) -> Number:
+    call:
+        when order.member:
+            price = Half(order.total)
+        next = Half(price)
+    plan: "p"
+
+goal NotNarrowed(order: Order) -> Number:
+    call:
+        when order.coupon is not empty:
+            c = Redeem(order.coupon)
+        otherwise:
+            c = Redeem(order.coupon)
+    plan: "p"
+
+goal OptionalField(order: Order) -> Number:
+    call:
+        when order.coupon.valid:
+            c = Half(order.total)
+    plan: "p"
+
+goal Later(order: Order) -> Number:
+    call:
+        when order.member:
+            a = Half(b)
+            b = Half(order.total)
+        otherwise:
+            b = Half(order.total)
+            a = Half(b)
+    plan: "p"

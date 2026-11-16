@@ -13,10 +13,10 @@ use velme_diagnostics::{Code, Diagnostic, Span, closest};
 
 use crate::BuiltinType;
 use crate::ast::{
-    Arg, BaseType, BinaryOp, Binding, Budget, BudgetItem, CallArg, CallBlock, CheckBlock, Decl, DomainDecl, DomainRule,
-    Example, ExamplesBlock, Expr, ExprKind, FailedDecl, Field, FieldValue, GoalDecl, Header, Ident, Literal,
-    LiteralKind, Number, Param, Path, Plan, PlanForm, Program, Quantifier, TypeDecl, TypeExpr, UnaryOp, UnitLit,
-    Version,
+    Arg, BaseType, BinaryOp, Binding, Budget, BudgetItem, CallArg, CallBlock, CallItem, CheckBlock, Decl, DomainDecl,
+    DomainRule, Example, ExamplesBlock, Expr, ExprKind, FailedDecl, Field, FieldValue, GateArm, GateBlock, GateForm,
+    GoalDecl, Header, Ident, Literal, LiteralKind, Number, Param, Path, Plan, PlanForm, Program, Quantifier, TypeDecl,
+    TypeExpr, UnaryOp, UnitLit, Version, WhenArm,
 };
 use crate::token::{Punct, Token, TokenKind as Tok};
 use crate::{Keyword, LANGUAGE_VERSION, SourceFile, lex};
@@ -487,7 +487,7 @@ fn lint_names(decl: &Decl, diags: &mut Vec<Diagnostic>) {
             for param in &goal.params {
                 lint_snake(&param.name, "parameter", diags);
             }
-            for binding in goal.call.iter().flat_map(|c| &c.bindings) {
+            for binding in goal.call.iter().flat_map(|c| c.bindings()) {
                 lint_snake(&binding.name, "binding", diags);
             }
         }
@@ -1001,20 +1001,170 @@ fn call_block<'t, I: TokenInput<'t>>() -> impl Parser<'t, I, CallBlock, Extra<'t
             span: sp(e.span()),
         })
         .then_ignore(newline());
-    keyword_block(Keyword::Call, binding).validate(|bindings: Vec<Binding>, e, emitter| {
-        let early = bindings.iter().rev().skip(1);
-        for binding in early.filter(|b| b.name.name == Keyword::Result.as_str()) {
+    // A `when`, `choose` or `otherwise` line where the grammar has none: read with what is indented under it, so the
+    // message names the rule rather than the token (R-SYN-26).
+    let stray = |words: &'static [Keyword], message: &'static str, help: &'static str| {
+        any()
+            .filter(move |t: &Tok| matches!(t, Tok::Keyword(k) if words.contains(k)))
+            .map_with(|_, e| e.span())
+            .then_ignore(skip_lines())
+            .validate(move |at: SimpleSpan, _, emitter| {
+                emitter.emit(custom(at, message, help));
+            })
+    };
+    let nested = stray(
+        &[Keyword::When, Keyword::Choose, Keyword::Otherwise],
+        "Conditional blocks can't go inside a `when` or `otherwise` arm.",
+        "an arm holds only bindings — move the inner block out, or put the choice in a child goal",
+    );
+    let arm_body = indented(choice((binding.clone().map(Some), nested.map(|()| None))))
+        .map(|lines: Vec<Option<Binding>>| lines.into_iter().flatten().collect::<Vec<_>>());
+    let condition = expr().validate(|condition: Expr, _, emitter| {
+        if let Some(at) = first_result(&condition) {
             emitter.emit(custom(
-                simple(binding.name.span),
-                "`result` can only name the last binding.",
-                "rename this binding, or move it to the end of `call:`",
+                simple(at),
+                "A condition can't use `result`: the goal hasn't made it yet.",
+                "test a parameter or an earlier binding",
             ));
         }
-        CallBlock {
+        condition
+    });
+    let when_arm = kw(Keyword::When)
+        .ignore_then(condition)
+        .then_ignore(punct(Punct::Colon))
+        .then_ignore(newline())
+        .then(arm_body.clone())
+        .map_with(|(condition, bindings), e| WhenArm {
+            condition,
+            arm: GateArm {
+                bindings,
+                span: sp(e.span()),
+            },
+        });
+    let otherwise_arm = kw(Keyword::Otherwise)
+        .ignore_then(punct(Punct::Colon))
+        .ignore_then(newline())
+        .ignore_then(arm_body)
+        .map_with(|bindings, e| GateArm {
             bindings,
+            span: sp(e.span()),
+        });
+    let when_block = when_arm
+        .clone()
+        .then(otherwise_arm.clone().or_not())
+        .map_with(|(arm, otherwise), e| GateBlock {
+            form: GateForm::When,
+            when: vec![arm],
+            otherwise,
+            span: sp(e.span()),
+        });
+    // `choose:` holds `when` arms and at most one `otherwise:`, last; anything else in it is reported, not parsed.
+    let choose_line = choice((
+        when_arm.map(|arm| Some(Ok(arm))),
+        otherwise_arm.map_with(|arm, e| Some(Err((arm, e.span())))),
+        stray(
+            &[Keyword::Choose],
+            "Conditional blocks can't go inside a `choose` block.",
+            "a `choose:` block holds only `when` arms and an optional `otherwise:` arm",
+        )
+        .map(|()| None),
+    ));
+    let choose_block = kw(Keyword::Choose)
+        .ignore_then(punct(Punct::Colon))
+        .ignore_then(newline())
+        .ignore_then(indented(choose_line))
+        .validate(
+            |lines: Vec<Option<Result<WhenArm, (GateArm, SimpleSpan)>>>, e, emitter| {
+                let mut block = GateBlock {
+                    form: GateForm::Choose,
+                    when: Vec::new(),
+                    otherwise: None,
+                    span: sp(e.span()),
+                };
+                for line in lines.into_iter().flatten() {
+                    match line {
+                        Ok(arm) if block.otherwise.is_none() => block.when.push(arm),
+                        Ok(arm) => emitter.emit(custom(
+                            simple(arm.arm.span),
+                            "A `when` arm can't come after `otherwise:`.",
+                            "`otherwise:` is the last arm of a `choose` block",
+                        )),
+                        Err((_, at)) if block.when.is_empty() || block.otherwise.is_some() => {
+                            let word = SimpleSpan::from(at.start..at.start + Keyword::Otherwise.as_str().len());
+                            emitter.emit(custom(word, OTHERWISE_ALONE, OTHERWISE_HELP));
+                        }
+                        Err((arm, _)) => block.otherwise = Some(arm),
+                    }
+                }
+                block
+            },
+        );
+    let item = choice((
+        binding.map(|b| Some(CallItem::Binding(b))),
+        when_block.map(|g| Some(CallItem::Gate(g))),
+        choose_block.map(|g| Some(CallItem::Gate(g))),
+        stray(&[Keyword::Otherwise], OTHERWISE_ALONE, OTHERWISE_HELP).map(|()| None),
+    ));
+    keyword_block(Keyword::Call, item).validate(|items: Vec<Option<CallItem>>, e, emitter| {
+        let items: Vec<CallItem> = items.into_iter().flatten().collect();
+        check_result_placement(&items, emitter);
+        CallBlock {
+            items,
             span: sp(e.span()),
         }
     })
+}
+
+const OTHERWISE_ALONE: &str = "`otherwise:` needs a `when` arm right before it.";
+const OTHERWISE_HELP: &str =
+    "write `when <condition>:` with its bindings first, then `otherwise:` at the same indentation";
+
+/// Where `result` may be bound (R-GOAL-23): the last binding of the block, or a binding in an arm of a final
+/// conditional block that has an `otherwise` arm (R-GOAL-28).
+fn check_result_placement(items: &[CallItem], emitter: &mut chumsky::input::Emitter<Error<'_>>) {
+    let is_result = |b: &&Binding| b.name.name == Keyword::Result.as_str();
+    for (i, item) in items.iter().enumerate() {
+        let last = i + 1 == items.len();
+        match item {
+            CallItem::Binding(b) if !last && is_result(&b) => emitter.emit(custom(
+                simple(b.name.span),
+                "`result` can only name the last binding.",
+                "rename this binding, or move it to the end of `call:`",
+            )),
+            CallItem::Binding(_) => {}
+            // Once per block: every arm binds the same names, so a second `result` says nothing new.
+            CallItem::Gate(gate) => {
+                // In an arm too, `result` is the last line: one after it would run for nothing (D-192).
+                for arm in gate.arms() {
+                    let before_last = arm.bindings.len().saturating_sub(1);
+                    if let Some(b) = arm.bindings.iter().take(before_last).find(is_result) {
+                        emitter.emit(custom(
+                            simple(b.name.span),
+                            "`result` can only name the last binding.",
+                            "rename this binding, or move it to the end of its arm",
+                        ));
+                    }
+                }
+                let Some(b) = gate.arms().flat_map(|a| &a.bindings).find(is_result) else {
+                    continue;
+                };
+                let (message, help) = if gate.otherwise.is_none() {
+                    (
+                        "`result` needs an `otherwise:` arm that binds it too.",
+                        "add `otherwise:` binding `result` as well, so the goal has a result whichever arm runs",
+                    )
+                } else if !last {
+                    (
+                        "`result` can only name the last binding.",
+                        "rename this binding, or make this block the last part of `call:`",
+                    )
+                } else {
+                    continue;
+                };
+                emitter.emit(custom(simple(b.name.span), message, help));
+            }
+        }
+    }
 }
 
 /// Where `result` first appears in `e`, if it does (R-GOAL-23).

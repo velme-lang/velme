@@ -152,7 +152,7 @@ struct Lowering<'p> {
     /// The goal of a check or example; `None` for a domain condition, which names none of a goal's names (R-CHK-13).
     goal: Option<&'p Goal>,
     /// The quantifier variables in scope, outermost first, with their declared types.
-    vars: Vec<(&'p str, Type)>,
+    vars: Vec<(String, Type)>,
     /// Lambda parameters made for projections so far.
     projections: usize,
 }
@@ -186,7 +186,7 @@ impl<'p> Lowering<'p> {
             ),
             ExprKind::Binding { index } => Tree::leaf(span, local(&self.goal?.bindings.get(*index)?.name)),
             ExprKind::Result => Tree::leaf(span, local(result_local())),
-            ExprKind::Var { depth } => Tree::leaf(span, local(self.vars.get(*depth)?.0)),
+            ExprKind::Var { depth } => Tree::leaf(span, local(&self.vars.get(*depth)?.0)),
             ExprKind::Builtin { name, args } => {
                 let (args, spans) = split(self.exprs(args)?);
                 let node = Node::Builtin {
@@ -311,7 +311,7 @@ impl<'p> Lowering<'p> {
             }
             ExprKind::Quantified {
                 quantifier,
-                var,
+                var: _,
                 collection,
                 body,
             } => {
@@ -319,12 +319,15 @@ impl<'p> Lowering<'p> {
                     return None;
                 };
                 let list = self.expr(collection)?;
-                self.vars.push((var, (**element).clone()));
+                // Named by nesting depth, a name no source can write, so a lowered condition stored in `calls` doesn't
+                // change when only the variable's name does, as `contract_key` doesn't (`compiler/21` R-IR-29, D-192).
+                let param = format!("#q{}", self.vars.len());
+                self.vars.push((param.clone(), (**element).clone()));
                 let body = self.expr(body);
                 self.vars.pop();
                 let body = body?;
                 let func = Lambda {
-                    param: var.clone(),
+                    param,
                     body: Box::new(body.node),
                 };
                 let items = Box::new(list.node);
@@ -336,7 +339,10 @@ impl<'p> Lowering<'p> {
             }
         };
         if matches!(self.declared(e)?, Some(Type::Optional(_))) && !matches!(e.ty, Type::Optional(_)) {
-            let default = literal(body_type(self.program, &e.ty)?, zero(self.program, &e.ty)?);
+            let default = literal(
+                body_type(self.program, &e.ty)?,
+                velme_ir::placeholder(self.program, &e.ty)?,
+            );
             let node = Node::Narrow {
                 of: Box::new(tree.node),
                 default: Box::new(default),
@@ -350,7 +356,8 @@ impl<'p> Lowering<'p> {
     fn declared(&self, e: &Expr) -> Option<Option<Type>> {
         Some(Some(match &e.kind {
             ExprKind::Input { index } => self.goal?.params.get(*index)?.ty.clone(),
-            ExprKind::Binding { index } => self.goal?.bindings.get(*index)?.ty.clone(),
+            // A block's name has its block's type (R-GOAL-28), not its line's callee's output.
+            ExprKind::Binding { index } => self.goal?.name_type(*index)?.clone(),
             ExprKind::Result => self.goal?.output.clone(),
             ExprKind::Var { depth } => self.vars.get(*depth)?.1.clone(),
             ExprKind::Field { base, field } => self.field(&base.ty, *field)?.1,
@@ -415,26 +422,4 @@ fn number(text: &str) -> Option<Json> {
         trimmed.to_owned()
     };
     serde_json::from_str(&format!("{sign}{digits}")).ok()
-}
-
-/// Some value of `ty`, as the JSON of a literal: the never-evaluated default of a narrowing `unwrap_or`. Records are
-/// never recursive (R-TYP-18), so this ends.
-fn zero(program: &Program, ty: &Type) -> Option<Json> {
-    Some(match ty {
-        Type::Number => Json::from(0),
-        Type::Text => Json::String(String::new()),
-        Type::Boolean => Json::Bool(false),
-        Type::Nothing | Type::Optional(_) => Json::Null,
-        Type::List(_) => Json::Array(Vec::new()),
-        Type::Record(id) => Json::Object(
-            program
-                .record(*id)?
-                .fields
-                .iter()
-                .map(|f| Some((f.name.clone(), zero(program, &f.ty)?)))
-                .collect::<Option<_>>()?,
-        ),
-        Type::Domain(_, base) => return zero(program, base),
-        Type::Error => return None,
-    })
 }

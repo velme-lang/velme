@@ -1,0 +1,119 @@
+---
+source: crates/velme-cli/tests/check.rs
+assertion_line: 212
+expression: "serde_json::to_string_pretty(&json).expect(\"JSON value serializes\")"
+input_file: tests/golden/sema/reject/conditional_calls.velme
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0204",
+      "file": "conditional_calls.velme",
+      "help": "a condition must be true or false, like `total > 100`",
+      "labels": [],
+      "message": "Expected Boolean, but got Number.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 14,
+        "end": 666,
+        "line": 22,
+        "start": 655
+      }
+    },
+    {
+      "code": "VL0311",
+      "file": "conditional_calls.velme",
+      "help": "bind `cost` in this arm too, or in none of the block's arms",
+      "labels": [],
+      "message": "Every choice in this block must make the same values — `cost` is missing from the `when order.member` choice.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 9,
+        "end": 830,
+        "line": 28,
+        "start": 774
+      }
+    },
+    {
+      "code": "VL0311",
+      "file": "conditional_calls.velme",
+      "help": "bind `price` in this arm too, or in none of the block's arms",
+      "labels": [],
+      "message": "Every choice in this block must make the same values — `price` is missing from the `otherwise` choice.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 9,
+        "end": 886,
+        "line": 30,
+        "start": 839
+      }
+    },
+    {
+      "code": "VL0204",
+      "file": "conditional_calls.velme",
+      "help": "`price` is empty when no arm of its block runs — add `otherwise:` to that block so it always has a value",
+      "labels": [],
+      "message": "Expected Number, but got Number?.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 21,
+        "end": 1037,
+        "line": 38,
+        "start": 1032
+      }
+    },
+    {
+      "code": "VL0204",
+      "file": "conditional_calls.velme",
+      "help": "it might be empty, and a call can't check that first — make that input `Coupon?` to accept it",
+      "labels": [],
+      "message": "Expected Coupon, but got Coupon?.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 24,
+        "end": 1237,
+        "line": 46,
+        "start": 1225
+      }
+    },
+    {
+      "code": "VL0207",
+      "file": "conditional_calls.velme",
+      "help": "write `order.coupon is not empty and …` before using it",
+      "labels": [],
+      "message": "`order.coupon` might be empty — check `is not empty` first.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 14,
+        "end": 1333,
+        "line": 51,
+        "start": 1321
+      }
+    },
+    {
+      "code": "VL0305",
+      "file": "conditional_calls.velme",
+      "help": "a call can use only the names made on the lines above it",
+      "labels": [],
+      "message": "`b` is used before it's made — move its line up.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 22,
+        "end": 1485,
+        "line": 58,
+        "start": 1484
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}

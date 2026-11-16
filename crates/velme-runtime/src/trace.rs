@@ -11,7 +11,7 @@ use serde_json::Value as Json;
 use velme_builtins::Value;
 use velme_ir::{display_value, encode_value};
 
-use crate::sched::{CallRun, CallStatus, CheckRun, GoalRun};
+use crate::sched::{CallRun, CallStatus, CheckRun, GateRun, GoalRun};
 
 /// The version of the trace JSON, which changes only by adding fields (R-RUN-19).
 pub const TRACE_VERSION: u32 = 1;
@@ -189,8 +189,57 @@ impl Serialize for GoalEvent<'_> {
         map.serialize_entry("duration_us", &micros(run.timing.end.saturating_sub(run.timing.start)))?;
         let calls: Vec<Event<'_>> = run.calls.iter().map(Event::Call).collect();
         map.serialize_entry("calls", &calls)?;
+        // 0.3's optional `gates[]`, present when a conditional block was evaluated (R-RUN-29, D-189).
+        if !run.gates.is_empty() {
+            let gates: Vec<GateEvent<'_>> = run.gates.iter().map(GateEvent).collect();
+            map.serialize_entry("gates", &gates)?;
+        }
         let checks: Vec<Event<'_>> = run.checks.iter().map(Event::Check).collect();
         map.serialize_entry("checks", &checks)?;
+        map.end()
+    }
+}
+
+/// A `gate` entry (`runtime/30` §8): `form`, `conds` as `{text, value}` (no `value` on a failing one), `taken` unless
+/// no arm was, and `not_taken` as `{arm, binding, goal}` (D-192).
+struct GateEvent<'a>(&'a GateRun);
+
+impl Serialize for GateEvent<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Cond<'a> {
+            text: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            value: Option<bool>,
+        }
+        #[derive(Serialize)]
+        struct Line<'a> {
+            arm: usize,
+            binding: &'a str,
+            goal: &'a str,
+        }
+        let gate = self.0;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("form", gate.form.as_str())?;
+        let conds: Vec<Cond<'_>> = gate
+            .conds
+            .iter()
+            .map(|(text, value)| Cond { text, value: *value })
+            .collect();
+        map.serialize_entry("conds", &conds)?;
+        if let Some(taken) = gate.taken {
+            map.serialize_entry("taken", &taken)?;
+        }
+        let not_taken: Vec<Line<'_>> = gate
+            .not_taken
+            .iter()
+            .map(|line| Line {
+                arm: line.arm,
+                binding: &line.binding,
+                goal: &line.goal,
+            })
+            .collect();
+        map.serialize_entry("not_taken", &not_taken)?;
         map.end()
     }
 }
@@ -305,6 +354,20 @@ fn goal_text(run: &GoalRun, depth: usize, out: &mut String) {
         );
         if let Some(child) = &call.run {
             goal_text(child, depth + 2, out);
+        }
+    }
+    for gate in &run.gates {
+        let conds: Vec<String> = gate
+            .conds
+            .iter()
+            .map(|(text, value)| match value {
+                Some(value) => format!("`{text}` = {value}"),
+                None => format!("`{text}` failed"),
+            })
+            .collect();
+        let _ = writeln!(out, "{pad}  {}: {}", gate.form.as_str(), conds.join(", "));
+        for line in &gate.not_taken {
+            let _ = writeln!(out, "{pad}    {} = {}(…)  not taken", line.binding, line.goal);
         }
     }
     for check in &run.checks {

@@ -184,7 +184,36 @@
         "end_us": { "type": "integer", "minimum": 0 },
         "duration_us": { "type": "integer", "minimum": 0 },
         "calls": { "type": "array", "items": { "$ref": "#/$defs/callEvent" } },
-        "checks": { "type": "array", "items": { "$ref": "#/$defs/checkEvent" } }
+        "checks": { "type": "array", "items": { "$ref": "#/$defs/checkEvent" } },
+        "gates": { "type": "array", "items": { "$ref": "#/$defs/gateEvent" } }
+      }
+    },
+    "gateEvent": {
+      "type": "object",
+      "required": ["form", "conds", "not_taken"],
+      "properties": {
+        "form": { "type": "string", "description": "The block's form: `when` or `choose` in 0.3; open, so a later form is an addition (D-192)." },
+        "conds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["text"],
+            "properties": { "text": { "type": "string" }, "value": { "type": "boolean" } }
+          }
+        },
+        "taken": { "type": "integer", "minimum": 0 },
+        "not_taken": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["arm", "binding", "goal"],
+            "properties": {
+              "arm": { "type": "integer", "minimum": 0 },
+              "binding": { "type": "string" },
+              "goal": { "type": "string" }
+            }
+          }
+        }
       }
     },
     "callEvent": {

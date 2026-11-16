@@ -4,9 +4,10 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use velme_builtins::Value;
+use velme_check::wired_goal;
 use velme_check::{Invocation, Membership};
 use velme_diagnostics::{Code, Diagnostic};
-use velme_ir::{Fingerprint, ValidIr, decode_str, wired_goal};
+use velme_ir::{Fingerprint, ValidIr, decode_str};
 use velme_sema::hir::{DomainId, Program, Type};
 use velme_synth::{
     ChildRunner, PROBE_DRAWS, Probe, TestInput, TestInputs, Verdict, domain_passes, goal_inputs, probe, probe_domain,

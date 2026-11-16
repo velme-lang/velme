@@ -1,0 +1,132 @@
+---
+source: crates/velme-cli/tests/check.rs
+expression: "serde_json::to_string_pretty(&json).expect(\"JSON value serializes\")"
+input_file: tests/golden/parser/reject/conditional_calls_bad.velme
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0101",
+      "file": "conditional_calls_bad.velme",
+      "help": "an arm holds only bindings — move the inner block out, or put the choice in a child goal",
+      "labels": [],
+      "message": "Conditional blocks can't go inside a `when` or `otherwise` arm.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 13,
+        "end": 459,
+        "line": 8,
+        "start": 455
+      }
+    },
+    {
+      "code": "VL0101",
+      "file": "conditional_calls_bad.velme",
+      "help": "write `when <condition>:` with its bindings first, then `otherwise:` at the same indentation",
+      "labels": [],
+      "message": "`otherwise:` needs a `when` arm right before it.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 9,
+        "end": 643,
+        "line": 17,
+        "start": 634
+      }
+    },
+    {
+      "code": "VL0101",
+      "file": "conditional_calls_bad.velme",
+      "help": "write `when <condition>:` with its bindings first, then `otherwise:` at the same indentation",
+      "labels": [],
+      "message": "`otherwise:` needs a `when` arm right before it.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 13,
+        "end": 747,
+        "line": 23,
+        "start": 738
+      }
+    },
+    {
+      "code": "VL0101",
+      "file": "conditional_calls_bad.velme",
+      "help": "test a parameter or an earlier binding",
+      "labels": [],
+      "message": "A condition can't use `result`: the goal hasn't made it yet.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 14,
+        "end": 889,
+        "line": 30,
+        "start": 883
+      }
+    },
+    {
+      "code": "VL0101",
+      "file": "conditional_calls_bad.velme",
+      "help": "add `otherwise:` binding `result` as well, so the goal has a result whichever arm runs",
+      "labels": [],
+      "message": "`result` needs an `otherwise:` arm that binds it too.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 13,
+        "end": 957,
+        "line": 33,
+        "start": 951
+      }
+    },
+    {
+      "code": "VL0101",
+      "file": "conditional_calls_bad.velme",
+      "help": "rename this binding, or make this block the last part of `call:`",
+      "labels": [],
+      "message": "`result` can only name the last binding.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 13,
+        "end": 1046,
+        "line": 38,
+        "start": 1040
+      }
+    },
+    {
+      "code": "VL0101",
+      "file": "conditional_calls_bad.velme",
+      "labels": [],
+      "message": "I didn't expect `:` here — I was looking for an expression.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 13,
+        "end": 1181,
+        "line": 45,
+        "start": 1180
+      }
+    },
+    {
+      "code": "VL0101",
+      "file": "conditional_calls_bad.velme",
+      "help": "rename this binding, or move it to the end of its arm",
+      "labels": [],
+      "message": "`result` can only name the last binding.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 13,
+        "end": 1284,
+        "line": 51,
+        "start": 1278
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}

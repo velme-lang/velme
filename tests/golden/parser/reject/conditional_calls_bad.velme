@@ -1,0 +1,55 @@
+# covers: when_block, choose_block, when_arm, otherwise_arm
+# R-SYN-26 (AC-SYN-24): a `when` block inside a `when` arm, an `otherwise:` with no `when` arm before it, a `choose`
+# whose `otherwise:` isn't last; R-GOAL-23: `result` in a condition, in a block with no `otherwise`, and in a block
+# that isn't last; a `when` with no condition; and `result` before another line of its arm.
+goal A(p: Player) -> Number:
+    call:
+        when p.ok:
+            when p.big:
+                x = Score(p)
+            x = Score(p)
+        otherwise:
+            x = Score(p)
+
+goal B(p: Player) -> Number:
+    call:
+        x = Score(p)
+        otherwise:
+            y = Score(p)
+
+goal C(p: Player) -> Number:
+    call:
+        choose:
+            otherwise:
+                x = Score(p)
+            when p.ok:
+                x = Score(p)
+
+goal D(p: Player) -> Number:
+    call:
+        when result > 0:
+            x = Score(p)
+        when p.ok:
+            result = Score(p)
+
+goal E(p: Player) -> Number:
+    call:
+        when p.ok:
+            result = Score(p)
+        otherwise:
+            result = Score(p)
+        y = Score(p)
+
+goal F(p: Player) -> Number:
+    call:
+        when:
+            x = Score(p)
+
+goal G(p: Player) -> Number:
+    call:
+        when p.ok:
+            result = Score(p)
+            x = Score(p)
+        otherwise:
+            x = Score(p)
+            result = Score(p)

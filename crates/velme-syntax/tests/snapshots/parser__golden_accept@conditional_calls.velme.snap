@@ -1,0 +1,982 @@
+---
+source: crates/velme-syntax/tests/parser.rs
+expression: program
+input_file: tests/golden/parser/accept/conditional_calls.velme
+---
+{
+  "header": null,
+  "decls": [
+    {
+      "kind": "goal",
+      "name": {
+        "name": "Checkout",
+        "span": [
+          334,
+          342
+        ]
+      },
+      "params": [
+        {
+          "name": {
+            "name": "order",
+            "span": [
+              343,
+              348
+            ]
+          },
+          "ty": {
+            "kind": "named",
+            "name": {
+              "name": "Order",
+              "span": [
+                350,
+                355
+              ]
+            },
+            "optional": false,
+            "span": [
+              350,
+              355
+            ]
+          },
+          "span": [
+            343,
+            355
+          ]
+        }
+      ],
+      "output": {
+        "kind": "named",
+        "name": {
+          "name": "Receipt",
+          "span": [
+            360,
+            367
+          ]
+        },
+        "optional": false,
+        "span": [
+          360,
+          367
+        ]
+      },
+      "budget": null,
+      "call": {
+        "items": [
+          {
+            "item": "binding",
+            "name": {
+              "name": "total",
+              "span": [
+                387,
+                392
+              ]
+            },
+            "callee": {
+              "name": "Subtotal",
+              "span": [
+                395,
+                403
+              ]
+            },
+            "args": [
+              {
+                "arg": "path",
+                "segments": [
+                  {
+                    "name": "order",
+                    "span": [
+                      404,
+                      409
+                    ]
+                  },
+                  {
+                    "name": "items",
+                    "span": [
+                      410,
+                      415
+                    ]
+                  }
+                ],
+                "span": [
+                  404,
+                  415
+                ]
+              }
+            ],
+            "span": [
+              387,
+              416
+            ]
+          },
+          {
+            "item": "gate",
+            "form": "when",
+            "when": [
+              {
+                "condition": {
+                  "kind": "field",
+                  "base": {
+                    "kind": "name",
+                    "name": "order",
+                    "span": [
+                      430,
+                      435
+                    ]
+                  },
+                  "field": {
+                    "name": "member",
+                    "span": [
+                      436,
+                      442
+                    ]
+                  },
+                  "span": [
+                    430,
+                    442
+                  ]
+                },
+                "arm": {
+                  "bindings": [
+                    {
+                      "name": {
+                        "name": "price",
+                        "span": [
+                          456,
+                          461
+                        ]
+                      },
+                      "callee": {
+                        "name": "MemberPrice",
+                        "span": [
+                          464,
+                          475
+                        ]
+                      },
+                      "args": [
+                        {
+                          "arg": "path",
+                          "segments": [
+                            {
+                              "name": "total",
+                              "span": [
+                                476,
+                                481
+                              ]
+                            }
+                          ],
+                          "span": [
+                            476,
+                            481
+                          ]
+                        }
+                      ],
+                      "span": [
+                        456,
+                        482
+                      ]
+                    }
+                  ],
+                  "span": [
+                    425,
+                    482
+                  ]
+                }
+              }
+            ],
+            "otherwise": {
+              "bindings": [
+                {
+                  "name": {
+                    "name": "price",
+                    "span": [
+                      514,
+                      519
+                    ]
+                  },
+                  "callee": {
+                    "name": "ListPrice",
+                    "span": [
+                      522,
+                      531
+                    ]
+                  },
+                  "args": [
+                    {
+                      "arg": "path",
+                      "segments": [
+                        {
+                          "name": "total",
+                          "span": [
+                            532,
+                            537
+                          ]
+                        }
+                      ],
+                      "span": [
+                        532,
+                        537
+                      ]
+                    }
+                  ],
+                  "span": [
+                    514,
+                    538
+                  ]
+                }
+              ],
+              "span": [
+                491,
+                538
+              ]
+            },
+            "span": [
+              425,
+              538
+            ]
+          },
+          {
+            "item": "gate",
+            "form": "choose",
+            "when": [
+              {
+                "condition": {
+                  "kind": "binary",
+                  "op": "gt",
+                  "lhs": {
+                    "kind": "name",
+                    "name": "total",
+                    "span": [
+                      572,
+                      577
+                    ]
+                  },
+                  "rhs": {
+                    "kind": "number",
+                    "text": "500",
+                    "span": [
+                      580,
+                      583
+                    ]
+                  },
+                  "span": [
+                    572,
+                    583
+                  ]
+                },
+                "arm": {
+                  "bindings": [
+                    {
+                      "name": {
+                        "name": "gift",
+                        "span": [
+                          601,
+                          605
+                        ]
+                      },
+                      "callee": {
+                        "name": "BigGift",
+                        "span": [
+                          608,
+                          615
+                        ]
+                      },
+                      "args": [
+                        {
+                          "arg": "path",
+                          "segments": [
+                            {
+                              "name": "order",
+                              "span": [
+                                616,
+                                621
+                              ]
+                            }
+                          ],
+                          "span": [
+                            616,
+                            621
+                          ]
+                        }
+                      ],
+                      "span": [
+                        601,
+                        622
+                      ]
+                    }
+                  ],
+                  "span": [
+                    567,
+                    622
+                  ]
+                }
+              },
+              {
+                "condition": {
+                  "kind": "binary",
+                  "op": "gt",
+                  "lhs": {
+                    "kind": "name",
+                    "name": "total",
+                    "span": [
+                      640,
+                      645
+                    ]
+                  },
+                  "rhs": {
+                    "kind": "number",
+                    "text": "100",
+                    "span": [
+                      648,
+                      651
+                    ]
+                  },
+                  "span": [
+                    640,
+                    651
+                  ]
+                },
+                "arm": {
+                  "bindings": [
+                    {
+                      "name": {
+                        "name": "gift",
+                        "span": [
+                          669,
+                          673
+                        ]
+                      },
+                      "callee": {
+                        "name": "SmallGift",
+                        "span": [
+                          676,
+                          685
+                        ]
+                      },
+                      "args": [
+                        {
+                          "arg": "path",
+                          "segments": [
+                            {
+                              "name": "order",
+                              "span": [
+                                686,
+                                691
+                              ]
+                            }
+                          ],
+                          "span": [
+                            686,
+                            691
+                          ]
+                        }
+                      ],
+                      "span": [
+                        669,
+                        692
+                      ]
+                    }
+                  ],
+                  "span": [
+                    635,
+                    692
+                  ]
+                }
+              }
+            ],
+            "otherwise": null,
+            "span": [
+              547,
+              692
+            ]
+          },
+          {
+            "item": "binding",
+            "name": {
+              "name": "result",
+              "span": [
+                701,
+                707
+              ]
+            },
+            "callee": {
+              "name": "Receipt",
+              "span": [
+                710,
+                717
+              ]
+            },
+            "args": [
+              {
+                "arg": "path",
+                "segments": [
+                  {
+                    "name": "price",
+                    "span": [
+                      718,
+                      723
+                    ]
+                  }
+                ],
+                "span": [
+                  718,
+                  723
+                ]
+              },
+              {
+                "arg": "path",
+                "segments": [
+                  {
+                    "name": "gift",
+                    "span": [
+                      725,
+                      729
+                    ]
+                  }
+                ],
+                "span": [
+                  725,
+                  729
+                ]
+              }
+            ],
+            "span": [
+              701,
+              730
+            ]
+          }
+        ],
+        "span": [
+          373,
+          730
+        ]
+      },
+      "plan": null,
+      "check": null,
+      "examples": null,
+      "span": [
+        329,
+        730
+      ]
+    },
+    {
+      "kind": "goal",
+      "name": {
+        "name": "Pick",
+        "span": [
+          737,
+          741
+        ]
+      },
+      "params": [
+        {
+          "name": {
+            "name": "order",
+            "span": [
+              742,
+              747
+            ]
+          },
+          "ty": {
+            "kind": "named",
+            "name": {
+              "name": "Order",
+              "span": [
+                749,
+                754
+              ]
+            },
+            "optional": false,
+            "span": [
+              749,
+              754
+            ]
+          },
+          "span": [
+            742,
+            754
+          ]
+        }
+      ],
+      "output": {
+        "kind": "named",
+        "name": {
+          "name": "Receipt",
+          "span": [
+            759,
+            766
+          ]
+        },
+        "optional": false,
+        "span": [
+          759,
+          766
+        ]
+      },
+      "budget": null,
+      "call": {
+        "items": [
+          {
+            "item": "gate",
+            "form": "choose",
+            "when": [
+              {
+                "condition": {
+                  "kind": "binary",
+                  "op": "and",
+                  "lhs": {
+                    "kind": "field",
+                    "base": {
+                      "kind": "name",
+                      "name": "order",
+                      "span": [
+                        811,
+                        816
+                      ]
+                    },
+                    "field": {
+                      "name": "member",
+                      "span": [
+                        817,
+                        823
+                      ]
+                    },
+                    "span": [
+                      811,
+                      823
+                    ]
+                  },
+                  "rhs": {
+                    "kind": "quantified",
+                    "quantifier": "every",
+                    "var": {
+                      "name": "i",
+                      "span": [
+                        835,
+                        836
+                      ]
+                    },
+                    "collection": {
+                      "kind": "field",
+                      "base": {
+                        "kind": "name",
+                        "name": "order",
+                        "span": [
+                          840,
+                          845
+                        ]
+                      },
+                      "field": {
+                        "name": "items",
+                        "span": [
+                          846,
+                          851
+                        ]
+                      },
+                      "span": [
+                        840,
+                        851
+                      ]
+                    },
+                    "body": {
+                      "kind": "binary",
+                      "op": "gt",
+                      "lhs": {
+                        "kind": "field",
+                        "base": {
+                          "kind": "name",
+                          "name": "i",
+                          "span": [
+                            856,
+                            857
+                          ]
+                        },
+                        "field": {
+                          "name": "price",
+                          "span": [
+                            858,
+                            863
+                          ]
+                        },
+                        "span": [
+                          856,
+                          863
+                        ]
+                      },
+                      "rhs": {
+                        "kind": "number",
+                        "text": "0",
+                        "span": [
+                          866,
+                          867
+                        ]
+                      },
+                      "span": [
+                        856,
+                        867
+                      ]
+                    },
+                    "span": [
+                      828,
+                      868
+                    ]
+                  },
+                  "span": [
+                    811,
+                    868
+                  ]
+                },
+                "arm": {
+                  "bindings": [
+                    {
+                      "name": {
+                        "name": "a",
+                        "span": [
+                          886,
+                          887
+                        ]
+                      },
+                      "callee": {
+                        "name": "First",
+                        "span": [
+                          890,
+                          895
+                        ]
+                      },
+                      "args": [
+                        {
+                          "arg": "path",
+                          "segments": [
+                            {
+                              "name": "order",
+                              "span": [
+                                896,
+                                901
+                              ]
+                            }
+                          ],
+                          "span": [
+                            896,
+                            901
+                          ]
+                        }
+                      ],
+                      "span": [
+                        886,
+                        902
+                      ]
+                    },
+                    {
+                      "name": {
+                        "name": "b",
+                        "span": [
+                          919,
+                          920
+                        ]
+                      },
+                      "callee": {
+                        "name": "Second",
+                        "span": [
+                          923,
+                          929
+                        ]
+                      },
+                      "args": [
+                        {
+                          "arg": "path",
+                          "segments": [
+                            {
+                              "name": "a",
+                              "span": [
+                                930,
+                                931
+                              ]
+                            }
+                          ],
+                          "span": [
+                            930,
+                            931
+                          ]
+                        }
+                      ],
+                      "span": [
+                        919,
+                        932
+                      ]
+                    }
+                  ],
+                  "span": [
+                    806,
+                    932
+                  ]
+                }
+              }
+            ],
+            "otherwise": {
+              "bindings": [
+                {
+                  "name": {
+                    "name": "b",
+                    "span": [
+                      972,
+                      973
+                    ]
+                  },
+                  "callee": {
+                    "name": "Second",
+                    "span": [
+                      976,
+                      982
+                    ]
+                  },
+                  "args": [
+                    {
+                      "arg": "path",
+                      "segments": [
+                        {
+                          "name": "order",
+                          "span": [
+                            983,
+                            988
+                          ]
+                        }
+                      ],
+                      "span": [
+                        983,
+                        988
+                      ]
+                    }
+                  ],
+                  "span": [
+                    972,
+                    989
+                  ]
+                },
+                {
+                  "name": {
+                    "name": "a",
+                    "span": [
+                      1006,
+                      1007
+                    ]
+                  },
+                  "callee": {
+                    "name": "First",
+                    "span": [
+                      1010,
+                      1015
+                    ]
+                  },
+                  "args": [
+                    {
+                      "arg": "path",
+                      "segments": [
+                        {
+                          "name": "order",
+                          "span": [
+                            1016,
+                            1021
+                          ]
+                        }
+                      ],
+                      "span": [
+                        1016,
+                        1021
+                      ]
+                    }
+                  ],
+                  "span": [
+                    1006,
+                    1022
+                  ]
+                }
+              ],
+              "span": [
+                945,
+                1022
+              ]
+            },
+            "span": [
+              786,
+              1022
+            ]
+          },
+          {
+            "item": "gate",
+            "form": "when",
+            "when": [
+              {
+                "condition": {
+                  "kind": "field",
+                  "base": {
+                    "kind": "name",
+                    "name": "a",
+                    "span": [
+                      1036,
+                      1037
+                    ]
+                  },
+                  "field": {
+                    "name": "ok",
+                    "span": [
+                      1038,
+                      1040
+                    ]
+                  },
+                  "span": [
+                    1036,
+                    1040
+                  ]
+                },
+                "arm": {
+                  "bindings": [
+                    {
+                      "name": {
+                        "name": "result",
+                        "span": [
+                          1054,
+                          1060
+                        ]
+                      },
+                      "callee": {
+                        "name": "Wrap",
+                        "span": [
+                          1063,
+                          1067
+                        ]
+                      },
+                      "args": [
+                        {
+                          "arg": "path",
+                          "segments": [
+                            {
+                              "name": "a",
+                              "span": [
+                                1068,
+                                1069
+                              ]
+                            }
+                          ],
+                          "span": [
+                            1068,
+                            1069
+                          ]
+                        },
+                        {
+                          "arg": "path",
+                          "segments": [
+                            {
+                              "name": "b",
+                              "span": [
+                                1071,
+                                1072
+                              ]
+                            }
+                          ],
+                          "span": [
+                            1071,
+                            1072
+                          ]
+                        }
+                      ],
+                      "span": [
+                        1054,
+                        1073
+                      ]
+                    }
+                  ],
+                  "span": [
+                    1031,
+                    1073
+                  ]
+                }
+              }
+            ],
+            "otherwise": {
+              "bindings": [
+                {
+                  "name": {
+                    "name": "result",
+                    "span": [
+                      1105,
+                      1111
+                    ]
+                  },
+                  "callee": {
+                    "name": "Wrap",
+                    "span": [
+                      1114,
+                      1118
+                    ]
+                  },
+                  "args": [
+                    {
+                      "arg": "path",
+                      "segments": [
+                        {
+                          "name": "b",
+                          "span": [
+                            1119,
+                            1120
+                          ]
+                        }
+                      ],
+                      "span": [
+                        1119,
+                        1120
+                      ]
+                    },
+                    {
+                      "arg": "path",
+                      "segments": [
+                        {
+                          "name": "a",
+                          "span": [
+                            1122,
+                            1123
+                          ]
+                        }
+                      ],
+                      "span": [
+                        1122,
+                        1123
+                      ]
+                    }
+                  ],
+                  "span": [
+                    1105,
+                    1124
+                  ]
+                }
+              ],
+              "span": [
+                1082,
+                1124
+              ]
+            },
+            "span": [
+              1031,
+              1124
+            ]
+          }
+        ],
+        "span": [
+          772,
+          1124
+        ]
+      },
+      "plan": null,
+      "check": null,
+      "examples": null,
+      "span": [
+        732,
+        1124
+      ]
+    }
+  ],
+  "failed": [],
+  "span": [
+    0,
+    1125
+  ]
+}

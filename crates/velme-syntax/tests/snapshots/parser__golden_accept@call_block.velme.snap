@@ -90,8 +90,9 @@ input_file: tests/golden/parser/accept/call_block.velme
       },
       "budget": null,
       "call": {
-        "bindings": [
+        "items": [
           {
+            "item": "binding",
             "name": {
               "name": "score",
               "span": [
@@ -130,6 +131,7 @@ input_file: tests/golden/parser/accept/call_block.velme
             ]
           },
           {
+            "item": "binding",
             "name": {
               "name": "label",
               "span": [
@@ -327,6 +329,7 @@ input_file: tests/golden/parser/accept/call_block.velme
             ]
           },
           {
+            "item": "binding",
             "name": {
               "name": "result",
               "span": [

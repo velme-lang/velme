@@ -219,7 +219,7 @@ goal Keep(n: Busy) -> Number:
     let dir = project("ac_synth_71");
     let program = program(source);
     let mut ir =
-        serde_json::to_value(velme_ir::wired_goal(&program, goal_id(&program, "Keep")).expect("IR")).expect("IR");
+        serde_json::to_value(velme_check::wired_goal(&program, goal_id(&program, "Keep")).expect("IR")).expect("IR");
     ir["body"] = json!({"kind": "input", "name": "n"});
     install(&dir, FILE, &program, &ir.to_string());
     let input = BuildInput {

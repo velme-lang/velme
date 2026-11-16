@@ -11,9 +11,10 @@ use std::sync::Arc;
 use serde_json::{Value as Json, json};
 use velme_builtins::execution::Limits;
 use velme_builtins::{Number, Value};
+use velme_check::wired_goal;
 use velme_diagnostics::Code;
 use velme_interp::Spent;
-use velme_ir::{Fingerprint, Origin, Request, decode_value, encode_value, to_canonical_string, validate, wired_goal};
+use velme_ir::{Fingerprint, Origin, Request, decode_value, encode_value, to_canonical_string, validate};
 use velme_runtime::{
     Backend, BuildInput, GoalRun, Lock, Mode, Options, Registry, Status, Store, Wasm, build, eval_leaf_after, run_goal,
     run_goal_unchecked, test_goal,

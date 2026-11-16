@@ -35,7 +35,7 @@ goal Top(n: Number) -> Number:
 #[test]
 fn ac_run_10_explain_words_the_waves() {
     let program = program(SOURCE);
-    let text = explain(&program, goal_id(&program, "Top")).expect("explained");
+    let text = explain(&program, goal_id(&program, "Top"), SOURCE).expect("explained");
     assert_eq!(
         text,
         "Top\n\
@@ -43,9 +43,9 @@ fn ac_run_10_explain_words_the_waves() {
          Then: Plain — run `Plain`\n\
          Finally: Add a, b and c.\n"
     );
-    let wired = explain(&program, goal_id(&program, "Plain")).expect("explained");
+    let wired = explain(&program, goal_id(&program, "Plain"), SOURCE).expect("explained");
     assert_eq!(wired, "Plain\nFirst: Leaf — Return n.\nThe answer is `result`.\n");
-    let leaf = explain(&program, goal_id(&program, "Leaf")).expect("explained");
+    let leaf = explain(&program, goal_id(&program, "Leaf"), SOURCE).expect("explained");
     assert_eq!(leaf, "Leaf\nThis goal calls no others: Return n.\n");
 }
 
@@ -53,9 +53,52 @@ fn ac_run_10_explain_words_the_waves() {
 #[test]
 fn a_plans_first_sentence_survives_abbreviations() {
     let program = program(SOURCE);
-    let text = explain(&program, goal_id(&program, "Abbrev")).expect("explained");
+    let text = explain(&program, goal_id(&program, "Abbrev"), SOURCE).expect("explained");
     assert_eq!(
         text,
         "Abbrev\nThis goal calls no others: Use the player's avg. score, e.g. 820.\n"
+    );
+}
+
+/// AC-RUN-21's explain half: a conditional block reads "When …:" / "Otherwise:", each arm's lines under it, alone in its
+/// wave or as one item of "At the same time:" (R-RUN-29).
+#[test]
+fn ac_run_21_explain_words_conditional_blocks() {
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/golden/sema/accept/conditional_calls.velme"
+    ))
+    .expect("golden file");
+    let program = program(&source);
+    let text = explain(&program, goal_id(&program, "Checkout"), &source).expect("explained");
+    assert_eq!(
+        text,
+        "Checkout\n\
+         First: Subtotal — Add up the prices.\n\
+         At the same time:\n\
+         \x20 - When order.member:\n\
+         \x20     Member price — Take ten percent off.\n\
+         \x20   Otherwise:\n\
+         \x20     List price — Keep the total.\n\
+         \x20 - When total > 500:\n\
+         \x20     Big gift — Pick a big gift.\n\
+         \x20   When total > 100:\n\
+         \x20     Small gift — Pick a small gift.\n\
+         Then: Make receipt — Write the receipt.\n\
+         The answer is `result`.\n"
+    );
+    let text = explain(&program, goal_id(&program, "Price"), &source).expect("explained");
+    assert_eq!(
+        text,
+        "Price\n\
+         First: Subtotal — Add up the prices.\n\
+         Then:\n\
+         \x20 When order.coupon is not empty:\n\
+         \x20   Redeem — Give the coupon's discount.\n\
+         \x20   Member price — Take ten percent off.\n\
+         \x20 Otherwise:\n\
+         \x20   List price — Keep the total.\n\
+         \x20   List price — Keep the total.\n\
+         The answer is `result`.\n"
     );
 }

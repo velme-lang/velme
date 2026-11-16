@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_ir::{
-    Fingerprint, MAX_JSON_DEPTH, Origin, Request, ValidIr, calls, from_json_str, from_json_str_within,
-    validate_detailed,
+    Fingerprint, MAX_JSON_DEPTH, Origin, Request, ValidIr, from_json_str, from_json_str_within, validate_detailed,
 };
 use velme_sema::hir::{GoalId, Program};
 

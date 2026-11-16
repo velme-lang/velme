@@ -62,8 +62,8 @@ pub struct Output {
     pub memory: u64,
 }
 
-/// Evaluates the `body` of `ir` on `inputs`, one per declared input in order, and `bindings`, one per call in `calls`
-/// order, within `limits` (`runtime/30` §4 step 6, R-RUN-16). The runtime has already decoded the inputs against the
+/// Evaluates the `body` of `ir` on `inputs`, one per declared input in order, and `bindings`, one per name its calls
+/// bind in [`velme_ir::Goal::names`] order, within `limits` (`runtime/30` §4 step 6, R-RUN-16). The runtime has already decoded the inputs against the
 /// signature and run the calls.
 pub fn run(ir: &ValidIr, inputs: Vec<Value>, bindings: Vec<Value>, limits: Limits) -> Result<Output, Failure> {
     run_after(ir, inputs, bindings, Budget::new(limits))
@@ -90,25 +90,26 @@ pub fn run_measured(
 ) -> (Result<Value, Failure>, Spent) {
     let spent = budget.spent;
     let goal = ir.goal();
-    if inputs.len() != goal.inputs.len() || bindings.len() != goal.calls.len() {
+    if inputs.len() != goal.inputs.len() || bindings.len() != goal.names().count() {
         return (Err(Error::Builtin(velme_builtins::Error::Internal).into()), spent);
     }
     let mut evaluator = Evaluator::from_budget(budget);
     for ((name, _), value) in goal.inputs.iter().zip(inputs) {
         evaluator.bind_input(name, value);
     }
-    for (velme_ir::CallNode::Call(call), value) in goal.calls.iter().zip(bindings) {
-        evaluator.bind_local(&call.binding, value);
+    for (name, value) in goal.names().zip(bindings) {
+        evaluator.bind_local(name, value);
     }
     let value = evaluator.eval(ir.body());
     (value, evaluator.spent())
 }
 
-/// The arguments of the `index`th call of `ir`, evaluated on `inputs` and on the `bindings` known so far: one slot per
-/// call in `calls` order, `None` for a call that has not run. An argument names only inputs and earlier bindings
-/// (R-IR-09), so the slots it reads are filled when the scheduler asks (`runtime/30` R-RUN-06). The arguments are
-/// expressions of the goal's body, so they spend from the invocation's limits after what it has already spent
-/// (R-RUN-17): the arguments and what has been spent in all. What was spent is returned whether the arguments
+/// The arguments of the `index`th call of `ir` in [`velme_ir::Goal::flat_calls`] order, evaluated on `inputs` and on
+/// the `bindings` known so far: one slot per name in [`velme_ir::Goal::names`] order, `None` for a name not made yet;
+/// in a gate's arm, a name the arm made earlier holds that line's value. An argument names only inputs and earlier
+/// bindings (R-IR-09), so the slots it reads are filled when the scheduler asks (`runtime/30` R-RUN-06). The
+/// arguments are expressions of the goal's body, so they spend from the invocation's limits after what it has already
+/// spent (R-RUN-17): the arguments and what has been spent in all. What was spent is returned whether the arguments
 /// evaluated or not, like [`run_measured`].
 pub fn call_args(
     ir: &ValidIr,
@@ -117,8 +118,50 @@ pub fn call_args(
     bindings: &[Option<Value>],
     budget: Budget,
 ) -> (Result<Vec<Value>, Failure>, Spent) {
+    if index >= ir.goal().flat_calls().count() {
+        return (
+            Err(Error::Builtin(velme_builtins::Error::Internal).into()),
+            budget.spent,
+        );
+    }
+    in_scope(ir, inputs, bindings, budget, |evaluator| {
+        ir.call_args(index)
+            .into_iter()
+            .map(|arg| evaluator.eval(arg))
+            .collect::<Result<Vec<_>, _>>()
+    })
+}
+
+/// The condition of `when` arm `arm` of the `gate`th gate block of `ir`, evaluated as [`call_args`] evaluates
+/// arguments: on `inputs` and the names made before the block, spending from the invocation's limits (`runtime/30`
+/// R-RUN-29). `velme-check` calls it, since a condition is a lowered check (`language/13` R-CHK-16).
+pub fn condition(
+    ir: &ValidIr,
+    gate: usize,
+    arm: usize,
+    inputs: &[Value],
+    bindings: &[Option<Value>],
+    budget: Budget,
+) -> (Result<Value, Failure>, Spent) {
+    let Some(node) = ir.condition(gate, arm) else {
+        return (
+            Err(Error::Builtin(velme_builtins::Error::Internal).into()),
+            budget.spent,
+        );
+    };
+    in_scope(ir, inputs, bindings, budget, |evaluator| evaluator.eval(node))
+}
+
+/// `f` on an evaluator with `inputs` and the known `bindings` of `ir` bound, one slot per name.
+fn in_scope<'ir, T>(
+    ir: &'ir ValidIr,
+    inputs: &[Value],
+    bindings: &[Option<Value>],
+    budget: Budget,
+    f: impl FnOnce(&mut Evaluator<'ir>) -> Result<T, Failure>,
+) -> (Result<T, Failure>, Spent) {
     let goal = ir.goal();
-    if inputs.len() != goal.inputs.len() || bindings.len() != goal.calls.len() || index >= goal.calls.len() {
+    if inputs.len() != goal.inputs.len() || bindings.len() != goal.names().count() {
         return (
             Err(Error::Builtin(velme_builtins::Error::Internal).into()),
             budget.spent,
@@ -128,15 +171,11 @@ pub fn call_args(
     for ((name, _), value) in goal.inputs.iter().zip(inputs) {
         evaluator.bind_input(name, value.clone());
     }
-    for (velme_ir::CallNode::Call(call), value) in goal.calls.iter().zip(bindings) {
+    for (name, value) in goal.names().zip(bindings) {
         if let Some(value) = value {
-            evaluator.bind_local(&call.binding, value.clone());
+            evaluator.bind_local(name, value.clone());
         }
     }
-    let args = ir
-        .call_args(index)
-        .into_iter()
-        .map(|arg| evaluator.eval(arg))
-        .collect::<Result<Vec<_>, _>>();
-    (args, evaluator.spent())
+    let out = f(&mut evaluator);
+    (out, evaluator.spent())
 }
