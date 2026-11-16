@@ -5,6 +5,7 @@
 //! (`tooling/41` R-SEC-13).
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -151,6 +152,10 @@ enum Call<'a> {
 pub struct External {
     config: ExternalConfig,
     sleeper: Arc<dyn Sleeper>,
+    /// Whether the last `describe` said `"call_forms": true` (R-SYNTH-61, D-190), for the providers it then opens.
+    /// `open` always follows `identify` (R-SYNTH-25); before it, the flag is `false`, which fails safe: a goal with
+    /// call forms is refused, and nothing is sent that the backend may not take.
+    call_forms: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for External {
@@ -175,6 +180,7 @@ impl External {
         External {
             config,
             sleeper: Arc::new(StdSleeper),
+            call_forms: Arc::default(),
         }
     }
 
@@ -371,6 +377,20 @@ impl SynthBackend for External {
                 ));
             }
         };
+        // `call_forms` says the backend takes a composite's `gates` (R-SYNTH-61, D-190); absent, it doesn't. Like a
+        // malformed `reply_formats`, a value that isn't `true` or `false` is a backend that failed.
+        let call_forms = match doc.get("call_forms") {
+            None => false,
+            Some(Value::Bool(offered)) => *offered,
+            Some(_) => {
+                return Err(failed(
+                    "its `describe` reply's `call_forms` wasn't `true` or `false`",
+                    &tail,
+                ));
+            }
+        };
+        // Read by `open`, which always follows this step; see the field.
+        self.call_forms.store(call_forms, Ordering::Relaxed);
         let asked = self.config.reply_format;
         // A format the backend doesn't list is never sent: the format would then depend on the backend (D-156).
         if asked != ReplyFormat::IrJson && !offered.contains(&asked) {
@@ -389,10 +409,15 @@ impl SynthBackend for External {
         })
     }
 
+    fn call_forms(&self) -> bool {
+        self.call_forms.load(Ordering::Relaxed)
+    }
+
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
         Ok(Box::new(ExternalProvider {
             backend: self.clone(),
             identity: identity.clone(),
+            call_forms: self.call_forms.load(Ordering::Relaxed),
         }))
     }
 }
@@ -401,6 +426,8 @@ impl SynthBackend for External {
 struct ExternalProvider {
     backend: External,
     identity: Identity,
+    /// Whether its `describe` said `"call_forms": true`.
+    call_forms: bool,
 }
 
 #[async_trait]
@@ -419,6 +446,10 @@ impl SynthProvider for ExternalProvider {
 
     fn backend(&self) -> &str {
         self.identity.backend.as_deref().unwrap_or(PROVIDER)
+    }
+
+    fn call_forms(&self) -> bool {
+        self.call_forms
     }
 
     /// One `synthesize` request (R-SYNTH-26): one provider call; the transport tries inside it wait as every provider's do

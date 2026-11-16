@@ -58,8 +58,9 @@ pub use provider::{
 pub use record::Recorder;
 pub use replay::{Exchange, FixtureUsage, IDENTITY_FILE, Replay, ReplayIdentity, fixture_path, read_replay_identity};
 pub use request::{
-    AttemptDiagnostic, AttemptFeedback, AttemptPlace, Budget, BuiltinSig, CheckItem, Example, LocalBinding, Param,
-    REQUEST_VERSION, RecordType, Signature, SynthRequest, TaskKind, build_request, builtins, request_schema,
+    AttemptDiagnostic, AttemptFeedback, AttemptPlace, Budget, BuiltinSig, CheckItem, Example, Gate, GateArm, GateForm,
+    LocalBinding, Param, REQUEST_VERSION, RecordType, Signature, SynthRequest, TaskKind, build_request, builtins,
+    request_schema,
 };
 pub use schema::{reply_schema, schema_summary};
 pub use scripted::{ScriptError, Scripted, Step};

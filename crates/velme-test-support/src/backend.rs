@@ -65,6 +65,8 @@ pub struct Config {
     pub describe_extra: bool,
     /// The `reply_formats` member of `describe`, as written; none leaves the member out.
     pub describe_formats: Option<Value>,
+    /// The `call_forms` member of `describe`, as written; none leaves the member out.
+    pub describe_call_forms: Option<Value>,
     /// The bearer token every request must carry; a request without it is `401`.
     pub token: Option<String>,
     /// How to misbehave, and on which request.
@@ -83,6 +85,7 @@ impl Default for Config {
             describe: ("velme-test-support".to_owned(), "hand-written".to_owned()),
             describe_extra: false,
             describe_formats: None,
+            describe_call_forms: None,
             token: None,
             mode: None,
             port: 0,
@@ -131,6 +134,13 @@ impl Config {
     #[must_use]
     pub fn listing(mut self, formats: Value) -> Self {
         self.describe_formats = Some(formats);
+        self
+    }
+
+    /// The backend whose `describe` carries `"call_forms": value`, whatever `value` is.
+    #[must_use]
+    pub fn calling_forms(mut self, value: Value) -> Self {
+        self.describe_call_forms = Some(value);
         self
     }
 
@@ -269,6 +279,12 @@ fn describe(config: &Config) -> Value {
             .as_object_mut()
             .expect("an object")
             .insert("reply_formats".to_owned(), formats.clone());
+    }
+    if let Some(value) = &config.describe_call_forms {
+        reply
+            .as_object_mut()
+            .expect("an object")
+            .insert("call_forms".to_owned(), value.clone());
     }
     if config.describe_extra {
         reply

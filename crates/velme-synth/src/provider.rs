@@ -33,6 +33,12 @@ pub trait SynthBackend: Send + Sync {
     /// `anthropic` and `scripted`.
     async fn identify(&self) -> Result<Identity, ProviderError>;
 
+    /// Whether the providers it opens take a composite's call forms ([`SynthProvider::call_forms`]), as its identity
+    /// step found: what a recording keeps in `replay.json` (R-SYNTH-43).
+    fn call_forms(&self) -> bool {
+        true
+    }
+
     /// The provider that answers requests, for a backend whose identity is `identity`.
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError>;
 }
@@ -53,6 +59,12 @@ pub trait SynthProvider: Send + Sync {
     /// What diagnostics call the provider: an external backend's own name, else the provider id.
     fn backend(&self) -> &str {
         self.id()
+    }
+
+    /// Whether a request may carry a composite's call forms, its `gates` (`compiler/22` R-SYNTH-61, D-190): an
+    /// `external` backend only when its `describe` says `"call_forms": true`; every other provider takes them.
+    fn call_forms(&self) -> bool {
+        true
     }
 
     /// The `max_output_tokens` of a request unless `[synthesis]` sets one: 8192, and 2048 for `ollama`, whose replies are a

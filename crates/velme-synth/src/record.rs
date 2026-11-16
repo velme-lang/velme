@@ -62,11 +62,16 @@ impl SynthBackend for Recorder {
             backend: identity.backend.clone(),
             retry_history: Some(self.options.retry_history).filter(|h| *h != RetryHistory::default()),
             reply_format: Some(self.options.reply_format),
+            call_forms: (identity.provider == "external").then(|| self.inner.call_forms()),
         };
         let text = to_canonical_string(&recorded)
             .map_err(|_| ProviderError::Internal("the replay identity could not be written".to_owned()))?;
         write(&self.dir, IDENTITY_FILE, &text)?;
         Ok(identity)
+    }
+
+    fn call_forms(&self) -> bool {
+        self.inner.call_forms()
     }
 
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
@@ -102,6 +107,10 @@ impl SynthProvider for Recording {
 
     fn backend(&self) -> &str {
         self.inner.backend()
+    }
+
+    fn call_forms(&self) -> bool {
+        self.inner.call_forms()
     }
 
     fn default_max_output_tokens(&self) -> u32 {
