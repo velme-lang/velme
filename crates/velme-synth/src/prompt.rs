@@ -9,7 +9,7 @@ use velme_diagnostics::Diagnostic;
 use velme_ir::{Fingerprint, Type, to_canonical_string};
 
 use crate::options::{PromptOptions, ReplyFormat, SchemaInPrompt};
-use crate::request::{AttemptDiagnostic, RecordType, Signature, SynthRequest, TaskKind};
+use crate::request::{AttemptDiagnostic, Gate, GateForm, LocalBinding, RecordType, Signature, SynthRequest, TaskKind};
 use crate::schema::{operators, reply_schema_for, schema_summary};
 
 /// A template's id: the task kind and the template's own version. Editing a template's text keeps its id and changes
@@ -277,24 +277,7 @@ fn fields(request: &SynthRequest, options: &PromptOptions) -> Result<BTreeMap<&'
         DOMAIN_RULE
     };
     fields.insert("domain_rule", rule.to_owned());
-    fields.insert(
-        "locals",
-        or_none(
-            request
-                .locals
-                .iter()
-                .map(|l| {
-                    format!(
-                        "{}: {} = {}({})",
-                        l.name,
-                        type_name(&l.ty),
-                        l.child.name,
-                        l.args.join(", ")
-                    )
-                })
-                .collect(),
-        ),
-    );
+    fields.insert("locals", or_none(locals(request)));
     fields.insert("plan", fenced(&request.plan));
     // A check is shown as written: its lowered form reads like a body, and models copy it (D-104).
     fields.insert(
@@ -360,6 +343,47 @@ fn diagnostics(found: &[AttemptDiagnostic]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The Locals section in source order (D-193): each call binding `name: Type = Child(args)`, and each conditional block
+/// where it stands, as its condition lines with its arms' bindings beneath, each typed by its join (`compiler/22`
+/// R-SYNTH-61, D-190). A block stands after the first `after` bindings; blocks at the same place keep their order.
+fn locals(request: &SynthRequest) -> Vec<String> {
+    let line = |indent: &str, l: &LocalBinding| {
+        format!(
+            "{indent}{}: {} = {}({})",
+            l.name,
+            type_name(&l.ty),
+            l.child.name,
+            l.args.join(", ")
+        )
+    };
+    let block = |lines: &mut Vec<String>, gate: &Gate| {
+        let indent = match gate.form {
+            GateForm::When => "",
+            GateForm::Choose => {
+                lines.push("choose:".to_owned());
+                "    "
+            }
+        };
+        let arms = gate.arms.iter().map(|arm| (format!("when {}:", arm.cond), &arm.locals));
+        for (head, locals) in arms.chain(gate.otherwise.iter().map(|o| ("otherwise:".to_owned(), o))) {
+            lines.push(format!("{indent}{head}"));
+            lines.extend(locals.iter().map(|l| line(&format!("{indent}    "), l)));
+        }
+    };
+    let mut lines = Vec::new();
+    let mut gates = request.gates.iter().peekable();
+    for (before, local) in request.locals.iter().enumerate() {
+        while let Some(gate) = gates.next_if(|g| usize::try_from(g.after).is_ok_and(|after| after <= before)) {
+            block(&mut lines, gate);
+        }
+        lines.push(line("", local));
+    }
+    for gate in gates {
+        block(&mut lines, gate);
+    }
+    lines
 }
 
 fn canonical(value: &Value) -> Result<String, Diagnostic> {

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -53,6 +54,11 @@ pub struct ReplayIdentity {
     /// legacy fixtures recorded under the old default, where absent means `ir-json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_format: Option<ReplyFormat>,
+    /// Whether the recorded `external` backend's `describe` said `"call_forms": true` (`compiler/22` R-SYNTH-61, D-190),
+    /// so a replay refuses a goal with call forms as the recorded build did. Written for `external` recordings only;
+    /// absent, it is `false` for `external` and `true` for any other provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_forms: Option<bool>,
 }
 
 impl ReplayIdentity {
@@ -61,6 +67,11 @@ impl ReplayIdentity {
     pub fn apply(&self, options: &mut SynthOptions) {
         options.retry_history = self.retry_history.unwrap_or_default();
         options.reply_format = self.reply_format.unwrap_or(ReplyFormat::IrJson);
+    }
+
+    /// Whether the recorded provider took call forms: as recorded, else only a provider other than `external`.
+    pub fn call_forms(&self) -> bool {
+        self.call_forms.unwrap_or(self.provider != "external")
     }
 }
 
@@ -178,12 +189,18 @@ fn read_text(path: &Path) -> Result<Option<String>, ProviderError> {
 #[derive(Debug, Clone)]
 pub struct Replay {
     dir: PathBuf,
+    /// [`ReplayIdentity::call_forms`] of the last `identify`, for the providers it then opens. `open` always follows
+    /// `identify`; before it, the flag is `false`, which only refuses goals with call forms.
+    call_forms: Arc<AtomicBool>,
 }
 
 impl Replay {
     /// Replays the fixtures in `dir`.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Replay { dir: dir.into() }
+        Replay {
+            dir: dir.into(),
+            call_forms: Arc::default(),
+        }
     }
 }
 
@@ -205,6 +222,7 @@ impl SynthBackend for Replay {
                 "the recorded `input_version` in {IDENTITY_FILE} isn't the current one for its reply format; {RE_RECORD}"
             )));
         }
+        self.call_forms.store(identity.call_forms(), Ordering::Relaxed);
         Ok(Identity {
             provider: identity.provider,
             model: identity.model_version,
@@ -218,6 +236,7 @@ impl SynthBackend for Replay {
             dir: self.dir.clone(),
             identity: identity.clone(),
             used: Arc::default(),
+            call_forms: self.call_forms.load(Ordering::Relaxed),
         }))
     }
 }
@@ -229,6 +248,8 @@ struct ReplayProvider {
     identity: Identity,
     /// Exchanges already played, by goal.
     used: Arc<Mutex<BTreeMap<Fingerprint, usize>>>,
+    /// Whether the recorded provider took call forms.
+    call_forms: bool,
 }
 
 #[async_trait]
@@ -247,6 +268,10 @@ impl SynthProvider for ReplayProvider {
 
     fn backend(&self) -> &str {
         self.identity.backend.as_deref().unwrap_or(&self.identity.provider)
+    }
+
+    fn call_forms(&self) -> bool {
+        self.call_forms
     }
 
     async fn complete(&self, request: &SynthRequest, limits: &SynthLimits) -> Result<SynthReply, ProviderError> {

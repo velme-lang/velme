@@ -81,6 +81,50 @@ pub struct LocalBinding {
     pub args: Vec<String>,
 }
 
+/// A `when` or `choose` block of a composite's `call` block (`compiler/22` R-SYNTH-61, D-190). Its bindings are here
+/// only, never in the request's `locals`, each typed by the join of its arms (`language/12` R-GOAL-28).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Gate {
+    /// How the block is written.
+    pub form: GateForm,
+    /// How many of the request's `locals` come before the block in source order; blocks with the same `after` keep
+    /// their order in `gates` (D-193).
+    pub after: u32,
+    /// Its `when` arms, in source order.
+    pub arms: Vec<GateArm>,
+    /// The bindings of its `otherwise` arm, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "otherwise_schema")]
+    pub otherwise: Option<Vec<LocalBinding>>,
+}
+
+/// One `when` arm of a [`Gate`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GateArm {
+    /// The condition's source text, never its lowered form: comments stripped, and each run of whitespace outside a
+    /// Text literal one space (R-SYNTH-61).
+    pub cond: String,
+    /// The arm's bindings, in source order.
+    pub locals: Vec<LocalBinding>,
+}
+
+/// Which conditional block a [`Gate`] is (`language/12` R-GOAL-27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateForm {
+    /// `when c:` with an optional `otherwise:`.
+    When,
+    /// `choose:` with `when` arms.
+    Choose,
+}
+
+/// `otherwise` is absent or a list of bindings, never `null`: a block without an `otherwise` arm leaves it out.
+fn otherwise_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    generator.subschema_for::<Vec<LocalBinding>>()
+}
+
 /// One `check` item: as written, and lowered to IR (`language/13` R-CHK-11), which is what runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -209,8 +253,12 @@ pub struct SynthRequest {
     /// condition's constructor reaches (`compiler/22` R-SYNTH-60, D-166); empty when none. A record domain is here
     /// once, in declaration form, though its underlying record is also in `types`.
     pub declarations: BTreeMap<String, String>,
-    /// The call bindings, for a composite goal.
+    /// The call bindings outside a conditional block, for a composite goal.
     pub locals: Vec<LocalBinding>,
+    /// The conditional blocks of a composite goal, in source order (R-SYNTH-61, D-190); left out when there are none,
+    /// so a request without them is 0.2's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<Gate>,
     /// The plan text, normalized (D-21). Untrusted user description (R-SYNTH-22).
     pub plan: String,
     /// The `check` items.
@@ -341,26 +389,7 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
             })
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
-    let locals = hir
-        .bindings
-        .iter()
-        .map(|binding| {
-            let child = program
-                .goals
-                .get(binding.callee.0)
-                .ok_or_else(Diagnostic::internal_error)?;
-            Ok(LocalBinding {
-                name: binding.name.clone(),
-                ty: ir(program, &binding.ty)?,
-                child: signature(program, child)?,
-                args: binding
-                    .args
-                    .iter()
-                    .map(|arg| text(source, arg.span).map(str::to_owned))
-                    .collect::<Result<_, _>>()?,
-            })
-        })
-        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    let (locals, gates) = bindings(program, hir, source)?;
     let mut roots: Vec<&HirType> = hir.params.iter().map(|p| &p.ty).chain([&hir.output]).collect();
     for binding in &hir.bindings {
         roots.push(&binding.ty);
@@ -382,6 +411,7 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
         domains,
         declarations,
         locals,
+        gates,
         plan: hir.plan.clone().unwrap_or_default(),
         checks,
         examples,
@@ -398,6 +428,102 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
         output_schema: reply_schema(),
         reply_format: None,
     })
+}
+
+/// A composite's call bindings: those outside a conditional block, and each block with its arms' bindings, typed by the
+/// join the names have after the block (`language/12` R-GOAL-28, `compiler/22` R-SYNTH-61, D-190).
+fn bindings(program: &Program, goal: &hir::Goal, source: &str) -> Result<(Vec<LocalBinding>, Vec<Gate>), Diagnostic> {
+    let mut gates = goal
+        .gates
+        .iter()
+        .map(|gate| {
+            let arms = gate
+                .conds
+                .iter()
+                .map(|cond| {
+                    Ok(GateArm {
+                        cond: one_line(&without_comments(text(source, cond.span)?)),
+                        locals: Vec::new(),
+                    })
+                })
+                .collect::<Result<_, Diagnostic>>()?;
+            Ok(Gate {
+                form: match gate.form {
+                    hir::GateForm::When => GateForm::When,
+                    hir::GateForm::Choose => GateForm::Choose,
+                },
+                // Set at the block's first line, below.
+                after: 0,
+                arms,
+                otherwise: gate.otherwise.then(Vec::new),
+            })
+        })
+        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    let mut locals = Vec::new();
+    let mut placed = vec![false; gates.len()];
+    for (index, binding) in goal.bindings.iter().enumerate() {
+        let child = program
+            .goals
+            .get(binding.callee.0)
+            .ok_or_else(Diagnostic::internal_error)?;
+        let local = LocalBinding {
+            name: binding.name.clone(),
+            ty: ir(program, goal.name_type(index).ok_or_else(Diagnostic::internal_error)?)?,
+            child: signature(program, child)?,
+            args: binding
+                .args
+                .iter()
+                .map(|arg| text(source, arg.span).map(str::to_owned))
+                .collect::<Result<_, _>>()?,
+        };
+        let Some(line) = binding.arm else {
+            locals.push(local);
+            continue;
+        };
+        let gate = gates.get_mut(line.gate).ok_or_else(Diagnostic::internal_error)?;
+        let first = placed.get_mut(line.gate).ok_or_else(Diagnostic::internal_error)?;
+        if !*first {
+            // A block's lines are contiguous and it stands where its first line is (`Goal::gates`).
+            *first = true;
+            gate.after = u32::try_from(locals.len()).map_err(|_| Diagnostic::internal_error())?;
+        }
+        // Arms are numbered in source order, `otherwise` last (`ArmLine::arm`); any other number is a bug.
+        let when = gate.arms.len();
+        let arm = match (gate.arms.get_mut(line.arm), gate.otherwise.as_mut()) {
+            (Some(arm), _) => &mut arm.locals,
+            (None, Some(otherwise)) if line.arm == when => otherwise,
+            _ => return Err(Diagnostic::internal_error()),
+        };
+        arm.push(local);
+    }
+    if placed.contains(&false) {
+        return Err(Diagnostic::internal_error());
+    }
+    Ok((locals, gates))
+}
+
+/// `text` on one line: each run of whitespace outside a Text literal one space, and none at either end
+/// (`compiler/22` R-SYNTH-61). Used on a gate's condition after its comments are stripped.
+fn one_line(text: &str) -> String {
+    let (mut out, mut quoted, mut escaped, mut space) = (String::new(), false, false, false);
+    for c in text.trim().chars() {
+        if !quoted && c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The builtins callable from synthesized IR, in catalog order (`compiler/22` §4, R-SYNTH-08).

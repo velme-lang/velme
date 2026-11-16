@@ -242,6 +242,79 @@
       ],
       "type": "object"
     },
+    "Gate": {
+      "additionalProperties": false,
+      "description": "A `when` or `choose` block of a composite's `call` block (`compiler/22` R-SYNTH-61, D-190). Its bindings are here\nonly, never in the request's `locals`, each typed by the join of its arms (`language/12` R-GOAL-28).",
+      "properties": {
+        "after": {
+          "description": "How many of the request's `locals` come before the block in source order; blocks with the same `after` keep\ntheir order in `gates` (D-193).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "arms": {
+          "description": "Its `when` arms, in source order.",
+          "items": {
+            "$ref": "#/$defs/GateArm"
+          },
+          "type": "array"
+        },
+        "form": {
+          "$ref": "#/$defs/GateForm",
+          "description": "How the block is written."
+        },
+        "otherwise": {
+          "description": "The bindings of its `otherwise` arm, if it has one.",
+          "items": {
+            "$ref": "#/$defs/LocalBinding"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "form",
+        "after",
+        "arms"
+      ],
+      "type": "object"
+    },
+    "GateArm": {
+      "additionalProperties": false,
+      "description": "One `when` arm of a [`Gate`].",
+      "properties": {
+        "cond": {
+          "description": "The condition's source text, never its lowered form: comments stripped, and each run of whitespace outside a\nText literal one space (R-SYNTH-61).",
+          "type": "string"
+        },
+        "locals": {
+          "description": "The arm's bindings, in source order.",
+          "items": {
+            "$ref": "#/$defs/LocalBinding"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "cond",
+        "locals"
+      ],
+      "type": "object"
+    },
+    "GateForm": {
+      "description": "Which conditional block a [`Gate`] is (`language/12` R-GOAL-27).",
+      "oneOf": [
+        {
+          "const": "when",
+          "description": "`when c:` with an optional `otherwise:`.",
+          "type": "string"
+        },
+        {
+          "const": "choose",
+          "description": "`choose:` with `when` arms.",
+          "type": "string"
+        }
+      ]
+    },
     "Length": {
       "additionalProperties": false,
       "description": "The length bounds of a Text domain, in Unicode scalar values: at least one.",
@@ -707,6 +780,13 @@
       },
       "type": "array"
     },
+    "gates": {
+      "description": "The conditional blocks of a composite goal, in source order (R-SYNTH-61, D-190); left out when there are none,\nso a request without them is 0.2's.",
+      "items": {
+        "$ref": "#/$defs/Gate"
+      },
+      "type": "array"
+    },
     "goal": {
       "description": "The goal's name.",
       "type": "string"
@@ -716,7 +796,7 @@
       "type": "string"
     },
     "locals": {
-      "description": "The call bindings, for a composite goal.",
+      "description": "The call bindings outside a conditional block, for a composite goal.",
       "items": {
         "$ref": "#/$defs/LocalBinding"
       },

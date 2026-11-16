@@ -3,9 +3,6 @@
 # the commit that adds its test; `cargo xtask ac-audit --strict` fails on a listed criterion that is covered or
 # undefined, and this file is empty at the P4 gate.
 
-# P4c2
-AC-SYNTH-84 P4c2
-
 # P4d
 AC-GOAL-30 P4d
 AC-GOAL-31 P4d

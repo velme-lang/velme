@@ -50,6 +50,7 @@ fn identity() -> ReplayIdentity {
         backend: None,
         retry_history: None,
         reply_format: None,
+        call_forms: None,
     }
 }
 

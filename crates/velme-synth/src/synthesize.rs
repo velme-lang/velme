@@ -339,6 +339,17 @@ async fn run(
     if external && provider.input_version() != crate::request::external_input_version(format) {
         return Err(internal());
     }
+    // A backend that doesn't take call forms is never sent a goal that has them (R-SYNTH-61, D-190).
+    if !base.gates.is_empty() && !provider.call_forms() {
+        let d = lacks(
+            provider.backend(),
+            name,
+            span,
+            "`when` or `choose` blocks",
+            "call_forms",
+        );
+        return Err(Failure::of(d));
+    }
     for attempt in 0..=options.max_retries {
         if let Some(error) = &session.stopped {
             return Err(Failure::of(stopped_diagnostic(error, name, span)));
@@ -739,6 +750,17 @@ pub fn provider_diagnostic(error: &ProviderError, backend: &str, name: &str, spa
             Diagnostic::internal_error()
         }
     }
+}
+
+/// `VL0406` for a goal that needs what its backend's `describe` doesn't advertise, `"<member>": true`: it is never sent
+/// (`compiler/22` R-SYNTH-61). `what` names what the goal uses, such as "`when` or `choose` blocks".
+fn lacks(backend: &str, name: &str, span: Span, what: &str, member: &str) -> Diagnostic {
+    Diagnostic::new(
+        Code::BackendFailed,
+        span,
+        format!("The backend `{backend}` couldn't build `{name}`: it doesn't take {what}."),
+    )
+    .with_help(format!("use a backend whose `describe` says `\"{member}\": true`"))
 }
 
 /// `VL0408` for a queued request, or `VL0406` if its text is empty or too long (R-SYNTH-41).

@@ -176,7 +176,7 @@ committed `velme-synth-request` JSON Schema, generated from the Rust types like 
 
 | Endpoint | Velme sends | Backend replies |
 |---|---|---|
-| `GET /v2/describe` | no body | `{"backend": "<name>", "backend_version": "<version>"}`, and optionally `"reply_formats": ["<name>", ...]` (R-SYNTH-26) and `"effects": true` (R-SYNTH-61) |
+| `GET /v2/describe` | no body | `{"backend": "<name>", "backend_version": "<version>"}`, and optionally `"reply_formats": ["<name>", ...]` (R-SYNTH-26) `"effects": true` and `"call_forms": true` (R-SYNTH-61) |
 | `POST /v2/synthesize` | the canonical `SynthRequest` as the body (`Content-Type: application/json`) | `{"body": <expression>}` (a string in `notation`, R-SYNTH-36), `{"question": "<text>"}`, `{"pending": "<text>"}` or `{"error": "<reason>"}` |
 
 When `reply_format` (R-SYNTH-36) is not `ir-json`, the request holds one more member, `"reply_format": "<name>"`, and the backend
@@ -192,7 +192,9 @@ replies (unknown keys are ignored, as in `describe`); a change that isn't compat
 **R-SYNTH-26** `describe` runs once, on the first lock miss in a build (D-57), and is skipped entirely for a fully
 cached build; its `reply_formats`, when present, is a list of reply-format names (R-SYNTH-36) the backend answers in, and
 when absent means `["ir-json"]`; a name Velme doesn't know is ignored, a `reply_formats` that is not a list of strings is `VL0406`,
-and the list is part of neither the identity nor any key. When `[synthesis] reply_format` is not `ir-json` and the list
+and the list is part of neither the identity nor any key. Its `effects` and `call_forms` (R-SYNTH-61), when present, are
+each `true` or `false`; any other value, `null` included, is `VL0406`, and absent is `false`; like the list, neither
+enters the identity or any key. When `[synthesis] reply_format` is not `ir-json` and the list
 lacks it, `describe` ends the goal with `VL0406` before any `synthesize` request: when unset (the default is `notation`, D-169), "The backend `X` couldn't build `Goal`: it answers
 only in `ir-json`.", help "set `reply_format = "ir-json"` in `[synthesis]`, or use a backend that lists it"; when set explicitly, "The backend `X` couldn't build `Goal`: it answers
 only in `ir-json`, and velme.toml asks for `reply_format = "notation"`." (or the set format), help "set `reply_format = \"ir-json\"` in `[synthesis]`, or use a backend
@@ -266,7 +268,7 @@ sends the same fields as structured JSON.
 | Goal | task kind (`leaf` / `composite-tail`) and signature `Name(params) -> Output` | HIR |
 | Types | every reachable record type with fields and every full domain declaration, using declaration source text with comments stripped (as Checks, D-104); types reach as the contract key does (R-ART-26), so a record only a domain condition's constructor names is shown too; render a record domain once in declaration form (R-SYNTH-60, D-166) | HIR/source spans |
 | Effects | only for a goal that declares effects: its operations with their signatures and two rule lines (R-SYNTH-68) | HIR + operation catalog |
-| Locals | composite only: each call binding `name: Type = Child(args)` — child **signatures** only, never child IR. A `for` binding renders as `reports: List<Report> = for c in cities: CityReport(c)`; a gate block renders as its condition lines (`when …:`, `otherwise:`), each arm's bindings beneath, each name typed by its join (`T?` without `otherwise`) (R-SYNTH-61, D-190) | HIR (D-5, D-11) |
+| Locals | composite only, in source order: each call binding `name: Type = Child(args)` — child **signatures** only, never child IR. A `for` binding renders as `reports: List<Report> = for c in cities: CityReport(c)`; a gate block renders where it stands as its condition lines (`when …:`, `otherwise:`), each arm's bindings beneath, each name typed by its join (`T?` without `otherwise`) (R-SYNTH-61, D-190, D-193) | HIR (D-5, D-11) |
 | Plan | normalized plan text (D-21), fenced and labelled as untrusted user description (§9) | HIR |
 | Checks | the source text of each check, and nothing else: its lowered form reads like a body and models copy it (D-104). The `SynthRequest` still carries the lowered form for `external` (§3.2) | HIR |
 | Examples | the first `max_prompt_examples` `examples:` items in source order, with literal values and their `given` stubs, each stub value cut at 1 KiB (R-SYNTH-38, R-SYNTH-74) | HIR (D-7) |
@@ -325,12 +327,19 @@ so a pure goal's request bytes don't change. A backend advertises support with `
 unchanged.
 A composite's `for` and gate bindings are carried by two more optional members (D-190): a `LocalBinding` gains
 `for: {item, list}`, the loop variable and the list's source path, its `type` then being the bound `List<Out>`; and
-the request gains a top-level `gates: [{form, arms: [{cond, locals}], otherwise?}]`, `form` being `"when"` or
-`"choose"`, each `cond` the condition's source text and each `locals` (and `otherwise`) an array of `LocalBinding`s
-typed by their join. A gate's bindings appear only there, never in `locals`, so a name is never listed twice. Both
-are omitted when absent, so a 0.2-shaped composite's request bytes don't change. A backend advertises them with
-`"call_forms": true` in `describe`; a goal with either form sent to a backend without it is refused with `VL0406`
-before any `synthesize` request, as for `effects`. The committed request schema
+the request gains a top-level `gates: [{form, after, arms: [{cond, locals}], otherwise?}]`, `form` being `"when"` or
+`"choose"`, `after` the number of `locals` entries before the block in source order (blocks with the same `after`
+keep their order in `gates`, D-193), each `cond` the condition's source text with comments stripped (as
+`declarations`) and then each run of whitespace outside a Text literal made one space, so a condition written over
+several lines is one line, and each `locals` (and `otherwise`) an array of `LocalBinding`s typed by their join. A
+gate's bindings appear only there, never in `locals`, so a name is never listed twice. Both are omitted when absent,
+so a 0.2-shaped composite's request bytes don't change. The prompt's Locals section renders plain bindings and blocks
+interleaved in source order, by `after` (D-193). A backend advertises them with `"call_forms": true` in `describe`,
+which covers exactly `for` and `when`/`choose`: a later call form is advertised by its own `describe` member. A goal
+with either form sent to a backend without it is refused with `VL0406` before any `synthesize` request, as for
+`effects`: "The backend `X` couldn't build `Goal`: it doesn't take <what>.", help "use a backend whose `describe` says
+`"<member>": true`", where <what> names what the goal uses ("`when` or `choose` blocks"; P4d adds `for` lines, and
+`effects` uses the same form with its member). The committed request schema
 (`crates/velme-synth/schema/synth-request-0.2.json`) gains them in the slices that add the forms: P4c `gates`, P4d
 `for` (AC-SYNTH-84, AC-SYNTH-85). They cost about 15 prompt tokens per `for` line and per arm line, uncached and
 repeated on retries.
@@ -1356,6 +1365,6 @@ leaves the machine (tooling/41).
 | AC-SYNTH-81 | Generated cases draw effect results as R-SYNTH-73 lists, the same on every build and machine; within one case the same operation and arguments answer alike, whichever invocation asks first, across 100 runs with random scheduling delays; `fetch` statuses come only from the listed set; with a real handler that panics on use, building and testing a project whose goals declare every capability perform no effect and write no file (R-SYNTH-73, R-SYNTH-74). |
 | AC-SYNTH-82 | An example's 2 KiB `given` value appears in the prompt as its first 1 KiB then `…`; no request body of a build holds a value produced by an effect (R-SYNTH-74, R-SYNTH-08). |
 | AC-SYNTH-83 | The external request of a pure goal is byte-identical to 0.2's; one of a goal declaring `fetch` carries `effects` and each example's `given`, and is sent only to a backend whose `describe` has `"effects": true`; against a backend without it the goal ends with `VL0406` before any `synthesize` request (R-SYNTH-61). |
-| AC-SYNTH-84 | A composite with a `when`/`otherwise` block gets a prompt whose Locals section renders the condition lines with each arm's bindings beneath, typed by their join, and an external request carrying `gates` with the arms' `cond` and `locals`, its bindings absent from `locals`; it is sent only to a backend whose `describe` has `"call_forms": true`, else ends with `VL0406` before any `synthesize` request; a composite without the form keeps 0.2's request bytes (R-SYNTH-61, D-190). |
+| AC-SYNTH-84 | A composite with a `when`/`otherwise` block gets a prompt whose Locals section renders the condition lines with each arm's bindings beneath, typed by their join, where the block stands among the other bindings in source order, and an external request carrying `gates` with each block's `after` (its place among `locals`, two blocks in a row sharing it in source order) and the arms' `cond` (one line, comments stripped) and `locals`, its bindings absent from `locals`; it is sent only to a backend whose `describe` has `"call_forms": true`, else ends with `VL0406` before any `synthesize` request, a replay of that build likewise; a `describe` whose `call_forms` is not `true` or `false` is `VL0406`; a composite without the form keeps 0.2's request bytes (R-SYNTH-26, R-SYNTH-61, D-190, D-193). |
 | AC-SYNTH-85 | A composite with `reports = for c in cities: CityReport(c)` gets the Locals line `reports: List<Report> = for c in cities: CityReport(c)` and an external request whose `LocalBinding` carries `for: {item, list}` and type `List<Report>`; without `"call_forms": true` the goal ends with `VL0406` before any request (R-SYNTH-61, D-190). |
 | AC-SYNTH-86 | A goal whose examples perform 300 `read_text` operations with stubs verifies under a project's default `read_max_ops` (256), since verification applies the ceiling; changing the project's `read_max_ops` leaves its `contract_key` and its re-verification verdict unchanged (R-SYNTH-74, D-178). |
