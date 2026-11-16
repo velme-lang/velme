@@ -1,6 +1,6 @@
 {
-  "ir_version": "0.2",
-  "builtins_version": "0.2",
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
   "goal": "FindBadge",
   "types": {
     "Player": {

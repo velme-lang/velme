@@ -20,7 +20,7 @@ const KEY2: &str = "b3:fedcba9876543210fedcba9876543210fedcba9876543210fedcba987
 
 /// `decls`, then one goal `G` with `params`.
 fn source(decls: &str, params: &str) -> String {
-    format!("language: velme/0.2\n\n{decls}\n\ngoal G({params}) -> Number:\n    plan: \"Use them.\"\n")
+    format!("language: velme/0.3\n\n{decls}\n\ngoal G({params}) -> Number:\n    plan: \"Use them.\"\n")
 }
 
 fn generate(src: &str, key: &str) -> TestInputs {
@@ -150,7 +150,7 @@ fn assert_members(src: &str, inputs: &TestInputs, i: usize) {
 
 // ---- golden vectors V4–V6 (R-SYNTH-66, AC-SYNTH-68) ----
 
-const V4: &str = "language: velme/0.2
+const V4: &str = "language: velme/0.3
 
 type Risk = Text one of \"B\", \"A\"
 type Solo = Text one of \"X\"
@@ -159,7 +159,7 @@ goal G(risk: Risk, solo: Solo) -> Number:
     plan: \"Rate it.\"
 ";
 
-const V5: &str = "language: velme/0.2
+const V5: &str = "language: velme/0.3
 
 type Age = Number where value > 18 and value <= 20 and value is whole
 type Code = Text where value.length > 0 and value.length < 3
@@ -168,7 +168,7 @@ goal G(age: Age, code: Code) -> Boolean:
     plan: \"Admit.\"
 ";
 
-const V6: &str = "language: velme/0.2
+const V6: &str = "language: velme/0.3
 
 type Span where value.x < value.y:
     x: Number
@@ -375,7 +375,7 @@ fn ac_synth_68_golden_vector_v6() {
 /// V1–V3 in full).
 #[test]
 fn ac_synth_68_a_program_without_domains_is_unchanged() {
-    let v1 = "language: velme/0.2\n\ngoal G(n: Number) -> Number:\n    plan: \"Double it.\"\n";
+    let v1 = "language: velme/0.3\n\ngoal G(n: Number) -> Number:\n    plan: \"Double it.\"\n";
     let inputs = generate(
         v1,
         "b3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
@@ -706,7 +706,7 @@ fn ac_synth_67_a_record_past_the_size_limit_is_a_failed_draw() {
 #[test]
 fn ac_synth_67_unused_domains_are_probed_in_name_order() {
     let src = format!(
-        "language: velme/0.2\n\n{NEVER}\ntype Absent = Number where value >= 1 and value <= 2 and value is whole and (value > 5 or value < 0)\n\ngoal G(n: Number) -> Number:\n    plan: \"p\"\n"
+        "language: velme/0.3\n\n{NEVER}\ntype Absent = Number where value >= 1 and value <= 2 and value is whole and (value > 5 or value < 0)\n\ngoal G(n: Number) -> Number:\n    plan: \"p\"\n"
     );
     let found = probe(&program(&src), &src);
     let names: Vec<&str> = found
@@ -733,7 +733,7 @@ fn ac_synth_67_the_seed_is_declaration_local() {
     let base = probed(&rare(6), 0);
     assert_eq!(base.seed, seed_of(base.declaration_hash));
     assert_eq!(base.draws.len(), 64);
-    let other_goal = "language: velme/0.2\n\ntype Rare = Number where value >= 1 and value <= 64 and value is whole and (value <= 6 or value > 1000)\ntype Other = Text one of \"x\"\n\ngoal H(count: Rare, o: Other) -> Text:\n    plan: \"Something else entirely.\"\n";
+    let other_goal = "language: velme/0.3\n\ntype Rare = Number where value >= 1 and value <= 64 and value is whole and (value <= 6 or value > 1000)\ntype Other = Text one of \"x\"\n\ngoal H(count: Rare, o: Other) -> Text:\n    plan: \"Something else entirely.\"\n";
     assert_eq!(probed(other_goal, 0), base);
     assert_ne!(probed(&rare(7), 0).seed, base.seed);
     let nested = |bound: u32| {
@@ -1236,7 +1236,7 @@ fn ac_synth_64_f5_an_oversized_value_keeps_its_position_and_its_input_is_skipped
 fn gate_f6_domain_passes_run_literals_then_the_probe() {
     let with = |decls: &str, example: &str| {
         format!(
-            "language: velme/0.2\n\n{decls}\n\ngoal G(n: Rare) -> Number:\n    plan: \"Use it.\"\n    examples:\n        - G({example}) == 1\n"
+            "language: velme/0.3\n\n{decls}\n\ngoal G(n: Rare) -> Number:\n    plan: \"Use it.\"\n    examples:\n        - G({example}) == 1\n"
         )
     };
     let rare_decl = |k: u32| {
@@ -1256,7 +1256,7 @@ fn gate_f6_domain_passes_run_literals_then_the_probe() {
     assert_eq!(codes(&with(&rare_decl(4), "3")), [Code::TooFewValidValues]);
     assert_eq!(codes(&with(&rare_decl(6), "3")), Vec::<Code>::new());
 
-    let constructor = "language: velme/0.2
+    let constructor = "language: velme/0.3
 
 type Pair where value.low <= value.high:
     low: Number

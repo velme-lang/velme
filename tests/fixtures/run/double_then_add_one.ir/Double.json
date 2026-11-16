@@ -1,10 +1,33 @@
 {
-  "ir_version": "0.2",
-  "builtins_version": "0.2",
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
   "goal": "Double",
   "types": {},
   "domains": {},
-  "inputs": [["x", {"t": "Number"}]],
-  "output": {"t": "Number"},
-  "body": {"kind": "binary", "op": "mul", "left": {"kind": "input", "name": "x"}, "right": {"kind": "literal", "type": {"t": "Number"}, "value": 2}}
+  "inputs": [
+    [
+      "x",
+      {
+        "t": "Number"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Number"
+  },
+  "body": {
+    "kind": "binary",
+    "op": "mul",
+    "left": {
+      "kind": "input",
+      "name": "x"
+    },
+    "right": {
+      "kind": "literal",
+      "type": {
+        "t": "Number"
+      },
+      "value": 2
+    }
+  }
 }

@@ -6,6 +6,26 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+## [0.3.0-alpha.1] - 2026-11-16
+
+Coordinated language break to `velme/0.3`, IR `0.3`, builtins `0.3`, notation grammar `2` (R-REL-14, D-185). Invalidates locks: yes.
+
+This release introduces effects, call loops, gates, and recursion ([RFC 0002](rfc/0002-effects-loops-recursion.md)).
+
+### Added
+
+- `effects`, `for`, `when`, `choose`, and `otherwise` leave the reserved list and become keywords (`VL0101` when used as names; D-185).
+- IR `0.3` schema (`ir-0.3.json`), builtins `0.3`, notation grammar `2`.
+- Language specification mirror `language/spec/0.3/` published byte-identical to `docs/spec/language/` (AC-REL-06). `language/spec/0.2/` remains frozen as released.
+
+### Changed
+
+- Supported language version is `velme/0.3` only; headerless files default to `0.3`.
+- A `language: velme/0.1` or `language: velme/0.2` header, or `project.language` setting of `"velme/0.1"` or `"velme/0.2"`, is rejected with migration help (`VL0106` / `VL0902`).
+  - Migration: in source files, change the header to `language: velme/0.3` (or omit the header); in `velme.toml`, change `project.language = "velme/0.3"` (or omit the setting); rebuild the lockfile with `velme build <file>` or `velme run --build <file>`.
+- Existing `0.2` locks are stale and invalidated under 0.3.
+- In-repo fixtures and examples re-blessed under 0.3 without provider calls.
+
 ## [0.2.0-alpha.1] - 2026-11-03
 
 Coordinated language break to `velme/0.2`, IR `0.2`, request `0.2` and builtins `0.2` (R-REL-14, D-160, D-168). Invalidates locks: yes.

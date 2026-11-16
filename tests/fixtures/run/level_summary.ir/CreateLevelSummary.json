@@ -1,10 +1,83 @@
 {
-  "ir_version": "0.2",
-  "builtins_version": "0.2",
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
   "goal": "CreateLevelSummary",
-  "types": {"Level": {"fields": [["enemy_count", {"t": "Number"}], ["treasure_count", {"t": "Number"}], ["base_score", {"t": "Number"}]]}, "LevelSummary": {"fields": [["score", {"t": "Number"}], ["difficulty", {"t": "Text"}], ["reward", {"t": "Number"}]]}},
+  "types": {
+    "Level": {
+      "fields": [
+        [
+          "enemy_count",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "treasure_count",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "base_score",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "LevelSummary": {
+      "fields": [
+        [
+          "score",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "difficulty",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "reward",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
   "domains": {},
-  "inputs": [["level", {"t": "Record", "name": "Level"}]],
-  "output": {"t": "Record", "name": "LevelSummary"},
-  "body": {"kind": "record", "type": "LevelSummary", "fields": {"score": {"kind": "local", "name": "score"}, "difficulty": {"kind": "local", "name": "difficulty"}, "reward": {"kind": "local", "name": "reward"}}}
+  "inputs": [
+    [
+      "level",
+      {
+        "t": "Record",
+        "name": "Level"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "LevelSummary"
+  },
+  "body": {
+    "kind": "record",
+    "type": "LevelSummary",
+    "fields": {
+      "score": {
+        "kind": "local",
+        "name": "score"
+      },
+      "difficulty": {
+        "kind": "local",
+        "name": "difficulty"
+      },
+      "reward": {
+        "kind": "local",
+        "name": "reward"
+      }
+    }
+  }
 }

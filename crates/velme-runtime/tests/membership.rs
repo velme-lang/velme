@@ -25,7 +25,7 @@ use velme_test_support::{PanicProvider, goal_id, install, program};
 
 const FILE: &str = "members.velme";
 
-const SOURCE: &str = "language: velme/0.2
+const SOURCE: &str = "language: velme/0.3
 
 type Score = Number where value >= 0
 type Lucky = Number where value != 13
@@ -425,7 +425,7 @@ fn ac_typ_28_domain_values_encode_and_hash_as_their_bases() {
 }
 
 /// The program [`built`] builds: `Echo`'s verification walks its inputs, `Pick`'s candidate returns a non-member.
-const BUILT: &str = "language: velme/0.2
+const BUILT: &str = "language: velme/0.3
 
 type Score = Number where value >= 0
 
@@ -509,7 +509,7 @@ fn ac_synth_69_verification_walks_inputs_and_outputs_as_run_does() {
 }
 
 /// A condition within the system budget generation gives it, past `Keep`'s lowered one at `0`, its first boundary input.
-const LOWERED: &str = "language: velme/0.2
+const LOWERED: &str = "language: velme/0.3
 
 type Heavy = Number where value != 0 or (every i in range(10000) has every j in range(20) has i + j >= value)
 

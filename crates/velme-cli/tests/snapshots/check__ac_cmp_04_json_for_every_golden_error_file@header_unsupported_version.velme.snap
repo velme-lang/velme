@@ -9,7 +9,7 @@ input_file: tests/golden/parser/reject/header_unsupported_version.velme
       "code": "VL0106",
       "file": "header_unsupported_version.velme",
       "labels": [],
-      "message": "This file is written for `velme/0.20`, but this Velme understands `velme/0.2`.",
+      "message": "This file is written for `velme/0.30`, but this Velme understands `velme/0.3`.",
       "notes": [],
       "severity": "error",
       "span": {

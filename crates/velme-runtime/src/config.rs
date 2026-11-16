@@ -114,7 +114,7 @@ impl ProjectConfig {
             && lang != expected
         {
             let mut diag = r.bad("project.language", &format!("{expected:?}"), &format!("{lang:?}"));
-            if lang == "velme/0.1" {
+            if lang == "velme/0.1" || lang == "velme/0.2" {
                 diag = diag.with_help(format!(
                     "Change `project.language` to `{expected}` and rebuild the lock."
                 ));
@@ -526,7 +526,7 @@ mod tests {
 
     #[test]
     fn the_documented_project_file_is_read() {
-        let text = "[project]\nlanguage = \"velme/0.2\"\n[synthesis]\nprovider = \"ollama\"\nmodel = \"m\"\nmax_retries = 2\n\
+        let text = "[project]\nlanguage = \"velme/0.3\"\n[synthesis]\nprovider = \"ollama\"\nmodel = \"m\"\nmax_retries = 2\n\
                     reply_format = \"ir-json\"\nmax_prompt_examples = 4\n[budget]\ncpu = \"50ms\"\nmemory = \"16mb\"\n\
                     calls = 128\n";
         let config = ProjectConfig::parse(text, "velme.toml").expect("valid");

@@ -17,7 +17,7 @@ use velme_test_support::ir_json::{binary, builtin, input, literal, number, numbe
 use velme_test_support::{install, program, repo, velme_command};
 
 /// A leaf goal for the build codes.
-const LEAF: &str = "language: velme/0.2
+const LEAF: &str = "language: velme/0.3
 
 goal Double(n: Number) -> Number:
     plan: \"Double it.\"
@@ -26,7 +26,7 @@ goal Double(n: Number) -> Number:
 ";
 
 /// [`LEAF`] and a wired goal calling it, whose own example is wrong.
-const WIRED: &str = "language: velme/0.2
+const WIRED: &str = "language: velme/0.3
 
 goal Double(n: Number) -> Number:
     plan: \"Double it.\"
@@ -42,7 +42,7 @@ goal Both(n: Number) -> Number:
 
 /// A goal for each runtime code: out of fuel, divided by zero, out of memory, a list too long, and a body the WASM
 /// backend declines.
-const RUNTIME: &str = "language: velme/0.2
+const RUNTIME: &str = "language: velme/0.3
 
 goal Spin(n: Number) -> Number:
     budget cpu=1ms
@@ -259,7 +259,7 @@ fn ac_err_04_vl0209_names_the_reason_in_human_and_json() {
             "no number lies between its bounds",
         ),
     ] {
-        let source = format!("language: velme/0.2\n\n{decl}\n\ngoal G(x: Number) -> Number:\n    plan: \"p\"\n");
+        let source = format!("language: velme/0.3\n\n{decl}\n\ngoal G(x: Number) -> Number:\n    plan: \"p\"\n");
         let dir = project("ac_err_04", &source);
         let human = velme(&dir, &["check", FILE], &[]);
         assert!(human.stderr.contains("  [VL0209]"), "{decl}: {}", human.stderr);
@@ -279,7 +279,7 @@ fn ac_err_04_vl0209_names_the_reason_in_human_and_json() {
 /// human and JSON output.
 #[test]
 fn ac_err_04_vl0210_gives_the_count_in_human_and_json() {
-    let source = "language: velme/0.2\n\ntype Rare = Number where value >= 1 and value <= 64 and value is whole and \
+    let source = "language: velme/0.3\n\ntype Rare = Number where value >= 1 and value <= 64 and value is whole and \
                   (value <= 4 or value > 1000)\n\ngoal G(x: Rare) -> Number:\n    plan: \"p\"\n";
     let dir = project("ac_err_04_vl0210", source);
     let human = velme(&dir, &["check", FILE], &[]);
@@ -439,7 +439,7 @@ fn run(code: &str, goal: &str, args: &[&str]) {
 
 /// A goal whose body returns `n - 1` where a `Score` is expected: a computed base value the validator accepts, which the
 /// output walk refuses (`runtime/30` R-RUN-26).
-const DOMAIN: &str = "language: velme/0.2
+const DOMAIN: &str = "language: velme/0.3
 
 type Score = Number where value >= 0
 

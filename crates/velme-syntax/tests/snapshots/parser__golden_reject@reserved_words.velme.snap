@@ -1,13 +1,13 @@
 ---
 source: crates/velme-syntax/tests/parser.rs
-expression: diagnostics_json(&diags)
+expression: "serde_json::to_string_pretty(&diagnostics_json(&diags)).expect(\"JSON value serializes\")"
 input_file: tests/golden/parser/reject/reserved_words.velme
 ---
 [
   {
     "code": "VL0104",
     "help": null,
-    "message": "`when` is coming in a later Velme version — try another name.",
+    "message": "`pure` is coming in a later Velme version — try another name.",
     "severity": "error",
     "span": [
       74,
@@ -17,51 +17,11 @@ input_file: tests/golden/parser/reject/reserved_words.velme
   {
     "code": "VL0104",
     "help": null,
-    "message": "`pure` is coming in a later Velme version — try another name.",
-    "severity": "error",
-    "span": [
-      84,
-      88
-    ]
-  },
-  {
-    "code": "VL0104",
-    "help": null,
-    "message": "`effects` is coming in a later Velme version — try another name.",
-    "severity": "error",
-    "span": [
-      101,
-      108
-    ]
-  },
-  {
-    "code": "VL0104",
-    "help": null,
-    "message": "`choose` is coming in a later Velme version — try another name.",
-    "severity": "error",
-    "span": [
-      123,
-      129
-    ]
-  },
-  {
-    "code": "VL0104",
-    "help": null,
-    "message": "`otherwise` is coming in a later Velme version — try another name.",
-    "severity": "error",
-    "span": [
-      130,
-      139
-    ]
-  },
-  {
-    "code": "VL0104",
-    "help": null,
     "message": "`import` is coming in a later Velme version — try another name.",
     "severity": "error",
     "span": [
-      149,
-      155
+      84,
+      90
     ]
   },
   {
@@ -70,8 +30,8 @@ input_file: tests/golden/parser/reject/reserved_words.velme
     "message": "`module` is coming in a later Velme version — try another name.",
     "severity": "error",
     "span": [
-      165,
-      171
+      103,
+      109
     ]
   },
   {
@@ -80,18 +40,8 @@ input_file: tests/golden/parser/reject/reserved_words.velme
     "message": "`fallback` is coming in a later Velme version — try another name.",
     "severity": "error",
     "span": [
-      210,
-      218
-    ]
-  },
-  {
-    "code": "VL0104",
-    "help": null,
-    "message": "`optional` is coming in a later Velme version — try another name.",
-    "severity": "error",
-    "span": [
-      227,
-      235
+      124,
+      132
     ]
   },
   {
@@ -100,8 +50,18 @@ input_file: tests/golden/parser/reject/reserved_words.velme
     "message": "`retry` is coming in a later Velme version — try another name.",
     "severity": "error",
     "span": [
-      245,
-      250
+      133,
+      138
+    ]
+  },
+  {
+    "code": "VL0104",
+    "help": null,
+    "message": "`optional` is coming in a later Velme version — try another name.",
+    "severity": "error",
+    "span": [
+      148,
+      156
     ]
   },
   {
@@ -110,8 +70,28 @@ input_file: tests/golden/parser/reject/reserved_words.velme
     "message": "`assume` is coming in a later Velme version — try another name.",
     "severity": "error",
     "span": [
-      260,
-      266
+      166,
+      172
+    ]
+  },
+  {
+    "code": "VL0104",
+    "help": null,
+    "message": "`sample` is coming in a later Velme version — try another name.",
+    "severity": "error",
+    "span": [
+      211,
+      217
+    ]
+  },
+  {
+    "code": "VL0104",
+    "help": null,
+    "message": "`pure` is coming in a later Velme version — try another name.",
+    "severity": "error",
+    "span": [
+      227,
+      231
     ]
   }
 ]

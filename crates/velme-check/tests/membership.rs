@@ -10,7 +10,7 @@ use velme_interp::{Budget, Error, Limits, Spent};
 use velme_sema::hir::{Goal, Program};
 use velme_test_support::{goal_id, program};
 
-const SOURCE: &str = "language: velme/0.2
+const SOURCE: &str = "language: velme/0.3
 
 type Risk = Text one of \"LOW\", \"HIGH\"
 type Score = Number where value >= 0
@@ -217,7 +217,7 @@ fn ac_run_15_membership_fuel_is_exact() {
 fn ac_typ_30_source_literals_are_held_to_the_whole_condition() {
     let source = |body: &str| {
         format!(
-            "language: velme/0.2
+            "language: velme/0.3
 
 type Lucky = Number where value != 13
 type Name = Text where value != \"nobody\"
@@ -278,7 +278,7 @@ goal Twice(box: Box) -> Ratio:
 /// the same value is tested at an input, an output and a source literal.
 #[test]
 fn ac_typ_31_a_constructor_in_a_check_is_not_a_membership_position() {
-    let text = "language: velme/0.2
+    let text = "language: velme/0.3
 
 type Pair where value.low <= value.high:
     low: Number
@@ -319,7 +319,7 @@ goal Swap(p: Pair) -> Pair:
 /// AC-TYP-30: a predicate's budget failure on a literal keeps its code: a fresh system budget runs out.
 #[test]
 fn ac_typ_30_a_literal_predicate_out_of_budget_keeps_its_code() {
-    let text = "language: velme/0.2
+    let text = "language: velme/0.3
 
 type Busy = Number where every i in range(10000) has every j in range(10000) has i + j >= value
 
@@ -341,7 +341,7 @@ goal Keep(n: Busy) -> Number:
 /// non-member output, with the static check's reason where a simple constraint fails.
 #[test]
 fn ac_run_14_each_kind_of_domain_rejects_its_non_members() {
-    let text = "language: velme/0.2
+    let text = "language: velme/0.3
 
 type Risk = Text one of \"LOW\", \"HIGH\"
 type Count = Number where value is whole and value < 10
@@ -393,7 +393,7 @@ goal Span(n: Number) -> Pair:
     assert_eq!(reason("Span", pair(1, 1)), None);
 }
 
-const GATE: &str = "language: velme/0.2
+const GATE: &str = "language: velme/0.3
 
 type Even = Number where floor(value / 2) * 2 == value
 type Age = Number where value >= 0 and value <= 120
@@ -462,7 +462,7 @@ fn gate_f3_condition_literals_meet_the_full_condition() {
 /// its own, though its fields are still held to theirs.
 #[test]
 fn gate_f3_a_record_domain_constructor_in_a_check_asserts_no_membership() {
-    let text = "language: velme/0.2
+    let text = "language: velme/0.3
 
 type Even = Number where floor(value / 2) * 2 == value
 type Pair where value.low <= value.high and value.low == value.high - 2:
@@ -542,7 +542,7 @@ fn gate_f1_sema_accepted_programs_lower() {
 /// a non-member is `VL0209`.
 #[test]
 fn gate_r1_a_condition_literal_failure_keeps_its_code() {
-    let text = "language: velme/0.2
+    let text = "language: velme/0.3
 
 type Slow = Number where range(10000000).length > value
 type Holder:
@@ -553,7 +553,7 @@ type Tagged = Number where Holder(a: 1).a == value
     let diags = check_literals(&program, text);
     assert_eq!(diags.len(), 1, "{diags:#?}");
     assert_eq!(diags[0].code, Code::SizeLimitExceeded, "{diags:#?}");
-    let member = "language: velme/0.2
+    let member = "language: velme/0.3
 
 type Even = Number where floor(value / 2) * 2 == value
 type Holder:

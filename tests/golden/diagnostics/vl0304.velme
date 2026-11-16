@@ -1,5 +1,5 @@
 # Goals that call each other in a circle are VL0304.
-language: velme/0.2
+language: velme/0.3
 
 goal Ping(x: Number) -> Number:
     call:

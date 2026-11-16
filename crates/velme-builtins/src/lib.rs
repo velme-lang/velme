@@ -14,7 +14,7 @@ pub use number::Number;
 pub use value::{List, Record, Value};
 
 /// The catalog's version, recorded in every artifact manifest and synthesis cache key (R-BLT-09).
-pub const BUILTINS_VERSION: &str = "0.2";
+pub const BUILTINS_VERSION: &str = "0.3";
 
 /// A type in a built-in's signature. `T` and `U` stand for any type, the same one wherever they repeat in one
 /// signature.
