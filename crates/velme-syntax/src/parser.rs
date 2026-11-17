@@ -14,9 +14,9 @@ use velme_diagnostics::{Code, Diagnostic, Span, closest};
 use crate::BuiltinType;
 use crate::ast::{
     Arg, BaseType, BinaryOp, Binding, Budget, BudgetItem, CallArg, CallBlock, CallItem, CheckBlock, Decl, DomainDecl,
-    DomainRule, Example, ExamplesBlock, Expr, ExprKind, FailedDecl, Field, FieldValue, GateArm, GateBlock, GateForm,
-    GoalDecl, Header, Ident, Literal, LiteralKind, Number, Param, Path, Plan, PlanForm, Program, Quantifier, TypeDecl,
-    TypeExpr, UnaryOp, UnitLit, Version, WhenArm,
+    DomainRule, Example, ExamplesBlock, Expr, ExprKind, FailedDecl, Field, FieldValue, ForClause, GateArm, GateBlock,
+    GateForm, GoalDecl, Header, Ident, Literal, LiteralKind, Number, Param, Path, Plan, PlanForm, Program, Quantifier,
+    TypeDecl, TypeExpr, UnaryOp, UnitLit, Version, WhenArm,
 };
 use crate::token::{Punct, Token, TokenKind as Tok};
 use crate::{Keyword, LANGUAGE_VERSION, SourceFile, lex};
@@ -987,15 +987,45 @@ fn call_block<'t, I: TokenInput<'t>>() -> impl Parser<'t, I, CallBlock, Extra<'t
     });
     let arg = choice((
         literal().map(CallArg::Literal).then_ignore(arg_end.clone()),
-        path.map(CallArg::Path).then_ignore(arg_end),
+        path.clone().map(CallArg::Path).then_ignore(arg_end),
         other,
     ));
+    // `for item in list:` (R-SYN-27). A second one after the `:` is read too, so the message can say that `for`
+    // lines don't nest.
+    let for_clause = kw(Keyword::For)
+        .ignore_then(name())
+        .then_ignore(kw(Keyword::In))
+        .then(path)
+        .then_ignore(punct(Punct::Colon))
+        .map_with(|(item, list), e| ForClause {
+            item,
+            list,
+            span: sp(e.span()),
+        });
+    let for_clauses = for_clause
+        .repeated()
+        .collect::<Vec<_>>()
+        .validate(|clauses: Vec<ForClause>, _, emitter| {
+            let mut clauses = clauses.into_iter();
+            let first = clauses.next();
+            if let Some(nested) = clauses.next() {
+                let word = SimpleSpan::from(nested.span.start..nested.span.start + Keyword::For.as_str().len());
+                emitter.emit(custom(
+                    word,
+                    "I didn't expect `for` here — I was looking for a goal call.",
+                    "`for` lines don't nest: call a goal here that has its own `for` line",
+                ));
+            }
+            first
+        });
     let binding = name_or_result()
         .then_ignore(punct(Punct::Assign))
+        .then(for_clauses)
         .then(name())
         .then(list_of(arg, Punct::LParen, Punct::RParen))
-        .map_with(|((name, callee), args), e| Binding {
+        .map_with(|(((name, each), callee), args), e| Binding {
             name,
+            each,
             callee,
             args,
             span: sp(e.span()),

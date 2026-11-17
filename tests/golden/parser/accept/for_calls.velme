@@ -1,0 +1,10 @@
+# covers: for_call, binding
+# The `language/10` R-SYN-27 example (AC-SYN-25): a `for` binding over a parameter, one over a field path with a
+# literal argument beside the item, `result` bound by a `for` line, and a `for` line in a `when` arm.
+goal Reports(cities: List<Text>, trip: Trip) -> List<Report>:
+    call:
+        reports = for c in cities: CityReport(c)
+        stops = for s in trip.stops: Visit(s, "fast")
+        when trip.ok:
+            again = for c in cities: CityReport(c)
+        result = for c in cities: CityReport(c)

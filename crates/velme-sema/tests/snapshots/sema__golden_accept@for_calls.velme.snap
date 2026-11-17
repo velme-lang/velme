@@ -1,0 +1,573 @@
+---
+source: crates/velme-sema/tests/sema.rs
+assertion_line: 41
+expression: "program.expect(\"a program without errors\")"
+input_file: tests/golden/sema/accept/for_calls.velme
+---
+{
+  "language_version": "0.3",
+  "types": [
+    {
+      "name": "City",
+      "fields": [
+        {
+          "name": "name",
+          "ty": "text",
+          "span": [
+            376,
+            386
+          ]
+        }
+      ],
+      "span": [
+        361,
+        386
+      ]
+    },
+    {
+      "name": "Report",
+      "fields": [
+        {
+          "name": "city",
+          "ty": "text",
+          "span": [
+            405,
+            415
+          ]
+        }
+      ],
+      "span": [
+        388,
+        415
+      ]
+    },
+    {
+      "name": "Line",
+      "fields": [
+        {
+          "name": "qty",
+          "ty": "number",
+          "span": [
+            432,
+            443
+          ]
+        }
+      ],
+      "span": [
+        417,
+        443
+      ]
+    },
+    {
+      "name": "Order",
+      "fields": [
+        {
+          "name": "lines",
+          "ty": {
+            "optional": {
+              "list": {
+                "record": 2
+              }
+            }
+          },
+          "span": [
+            461,
+            479
+          ]
+        }
+      ],
+      "span": [
+        445,
+        479
+      ]
+    }
+  ],
+  "goals": [
+    {
+      "name": "CityReport",
+      "params": [
+        {
+          "name": "name",
+          "ty": "text",
+          "span": [
+            497,
+            507
+          ]
+        }
+      ],
+      "output": {
+        "record": 1
+      },
+      "kind": "leaf",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [],
+      "plan": "Describe the city.",
+      "checks": [],
+      "examples": [],
+      "span": [
+        481,
+        550
+      ]
+    },
+    {
+      "name": "Cities",
+      "params": [
+        {
+          "name": "names",
+          "ty": {
+            "list": "text"
+          },
+          "span": [
+            564,
+            581
+          ]
+        }
+      ],
+      "output": {
+        "list": {
+          "record": 0
+        }
+      },
+      "kind": "leaf",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [],
+      "plan": "Look the cities up.",
+      "checks": [],
+      "examples": [],
+      "span": [
+        552,
+        629
+      ]
+    },
+    {
+      "name": "Price",
+      "params": [
+        {
+          "name": "line",
+          "ty": {
+            "record": 2
+          },
+          "span": [
+            642,
+            652
+          ]
+        },
+        {
+          "name": "rate",
+          "ty": "number",
+          "span": [
+            654,
+            666
+          ]
+        }
+      ],
+      "output": "number",
+      "kind": "leaf",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [],
+      "plan": "Price one line.",
+      "checks": [],
+      "examples": [],
+      "span": [
+        631,
+        706
+      ]
+    },
+    {
+      "name": "Reports",
+      "params": [
+        {
+          "name": "cities",
+          "ty": {
+            "list": "text"
+          },
+          "span": [
+            721,
+            739
+          ]
+        }
+      ],
+      "output": {
+        "list": {
+          "record": 1
+        }
+      },
+      "kind": "composite",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [
+        {
+          "name": "reports",
+          "callee": 0,
+          "for": {
+            "item": "c",
+            "list": {
+              "kind": "input",
+              "index": 0,
+              "ty": {
+                "list": "text"
+              },
+              "span": [
+                795,
+                801
+              ]
+            }
+          },
+          "args": [
+            {
+              "kind": "item",
+              "ty": "text",
+              "span": [
+                814,
+                815
+              ]
+            }
+          ],
+          "ty": {
+            "list": {
+              "record": 1
+            }
+          },
+          "wave": 1,
+          "span": [
+            776,
+            816
+          ]
+        },
+        {
+          "name": "found",
+          "callee": 1,
+          "args": [
+            {
+              "kind": "input",
+              "index": 0,
+              "ty": {
+                "list": "text"
+              },
+              "span": [
+                840,
+                846
+              ]
+            }
+          ],
+          "ty": {
+            "list": {
+              "record": 0
+            }
+          },
+          "wave": 1,
+          "span": [
+            825,
+            847
+          ]
+        },
+        {
+          "name": "again",
+          "callee": 0,
+          "for": {
+            "item": "city",
+            "list": {
+              "kind": "binding",
+              "index": 1,
+              "ty": {
+                "list": {
+                  "record": 0
+                }
+              },
+              "span": [
+                876,
+                881
+              ]
+            }
+          },
+          "args": [
+            {
+              "kind": "field",
+              "base": {
+                "kind": "item",
+                "ty": {
+                  "record": 0
+                },
+                "span": [
+                  894,
+                  898
+                ]
+              },
+              "field": 0,
+              "ty": "text",
+              "span": [
+                894,
+                903
+              ]
+            }
+          ],
+          "ty": {
+            "list": {
+              "record": 1
+            }
+          },
+          "wave": 2,
+          "span": [
+            856,
+            904
+          ]
+        }
+      ],
+      "plan": "Keep the reports.",
+      "checks": [],
+      "examples": [],
+      "span": [
+        708,
+        934
+      ]
+    },
+    {
+      "name": "Total",
+      "params": [
+        {
+          "name": "order",
+          "ty": {
+            "record": 3
+          },
+          "span": [
+            947,
+            959
+          ]
+        }
+      ],
+      "output": "number",
+      "kind": "composite",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [
+        {
+          "name": "prices",
+          "callee": 2,
+          "for": {
+            "item": "l",
+            "list": {
+              "kind": "field",
+              "base": {
+                "kind": "input",
+                "index": 0,
+                "ty": {
+                  "record": 3
+                },
+                "span": [
+                  1051,
+                  1056
+                ]
+              },
+              "field": 0,
+              "ty": {
+                "list": {
+                  "record": 2
+                }
+              },
+              "span": [
+                1051,
+                1062
+              ]
+            }
+          },
+          "args": [
+            {
+              "kind": "item",
+              "ty": {
+                "record": 2
+              },
+              "span": [
+                1070,
+                1071
+              ]
+            },
+            {
+              "kind": "number",
+              "text": "2",
+              "ty": "number",
+              "span": [
+                1073,
+                1074
+              ]
+            }
+          ],
+          "ty": {
+            "list": "number"
+          },
+          "wave": 1,
+          "arm": {
+            "gate": 0,
+            "arm": 0,
+            "step": 1
+          },
+          "span": [
+            1033,
+            1075
+          ]
+        }
+      ],
+      "gates": [
+        {
+          "form": "when",
+          "conds": [
+            {
+              "kind": "is_empty",
+              "operand": {
+                "kind": "field",
+                "base": {
+                  "kind": "input",
+                  "index": 0,
+                  "ty": {
+                    "record": 3
+                  },
+                  "span": [
+                    995,
+                    1000
+                  ]
+                },
+                "field": 0,
+                "ty": {
+                  "optional": {
+                    "list": {
+                      "record": 2
+                    }
+                  }
+                },
+                "span": [
+                  995,
+                  1006
+                ]
+              },
+              "negated": true,
+              "ty": "boolean",
+              "span": [
+                995,
+                1019
+              ]
+            }
+          ],
+          "otherwise": false,
+          "names": [
+            [
+              "prices",
+              {
+                "optional": {
+                  "list": "number"
+                }
+              }
+            ]
+          ],
+          "wave": 1,
+          "span": [
+            990,
+            1075
+          ]
+        }
+      ],
+      "plan": "Add up the prices.",
+      "checks": [],
+      "examples": [],
+      "span": [
+        936,
+        1106
+      ]
+    },
+    {
+      "name": "Wired",
+      "params": [
+        {
+          "name": "cities",
+          "ty": {
+            "list": "text"
+          },
+          "span": [
+            1119,
+            1137
+          ]
+        }
+      ],
+      "output": {
+        "list": {
+          "record": 1
+        }
+      },
+      "kind": "wired",
+      "budget": {
+        "max_fuel": 10000000,
+        "max_memory": 67108864,
+        "max_goal_calls": 128,
+        "max_call_depth": 32
+      },
+      "bindings": [
+        {
+          "name": "result",
+          "callee": 0,
+          "for": {
+            "item": "c",
+            "list": {
+              "kind": "input",
+              "index": 0,
+              "ty": {
+                "list": "text"
+              },
+              "span": [
+                1192,
+                1198
+              ]
+            }
+          },
+          "args": [
+            {
+              "kind": "item",
+              "ty": "text",
+              "span": [
+                1211,
+                1212
+              ]
+            }
+          ],
+          "ty": {
+            "list": {
+              "record": 1
+            }
+          },
+          "wave": 1,
+          "span": [
+            1174,
+            1213
+          ]
+        }
+      ],
+      "plan": null,
+      "checks": [],
+      "examples": [],
+      "span": [
+        1108,
+        1213
+      ]
+    }
+  ]
+}

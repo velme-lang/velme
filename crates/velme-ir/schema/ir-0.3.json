@@ -8,7 +8,7 @@
           "description": "The call.",
           "properties": {
             "args": {
-              "description": "Positional arguments: inputs and earlier bindings only (R-IR-09).",
+              "description": "Positional arguments: inputs and earlier bindings only (R-IR-09), and in a `for` call its item.",
               "items": {
                 "$ref": "#/$defs/Node"
               },
@@ -17,6 +17,10 @@
             "binding": {
               "description": "The binding name the result is stored under.",
               "type": "string"
+            },
+            "for": {
+              "$ref": "#/$defs/ForEach",
+              "description": "For a `for` binding, the list it iterates and its item's name, always [`FOR_ITEM`] (R-IR-30): the child is called\nonce per item, and the binding is the list of its outputs. Omitted otherwise; `null` is not one of its spellings."
             },
             "goal": {
               "description": "The child goal's name.",
@@ -252,7 +256,7 @@
           "description": "The call.",
           "properties": {
             "args": {
-              "description": "Positional arguments: inputs and earlier bindings only (R-IR-09).",
+              "description": "Positional arguments: inputs and earlier bindings only (R-IR-09), and in a `for` call its item.",
               "items": {
                 "$ref": "#/$defs/Node"
               },
@@ -261,6 +265,10 @@
             "binding": {
               "description": "The binding name the result is stored under.",
               "type": "string"
+            },
+            "for": {
+              "$ref": "#/$defs/ForEach",
+              "description": "For a `for` binding, the list it iterates and its item's name, always [`FOR_ITEM`] (R-IR-30): the child is called\nonce per item, and the binding is the list of its outputs. Omitted otherwise; `null` is not one of its spellings."
             },
             "goal": {
               "description": "The child goal's name.",
@@ -338,6 +346,25 @@
           "$ref": "#/$defs/RecordDomain"
         }
       ]
+    },
+    "ForEach": {
+      "additionalProperties": false,
+      "description": "The `for` of a call (R-IR-30): `{\"item\": \"#item\", \"list\": <path>}`.",
+      "properties": {
+        "item": {
+          "description": "The item's name, which the call's `args` read as `{\"kind\": \"local\", \"name\": \"#item\"}`; the compiler always stores\n[`FOR_ITEM`], and stage 6 holds a candidate to it.",
+          "type": "string"
+        },
+        "list": {
+          "$ref": "#/$defs/Node",
+          "description": "The list: a path of type `List<T>` over the inputs and earlier bindings. In a `when` arm a list the condition\nnarrows is stored as `unwrap_or(path, d)` like a narrowed argument (R-IR-29)."
+        }
+      },
+      "required": [
+        "item",
+        "list"
+      ],
+      "type": "object"
     },
     "GateArm": {
       "additionalProperties": false,
@@ -907,7 +934,7 @@
           "description": "A child goal call; valid only in `calls` (§4, D-5).",
           "properties": {
             "args": {
-              "description": "Positional arguments: inputs and earlier bindings only (R-IR-09).",
+              "description": "Positional arguments: inputs and earlier bindings only (R-IR-09), and in a `for` call its item.",
               "items": {
                 "$ref": "#/$defs/Node"
               },
@@ -916,6 +943,10 @@
             "binding": {
               "description": "The binding name the result is stored under.",
               "type": "string"
+            },
+            "for": {
+              "$ref": "#/$defs/ForEach",
+              "description": "For a `for` binding, the list it iterates and its item's name, always [`FOR_ITEM`] (R-IR-30): the child is called\nonce per item, and the binding is the list of its outputs. Omitted otherwise; `null` is not one of its spellings."
             },
             "goal": {
               "description": "The child goal's name.",

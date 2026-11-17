@@ -49,7 +49,7 @@ MAJOR.MINOR while MAJOR is 0 (D-85). Source enters as span-free structure, so la
 quantifier variable is its nesting depth, a number literal its R-TYP-08 value, an operator or quantifier its surface
 spelling, a record by its type and field names; `calls` hold each binding, callee name, callee `signature` and
 arguments; a gate block holds its `form`, its arms in source order and its `otherwise` arm, each condition normalized as
-checks are; a `for` binding holds its item name and list path as written; `examples` include each example's `given` stubs (R-ART-30);
+checks are; a `for` binding holds its list path as written, not its item name (an argument reads the item as `item`; D-194); `examples` include each example's `given` stubs (R-ART-30);
 `budget` is the effective limits, system caps included: `max_fuel`, `max_memory`, `max_goal_calls`,
 `max_call_depth`, `max_list_size`, `max_output_bytes`, `max_run_fuel`, `max_run_output_bytes`, `max_recursion_depth` and `scratch_stack_bytes`
 (`SCRATCH_STACK_BYTES`, which decides where `VL0610` fires) (0.3, D-181, D-182, D-185, D-188). The document is built field by field, never from a Rust

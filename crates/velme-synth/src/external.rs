@@ -377,8 +377,8 @@ impl SynthBackend for External {
                 ));
             }
         };
-        // `call_forms` says the backend takes a composite's `gates` (R-SYNTH-61, D-190); absent, it doesn't. Like a
-        // malformed `reply_formats`, a value that isn't `true` or `false` is a backend that failed.
+        // `call_forms` says the backend takes a composite's `gates` and `for` lines (R-SYNTH-61, D-190); absent, it
+        // doesn't. Like a malformed `reply_formats`, a value that isn't `true` or `false` is a backend that failed.
         let call_forms = match doc.get("call_forms") {
             None => false,
             Some(Value::Bool(offered)) => *offered,

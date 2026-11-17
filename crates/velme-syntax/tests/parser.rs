@@ -144,12 +144,7 @@ fn golden_reject() {
 
 /// Productions `language/10` §4 already has for a slice of the phase in progress that doesn't parse them yet, with that
 /// slice (D-139's spec-first exception). The slice that adds golden files covering one removes its entry here.
-const PENDING_PRODUCTIONS: &[(&str, &str)] = &[
-    ("effects_line", "P4k"),
-    ("for_call", "P4d"),
-    ("given_block", "P4o"),
-    ("given_stub", "P4o"),
-];
+const PENDING_PRODUCTIONS: &[(&str, &str)] = &[("effects_line", "P4k"), ("given_block", "P4o"), ("given_stub", "P4o")];
 
 /// R-SYN-20: every EBNF production in `language/10` §4 is named by a `# covers:` line in an accepting and a
 /// rejecting golden file.
@@ -751,6 +746,44 @@ fn ac_syn_24_nested_block_and_lone_otherwise_are_syntax_errors() {
     let (_, diags) = parse_str(lone);
     assert_eq!(codes(&diags), [Code::UnexpectedToken], "{diags:#?}");
     assert_eq!(diags[0].message, "`otherwise:` needs a `when` arm right before it.");
+}
+
+/// AC-SYN-25: `reports = for c in cities: CityReport(c)` is a `for` binding; a second `for` after the `:` is `VL0101`,
+/// since `for` lines don't nest (R-SYN-27).
+#[test]
+fn ac_syn_25_for_binding_parses_and_does_not_nest() {
+    let (program, diags) = parse_str(
+        "goal A(cities: List<Text>) -> Number:\n    call:\n        reports = for c in cities: CityReport(c)\n",
+    );
+    assert!(diags.is_empty(), "{diags:#?}");
+    let items = &only_goal(&program).call.as_ref().expect("a call block").items;
+    let [CallItem::Binding(binding)] = items.as_slice() else {
+        panic!("one binding: {items:#?}")
+    };
+    let each = binding.each.as_ref().expect("a `for` binding");
+    let list: Vec<&str> = each.list.segments.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        (
+            binding.name.name.as_str(),
+            each.item.name.as_str(),
+            list.as_slice(),
+            binding.callee.name.as_str()
+        ),
+        ("reports", "c", ["cities"].as_slice(), "CityReport")
+    );
+    let nested =
+        "goal A(xs: List<Text>, ys: List<Text>) -> Number:\n    call:\n        x = for a in xs: for b in ys: F(b)\n";
+    let (_, diags) = parse_str(nested);
+    assert_eq!(codes(&diags), [Code::UnexpectedToken], "{diags:#?}");
+    assert_eq!(
+        diags[0].message,
+        "I didn't expect `for` here — I was looking for a goal call."
+    );
+    assert_eq!(&nested[diags[0].span.start..diags[0].span.end], "for");
+    assert!(
+        nested[..diags[0].span.start].ends_with("xs: "),
+        "the second `for` is the one reported"
+    );
 }
 
 /// AC-GOAL-37's syntax half: `result` in an arm of a block with no `otherwise`, and in a condition (R-GOAL-23).

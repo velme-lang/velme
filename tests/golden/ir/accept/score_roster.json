@@ -1,0 +1,18 @@
+{
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "ScoreRoster",
+  "types": {
+    "Player": { "fields": [["name", {"t": "Text"}], ["jump_height", {"t": "Number"}], ["score", {"t": "Number"}]] },
+    "Roster": { "fields": [["players", {"t": "List", "of": {"t": "Record", "name": "Player"}}], ["captain", {"t": "Optional", "of": {"t": "Record", "name": "Player"}}]] }
+  },
+  "domains": {},
+  "inputs": [["roster", {"t": "Record", "name": "Roster"}]],
+  "output": {"t": "List", "of": {"t": "Number"}},
+  "calls": [
+    {"kind": "call", "binding": "scores", "goal": "CalculateScore", "goal_signature": "b3:93d8c7902fedad3d56f7de91641cc500546563a9305d265cf96f2771f163d876",
+     "args": [{"kind": "local", "name": "#item"}],
+     "for": {"item": "#item", "list": {"kind": "field", "of": {"kind": "input", "name": "roster"}, "field": "players"}}}
+  ],
+  "body": {"kind": "local", "name": "scores"}
+}

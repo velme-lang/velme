@@ -1047,3 +1047,144 @@ fn when_arm_arguments_are_narrowed_by_its_condition() {
     ));
     assert_eq!(d.code, Code::TypeMismatch);
 }
+
+// ---- `for` bindings (`language/12` §4.2) ----
+
+/// The goal `name` of the golden `for_calls.velme`.
+fn looped(name: &str) -> velme_sema::hir::Goal {
+    let p = program(&repo_file("tests/golden/sema/accept/for_calls.velme"));
+    p.goals
+        .into_iter()
+        .find(|g| g.name == name)
+        .expect("a goal of the golden file")
+}
+
+/// `CityReport(name: Text) -> Report`, `Score(player: Number) -> Number` and `G(players: List<Number>, player:
+/// Number, total: Number)` whose call block is `lines`.
+fn for_goal(lines: &str) -> String {
+    format!(
+        "type Report:\n    city: Text\n\ngoal CityReport(name: Text) -> Report:\n    plan: \"x\"\n\n\
+         goal Score(player: Number) -> Number:\n    plan: \"x\"\n\n\
+         goal G(players: List<Number>, player: Number, total: Number) -> Number:\n    call:\n{lines}    plan: \"x\"\n"
+    )
+}
+
+/// `reports = for c in cities: CityReport(c)` is a `List<Report>`; its argument reads the item, and a `for` over an
+/// earlier binding runs a wave after it (R-GOAL-30, R-GOAL-14).
+#[test]
+fn ac_goal_31_for_binding_is_a_list_of_the_child_outputs() {
+    let goal = looped("Reports");
+    let reports = &goal.bindings[0];
+    let report = Type::Record(velme_sema::hir::TypeId(1));
+    assert_eq!(reports.ty, Type::List(Box::new(report.clone())));
+    let each = reports.each.as_ref().expect("a `for` binding");
+    assert_eq!(each.item, "c");
+    assert_eq!(each.list.kind, velme_sema::hir::ExprKind::Input { index: 0 });
+    assert_eq!(reports.args[0].kind, velme_sema::hir::ExprKind::Item);
+    assert_eq!(reports.args[0].ty, Type::Text);
+    let waves: Vec<(&str, usize)> = goal.bindings.iter().map(|b| (b.name.as_str(), b.wave)).collect();
+    assert_eq!(waves, [("reports", 1), ("found", 1), ("again", 2)]);
+    // `result` may be a `for` line, typed as the list.
+    let wired = looped("Wired");
+    assert_eq!(wired.kind, GoalKind::Wired);
+    assert_eq!(wired.bindings[0].ty, Type::List(Box::new(report)));
+}
+
+/// The item can't take a name already used by an input or a `call` line, its own included (R-GOAL-29).
+#[test]
+fn ac_goal_32_item_named_like_an_input_is_vl0306() {
+    let d = only(&for_goal("        scores = for player in players: Score(player)\n"));
+    assert_eq!(d.code, Code::DuplicateBinding);
+    assert_eq!(d.message, "`player` is already used in this goal.");
+    for lines in [
+        "        scores = for scores in players: Score(scores)\n",
+        "        scores = for later in players: Score(later)\n        later = Score(total)\n",
+    ] {
+        assert_eq!(codes(&for_goal(lines)), [Code::DuplicateBinding], "{lines}");
+    }
+    // The item is only in its own line's arguments.
+    let d = only(&for_goal(
+        "        scores = for p in players: Score(p)\n        next = Score(p)\n",
+    ));
+    assert_eq!(d.code, Code::UnknownName);
+}
+
+/// A `for` over something that isn't a list is `VL0204`; over a block's name with no `otherwise` arm, the help says to
+/// add one (R-GOAL-29, R-GOAL-28).
+#[test]
+fn ac_goal_36_for_over_a_non_list_is_vl0204() {
+    let d = only(&for_goal("        scores = for c in total: Score(c)\n"));
+    assert_eq!(d.code, Code::TypeMismatch);
+    assert_eq!(d.message, "Expected a list, but got Number.");
+    let open = "type City:\n    name: Text\n\ngoal Cities(x: Number) -> List<City>:\n    plan: \"x\"\n\n\
+                goal Name(city: City) -> Text:\n    plan: \"x\"\n\n\
+                goal G(on: Boolean, x: Number) -> Number:\n    call:\n        when on:\n            \
+                cities = Cities(x)\n        names = for c in cities: Name(c)\n    plan: \"x\"\n";
+    let d = only(open);
+    assert_eq!(d.code, Code::TypeMismatch);
+    assert_eq!(d.message, "Expected a list, but got List<City>?.");
+    assert!(
+        d.help.as_deref().is_some_and(|h| h.contains("add `otherwise:`")),
+        "{d:#?}"
+    );
+}
+
+/// A `when` arm's condition narrows its arguments and its `for` lists; its `otherwise` arm, and a `choose` arm whose
+/// own condition doesn't narrow, aren't narrowed (R-GOAL-27, R-TYP-22).
+#[test]
+fn ac_goal_38_arm_condition_narrows_call_arguments_and_for_lists() {
+    let src = |block: &str| {
+        format!(
+            "type Coupon:\n    code: Text\n\ntype Line:\n    qty: Number\n\n\
+             type Order:\n    coupon: Coupon?\n    lines: List<Line>?\n\n\
+             goal Redeem(c: Coupon) -> Number:\n    plan: \"x\"\n\n\
+             goal Price(line: Line) -> Number:\n    plan: \"x\"\n\n\
+             goal Zero(order: Order) -> Number:\n    plan: \"x\"\n\n\
+             goal Zeros(order: Order) -> List<Number>:\n    plan: \"x\"\n\n\
+             goal G(order: Order) -> Number:\n    call:\n{block}    plan: \"x\"\n"
+        )
+    };
+    program(&src(
+        "        when order.coupon is not empty:\n            c = Redeem(order.coupon)\n",
+    ));
+    program(&src(
+        "        when order.lines is not empty:\n            prices = for l in order.lines: Price(l)\n",
+    ));
+    let otherwise = src(
+        "        when order.coupon is empty:\n            c = Zero(order)\n        otherwise:\n            \
+         c = Redeem(order.coupon)\n",
+    );
+    assert_eq!(codes(&otherwise), [Code::TypeMismatch]);
+    let otherwise = src(
+        "        when order.lines is empty:\n            p = Zeros(order)\n        otherwise:\n            \
+         p = for l in order.lines: Price(l)\n",
+    );
+    assert_eq!(codes(&otherwise), [Code::TypeMismatch]);
+    let choose = src(
+        "        choose:\n            when order.coupon is empty:\n                c = Zero(order)\n            \
+         when order.lines is not empty:\n                c = Redeem(order.coupon)\n",
+    );
+    assert_eq!(codes(&choose), [Code::TypeMismatch]);
+}
+
+/// A goal whose calls go through a `for` line isn't held to `max_goal_calls` statically, nor are its callers: its
+/// item count is known only at run time, which meters it (R-GOAL-30, D-181); depth still is.
+#[test]
+fn for_lines_leave_the_call_count_to_run_time() {
+    let fan = |name: &str, callee: &str, n: u64| {
+        let lines: String = (0..n).map(|i| format!("        c{i} = {callee}(x)\n")).collect();
+        format!("goal {name}(x: Number) -> Number:\n    call:\n{lines}    plan: \"x\"\n\n")
+    };
+    let leaf = "goal Leaf(x: Number) -> Number:\n    plan: \"x\"\n\n";
+    let looped = "goal Each(xs: List<Number>) -> Number:\n    budget calls=2\n    call:\n        \
+                  ys = for x in xs: Wide(x)\n    plan: \"x\"\n\n";
+    program(&format!(
+        "{leaf}{}{looped}",
+        fan("Wide", "Leaf", limits::MAX_GOAL_CALLS - 1)
+    ));
+    // The same goals without the `for` line are over the limit of 2.
+    let plain = looped.replace("for x in xs: Wide(x)", "Wide(1)");
+    let plain = plain.replace("ys = Wide(1)", "ys = Wide(1)\n        zs = Leaf(1)");
+    let d = only(&format!("{leaf}{}{plain}", fan("Wide", "Leaf", 1)));
+    assert_eq!(d.code, Code::CallLimitExceeded);
+}

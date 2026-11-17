@@ -768,8 +768,34 @@ pub struct Call {
     pub goal: String,
     /// The child's signature fingerprint (R-IR-09).
     pub goal_signature: String,
-    /// Positional arguments: inputs and earlier bindings only (R-IR-09).
+    /// Positional arguments: inputs and earlier bindings only (R-IR-09), and in a `for` call its item.
     pub args: Vec<Node>,
+    /// For a `for` binding, the list it iterates and its item's name, always [`FOR_ITEM`] (R-IR-30): the child is called
+    /// once per item, and the binding is the list of its outputs. Omitted otherwise; `null` is not one of its spellings.
+    #[serde(
+        rename = "for",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "ForEach")]
+    pub each: Option<ForEach>,
+}
+
+/// The name the compiler stores every `for` item under (R-IR-30, D-194): `for` lines don't nest, and a source name can't
+/// start with `#`, so renaming the source's item never changes `calls` or `contract_key`.
+pub const FOR_ITEM: &str = "#item";
+
+/// The `for` of a call (R-IR-30): `{"item": "#item", "list": <path>}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForEach {
+    /// The item's name, which the call's `args` read as `{"kind": "local", "name": "#item"}`; the compiler always stores
+    /// [`FOR_ITEM`], and stage 6 holds a candidate to it.
+    pub item: String,
+    /// The list: a path of type `List<T>` over the inputs and earlier bindings. In a `when` arm a list the condition
+    /// narrows is stored as `unwrap_or(path, d)` like a narrowed argument (R-IR-29).
+    pub list: Box<Node>,
 }
 
 /// An entry of a goal's `calls`: a call node, tagged `"kind": "call"` as in an expression (R-IR-09), or a gate block

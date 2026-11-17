@@ -76,6 +76,19 @@ impl ValidIr {
             .collect()
     }
 
+    /// The `for` of the goal's `index`th call in [`Goal::flat_calls`] order, if it is a `for` call: its item's name, which
+    /// its arguments read, and its list, for a back end to evaluate before the arguments (R-IR-30).
+    pub fn call_each(&self, index: usize) -> Option<(&str, Trusted<'_>)> {
+        let each = self.0.flat_calls().nth(index)?.each.as_ref()?;
+        Some((
+            each.item.as_str(),
+            Trusted {
+                node: &each.list,
+                types: &self.0.types,
+            },
+        ))
+    }
+
     /// The condition of `when` arm `arm` of the goal's `gate`th gate block, for `velme-runtime` to evaluate through
     /// `velme-check` (`compiler/21` R-IR-29); `None` if there is no such arm. It was validated with the rest of the
     /// goal and equals the compiler's (R-IR-16).
@@ -924,7 +937,8 @@ impl<'a> Validator<'a> {
         self.compiler_names = false;
     }
 
-    /// One call's goal and arguments; its binding's type, the callee's output.
+    /// One call's goal, arguments and `for` (R-IR-30); its binding's type, the callee's output, or a list of them for a
+    /// `for` call.
     fn call(&mut self, call: &'a Call) -> HirType {
         self.count(1);
         let callee = self.program.goals.iter().find(|g| g.name == call.goal);
@@ -935,6 +949,23 @@ impl<'a> Validator<'a> {
             let rule = format!("it calls a goal `{}` that the program doesn't have", call.goal);
             self.find_at(&["goal"], Stage::Names, "names-4", rule, help);
         }
+        // A `for` call's item is in scope for its arguments only (R-IR-30).
+        let scope = self.scope.len();
+        if let Some(each) = &call.each {
+            self.path.push("for".to_owned());
+            let element = match self.child("list", &each.list, 2, 0) {
+                HirType::List(element) => *element,
+                HirType::Error => HirType::Error,
+                other => {
+                    let rule = format!("`for` needs a list, not {}", self.name(&other));
+                    self.find_at(&["list"], Stage::Types, "types-21", rule, None);
+                    HirType::Error
+                }
+            };
+            self.path.push("item".to_owned());
+            self.bind(&each.item, element);
+            self.path.truncate(self.path.len().saturating_sub(2));
+        }
         self.path.push("args".to_owned());
         let args: Vec<HirType> = call
             .args
@@ -943,6 +974,7 @@ impl<'a> Validator<'a> {
             .map(|(j, arg)| self.child(&j.to_string(), arg, 2, 0))
             .collect();
         self.path.pop();
+        self.scope.truncate(scope);
         if let Some(callee) = callee {
             if args.len() != callee.params.len() {
                 let rule = format!(
@@ -968,7 +1000,11 @@ impl<'a> Validator<'a> {
                 }
             }
         }
-        callee.map_or(HirType::Error, |c| c.output.clone())
+        match (callee, &call.each) {
+            (Some(c), Some(_)) => HirType::List(Box::new(c.output.clone())),
+            (Some(c), None) => c.output.clone(),
+            (None, _) => HirType::Error,
+        }
     }
 
     /// A gate block (R-IR-29): each condition a `Boolean` over the names before it, with velme-check's placeholder

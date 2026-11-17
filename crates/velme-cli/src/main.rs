@@ -665,10 +665,15 @@ fn call_lines(run: &GoalRun) -> String {
         .iter()
         .flat_map(|gate| gate.not_taken.iter().map(|line| line.goal.as_str()))
         .collect();
+    // A `for` binding's calls are told apart by their item's index (`runtime/30` R-RUN-30).
+    let called = |call: &velme_runtime::CallRun| match call.index {
+        Some(k) => format!("{}[{k}]", call.callee),
+        None => call.callee.clone(),
+    };
     let width = run
         .calls
         .iter()
-        .map(|call| call.callee.chars().count())
+        .map(|call| called(call).chars().count())
         .chain(not_taken.iter().map(|goal| goal.chars().count()))
         .chain([run.goal.chars().count()])
         .max()
@@ -684,7 +689,7 @@ fn call_lines(run: &GoalRun) -> String {
             }
             (CallStatus::Ok, _) => "✓".to_owned(),
         };
-        out.push_str(&format!("{:<width$}{shown}\n", call.callee));
+        out.push_str(&format!("{:<width$}{shown}\n", called(call)));
     }
     for goal in not_taken {
         out.push_str(&format!("{goal:<width$}not taken\n"));
@@ -1307,6 +1312,9 @@ struct JsonResult<'a> {
 struct CallJson {
     binding: String,
     goal: String,
+    /// A `for` iteration's item index (R-CLI-27, `runtime/30` R-RUN-30).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index: Option<usize>,
     status: &'static str,
 }
 
@@ -1315,6 +1323,7 @@ impl CallJson {
         CallJson {
             binding: call.binding.clone(),
             goal: call.callee.clone(),
+            index: call.index,
             status: match call.status() {
                 CallStatus::Ok => "ok",
                 CallStatus::Failed => "failed",

@@ -242,6 +242,25 @@
       ],
       "type": "object"
     },
+    "ForEach": {
+      "additionalProperties": false,
+      "description": "The `for` of a local binding: `for item in list:` as written (`language/12` R-GOAL-29).",
+      "properties": {
+        "item": {
+          "description": "The item's name, which `args` may use.",
+          "type": "string"
+        },
+        "list": {
+          "description": "The list's source path, such as `order.lines`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "list"
+      ],
+      "type": "object"
+    },
     "Gate": {
       "additionalProperties": false,
       "description": "A `when` or `choose` block of a composite's `call` block (`compiler/22` R-SYNTH-61, D-190). Its bindings are here\nonly, never in the request's `locals`, each typed by the join of its arms (`language/12` R-GOAL-28).",
@@ -346,13 +365,17 @@
           "$ref": "#/$defs/Signature",
           "description": "The child's signature."
         },
+        "for": {
+          "$ref": "#/$defs/ForEach",
+          "description": "For a `for` binding, its item and list (`compiler/22` R-SYNTH-61, D-190); omitted otherwise, so the request of a\ncomposite without one keeps its bytes."
+        },
         "name": {
           "description": "The bound name.",
           "type": "string"
         },
         "type": {
           "$ref": "#/$defs/Type",
-          "description": "The binding's type, the child's output."
+          "description": "The binding's type, the child's output, or for a `for` binding the list of them."
         }
       },
       "required": [

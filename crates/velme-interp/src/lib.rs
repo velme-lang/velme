@@ -132,6 +132,47 @@ pub fn call_args(
     })
 }
 
+/// The arguments of each call the `index`th call of `ir` makes, a `for` call (`compiler/21` R-IR-30), evaluated as
+/// [`call_args`] evaluates a call's: its list first, then for each item in list order the arguments with the item
+/// bound to its name (`runtime/30` R-RUN-30). One argument list per item, none for `[]`.
+pub fn for_args(
+    ir: &ValidIr,
+    index: usize,
+    inputs: &[Value],
+    bindings: &[Option<Value>],
+    budget: Budget,
+) -> (Result<Vec<Vec<Value>>, Failure>, Spent) {
+    let Some((item, list)) = ir.call_each(index) else {
+        return (
+            Err(Error::Builtin(velme_builtins::Error::Internal).into()),
+            budget.spent,
+        );
+    };
+    in_scope(ir, inputs, bindings, budget, |evaluator| {
+        let Value::List(items) = evaluator.eval(list)? else {
+            return Err(Error::Builtin(velme_builtins::Error::Internal).into());
+        };
+        items
+            .iter()
+            .map(|value| {
+                ir.call_args(index)
+                    .into_iter()
+                    .map(|arg| evaluator.eval_bound(item, value.clone(), arg))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect()
+    })
+}
+
+/// The value of a `for` binding: `items`, its calls' outputs in list order, as a list whose item type is optional if
+/// `optional`. Assembling it is charged to the parent invocation within `budget`: 1 fuel per item, then the list's 16
+/// bytes plus the items' memory (`runtime/30` R-RUN-30, §7.1, D-89). What was spent is returned either way.
+pub fn assemble(items: Vec<Value>, optional: bool, budget: Budget) -> (Result<Value, Failure>, Spent) {
+    let mut evaluator = Evaluator::from_budget(budget);
+    let value = evaluator.assemble(items, optional);
+    (value, evaluator.spent())
+}
+
 /// The condition of `when` arm `arm` of the `gate`th gate block of `ir`, evaluated as [`call_args`] evaluates
 /// arguments: on `inputs` and the names made before the block, spending from the invocation's limits (`runtime/30`
 /// R-RUN-29). `velme-check` calls it, since a condition is a lowered check (`language/13` R-CHK-16).

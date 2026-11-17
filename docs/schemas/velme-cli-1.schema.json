@@ -60,6 +60,7 @@
             "properties": {
               "binding": { "type": "string" },
               "goal": { "type": "string" },
+              "index": { "type": "integer", "minimum": 0, "description": "A `for` iteration's item index, from 0 (0.3, R-RUN-30)." },
               "status": { "$ref": "#/$defs/goalStatus" }
             }
           }
@@ -223,6 +224,7 @@
         "binding": { "type": "string" },
         "goal": { "type": "string" },
         "wave": { "type": "integer", "minimum": 1 },
+        "index": { "type": "integer", "minimum": 0, "description": "A `for` iteration's item index, from 0 (0.3, R-RUN-30)." },
         "args": { "type": "array", "items": { "$ref": "#/$defs/slot" } },
         "outcome": { "enum": ["ok", "failed", "skipped"] },
         "value": { "$ref": "#/$defs/value" },

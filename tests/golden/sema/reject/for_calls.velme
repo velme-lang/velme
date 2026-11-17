@@ -1,0 +1,29 @@
+# `for` bindings (language/12 §4.2): an item named like a parameter or a call (VL0306, AC-GOAL-32); a list that isn't
+# one (VL0204, AC-GOAL-36), or is the name of a block with no `otherwise` (VL0204, help `otherwise:`) or an optional
+# list outside a `when` arm (VL0204); the item outside its own line (VL0202); and an item of the wrong type (VL0204).
+language: velme/0.3
+
+type City:
+    name: Text
+
+goal Score(player: Number) -> Number:
+    plan: "Score it."
+
+goal Name(city: City) -> Text:
+    plan: "Name it."
+
+goal Many(x: Number) -> List<City>:
+    plan: "Make some."
+
+goal A(players: List<Number>, player: Number, total: Number, maybe: List<City>?, on: Boolean) -> Number:
+    call:
+        a = for player in players: Score(player)
+        b = for a in players: Score(a)
+        c = for p in total: Score(p)
+        when on:
+            cities = Many(total)
+        d = for city in cities: Name(city)
+        e = for city in maybe: Name(city)
+        f = Score(p)
+        g = for p in players: Name(p)
+    plan: "Add up."

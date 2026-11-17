@@ -23,3 +23,6 @@ SummarizeTeam
 RankCaptain
   signature    b3:518a43a8c300c8d0809084d16432c6d7f06ead4c7cf4aa54dbf778a3aac8fce4
   contract_key b3:5a26fa243ba497c7917f2f7b3a69dd74aab1c0f896cf6313777aff8882142bef
+ScoreRoster
+  signature    b3:de530dcd3d76f4c14458d013aeb56ecb903780fedcc019cc2abba3c502bc58d7
+  contract_key b3:13eec401632c38a22279b097ba393b3ec997c31c7ee2cc4f843fb4afee246eb2

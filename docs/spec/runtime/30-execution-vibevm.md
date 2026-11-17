@@ -152,7 +152,8 @@ condition fails the parent with its own diagnostic, not wrapped in a child's, an
 condition evaluated, in source order (one for `when`, up to the first true one for `choose`), with its source text
 and value; `taken` is the 0-based index of the arm taken, counting arms in source order with `otherwise` last, absent
 when no arm is taken; `not_taken` lists the lines of the arms not taken as `{arm, binding, goal}`, `arm` counted as
-`taken` is. Each line of an evaluated block appears exactly once, as a `call` event or in `not_taken` (D-192). On a
+`taken` is. Each line of an evaluated block appears as its `call` events (one per item for a `for` line, none when its
+list is `[]`) or once in `not_taken` (D-192, D-194). On a
 condition's value error, `conds` ends at the failing condition, which has no `value`, there is no `taken`, every line
 is a `skipped` call and `not_taken` is `[]`; a block whose wave never starts has no `gate` entry and every line
 `skipped`. `velme explain` renders the block as
@@ -164,8 +165,12 @@ calls the child once per item of the list, in list order, binding `x` to the ite
 `[]` makes no call. The iterations are siblings in the binding's wave: they run concurrently on the worker pool, and
 D-9 applies among them, the lowest failing index being the one reported (R-RUN-09). The binding's value is the list
 of the children's outputs, in list order. Assembling it charges the parent invocation 16 bytes plus the items' memory
-(§7.1, D-89) and 1 fuel per item. Each iteration's `call` trace event gains `index`, its item's index from 0, and
-`velme explain` renders the line as "For each c in cities: …".
+(§7.1, D-89) and 1 fuel per item; a failure there is the parent's own, ranked at the binding's source position among
+its wave's failures (R-RUN-09), the others its notes (D-194). Each iteration's `call` trace event gains `index`, its
+item's index from 0; the iterations stand at the binding's source position, in index order (the order D-191's budget
+walks). A `for` binding whose wave or sub-wave never starts has one `skipped` `call` event, without `index`; over `[]`
+it has no `call` event and no `results[].calls[]` entry (D-194). `velme explain` renders the line as "For each c in
+cities: …".
 **R-RUN-07** Concurrency runs on Tokio; interpreter evaluation (CPU-bound) runs on a bounded blocking pool sized by
 `--jobs` (default: available CPUs). Results are identical for every `--jobs` value, including 1 (INV-3).
 **R-RUN-08** No memoization across calls in v0.1: the same child called twice with equal arguments runs twice (keeps
@@ -451,7 +456,7 @@ A trace is a tree of events, ordered by **source order**, never by completion ti
 | Event | Fields |
 |---|---|
 | `goal` | goal, artifact hash, kind, inputs, outcome, fuel used, memory used (cumulative bytes allocated, §7.1), duration (non-deterministic, excluded from comparisons); optional `gates[]` and `effects[]` (below); after a run-wide cap, the root's has `calls: []`, `checks: []` and outcome `failed`, and the `trace` object gains `"stopped": true` and `stopped_by`, the key reached first as an open string (the key, or `calls:<Goal>`; a timing field, excluded from comparisons, R-RUN-31) |
-| `call` | binding, child goal, wave, `index` (optional) for a `for` iteration (R-RUN-30), args, outcome (`ok` / `failed` / `skipped`), value, nested `goal`; a binding of an arm not taken is not a call and has none (R-RUN-29) |
+| `call` | binding, child goal, wave, `index` (optional) for a `for` iteration (R-RUN-30), args, outcome (`ok` / `failed` / `skipped`), value, nested `goal`; a binding of an arm not taken is not a call and has none (R-RUN-29); a `for` binding has one per item at its source position in index order, none over `[]`, and one `skipped` without `index` when its wave never starts (R-RUN-30, D-194) |
 | `gate` | an entry of its goal's `gates[]`, in source order: `form` (`"when"` / `"choose"`), `conds` (each condition evaluated, in source order, as `{text, value}`; the failing one, on a value error, last and without `value`), `taken` (0-based arm index in source order, `otherwise` last; absent when no arm is taken or a condition failed), and `not_taken`, the lines of the arms not taken as `{arm, binding, goal}`, `arm` counted as `taken` is (`[]` after a condition's value error; R-RUN-29, D-192) |
 | `effect` | an entry of its invocation's `goal` `effects[]`, in ordinal order: `path`, `ordinal`, `op`, `args`, and `result` or `failure`, plus `retries` for a fetch; payloads as `[effects.record]` says (R-RUN-37) |
 | `check` | source text, span, passed, values of every sub-expression referenced in a failure |

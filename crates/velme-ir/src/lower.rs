@@ -8,8 +8,8 @@ use velme_sema::hir::{self, ArmLine, Expr, ExprKind, GoalId, Program, Type as Hi
 
 use crate::fingerprint::tables;
 use crate::node::{
-    ArmCall, Bound, Call, CallNode, Domain, Gate, GateArm, GateForm, Goal, ItemShape, Lambda, Length, Node, RecordType,
-    Type,
+    ArmCall, Bound, Call, CallNode, Domain, FOR_ITEM, ForEach, Gate, GateArm, GateForm, Goal, ItemShape, Lambda,
+    Length, Node, RecordType, Type,
 };
 use crate::{IR_VERSION, signature};
 
@@ -29,6 +29,7 @@ pub fn calls(
         goal,
         projections: 0,
         arm: None,
+        in_for: false,
     };
     let mut out = Vec::new();
     let mut lines = goal.bindings.iter().peekable();
@@ -194,27 +195,40 @@ struct Args<'p> {
     projections: usize,
     /// The conditional block's arm the line being lowered is in, if it is in one.
     arm: Option<ArmLine>,
+    /// Whether the binding being lowered is a `for` binding, whose arguments may read its item as [`FOR_ITEM`].
+    in_for: bool,
 }
 
 impl Args<'_> {
-    /// The `call` node of `binding`.
+    /// The `call` node of `binding`, with its `for` if it is a `for` binding (`compiler/21` R-IR-30).
     fn call(&mut self, binding: &hir::Binding) -> Result<Call, Diagnostic> {
         let callee = self
             .program
             .goals
             .get(binding.callee.0)
             .ok_or_else(Diagnostic::internal_error)?;
+        self.in_for = binding.each.is_some();
         let args = binding
             .args
             .iter()
             .map(|arg| self.arg(arg))
             .collect::<Option<Vec<_>>>()
             .ok_or_else(Diagnostic::internal_error)?;
+        // A `for` binding's list is a path like an argument, narrowed the same way in a `when` arm; its item is stored
+        // as the fixed compiler name `#item`, so the source's item name never reaches `calls` (R-IR-30, D-194).
+        let each = match &binding.each {
+            Some(each) => Some(ForEach {
+                item: FOR_ITEM.to_owned(),
+                list: Box::new(self.arg(&each.list).ok_or_else(Diagnostic::internal_error)?),
+            }),
+            None => None,
+        };
         Ok(Call {
             binding: binding.name.clone(),
             goal: callee.name.clone(),
             goal_signature: signature(self.program, binding.callee)?.to_string(),
             args,
+            each,
         })
     }
 
@@ -285,6 +299,11 @@ impl Args<'_> {
             ExprKind::Binding { index } => Node::Local {
                 name: self.goal.bindings.get(*index)?.name.clone(),
             },
+            // Only a `for` binding's arguments read its item, so the binding being lowered is that one.
+            ExprKind::Item if self.in_for => Node::Local {
+                name: FOR_ITEM.to_owned(),
+            },
+            ExprKind::Item => return None,
             ExprKind::Record { record, fields } => {
                 let declared = self.program.record(*record)?;
                 let mut lowered = BTreeMap::new();

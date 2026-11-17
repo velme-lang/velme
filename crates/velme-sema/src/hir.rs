@@ -337,9 +337,13 @@ pub struct Binding {
     pub name: String,
     /// The goal called.
     pub callee: GoalId,
-    /// One argument per callee parameter: a path from an input or an earlier binding, or a literal (R-GOAL-08).
+    /// For a `for` binding, the list it iterates and the name of its item (R-GOAL-29).
+    #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
+    pub each: Option<ForEach>,
+    /// One argument per callee parameter: a path from an input or an earlier binding, or a literal (R-GOAL-08); in a
+    /// `for` binding, the item too ([`ExprKind::Item`]).
     pub args: Vec<Expr>,
-    /// The callee's output type (R-GOAL-12).
+    /// The callee's output type (R-GOAL-12), or `List` of it for a `for` binding (R-GOAL-30).
     pub ty: Type,
     /// When it can run: 1 + the latest wave among the bindings it uses; inputs are wave 0 (R-GOAL-14). A conditional
     /// block's lines have the block's wave.
@@ -349,6 +353,23 @@ pub struct Binding {
     pub arm: Option<ArmLine>,
     /// The whole line.
     pub span: Span,
+}
+
+impl Binding {
+    /// What it reads, in source order: a `for` binding's list, then its arguments.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        self.each.iter().map(|each| &each.list).chain(&self.args)
+    }
+}
+
+/// `for item in list:` of a `for` binding (`language/12` §4.2, D-181): the child is called once per item of `list`,
+/// in list order, with the item as [`ExprKind::Item`] in its arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ForEach {
+    /// The item's name.
+    pub item: String,
+    /// The list, a path of type `List<T>` from an input or an earlier binding (R-GOAL-08).
+    pub list: Expr,
 }
 
 /// Where a binding is in a conditional block (`language/12` §4.1).
@@ -454,6 +475,7 @@ impl Expr {
             | ExprKind::Binding { .. }
             | ExprKind::Result
             | ExprKind::Value
+            | ExprKind::Item
             | ExprKind::Var { .. } => Vec::new(),
             ExprKind::Builtin { args: items, .. }
             | ExprKind::Record { fields: items, .. }
@@ -501,6 +523,8 @@ pub enum ExprKind {
         /// conditional block's arm, the earlier line of that arm that makes it, whose `ty` the name then has.
         index: usize,
     },
+    /// The item of a `for` binding, in its arguments only (`language/12` R-GOAL-29).
+    Item,
     /// The goal's output.
     Result,
     /// `value`, the tested value in a domain condition (`language/13` R-CHK-13).

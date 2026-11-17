@@ -256,6 +256,9 @@ fn call_event<S: Serializer>(call: &CallRun, serializer: S) -> Result<S::Ok, S::
     map.serialize_entry("binding", &call.binding)?;
     map.serialize_entry("goal", &call.callee)?;
     map.serialize_entry("wave", &call.wave)?;
+    if let Some(index) = call.index {
+        map.serialize_entry("index", &index)?;
+    }
     let args: Vec<Event<'_>> = call.args.iter().map(|arg| Event::Slot(Slot(None, arg))).collect();
     map.serialize_entry("args", &args)?;
     map.serialize_entry("outcome", status(call.status()))?;
@@ -344,9 +347,10 @@ fn goal_text(run: &GoalRun, depth: usize, out: &mut String) {
             (None, _) => "skipped".to_owned(),
         };
         let args: Vec<String> = call.args.iter().map(display_value).collect();
+        let index = call.index.map(|k| format!("[{k}]")).unwrap_or_default();
         let _ = writeln!(
             out,
-            "{pad}  wave {}: {} = {}({})  {shown}",
+            "{pad}  wave {}: {}{index} = {}({})  {shown}",
             call.wave,
             call.binding,
             call.callee,

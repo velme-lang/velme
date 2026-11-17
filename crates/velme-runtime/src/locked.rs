@@ -181,7 +181,8 @@ fn changes(program: &Program, id: GoalId, goal: &hir::Goal, artifact: &Artifact)
                 .flatten()
                 .collect()
         };
-        if built.iter().zip(&wanted).any(|(a, b)| a.args != b.args) || conditions(&ir.calls) != conditions(&now) {
+        let differ = |(a, b): (&&velme_ir::Call, &&velme_ir::Call)| a.args != b.args || a.each != b.each;
+        if built.iter().zip(&wanted).any(differ) || conditions(&ir.calls) != conditions(&now) {
             causes.push(Cause::Calls);
         }
     }

@@ -72,13 +72,28 @@ pub struct RecordType {
 pub struct LocalBinding {
     /// The bound name.
     pub name: String,
-    /// The binding's type, the child's output.
+    /// The binding's type, the child's output, or for a `for` binding the list of them.
     #[serde(rename = "type")]
     pub ty: Type,
     /// The child's signature.
     pub child: Signature,
     /// The arguments as written, one per child parameter.
     pub args: Vec<String>,
+    /// For a `for` binding, its item and list (`compiler/22` R-SYNTH-61, D-190); omitted otherwise, so the request of a
+    /// composite without one keeps its bytes.
+    #[serde(rename = "for", default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ForEach")]
+    pub each: Option<ForEach>,
+}
+
+/// The `for` of a local binding: `for item in list:` as written (`language/12` R-GOAL-29).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForEach {
+    /// The item's name, which `args` may use.
+    pub item: String,
+    /// The list's source path, such as `order.lines`.
+    pub list: String,
 }
 
 /// A `when` or `choose` block of a composite's `call` block (`compiler/22` R-SYNTH-61, D-190). Its bindings are here
@@ -475,6 +490,13 @@ fn bindings(program: &Program, goal: &hir::Goal, source: &str) -> Result<(Vec<Lo
                 .iter()
                 .map(|arg| text(source, arg.span).map(str::to_owned))
                 .collect::<Result<_, _>>()?,
+            each: match &binding.each {
+                Some(each) => Some(ForEach {
+                    item: each.item.clone(),
+                    list: text(source, each.list.span)?.to_owned(),
+                }),
+                None => None,
+            },
         };
         let Some(line) = binding.arm else {
             locals.push(local);

@@ -1,0 +1,6 @@
+---
+source: crates/velme-ir/tests/ir.rs
+expression: bytes
+input_file: tests/golden/ir/accept/score_roster.json
+---
+{"body":{"kind":"local","name":"scores"},"builtins_version":"0.3","calls":[{"args":[{"kind":"local","name":"#item"}],"binding":"scores","for":{"item":"#item","list":{"field":"players","kind":"field","of":{"kind":"input","name":"roster"}}},"goal":"CalculateScore","goal_signature":"b3:93d8c7902fedad3d56f7de91641cc500546563a9305d265cf96f2771f163d876","kind":"call"}],"domains":{},"goal":"ScoreRoster","inputs":[["roster",{"name":"Roster","t":"Record"}]],"ir_version":"0.3","output":{"of":{"t":"Number"},"t":"List"},"types":{"Player":{"fields":[["name",{"t":"Text"}],["jump_height",{"t":"Number"}],["score",{"t":"Number"}]]},"Roster":{"fields":[["players",{"of":{"name":"Player","t":"Record"},"t":"List"}],["captain",{"of":{"name":"Player","t":"Record"},"t":"Optional"}]]}}}

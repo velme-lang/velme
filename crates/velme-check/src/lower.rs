@@ -299,6 +299,8 @@ impl<'p> Lowering<'p> {
             // Only a domain condition has `value`, and no check does (R-CHK-13).
             ExprKind::Value if self.goal.is_none() => Tree::leaf(span, local(VALUE_LOCAL)),
             ExprKind::Value => return None,
+            // A `for` binding's item is only in its call's arguments, which `velme-ir` lowers (R-GOAL-29).
+            ExprKind::Item => return None,
             // `if a then b` is `not a or b`, so `b` is evaluated only when `a` holds.
             ExprKind::If { condition, then } => {
                 let (condition, then) = (not(span, self.expr(condition)?), self.expr(then)?);

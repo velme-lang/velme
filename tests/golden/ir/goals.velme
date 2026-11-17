@@ -52,3 +52,8 @@ goal RankCaptain(roster: Roster) -> Number?:
         when roster.captain is not empty and (every p in roster.players has p.score > 0):
             rank = CalculateRank(roster.captain)
     plan: "Rank the captain when every player has scored."
+
+goal ScoreRoster(roster: Roster) -> List<Number>:
+    call:
+        scores = for p in roster.players: CalculateScore(p)
+    plan: "Keep the players' scores."

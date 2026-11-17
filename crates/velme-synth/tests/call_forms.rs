@@ -1,6 +1,7 @@
-//! A composite's conditional blocks in synthesis (`compiler/22` R-SYNTH-61, D-190): the prompt's Locals render them as
-//! their condition lines with each arm's bindings beneath, the external request carries them as `gates`, and a backend
-//! whose `describe` lacks `"call_forms": true` is never sent a goal that has one.
+//! A composite's conditional blocks and `for` lines in synthesis (`compiler/22` R-SYNTH-61, D-190): the prompt's
+//! Locals render a block as its condition lines with each arm's bindings beneath and a `for` line with its `for`, the
+//! external request carries them as `gates` and `LocalBinding.for`, and a backend whose `describe` lacks
+//! `"call_forms": true` is never sent a goal that has one.
 // `clippy.toml` allows these in `#[test]` bodies only; the helpers below are test code too.
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -79,6 +80,24 @@ goal Labelled(n: Number, label: Text) -> Number:
 goal Plain(n: Number) -> Number:
     call:
         total = Subtotal(n)
+    plan: \"Return the total.\"
+
+type Report:
+    city: Text
+
+goal CityReport(name: Text) -> Report:
+    plan: \"Describe the city.\"
+
+goal Reports(cities: List<Text>) -> List<Report>:
+    call:
+        reports = for c in cities: CityReport(c)
+    plan: \"Keep the reports.\"
+
+goal ArmLoop(n: Number, cities: List<Text>) -> Number:
+    call:
+        total = Subtotal(n)
+        when n > 0:
+            reports = for c in cities: CityReport(c)
     plan: \"Return the total.\"
 ";
 
@@ -257,10 +276,6 @@ fn ac_synth_84_a_gated_request_matches_the_committed_schema() {
     let arm = &committed["$defs"]["GateArm"];
     assert_eq!(arm["required"], json!(["cond", "locals"]));
     assert_eq!(arm["properties"]["cond"]["type"], json!("string"));
-    assert!(
-        committed["$defs"]["LocalBinding"]["properties"].get("for").is_none(),
-        "`for` is P4d's"
-    );
     for goal in ["Pick", "Checkout"] {
         let request = request(goal);
         assert_eq!(request.request_version, "0.2");
@@ -366,8 +381,8 @@ fn build_with(backend: &dyn SynthBackend, goal: &str) -> (Outcome, usize) {
     (outcome, session.calls())
 }
 
-/// Against a backend whose `describe` lacks `"call_forms": true`, a goal with a gate ends with `VL0406` before any
-/// `synthesize` request, while a goal without one is still sent; a backend that says `true` gets the gated request,
+/// Against a backend whose `describe` lacks `"call_forms": true`, a goal with a gate or a `for` line, at the top level
+/// or in an arm (AC-SYNTH-85), ends with `VL0406` before any `synthesize` request, while a goal without one is still sent; a backend that says `true` gets the gated request,
 /// `gates` and all.
 #[test]
 fn ac_synth_84_a_gated_goal_is_sent_only_to_a_backend_with_call_forms() {
@@ -379,7 +394,7 @@ fn ac_synth_84_a_gated_goal_is_sent_only_to_a_backend_with_call_forms() {
             config = config.calling_forms(value);
         }
         let server = Server::start(config);
-        for goal in ["Pick", "Checkout"] {
+        for goal in ["Pick", "Checkout", "Reports", "ArmLoop"] {
             let (Outcome::Failed(failure), calls) = build(&server, goal) else {
                 panic!("{case}: {goal} was built");
             };
@@ -389,7 +404,8 @@ fn ac_synth_84_a_gated_goal_is_sent_only_to_a_backend_with_call_forms() {
             assert_eq!(
                 d.message,
                 format!(
-                    "The backend `velme-test-support` couldn't build `{goal}`: it doesn't take `when` or `choose` blocks."
+                    "The backend `velme-test-support` couldn't build `{goal}`: it doesn't take `when`, `choose` or `for` \
+                     lines."
                 )
             );
             assert_eq!(
@@ -399,7 +415,7 @@ fn ac_synth_84_a_gated_goal_is_sent_only_to_a_backend_with_call_forms() {
         }
         assert_eq!(
             fs::read_to_string(&log).expect("log"),
-            "describe\ndescribe\n",
+            "describe\n".repeat(4),
             "{case}: no synthesize request"
         );
         let (_, calls) = build(&server, "Plain");
@@ -488,7 +504,10 @@ fn ac_synth_84_a_replay_refuses_call_forms_as_the_recording_did() {
         };
         if said.is_none() {
             assert_eq!(code(&replayed), code(&recorded), "{case}");
-            assert!(code(&replayed).contains("doesn't take `when` or `choose`"), "{case}");
+            assert!(
+                code(&replayed).contains("doesn't take `when`, `choose` or `for` lines"),
+                "{case}"
+            );
             assert_eq!(calls, 0, "{case}");
         } else {
             let provider = replay
@@ -508,4 +527,96 @@ fn ac_synth_84_a_replay_refuses_call_forms_as_the_recording_did() {
     };
     assert!(!legacy("external").call_forms());
     assert!(legacy("anthropic").call_forms());
+}
+
+/// A `for` binding renders on its Locals line as `reports: List<Report> = for c in cities: CityReport(c)`, in a gate's
+/// arm too, typed there by its join (AC-SYNTH-85, R-SYNTH-61, D-190).
+#[test]
+fn ac_synth_85_the_locals_render_a_for_binding() {
+    assert_eq!(
+        locals("Reports"),
+        "reports: List<Report> = for c in cities: CityReport(c)"
+    );
+    assert_eq!(
+        locals("ArmLoop"),
+        "total: Number = Subtotal(n)
+when n > 0:
+    reports: List<Report>? = for c in cities: CityReport(c)"
+    );
+}
+
+/// The request's `LocalBinding` of a `for` binding carries `for: {item, list}` and the bound `List<Report>`, in a gate's
+/// arm too; the committed schema has `for` as an optional member, and the request comes back unchanged through the
+/// committed types (AC-SYNTH-85, R-SYNTH-61, D-190).
+#[test]
+fn ac_synth_85_the_request_carries_for_with_the_list_type() {
+    let reports = request("Reports");
+    let [local] = reports.locals.as_slice() else {
+        panic!("one local: {:?}", reports.locals);
+    };
+    let report = Type::Record {
+        name: "Report".to_owned(),
+    };
+    assert_eq!(
+        local.ty,
+        Type::List {
+            of: Box::new(report.clone())
+        }
+    );
+    assert_eq!(local.args, ["c"]);
+    let value = serde_json::to_value(local).expect("json");
+    assert_eq!(value["for"], json!({"item": "c", "list": "cities"}));
+    assert!(reports.gates.is_empty());
+    let text = to_canonical_string(&reports).expect("canonical");
+    let back: SynthRequest = velme_ir::from_json_str(&text).expect("the committed request types accept it");
+    assert_eq!(back, reports);
+    let arm = request("ArmLoop");
+    let looped = &arm.gates[0].arms[0].locals[0];
+    assert_eq!(
+        serde_json::to_value(looped).expect("json")["for"],
+        json!({"item": "c", "list": "cities"})
+    );
+    assert_eq!(
+        looped.ty,
+        Type::Optional {
+            of: Box::new(Type::List { of: Box::new(report) })
+        }
+    );
+    // Any other binding has no `for` member at all.
+    let plain = serde_json::to_value(request("Plain")).expect("json");
+    assert!(plain["locals"][0].get("for").is_none(), "{plain}");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/synth-request-0.2.json");
+    let committed: Value = serde_json::from_str(&fs::read_to_string(path).expect("schema")).expect("json");
+    let binding = &committed["$defs"]["LocalBinding"];
+    assert!(
+        !binding["required"]
+            .as_array()
+            .expect("required")
+            .contains(&json!("for"))
+    );
+    assert_eq!(binding["properties"]["for"]["$ref"], json!("#/$defs/ForEach"));
+    let each = &committed["$defs"]["ForEach"];
+    assert_eq!(each["required"], json!(["item", "list"]));
+    assert_eq!(each["additionalProperties"], json!(false));
+}
+
+/// A backend whose `describe` says `"call_forms": true` is sent a `for` goal, its `LocalBinding` with `for`.
+#[test]
+fn ac_synth_85_a_for_goal_is_sent_to_a_backend_with_call_forms() {
+    let dir = scratch("for-true");
+    let (log, capture) = (dir.join("log.txt"), dir.join("request.json"));
+    let server = Server::start(
+        Config::replying(&dir)
+            .logging(&log)
+            .capturing(&capture)
+            .calling_forms(json!(true)),
+    );
+    let _ = build(&server, "Reports");
+    assert_eq!(fs::read_to_string(&log).expect("log"), "describe\nsynthesize Reports\n");
+    let sent: Value = serde_json::from_str(&fs::read_to_string(&capture).expect("capture")).expect("json");
+    assert_eq!(sent["locals"][0]["for"], json!({"item": "c", "list": "cities"}));
+    assert_eq!(
+        sent["locals"][0]["type"],
+        json!({"t": "List", "of": {"t": "Record", "name": "Report"}})
+    );
 }

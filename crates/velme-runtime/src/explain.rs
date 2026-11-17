@@ -7,7 +7,8 @@ use crate::plan::{Unit, steps, waves};
 
 /// The explanation of `goal` of `program`, whose source is `source` (R-RUN-22): a line naming it, then its waves —
 /// "First:" / "Then:" for a wave of one binding, "At the same time:" with an item each for several — and the tail. A
-/// conditional block reads "When …:" for each `when` arm and "Otherwise:", each arm's lines under it (R-RUN-29).
+/// conditional block reads "When …:" for each `when` arm and "Otherwise:", each arm's lines under it (R-RUN-29), and a
+/// `for` binding's line "For each c in cities: …" (R-RUN-30).
 /// `None` if `goal` isn't in `program`.
 pub fn explain(program: &Program, goal: GoalId, source: &str) -> Option<String> {
     let target = program.goals.get(goal.0)?;
@@ -61,7 +62,7 @@ pub fn explain(program: &Program, goal: GoalId, source: &str) -> Option<String> 
 /// each with its arm's lines under it in the order they run.
 fn unit_lines(program: &Program, goal: &Goal, source: &str, unit: Unit) -> Option<Vec<String>> {
     let gate = match unit {
-        Unit::Call(i) => return Some(vec![binding_line(program, goal, i)?]),
+        Unit::Call(i) => return Some(vec![binding_line(program, goal, source, i)?]),
         Unit::Gate(gate) => gate,
     };
     let block = goal.gates.get(gate)?;
@@ -72,23 +73,32 @@ fn unit_lines(program: &Program, goal: &Goal, source: &str, unit: Unit) -> Optio
             None => "Otherwise:".to_owned(),
         });
         for i in steps(goal, gate, arm).into_iter().flatten() {
-            lines.push(format!("  {}", binding_line(program, goal, i)?));
+            lines.push(format!("  {}", binding_line(program, goal, source, i)?));
         }
     }
     Some(lines)
 }
 
 /// The line of binding `index` of `goal`: the callee's name in words, then its plan's first sentence, or ``run `Child` ``
-/// if it has none (R-RUN-22).
-fn binding_line(program: &Program, goal: &Goal, index: usize) -> Option<String> {
-    let callee = program.goals.get(goal.bindings.get(index)?.callee.0)?;
+/// if it has none (R-RUN-22); a `for` binding's begins "For each c in cities:" (R-RUN-30).
+fn binding_line(program: &Program, goal: &Goal, source: &str, index: usize) -> Option<String> {
+    let binding = goal.bindings.get(index)?;
+    let callee = program.goals.get(binding.callee.0)?;
     let what = callee
         .plan
         .as_deref()
         .map(first_sentence)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("run `{}`", callee.name));
-    Some(format!("{} — {what}", words(&callee.name)))
+    let each = match &binding.each {
+        Some(each) => format!(
+            "For each {} in {}: ",
+            each.item,
+            source.get(each.list.span.start..each.list.span.end)?
+        ),
+        None => String::new(),
+    };
+    Some(format!("{each}{} — {what}", words(&callee.name)))
 }
 
 /// A goal name in words: `CalculateScore` is "Calculate score".

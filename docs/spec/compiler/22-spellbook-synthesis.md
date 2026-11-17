@@ -338,10 +338,10 @@ interleaved in source order, by `after` (D-193). A backend advertises them with 
 which covers exactly `for` and `when`/`choose`: a later call form is advertised by its own `describe` member. A goal
 with either form sent to a backend without it is refused with `VL0406` before any `synthesize` request, as for
 `effects`: "The backend `X` couldn't build `Goal`: it doesn't take <what>.", help "use a backend whose `describe` says
-`"<member>": true`", where <what> names what the goal uses ("`when` or `choose` blocks"; P4d adds `for` lines, and
-`effects` uses the same form with its member). The committed request schema
+`"<member>": true`", where <what> names what the goal uses ("`when`, `choose` or `for` lines" for either call form, at
+the top level or in an arm; `effects` uses the same form with its member). The committed request schema
 (`crates/velme-synth/schema/synth-request-0.2.json`) gains them in the slices that add the forms: P4c `gates`, P4d
-`for` (AC-SYNTH-84, AC-SYNTH-85). They cost about 15 prompt tokens per `for` line and per arm line, uncached and
+`for` (AC-SYNTH-84, AC-SYNTH-85). They cost about 15 prompt tokens per `for` line, about 5 more than a plain call line, and per arm line, uncached and
 repeated on retries.
 
 **R-SYNTH-68** Effects section (D-173). Only a goal that declares effects gets an **Effects** section, about 25 tokens
