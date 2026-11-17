@@ -86,7 +86,7 @@ pub(crate) fn shortest_cycle<'e, Id: Copy + Ord + 'e>(
 
 /// The run tree below a goal: invocations, itself included, counting each conditional block's most expensive arm, and
 /// call depth below it (`language/12` §6). `None` when
-/// unknown (it reaches a cycle) or already reported below it for exceeding a system cap, so callers aren't reported
+/// unknown (it reaches a cycle, or its calls go through a `for` line, which run time meters) or already reported below it for exceeding a system cap, so callers aren't reported
 /// again (CC-ERR-04).
 #[derive(Clone, Copy, Default)]
 struct Tree {
@@ -121,7 +121,9 @@ fn check_limits(goals: &[Goal], decls: &[&ast::GoalDecl], diags: &mut Vec<Diagno
         let mut arms: BTreeMap<(usize, usize), u64> = BTreeMap::new();
         let mut calls = Some(1u64);
         for b in &goal.bindings {
-            let (Some(n), Some(c)) = (calls, below(b).calls) else {
+            // How many items a `for` line has is known only at run time, which meters it (R-GOAL-30, D-181).
+            let c = below(b).calls.filter(|_| b.each.is_none());
+            let (Some(n), Some(c)) = (calls, c) else {
                 calls = None;
                 break;
             };

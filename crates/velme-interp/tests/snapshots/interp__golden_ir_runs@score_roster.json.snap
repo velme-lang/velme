@@ -1,0 +1,8 @@
+---
+source: crates/velme-interp/tests/interp.rs
+assertion_line: 216
+expression: out
+input_file: tests/golden/ir/accept/score_roster.json
+---
+{"roster":{"captain":null,"players":[{"jump_height":3,"name":"Lina","score":820},{"jump_height":2,"name":"Ada","score":410}]}} -> [820,410] (fuel 1, memory 0)
+{"roster":{"captain":null,"players":[]}} -> [] (fuel 1, memory 0)

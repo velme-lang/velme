@@ -124,10 +124,14 @@ impl Failed {
 
     /// The diagnostics to report. A goal that failed itself reports its own; one that failed because a call did reports
     /// the root cause's, with its code, worded `A failed because B failed: …` and carrying the other failed calls of
-    /// the wave as notes (R-RUN-09, R-RUN-10).
+    /// the wave as notes (R-RUN-09, R-RUN-10); so does a goal's own failure that a call of its wave failed beside.
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         if self.path.len() < 2 {
-            return self.diagnostics.clone();
+            let mut own = self.diagnostics.clone();
+            if let Some(first) = own.first_mut() {
+                first.notes.extend(self.notes.iter().cloned());
+            }
+            return own;
         }
         // Every failed check of the root cause is kept, in source order (R-CHK-09); the notes go with the first.
         let mut wrapped: Vec<Diagnostic> = self
@@ -174,6 +178,45 @@ impl Failed {
     }
 }
 
+/// Where a failure stands in its wave: its binding and, for a `for` binding's call, the item's index (R-RUN-30).
+type At = (usize, Option<usize>);
+
+/// What fails goal `name` when calls of a wave failed (D-9, R-RUN-09): the first failure in source order, among a `for`
+/// binding's calls the lowest index first, and `own`, the goal's own failure assembling binding `i`'s list, at that
+/// binding's position (R-RUN-30, D-194); the others are its notes. `None` if nothing failed.
+fn first_failure(name: &str, failures: Vec<(At, Failed)>, own: Option<(usize, Diagnostic)>) -> Option<Failed> {
+    let mut causes: Vec<(At, Result<Failed, Diagnostic>)> = failures
+        .into_iter()
+        .map(|(at, failed)| (at, Ok(failed)))
+        .chain(own.map(|(i, diagnostic)| ((i, None), Err(diagnostic))))
+        .collect();
+    causes.sort_by_key(|(at, _)| *at);
+    let mut causes = causes.into_iter().map(|(_, cause)| cause);
+    let mut failed = match causes.next()? {
+        Ok(first) => {
+            let mut path = vec![name.to_owned()];
+            path.extend(first.path);
+            Failed {
+                path,
+                diagnostics: first.diagnostics,
+                notes: first.notes,
+            }
+        }
+        Err(diagnostic) => Failed::new(name, vec![diagnostic]),
+    };
+    for cause in causes {
+        match cause {
+            Ok(other) => failed.notes.extend(other.as_notes(name)),
+            Err(diagnostic) => failed.notes.push(format!(
+                "`{name}` also failed: {} [{}]",
+                diagnostic.message,
+                diagnostic.code.as_str()
+            )),
+        }
+    }
+    Some(failed)
+}
+
 /// `` `A` failed because `B` failed: message ``.
 fn chain(path: &[String], message: &str) -> String {
     let goals: Vec<String> = path.iter().map(|goal| format!("`{goal}`")).collect();
@@ -189,6 +232,9 @@ pub struct CallRun {
     pub callee: String,
     /// The wave it belongs to, from 1 (R-RUN-06).
     pub wave: usize,
+    /// For a `for` binding, its item's index in the list, from 0: one call per item (R-RUN-30). `None` for any other
+    /// call, and for a `for` binding whose wave never started, whose items are unknown.
+    pub index: Option<usize>,
     /// The arguments it was called with, one per parameter; empty if it never started.
     pub args: Vec<Value>,
     /// The callee's run; `None` if no later wave than a failed one starts, so this one never did (`skipped`, R-RUN-09).
@@ -278,6 +324,9 @@ pub struct GoalRun {
     pub gates: Vec<GateRun>,
     /// One record per check item in source order, if its checks ran.
     pub checks: Vec<CheckRun>,
+    /// One value per name its calls make, in [`Goal::names`] order, once they have all run: what its body and checks
+    /// read, a `for` binding's being the list of its calls' outputs (R-RUN-30). Empty otherwise.
+    pub bindings: Vec<Value>,
     /// Fuel its body used; 0 if it never ran.
     pub fuel: u64,
     /// Memory its body used, in cumulative bytes allocated (`runtime/30` §7.1); 0 if it never ran.
@@ -299,6 +348,7 @@ impl GoalRun {
             calls: Vec::new(),
             gates: Vec::new(),
             checks: Vec::new(),
+            bindings: Vec::new(),
             fuel: 0,
             memory: 0,
             outcome: Err(Failed::internal(goal)),
@@ -509,6 +559,7 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
                     .get(binding.callee.0)
                     .map_or_else(String::new, |g| g.name.clone()),
                 wave: binding.wave,
+                index: None,
                 args: Vec::new(),
                 run: None,
             })
@@ -524,8 +575,11 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
     let slot = |name: &str| names.iter().position(|n| *n == name);
     let slots: Vec<Option<usize>> = target.bindings.iter().map(|b| slot(&b.name)).collect();
     let mut values: Vec<Option<Value>> = vec![None; names.len()];
-    // Where each binding's record is in `run.calls`; `None` once its arm is not taken.
-    let mut records: Vec<Option<usize>> = (0..target.bindings.len()).map(Some).collect();
+    // Where each binding's records are in `run.calls`, as (first, count): one until its arm is not taken (none) or
+    // its `for` list is known (one per item).
+    let mut records: Vec<(usize, usize)> = (0..target.bindings.len()).map(|i| (i, 1)).collect();
+    // The outputs of each `for` binding's calls so far, by item (R-RUN-30).
+    let mut items: Vec<Option<Vec<Option<Value>>>> = vec![None; target.bindings.len()];
     let limits = limits(target);
     // What this invocation has spent on its input walk and its calls' arguments, which its body spends after (R-RUN-17,
     // R-RUN-27).
@@ -557,9 +611,9 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
     for wave in waves(target) {
         // The arms taken in this wave, whose later sub-waves run after its first (R-RUN-29).
         let mut arms: Vec<(usize, usize)> = Vec::new();
-        // The calls of the wave that failed, by binding, and the lines left `skipped` because they use one, directly or
-        // not: the other lines of the wave still run to completion (R-RUN-09, D-192).
-        let mut failures: Vec<(usize, Failed)> = Vec::new();
+        // The calls of the wave that failed, by binding and item, and the lines left `skipped` because they use one,
+        // directly or not: the other lines of the wave still run to completion (R-RUN-09, D-192).
+        let mut failures: Vec<(At, Failed)> = Vec::new();
         let mut blocked: Vec<usize> = Vec::new();
         let mut work = wave;
         for step in 1.. {
@@ -605,16 +659,36 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
                 }
                 return fail(&shared, run, started, failed);
             }
+            // A `for` binding's one record becomes one per item, each with its index (R-RUN-30).
+            let loops = opened.loops;
+            if !loops.is_empty() {
+                rebuild(&mut run, &mut records, |i, calls| {
+                    match (loops.iter().find(|&&(j, _)| j == i), calls.first()) {
+                        (Some(&(_, n)), Some(call)) => (0..n)
+                            .map(|k| CallRun {
+                                index: Some(k),
+                                ..call.clone()
+                            })
+                            .collect(),
+                        _ => calls,
+                    }
+                });
+            }
+            for &(i, n) in &loops {
+                if let Some(slot) = items.get_mut(i) {
+                    *slot = Some(vec![None; n]);
+                }
+            }
             let mut children = JoinSet::new();
-            for (i, args) in opened.starts {
+            for (i, index, args) in opened.starts {
                 let Some(binding) = target.bindings.get(i) else {
                     return run;
                 };
-                if let Some(call) = records.get(i).copied().flatten().and_then(|r| run.calls.get_mut(r)) {
+                if let Some(call) = record(&records, i, index).and_then(|r| run.calls.get_mut(r)) {
                     call.args.clone_from(&args);
                 }
                 let (shared, callee) = (Arc::clone(&shared), binding.callee);
-                children.spawn(async move { (i, invocation(shared, callee, args, false).await) });
+                children.spawn(async move { (i, index, invocation(shared, callee, args, false).await) });
             }
             // Every call of the wave runs to completion, whatever the others do (D-9); they finish in any order.
             let mut done = Vec::new();
@@ -625,18 +699,24 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
                     Err(_) => lost = true,
                 }
             }
-            done.sort_by_key(|(i, _)| *i);
-            for (i, child) in done {
-                let record = records.get(i).copied().flatten().and_then(|r| run.calls.get_mut(r));
-                let value = slots.get(i).copied().flatten().and_then(|k| values.get_mut(k));
+            done.sort_by_key(|(i, index, _)| (*i, *index));
+            for (i, index, child) in done {
+                let record = record(&records, i, index).and_then(|r| run.calls.get_mut(r));
+                // A plain call's output is its name's value; a `for` call's is its item's place in the list.
+                let value = match index {
+                    Some(k) => items.get_mut(i).and_then(Option::as_mut).and_then(|v| v.get_mut(k)),
+                    None => slots.get(i).copied().flatten().and_then(|k| values.get_mut(k)),
+                };
                 match (&child.outcome, value, record) {
                     (Ok(out), Some(value), Some(call)) => {
                         *value = Some(out.clone());
                         call.run = Some(child);
                     }
                     (Err(failed), _, Some(call)) => {
-                        failures.push((i, failed.clone()));
-                        blocked.push(i);
+                        failures.push(((i, index), failed.clone()));
+                        if !blocked.contains(&i) {
+                            blocked.push(i);
+                        }
                         call.run = Some(child);
                     }
                     _ => return run,
@@ -645,12 +725,46 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
             if lost {
                 return run;
             }
+            // Each `for` binding of this (sub-)wave whose calls all succeeded becomes the list of their outputs, in
+            // list order, assembled on the parent's budget (R-RUN-30); a failed one stays unmade.
+            for &(i, _) in &loops {
+                if blocked.contains(&i) {
+                    continue;
+                }
+                let (Some(binding), Some(Some(outputs))) = (target.bindings.get(i), items.get_mut(i).map(Option::take))
+                else {
+                    return run;
+                };
+                let Some(outputs) = outputs.into_iter().collect::<Option<Vec<Value>>>() else {
+                    return run;
+                };
+                let optional = shared
+                    .program
+                    .goals
+                    .get(binding.callee.0)
+                    .is_some_and(|g| matches!(g.output, velme_sema::hir::Type::Optional(_)));
+                let budget = Budget::new(limits).after(spent).watched(Some(watchdog(&shared)));
+                let (list, total) = velme_interp::assemble(outputs, optional, budget);
+                spent = total;
+                (run.fuel, run.memory) = (spent.fuel, spent.memory);
+                match (list, slots.get(i).copied().flatten().and_then(|k| values.get_mut(k))) {
+                    (Ok(list), Some(value)) => *value = Some(list),
+                    // Out of fuel or memory: the parent's own failure, ranked at the binding's source position among
+                    // the wave's failed calls (R-RUN-09, R-RUN-30, D-194); the others are its notes.
+                    (Err(failure), _) => {
+                        let own = (i, failure.diagnostic(name, binding.span));
+                        let failed = first_failure(name, failures, Some(own)).unwrap_or_else(|| Failed::internal(name));
+                        return fail(&shared, run, started, failed);
+                    }
+                    (Ok(_), None) => return run,
+                }
+            }
             // The taken arms' next sub-wave, in source order, in lockstep across the wave's blocks (R-RUN-29, D-192):
             // without the lines that use a failed or skipped one, which stay `skipped`.
             work = Vec::new();
             for &(gate, arm) in &arms {
                 for i in steps(target, gate, arm).into_iter().nth(step).unwrap_or_default() {
-                    let uses = target.bindings.get(i).map(|b| used(&b.args)).unwrap_or_default();
+                    let uses = target.bindings.get(i).map(|b| used(b.exprs())).unwrap_or_default();
                     if uses.iter().any(|u| blocked.contains(u)) {
                         blocked.push(i);
                     } else {
@@ -662,25 +776,13 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
                 break;
             }
         }
-        // The first failure in source order fails the parent, the others are its notes (D-9, R-RUN-09).
-        failures.sort_by_key(|(i, _)| *i);
-        if let Some(((_, first), others)) = failures.split_first() {
-            let mut path = vec![name.to_owned()];
-            path.extend(first.path.iter().cloned());
-            let mut notes = first.notes.clone();
-            for (_, other) in others {
-                notes.extend(other.as_notes(name));
-            }
-            let failed = Failed {
-                path,
-                diagnostics: first.diagnostics.clone(),
-                notes,
-            };
+        if let Some(failed) = first_failure(name, failures, None) {
             return fail(&shared, run, started, failed);
         }
     }
     let bindings: Vec<Value> = values.into_iter().flatten().collect();
     let has_calls = !bindings.is_empty();
+    run.bindings.clone_from(&bindings);
     if shared.timed_out() {
         return stop_timed_out(&shared, run, target.span, started);
     }
@@ -734,8 +836,10 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
 
 /// What evaluating a wave's or sub-wave's arguments and conditions on the parent's budget gave (R-RUN-17, R-RUN-29).
 struct Opened {
-    /// Each call to start, with its arguments, in source order.
-    starts: Vec<(usize, Vec<Value>)>,
+    /// Each call to start, in source order: its binding, its item's index for a `for` binding, and its arguments.
+    starts: Vec<(usize, Option<usize>, Vec<Value>)>,
+    /// Each `for` binding opened, with how many items its list has (R-RUN-30).
+    loops: Vec<(usize, usize)>,
     /// Each conditional block evaluated, in source order.
     gates: Vec<GateRun>,
     /// The parent's own failure, if an argument or condition failed: then nothing of it starts.
@@ -764,16 +868,29 @@ async fn open(
         let (target, locked) = (program.goals.get(goal.0)?, shared.registry.get(goal)?);
         let mut out = Opened {
             starts: Vec::new(),
+            loops: Vec::new(),
             gates: Vec::new(),
             failed: None,
             spent,
         };
         let budget = |spent: Spent| Budget::new(limits).after(spent).watched(Some(interrupt.clone()));
+        // A call's arguments; a `for` binding's list, then each item's arguments, one call per item (R-RUN-30).
         let args = |i: usize, out: &mut Opened| {
-            let (args, total) = velme_interp::call_args(&locked.ir, i, &inputs, &values, budget(out.spent));
+            let each = target.bindings.get(i).is_some_and(|b| b.each.is_some());
+            let (calls, total) = if each {
+                velme_interp::for_args(&locked.ir, i, &inputs, &values, budget(out.spent))
+            } else {
+                let (args, total) = velme_interp::call_args(&locked.ir, i, &inputs, &values, budget(out.spent));
+                (args.map(|args| vec![args]), total)
+            };
             out.spent = total;
-            match args {
-                Ok(args) => out.starts.push((i, args)),
+            match calls {
+                Ok(calls) if each => {
+                    out.loops.push((i, calls.len()));
+                    out.starts
+                        .extend(calls.into_iter().enumerate().map(|(k, args)| (i, Some(k), args)));
+                }
+                Ok(calls) => out.starts.extend(calls.into_iter().map(|args| (i, None, args))),
                 Err(failure) => out.failed = Some(failure.diagnostic(&target.name, target.span)),
             }
         };
@@ -861,10 +978,10 @@ async fn open(
     .flatten()
 }
 
-/// The bindings `args` use, as indices into the goal's bindings.
-fn used(args: &[Expr]) -> Vec<usize> {
+/// The bindings `exprs` use, as indices into the goal's bindings.
+fn used<'e>(exprs: impl IntoIterator<Item = &'e Expr>) -> Vec<usize> {
     let mut found = Vec::new();
-    let mut stack: Vec<&Expr> = args.iter().collect();
+    let mut stack: Vec<&Expr> = exprs.into_iter().collect();
     while let Some(e) = stack.pop() {
         if let ExprKind::Binding { index } = e.kind {
             found.push(index);
@@ -875,20 +992,32 @@ fn used(args: &[Expr]) -> Vec<usize> {
 }
 
 /// Drops the records of the bindings `lines` from `run.calls`: lines of arms not taken, which are not calls
-/// (R-RUN-29). `records` maps each binding to its record, and is kept in step.
-fn drop_lines(run: &mut GoalRun, records: &mut [Option<usize>], lines: &[usize]) {
-    if lines.is_empty() {
-        return;
+/// (R-RUN-29). `records` maps each binding to its records, and is kept in step.
+fn drop_lines(run: &mut GoalRun, records: &mut [(usize, usize)], lines: &[usize]) {
+    if !lines.is_empty() {
+        rebuild(
+            run,
+            records,
+            |i, calls| if lines.contains(&i) { Vec::new() } else { calls },
+        );
     }
-    let mut old: Vec<Option<CallRun>> = std::mem::take(&mut run.calls).into_iter().map(Some).collect();
-    for (i, record) in records.iter_mut().enumerate() {
-        let call = record.and_then(|at| old.get_mut(at)).and_then(Option::take);
-        *record = match call {
-            Some(call) if !lines.contains(&i) => {
-                run.calls.push(call);
-                Some(run.calls.len() - 1)
-            }
-            _ => None,
-        };
+}
+
+/// Rebuilds `run.calls` binding by binding in source order, each binding's records replaced by what `f` makes of them;
+/// `records` holds each binding's (first, count) in `run.calls`, and is kept in step.
+fn rebuild(run: &mut GoalRun, records: &mut [(usize, usize)], mut f: impl FnMut(usize, Vec<CallRun>) -> Vec<CallRun>) {
+    let mut old = std::mem::take(&mut run.calls).into_iter();
+    for (i, (first, count)) in records.iter_mut().enumerate() {
+        let calls = f(i, old.by_ref().take(*count).collect());
+        (*first, *count) = (run.calls.len(), calls.len());
+        run.calls.extend(calls);
     }
+}
+
+/// Where binding `i`'s record for item `index` (the only one, for a call that isn't a `for` binding's) is in
+/// `run.calls`.
+fn record(records: &[(usize, usize)], i: usize, index: Option<usize>) -> Option<usize> {
+    let &(first, count) = records.get(i)?;
+    let k = index.unwrap_or(0);
+    (k < count).then_some(first + k)
 }

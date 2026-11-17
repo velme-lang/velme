@@ -1285,3 +1285,186 @@ fn at_path(diag: &Diagnostic, path: &str) {
     let note = format!("at `{path}`");
     assert!(diag.notes.contains(&note), "{diag:#?}");
 }
+
+// ---- `for` bindings (R-IR-30) ----
+
+const FORS: &str = "language: velme/0.3
+
+goal Small(t: Number) -> Number:
+    plan: \"Add one to t.\"
+
+goal Each(ns: List<Number>, ms: List<Number>) -> List<Number>:
+    call:
+        rs = for c in ns: Small(c)
+    plan: \"Return rs.\"
+";
+
+/// The complete IR of `Each` of [`FORS`], with the compiler's calls, returning `rs`.
+fn looped(program: &Program) -> Value {
+    let inputs = json!([["ns", {"t": "List", "of": {"t": "Number"}}], ["ms", {"t": "List", "of": {"t": "Number"}}]]);
+    let mut doc: Value = from_json_str(&document(
+        "Each",
+        inputs,
+        json!({"t": "List", "of": {"t": "Number"}}),
+        r#"{"kind": "local", "name": "rs"}"#,
+    ))
+    .expect("a document");
+    doc["calls"] = serde_json::to_value(compiler_calls(program, "Each")).expect("calls");
+    doc
+}
+
+/// A `for` binding is one `call` node with `"for": {"item", "list"}`, its `args` reading the item as the `local`
+/// `#item`, whatever the source calls it; the binding is a list of the child's output (R-IR-30, D-194).
+#[test]
+fn a_for_binding_is_a_call_with_its_item_and_list() {
+    let program = program(FORS);
+    let each = looped(&program);
+    let call = &each["calls"][0];
+    assert_eq!(call["kind"], "call");
+    assert_eq!(
+        call["for"],
+        json!({"item": "#item", "list": {"kind": "input", "name": "ns"}})
+    );
+    assert_eq!(call["args"], json!([{"kind": "local", "name": "#item"}]));
+    accepts(&program, "Each", &each.to_string());
+    // A candidate gets the compiler's `for` call joined in.
+    let mut candidate = each.clone();
+    candidate.as_object_mut().expect("object").remove("calls");
+    let valid = run(&program, "Each", Origin::Candidate, &candidate.to_string()).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(valid.goal().calls, compiler_calls(&program, "Each"));
+    let (item, _) = valid.call_each(0).expect("a `for` call");
+    assert_eq!(item, velme_ir::FOR_ITEM);
+    // `rs` is a list: a body returning it as a `Number` doesn't type.
+    let mut number = each.clone();
+    number["output"] = json!({"t": "Number"});
+    assert!(run(&program, "Each", Origin::Complete, &number.to_string()).is_err());
+    // A `for` that is `null` is a schema error, not an absent one.
+    let null = edit(each, "/calls/0/for", Value::Null);
+    rejects(&program, "Each", Origin::Complete, &null, Code::IRSchemaInvalid);
+}
+
+/// IR whose `calls` differ from the compiler's in a gate condition, an arm's bindings or order, or a `for` binding's
+/// list or item name is `VL0402`, and so is a synthesized candidate holding any of them (R-IR-29–30, R-IR-16).
+#[test]
+fn ac_ir_28_calls_unlike_the_compilers_are_rejected() {
+    let gates = program(GATES);
+    let pick = gated(&gates, "Pick", r#"{"t": "Optional", "of": {"t": "Number"}}"#);
+    let mut cond = pick["calls"][0]["arms"][0]["cond"].clone();
+    cond["right"] = json!({"kind": "literal", "type": {"t": "Number"}, "value": 11});
+    invalid(&gates, "Pick", &edit(pick.clone(), "/calls/0/arms/0/cond", cond));
+    let arms = pick["calls"][0]["arms"].as_array().expect("arms").clone();
+    invalid(
+        &gates,
+        "Pick",
+        &edit(pick.clone(), "/calls/0/arms", json!([arms[1], arms[0]])),
+    );
+    let small = pick["calls"][0]["arms"][1]["calls"].clone();
+    invalid(&gates, "Pick", &edit(pick.clone(), "/calls/0/arms/0/calls", small));
+    rejects(&gates, "Pick", Origin::Candidate, &pick.to_string(), Code::IRInvalid);
+
+    let fors = program(FORS);
+    let each = looped(&fors);
+    let list = edit(
+        each.clone(),
+        "/calls/0/for/list",
+        json!({"kind": "input", "name": "ms"}),
+    );
+    invalid(&fors, "Each", &list);
+    // The item name isn't part of AC-IR-28 since D-194 (the compiler always stores `#item`), but a candidate's other
+    // name still isn't the compiler's.
+    let mut item = each.clone();
+    item["calls"][0]["for"]["item"] = json!("c");
+    item["calls"][0]["args"] = json!([{"kind": "local", "name": "c"}]);
+    invalid(&fors, "Each", &item.to_string());
+    // A plain call where the compiler has a `for` one, whatever the body's type says.
+    let mut plain = each.clone();
+    plain["calls"][0].as_object_mut().expect("object").remove("for");
+    plain["calls"][0]["args"] = json!([NUMBER.parse::<Value>().expect("a node")]);
+    invalid(&fors, "Each", &plain.to_string());
+    rejects(&fors, "Each", Origin::Candidate, &each.to_string(), Code::IRInvalid);
+}
+
+/// P4d1 review F3: the IR stores a `for` item as `#item` and the contract document leaves its name out, so renaming
+/// the source's item (`for c` → `for city`) changes neither `calls` nor `contract_key` (R-IR-30, R-ART-23, D-194).
+#[test]
+fn p4d1_f3_a_renamed_for_item_leaves_calls_and_contract_key_unchanged() {
+    let renamed = program(&FORS.replace("for c in ns: Small(c)", "for city in ns: Small(city)"));
+    let fors = program(FORS);
+    assert_eq!(compiler_calls(&fors, "Each"), compiler_calls(&renamed, "Each"));
+    assert_eq!(
+        velme_ir::contract_key(&fors, goal_id(&fors, "Each")).expect("key"),
+        velme_ir::contract_key(&renamed, goal_id(&renamed, "Each")).expect("key")
+    );
+    // The list still enters the key.
+    let other = program(&FORS.replace("for c in ns:", "for c in ms:"));
+    assert_ne!(
+        velme_ir::contract_key(&fors, goal_id(&fors, "Each")).expect("key"),
+        velme_ir::contract_key(&other, goal_id(&other, "Each")).expect("key")
+    );
+}
+
+/// P4d1 review F4: a `for` list a `when` arm narrows is stored as `unwrap_or(path, d)` like a narrowed argument, and the
+/// compiler's IR validates, a candidate getting the same calls joined in (R-IR-29–30, D-194).
+#[test]
+fn p4d1_f4_a_narrowed_for_list_is_stored_as_unwrap_or() {
+    let program = program(
+        "language: velme/0.3
+
+goal Small(t: Number) -> Number:
+    plan: \"Add one to t.\"
+
+goal Each(ns: List<Number>?) -> List<Number>?:
+    call:
+        when ns is not empty:
+            rs = for c in ns: Small(c)
+    plan: \"Return rs.\"
+",
+    );
+    let calls = serde_json::to_value(compiler_calls(&program, "Each")).expect("calls");
+    let call = &calls[0]["arms"][0]["calls"][0];
+    assert_eq!(call["for"]["item"], "#item");
+    assert_eq!(
+        call["for"]["list"],
+        json!({
+            "kind": "unwrap_or",
+            "of": {"kind": "input", "name": "ns"},
+            "default": {"kind": "literal", "type": {"t": "List", "of": {"t": "Number"}}, "value": []}
+        })
+    );
+    let mut doc: Value = from_json_str(&document(
+        "Each",
+        json!([["ns", {"t": "Optional", "of": {"t": "List", "of": {"t": "Number"}}}]]),
+        json!({"t": "Optional", "of": {"t": "List", "of": {"t": "Number"}}}),
+        r#"{"kind": "local", "name": "rs"}"#,
+    ))
+    .expect("a document");
+    doc["calls"] = calls;
+    accepts(&program, "Each", &doc.to_string());
+    let mut candidate = doc.clone();
+    candidate.as_object_mut().expect("object").remove("calls");
+    let valid = run(&program, "Each", Origin::Candidate, &candidate.to_string()).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(valid.goal().calls, compiler_calls(&program, "Each"));
+}
+
+/// A tampered `for` is told what is wrong with it: a list that isn't one; and its item is in scope for its arguments
+/// only (R-IR-30).
+#[test]
+fn a_misshapen_for_is_rejected_where_it_is() {
+    let program = program(FORS);
+    let each = looped(&program);
+    let text = edit(
+        each.clone(),
+        "/calls/0/for/list",
+        from_json_str(NUMBER).expect("a node"),
+    );
+    let diags = run(&program, "Each", Origin::Complete, &text).expect_err("rejected");
+    at_path(&diags[0], "/calls/0/for/list");
+    assert!(
+        diags[0].message.contains("`for` needs a list, not Number"),
+        "{diags:#?}"
+    );
+    // Its arguments read the item, and nothing else does: the body can't.
+    let body = edit(each, "/body", json!({"kind": "local", "name": "c"}));
+    let diags = run(&program, "Each", Origin::Complete, &body).expect_err("rejected");
+    at_path(&diags[0], "/body/name");
+}

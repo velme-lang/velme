@@ -447,6 +447,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
         | ExprKind::Binding { .. }
         | ExprKind::Result
         | ExprKind::Value
+        | ExprKind::Item
         | ExprKind::Var { .. } => Vec::new(),
     }
 }
@@ -489,14 +490,20 @@ struct Contract<'p> {
 impl<'p> Contract<'p> {
     fn document(&self) -> Option<Json> {
         let goal = self.goal?;
+        // A `for` binding adds its list, not its item name, which never reaches `calls` (R-ART-23, D-194); any other
+        // binding's document is unchanged.
         let call = |b: &hir::Binding| {
             let callee = self.program.goals.get(b.callee.0)?;
-            Some(json!({
+            let mut doc = json!({
                 "binding": b.name,
                 "goal": callee.name,
                 "goal_signature": signature_of(self.program, callee)?,
                 "args": self.exprs(&b.args)?,
-            }))
+            });
+            if let (Some(each), Some(map)) = (&b.each, doc.as_object_mut()) {
+                map.insert("for".to_owned(), json!({"list": self.expr(&each.list)?}));
+            }
+            Some(doc)
         };
         // A gate block holds its form, its `when` arms in source order with their conditions, and its `otherwise`
         // arm, omitted when it has none (R-ART-23).
@@ -575,6 +582,7 @@ impl<'p> Contract<'p> {
             ExprKind::Binding { index } => json!({"kind": "binding", "name": goal?.bindings.get(*index)?.name}),
             ExprKind::Result => json!({"kind": "result"}),
             ExprKind::Value => json!({"kind": "value"}),
+            ExprKind::Item => json!({"kind": "item"}),
             // Keys keep the surface `is whole` node (R-ART-23), never its `floor` lowering.
             ExprKind::IsWhole { operand, negated } => {
                 json!({"kind": "is_whole", "operand": self.expr(operand)?, "negated": negated})
@@ -645,5 +653,43 @@ fn strip_optional(ty: &HirType) -> &HirType {
     match ty {
         HirType::Optional(inner) => inner,
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use velme_sema::{SourceFile, analyze};
+
+    /// P4d1 review F3, F4: a `for` line's contract document holds its surface list path, not the `unwrap_or` a `when`
+    /// arm's narrowing lowers it to, and no item name (R-ART-23, D-194).
+    #[test]
+    fn p4d1_f4_a_narrowed_for_list_keeps_its_surface_path_in_the_contract_document() {
+        let source = "language: velme/0.3
+
+goal Small(t: Number) -> Number:
+    plan: \"Add one to t.\"
+
+goal Each(ns: List<Number>?) -> List<Number>?:
+    call:
+        when ns is not empty:
+            rs = for c in ns: Small(c)
+    plan: \"Return rs.\"
+";
+        let (program, _) = analyze(&SourceFile::new("test.velme", source));
+        let program = program.expect("a program");
+        let goal = program.goals.iter().find(|g| g.name == "Each").expect("Each");
+        let doc = Contract {
+            program: &program,
+            goal: Some(goal),
+        }
+        .document()
+        .expect("a document");
+        let text = doc.to_string();
+        assert!(
+            text.contains(r#""for":{"list":{"kind":"input","name":"ns"}}"#),
+            "{text}"
+        );
+        assert!(!text.contains("unwrap_or") && !text.contains("\"c\""), "{text}");
     }
 }

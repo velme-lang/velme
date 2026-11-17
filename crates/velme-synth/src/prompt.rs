@@ -345,13 +345,20 @@ fn diagnostics(found: &[AttemptDiagnostic]) -> String {
         .join("\n")
 }
 
-/// The Locals section in source order (D-193): each call binding `name: Type = Child(args)`, and each conditional block
+/// The Locals section in source order (D-193): each call binding `name: Type = Child(args)`, a `for` binding with its
+/// `for item in list:` before the call, and each conditional block
 /// where it stands, as its condition lines with its arms' bindings beneath, each typed by its join (`compiler/22`
 /// R-SYNTH-61, D-190). A block stands after the first `after` bindings; blocks at the same place keep their order.
 fn locals(request: &SynthRequest) -> Vec<String> {
+    // A `for` binding reads `reports: List<Report> = for c in cities: CityReport(c)` (D-190).
     let line = |indent: &str, l: &LocalBinding| {
+        let each = l
+            .each
+            .as_ref()
+            .map(|each| format!("for {} in {}: ", each.item, each.list))
+            .unwrap_or_default();
         format!(
-            "{indent}{}: {} = {}({})",
+            "{indent}{}: {} = {each}{}({})",
             l.name,
             type_name(&l.ty),
             l.child.name,

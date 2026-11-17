@@ -1,0 +1,116 @@
+---
+source: crates/velme-cli/tests/check.rs
+expression: "serde_json::to_string_pretty(&json).expect(\"JSON value serializes\")"
+input_file: tests/golden/sema/reject/for_calls.velme
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0306",
+      "file": "for_calls.velme",
+      "help": "give the item of this `for` line its own name",
+      "labels": [],
+      "message": "`player` is already used in this goal.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 17,
+        "end": 713,
+        "line": 20,
+        "start": 707
+      }
+    },
+    {
+      "code": "VL0306",
+      "file": "for_calls.velme",
+      "help": "give the item of this `for` line its own name",
+      "labels": [],
+      "message": "`a` is already used in this goal.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 17,
+        "end": 757,
+        "line": 21,
+        "start": 756
+      }
+    },
+    {
+      "code": "VL0204",
+      "file": "for_calls.velme",
+      "labels": [],
+      "message": "Expected a list, but got Number.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 22,
+        "end": 805,
+        "line": 22,
+        "start": 800
+      }
+    },
+    {
+      "code": "VL0204",
+      "file": "for_calls.velme",
+      "help": "`cities` is empty when no arm of its block runs — add `otherwise:` to that block so it always has a value",
+      "labels": [],
+      "message": "Expected a list, but got List<City>?.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 25,
+        "end": 896,
+        "line": 25,
+        "start": 890
+      }
+    },
+    {
+      "code": "VL0204",
+      "file": "for_calls.velme",
+      "help": "it might be empty — put this line in a `when maybe is not empty:` block",
+      "labels": [],
+      "message": "Expected a list, but got List<City>?.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 25,
+        "end": 938,
+        "line": 26,
+        "start": 933
+      }
+    },
+    {
+      "code": "VL0202",
+      "file": "for_calls.velme",
+      "help": "a call can use the goal's inputs and the names of the calls above it",
+      "labels": [],
+      "message": "I don't know what `p` is here.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 19,
+        "end": 970,
+        "line": 27,
+        "start": 969
+      }
+    },
+    {
+      "code": "VL0204",
+      "file": "for_calls.velme",
+      "labels": [],
+      "message": "Expected City, but got Number.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 36,
+        "end": 1008,
+        "line": 28,
+        "start": 1007
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}

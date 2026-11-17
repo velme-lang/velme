@@ -11,8 +11,8 @@ use velme_syntax::ast::{self, BinaryOp, CallArg, ExprKind as Ast, LiteralKind, U
 use crate::budget::budget;
 use crate::domain::{self, not_a_member};
 use crate::hir::{
-    ArmLine, Binding, Constraints, DomainRule, DomainType, Example, Expr, ExprKind, Gate, GateForm, Goal, GoalId,
-    GoalKind, RecordType, Type, TypeId, Vars, assignable, compat, domain_mismatch, join, signature_output,
+    ArmLine, Binding, Constraints, DomainRule, DomainType, Example, Expr, ExprKind, ForEach, Gate, GateForm, Goal,
+    GoalId, GoalKind, RecordType, Type, TypeId, Vars, assignable, compat, domain_mismatch, join, signature_output,
 };
 use crate::resolve::{Declared, DomainSource, Rule, Scope};
 
@@ -265,6 +265,8 @@ impl File<'_> {
 enum Root {
     Input(usize),
     Binding(usize),
+    /// A `for` binding's item, in its arguments (R-GOAL-29).
+    Item,
     Result,
     Var(usize),
     /// `value` in a domain condition (R-CHK-13).
@@ -276,6 +278,7 @@ impl Root {
         match self {
             Root::Input(index) => ExprKind::Input { index },
             Root::Binding(index) => ExprKind::Binding { index },
+            Root::Item => ExprKind::Item,
             Root::Result => ExprKind::Result,
             Root::Var(depth) => ExprKind::Var { depth },
             Root::Value => ExprKind::Value,
@@ -299,6 +302,8 @@ struct Body<'f, 'a> {
     bindings: Vec<Visible<'a>>,
     /// Quantifier variables in scope, outermost first.
     vars: Vec<(&'a str, Type)>,
+    /// The item of the `for` binding whose arguments are being checked, with its type (R-GOAL-29).
+    item: Option<(&'a str, Type)>,
     /// Paths known to be present here (`language/11` §9).
     narrowed: Vec<Path<'a>>,
     /// In a domain condition, the type of `value`; nothing of a goal is then in scope (R-CHK-13).
@@ -337,7 +342,7 @@ fn waves(bindings: &mut [Binding], gates: &mut [Gate]) {
     let mut i = 0;
     while let Some(binding) = bindings.get(i) {
         let Some(arm) = binding.arm else {
-            let wave = 1 + used(&binding.args)
+            let wave = 1 + used(binding.exprs())
                 .map(|j| wave_of(bindings, gates, j))
                 .max()
                 .unwrap_or(0);
@@ -358,13 +363,13 @@ fn waves(bindings: &mut [Binding], gates: &mut [Gate]) {
         let outside = gate
             .conds
             .iter()
-            .flat_map(|c| used(std::slice::from_ref(c)))
-            .chain(lines.iter().flat_map(|b| used(&b.args)))
+            .flat_map(|c| used([c]))
+            .chain(lines.iter().flat_map(|b| used(b.exprs())))
             .filter(|&j| bindings.get(j).is_none_or(|b| b.arm.is_none_or(|a| a.gate != arm.gate)));
         let wave = 1 + outside.map(|j| wave_of(bindings, gates, j)).max().unwrap_or(0);
         let mut steps: Vec<usize> = Vec::new();
         for (k, line) in lines.iter().enumerate() {
-            let step = 1 + used(&line.args)
+            let step = 1 + used(line.exprs())
                 .filter_map(|j| j.checked_sub(i).filter(|&l| l < k))
                 .map(|l| steps.get(l).copied().unwrap_or(0))
                 .max()
@@ -394,8 +399,8 @@ fn wave_of(bindings: &[Binding], gates: &[Gate], index: usize) -> usize {
 }
 
 /// The [`ExprKind::Binding`] indices `exprs` read.
-fn used(exprs: &[Expr]) -> impl Iterator<Item = usize> + '_ {
-    let mut stack: Vec<&Expr> = exprs.iter().collect();
+fn used<'e>(exprs: impl IntoIterator<Item = &'e Expr>) -> impl Iterator<Item = usize> + 'e {
+    let mut stack: Vec<&Expr> = exprs.into_iter().collect();
     std::iter::from_fn(move || {
         while let Some(e) = stack.pop() {
             stack.extend(e.children());
@@ -440,6 +445,7 @@ impl<'f, 'a> Body<'f, 'a> {
             goal,
             bindings: Vec::new(),
             vars: Vec::new(),
+            item: None,
             narrowed: Vec::new(),
             value: None,
             diags,
@@ -504,6 +510,7 @@ impl<'f, 'a> Body<'f, 'a> {
                 .with_help("give this call its own name"),
             );
         }
+        let each = line.each.as_ref().map(|each| self.for_clause(each, lines.names, later));
         let callee = self.callee(&line.callee);
         let params = match callee.map(|(_, g)| g) {
             Some(g) if g.params.len() != line.args.len() => {
@@ -514,6 +521,7 @@ impl<'f, 'a> Body<'f, 'a> {
             Some(g) => Some(&g.params),
             None => None,
         };
+        self.item = each.as_ref().map(|(item, _)| item.clone());
         let args = line
             .args
             .iter()
@@ -523,7 +531,14 @@ impl<'f, 'a> Body<'f, 'a> {
                 self.call_arg(arg, &ty, later)
             })
             .collect();
-        let ty = callee.map_or(Type::Error, |(_, g)| g.output.clone());
+        self.item = None;
+        let output = callee.map_or(Type::Error, |(_, g)| g.output.clone());
+        // A `for` binding is the list of its calls' outputs, in list order (R-GOAL-30).
+        let ty = match (&each, output) {
+            (Some(_), Type::Error) => Type::Error,
+            (Some(_), output) => Type::List(Box::new(output)),
+            (None, output) => output,
+        };
         let index = lines.out.len();
         let visible = if name == Keyword::Result.as_str() {
             if !assignable(&ty, &self.goal.output) {
@@ -558,6 +573,10 @@ impl<'f, 'a> Body<'f, 'a> {
         let binding = callee.map(|(id, _)| Binding {
             name: name.to_owned(),
             callee: id,
+            each: each.map(|((item, _), list)| ForEach {
+                item: item.to_owned(),
+                list,
+            }),
             args,
             ty,
             wave: 0,
@@ -565,6 +584,48 @@ impl<'f, 'a> Body<'f, 'a> {
             span: line.span,
         });
         (binding, visible)
+    }
+
+    /// `for item in list:` of a binding (`language/12` R-GOAL-29): the item, with its type, and the list, a path of
+    /// type `List<T>` read as an argument is. `VL0306` for an item named like an input or any `call` name, and
+    /// `VL0204` for a list that isn't one, whose help suggests `otherwise:` when the list is an open block's name.
+    fn for_clause(&mut self, each: &'a ast::ForClause, names: &[&str], later: &[&str]) -> ((&'a str, Type), Expr) {
+        let item = each.item.name.as_str();
+        let taken = names.contains(&item)
+            || self.goal.params.iter().any(|p| p.name == item)
+            || self.bindings.iter().any(|v| v.name == item);
+        if taken {
+            self.diags.push(
+                Diagnostic::new(
+                    Code::DuplicateBinding,
+                    each.item.span,
+                    format!("`{item}` is already used in this goal."),
+                )
+                .with_help("give the item of this `for` line its own name"),
+            );
+        }
+        let list = self.arg_path(&each.list, later);
+        let element = match &list.ty {
+            Type::List(element) => (**element).clone(),
+            Type::Error => Type::Error,
+            _ => {
+                let mut diag = self.mismatch(&list, &["a list".to_owned()]);
+                if let Some(open) = self.open_root(&list) {
+                    diag = Diagnostic::new(Code::TypeMismatch, list.span, diag.message.clone()).with_help(format!(
+                        "`{open}` is empty when no arm of its block runs — add `otherwise:` to that block so it \
+                         always has a value"
+                    ));
+                } else if matches!(list.ty, Type::Optional(_)) {
+                    let source = self.source(list.span);
+                    diag = Diagnostic::new(Code::TypeMismatch, list.span, diag.message.clone()).with_help(format!(
+                        "it might be empty — put this line in a `when {source} is not empty:` block"
+                    ));
+                }
+                self.diags.push(diag);
+                Type::Error
+            }
+        };
+        ((item, element), list)
     }
 
     /// A `when` or `choose` block (`language/12` R-GOAL-27–28): its conditions in the scope before it, each arm's
@@ -844,7 +905,9 @@ impl<'f, 'a> Body<'f, 'a> {
             return poisoned(path.span);
         };
         let name = first.name.as_str();
-        let (root, ty) = if let Some((i, p)) = self.goal.params.iter().enumerate().find(|(_, p)| p.name == name) {
+        let (root, ty) = if let Some((_, ty)) = self.item.as_ref().filter(|(item, _)| *item == name) {
+            (Root::Item, ty.clone())
+        } else if let Some((i, p)) = self.goal.params.iter().enumerate().find(|(_, p)| p.name == name) {
             (Root::Input(i), p.ty.clone())
         } else if let Some(v) = self.bindings.iter().find(|v| v.name == name) {
             (Root::Binding(v.index), v.ty.clone())

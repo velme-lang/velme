@@ -1,0 +1,38 @@
+---
+source: crates/velme-syntax/tests/parser.rs
+assertion_line: 139
+expression: "serde_json::to_string_pretty(&diagnostics_json(&diags)).expect(\"JSON value serializes\")"
+input_file: tests/golden/parser/reject/for_calls_bad.velme
+---
+[
+  {
+    "code": "VL0101",
+    "help": "`for` lines don't nest: call a goal here that has its own `for` line",
+    "message": "I didn't expect `for` here — I was looking for a goal call.",
+    "severity": "error",
+    "span": [
+      275,
+      278
+    ]
+  },
+  {
+    "code": "VL0101",
+    "help": null,
+    "message": "I didn't expect `xs` here — I was looking for `in`.",
+    "severity": "error",
+    "span": [
+      311,
+      313
+    ]
+  },
+  {
+    "code": "VL0101",
+    "help": null,
+    "message": "I didn't expect `[` here — I was looking for `result` or a name.",
+    "severity": "error",
+    "span": [
+      341,
+      342
+    ]
+  }
+]

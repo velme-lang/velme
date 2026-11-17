@@ -102,3 +102,34 @@ fn ac_run_21_explain_words_conditional_blocks() {
          The answer is `result`.\n"
     );
 }
+
+/// AC-RUN-22's and AC-GOAL-30's explain half: a `for` binding reads "For each c in cities: …", alone in its wave, as
+/// one item of "At the same time:", or in a `when` arm (R-RUN-30, R-GOAL-16).
+#[test]
+fn ac_goal_30_explain_words_for_bindings() {
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/golden/sema/accept/for_calls.velme"
+    ))
+    .expect("golden file");
+    let program = program(&source);
+    let text = explain(&program, goal_id(&program, "Reports"), &source).expect("explained");
+    assert_eq!(
+        text,
+        "Reports\n\
+         At the same time:\n\
+         \x20 - For each c in cities: City report — Describe the city.\n\
+         \x20 - Cities — Look the cities up.\n\
+         Then: For each city in found: City report — Describe the city.\n\
+         Finally: Keep the reports.\n"
+    );
+    let text = explain(&program, goal_id(&program, "Total"), &source).expect("explained");
+    assert_eq!(
+        text,
+        "Total\n\
+         First:\n\
+         \x20 When order.lines is not empty:\n\
+         \x20   For each l in order.lines: Price — Price one line.\n\
+         Finally: Add up the prices.\n"
+    );
+}

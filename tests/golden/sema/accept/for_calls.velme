@@ -1,0 +1,42 @@
+# `for` bindings (language/12 §4.2): the R-GOAL-29 example, typed `List<Report>` (AC-GOAL-31); an item read through a
+# field beside a literal; a `for` over an earlier binding, so it runs a wave later; a `for` over a `List<Line>?` in a
+# `when` arm whose condition narrows it (AC-GOAL-38); and a wired goal whose `result` is a `for` line.
+language: velme/0.3
+
+type City:
+    name: Text
+
+type Report:
+    city: Text
+
+type Line:
+    qty: Number
+
+type Order:
+    lines: List<Line>?
+
+goal CityReport(name: Text) -> Report:
+    plan: "Describe the city."
+
+goal Cities(names: List<Text>) -> List<City>:
+    plan: "Look the cities up."
+
+goal Price(line: Line, rate: Number) -> Number:
+    plan: "Price one line."
+
+goal Reports(cities: List<Text>) -> List<Report>:
+    call:
+        reports = for c in cities: CityReport(c)
+        found = Cities(cities)
+        again = for city in found: CityReport(city.name)
+    plan: "Keep the reports."
+
+goal Total(order: Order) -> Number:
+    call:
+        when order.lines is not empty:
+            prices = for l in order.lines: Price(l, 2)
+    plan: "Add up the prices."
+
+goal Wired(cities: List<Text>) -> List<Report>:
+    call:
+        result = for c in cities: CityReport(c)

@@ -1,0 +1,6 @@
+[
+  {"inputs": {"roster": {"players": [{"name": "Lina", "jump_height": 3, "score": 820}, {"name": "Ada", "jump_height": 2, "score": 410}], "captain": null}},
+   "bindings": {"scores": [820, 410]}},
+  {"inputs": {"roster": {"players": [], "captain": null}},
+   "bindings": {"scores": []}}
+]

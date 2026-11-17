@@ -324,11 +324,26 @@ impl GateBlock {
 pub struct Binding {
     /// The bound name, possibly `result`.
     pub name: Ident,
+    /// `for item in list:` before the call, for a `for` binding (`for_call`, R-SYN-27).
+    #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
+    pub each: Option<ForClause>,
     /// The goal called.
     pub callee: Ident,
     /// Its arguments.
     pub args: Vec<CallArg>,
     /// The whole line.
+    pub span: Span,
+}
+
+/// `"for" NAME "in" path ":"` of a `for_call` (§4, R-SYN-27): the goal is called once per item of `list`, with `item`
+/// naming that item in its arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ForClause {
+    /// The name each item is bound to.
+    pub item: Ident,
+    /// The list iterated.
+    pub list: Path,
+    /// From `for` to the `:`.
     pub span: Span,
 }
 

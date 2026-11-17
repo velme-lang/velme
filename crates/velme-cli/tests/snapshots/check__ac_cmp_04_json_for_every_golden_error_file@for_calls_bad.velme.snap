@@ -1,0 +1,56 @@
+---
+source: crates/velme-cli/tests/check.rs
+expression: "serde_json::to_string_pretty(&json).expect(\"JSON value serializes\")"
+input_file: tests/golden/parser/reject/for_calls_bad.velme
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0101",
+      "file": "for_calls_bad.velme",
+      "help": "`for` lines don't nest: call a goal here that has its own `for` line",
+      "labels": [],
+      "message": "I didn't expect `for` here — I was looking for a goal call.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 26,
+        "end": 278,
+        "line": 6,
+        "start": 275
+      }
+    },
+    {
+      "code": "VL0101",
+      "file": "for_calls_bad.velme",
+      "labels": [],
+      "message": "I didn't expect `xs` here — I was looking for `in`.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 19,
+        "end": 313,
+        "line": 7,
+        "start": 311
+      }
+    },
+    {
+      "code": "VL0101",
+      "file": "for_calls_bad.velme",
+      "labels": [],
+      "message": "I didn't expect `[` here — I was looking for `result` or a name.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 22,
+        "end": 342,
+        "line": 8,
+        "start": 341
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}

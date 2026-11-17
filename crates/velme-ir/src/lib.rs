@@ -20,8 +20,8 @@ pub use mapping::{
     display_value, encode_value, json_kind,
 };
 pub use node::{
-    ArmCall, BinaryOperator, Bound, Call, CallNode, Domain, Gate, GateArm, GateForm, Goal, ItemShape, Lambda, Length,
-    LiteralValue, Node, RecordType, ReduceLambda, Type, UnaryOperator,
+    ArmCall, BinaryOperator, Bound, Call, CallNode, Domain, FOR_ITEM, ForEach, Gate, GateArm, GateForm, Goal,
+    ItemShape, Lambda, Length, LiteralValue, Node, RecordType, ReduceLambda, Type, UnaryOperator,
 };
 pub use validate::{
     CheckScope, Invalid, Origin, Request, Subject, Trusted, TrustedExpr, ValidIr, infer_list_types, validate,

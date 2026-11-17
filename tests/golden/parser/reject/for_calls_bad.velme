@@ -1,0 +1,9 @@
+# covers: for_call
+# R-SYN-27 (AC-SYN-25): `for` lines don't nest, so a second `for` after the `:` is `VL0101`; a `for` line with no
+# `in` and one whose list isn't a path are reported too.
+goal A(xs: List<Text>, ys: List<Text>) -> Number:
+    call:
+        x = for a in xs: for b in ys: F(b)
+        y = for a xs: F(a)
+        z = for a in [1, 2]: F(a)
+    plan: "Count."

@@ -959,22 +959,14 @@ pub(crate) fn invoke_registry(
     .map_err(|_| internal())?;
     let result = run.result()?;
     // One value per name, in the order the checks' scope has them (`Goal::names`): a block's name is its taken arm's
-    // line, whichever line of the arm it is, or `nothing` when no arm ran (R-GOAL-28, R-RUN-29).
+    // line, or `nothing` when no arm ran (R-GOAL-28, R-RUN-29); a `for` binding's, the list (R-RUN-30).
     let target = program.goals.get(goal.0).ok_or_else(internal)?;
-    let bindings = target
-        .names()
-        .map(|(_, binding)| {
-            let call = run.calls.iter().find(|call| call.binding == binding.name);
-            match (call.and_then(|call| call.run.as_ref()).map(|r| &r.outcome), call) {
-                (Some(Ok(value)), _) => Ok(value.clone()),
-                (None, None) if binding.arm.is_some() => Ok(Value::Nothing),
-                _ => Err(internal()),
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    if run.bindings.len() != target.names().count() {
+        return Err(internal());
+    }
     Ok(Invocation {
         inputs: run.inputs.iter().map(|(_, v)| v.clone()).collect(),
-        bindings,
+        bindings: run.bindings.clone(),
         result,
         fuel: run.fuel,
         memory: run.memory,

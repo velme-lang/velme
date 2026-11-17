@@ -339,13 +339,20 @@ async fn run(
     if external && provider.input_version() != crate::request::external_input_version(format) {
         return Err(internal());
     }
-    // A backend that doesn't take call forms is never sent a goal that has them (R-SYNTH-61, D-190).
-    if !base.gates.is_empty() && !provider.call_forms() {
+    // A backend that doesn't take call forms is never sent a goal that has them, a `for` line in a gate's arm too
+    // (R-SYNTH-61, D-190).
+    let arms = base
+        .gates
+        .iter()
+        .flat_map(|g| g.arms.iter().map(|a| &a.locals).chain(&g.otherwise))
+        .flatten();
+    let loops = base.locals.iter().chain(arms).any(|l| l.each.is_some());
+    if (!base.gates.is_empty() || loops) && !provider.call_forms() {
         let d = lacks(
             provider.backend(),
             name,
             span,
-            "`when` or `choose` blocks",
+            "`when`, `choose` or `for` lines",
             "call_forms",
         );
         return Err(Failure::of(d));
@@ -753,7 +760,7 @@ pub fn provider_diagnostic(error: &ProviderError, backend: &str, name: &str, spa
 }
 
 /// `VL0406` for a goal that needs what its backend's `describe` doesn't advertise, `"<member>": true`: it is never sent
-/// (`compiler/22` R-SYNTH-61). `what` names what the goal uses, such as "`when` or `choose` blocks".
+/// (`compiler/22` R-SYNTH-61). `what` names what the goal uses, such as "`when`, `choose` or `for` lines".
 fn lacks(backend: &str, name: &str, span: Span, what: &str, member: &str) -> Diagnostic {
     Diagnostic::new(
         Code::BackendFailed,

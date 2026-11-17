@@ -1,0 +1,457 @@
+---
+source: crates/velme-syntax/tests/parser.rs
+assertion_line: 128
+expression: program
+input_file: tests/golden/parser/accept/for_calls.velme
+---
+{
+  "header": null,
+  "decls": [
+    {
+      "kind": "goal",
+      "name": {
+        "name": "Reports",
+        "span": [
+          248,
+          255
+        ]
+      },
+      "params": [
+        {
+          "name": {
+            "name": "cities",
+            "span": [
+              256,
+              262
+            ]
+          },
+          "ty": {
+            "kind": "list",
+            "element": {
+              "kind": "named",
+              "name": {
+                "name": "Text",
+                "span": [
+                  269,
+                  273
+                ]
+              },
+              "optional": false,
+              "span": [
+                269,
+                273
+              ]
+            },
+            "optional": false,
+            "span": [
+              264,
+              274
+            ]
+          },
+          "span": [
+            256,
+            274
+          ]
+        },
+        {
+          "name": {
+            "name": "trip",
+            "span": [
+              276,
+              280
+            ]
+          },
+          "ty": {
+            "kind": "named",
+            "name": {
+              "name": "Trip",
+              "span": [
+                282,
+                286
+              ]
+            },
+            "optional": false,
+            "span": [
+              282,
+              286
+            ]
+          },
+          "span": [
+            276,
+            286
+          ]
+        }
+      ],
+      "output": {
+        "kind": "list",
+        "element": {
+          "kind": "named",
+          "name": {
+            "name": "Report",
+            "span": [
+              296,
+              302
+            ]
+          },
+          "optional": false,
+          "span": [
+            296,
+            302
+          ]
+        },
+        "optional": false,
+        "span": [
+          291,
+          303
+        ]
+      },
+      "budget": null,
+      "call": {
+        "items": [
+          {
+            "item": "binding",
+            "name": {
+              "name": "reports",
+              "span": [
+                323,
+                330
+              ]
+            },
+            "for": {
+              "item": {
+                "name": "c",
+                "span": [
+                  337,
+                  338
+                ]
+              },
+              "list": {
+                "segments": [
+                  {
+                    "name": "cities",
+                    "span": [
+                      342,
+                      348
+                    ]
+                  }
+                ],
+                "span": [
+                  342,
+                  348
+                ]
+              },
+              "span": [
+                333,
+                349
+              ]
+            },
+            "callee": {
+              "name": "CityReport",
+              "span": [
+                350,
+                360
+              ]
+            },
+            "args": [
+              {
+                "arg": "path",
+                "segments": [
+                  {
+                    "name": "c",
+                    "span": [
+                      361,
+                      362
+                    ]
+                  }
+                ],
+                "span": [
+                  361,
+                  362
+                ]
+              }
+            ],
+            "span": [
+              323,
+              363
+            ]
+          },
+          {
+            "item": "binding",
+            "name": {
+              "name": "stops",
+              "span": [
+                372,
+                377
+              ]
+            },
+            "for": {
+              "item": {
+                "name": "s",
+                "span": [
+                  384,
+                  385
+                ]
+              },
+              "list": {
+                "segments": [
+                  {
+                    "name": "trip",
+                    "span": [
+                      389,
+                      393
+                    ]
+                  },
+                  {
+                    "name": "stops",
+                    "span": [
+                      394,
+                      399
+                    ]
+                  }
+                ],
+                "span": [
+                  389,
+                  399
+                ]
+              },
+              "span": [
+                380,
+                400
+              ]
+            },
+            "callee": {
+              "name": "Visit",
+              "span": [
+                401,
+                406
+              ]
+            },
+            "args": [
+              {
+                "arg": "path",
+                "segments": [
+                  {
+                    "name": "s",
+                    "span": [
+                      407,
+                      408
+                    ]
+                  }
+                ],
+                "span": [
+                  407,
+                  408
+                ]
+              },
+              {
+                "arg": "literal",
+                "kind": "text",
+                "value": "fast",
+                "span": [
+                  410,
+                  416
+                ]
+              }
+            ],
+            "span": [
+              372,
+              417
+            ]
+          },
+          {
+            "item": "gate",
+            "form": "when",
+            "when": [
+              {
+                "condition": {
+                  "kind": "field",
+                  "base": {
+                    "kind": "name",
+                    "name": "trip",
+                    "span": [
+                      431,
+                      435
+                    ]
+                  },
+                  "field": {
+                    "name": "ok",
+                    "span": [
+                      436,
+                      438
+                    ]
+                  },
+                  "span": [
+                    431,
+                    438
+                  ]
+                },
+                "arm": {
+                  "bindings": [
+                    {
+                      "name": {
+                        "name": "again",
+                        "span": [
+                          452,
+                          457
+                        ]
+                      },
+                      "for": {
+                        "item": {
+                          "name": "c",
+                          "span": [
+                            464,
+                            465
+                          ]
+                        },
+                        "list": {
+                          "segments": [
+                            {
+                              "name": "cities",
+                              "span": [
+                                469,
+                                475
+                              ]
+                            }
+                          ],
+                          "span": [
+                            469,
+                            475
+                          ]
+                        },
+                        "span": [
+                          460,
+                          476
+                        ]
+                      },
+                      "callee": {
+                        "name": "CityReport",
+                        "span": [
+                          477,
+                          487
+                        ]
+                      },
+                      "args": [
+                        {
+                          "arg": "path",
+                          "segments": [
+                            {
+                              "name": "c",
+                              "span": [
+                                488,
+                                489
+                              ]
+                            }
+                          ],
+                          "span": [
+                            488,
+                            489
+                          ]
+                        }
+                      ],
+                      "span": [
+                        452,
+                        490
+                      ]
+                    }
+                  ],
+                  "span": [
+                    426,
+                    490
+                  ]
+                }
+              }
+            ],
+            "otherwise": null,
+            "span": [
+              426,
+              490
+            ]
+          },
+          {
+            "item": "binding",
+            "name": {
+              "name": "result",
+              "span": [
+                499,
+                505
+              ]
+            },
+            "for": {
+              "item": {
+                "name": "c",
+                "span": [
+                  512,
+                  513
+                ]
+              },
+              "list": {
+                "segments": [
+                  {
+                    "name": "cities",
+                    "span": [
+                      517,
+                      523
+                    ]
+                  }
+                ],
+                "span": [
+                  517,
+                  523
+                ]
+              },
+              "span": [
+                508,
+                524
+              ]
+            },
+            "callee": {
+              "name": "CityReport",
+              "span": [
+                525,
+                535
+              ]
+            },
+            "args": [
+              {
+                "arg": "path",
+                "segments": [
+                  {
+                    "name": "c",
+                    "span": [
+                      536,
+                      537
+                    ]
+                  }
+                ],
+                "span": [
+                  536,
+                  537
+                ]
+              }
+            ],
+            "span": [
+              499,
+              538
+            ]
+          }
+        ],
+        "span": [
+          309,
+          538
+        ]
+      },
+      "plan": null,
+      "check": null,
+      "examples": null,
+      "span": [
+        243,
+        538
+      ]
+    }
+  ],
+  "failed": [],
+  "span": [
+    0,
+    539
+  ]
+}

@@ -128,6 +128,15 @@ impl<'ir> Evaluator<'ir> {
         self.eval_probed(expr, &mut NoProbe)
     }
 
+    /// `items` made a list, of an optional item type if `optional`: 1 fuel per item, then the list's size, as a
+    /// `for` binding's value is charged to its parent (`runtime/30` R-RUN-30).
+    pub fn assemble(&mut self, items: Vec<Value>, optional: bool) -> Eval {
+        self.charge(u64::try_from(items.len()).unwrap_or(u64::MAX))?;
+        let list = Value::list_of(items, optional);
+        self.allocate_value(&list)?;
+        Ok(list)
+    }
+
     /// The value of `expr` with the local `name` bound to `value` for it alone: a domain condition's `value`, evaluated
     /// once per member tested (`language/13` R-CHK-15). `value` exists already, so binding it allocates nothing.
     pub fn eval_bound(&mut self, name: &'ir str, value: Value, expr: Trusted<'ir>) -> Eval {

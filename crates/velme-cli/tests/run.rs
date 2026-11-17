@@ -1180,3 +1180,103 @@ goal Checkout(n: Number) -> Number?:
     later["results"][0]["trace"]["goal"]["gates"][0]["form"] = serde_json::json!("match");
     assert!(velme_test_support::schema::violations(&schema, &later).is_empty());
 }
+
+/// A `for` binding on the command line (`runtime/30` R-RUN-30): one call per item, each told apart by its index in the
+/// human lines, `results[].calls[]` and the trace's `call` events, all within the `velme-cli/1` schema (R-CLI-27).
+#[test]
+fn a_for_binding_runs_once_per_item_on_the_command_line() {
+    let source = "language: velme/0.3
+
+goal Double(x: Number) -> Number:
+    plan: \"Multiply x by 2.\"
+
+goal Doubles(xs: List<Number>) -> List<Number>:
+    call:
+        ys = for x in xs: Double(x)
+    plan: \"Return ys.\"
+";
+    let dir = scratch("for_binding");
+    let file = dir.join("loops.velme");
+    fs::write(&file, source).expect("source");
+    let program = program(source);
+    let number = serde_json::json!({"t": "Number"});
+    let numbers = serde_json::json!({"t": "List", "of": number});
+    let bodies = [
+        (
+            "Double",
+            serde_json::json!([["x", number]]),
+            number.clone(),
+            serde_json::json!({"kind": "binary", "op": "mul",
+            "left": {"kind": "input", "name": "x"}, "right": {"kind": "literal", "type": number, "value": 2}}),
+        ),
+        (
+            "Doubles",
+            serde_json::json!([["xs", numbers]]),
+            numbers.clone(),
+            serde_json::json!({"kind": "local", "name": "ys"}),
+        ),
+    ];
+    for (goal, inputs, output, body) in bodies {
+        let calls = velme_check::calls(&program, goal_id(&program, goal)).expect("calls");
+        let ir = serde_json::json!({"ir_version": velme_ir::IR_VERSION,
+            "builtins_version": velme_builtins::BUILTINS_VERSION, "goal": goal, "types": {}, "domains": {},
+            "inputs": inputs, "output": output, "calls": calls, "body": body});
+        install(&dir, "loops.velme", &program, &ir.to_string());
+    }
+    let file = file.to_str().expect("UTF-8 path");
+    let human = velme(&["run", file, "--goal", "Doubles", "--arg", "xs=[3, 1]"]);
+    assert_eq!(
+        (human.stdout.as_str(), human.code),
+        (
+            "Double[0]  ✓\nDouble[1]  ✓\nDoubles    ✓\n\nResult:\n[\n  6,\n  2\n]\n",
+            0
+        ),
+        "{}",
+        human.stderr
+    );
+    let machine = json(&velme(&[
+        "run",
+        file,
+        "--goal",
+        "Doubles",
+        "--arg",
+        "xs=[3, 1]",
+        "--json",
+    ]));
+    velme_test_support::schema::assert_cli_envelope(&machine);
+    assert_eq!(
+        machine["results"][0]["calls"],
+        serde_json::json!([{"binding": "ys", "goal": "Double", "index": 0, "status": "ok"},
+                           {"binding": "ys", "goal": "Double", "index": 1, "status": "ok"}])
+    );
+    let traced = json(&velme(&[
+        "trace",
+        file,
+        "--goal",
+        "Doubles",
+        "--arg",
+        "xs=[3, 1]",
+        "--json",
+    ]));
+    velme_test_support::schema::assert_cli_envelope(&traced);
+    let indexes: Vec<&Value> = traced["results"][0]["trace"]["goal"]["calls"]
+        .as_array()
+        .expect("calls")
+        .iter()
+        .map(|c| &c["index"])
+        .collect();
+    assert_eq!(indexes, [&serde_json::json!(0), &serde_json::json!(1)]);
+    // An index below 0 fails the schema, so the passes above mean something.
+    let schema: Value =
+        serde_json::from_str(&read(&repo("docs/schemas/velme-cli-1.schema.json"))).expect("the schema is JSON");
+    let mut bad = traced;
+    bad["results"][0]["trace"]["goal"]["calls"][0]["index"] = serde_json::json!(-1);
+    assert!(!velme_test_support::schema::violations(&schema, &bad).is_empty());
+    let mut bad = machine;
+    bad["results"][0]["calls"][0]["index"] = serde_json::json!("0");
+    assert!(!velme_test_support::schema::violations(&schema, &bad).is_empty());
+    // Over `[]` there is no call at all.
+    let empty = json(&velme(&["run", file, "--goal", "Doubles", "--arg", "xs=[]", "--json"]));
+    assert_eq!(empty["results"][0]["calls"], Value::Null);
+    assert_eq!(empty["results"][0]["result"], serde_json::json!([]));
+}
