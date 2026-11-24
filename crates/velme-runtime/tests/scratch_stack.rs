@@ -1,10 +1,12 @@
 //! The scratch stack at its budget on both backends (`runtime/31` R-SBX-19, `runtime/30` R-RUN-39, D-182, D-184):
 //! `VL0610` at the same push, with the same fuel, memory and items, and in D-88's order against the other limits.
-//! The four collection nodes the validator nests open at most 960 256 bytes, far from 16 MiB, so each run opens the
+//! The four collection nodes the validator nests open at most 960 256 bytes, far from 16 MiB, so those runs open the
 //! rest first, the interpreter through `push_scratch` and the module through `velme-wasm`'s `test-hooks`; local
-//! functions reach it on their own (P4h).
+//! functions reach it on their own, recursing through the lambdas of collection nodes.
 // `clippy.toml` allows these in `#[test]` bodies only; the helpers below are test code too.
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::sync::{Arc, LazyLock};
 
 use serde_json::{Value as Json, json};
 use velme_builtins::execution::{Error, Failure, Interrupt, Limits, Spent};
@@ -13,8 +15,11 @@ use velme_builtins::{BUILTINS_VERSION, Value};
 use velme_diagnostics::{Code, Span};
 use velme_interp::Evaluator;
 use velme_ir::{IR_VERSION, ValidIr};
-use velme_test_support::ir_json::{binary, builtin, input, literal, local, number};
-use velme_test_support::{program, valid_ir};
+use velme_runtime::Wasm;
+use velme_sema::hir::{GoalId, Program as Checked};
+use velme_test_support::differential::{Outcome, differential};
+use velme_test_support::ir_json::{apply, binary, builtin, condition, function, input, letfn, literal, local, number};
+use velme_test_support::{goal_id, program, valid_ir};
 use velme_wasm::abi::STACK_BYTES;
 use velme_wasm::{Program, Sandbox, emit};
 
@@ -183,4 +188,121 @@ fn ac_sbx_13_a_push_and_another_limit_on_one_node_fail_in_order_on_both_backends
         let failure = leaf.run(3, limits, over).0.expect_err("the push");
         assert_eq!(failure.error, scratch_full(), "{code:?}");
     }
+}
+
+// ---- local functions recursing through collection nodes ----
+
+/// One backend for the recursive cases, with no disk cache (R-SBX-20).
+static WASM: LazyLock<Arc<Wasm>> = LazyLock::new(|| Arc::new(Wasm::new(None)));
+
+/// The leaf `G(n: Number) -> Number` whose body is `body`, on `n` through the differential harness: the same value or
+/// diagnostic, fuel and memory on both backends, also one unit of fuel and one byte of memory short. On a thread with
+/// the CLI's 64 MiB stack (R-RUN-25), since the interpreter recurses on the Rust stack.
+fn recursive(body: Json, n: i64) -> Outcome {
+    let thread = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+        let checked: Checked = program("language: velme/0.3\n\ngoal G(n: Number) -> Number:\n    plan: \"x\"\n");
+        let goal: GoalId = goal_id(&checked, "G");
+        let document = json!({
+            "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "G", "types": {},
+            "domains": {}, "inputs": [["n", number()]], "output": number(), "body": body,
+        });
+        let ir = valid_ir(&checked, &document.to_string());
+        differential(&WASM, &checked, goal, &ir, &[Value::Number(n.into())]).unwrap_or_else(|e| panic!("{e}"))
+    });
+    thread
+        .expect("a thread")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// The "at item" notes of a failure's diagnostic, and the note after them.
+fn item_notes(notes: &[String]) -> (Vec<&str>, Option<&str>) {
+    let items = notes
+        .iter()
+        .filter_map(|note| note.strip_prefix("this happened at item "))
+        .filter_map(|note| note.split(' ').next())
+        .collect();
+    (items, notes.last().map(String::as_str))
+}
+
+/// AC-SBX-12, by recursion alone: a bill of materials whose every part is made of `n` parts, `part(k) = if k <= 0
+/// then 0 else sum(map(range(n), i -> part(k - 1)))`, on lists of 10 000, nests a `map` frame of 240 064 bytes per
+/// level until the 70th push takes the real 16 MiB past its budget, with nothing opened beforehand: `VL0610` "nested
+/// too deeply" at that push on both backends, with the same fuel, memory and items, 69 frames below it each visiting
+/// its first part, and with a unit of fuel or a byte of memory less, the same `VL0601` or `VL0604` before it.
+#[test]
+fn ac_sbx_12_a_recursive_bill_of_materials_meets_the_scratch_stack_at_the_same_push_on_both_backends() {
+    let parts = collection(
+        "map",
+        &builtin("range", &[input("n")]),
+        "i",
+        apply("part", &[binary("sub", local("k"), literal(1))]),
+    );
+    let body = condition(
+        binary("le", local("k"), literal(0)),
+        literal(0),
+        builtin("sum", &[parts]),
+    );
+    let bom = letfn(
+        &[function("part", &[("k", number())], number(), body)],
+        apply("part", &[input("n")]),
+    );
+    let (result, spent) = recursive(bom, 10_000);
+    let failure = result.expect_err("past the stack");
+    assert_eq!(failure.code, Code::NestingTooDeep);
+    assert!(
+        failure.message.contains("nested too deeply") && failure.message.contains("16 MiB"),
+        "{}",
+        failure.message
+    );
+    let fits = STACK_BYTES / LONG_FRAME;
+    assert_eq!(fits, 69);
+    let (items, last) = item_notes(&failure.notes);
+    assert_eq!(items, vec!["0"; 8]);
+    assert_eq!(last, Some(format!("and {} more enclosing lists", fits - 8).as_str()));
+    // Each level made its list of 10 000 before its push.
+    assert_eq!(spent.memory, u64::from(fits + 1) * (16 + 16 * 10_000));
+}
+
+/// AC-SBX-14: a failure inside a local function applied in the lambda of a `map` nested in another names the same
+/// items on both backends, read on WASM through the frame walk: `walk(k) = if k <= 0 then 1 / 0 else
+/// sum(map(range(k + 1), i -> sum(map([i], j -> if j < k then 0 else walk(k - 1)))))` on 6 fails 12 lists deep, the
+/// innermost 8 named, outermost of them first, then "and 4 more enclosing lists" (D-196). The frame walk refuses a
+/// link outside the region or not below its frame, and a `to_text` pointer off the chain, as `VL0607`
+/// (`velme-wasm`'s `r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607`).
+#[test]
+fn ac_sbx_14_a_failure_in_a_local_function_in_nested_maps_names_the_same_items_on_both_backends() {
+    let recurse = condition(
+        binary("lt", local("j"), local("k")),
+        literal(0),
+        apply("walk", &[binary("sub", local("k"), literal(1))]),
+    );
+    let inner = collection(
+        "map",
+        &json!({"kind": "list", "of": number(), "items": [local("i")]}),
+        "j",
+        recurse,
+    );
+    let outer = collection(
+        "map",
+        &builtin("range", &[binary("add", local("k"), literal(1))]),
+        "i",
+        builtin("sum", &[inner]),
+    );
+    let body = condition(
+        binary("le", local("k"), literal(0)),
+        binary("div", literal(1), literal(0)),
+        builtin("sum", &[outer]),
+    );
+    let walk = letfn(
+        &[function("walk", &[("k", number())], number(), body)],
+        apply("walk", &[input("n")]),
+    );
+    let failure = recursive(walk, 6).0.expect_err("divides by zero");
+    assert_eq!(failure.code, Code::ArithmeticError);
+    // The lists are the inner `map` at 0 and the outer at k, for k from 1 to 6: the innermost 8, outermost of them
+    // first.
+    let (items, last) = item_notes(&failure.notes);
+    assert_eq!(items, ["4", "0", "3", "0", "2", "0", "1", "0"]);
+    assert_eq!(last, Some("and 4 more enclosing lists"));
 }

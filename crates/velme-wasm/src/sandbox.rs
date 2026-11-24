@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use velme_builtins::execution::{Error, Failure, Interrupt, Limits, Spent};
-use velme_builtins::limits::{MAX_LIST_SIZE, MAX_MEMORY, MIB, SCRATCH_STACK_BYTES};
+use velme_builtins::limits::{MAX_LIST_SIZE, MAX_MEMORY, MAX_RECURSION_DEPTH, MIB, SCRATCH_STACK_BYTES};
 use velme_builtins::{Function, Number, TEXT_BLOCK_BYTES, Value, range_length};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use wasmparser::{Parser, Payload};
@@ -856,6 +856,7 @@ struct Exports {
     fuel_left: Global,
     memory_left: Global,
     reason: Global,
+    depth_left: Global,
 }
 
 impl Exports {
@@ -867,6 +868,7 @@ impl Exports {
             fuel_left: instance.get_global(&mut *store, abi::FUEL_LEFT)?,
             memory_left: instance.get_global(&mut *store, abi::MEMORY_LEFT)?,
             reason: instance.get_global(&mut *store, abi::REASON)?,
+            depth_left: instance.get_global(&mut *store, abi::DEPTH_LEFT)?,
         })
     }
 }
@@ -989,11 +991,15 @@ impl Program {
         let fuel_left = left(&exports.fuel_left, &mut store);
         let memory_left = left(&exports.memory_left, &mut store);
         let reason = exports.reason.get(&mut store).i32();
-        let (Some(fuel_left), Some(memory_left), Some(reason)) = (fuel_left, memory_left, reason) else {
+        let depth_left = exports.depth_left.get(&mut store).i32();
+        let (Some(fuel_left), Some(memory_left), Some(reason), Some(depth_left)) =
+            (fuel_left, memory_left, reason, depth_left)
+        else {
             return run;
         };
-        // A module never has more left than it was given (R-SBX-11).
-        if fuel_left > limits.fuel || memory_left > limits.memory {
+        // A module never has more left than it was given, nor a depth below none (R-SBX-11).
+        let depth = i32::try_from(MAX_RECURSION_DEPTH).unwrap_or(i32::MAX);
+        if fuel_left > limits.fuel || memory_left > limits.memory || !(0..=depth).contains(&depth_left) {
             return run;
         }
         run.spent = Spent {
@@ -1002,8 +1008,8 @@ impl Program {
         };
         let memory = exports.memory.data(&store);
         match called {
-            // A module that raised something does not return (R-SBX-11).
-            Ok(at) if reason == Reason::None.code() => {
+            // A module that raised something does not return, and every `apply` gave its frame back (R-SBX-11).
+            Ok(at) if reason == Reason::None.code() && depth_left == depth => {
                 let items = sizeless.saturating_add(run.spent.fuel);
                 let mut reader = Reader::new(memory, &self.signature.types, bytes, items);
                 if let Ok(value) = reader.output(&self.signature.output, at.cast_unsigned()) {
@@ -1012,7 +1018,7 @@ impl Program {
             }
             Ok(_) => {}
             Err(error) => {
-                let left = (fuel_left, memory_left);
+                let left = (fuel_left, memory_left, depth_left);
                 if let Some((error, backstop)) = classify(&error, reason, left, limits)
                     && let Some(elements) = visiting(memory)
                 {
@@ -1036,6 +1042,8 @@ fn prepare(exports: &Exports, store: &mut Store<Host>, image: Image, limits: Lim
     exports
         .memory_left
         .set(&mut *store, Val::I64(limits.memory.cast_signed()))?;
+    let depth = i32::try_from(MAX_RECURSION_DEPTH)?;
+    exports.depth_left.set(&mut *store, Val::I32(depth))?;
     let corrupt = || wasmtime::Error::msg("the inputs do not fit the module's memory");
     let base = exports.alloc.call(&mut *store, image.len().cast_signed())?;
     let bytes = image.placed(base.cast_unsigned()).map_err(|_| corrupt())?;
@@ -1049,7 +1057,7 @@ fn prepare(exports: &Exports, store: &mut Store<Host>, image: Image, limits: Lim
 fn classify(
     error: &wasmtime::Error,
     reason: i32,
-    (fuel_left, memory_left): (u64, u64),
+    (fuel_left, memory_left, depth_left): (u64, u64, i32),
     limits: Limits,
 ) -> Option<(Error, Option<Backstop>)> {
     let out_of_fuel = Error::OutOfFuel { max_fuel: limits.fuel };
@@ -1067,6 +1075,13 @@ fn classify(
             Reason::OutOfFuel if fuel_left == 0 => Some((out_of_fuel, None)),
             Reason::OutOfMemory if memory_left == 0 => Some((out_of_memory, None)),
             Reason::GrowRefused => Some((out_of_memory, Some(Backstop::Memory))),
+            // An `apply` traps on finding no frame left; the interpreter's failure, so the wording is identical.
+            Reason::TooDeep if depth_left == 0 => Some((
+                Error::TooDeep {
+                    max_depth: MAX_RECURSION_DEPTH,
+                },
+                None,
+            )),
             // The interpreter's failure for the same push, so the wording is identical (D-114).
             Reason::ScratchFull => Some((
                 Error::ScratchFull {
@@ -1074,7 +1089,7 @@ fn classify(
                 },
                 None,
             )),
-            Reason::None | Reason::OutOfFuel | Reason::OutOfMemory | Reason::Internal => None,
+            Reason::None | Reason::OutOfFuel | Reason::OutOfMemory | Reason::Internal | Reason::TooDeep => None,
         },
         _ => None,
     }

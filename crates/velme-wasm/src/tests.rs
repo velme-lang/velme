@@ -17,6 +17,7 @@ use wasm_encoder::{
 use wasmparser::{Parser, Payload, Validator, WasmFeatures};
 
 use crate::abi::{self, Import, LIST_PREFIX, Reason};
+use crate::runtime::Rt;
 use crate::ty::{Ty, Types};
 use crate::validate::{FEATURES, validate};
 use crate::{EmitError, emit};
@@ -73,6 +74,7 @@ fn assert_module(name: &str, ir: &ValidIr) -> Vec<u8> {
         abi::FUEL_LEFT,
         abi::MEMORY_LEFT,
         abi::REASON,
+        abi::DEPTH_LEFT,
     ];
     assert_eq!(exports, expected, "{name}");
     module.bytes().to_vec()
@@ -81,8 +83,13 @@ fn assert_module(name: &str, ir: &ValidIr) -> Vec<u8> {
 #[test]
 fn ac_sbx_06_every_golden_and_example_leaf_validates() {
     let corpus = corpus();
-    // The three golden leaves and the examples' fifteen.
-    assert!(corpus.len() >= 18, "{} leaf goals", corpus.len());
+    // The five golden leaves, two of them with local functions, and the examples' fifteen.
+    assert!(corpus.len() >= 20, "{} leaf goals", corpus.len());
+    let letfn = corpus
+        .iter()
+        .filter(|(_, ir)| matches!(ir.goal().body, Node::LetFn { .. }))
+        .count();
+    assert_eq!(letfn, 2);
     for (name, ir) in &corpus {
         assert_module(name, ir);
     }
@@ -140,17 +147,31 @@ fn recurses(graph: &[BTreeSet<u32>]) -> bool {
     (0..graph.len()).any(|f| state[f] == 0 && walk(graph, &mut state, f))
 }
 
-/// No emitted function calls itself, directly or through others, so a module's stack depth is a function of its IR
-/// alone, and the same on every host (`runtime/31` §6, D-113).
+/// No emitted function calls itself, directly or through others, but through `apply`, whose depth the module
+/// counts: so a module's stack depth is a function of its IR and `max_recursion_depth` alone, and the same on every
+/// host (`runtime/31` §6, D-113, D-184).
 #[test]
-fn emitted_code_never_recurses() {
+fn emitted_code_recurses_only_through_apply() {
     let everything = valid_ir(&program(EVERYTHING), &everything());
     let mut corpus = corpus();
     corpus.push(("Everything".to_owned(), everything));
     for (name, ir) in &corpus {
         let module = emit(ir).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        let graph = call_graph(module.bytes());
+        let mut graph = call_graph(module.bytes());
         assert!(graph.len() > Import::ALL.len(), "{name}");
+        // A group's functions are reserved right after `velme_run`; with the calls to them gone, nothing recurses.
+        let functions = match &ir.goal().body {
+            Node::LetFn { fns, .. } => fns.len(),
+            _ => 0,
+        };
+        let first = Import::ALL.len() + Rt::ALL.len() + 1;
+        let local = u32::try_from(first).expect("fits")..u32::try_from(first + functions).expect("fits");
+        if functions > 0 {
+            assert!(recurses(&graph), "{name}");
+        }
+        for callees in &mut graph {
+            callees.retain(|callee| !local.contains(callee));
+        }
         assert!(!recurses(&graph), "{name}");
     }
     // The check itself sees a cycle.
@@ -449,8 +470,9 @@ fn ac_sbx_06_every_node_kind_and_builtin_validates() {
     let ir = valid_ir(&program(EVERYTHING), &everything());
     let nodes = ir.goal().body.preorder();
     let kinds: HashSet<_> = nodes.iter().map(|node| std::mem::discriminant(*node)).collect();
-    // Every kind of `compiler/21` §3 but `call`, which no body may hold (R-IR-02), and `letfn` and `apply`, declined
-    // until P4h.
+    // Every kind of `compiler/21` §3 but `call`, which no body may hold (R-IR-02), and `letfn` and `apply`, which
+    // only a body's root may hold: the golden `count_ways` and `name_parity` have them
+    // (`ac_sbx_06_every_golden_and_example_leaf_validates`).
     assert_eq!(kinds.len(), 19);
     let operators: BTreeSet<String> = nodes
         .iter()
@@ -795,13 +817,13 @@ fn a_module_says_what_its_data_segment_takes() {
 #[test]
 fn reasons_and_imports_keep_their_numbers() {
     // The host reads a reason by its code and links an import by its index's name (R-SBX-11, `runtime/31` §5).
-    // 5, a depth past `max_recursion_depth`, comes with local functions (P4h); 6 is a full scratch stack (D-184).
+    // 5 is an `apply` past `max_recursion_depth` and 6 a full scratch stack (D-184).
     let codes: Vec<i32> = Reason::ALL.iter().map(|reason| reason.code()).collect();
-    assert_eq!(codes, [0, 1, 2, 3, 4, 6]);
+    assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6]);
     for reason in Reason::ALL {
         assert_eq!(Reason::from_code(reason.code()), Some(reason));
     }
-    for unknown in [-1, 5, 7] {
+    for unknown in [-1, 7, i32::MAX] {
         assert_eq!(Reason::from_code(unknown), None);
     }
     for (index, import) in Import::ALL.into_iter().enumerate() {
@@ -873,15 +895,4 @@ fn ac_blt_16_to_19_pow_backend_parity() {
     check_error("10", "29");
     check_error("2", "-9223372036854775808");
     check_error("2", "1000");
-}
-
-/// Local functions (`letfn`, `apply`) have no code here until P4h: the emitter declines them, so `auto` runs such a
-/// goal on the interpreter and an explicit `wasm` reports `VL0607` (R-SBX-02, R-SBX-16).
-#[test]
-fn local_functions_are_declined_until_p4h() {
-    let golden = program(&read(&repo("tests/golden/ir/goals.velme")));
-    for name in ["count_ways", "name_parity"] {
-        let ir = valid_ir(&golden, &read(&repo(&format!("tests/golden/ir/accept/{name}.json"))));
-        assert_eq!(emit(&ir), Err(EmitError::Declined("local functions")), "{name}");
-    }
 }

@@ -80,8 +80,9 @@ typed loads/stores is simpler than emitting a parser, and the encoding is canoni
 mutable globals, `velme_fuel_left`, `velme_memory_left`, `velme_reason` and, from 0.3, `velme_depth_left` (D-113, D-119,
 D-184). The first two are `i64`, read as unsigned; `velme_reason` and `velme_depth_left` are `i32`. The host sets the
 first two from the run's limits and `velme_depth_left` to `max_recursion_depth` before it calls `velme_run`, and reads
-the first three afterwards,
-also after a trap: fuel used, memory used and the trap reason come from them. Limits are never baked into a module, so
+all four afterwards,
+also after a trap: fuel used, memory used and the trap reason come from the first three, and `velme_depth_left` is
+back at `max_recursion_depth` after a normal return, and at 0 after reason 5. Limits are never baked into a module, so
 a module is a pure function of its IR. Allocation is a bump allocator; nothing is freed — each invocation gets a fresh
 instance. `input_ptr` is the address of the inputs, each in its slot in declared order, in memory the host got from
 `velme_alloc`, which charges nothing. The host writes the size prefix of every list and record among them (§3, D-119). The memory declares no maximum and grows as the allocator needs.
@@ -180,7 +181,9 @@ result's bytes, which are charged fuel. Their I/O wait is bounded by `fetch_time
 by regular files of at most `read_max_bytes` (D-184).
 
 **Local functions** (0.3, D-184). Each function of a `letfn` group (`compiler/21`) is one WASM function of the module.
-Parameters and the output cross as slots: a `Number` as two `i64`, anything else as an `i32` address (§3); inputs are
+Parameters and the output cross as their flat values, as emitted code holds them: a `Number` as two `i64`, a
+`Text` or a list as its `i32` address and `i32` length, a `T?` as an `i32` tag then the flat value of its `T`, a
+`Boolean` as one `i32` and a record as its `i32` address (§3); inputs are
 read through `input_ptr`, kept in a module global. `apply` runs in the interpreter's order (30 §7): it takes its entry
 fuel off `velme_fuel_left` (reason 1, `VL0601`), evaluates the arguments left to right, then checks
 `velme_depth_left`: if it is 0, it sets `velme_reason` to 5 and traps, which the host maps to `VL0610` with the same
@@ -272,7 +275,7 @@ watchdog's clock stops while at least one effect is waiting (30 R-RUN-32), and t
 | Wasm features | every feature off, then exactly the R-SBX-07 set on: threads, SIMD, floats, sign extension and saturating conversions are off in Wasmtime too | determinism (R-SBX-07, D-120) |
 | `StoreLimits` | memory ≤ `max_memory` + the ABI bytes of the invocation's inputs + the data-segment bytes + S (88 + `SCRATCH_STACK_BYTES`, R-SBX-19) + a fixed overhead of 1 MiB, rounded up to 64 KiB pages, and under 4 GiB; 1 memory, no table, 1 instance. Effect results are charged values and add no term (§5.1) | host-side backstop behind the deterministic memory counter → `VL0604` (D-53, D-90, D-113, D-120, D-184) |
 | Memory reservation | the `StoreLimits` memory figure at the system cap `max_memory`, one figure for the engine, not Wasmtime's 4 GiB default; memory may move, so a run whose inputs or literals take it past that grows by moving. The runtime's limits are always within the system caps. From 0.3 it grows with S, by about 15 MiB | no address space beyond what a run may use (D-113, D-120, D-184) |
-| WASM stack | 4 MiB. Emitted code recurses only through `apply`, at most `max_recursion_depth` frames deep: each function of a `letfn` group is one WASM function of the module, the emitter bounds each to at most `MAX_FN_LOCALS` WASM locals (a named constant of `velme-wasm`) and declines a function past it (R-SBX-02), and with the 64-level body bound 256 frames fit the stack; a test runs the deepest case on WASM, and a stack overflow stays `VL0607`, a bug (30 R-RUN-25's WASM figure). A module runs on a thread of its own with a 6 MiB stack, room for that and the host's calls: one of its run threads, of which the sandbox keeps at most `MAX_WASM_RUNS` idle; a thread holds nothing of a run once it ends. A panic of the host on that thread goes on in the caller's, never as `VL0607`, and the thread is not kept | fixed, so deep emitted code fails the same way on every host (D-113, D-120, D-133, D-184) |
+| WASM stack | 4 MiB. Emitted code recurses only through `apply`, at most `max_recursion_depth` frames deep: each function of a `letfn` group is one WASM function of the module, the emitter bounds each to at most `MAX_FN_LOCALS` WASM locals (a named constant of `velme-wasm`, 1 024, its parameters included) and declines a function past it (R-SBX-02), and with the 64-level body bound 256 frames fit the stack; a test runs the deepest case on WASM, and a stack overflow stays `VL0607`, a bug (30 R-RUN-25's WASM figure). P4h measured that case, 256 frames of a function holding about 1 000 values live across its `apply` under a 64-level body, at about 2.7 MiB, so 1.3 MiB is left for `velme_run` and the runtime functions above it. A module runs on a thread of its own with a 6 MiB stack, room for that and the host's calls: one of its run threads, of which the sandbox keeps at most `MAX_WASM_RUNS` idle; a thread holds nothing of a run once it ends. A panic of the host on that thread goes on in the caller's, never as `VL0607`, and the thread is not kept | fixed, so deep emitted code fails the same way on every host (D-113, D-120, D-133, D-184) |
 | `wasmtime` crate | default features off; only `runtime`, `cranelift` and `std`; always built in, with no cargo feature to turn it off | small dependency surface; one build of `velme` (D-116) |
 | Instantiation | `InstancePre` per module, fresh `Store` + instance per invocation | no state shared between calls |
 
@@ -283,8 +286,9 @@ deadline) → `VL0603`; (3) Wasmtime out of fuel → the backstop `VL0601`; (4) 
 `VL0601`, 2 → `VL0604`, 3 → `VL0607`, 4 (`ResourceLimiter` denial) → the backstop `VL0604`, 5 or 6 → `VL0610` (§6,
 R-SBX-19); (5) anything else — a
 stack overflow, an out-of-bounds access, `unreachable` with reason 0 → `VL0607 InternalError` (and is a bug).
-The host also reports `VL0607` for: a `left` global above the limit it set; a reason outside 0..6; a non-zero reason
-after a normal return; reason 1 or 2 with its global not 0; a visiting index, or a list length, above `max_list_size`;
+The host also reports `VL0607` for: a `left` global above the limit it set, `velme_depth_left` below 0 among them; a
+reason outside 0..6; a non-zero reason, or `velme_depth_left` other than `max_recursion_depth`, after a normal return;
+reason 1 or 2 with its global not 0, or reason 5 with `velme_depth_left` not 0; a visiting index, or a list length, above `max_list_size`;
 in the frame walk of R-SBX-19, a link outside the scratch region or not below its frame (D-184).
 Decoding the result stops, as `VL0607`, once it passes either of two budgets (D-120). Bytes: the logical size decoded
 passes `max_memory` plus what no run is charged for: the logical size of the inputs, the sum of the logical sizes of the

@@ -7,11 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use velme_builtins::execution::{Error, Failure, Interrupt, Limits};
-use velme_builtins::limits::{MAX_FUEL, MAX_LIST_SIZE, MAX_MEMORY};
+use velme_builtins::limits::{MAX_FUEL, MAX_LIST_SIZE, MAX_MEMORY, MAX_RECURSION_DEPTH, SCRATCH_STACK_BYTES};
 use velme_builtins::{BUILTINS_VERSION, Number, TEXT_BLOCK_BYTES, Value};
 use velme_diagnostics::{Code, Span};
 use velme_ir::limits::{MAX_COLLECTION_NESTING, MAX_DEPTH};
-use velme_ir::{Goal, IR_VERSION, Node, decode_str, encode_value, from_json_str};
+use velme_ir::{Goal, IR_VERSION, decode_str, encode_value, from_json_str};
 use velme_test_support::calls;
 use velme_test_support::{example_cases, goal_id, interpret, program, read, repo, valid_ir};
 use wasm_encoder::BlockType::Empty;
@@ -21,7 +21,7 @@ use crate::abi::{self, Import, RESULT, Reason};
 use crate::cache::Refused;
 #[cfg(unix)]
 use crate::cache::Unusable;
-use crate::code::{Assembly, Func, G_FUEL, G_REASON, V, mem};
+use crate::code::{Assembly, Func, G_DEPTH, G_FUEL, G_REASON, V, mem};
 use crate::kept::{Lru, MAX_KEPT, MAX_KEPT_BYTES};
 use crate::runtime::{self, Rt};
 use crate::sandbox::{BYTE_INSTRUCTIONS, MEMORY_MOVES, SUM_ITEM_INSTRUCTIONS, memory_limit};
@@ -173,8 +173,7 @@ fn r_sbx_15_golden_and_example_leaves_give_their_outputs_on_wasm() {
         let name = path.file_name().and_then(|n| n.to_str()).expect("a file name");
         let parsed: Goal = from_json_str(&text).expect("an IR document");
         let id = goal_id(&golden, &parsed.goal);
-        // Local functions are declined until P4h emits them (`local_functions_are_declined_until_p4h`).
-        if !calls(&golden, id).expect("a checked goal").is_empty() || matches!(parsed.body, Node::LetFn { .. }) {
+        if !calls(&golden, id).expect("a checked goal").is_empty() {
             continue;
         }
         leaves += 1;
@@ -1294,6 +1293,115 @@ fn r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607() {
     let done = run_hostile(&honest, &like, &[num(1)], limits);
     assert_eq!(done.result, Err(Error::OutOfFuel { max_fuel: 100 }.into()));
     assert_eq!((done.spent.fuel, done.backstop), (100, None));
+}
+
+/// AC-SBX-11: the host sets `velme_depth_left` to `max_recursion_depth` before `velme_run`; a trap with reason 5, an
+/// `apply` that found no frame left and so left the global at 0, is the interpreter's `VL0610`, as reason 6 is; a
+/// reason 5 with frames left, or a reason outside 0..6, is `VL0607` (R-SBX-03, R-SBX-11).
+#[test]
+fn ac_sbx_11_the_host_gives_the_depth_and_reads_reasons_5_and_6_as_vl0610() {
+    let like = goal("x: Number -> Number", "", &input("x"));
+    let limits = Limits {
+        fuel: 100,
+        memory: 1 << 16,
+    };
+    let given = hostile(|f| {
+        let result = RESULT.cast_signed();
+        f.ops([I::I32Const(result), I::GlobalGet(G_DEPTH), I::I64ExtendI32U]);
+        f.ops([I::I64Store(mem(0, 3)), I::I32Const(result), I::I64Const(0)]);
+        f.ops([I::I64Store(mem(8, 3)), I::I32Const(result)]);
+    });
+    let depth = i64::try_from(MAX_RECURSION_DEPTH).expect("fits");
+    assert_eq!(run_hostile(&given, &like, &[num(1)], limits).result, Ok(num(depth)));
+    let trap = |reason: Reason, depth_left: i32| {
+        hostile(move |f| {
+            f.ops([I::I32Const(depth_left), I::GlobalSet(G_DEPTH)]);
+            f.ops([I::I32Const(reason.code()), I::Call(Rt::Fail.index()), I::I32Const(0)]);
+        })
+    };
+    let too_deep = Error::TooDeep {
+        max_depth: MAX_RECURSION_DEPTH,
+    };
+    let scratch_full = Error::ScratchFull {
+        max_bytes: SCRATCH_STACK_BYTES,
+    };
+    for (reason, depth_left, expected) in [
+        (Reason::TooDeep, 0, Err(too_deep.into())),
+        (Reason::ScratchFull, 3, Err(scratch_full.into())),
+        (Reason::TooDeep, 3, internal()),
+    ] {
+        let done = run_hostile(&trap(reason, depth_left), &like, &[num(1)], limits);
+        assert_eq!(
+            (done.result, done.backstop),
+            (expected, None),
+            "{reason:?} {depth_left}"
+        );
+    }
+    let failure = run_hostile(&trap(Reason::TooDeep, 0), &like, &[num(1)], limits)
+        .result
+        .expect_err("too deep");
+    assert_eq!(failure.code(), Code::NestingTooDeep);
+    for unknown in [-1, 7, 8] {
+        let bytes = hostile(|f| {
+            claim(f, unknown, 0);
+            f.op(I::Unreachable);
+        });
+        assert_eq!(
+            run_hostile(&bytes, &like, &[num(1)], limits).result,
+            internal(),
+            "{unknown}"
+        );
+    }
+}
+
+/// Review finding (P4h fix 1): `velme_depth_left` is checked like the other `left` globals. Below 0 or above
+/// `max_recursion_depth` after any run, or a normal return that hasn't given back every frame an `apply` took, is
+/// `VL0607`; a trap out of fuel in the middle of a recursion, its depth anywhere in between, is the module's
+/// `VL0601` (R-SBX-03, R-SBX-11).
+#[test]
+fn r_sbx_11_a_depth_left_out_of_range_or_unbalanced_on_return_is_vl0607() {
+    let like = goal("x: Number -> Number", "", &input("x"));
+    let limits = Limits {
+        fuel: 100,
+        memory: 1 << 16,
+    };
+    let depth = i32::try_from(MAX_RECURSION_DEPTH).expect("fits");
+    // Returns 0 with `velme_depth_left` at `left`.
+    let returns = |left: i32| {
+        hostile(move |f| {
+            f.ops([I::I32Const(left), I::GlobalSet(G_DEPTH)]);
+            let result = RESULT.cast_signed();
+            f.ops([I::I32Const(result), I::I64Const(0), I::I64Store(mem(0, 3))]);
+            f.ops([I::I32Const(result), I::I64Const(0), I::I64Store(mem(8, 3))]);
+            f.op(I::I32Const(result));
+        })
+    };
+    for left in [-5, 0, depth - 1, depth + 1, 1000] {
+        let done = run_hostile(&returns(left), &like, &[num(1)], limits);
+        assert_eq!(done.result, internal(), "{left}");
+    }
+    assert_eq!(
+        run_hostile(&returns(depth), &like, &[num(1)], limits).result,
+        Ok(num(0))
+    );
+    // Out of fuel with `left` frames left.
+    let stops = |left: i32| {
+        hostile(move |f| {
+            f.ops([I::I32Const(left), I::GlobalSet(G_DEPTH)]);
+            out_of_fuel(f);
+        })
+    };
+    for left in [-1, depth + 1] {
+        assert_eq!(
+            run_hostile(&stops(left), &like, &[num(1)], limits).result,
+            internal(),
+            "{left}"
+        );
+    }
+    for left in [0, 100, depth] {
+        let done = run_hostile(&stops(left), &like, &[num(1)], limits);
+        assert_eq!(done.result, Err(Error::OutOfFuel { max_fuel: 100 }.into()), "{left}");
+    }
 }
 
 /// The frame walk of R-SBX-19: the items from the top frame down its links, innermost first, a frame visiting no

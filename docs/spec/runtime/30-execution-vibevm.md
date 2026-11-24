@@ -97,7 +97,7 @@ unknown JSON nests no stack (`language/14` R-BLT-13–16). The CLI runs every co
 stack, which a test at that deepest value checks (a debug build needs between 4 and 8 MiB), and a second test at the
 deepest local recursion (256 frames of 64-level bodies); the M4 worker pool and the
 M7 WASM backend (31 §3) must size their stacks for max(T, 512) + 5 000 value levels plus that recursion, or walk values
-iteratively. The WASM figure is `runtime/31` §6.1's (`MAX_FN_LOCALS`, D-184).
+iteratively. The WASM figure is `runtime/31` §6's WASM stack row (`MAX_FN_LOCALS`, D-184).
 
 **R-RUN-35** Local functions (`letfn`/`apply`, `compiler/21` R-IR-31–32): `apply` charges its entry fuel (`VL0601`),
 evaluates its arguments left to right, then checks the depth. A depth above `max_recursion_depth` = 256 frames per
@@ -442,7 +442,7 @@ the caller's is still open, so each needs its own frame.
   `reduce`'s `init`), then the push (`VL0610`), then step (2), visiting the elements, where `VL0602`, `VL0606` and
   `VL0604` arise, then the remaining fuel. So the push comes after the node's entry fuel and operands and before any
   element, size or memory check, and nothing that recurses through an operand holds the node's frame (D-195).
-- **Same on both engines:** the interpreter tracks the identical counter as the WASM region (`runtime/31` §6.1). It is
+- **Same on both engines:** the interpreter tracks the identical counter as the WASM region (`runtime/31` R-SBX-19, §3). It is
   deterministic because it depends only on the specified evaluation order: a frame lives exactly from its node's start
   to its end, and nodes start and end in R-RUN-02's order. The lifetime is lexical, so the counter is a plain sum of
   open frames with no liveness analysis, unlike the live-bytes peak D-53 rejected.

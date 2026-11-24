@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use velme_builtins::memory::{HEADER_BYTES, OPTIONAL_BYTES, value_bytes};
 use velme_builtins::{Builtin, Function};
-use velme_ir::{BinaryOperator, Goal, Lambda, Node, ReduceLambda, UnaryOperator};
+use velme_ir::{BinaryOperator, Goal, Lambda, LocalFn, Node, ReduceLambda, UnaryOperator};
 use wasm_encoder::BlockType::{self, Empty};
 use wasm_encoder::{Instruction as I, ValType};
 
@@ -15,7 +15,7 @@ use crate::abi::{
     AREA_ITEM_BYTES, BASE_TOP, FRAME_AREA, FRAME_MARSHAL, FRAME_VISITING, Import, LIST_ITEMS, LIST_PREFIX, RESULT,
     Reason, sort_order,
 };
-use crate::code::{Assembly, Func, V, mem};
+use crate::code::{Assembly, Func, G_DEPTH, G_INPUTS, V, mem};
 use crate::data::{Const, Data};
 use crate::runtime::{self, COPY, Rt};
 use crate::ty::{Signature, Ty, Types, Typing, assignable, join};
@@ -23,6 +23,13 @@ use crate::{Literals, codec};
 
 /// The parameter of `velme_run`: the address of the inputs, each in its slot, in declared order.
 const INPUTS: u32 = 0;
+
+/// The most WASM locals, its parameters included, the function of one local function may have: the emitter declines
+/// a group with one past it (R-SBX-02, D-123), so that `max_recursion_depth` frames of it, each a body nested at most
+/// 64 levels, fit the 4 MiB WASM stack (`runtime/31` §6, D-184). Measured on the deepest such case, a function holding
+/// about 1 000 values live across its `apply` (`velme-runtime`'s `ac_sbx_22_*`): about 10.7 KiB a frame, 2.7 MiB in
+/// all, which a 3 MiB stack runs and a 1 MiB one doesn't.
+pub const MAX_FN_LOCALS: usize = 1024;
 
 /// A block leaving one `i32`.
 const ONE_I32: BlockType = BlockType::Result(ValType::I32);
@@ -72,7 +79,9 @@ pub(crate) fn module(goal: &Goal, body: &Node) -> Result<(Vec<u8>, u32, Signatur
         data: Data::default(),
         f: Func::new(&[V::I32], &[V::I32]),
         inputs,
+        inputs_at: INPUTS,
         scope: Vec::new(),
+        functions: Vec::new(),
         list_equals: BTreeMap::new(),
         record_equals: BTreeMap::new(),
         literals: Literals::default(),
@@ -112,17 +121,30 @@ struct Emitter<'ir> {
     data: Data,
     /// The function being emitted: `velme_run`, or a helper it needs.
     f: Func,
-    /// The goal's inputs, each with its type and where its slot starts from [`INPUTS`].
+    /// The goal's inputs, each with its type and where its slot starts from the address of the inputs.
     inputs: Vec<(&'ir str, Ty, u32)>,
-    /// `let` names and lambda parameters in scope, each with the locals holding its flat value; names never repeat
-    /// (R-IR-12).
+    /// The local of [`Emitter::f`] holding the address of the inputs: [`INPUTS`] in `velme_run`, and one a local
+    /// function sets from the global `velme_run` leaves it in.
+    inputs_at: u32,
+    /// `let` names, lambda parameters and a local function's parameters in scope, each with the locals holding its
+    /// flat value; names never repeat (R-IR-12).
     scope: Vec<(&'ir str, Vec<u32>)>,
+    /// The functions of the body's `letfn` group.
+    functions: Vec<LocalFunction<'ir>>,
     /// The helper comparing two lists, by item type.
     list_equals: BTreeMap<Ty, u32>,
     /// The helper comparing two records, by record.
     record_equals: BTreeMap<usize, u32>,
     /// What the literal nodes hold, each counted once however it is laid out (R-SBX-11).
     literals: Literals,
+}
+
+/// A function of a `letfn` group, one WASM function of the module (`runtime/31` §4).
+struct LocalFunction<'ir> {
+    name: &'ir str,
+    index: u32,
+    params: Vec<Ty>,
+    output: Ty,
 }
 
 /// A collection node's loop over its list, open at the point its lambda runs.
@@ -518,8 +540,8 @@ impl<'ir> Emitter<'ir> {
             Node::Reduce { list, init, func } => self.reduce(list, init, func),
             Node::Sort { list, key, descending } => self.sort(list, key, *descending),
             Node::Builtin { name, args } => self.builtin(name, args),
-            // The typer declines these first (P4h).
-            Node::LetFn { .. } | Node::Apply { .. } => Err(EmitError::Declined("local functions")),
+            Node::LetFn { fns, body } => self.letfn(fns, body),
+            Node::Apply { func, args } => self.apply(func, args),
             Node::Call(_) => Err(internal()),
         }
     }
@@ -545,7 +567,7 @@ impl<'ir> Emitter<'ir> {
     fn input(&mut self, name: &str) -> Result<(), EmitError> {
         let (_, ty, offset) = self.inputs.iter().find(|(n, ..)| *n == name).ok_or_else(internal)?;
         let (ty, offset) = (ty.clone(), *offset);
-        self.load(&ty, INPUTS, offset, true)
+        self.load(&ty, self.inputs_at, offset, true)
     }
 
     /// `Node::Local`.
@@ -812,6 +834,101 @@ impl<'ir> Emitter<'ir> {
         self.coerce(&fallback, &ty)?;
         self.f.op(I::End);
         self.f.release(&vals);
+        Ok(())
+    }
+
+    /// `Node::LetFn` and `Evaluator::letfn`, at the body's root: each function of the group is a function of the
+    /// module, and `velme_run` leaves the address of the inputs where they read it (`runtime/31` §4).
+    fn letfn(&mut self, fns: &'ir [LocalFn], body: &'ir Node) -> Result<(), EmitError> {
+        for function in fns {
+            let params = function.params.iter().map(|(_, ty)| self.types.resolve(ty));
+            let params = params.collect::<Result<Vec<Ty>, EmitError>>()?;
+            let output = self.types.resolve(&function.output)?;
+            let index = self.assembly.reserve();
+            self.functions.push(LocalFunction {
+                name: &function.name,
+                index,
+                params,
+                output,
+            });
+        }
+        for (at, function) in fns.iter().enumerate() {
+            self.function(at, function)?;
+        }
+        self.f.ops([I::LocalGet(self.inputs_at), I::GlobalSet(G_INPUTS)]);
+        self.expr(body)
+    }
+
+    /// The WASM function of the `at`th function of the group: its parameters' flat values are its parameters, and
+    /// its output's flat value its results. Past [`MAX_FN_LOCALS`] it is declined (`runtime/31` §6).
+    fn function(&mut self, at: usize, function: &'ir LocalFn) -> Result<(), EmitError> {
+        let LocalFunction {
+            index, params, output, ..
+        } = self.functions.get(at).ok_or_else(internal)?;
+        let (index, params, output) = (*index, params.clone(), output.clone());
+        let (mut flat, mut bound) = (Vec::new(), Vec::with_capacity(params.len()));
+        for ((name, _), ty) in function.params.iter().zip(&params) {
+            let start = u32::try_from(flat.len()).map_err(|_| internal())?;
+            let vals = self.types.flat(ty);
+            bound.push((name.as_str(), (start..).take(vals.len()).collect()));
+            flat.extend(vals);
+        }
+        let results = self.types.flat(&output);
+        let caller = std::mem::replace(&mut self.f, Func::new(&flat, &results));
+        let scope = std::mem::replace(&mut self.scope, bound);
+        let inputs_at = self.f.local(V::I32);
+        self.f.ops([I::GlobalGet(G_INPUTS), I::LocalSet(inputs_at)]);
+        let caller_inputs = std::mem::replace(&mut self.inputs_at, inputs_at);
+        let built = self.function_body(&function.body, &output);
+        self.inputs_at = caller_inputs;
+        self.scope = scope;
+        let callee = std::mem::replace(&mut self.f, caller);
+        built?;
+        if callee.locals() > MAX_FN_LOCALS {
+            return Err(EmitError::Declined(
+                "a local function that holds too many values at once",
+            ));
+        }
+        self.assembly.define(index, callee);
+        Ok(())
+    }
+
+    /// A local function's body, its value of type `output` left as the function's results.
+    fn function_body(&mut self, body: &'ir Node, output: &Ty) -> Result<(), EmitError> {
+        self.expr(body)?;
+        let found = self.ty(body)?;
+        self.coerce(&found, output)
+    }
+
+    /// `Node::Apply` and `Evaluator::apply`: its unit (charged by [`Emitter::expr`]), then the arguments left to
+    /// right, then the depth: at 0 frames left it traps with `VL0610` and the body never runs; otherwise it takes one
+    /// frame and gives it back when the function returns (`runtime/30` R-RUN-35, `runtime/31` §4). A trap ends the
+    /// invocation, so a frame is only ever given back on a return.
+    fn apply(&mut self, name: &str, args: &'ir [Node]) -> Result<(), EmitError> {
+        let function = self.functions.iter().find(|f| f.name == name).ok_or_else(internal)?;
+        let (index, params) = (function.index, function.params.clone());
+        if params.len() != args.len() {
+            return Err(internal());
+        }
+        let mut vals = Vec::with_capacity(args.len());
+        for (arg, param) in args.iter().zip(&params) {
+            self.expr(arg)?;
+            let found = self.ty(arg)?;
+            self.coerce(&found, param)?;
+            vals.push(self.pop(param));
+        }
+        self.f.ops([I::GlobalGet(G_DEPTH), I::I32Eqz, I::If(Empty)]);
+        self.trap(Reason::TooDeep);
+        self.f.op(I::End);
+        self.f
+            .ops([I::GlobalGet(G_DEPTH), I::I32Const(1), I::I32Sub, I::GlobalSet(G_DEPTH)]);
+        for arg in &vals {
+            self.f.get(arg);
+            self.f.release(arg);
+        }
+        self.f.call(index);
+        self.f
+            .ops([I::GlobalGet(G_DEPTH), I::I32Const(1), I::I32Add, I::GlobalSet(G_DEPTH)]);
         Ok(())
     }
 
