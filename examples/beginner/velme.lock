@@ -6,40 +6,40 @@ language = "0.3"
 file          = "add.velme"
 name          = "Add"
 signature     = "b3:678ccec2a045f67022d91f8236b3d8f802baa08611aa6ea6caed4c95f35e97e7"
-contract_key  = "b3:288e78a9ca356c55f9c0a35315b6d1620e2f2648f01165141cd2f2add24ef16d"
-artifact      = "b3:2f2a6f96425d6d80f12dce9a8c71b69dfa59dd5a70657d17f66574bbefce8517"
+contract_key  = "b3:00daed3b0e844f24dc13a0e7b6177c3e0f2c9b2b23dfca8879c8f44df91cae26"
+artifact      = "b3:af0e7185826905949ed479db78bdcfeb3d052ac5c81f4e3ded96edd3a837d5b6"
 
 [[goal]]
 file          = "double_then_add_one.velme"
 name          = "AddOne"
 signature     = "b3:888c4a6a609473d2d3f073a1fd90f7bc40115c694ea79f0a36dad08a8a919893"
-contract_key  = "b3:f828df8e33cf5f83a703870697a5527a7bfe6a61088908c76d7ba36882bf156a"
-artifact      = "b3:389f9eea63b2624fca54b426510cdedc48c3e14343a01ff57fe982014a1131ee"
+contract_key  = "b3:ca79f3165da9bb90db979f6d035caa002608af1026f5244f4b32c2cd7ccd398b"
+artifact      = "b3:05560c6440b4454979aae8d8e704dbcdbb37fe0447841f7fc767c4fceb5e2511"
 
 [[goal]]
 file          = "double_then_add_one.velme"
 name          = "Double"
 signature     = "b3:a332dbb7cb1dc93349879b4110c117ab31464865a035805932fcf7226847d9f3"
-contract_key  = "b3:4d7124a241fa80463bed2b1727d9b7485cf1e997307471ce4603d2b37c589825"
-artifact      = "b3:0ddbea8a38da0997ff2cd11f7db88776019732b007608fd4ad62a3c3bce782da"
+contract_key  = "b3:910522c29d3400fda44658deb5805b01e0ddca7916d8dfc084b8e2daa80a4394"
+artifact      = "b3:2341622c635073fab5a04cd203a6a1047ad2475a80ec566a23e6a6e73c33b365"
 
 [[goal]]
 file          = "double_then_add_one.velme"
 name          = "Main"
 signature     = "b3:8e5521ed45c05724e315850b21fe5060192047626329f20661bf62fe8aaf2d7a"
-contract_key  = "b3:300d925c07377a1afb3c4a5f89e9de545c446cb43f5fce977bd0fdf650b89e9f"
-artifact      = "b3:14ab65cfdafd7fe8af49192e966f3ee73c2c16bfcf1ceb5298751e8ad31e22d4"
+contract_key  = "b3:d3baa585425ec49dbbe6c2cdbe3daa79a47eb015c134c73b705938124ae16f3e"
+artifact      = "b3:bcd7309b5e1ff1f527bd0d89b5659028bf24157ce5006e851970a5c14fba2618"
 
 [[goal]]
 file          = "find_badge.velme"
 name          = "FindBadge"
 signature     = "b3:095ab220df1f4cf220e8f8a11fa39ab94dce8b9af2db8ae422cdb43d87ebce8f"
-contract_key  = "b3:3006ff0a6fba074c0f4606fa8503c205079eab1181753f6422cca53f264e479a"
-artifact      = "b3:d8ee45e255a047bcb3da0f259574a017926b6ecb5757438881b1ae4b53073f44"
+contract_key  = "b3:d60bfa2beffa046ba87dddd3ad1e1aede4678e4112f9ba84b108acb56f6e4a8b"
+artifact      = "b3:55d48b2251e0bcc864fc13ebfaf1159419d627226182cc749d325550fdad3ec8"
 
 [[goal]]
 file          = "hello.velme"
 name          = "SayHello"
 signature     = "b3:efb1d46025f7ee82bccf202c4590556a40bf872fe73d10430c791b9b376fc60e"
-contract_key  = "b3:bfea356d3441f6cddc86cd52a407bcc959e1c128a21dd80864d9c4daf041cd48"
-artifact      = "b3:3e2512f02f0c66a7774141640d0fb697856886d3448969021c17fe305c8fe225"
+contract_key  = "b3:ecd5da87b4d6742116a59d10a0bd00da3f33efe0beb1d38031802a6ffe43a95b"
+artifact      = "b3:b0d09befc284599598ebe1add9bbe5f9f6fbb364c6924d6dc12194bfb37c07b7"

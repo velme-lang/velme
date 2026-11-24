@@ -1,0 +1,20 @@
+---
+source: crates/velme-interp/tests/recursion.rs
+expression: "serde_json::to_string_pretty(&json).expect(\"diagnostics serialize\")"
+---
+[
+  {
+    "code": "VL0610",
+    "severity": "error",
+    "message": "`Depth`'s code nested too deeply: its lists inside lists needed more than 16 MiB of working space at once.",
+    "file": "depth.velme",
+    "span": {
+      "start": 0,
+      "end": 73,
+      "line": 1,
+      "column": 1
+    },
+    "labels": [],
+    "notes": []
+  }
+]

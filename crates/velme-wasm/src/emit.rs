@@ -519,6 +519,8 @@ impl<'ir> Emitter<'ir> {
             Node::Reduce { list, init, func } => self.reduce(list, init, func),
             Node::Sort { list, key, descending } => self.sort(list, key, *descending),
             Node::Builtin { name, args } => self.builtin(name, args),
+            // The typer declines these first (P4h).
+            Node::LetFn { .. } | Node::Apply { .. } => Err(EmitError::Declined("local functions")),
             Node::Call(_) => Err(internal()),
         }
     }

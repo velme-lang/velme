@@ -263,7 +263,7 @@ sends the same fields as structured JSON.
 |---|---|---|
 | Header | `prompt_version`, `ir_version`, `builtins_version` | constants |
 | Output contract | "return `{"body": <expression>}`, the goal's body as one IR expression node, which is all Velme asks for (D-103); use only listed builtins; only if the plan leaves open a choice that changes the result, return `{"question": …}` instead" + the reply schema or its summary (R-SYNTH-35). In `notation` the body is the notation text (§4.2). The contract names the reply's content, never how it is delivered: no "reply with JSON", no "call a tool", which the provider's own request says (R-SYNTH-44, `ollama`'s `format`) | `velme-ir` / `velme-synth` |
-| Rules and worked example | in the reply's format (in `notation`, the §4.2 forms in place of nodes): one line each: an input is read with an `input` node, a record's field with a `field` node and never a dotted name, `local` only for a lambda's parameter or a call result; checks and examples describe the result and are never the body, and `result` is not a name the body can read. Arithmetic and comparison are `binary` ops and never builtins, and the `unary` ops are listed too (both from the IR schema). Then three fixed worked examples, for a made-up goal that no example of the repository uses, each a valid body and together showing a `builtin` call, a top-level `binary` node and a lambda's `local` (D-104) | template |
+| Rules and worked example | in the reply's format (in `notation`, the §4.2 forms in place of nodes): one line each: an input is read with an `input` node, a record's field with a `field` node and never a dotted name, `local` only for a `let` name, a lambda's or local function's parameter, or a call result when Locals are listed; checks and examples describe the result and are never the body, and `result` is not a name the body can read. Arithmetic and comparison are `binary` ops and never builtins, and the `unary` ops are listed too (both from the IR schema). Then three fixed worked examples, for a made-up goal that no example of the repository uses, each a valid body and together showing a `builtin` call, a top-level `binary` node and a lambda's `local` (D-104) | template |
 | Allowed builtins | name + signature of each catalog entry | `velme-builtins` |
 | Goal | task kind (`leaf` / `composite-tail`) and signature `Name(params) -> Output` | HIR |
 | Types | every reachable record type with fields and every full domain declaration, using declaration source text with comments stripped (as Checks, D-104); types reach as the contract key does (R-ART-26), so a record only a domain condition's constructor names is shown too; render a record domain once in declaration form (R-SYNTH-60, D-166) | HIR/source spans |
@@ -745,9 +745,10 @@ lowered from, which lowering records beside its span; never from a message's tex
 statement, and need annotations: each parameter and the result take `Number`, `Text`, `Boolean`, `list[T]`,
 `T | None` or a record name of the request (R-SYNTH-57). They lower to one `letfn` at the body's root, a call of a
 function to `apply` (R-SYNTH-51, R-SYNTH-52), so a function may call itself and the others, and sees the inputs, the
-call bindings and its parameters (R-IR-31). A one-line `def … -> T: return e` follows R-SYNTH-51's branch rule. An
-annotation naming no type of the request lowers to a record name, which the validator rejects with a `names-11`-style
-hint. In a `def`, the result annotation is the expected type of every `return` and the parameters' annotations type
+call bindings and its parameters (R-IR-31). A one-line `def … -> T: return e` follows R-SYNTH-51's branch rule. A
+domain name in an annotation lowers to the domain's base type, as declared types are their base in the body
+(R-IR-25). An annotation naming no type of the request lowers to a record name, which the validator rejects as
+`names-6` with its did-you-mean hint. In a `def`, the result annotation is the expected type of every `return` and the parameters' annotations type
 their uses, so a `[]` takes its type from them (R-IR-25's expected-type pass). Recursion is the notation's only use
 for `def`; `while` and `for`
 statements stay `notation-4` (R-SYNTH-51's alternatives: comprehensions, `sum`, `all`, `any`, `next`, `sorted`,
@@ -755,7 +756,9 @@ statements stay `notation-4` (R-SYNTH-51's alternatives: comprehensions, `sum`, 
 **R-SYNTH-70** Rejections for `def`. A `def` leading the body whose header lacks a parameter's or the result's
 annotation is `notation-15`. A `def` anywhere else (after another statement, or inside a function's or a branch's
 block) is `notation-4`, whose hint for `def` now says to put every `def` first, at the top of the body; grammar 1's
-hint ("write only the body") no longer applies to `def`. `while` and `for` statements stay `notation-4`.
+hint ("write only the body") no longer applies to `def`. A `def` named like one of the notation's own call forms
+(`len`, `unwrap_or`, `sum`, `all`, `any`, `next`, `sorted`, `reduce`, R-SYNTH-52) is rejected at its name, since a call
+to it would read as the form (D-195); a name of a record type or domain is the validator's (R-IR-31). `while` and `for` statements stay `notation-4`.
 **R-SYNTH-71** The prompt's notation reference (`notation.txt`'s first part, so the fixed prefix) gains about 180
 bytes for `def`: one form line, one example, and "prefer comprehensions; use `def` only for recursion".
 

@@ -12,7 +12,9 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value as Json, json};
 use velme_builtins::BUILTINS_VERSION;
-use velme_builtins::limits::{MAX_LIST_SIZE, MAX_OUTPUT_BYTES};
+use velme_builtins::limits::{
+    MAX_LIST_SIZE, MAX_OUTPUT_BYTES, MAX_RECURSION_DEPTH, MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES, SCRATCH_STACK_BYTES,
+};
 use velme_diagnostics::Diagnostic;
 use velme_sema::hir::{self, DomainId, DomainRule, Expr, ExprKind, GoalId, Program, Type as HirType, TypeId};
 
@@ -545,22 +547,13 @@ impl<'p> Contract<'p> {
             .iter()
             .map(|e| Some(json!({"args": self.exprs(&e.args)?, "expected": self.expr(&e.expected)?})))
             .collect::<Option<Vec<_>>>()?;
-        let budget = goal.budget;
         Some(json!({
             "signature": signature_of(self.program, goal)?,
             "plan": goal.plan,
             "calls": calls,
             "checks": self.exprs(&goal.checks)?,
             "examples": examples,
-            // The effective limits, so a change to a system cap reaches every goal that doesn't lower it.
-            "budget": {
-                "max_fuel": budget.max_fuel,
-                "max_memory": budget.max_memory,
-                "max_goal_calls": budget.max_goal_calls,
-                "max_call_depth": budget.max_call_depth,
-                "max_list_size": MAX_LIST_SIZE,
-                "max_output_bytes": MAX_OUTPUT_BYTES,
-            },
+            "budget": budget_document(&goal.budget, &Caps::SYSTEM),
             "language_version": self.program.language_version,
             "ir_compatibility": compatibility(IR_VERSION),
             "builtins_compatibility": compatibility(BUILTINS_VERSION),
@@ -656,10 +649,73 @@ fn strip_optional(ty: &HirType) -> &HirType {
     }
 }
 
+/// The system caps a goal's `budget` line can't change, each of which still decides how its code runs (R-ART-23).
+struct Caps {
+    max_list_size: u64,
+    max_output_bytes: u64,
+    max_run_fuel: u64,
+    max_run_output_bytes: u64,
+    max_recursion_depth: u64,
+    scratch_stack_bytes: u64,
+}
+
+impl Caps {
+    const SYSTEM: Caps = Caps {
+        max_list_size: MAX_LIST_SIZE,
+        max_output_bytes: MAX_OUTPUT_BYTES,
+        max_run_fuel: MAX_RUN_FUEL,
+        max_run_output_bytes: MAX_RUN_OUTPUT_BYTES,
+        max_recursion_depth: MAX_RECURSION_DEPTH,
+        scratch_stack_bytes: SCRATCH_STACK_BYTES,
+    };
+}
+
+/// The effective limits of a goal with `budget`, so a change to a system cap reaches every goal that doesn't lower
+/// it: built field by field, never from a derived serialization (R-ART-23, D-181, D-182, D-188).
+fn budget_document(budget: &hir::Budget, caps: &Caps) -> Json {
+    json!({
+        "max_fuel": budget.max_fuel,
+        "max_memory": budget.max_memory,
+        "max_goal_calls": budget.max_goal_calls,
+        "max_call_depth": budget.max_call_depth,
+        "max_list_size": caps.max_list_size,
+        "max_output_bytes": caps.max_output_bytes,
+        "max_run_fuel": caps.max_run_fuel,
+        "max_run_output_bytes": caps.max_run_output_bytes,
+        "max_recursion_depth": caps.max_recursion_depth,
+        "scratch_stack_bytes": caps.scratch_stack_bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use velme_sema::{SourceFile, analyze};
+
+    /// AC-ART-21: the budget document holds `max_run_fuel`, `max_run_output_bytes`, `max_recursion_depth` and
+    /// `scratch_stack_bytes` at their system values, and a change to any one of them changes the document's hash, so
+    /// the golden `contract_key` (`tests/fingerprint.rs`) pins them all (R-ART-23).
+    #[test]
+    fn ac_art_21_each_run_time_cap_enters_the_budget_document() {
+        let budget = hir::Budget::SYSTEM;
+        let system = budget_document(&budget, &Caps::SYSTEM);
+        assert_eq!(system["max_run_fuel"], json!(5_000_000_000_u64));
+        assert_eq!(system["max_run_output_bytes"], json!(256_u64 << 20));
+        assert_eq!(system["max_recursion_depth"], json!(256));
+        assert_eq!(system["scratch_stack_bytes"], json!(16_u64 << 20));
+        let hash = |caps: &Caps| Fingerprint::of(&budget_document(&budget, caps)).expect("hashes");
+        let changed: [fn(&mut Caps); 4] = [
+            |c| c.max_run_fuel -= 1,
+            |c| c.max_run_output_bytes -= 1,
+            |c| c.max_recursion_depth -= 1,
+            |c| c.scratch_stack_bytes -= 1,
+        ];
+        for change in changed {
+            let mut caps = Caps::SYSTEM;
+            change(&mut caps);
+            assert_ne!(hash(&caps), hash(&Caps::SYSTEM));
+        }
+    }
 
     /// P4d1 review F3, F4: a `for` line's contract document holds its surface list path, not the `unwrap_or` a `when`
     /// arm's narrowing lowers it to, and no item name (R-ART-23, D-194).

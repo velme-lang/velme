@@ -449,7 +449,8 @@ fn ac_sbx_06_every_node_kind_and_builtin_validates() {
     let ir = valid_ir(&program(EVERYTHING), &everything());
     let nodes = ir.goal().body.preorder();
     let kinds: HashSet<_> = nodes.iter().map(|node| std::mem::discriminant(*node)).collect();
-    // Every kind of `compiler/21` §3 but `call`, which no body may hold (R-IR-02).
+    // Every kind of `compiler/21` §3 but `call`, which no body may hold (R-IR-02), and `letfn` and `apply`, declined
+    // until P4h.
     assert_eq!(kinds.len(), 19);
     let operators: BTreeSet<String> = nodes
         .iter()
@@ -869,4 +870,15 @@ fn ac_blt_16_to_19_pow_backend_parity() {
     check_error("10", "29");
     check_error("2", "-9223372036854775808");
     check_error("2", "1000");
+}
+
+/// Local functions (`letfn`, `apply`) have no code here until P4h: the emitter declines them, so `auto` runs such a
+/// goal on the interpreter and an explicit `wasm` reports `VL0607` (R-SBX-02, R-SBX-16).
+#[test]
+fn local_functions_are_declined_until_p4h() {
+    let golden = program(&read(&repo("tests/golden/ir/goals.velme")));
+    for name in ["count_ways", "name_parity"] {
+        let ir = valid_ir(&golden, &read(&repo(&format!("tests/golden/ir/accept/{name}.json"))));
+        assert_eq!(emit(&ir), Err(EmitError::Declined("local functions")), "{name}");
+    }
 }

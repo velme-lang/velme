@@ -1,0 +1,5 @@
+[
+  {"inputs": {"numbers": []}},
+  {"inputs": {"numbers": [0, 1, 4, 7]}},
+  {"inputs": {"numbers": [9, 40]}}
+]

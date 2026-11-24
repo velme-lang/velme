@@ -10,7 +10,9 @@ use velme_builtins::BUILTINS_VERSION;
 use velme_builtins::limits::MAX_LIST_SIZE;
 use velme_diagnostics::render::{JsonDiagnostic, LineIndex, render_human};
 use velme_diagnostics::{Code, Diagnostic};
-use velme_ir::limits::{MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_NODES, MAX_TEXT_BYTES};
+use velme_ir::limits::{
+    MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_FN_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_NODES, MAX_TEXT_BYTES,
+};
 use velme_ir::{
     CallNode, CheckScope, Fingerprint, Goal, IR_VERSION, MAX_JSON_DEPTH, Node, Origin, Request, ValidIr, from_json_str,
     signature, validate,
@@ -1043,6 +1045,25 @@ fn flat_pipelines_do_not_nest() {
     );
 }
 
+/// P4e architect review 8, D-195: a `reduce`'s `init` is an operand, like its `list`, and runs before the node's
+/// frame is pushed, so a chain of `reduce`s through `init` is within the collection-nesting limit (§7, D-79).
+#[test]
+fn p4e_arch_8_reduce_init_does_not_nest() {
+    let program = program(LIMITS);
+    let mut body = r#"{"kind": "input", "name": "xs"}"#.to_owned();
+    for _ in 0..(MAX_COLLECTION_NESTING + 3) {
+        body = format!(
+            r#"{{"kind": "reduce", "list": {{"kind": "input", "name": "xs"}}, "init": {body},
+                "fn": {{"acc": "s", "param": "y", "body": {{"kind": "local", "name": "s"}}}}}}"#
+        );
+    }
+    accepts(
+        &program,
+        "Nested",
+        &limit_doc("Nested", json!({"t": "List", "of": {"t": "Number"}}), &body),
+    );
+}
+
 // ---- conditional calls (R-IR-29) ----
 
 const GATES: &str = "language: velme/0.3
@@ -1467,4 +1488,265 @@ fn a_misshapen_for_is_rejected_where_it_is() {
     let body = edit(each, "/body", json!({"kind": "local", "name": "c"}));
     let diags = run(&program, "Each", Origin::Complete, &body).expect_err("rejected");
     at_path(&diags[0], "/body/name");
+}
+
+// ---- local functions (R-IR-31–32) ----
+
+/// A `letfn` group of one function `name(k: Number) -> Number` with `body`, whose own body is `then`.
+fn group(name: &str, body: Value, then: Value) -> Value {
+    json!({"kind": "letfn",
+           "fns": [{"name": name, "params": [["k", {"t": "Number"}]], "output": {"t": "Number"}, "body": body}],
+           "body": then})
+}
+
+fn apply(name: &str, args: Vec<Value>) -> Value {
+    json!({"kind": "apply", "fn": name, "args": args})
+}
+
+fn local_k() -> Value {
+    json!({"kind": "local", "name": "k"})
+}
+
+/// `CountWays` with `body`.
+fn ways_with(body: Value) -> String {
+    edit(golden("count_ways"), "/body", body)
+}
+
+/// The one `VL0402` of `CountWays` with `body`, of the rule worded `rule`, at `path`.
+fn ways_rejects(body: Value, rule: &str, path: &str) {
+    let program = goals();
+    let diag = invalid(&program, "CountWays", &ways_with(body));
+    assert!(diag.message.contains(rule), "{diag:#?}");
+    at(&diag, path);
+}
+
+/// AC-IR-27: a `letfn` at the body's root with two mutually recursive functions validates, and a lambda applies one
+/// of them; a `letfn` anywhere else, an `apply` naming no function of the group, a function named like an input, a
+/// call binding or a built-in, and two functions of one name are `VL0402` (R-IR-31–32, R-IR-12). No operation
+/// catalog exists before P4k, so the operation name is covered by the built-in one until then.
+#[test]
+fn ac_ir_27_letfn_stands_at_the_root_and_its_names_are_its_own() {
+    let program = goals();
+    accepts(&program, "NameParity", &golden("name_parity").to_string());
+    let twice = json!({"kind": "binary", "op": "mul", "left": local_k(), "right": from_json_str::<Value>(NUMBER).expect("a node")});
+    let root = |name: &str| {
+        group(
+            name,
+            twice.clone(),
+            apply(name, vec![json!({"kind": "input", "name": "n"})]),
+        )
+    };
+    accepts(&program, "CountWays", &ways_with(root("twice")));
+    let elsewhere = "local functions (`letfn`) somewhere other than the root of the body";
+    // Under a binary, and inside a function's own body.
+    ways_rejects(
+        json!({"kind": "binary", "op": "add", "left": root("twice"), "right": from_json_str::<Value>(NUMBER).expect("a node")}),
+        elsewhere,
+        "/body/left",
+    );
+    let mut inner = root("twice");
+    inner["fns"][0]["params"][0][0] = json!("j");
+    inner["fns"][0]["body"] = json!({"kind": "local", "name": "j"});
+    ways_rejects(
+        group(
+            "outer",
+            inner,
+            apply("outer", vec![json!({"kind": "input", "name": "n"})]),
+        ),
+        elsewhere,
+        "/body/fns/0/body",
+    );
+    // No group, or a name the group doesn't have.
+    ways_rejects(
+        apply("ways", vec![json!({"kind": "input", "name": "n"})]),
+        "there's no local function called `ways` here",
+        "/body/fn",
+    );
+    ways_rejects(
+        group(
+            "twice",
+            twice.clone(),
+            apply("thrice", vec![json!({"kind": "input", "name": "n"})]),
+        ),
+        "there's no local function called `thrice` here",
+        "/body/body/fn",
+    );
+    // Named like an input or a built-in.
+    for (name, what) in [("n", "an input"), ("sum", "a built-in")] {
+        ways_rejects(
+            root(name),
+            &format!("the local function `{name}` has the name of {what}"),
+            "/body/fns/0/name",
+        );
+    }
+    // Named like a call binding.
+    let summary = edit(
+        golden("player_summary"),
+        "/body",
+        group(
+            "score",
+            twice.clone(),
+            apply("score", vec![json!({"kind": "local", "name": "rank"})]),
+        ),
+    );
+    let diag = invalid(&program, "BuildPlayerSummary", &summary);
+    assert!(
+        diag.message
+            .contains("the local function `score` has the name of a call's result"),
+        "{diag:#?}"
+    );
+    // Two of one name.
+    let mut two = root("twice");
+    let first = two["fns"][0].clone();
+    two["fns"].as_array_mut().expect("fns").push(first);
+    ways_rejects(two, "it has two local functions called `twice`", "/body/fns/1/name");
+}
+
+/// P4e architect review 5, D-195: a `letfn` holds at least one function; an empty group is `VL0402` at `fns`, and a
+/// zero-parameter function validates.
+#[test]
+fn p4e_arch_5_a_letfn_holds_at_least_one_function() {
+    ways_rejects(
+        json!({"kind": "letfn", "fns": [], "body": {"kind": "input", "name": "n"}}),
+        "it has a `letfn` with no functions",
+        "/body/fns",
+    );
+    let mut nullary = group(
+        "one",
+        from_json_str::<Value>(NUMBER).expect("a node"),
+        apply("one", vec![]),
+    );
+    nullary["fns"][0]["params"] = json!([]);
+    accepts(&goals(), "CountWays", &ways_with(nullary));
+}
+
+/// P4e architect review 6, D-195: a local function may not take the name of a record type or a domain (stage 2,
+/// `VL0402`), since the notation's annotations name both.
+#[test]
+fn p4e_arch_6_a_local_function_is_not_named_like_a_type() {
+    let program = program(
+        "language: velme/0.3
+
+type Risk = Text one of \"LOW\", \"HIGH\"
+
+type Coupon:
+    risk: Risk
+
+goal G(n: Number) -> Number:
+    plan: \"x\"
+",
+    );
+    let twice = json!({"kind": "binary", "op": "mul", "left": local_k(), "right": from_json_str::<Value>(NUMBER).expect("a node")});
+    let body = |name: &str| {
+        group(
+            name,
+            twice.clone(),
+            apply(name, vec![json!({"kind": "input", "name": "n"})]),
+        )
+    };
+    let text = |name: &str| {
+        document(
+            "G",
+            json!([["n", {"t": "Number"}]]),
+            json!({"t": "Number"}),
+            &body(name).to_string(),
+        )
+    };
+    accepts(&program, "G", &text("twice"));
+    for (name, what) in [("Coupon", "a record type"), ("Risk", "a domain type")] {
+        let diag = invalid(&program, "G", &text(name));
+        assert!(
+            diag.message
+                .contains(&format!("the local function `{name}` has the name of {what}")),
+            "{diag:#?}"
+        );
+        at(&diag, "/body/fns/0/name");
+    }
+}
+
+/// AC-IR-27: a function body nested 64 levels deep validates, and 65 is `VL0402` (R-IR-17, §7).
+#[test]
+fn ac_ir_27_a_function_body_nests_at_most_64_levels() {
+    let program = goals();
+    let nested = |levels: usize| {
+        (1..levels).fold(
+            local_k(),
+            |inner, _| json!({"kind": "unary", "op": "neg", "arg": inner}),
+        )
+    };
+    let body = |levels: usize| {
+        group(
+            "deep",
+            nested(levels),
+            apply("deep", vec![json!({"kind": "input", "name": "n"})]),
+        )
+    };
+    accepts(&program, "CountWays", &ways_with(body(MAX_FN_DEPTH)));
+    ways_rejects(
+        body(MAX_FN_DEPTH + 1),
+        "it nests a local function's body more than 64 deep",
+        &format!("/body/fns/0/body{}", "/arg".repeat(MAX_FN_DEPTH)),
+    );
+}
+
+/// R-IR-31–32: no name bound in the body reuses a function name of the group; `apply` takes one argument of its
+/// parameter's type per parameter, and a function's body is assignable to its output and sees only the inputs, the
+/// call bindings and its parameters.
+#[test]
+fn applies_and_function_bodies_are_typed_and_scoped() {
+    let n = || json!({"kind": "input", "name": "n"});
+    let one = || from_json_str::<Value>(NUMBER).expect("a node");
+    // A `let` or a parameter named like a function of the group.
+    ways_rejects(
+        group(
+            "twice",
+            local_k(),
+            json!({"kind": "let", "bind": [["twice", n()]], "body": apply("twice", vec![n()])}),
+        ),
+        "the name `twice` is already the name of a local function",
+        "/body/body/bind/0/0",
+    );
+    let mut param = group("twice", local_k(), apply("twice", vec![n()]));
+    param["fns"][0]["params"][0][0] = json!("twice");
+    param["fns"][0]["body"] = json!({"kind": "local", "name": "twice"});
+    ways_rejects(
+        param,
+        "the name `twice` is already the name of a local function",
+        "/body/fns/0/params/0/0",
+    );
+    ways_rejects(
+        group("twice", local_k(), apply("twice", vec![n(), one()])),
+        "the local function `twice` takes 1 inputs, not 2",
+        "/body/body",
+    );
+    ways_rejects(
+        group(
+            "twice",
+            local_k(),
+            apply(
+                "twice",
+                vec![json!({"kind": "literal", "type": {"t": "Text"}, "value": "x"})],
+            ),
+        ),
+        "input 0 of the local function `twice` is Text, but it takes Number",
+        "/body/body/args/0",
+    );
+    ways_rejects(
+        group(
+            "twice",
+            json!({"kind": "literal", "type": {"t": "Boolean"}, "value": true}),
+            apply("twice", vec![n()]),
+        ),
+        "the local function `twice` gives Boolean, but it says it gives Number",
+        "/body/fns/0/body",
+    );
+    // A function body can't read the name of the lambda it is applied from.
+    let map = json!({"kind": "builtin", "name": "sum", "args": [{"kind": "map",
+        "list": {"kind": "builtin", "name": "range", "args": [n()]},
+        "fn": {"param": "x", "body": apply("peek", vec![json!({"kind": "local", "name": "x"})])}}]});
+    ways_rejects(
+        group("peek", json!({"kind": "local", "name": "x"}), map),
+        "there's no name `x` here",
+        "/body/fns/0/body/name",
+    );
 }

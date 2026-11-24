@@ -1,0 +1,27 @@
+{
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "CountWays",
+  "types": {},
+  "domains": {},
+  "inputs": [["n", {"t": "Number"}]],
+  "output": {"t": "Number"},
+  "body": {
+    "kind": "letfn",
+    "fns": [
+      {"name": "ways", "params": [["k", {"t": "Number"}]], "output": {"t": "Number"},
+       "body": {"kind": "if",
+                "cond": {"kind": "binary", "op": "le", "left": {"kind": "local", "name": "k"},
+                         "right": {"kind": "literal", "type": {"t": "Number"}, "value": 1}},
+                "then": {"kind": "literal", "type": {"t": "Number"}, "value": 1},
+                "else": {"kind": "binary", "op": "add",
+                         "left": {"kind": "apply", "fn": "ways",
+                                  "args": [{"kind": "binary", "op": "sub", "left": {"kind": "local", "name": "k"},
+                                            "right": {"kind": "literal", "type": {"t": "Number"}, "value": 1}}]},
+                         "right": {"kind": "apply", "fn": "ways",
+                                   "args": [{"kind": "binary", "op": "sub", "left": {"kind": "local", "name": "k"},
+                                             "right": {"kind": "literal", "type": {"t": "Number"}, "value": 2}}]}}}}
+    ],
+    "body": {"kind": "apply", "fn": "ways", "args": [{"kind": "input", "name": "n"}]}
+  }
+}

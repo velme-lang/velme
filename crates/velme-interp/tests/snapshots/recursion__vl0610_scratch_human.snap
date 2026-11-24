@@ -1,0 +1,12 @@
+---
+source: crates/velme-interp/tests/recursion.rs
+expression: "render_human(&diagnostics, \"depth.velme\", Some(SOURCE), false)"
+---
+Error: `Depth`'s code nested too deeply: its lists inside lists needed more than 16 MiB of working space at once.  [VL0610]
+   ╭─[ depth.velme:1:1 ]
+   │
+ 1 │ ╭─▶ goal Depth(n: Number) -> Number:
+ 2 │ ├─▶     plan: "Something of n, recursively."
+   │ │                                              
+   │ ╰────────────────────────────────────────────── here
+───╯

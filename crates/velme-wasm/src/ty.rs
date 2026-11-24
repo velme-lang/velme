@@ -440,6 +440,8 @@ impl<'a> Typer<'a> {
                     Function::Range => Ty::List(Box::new(Ty::Number)),
                 }
             }
+            // Local recursion is the interpreter's until the emitter has frames for it (P4h).
+            Node::LetFn { .. } | Node::Apply { .. } => return Err(EmitError::Declined("local functions")),
             Node::Call(_) => return Err(untyped()),
         })
     }

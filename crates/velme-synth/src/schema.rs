@@ -167,12 +167,12 @@ fn summary() -> Vec<String> {
         .filter(|variant| !is_call(variant))
         .filter_map(|variant| {
             let kind = variant.pointer("/properties/kind/const")?.as_str()?;
-            let fields: Vec<&str> = variant
+            let fields: Vec<String> = variant
                 .get("properties")?
                 .as_object()?
-                .keys()
-                .map(String::as_str)
-                .filter(|name| *name != "kind")
+                .iter()
+                .filter(|(name, _)| *name != "kind")
+                .map(|(name, field)| field_shape(&schema, name, field))
                 .collect();
             let what = variant.get("description").and_then(Value::as_str).unwrap_or_default();
             Some(format!("- {kind} {{{}}}: {}", fields.join(", "), one_line(what)))
@@ -182,6 +182,25 @@ fn summary() -> Vec<String> {
         r#"- question {question}: ask only when the plan leaves open a choice that changes the result"#.to_owned(),
     );
     lines
+}
+
+/// A node field's name, followed by its items' own fields when it holds a list of objects other than nodes, as
+/// `letfn`'s `fns[{body, name, output, params}]`: so the line shows the whole shape (R-SYNTH-35).
+fn field_shape(schema: &Value, name: &str, field: &Value) -> String {
+    let inner = field
+        .pointer("/items/$ref")
+        .and_then(Value::as_str)
+        .and_then(|r| r.strip_prefix("#/$defs/"))
+        .filter(|def| *def != "Node")
+        .and_then(|def| schema.pointer(&format!("/$defs/{def}/properties")))
+        .and_then(Value::as_object);
+    match inner {
+        Some(fields) => format!(
+            "{name}[{{{}}}]",
+            fields.keys().map(String::as_str).collect::<Vec<_>>().join(", ")
+        ),
+        None => name.to_owned(),
+    }
 }
 
 /// `text` with every run of whitespace as one space.

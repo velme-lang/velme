@@ -2,9 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use velme_builtins::execution::Scratch;
+use velme_builtins::limits::{MAX_RECURSION_DEPTH, SCRATCH_STACK_BYTES};
 use velme_builtins::memory::charged_bytes;
 use velme_builtins::{Builtin, Function, Value, equals, sort_by_fuel, sort_order};
-use velme_ir::{BinaryOperator, Lambda, Node, RecordType, ReduceLambda, Trusted, Type, UnaryOperator};
+use velme_ir::{
+    BinaryOperator, ItemShape, Lambda, LocalFn, Node, RecordType, ReduceLambda, Trusted, Type, UnaryOperator,
+};
 
 use crate::{Budget, Error, Failure, Interrupt, Limits, POLL_FUEL, Spent};
 
@@ -53,6 +57,12 @@ pub struct Evaluator<'ir> {
     interrupt: Option<Interrupt>,
     /// The fuel at which the interrupt is looked at next.
     next_poll: u64,
+    /// The functions of the body's `letfn` group, once its root has been evaluated (`compiler/21` R-IR-31).
+    group: &'ir [LocalFn],
+    /// Frames of local recursion open now (`runtime/30` R-RUN-35); never charged memory (R-RUN-36).
+    depth: u64,
+    /// The frames collection nodes have open now (R-RUN-39).
+    scratch: Scratch,
 }
 
 type Eval = Result<Value, Failure>;
@@ -75,6 +85,9 @@ impl<'ir> Evaluator<'ir> {
             max_memory: budget.limits.memory,
             interrupt: budget.interrupt,
             next_poll: next_poll(budget.spent.fuel),
+            group: &[],
+            depth: 0,
+            scratch: Scratch::new(SCRATCH_STACK_BYTES),
         }
     }
 
@@ -115,6 +128,17 @@ impl<'ir> Evaluator<'ir> {
             fuel: self.fuel.min(self.max_fuel),
             memory: self.memory.min(self.max_memory),
         }
+    }
+
+    /// Pushes `bytes` on the scratch stack (`runtime/30` R-RUN-39): `VL0610` if the open frames would pass
+    /// `SCRATCH_STACK_BYTES`, and nothing is pushed. A `decode` pushes its lists through here as they open and grow.
+    pub fn push_scratch(&mut self, bytes: u64) -> Result<(), Failure> {
+        self.scratch.push(bytes).map_err(Failure::from)
+    }
+
+    /// Pops `bytes` pushed by [`Evaluator::push_scratch`].
+    pub fn pop_scratch(&mut self, bytes: u64) {
+        self.scratch.pop(bytes);
     }
 
     /// Charges `fuel` for work outside any expression — a membership walk's visits and closed-set scans (`runtime/30`
@@ -159,16 +183,7 @@ impl<'ir> Evaluator<'ir> {
         let scope = self.locals.len();
         let value = self.node(node, probe);
         self.locals.truncate(scope);
-        match value {
-            Ok(value) => {
-                probe.value(node, &value);
-                Ok(value)
-            }
-            Err(failure) => {
-                probe.failed(node, &failure);
-                Err(failure)
-            }
-        }
+        shown(node, value, probe)
     }
 
     fn charge(&mut self, fuel: u64) -> Result<(), Failure> {
@@ -249,7 +264,9 @@ impl<'ir> Evaluator<'ir> {
         }
     }
 
-    /// Each node costs one fuel unit before anything else (R-RUN-04).
+    /// Each node costs one fuel unit before anything else (R-RUN-04). Every kind's work is a method of its own, so
+    /// the frame each level of nesting adds to the Rust stack is that kind's alone, not the sum of all of them: an
+    /// unoptimized build keeps every arm's temporaries apart (R-RUN-25).
     fn node<P: Probe>(&mut self, node: &'ir Node, probe: &mut P) -> Eval {
         self.charge(1)?;
         match node {
@@ -257,119 +274,226 @@ impl<'ir> Evaluator<'ir> {
             Node::Literal { value, .. } => value.decoded().cloned().ok_or_else(internal),
             Node::Input { name } => lookup(&self.inputs, name),
             Node::Local { name } => lookup(&self.locals, name),
-            Node::Record { ty, fields } => {
-                let record = self.record(ty, fields, probe)?;
-                self.allocate_value(&record)?;
-                Ok(record)
-            }
-            Node::List { items, of } => {
-                let items = items
-                    .iter()
-                    .map(|item| self.probed(item, probe))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let list = Value::list_of(items, matches!(of, Type::Optional { .. }));
-                self.allocate_value(&list)?;
-                Ok(list)
-            }
-            Node::FieldGet { of, field } => match self.probed(of, probe)? {
-                Value::Record(record) => record.get(field).cloned().ok_or_else(internal),
-                _ => Err(internal()),
-            },
+            Node::Record { ty, fields } => self.record(ty, fields, probe),
+            Node::List { items, of } => self.list_node(items, of, probe),
+            Node::FieldGet { of, field } => self.field(of, field, probe),
             Node::BinaryOp { op, left, right } => self.binary(*op, left, right, probe),
-            Node::UnaryOp { op, arg } => {
-                let arg = self.probed(arg, probe)?;
-                match (op, arg) {
-                    (UnaryOperator::Neg, Value::Number(x)) => Ok(Value::Number(-x)),
-                    (UnaryOperator::Not, Value::Boolean(b)) => Ok(Value::Boolean(!b)),
-                    // The built-in's own unit is this node's (D-60).
-                    (UnaryOperator::IsEmpty, arg) => {
-                        let output = Function::IsEmpty.call(&[arg], self.left().saturating_add(1), self.memory_left());
-                        self.settle(output, 1)
-                    }
-                    _ => Err(internal()),
-                }
-            }
-            Node::Let { bind, body } => {
-                for (name, value) in bind {
-                    let value = self.probed(value, probe)?;
-                    self.locals.push((name, value));
-                }
-                self.probed(body, probe)
-            }
-            Node::Condition { cond, then, otherwise } => {
-                if truth(self.probed(cond, probe)?)? {
-                    self.probed(then, probe)
-                } else {
-                    self.probed(otherwise, probe)
-                }
-            }
-            // `default` only when it is needed, so a narrowed path never evaluates it (R-IR-05).
-            Node::Narrow { of, default } => match self.probed(of, probe)? {
-                Value::Nothing => self.probed(default, probe),
-                present => Ok(present),
-            },
-            Node::Map { list, func, items } => {
-                let list = self.list(list, probe)?;
-                let optional = items.optional().ok_or_else(internal)?;
-                let mut out = Vec::with_capacity(list.len());
-                for (i, element) in list.iter().enumerate() {
-                    out.push(self.visit(node, func, i, element, probe)?);
-                }
-                let list = Value::list_of(out, optional);
-                self.allocate_value(&list)?;
-                Ok(list)
-            }
-            Node::Filter { list, func } => {
-                let list = self.list(list, probe)?;
-                // Its items are the list's own, of the same type.
-                let optional = list.optional_items();
-                let mut out = Vec::new();
-                for (i, element) in list.iter().enumerate() {
-                    if truth(self.visit(node, func, i, element, probe)?)? {
-                        out.push(element.clone());
-                    }
-                }
-                let list = Value::list_of(out, optional);
-                self.allocate_value(&list)?;
-                Ok(list)
-            }
-            Node::Find { list, func } => {
-                let list = self.list(list, probe)?;
-                for (i, element) in list.iter().enumerate() {
-                    if truth(self.visit(node, func, i, element, probe)?)? {
-                        return Ok(element.clone());
-                    }
-                }
-                Ok(Value::Nothing)
-            }
-            // Short-circuit at the first element that decides the answer (D-58).
-            Node::All { list, func } | Node::Any { list, func } => {
-                let decides = matches!(node, Node::Any { .. });
-                let list = self.list(list, probe)?;
-                for (i, element) in list.iter().enumerate() {
-                    if truth(self.visit(node, func, i, element, probe)?)? == decides {
-                        return Ok(Value::Boolean(decides));
-                    }
-                }
-                Ok(Value::Boolean(!decides))
-            }
+            Node::UnaryOp { op, arg } => self.unary(*op, arg, probe),
+            Node::Let { bind, body } => self.let_in(bind, body, probe),
+            Node::Condition { cond, then, otherwise } => self.condition(cond, then, otherwise, probe),
+            Node::Narrow { of, default } => self.narrow(of, default, probe),
+            Node::Map { list, func, items } => self.map(node, list, func, items, probe),
+            Node::Filter { list, func } => self.filter(node, list, func, probe),
+            Node::Find { list, func } => self.find(node, list, func, probe),
+            Node::All { list, func } => self.all_any(node, list, func, false, probe),
+            Node::Any { list, func } => self.all_any(node, list, func, true, probe),
             Node::Reduce { list, init, func } => self.reduce(node, list, init, func, probe),
             Node::Sort { list, key, descending } => self.sort(node, list, key, *descending, probe),
-            Node::Builtin { name, args } => {
-                let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(internal)?;
-                let args = args
-                    .iter()
-                    .map(|arg| self.probed(arg, probe))
-                    .collect::<Result<Vec<_>, _>>()?;
-                // The catalog cost already counts this node's unit (D-52).
-                let output = function.call(&args, self.left().saturating_add(1), self.memory_left());
-                self.settle(output, 1)
-            }
+            Node::Builtin { name, args } => self.builtin(name, args, probe),
+            Node::LetFn { fns, body } => self.letfn(fns, body, probe),
+            Node::Apply { func, args } => self.apply(func, args, probe),
             Node::Call(_) => Err(internal()),
         }
     }
 
-    /// Fields in declaration order, not the order the node lists them in (R-RUN-02).
+    fn list_node<P: Probe>(&mut self, items: &'ir [Node], of: &Type, probe: &mut P) -> Eval {
+        let items = self.each(items, probe)?;
+        let list = Value::list_of(items, matches!(of, Type::Optional { .. }));
+        self.allocate_value(&list)?;
+        Ok(list)
+    }
+
+    fn field<P: Probe>(&mut self, of: &'ir Node, field: &str, probe: &mut P) -> Eval {
+        match self.probed(of, probe)? {
+            Value::Record(record) => record.get(field).cloned().ok_or_else(internal),
+            _ => Err(internal()),
+        }
+    }
+
+    fn unary<P: Probe>(&mut self, op: UnaryOperator, arg: &'ir Node, probe: &mut P) -> Eval {
+        let arg = self.probed(arg, probe)?;
+        match (op, arg) {
+            (UnaryOperator::Neg, Value::Number(x)) => Ok(Value::Number(-x)),
+            (UnaryOperator::Not, Value::Boolean(b)) => Ok(Value::Boolean(!b)),
+            // The built-in's own unit is this node's (D-60).
+            (UnaryOperator::IsEmpty, arg) => {
+                let output = Function::IsEmpty.call(&[arg], self.left().saturating_add(1), self.memory_left());
+                self.settle(output, 1)
+            }
+            _ => Err(internal()),
+        }
+    }
+
+    fn let_in<P: Probe>(&mut self, bind: &'ir [(String, Node)], body: &'ir Node, probe: &mut P) -> Eval {
+        for (name, value) in bind {
+            let value = self.probed(value, probe)?;
+            self.locals.push((name, value));
+        }
+        self.probed(body, probe)
+    }
+
+    fn condition<P: Probe>(&mut self, cond: &'ir Node, then: &'ir Node, otherwise: &'ir Node, probe: &mut P) -> Eval {
+        if truth(self.probed(cond, probe)?)? {
+            self.probed(then, probe)
+        } else {
+            self.probed(otherwise, probe)
+        }
+    }
+
+    /// `default` only when it is needed, so a narrowed path never evaluates it (R-IR-05).
+    fn narrow<P: Probe>(&mut self, of: &'ir Node, default: &'ir Node, probe: &mut P) -> Eval {
+        match self.probed(of, probe)? {
+            Value::Nothing => self.probed(default, probe),
+            present => Ok(present),
+        }
+    }
+
+    fn map<P: Probe>(
+        &mut self,
+        node: &'ir Node,
+        list: &'ir Node,
+        func: &'ir Lambda,
+        items: &ItemShape,
+        probe: &mut P,
+    ) -> Eval {
+        let list = self.list(list, probe)?;
+        self.framed(list.len(), |this| {
+            let optional = items.optional().ok_or_else(internal)?;
+            let mut out = Vec::with_capacity(list.len());
+            for (i, element) in list.iter().enumerate() {
+                out.push(this.visit(node, func, i, element, probe)?);
+            }
+            let list = Value::list_of(out, optional);
+            this.allocate_value(&list)?;
+            Ok(list)
+        })
+    }
+
+    fn filter<P: Probe>(&mut self, node: &'ir Node, list: &'ir Node, func: &'ir Lambda, probe: &mut P) -> Eval {
+        let list = self.list(list, probe)?;
+        self.framed(list.len(), |this| {
+            // Its items are the list's own, of the same type.
+            let optional = list.optional_items();
+            let mut out = Vec::new();
+            for (i, element) in list.iter().enumerate() {
+                if truth(this.visit(node, func, i, element, probe)?)? {
+                    out.push(element.clone());
+                }
+            }
+            let list = Value::list_of(out, optional);
+            this.allocate_value(&list)?;
+            Ok(list)
+        })
+    }
+
+    fn find<P: Probe>(&mut self, node: &'ir Node, list: &'ir Node, func: &'ir Lambda, probe: &mut P) -> Eval {
+        let list = self.list(list, probe)?;
+        self.framed(list.len(), |this| {
+            for (i, element) in list.iter().enumerate() {
+                if truth(this.visit(node, func, i, element, probe)?)? {
+                    return Ok(element.clone());
+                }
+            }
+            Ok(Value::Nothing)
+        })
+    }
+
+    /// `all` (`decides` false) or `any` (true): short-circuits at the first element that decides the answer (D-58).
+    fn all_any<P: Probe>(
+        &mut self,
+        node: &'ir Node,
+        list: &'ir Node,
+        func: &'ir Lambda,
+        decides: bool,
+        probe: &mut P,
+    ) -> Eval {
+        let list = self.list(list, probe)?;
+        self.framed(list.len(), |this| {
+            for (i, element) in list.iter().enumerate() {
+                if truth(this.visit(node, func, i, element, probe)?)? == decides {
+                    return Ok(Value::Boolean(decides));
+                }
+            }
+            Ok(Value::Boolean(!decides))
+        })
+    }
+
+    fn builtin<P: Probe>(&mut self, name: &str, args: &'ir [Node], probe: &mut P) -> Eval {
+        let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(internal)?;
+        let args = self.each(args, probe)?;
+        self.call(function, &args)
+    }
+
+    /// `function` on `args`: the catalog cost already counts the node's unit (D-52).
+    fn call(&mut self, function: Function, args: &[Value]) -> Eval {
+        let output = function.call(args, self.left().saturating_add(1), self.memory_left());
+        self.settle(output, 1)
+    }
+
+    /// The value of each of `nodes`, in order, stopping at the first failure (R-RUN-02). A plain loop, so evaluating
+    /// one adds no iterator adapters' frames to the Rust stack (R-RUN-25).
+    fn each<P: Probe>(&mut self, nodes: &'ir [Node], probe: &mut P) -> Result<Vec<Value>, Failure> {
+        let mut values = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            values.push(self.probed(node, probe)?);
+        }
+        Ok(values)
+    }
+
+    /// The body with the group's functions callable (`compiler/21` R-IR-31).
+    fn letfn<P: Probe>(&mut self, fns: &'ir [LocalFn], body: &'ir Node, probe: &mut P) -> Eval {
+        let outer = std::mem::replace(&mut self.group, fns);
+        let value = self.probed(body, probe);
+        self.group = outer;
+        value
+    }
+
+    /// `f` within a scratch-stack frame for a list of `items`, pushed once the node's entry fuel and all its operands
+    /// (`list`, and `reduce`'s `init`) are paid for and before any element is visited, and popped when it ends,
+    /// failing or not (`runtime/30` R-RUN-39, D-88 as amended by D-182 and D-195).
+    fn framed<T>(&mut self, items: usize, f: impl FnOnce(&mut Self) -> Result<T, Failure>) -> Result<T, Failure> {
+        let frame = Scratch::frame(items);
+        self.push_scratch(frame)?;
+        let out = f(self);
+        self.pop_scratch(frame);
+        out
+    }
+
+    /// `apply`: its unit is charged on entry like any node's, then the arguments left to right, then the depth
+    /// (`runtime/30` R-RUN-35).
+    fn apply<P: Probe>(&mut self, name: &str, args: &'ir [Node], probe: &mut P) -> Eval {
+        let group = self.group;
+        let function = group.iter().find(|f| f.name == name).ok_or_else(internal)?;
+        let args = self.each(args, probe)?;
+        self.enter(function, args, probe)
+    }
+
+    /// The body of `function` on `args`, one frame deeper: one past `max_recursion_depth` is `VL0610` and the body
+    /// never runs (R-RUN-35). The frame is charged no memory (R-RUN-36). The body sees the call bindings and its
+    /// parameters: names never repeat in scope (R-IR-12), so whatever the caller bound is never what the body reads.
+    fn enter<P: Probe>(&mut self, function: &'ir LocalFn, args: Vec<Value>, probe: &mut P) -> Eval {
+        if self.depth >= MAX_RECURSION_DEPTH {
+            return Err(Error::TooDeep {
+                max_depth: MAX_RECURSION_DEPTH,
+            }
+            .into());
+        }
+        if function.params.len() != args.len() {
+            return Err(internal());
+        }
+        self.depth += 1;
+        let scope = self.locals.len();
+        for ((param, _), value) in function.params.iter().zip(args) {
+            self.locals.push((param, value));
+        }
+        let value = self.probed(&function.body, probe);
+        self.locals.truncate(scope);
+        self.depth -= 1;
+        value
+    }
+
+    /// Fields in declaration order, not the order the node lists them in (R-RUN-02); the record is charged once
+    /// they are all evaluated (§7.1).
     fn record<P: Probe>(&mut self, ty: &str, fields: &'ir BTreeMap<String, Node>, probe: &mut P) -> Eval {
         let types = self.types;
         let declared = types.get(ty).ok_or_else(internal)?;
@@ -380,22 +504,28 @@ impl<'ir> Evaluator<'ir> {
             values.push((name.clone(), self.probed(field, probe)?));
             optional.push(matches!(field_type, Type::Optional { .. }));
         }
-        Ok(Value::record_of(ty, values, &optional))
+        let record = Value::record_of(ty, values, &optional);
+        self.allocate_value(&record)?;
+        Ok(record)
     }
 
+    /// Its operands evaluated here and combined by [`Evaluator::combine`], which holds what only the combining
+    /// needs, so the frame each operand's evaluation stands on stays small (R-RUN-25).
     fn binary<P: Probe>(&mut self, op: BinaryOperator, left: &'ir Node, right: &'ir Node, probe: &mut P) -> Eval {
         let left = self.probed(left, probe)?;
         if let BinaryOperator::And | BinaryOperator::Or = op {
-            let left = truth(left)?;
             // `and` stops at `false`, `or` at `true`.
-            let decided = if left == (op == BinaryOperator::Or) {
-                left
-            } else {
-                truth(self.probed(right, probe)?)?
-            };
-            return Ok(Value::Boolean(decided));
+            if truth(left)? == (op == BinaryOperator::Or) {
+                return Ok(Value::Boolean(op == BinaryOperator::Or));
+            }
+            return self.probed(right, probe);
         }
         let right = self.probed(right, probe)?;
+        self.combine(op, left, right)
+    }
+
+    /// `left op right`, both evaluated, for every operator but `and` and `or`.
+    fn combine(&mut self, op: BinaryOperator, left: Value, right: Value) -> Eval {
         if let BinaryOperator::Eq | BinaryOperator::Ne = op {
             // Metered as it compares, so it stops where the fuel runs out (D-83).
             let output = equals(&left, &right, self.left());
@@ -458,23 +588,27 @@ impl<'ir> Evaluator<'ir> {
         func: &'ir ReduceLambda,
         probe: &mut P,
     ) -> Eval {
-        // The list first, then `init` (R-RUN-02).
+        // The list first, then `init`, then its frame: the push comes after all its operands (R-RUN-02, R-RUN-39,
+        // D-195).
         let list = self.list(list, probe)?;
-        let mut acc = self.probed(init, probe)?;
-        for (i, element) in list.iter().enumerate() {
-            self.charge(1)?;
-            probe.element(node, i, element);
-            let scope = self.locals.len();
-            self.locals.push((&func.acc, acc));
-            self.locals.push((&func.param, element.clone()));
-            let next = self.probed(&func.body, probe);
-            self.locals.truncate(scope);
-            acc = next.map_err(|mut failure| {
-                failure.elements.push(i);
-                failure
-            })?;
-        }
-        Ok(acc)
+        let init = self.probed(init, probe)?;
+        self.framed(list.len(), |this| {
+            let mut acc = init;
+            for (i, element) in list.iter().enumerate() {
+                this.charge(1)?;
+                probe.element(node, i, element);
+                let scope = this.locals.len();
+                this.locals.push((&func.acc, acc));
+                this.locals.push((&func.param, element.clone()));
+                let next = this.probed(&func.body, probe);
+                this.locals.truncate(scope);
+                acc = next.map_err(|mut failure| {
+                    failure.elements.push(i);
+                    failure
+                })?;
+            }
+            Ok(acc)
+        })
     }
 
     /// Every key first, in list order, then a stable sort (R-BLT-11).
@@ -487,25 +621,27 @@ impl<'ir> Evaluator<'ir> {
         probe: &mut P,
     ) -> Eval {
         let list = self.list(list, probe)?;
-        let mut keys = Vec::with_capacity(list.len());
-        for (i, element) in list.iter().enumerate() {
-            // `visit` charges the key evaluation's unit.
-            match self.visit(node, key, i, element, probe)? {
-                Value::Number(k) => keys.push(k),
-                _ => return Err(internal()),
+        self.framed(list.len(), |this| {
+            let mut keys = Vec::with_capacity(list.len());
+            for (i, element) in list.iter().enumerate() {
+                // `visit` charges the key evaluation's unit.
+                match this.visit(node, key, i, element, probe)? {
+                    Value::Number(k) => keys.push(k),
+                    _ => return Err(internal()),
+                }
             }
-        }
-        let n = u64::try_from(list.len()).unwrap_or(u64::MAX);
-        // The sorted list is allocated before the rest of the fuel is charged (D-88), and both before the work.
-        let bytes = list.bytes();
-        self.allocate(bytes)?;
-        // The formula's own unit and one per key are already charged (D-52).
-        self.charge(sort_by_fuel(n).saturating_sub(1 + n))?;
-        let sorted = sort_order(&keys, descending)
-            .into_iter()
-            .map(|i| list.get(i).cloned().ok_or_else(internal))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Value::list_of(sorted, list.optional_items()))
+            let n = u64::try_from(list.len()).unwrap_or(u64::MAX);
+            // The sorted list is allocated before the rest of the fuel is charged (D-88), and both before the work.
+            let bytes = list.bytes();
+            this.allocate(bytes)?;
+            // The formula's own unit and one per key are already charged (D-52).
+            this.charge(sort_by_fuel(n).saturating_sub(1 + n))?;
+            let sorted = sort_order(&keys, descending)
+                .into_iter()
+                .map(|i| list.get(i).cloned().ok_or_else(internal))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Value::list_of(sorted, list.optional_items()))
+        })
     }
 }
 
@@ -528,6 +664,20 @@ fn lookup(scope: &[(&str, Value)], name: &str) -> Eval {
         .ok_or_else(internal)
 }
 
+/// `value`, the outcome of `node`, shown to `probe`.
+fn shown<P: Probe>(node: &Node, value: Eval, probe: &mut P) -> Eval {
+    match value {
+        Ok(value) => {
+            probe.value(node, &value);
+            Ok(value)
+        }
+        Err(failure) => {
+            probe.failed(node, &failure);
+            Err(failure)
+        }
+    }
+}
+
 fn truth(value: Value) -> Result<bool, Failure> {
     match value {
         Value::Boolean(b) => Ok(b),
@@ -544,7 +694,8 @@ mod tests {
     use super::{Evaluator, Limits};
 
     /// Whatever a failed evaluation brought into scope leaves with it, and what was bound before stays: the `let`
-    /// fails with `a` bound, the `map` inside its lambda with `x` bound.
+    /// fails with `a` bound, the `map` inside its lambda with `x` bound and its scratch frame pushed, and the local
+    /// function three frames deep (P4e architect review (b)).
     #[test]
     fn an_evaluator_is_reusable_after_a_failure() {
         let program =
@@ -568,7 +719,21 @@ mod tests {
             number("2"),
             div(r#"{"kind": "local", "name": "x"}"#)
         );
-        let irs: Vec<_> = [failing_let, failing_map]
+        // `f(k) = f(k - 1)` until it divides by zero at `k = 0`, three frames down and inside a `map`.
+        let failing_apply = format!(
+            r#"{{"kind": "letfn", "fns": [{{"name": "f", "params": [["k", {{"t": "Number"}}]], "output": {{"t": "Number"}},
+                "body": {{"kind": "if", "cond": {{"kind": "binary", "op": "eq", "left": {{"kind": "local", "name": "k"}}, "right": {zero}}},
+                          "then": {}, "else": {{"kind": "builtin", "name": "sum", "args": [{{"kind": "map",
+                              "list": {{"kind": "builtin", "name": "range", "args": [{one}]}},
+                              "fn": {{"param": "x", "body": {{"kind": "apply", "fn": "f", "args": [{{"kind": "binary",
+                                  "op": "sub", "left": {{"kind": "local", "name": "k"}}, "right": {one}}}]}}}}}}]}}}}}}],
+                "body": {{"kind": "apply", "fn": "f", "args": [{three}]}}}}"#,
+            div(&number("1")),
+            zero = number("0"),
+            one = number("1"),
+            three = number("3"),
+        );
+        let irs: Vec<_> = [failing_let, failing_map, failing_apply]
             .iter()
             .map(|body| {
                 let doc = format!(
@@ -583,6 +748,9 @@ mod tests {
         for ir in &irs {
             assert!(evaluator.eval(ir.body()).is_err());
             assert_eq!(evaluator.locals, [("before", Value::Boolean(true))]);
+            // The failed `map` popped its scratch frame (R-RUN-39), and no frame of recursion is left open.
+            assert_eq!(evaluator.scratch.open(), 0);
+            assert_eq!(evaluator.depth, 0);
         }
     }
 }

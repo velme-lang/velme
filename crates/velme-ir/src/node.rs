@@ -423,7 +423,7 @@ pub enum Node {
         /// The input's name.
         name: String,
     },
-    /// A call binding, `let` name or lambda parameter in scope.
+    /// A call binding, `let` name, lambda parameter or function parameter in scope.
     Local {
         /// The local's name.
         name: String,
@@ -568,6 +568,24 @@ pub enum Node {
         /// Positional arguments.
         args: Vec<Node>,
     },
+    /// Local functions that may call themselves and each other, then `body`; only at the body's root; each
+    /// `params` is `[[name, type], …]` (R-IR-31).
+    #[serde(rename = "letfn")]
+    LetFn {
+        /// One or more functions (D-195).
+        #[schemars(length(min = 1))]
+        fns: Vec<LocalFn>,
+        /// The result.
+        body: Box<Node>,
+    },
+    /// Calls a function of the `letfn` group, one argument per parameter (R-IR-32).
+    Apply {
+        /// The function.
+        #[serde(rename = "fn")]
+        func: String,
+        /// Positional arguments.
+        args: Vec<Node>,
+    },
     /// A child goal call; valid only in `calls` (§4, D-5).
     Call(Call),
 }
@@ -597,6 +615,8 @@ impl Node {
                 | Node::Any { list, func }
                 | Node::Sort { list, key: func, .. } => vec![list, &func.body],
                 Node::Reduce { list, init, func } => vec![list, init, &func.body],
+                Node::LetFn { fns, body } => fns.iter().map(|f| &f.body).chain([&**body]).collect(),
+                Node::Apply { args, .. } => args.iter().collect(),
                 Node::Call(call) => call.args.iter().collect(),
             };
             stack.extend(children.into_iter().rev());
@@ -640,6 +660,8 @@ impl Node {
             Node::All { .. } => "all",
             Node::Any { .. } => "any",
             Node::Builtin { .. } => "builtin",
+            Node::LetFn { .. } => "letfn",
+            Node::Apply { .. } => "apply",
             Node::Call(_) => "call",
         }
     }
@@ -744,6 +766,30 @@ pub struct Lambda {
     pub param: String,
     /// The body.
     pub body: Box<Node>,
+}
+
+/// A function of a `letfn` group (R-IR-31), only ever applied (R-IR-32). Its types are never a Domain (R-IR-25).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocalFn {
+    /// Unique in the group.
+    pub name: String,
+    /// `[name, type]` each, in order.
+    #[serde(deserialize_with = "body_params")]
+    #[schemars(with = "Vec<(String, BodyType)>")]
+    pub params: Vec<(String, Type)>,
+    /// The result type.
+    #[serde(deserialize_with = "body_type")]
+    #[schemars(with = "BodyType")]
+    pub output: Type,
+    /// Reads the parameters with `local`.
+    pub body: Node,
+}
+
+/// Reads `[name, type]` parameters whose types are body annotations (R-IR-25).
+fn body_params<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<(String, Type)>, D::Error> {
+    let params: Vec<(String, BodyType)> = Vec::deserialize(deserializer)?;
+    Ok(params.into_iter().map(|(name, ty)| (name, Type::from(ty))).collect())
 }
 
 /// The `fn` of a `reduce` node (R-IR-04).
@@ -997,6 +1043,10 @@ mod tests {
             format!(r#"{{"kind": "all", "list": {input}, "fn": {lambda}}}"#),
             format!(r#"{{"kind": "any", "list": {input}, "fn": {lambda}}}"#),
             r#"{"kind": "builtin", "name": "sum", "args": []}"#.to_owned(),
+            format!(
+                r#"{{"kind": "letfn", "fns": [{{"name": "f", "params": [["n", {{"t": "Number"}}]], "output": {{"t": "Number"}}, "body": {input}}}], "body": {input}}}"#
+            ),
+            format!(r#"{{"kind": "apply", "fn": "f", "args": [{input}]}}"#),
             r#"{"kind": "call", "binding": "b", "goal": "G", "goal_signature": "b3:00", "args": []}"#.to_owned(),
         ];
         let mut kinds = std::collections::BTreeSet::new();
@@ -1008,6 +1058,6 @@ mod tests {
             assert_eq!(tag.as_deref(), Some(node.kind()), "{json}");
             kinds.insert(node.kind());
         }
-        assert_eq!(kinds.len(), 20, "every variant is covered");
+        assert_eq!(kinds.len(), 22, "every variant is covered");
     }
 }

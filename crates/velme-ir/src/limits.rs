@@ -7,6 +7,9 @@ pub const MAX_NODES: usize = 10_000;
 /// Expression nesting depth: the root expression is at depth 1.
 pub const MAX_DEPTH: usize = 128;
 
+/// Nesting depth of one local function's body (`letfn`, R-IR-31): the body's root is at depth 1.
+pub const MAX_FN_DEPTH: usize = 64;
+
 /// Collection nodes (`map`, `filter`, `find`, `reduce`, `sort_by`, `all`, `any`) nested inside one another's lambdas;
 /// one in another's `list` position doesn't count (D-79).
 pub const MAX_COLLECTION_NESTING: usize = 4;

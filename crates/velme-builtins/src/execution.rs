@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use velme_diagnostics::{Code, Diagnostic, Span};
 
-use crate::limits::{MAX_FUEL, MAX_LIST_SIZE, MAX_MEMORY};
+use crate::limits::{MAX_FUEL, MAX_LIST_SIZE, MAX_MEMORY, MIB};
 
 /// What one goal invocation may spend (`runtime/30` §7, R-RUN-16): its `max_fuel` and `max_memory`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +23,56 @@ impl Limits {
         fuel: MAX_FUEL,
         memory: MAX_MEMORY,
     };
+}
+
+/// The bytes a scratch-stack frame takes before its items (`runtime/30` R-RUN-39).
+pub const SCRATCH_FRAME_BYTES: u64 = 64;
+
+/// The bytes a scratch-stack frame takes per item of the list it visits (R-RUN-39).
+pub const SCRATCH_ITEM_BYTES: u64 = 24;
+
+/// The scratch stack of one invocation (`runtime/30` R-RUN-39, D-182): the bytes of the frames open at once, within
+/// `SCRATCH_STACK_BYTES`. It is never memory (§7.1). A collection node pushes [`Scratch::frame`] of its list's length
+/// when it starts and pops it when it ends, failing or not; a list being decoded pushes [`SCRATCH_FRAME_BYTES`] at its
+/// `[` and pushes [`SCRATCH_ITEM_BYTES`] more per item appended, popping the total when it closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scratch {
+    open: u64,
+    max: u64,
+}
+
+impl Scratch {
+    /// An empty stack of `max` bytes.
+    pub const fn new(max: u64) -> Scratch {
+        Scratch { open: 0, max }
+    }
+
+    /// The frame of a collection node over a list of `items`: 64 + 24 × n bytes.
+    pub fn frame(items: usize) -> u64 {
+        let items = u64::try_from(items).unwrap_or(u64::MAX);
+        SCRATCH_FRAME_BYTES.saturating_add(SCRATCH_ITEM_BYTES.saturating_mul(items))
+    }
+
+    /// Opens `bytes` more, or fails with `VL0610` and opens nothing if the open frames would pass the budget.
+    pub fn push(&mut self, bytes: u64) -> Result<(), Error> {
+        match self.open.checked_add(bytes) {
+            Some(open) if open <= self.max => {
+                self.open = open;
+                Ok(())
+            }
+            _ => Err(Error::ScratchFull { max_bytes: self.max }),
+        }
+    }
+
+    /// Closes `bytes` that were pushed.
+    pub fn pop(&mut self, bytes: u64) {
+        self.open = self.open.saturating_sub(bytes);
+    }
+
+    /// The bytes open now.
+    pub fn open(&self) -> u64 {
+        self.open
+    }
 }
 
 /// What an invocation has spent so far, against its [`Limits`].
@@ -75,7 +125,23 @@ pub enum Error {
     },
     /// `VL0603`: the run was stopped from outside, by the wall-clock watchdog (D-10).
     Interrupted,
+    /// `VL0610`: an `apply` would open more frames of local recursion than `max_recursion_depth` (`runtime/30`
+    /// R-RUN-35).
+    TooDeep {
+        /// The limit it hit, in frames.
+        max_depth: u64,
+    },
+    /// `VL0610`: a collection node's scratch-stack push would take the open frames past `SCRATCH_STACK_BYTES`
+    /// (`runtime/30` R-RUN-39).
+    ScratchFull {
+        /// The limit it hit, in bytes.
+        max_bytes: u64,
+    },
 }
+
+/// The "at item i of a list" notes a failure's diagnostic shows, the innermost ones; one more note counts the lists
+/// that enclose them (D-196). Recursion through lambdas (D-182) can nest about a thousand.
+pub const MAX_ITEM_NOTES: usize = 8;
 
 /// A failed evaluation: the error, and where in the lists being visited it happened (`language/14` R-BLT-07).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +175,7 @@ impl Failure {
             Error::OutOfFuel { .. } => Code::BudgetExceeded,
             Error::OutOfMemory { .. } => Code::MemoryLimitExceeded,
             Error::Interrupted => Code::Timeout,
+            Error::TooDeep { .. } | Error::ScratchFull { .. } => Code::NestingTooDeep,
         }
     }
 
@@ -148,9 +215,61 @@ impl Failure {
             Error::Interrupted => {
                 Diagnostic::new(Code::Timeout, span, format!("`{goal}` ran too long and was stopped."))
             }
+            Error::TooDeep { max_depth } => Diagnostic::new(
+                Code::NestingTooDeep,
+                span,
+                format!("`{goal}`'s code called itself too deeply (more than {max_depth} levels)."),
+            ),
+            Error::ScratchFull { max_bytes } => Diagnostic::new(
+                Code::NestingTooDeep,
+                span,
+                format!(
+                    "`{goal}`'s code nested too deeply: its lists inside lists needed more than {} of working space \
+                     at once.",
+                    working_space(*max_bytes)
+                ),
+            ),
         };
-        self.elements.iter().rev().fold(diag, |diag, i| {
+        // The innermost `MAX_ITEM_NOTES`, outermost of them first, then how many lists enclose those (D-196).
+        let shown = self.elements.len().min(MAX_ITEM_NOTES);
+        let diag = self.elements.iter().take(shown).rev().fold(diag, |diag, i| {
             diag.with_note(format!("this happened at item {i} of a list (counting from 0)"))
-        })
+        });
+        match self.elements.len() - shown {
+            0 => diag,
+            1 => diag.with_note("and 1 more enclosing list"),
+            more => diag.with_note(format!("and {more} more enclosing lists")),
+        }
+    }
+}
+
+/// `bytes` of scratch stack in words: whole MiB as such, anything else in bytes.
+fn working_space(bytes: u64) -> String {
+    if bytes >= MIB && bytes.is_multiple_of(MIB) {
+        format!("{} MiB", bytes / MIB)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, Scratch};
+
+    /// R-RUN-39: frames may fill the budget exactly; a push past it fails and opens nothing, as a growth by one more
+    /// item does, and a pop gives the bytes back.
+    #[test]
+    fn the_scratch_stack_fills_exactly_and_a_push_past_it_opens_nothing() {
+        assert_eq!(Scratch::frame(0), 64);
+        assert_eq!(Scratch::frame(10_000), 64 + 24 * 10_000);
+        let mut stack = Scratch::new(2 * Scratch::frame(1));
+        assert_eq!(stack.push(Scratch::frame(1)), Ok(()));
+        assert_eq!(stack.push(Scratch::frame(0)), Ok(()));
+        assert_eq!(stack.push(24), Ok(()));
+        assert_eq!(stack.push(1), Err(Error::ScratchFull { max_bytes: 176 }));
+        assert_eq!(stack.open(), 176);
+        stack.pop(Scratch::frame(0) + 24);
+        assert_eq!(stack.open(), Scratch::frame(1));
+        assert_eq!(stack.push(u64::MAX), Err(Error::ScratchFull { max_bytes: 176 }));
     }
 }
