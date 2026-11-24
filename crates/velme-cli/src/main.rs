@@ -304,6 +304,7 @@ struct GoalResult {
     artifact: Option<LockedGoal>,
     /// The goals it called, in source order (R-CLI-27).
     calls: Vec<CallJson>,
+    stopped_by: Option<String>,
 }
 
 impl GoalResult {
@@ -320,6 +321,7 @@ impl GoalResult {
             trace: None,
             artifact: None,
             calls: Vec::new(),
+            stopped_by: None,
         }
     }
 
@@ -638,6 +640,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     let mut goal_result = GoalResult::new(goal, result);
     if let Some(executed) = &executed {
         goal_result.calls = executed.calls.iter().map(CallJson::of).collect();
+        goal_result.stopped_by = executed.stopped_by.as_ref().map(|stopped| stopped.0.clone());
     }
     if traced {
         goal_result.trace = executed.map(|executed| (executed, analyzed.path.clone()));
@@ -1154,6 +1157,9 @@ fn finish(analyzed: &Analyzed, outcome: &Outcome, cli: &Cli) -> u8 {
         let timings = TIMINGS.lock().unwrap_or_else(PoisonError::into_inner);
         let cache = WASM.get().map(|wasm| wasm.cache_counts());
         print_err(&timing_lines(&timings, cache));
+        for key in outcome.results.iter().filter_map(|result| result.stopped_by.as_deref()) {
+            print_err(&format!("run limit: {key}\n"));
+        }
     }
     exit
 }
@@ -1401,7 +1407,9 @@ fn code_exit(code: Code) -> u8 {
         | SynthesisBlocked
         | VerificationFailed => EXIT_BUILD_FAILED,
         CheckFailed | ExampleFailed | OutputOutsideDomain | BudgetExceeded | ArithmeticError | Timeout
-        | MemoryLimitExceeded | CallLimitExceeded | SizeLimitExceeded | CapabilityDenied => EXIT_EXECUTION_FAILED,
+        | MemoryLimitExceeded | CallLimitExceeded | SizeLimitExceeded | RunLimitExceeded | CapabilityDenied => {
+            EXIT_EXECUTION_FAILED
+        }
         InternalError => EXIT_INTERNAL,
         ArtifactUnavailable | LockStale | ArtifactCorrupt => EXIT_ARTIFACT,
         FileError | InvalidInput | GoalNotFound => EXIT_USAGE,

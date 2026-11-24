@@ -9,13 +9,12 @@ use std::time::Duration;
 
 use serde_json::json;
 use velme_builtins::execution::Limits;
-use velme_builtins::limits::MAX_GOAL_CALLS;
 use velme_builtins::{BUILTINS_VERSION, Number, Value};
 use velme_ir::{IR_VERSION, ValidIr};
 use velme_runtime::{Backend, Lock, Options, Registry, Store, Wasm, eval_leaf, run_goal};
 use velme_sema::hir::Goal;
 use velme_test_support::workload::{
-    FAN_FILE, assert_release, best_of, fan_ir, fan_out, fan_source, nested_reduce, paired_ratios,
+    FAN_CALLS, FAN_FILE, assert_release, best_of, fan_ir, fan_out, fan_source, nested_reduce, paired_ratios,
 };
 use velme_test_support::{goal_id, program, valid_ir};
 
@@ -102,12 +101,12 @@ fn ac_qa_07_scheduler_overhead_per_call_is_under_20_us() {
     });
     let (leaf, ir) = (&program.goals[id.0], valid_ir(&program, &fan_ir(&program, "Id")));
     let leaves = best_of(20, || {
-        for _ in 0..MAX_GOAL_CALLS {
+        for _ in 0..FAN_CALLS {
             let (value, _) = eval_leaf(&Backend::Interp, leaf, &ir, one(), Limits::SYSTEM, None);
             assert!(value.is_ok());
         }
     });
-    let calls = u32::try_from(MAX_GOAL_CALLS).expect("fits");
+    let calls = u32::try_from(FAN_CALLS).expect("fits");
     let per_call = tree.saturating_sub(leaves) / calls;
     println!("scheduler: {calls} calls {tree:.2?}, their leaves {leaves:.2?}, overhead per call {per_call:.2?}");
     assert!(per_call < Duration::from_micros(20), "{per_call:?}");

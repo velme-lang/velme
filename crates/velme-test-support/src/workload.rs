@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
 use velme_builtins::BUILTINS_VERSION;
-use velme_builtins::limits::MAX_GOAL_CALLS;
 use velme_check::calls;
 use velme_ir::IR_VERSION;
 use velme_sema::hir::Program;
@@ -148,9 +147,12 @@ pub fn nested_reduce(n: i64) -> Json {
 /// The file of the [`fan_out`] project.
 pub const FAN_FILE: &str = "fan.velme";
 
-/// `Fan` calls `Id` 127 times, so a run of it runs [`MAX_GOAL_CALLS`] goals, counting itself (D-131).
+/// Goals a run of `Fan` runs, counting itself: 0.2's `max_goal_calls`, the D-131 scheduler workload.
+pub const FAN_CALLS: u64 = 128;
+
+/// `Fan` calls `Id` 127 times, so a run of it runs [`FAN_CALLS`] goals, counting itself (D-131).
 pub fn fan_source() -> String {
-    let children = MAX_GOAL_CALLS - 1;
+    let children = FAN_CALLS - 1;
     let mut text = format!(
         "{HEADER}goal Id(x: Number) -> Number:\n    plan: \"Return x.\"\n\ngoal Fan(x: Number) -> Number:\n    call:\n"
     );

@@ -387,6 +387,169 @@ fn ac_cli_26_a_composite_run_has_one_result_with_its_calls_in_source_order() {
     assert!(parsed(&run)["results"][0].get("calls").is_none());
 }
 
+#[test]
+fn ac_run_26_stopped_run_has_no_calls_in_the_envelope_and_names_the_limit() {
+    use velme_test_support::goal_id;
+    use velme_test_support::ir_json::{input, local, number, numbers};
+
+    let dir = copy("add", "ac_run_26_stopped");
+    let source = "language: velme/0.3\n\ngoal Work(n: Number) -> Number:\n    plan: \"Return n.\"\n\ngoal Main(xs: List<Number>) -> List<Number>:\n    budget calls=3\n    call:\n        ys = for x in xs: Work(x)\n    plan: \"Return ys.\"\n";
+    let file = "limits.velme";
+    fs::write(dir.join(file), source).expect("source");
+    let program = program(source);
+    for (name, inputs, output, body) in [
+        ("Work", serde_json::json!([["n", number()]]), number(), input("n")),
+        ("Main", serde_json::json!([["xs", numbers()]]), numbers(), local("ys")),
+    ] {
+        let calls = velme_check::calls(&program, goal_id(&program, name)).expect("calls");
+        let ir = serde_json::json!({"ir_version": "0.3", "builtins_version": "0.3", "goal": name,
+            "types": {}, "domains": {}, "inputs": inputs, "output": output, "calls": calls, "body": body});
+        install(&dir, file, &program, &ir.to_string());
+    }
+    let args = ["trace", file, "--goal", "Main", "--arg", "xs=[1,2,3]", "--json"];
+    let run = velme(&dir, &args);
+    assert_eq!(run.code, 3, "{}", run.stderr);
+    let envelope = parsed(&run);
+    assert_eq!(codes(&envelope), ["VL0611"]);
+    assert!(envelope["results"][0].get("calls").is_none());
+    assert_eq!(envelope["results"][0]["trace"]["stopped"], true);
+    assert_eq!(envelope["results"][0]["trace"]["stopped_by"], "calls:Main");
+    assert_eq!(envelope["results"][0]["trace"]["goal"]["calls"], serde_json::json!([]));
+    let run = velme(&dir, &["trace", file, "--goal", "Main", "--arg", "xs=[1,2,3]", "-v"]);
+    assert_eq!(run.code, 3, "{}", run.stderr);
+    assert!(run.stderr.contains("calls:Main"), "{}", run.stderr);
+    let too_many = format!("xs=[{}]", vec!["1"; 10_001].join(","));
+    let run = velme(&dir, &["run", file, "--goal", "Main", "--arg", &too_many, "--json"]);
+    assert_eq!(codes(&parsed(&run)), ["VL0606"]);
+}
+
+// P4d2 review F6: every committed run fixture and example goal has an uncut, unstopped trace.
+#[test]
+fn ac_run_45_golden_traces_have_no_truncation_or_stop() {
+    use velme_sema::hir::{GoalId, Program, Type};
+    fn sample(program: &Program, ty: &Type) -> Value {
+        match ty {
+            Type::Number => serde_json::json!(1),
+            Type::Text => serde_json::json!("Lina"),
+            Type::Boolean => serde_json::json!(true),
+            Type::Nothing | Type::Optional(_) => Value::Null,
+            Type::List(_) => serde_json::json!([]),
+            Type::Record(id) => Value::Object(
+                program.types[id.0]
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.clone(), sample(program, &field.ty)))
+                    .collect(),
+            ),
+            Type::Domain(_, base) => sample(program, base),
+            Type::Error => panic!("checked type"),
+        }
+    }
+    fn assert_uncut(value: &Value, context: &str) {
+        match value {
+            Value::Object(fields) => {
+                assert!(
+                    !fields.contains_key("truncated") && !fields.contains_key("stopped"),
+                    "{context}: {value}"
+                );
+                for child in fields.values() {
+                    assert_uncut(child, context);
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    assert_uncut(child, context);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut files = Vec::new();
+    for root in ["tests/fixtures/run", "examples"] {
+        for entry in fs::read_dir(repo(root)).expect("corpus directory") {
+            let dir = entry.expect("entry").path();
+            if !dir.is_dir() {
+                continue;
+            }
+            for file in fs::read_dir(&dir).expect("project directory") {
+                let file = file.expect("entry").path();
+                if file.extension().is_some_and(|ext| ext == "velme") {
+                    files.push(file);
+                }
+            }
+        }
+    }
+    files.sort();
+    assert!(files.len() >= 17, "the golden corpus must be present");
+    let mut goals = 0;
+    for file in files {
+        let source = fs::read_to_string(&file).expect("source");
+        let checked = program(&source);
+        let dir = file.parent().expect("project directory");
+        let name = file.file_name().expect("file name").to_str().expect("UTF-8");
+        for (index, goal) in checked.goals.iter().enumerate() {
+            let cases = velme_test_support::example_cases(&checked, &source, GoalId(index));
+            let args: Vec<Vec<Value>> = if cases.is_empty() {
+                vec![goal.params.iter().map(|param| sample(&checked, &param.ty)).collect()]
+            } else {
+                cases
+                    .into_iter()
+                    .map(|(inputs, _)| {
+                        inputs
+                            .iter()
+                            .map(|v| serde_json::from_str(&velme_ir::encode_value(v).expect("encodes")).expect("JSON"))
+                            .collect()
+                    })
+                    .collect()
+            };
+            for inputs in args {
+                let mut command = vec![
+                    "trace".to_owned(),
+                    name.to_owned(),
+                    "--goal".to_owned(),
+                    goal.name.clone(),
+                    "--json".to_owned(),
+                ];
+                for (param, value) in goal.params.iter().zip(inputs) {
+                    command.extend(["--arg".to_owned(), format!("{}={value}", param.name)]);
+                }
+                let words: Vec<&str> = command.iter().map(String::as_str).collect();
+                let run = velme(dir, &words);
+                let envelope = parsed(&run);
+                let trace = &envelope["results"][0]["trace"];
+                assert!(
+                    trace.is_object(),
+                    "{}: {}: {} {}",
+                    file.display(),
+                    goal.name,
+                    run.stdout,
+                    run.stderr
+                );
+                assert_uncut(trace, &format!("{}: {}", file.display(), goal.name));
+                goals += 1;
+            }
+        }
+    }
+    // An ordinary golden goal with a larger valid input catches accidental reductions to the value budget.
+    let long_name = format!("name=\"{}\"", "a".repeat(2048));
+    let run = velme(
+        &repo("tests/fixtures/run/hello"),
+        &[
+            "trace",
+            "hello.velme",
+            "--goal",
+            "SayHello",
+            "--arg",
+            &long_name,
+            "--json",
+        ],
+    );
+    let envelope = parsed(&run);
+    assert!(envelope["results"][0]["trace"].is_object(), "{}", run.stdout);
+    assert_uncut(&envelope["results"][0]["trace"], "hello long input");
+    assert!(goals >= 17, "the golden goals must be exercised");
+}
+
 // ---- input limits (AC-SEC-08) ----
 
 /// Input JSON above 16 MiB, or nested deeper than 128, is `VL0902` before it is decoded (AC-SEC-08, R-CLI-07, T-9).

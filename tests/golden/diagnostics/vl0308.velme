@@ -2,5 +2,5 @@
 language: velme/0.3
 
 goal Double(x: Number) -> Number:
-    budget calls=999
+    budget calls=10001
     plan: "Double x."

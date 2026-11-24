@@ -38,12 +38,12 @@ input_file: tests/golden/sema/reject/budgets.velme
       "code": "VL0308",
       "file": "budgets.velme",
       "labels": [],
-      "message": "`budget` can only make limits smaller — `calls` can be at most `128`.",
+      "message": "`budget` can only make limits smaller — `calls` can be at most `10000`.",
       "notes": [],
       "severity": "error",
       "span": {
         "column": 31,
-        "end": 287,
+        "end": 289,
         "line": 9,
         "start": 278
       }
@@ -56,10 +56,10 @@ input_file: tests/golden/sema/reject/budgets.velme
       "notes": [],
       "severity": "error",
       "span": {
-        "column": 41,
-        "end": 299,
+        "column": 43,
+        "end": 301,
         "line": 9,
-        "start": 288
+        "start": 290
       }
     },
     {
@@ -70,10 +70,10 @@ input_file: tests/golden/sema/reject/budgets.velme
       "notes": [],
       "severity": "error",
       "span": {
-        "column": 53,
-        "end": 307,
+        "column": 55,
+        "end": 309,
         "line": 9,
-        "start": 300
+        "start": 302
       }
     },
     {
@@ -85,10 +85,10 @@ input_file: tests/golden/sema/reject/budgets.velme
       "notes": [],
       "severity": "error",
       "span": {
-        "column": 61,
-        "end": 312,
+        "column": 63,
+        "end": 314,
         "line": 9,
-        "start": 308
+        "start": 310
       }
     },
     {
@@ -100,9 +100,9 @@ input_file: tests/golden/sema/reject/budgets.velme
       "severity": "error",
       "span": {
         "column": 12,
-        "end": 389,
+        "end": 391,
         "line": 13,
-        "start": 382
+        "start": 384
       }
     },
     {
@@ -114,9 +114,9 @@ input_file: tests/golden/sema/reject/budgets.velme
       "severity": "error",
       "span": {
         "column": 20,
-        "end": 398,
+        "end": 400,
         "line": 13,
-        "start": 390
+        "start": 392
       }
     },
     {
@@ -128,9 +128,9 @@ input_file: tests/golden/sema/reject/budgets.velme
       "severity": "error",
       "span": {
         "column": 29,
-        "end": 408,
+        "end": 410,
         "line": 13,
-        "start": 399
+        "start": 401
       }
     },
     {
@@ -142,9 +142,9 @@ input_file: tests/golden/sema/reject/budgets.velme
       "severity": "error",
       "span": {
         "column": 39,
-        "end": 418,
+        "end": 420,
         "line": 13,
-        "start": 409
+        "start": 411
       }
     },
     {
@@ -156,9 +156,9 @@ input_file: tests/golden/sema/reject/budgets.velme
       "severity": "error",
       "span": {
         "column": 12,
-        "end": 500,
+        "end": 502,
         "line": 17,
-        "start": 490
+        "start": 492
       }
     },
     {
@@ -171,9 +171,9 @@ input_file: tests/golden/sema/reject/budgets.velme
       "severity": "error",
       "span": {
         "column": 23,
-        "end": 513,
+        "end": 515,
         "line": 17,
-        "start": 501
+        "start": 503
       }
     },
     {
@@ -184,9 +184,9 @@ input_file: tests/golden/sema/reject/budgets.velme
         {
           "span": {
             "column": 12,
-            "end": 586,
+            "end": 588,
             "line": 21,
-            "start": 579
+            "start": 581
           },
           "text": "the limit set here"
         }
@@ -198,9 +198,9 @@ input_file: tests/golden/sema/reject/budgets.velme
       "severity": "error",
       "span": {
         "column": 6,
-        "end": 545,
+        "end": 547,
         "line": 20,
-        "start": 542
+        "start": 544
       }
     },
     {
@@ -211,9 +211,9 @@ input_file: tests/golden/sema/reject/budgets.velme
         {
           "span": {
             "column": 12,
-            "end": 721,
+            "end": 723,
             "line": 28,
-            "start": 714
+            "start": 716
           },
           "text": "the limit set here"
         }
@@ -225,9 +225,9 @@ input_file: tests/golden/sema/reject/budgets.velme
       "severity": "error",
       "span": {
         "column": 6,
-        "end": 680,
+        "end": 682,
         "line": 27,
-        "start": 676
+        "start": 678
       }
     }
   ],

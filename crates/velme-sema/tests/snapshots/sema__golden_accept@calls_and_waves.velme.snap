@@ -166,7 +166,7 @@ input_file: tests/golden/sema/accept/calls_and_waves.velme
       "budget": {
         "max_fuel": 10000000,
         "max_memory": 67108864,
-        "max_goal_calls": 128,
+        "max_goal_calls": 10000,
         "max_call_depth": 32
       },
       "bindings": [],
@@ -197,7 +197,7 @@ input_file: tests/golden/sema/accept/calls_and_waves.velme
       "budget": {
         "max_fuel": 10000000,
         "max_memory": 67108864,
-        "max_goal_calls": 128,
+        "max_goal_calls": 10000,
         "max_call_depth": 32
       },
       "bindings": [],
@@ -228,7 +228,7 @@ input_file: tests/golden/sema/accept/calls_and_waves.velme
       "budget": {
         "max_fuel": 10000000,
         "max_memory": 67108864,
-        "max_goal_calls": 128,
+        "max_goal_calls": 10000,
         "max_call_depth": 32
       },
       "bindings": [],
@@ -265,7 +265,7 @@ input_file: tests/golden/sema/accept/calls_and_waves.velme
       "budget": {
         "max_fuel": 10000000,
         "max_memory": 67108864,
-        "max_goal_calls": 128,
+        "max_goal_calls": 10000,
         "max_call_depth": 32
       },
       "bindings": [],
@@ -302,7 +302,7 @@ input_file: tests/golden/sema/accept/calls_and_waves.velme
       "budget": {
         "max_fuel": 10000000,
         "max_memory": 67108864,
-        "max_goal_calls": 128,
+        "max_goal_calls": 10000,
         "max_call_depth": 32
       },
       "bindings": [],
@@ -335,7 +335,7 @@ input_file: tests/golden/sema/accept/calls_and_waves.velme
       "budget": {
         "max_fuel": 10000000,
         "max_memory": 67108864,
-        "max_goal_calls": 128,
+        "max_goal_calls": 10000,
         "max_call_depth": 32
       },
       "bindings": [
@@ -628,7 +628,7 @@ input_file: tests/golden/sema/accept/calls_and_waves.velme
       "budget": {
         "max_fuel": 10000000,
         "max_memory": 67108864,
-        "max_goal_calls": 128,
+        "max_goal_calls": 10000,
         "max_call_depth": 32
       },
       "bindings": [],
@@ -809,7 +809,7 @@ input_file: tests/golden/sema/accept/calls_and_waves.velme
       "budget": {
         "max_fuel": 10000000,
         "max_memory": 67108864,
-        "max_goal_calls": 128,
+        "max_goal_calls": 10000,
         "max_call_depth": 32
       },
       "bindings": [],
@@ -838,7 +838,7 @@ input_file: tests/golden/sema/accept/calls_and_waves.velme
       "budget": {
         "max_fuel": 10000000,
         "max_memory": 67108864,
-        "max_goal_calls": 128,
+        "max_goal_calls": 10000,
         "max_call_depth": 32
       },
       "bindings": [],
@@ -867,7 +867,7 @@ input_file: tests/golden/sema/accept/calls_and_waves.velme
       "budget": {
         "max_fuel": 10000000,
         "max_memory": 67108864,
-        "max_goal_calls": 128,
+        "max_goal_calls": 10000,
         "max_call_depth": 2
       },
       "bindings": [

@@ -85,4 +85,4 @@ FindBadge(Player(name: "Lina", score: 820)) == "Silver"
   input: {"player":{"name":"Lina","score":820}}  expected: "Silver"
 ```
 
-Budget: fuel 10000000, memory 67108864 bytes, 128 goal calls, depth 32, lists of at most 10000 items, output of at most 1048576 bytes
+Budget: fuel 10000000, memory 67108864 bytes, 10000 goal calls, depth 32, lists of at most 10000 items, output of at most 1048576 bytes

@@ -2,6 +2,7 @@
 //! and never by completion time. Everything in it but the `*_us` timing fields is the same for every `--jobs` and every
 //! run (R-RUN-12); comparisons ignore those.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use serde::Serialize;
 use serde::ser::{Error as _, SerializeMap, SerializeSeq as _, Serializer};
 use serde_json::Value as Json;
 use velme_builtins::Value;
+use velme_builtins::limits::MAX_TRACE_VALUE_BYTES;
 use velme_ir::{display_value, encode_value};
 
 use crate::sched::{CallRun, CallStatus, CheckRun, GateRun, GoalRun};
@@ -52,8 +54,8 @@ impl Serialize for OrderedValue<'_> {
 
 /// The run's trace as a serializable tree (`velme trace --json`, `tooling/40` §3.2): `version`, `file`
 /// (project-relative, R-CLI-19), `reproducible` (D-10) and the root `goal` event, with its `call` events nested in
-/// source order. Only the `start_us`, `end_us` and `duration_us` fields differ between runs. A value past
-/// `max_output_bytes` is left out and `"truncated": true` stands in its place (R-RUN-20).
+/// source order. Timing fields and `stopped_by` can differ between runs. Oversized values and values past the trace
+/// value budget are left out and `"truncated": true` stands in their place (R-RUN-20).
 #[derive(Debug, Clone, Copy)]
 pub struct Trace<'a> {
     run: &'a GoalRun,
@@ -64,6 +66,11 @@ impl Trace<'_> {
     /// The trace as a `serde_json::Value`, whose object keys are sorted: for looking at, not for output.
     pub fn to_json(&self) -> Json {
         serde_json::to_value(self).unwrap_or(Json::Null)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn goal_json_with_limit(&self, limit: u64) -> Json {
+        serde_json::to_value(GoalEvent(self.run, &ValueBudget::new(limit))).unwrap_or(Json::Null)
     }
 }
 
@@ -97,7 +104,12 @@ impl Serialize for Trace<'_> {
         map.serialize_entry("version", &TRACE_VERSION)?;
         map.serialize_entry("file", self.file)?;
         map.serialize_entry("reproducible", &self.run.reproducible())?;
-        map.serialize_entry("goal", &GoalEvent(self.run))?;
+        if let Some(stopped) = &self.run.stopped_by {
+            map.serialize_entry("stopped", &true)?;
+            map.serialize_entry("stopped_by", &stopped.0)?;
+        }
+        let budget = ValueBudget::new(MAX_TRACE_VALUE_BYTES);
+        map.serialize_entry("goal", &GoalEvent(self.run, &budget))?;
         map.end()
     }
 }
@@ -107,10 +119,40 @@ fn micros(d: Duration) -> u64 {
     u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
 }
 
-/// The `value` entry of an event, or `truncated` if the value is past `max_output_bytes` (R-RUN-20): never a `null`,
-/// which is what `nothing` is.
-fn entry<M: SerializeMap>(map: &mut M, value: &Value) -> Result<(), M::Error> {
-    if encode_value(value).is_ok() {
+/// The shared budget for value entries, which become `truncated` when oversized or past the budget (R-RUN-20): never
+/// `null`, which is what `nothing` is.
+struct ValueBudget {
+    remaining: Cell<u64>,
+    cut: Cell<bool>,
+}
+
+impl ValueBudget {
+    fn new(bytes: u64) -> Self {
+        Self {
+            remaining: Cell::new(bytes),
+            cut: Cell::new(false),
+        }
+    }
+
+    fn keep(&self, value: &Value) -> bool {
+        if self.cut.get() {
+            return false;
+        }
+        let Ok(encoded) = encode_value(value) else {
+            return false;
+        };
+        let size = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
+        if size > self.remaining.get() {
+            self.cut.set(true);
+            return false;
+        }
+        self.remaining.set(self.remaining.get() - size);
+        true
+    }
+}
+
+fn entry<M: SerializeMap>(map: &mut M, value: &Value, budget: &ValueBudget) -> Result<(), M::Error> {
+    if budget.keep(value) {
         map.serialize_entry("value", &OrderedValue(value))
     } else {
         map.serialize_entry("truncated", &true)
@@ -118,7 +160,7 @@ fn entry<M: SerializeMap>(map: &mut M, value: &Value) -> Result<(), M::Error> {
 }
 
 /// A value in a list of an event, with its name if it has one.
-struct Slot<'a>(Option<&'a str>, &'a Value);
+struct Slot<'a>(Option<&'a str>, &'a Value, &'a ValueBudget);
 
 impl Serialize for Slot<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -126,33 +168,34 @@ impl Serialize for Slot<'_> {
         if let Some(name) = self.0 {
             map.serialize_entry("name", name)?;
         }
-        entry(&mut map, self.1)?;
+        entry(&mut map, self.1, self.2)?;
         map.end()
     }
 }
 
 /// A serializable view of one event of the trace.
 enum Event<'a> {
-    Call(&'a CallRun),
-    Check(&'a CheckRun),
+    Call(&'a CallRun, &'a ValueBudget),
+    Check(&'a CheckRun, &'a ValueBudget),
     Slot(Slot<'a>),
 }
 
 impl Serialize for Event<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Event::Call(call) => call_event(call, serializer),
-            Event::Check(check) => check_event(check, serializer),
+            Event::Call(call, budget) => call_event(call, budget, serializer),
+            Event::Check(check, budget) => check_event(check, budget, serializer),
             Event::Slot(slot) => slot.serialize(serializer),
         }
     }
 }
 
-struct GoalEvent<'a>(&'a GoalRun);
+struct GoalEvent<'a>(&'a GoalRun, &'a ValueBudget);
 
 impl Serialize for GoalEvent<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let run = self.0;
+        let budget = self.1;
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("goal", &run.goal)?;
         map.serialize_entry("artifact", &run.artifact.map(|a| a.to_string()))?;
@@ -160,13 +203,13 @@ impl Serialize for GoalEvent<'_> {
         let inputs: Vec<Event<'_>> = run
             .inputs
             .iter()
-            .map(|(name, value)| Event::Slot(Slot(Some(name), value)))
+            .map(|(name, value)| Event::Slot(Slot(Some(name), value, budget)))
             .collect();
         map.serialize_entry("inputs", &inputs)?;
         match &run.outcome {
             Ok(value) => {
                 map.serialize_entry("outcome", "ok")?;
-                entry(&mut map, value)?;
+                entry(&mut map, value, budget)?;
             }
             Err(failed) => {
                 map.serialize_entry("outcome", "failed")?;
@@ -187,14 +230,14 @@ impl Serialize for GoalEvent<'_> {
         map.serialize_entry("start_us", &micros(run.timing.start))?;
         map.serialize_entry("end_us", &micros(run.timing.end))?;
         map.serialize_entry("duration_us", &micros(run.timing.end.saturating_sub(run.timing.start)))?;
-        let calls: Vec<Event<'_>> = run.calls.iter().map(Event::Call).collect();
+        let calls: Vec<Event<'_>> = run.calls.iter().map(|call| Event::Call(call, budget)).collect();
         map.serialize_entry("calls", &calls)?;
         // 0.3's optional `gates[]`, present when a conditional block was evaluated (R-RUN-29, D-189).
         if !run.gates.is_empty() {
             let gates: Vec<GateEvent<'_>> = run.gates.iter().map(GateEvent).collect();
             map.serialize_entry("gates", &gates)?;
         }
-        let checks: Vec<Event<'_>> = run.checks.iter().map(Event::Check).collect();
+        let checks: Vec<Event<'_>> = run.checks.iter().map(|check| Event::Check(check, budget)).collect();
         map.serialize_entry("checks", &checks)?;
         map.end()
     }
@@ -251,7 +294,7 @@ struct Failure<'a> {
     path: &'a [String],
 }
 
-fn call_event<S: Serializer>(call: &CallRun, serializer: S) -> Result<S::Ok, S::Error> {
+fn call_event<S: Serializer>(call: &CallRun, budget: &ValueBudget, serializer: S) -> Result<S::Ok, S::Error> {
     let mut map = serializer.serialize_map(None)?;
     map.serialize_entry("binding", &call.binding)?;
     map.serialize_entry("goal", &call.callee)?;
@@ -259,19 +302,23 @@ fn call_event<S: Serializer>(call: &CallRun, serializer: S) -> Result<S::Ok, S::
     if let Some(index) = call.index {
         map.serialize_entry("index", &index)?;
     }
-    let args: Vec<Event<'_>> = call.args.iter().map(|arg| Event::Slot(Slot(None, arg))).collect();
+    let args: Vec<Event<'_>> = call
+        .args
+        .iter()
+        .map(|arg| Event::Slot(Slot(None, arg, budget)))
+        .collect();
     map.serialize_entry("args", &args)?;
     map.serialize_entry("outcome", status(call.status()))?;
     if let Some(run) = &call.run {
         if let Ok(value) = &run.outcome {
-            entry(&mut map, value)?;
+            entry(&mut map, value, budget)?;
         }
-        map.serialize_entry("run", &GoalEvent(run))?;
+        map.serialize_entry("run", &GoalEvent(run, budget))?;
     }
     map.end()
 }
 
-fn check_event<S: Serializer>(check: &CheckRun, serializer: S) -> Result<S::Ok, S::Error> {
+fn check_event<S: Serializer>(check: &CheckRun, budget: &ValueBudget, serializer: S) -> Result<S::Ok, S::Error> {
     let mut map = serializer.serialize_map(None)?;
     map.serialize_entry("text", &check.text)?;
     map.serialize_entry(
@@ -282,7 +329,11 @@ fn check_event<S: Serializer>(check: &CheckRun, serializer: S) -> Result<S::Ok, 
         },
     )?;
     map.serialize_entry("passed", &check.passed)?;
-    let values: Vec<Part<'_>> = check.values.iter().map(|p| Part(&p.text, p.value.as_ref())).collect();
+    let values: Vec<Part<'_>> = check
+        .values
+        .iter()
+        .map(|p| Part(&p.text, p.value.as_ref(), budget))
+        .collect();
     map.serialize_entry("values", &values)?;
     map.end()
 }
@@ -294,14 +345,14 @@ struct Span {
 }
 
 /// A path or helper call of a failed check and its value, if it was evaluated.
-struct Part<'a>(&'a str, Option<&'a Value>);
+struct Part<'a>(&'a str, Option<&'a Value>, &'a ValueBudget);
 
 impl Serialize for Part<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("text", self.0)?;
         if let Some(value) = self.1 {
-            entry(&mut map, value)?;
+            entry(&mut map, value, self.2)?;
         }
         map.end()
     }
@@ -397,5 +448,132 @@ fn goal_text(run: &GoalRun, depth: usize, out: &mut String) {
             first.code.as_str(),
             failed.path().join(" › ")
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GoalEvent, Part, Slot, ValueBudget};
+    use crate::sched::{CallRun, GoalRun, Timing};
+    use serde_json::json;
+    use velme_builtins::Value;
+    use velme_sema::hir::GoalKind;
+
+    #[test]
+    fn value_budget_cuts_the_first_overflow_and_all_later_slots() {
+        let budget = ValueBudget::new(5);
+        let small = Value::text("a");
+        let empty = Value::text("");
+        assert_eq!(
+            serde_json::to_value(Slot(None, &small, &budget)).ok(),
+            Some(json!({"value": "a"}))
+        );
+        assert_eq!(
+            serde_json::to_value(Part("check", Some(&empty), &budget)).ok(),
+            Some(json!({"text": "check", "value": ""}))
+        );
+        assert_eq!(
+            serde_json::to_value(Slot(None, &empty, &budget)).ok(),
+            Some(json!({"truncated": true}))
+        );
+        assert_eq!(
+            serde_json::to_value(Part("later", Some(&empty), &budget)).ok(),
+            Some(json!({"text": "later", "truncated": true}))
+        );
+    }
+
+    #[test]
+    fn iterations_consume_value_budget_in_trace_order() {
+        let value = Value::text("x");
+        let child = GoalRun {
+            goal: "Child".into(),
+            artifact: None,
+            kind: GoalKind::Leaf,
+            inputs: vec![("x".into(), value.clone())],
+            calls: vec![],
+            gates: vec![],
+            checks: vec![],
+            bindings: vec![],
+            fuel: 0,
+            memory: 0,
+            outcome: Ok(value.clone()),
+            timing: Timing::default(),
+            stopped_by: None,
+        };
+        let mut root = child.clone();
+        root.inputs.clear();
+        root.calls = (0..2)
+            .map(|index| CallRun {
+                binding: "xs".into(),
+                callee: "Child".into(),
+                wave: 1,
+                index: Some(index),
+                args: vec![value.clone()],
+                run: Some(child.clone()),
+            })
+            .collect();
+        let budget = ValueBudget::new(9);
+        let trace = serde_json::to_value(GoalEvent(&root, &budget)).unwrap_or_default();
+        assert_eq!(trace["value"], "x");
+        assert_eq!(trace["calls"][0]["args"][0]["value"], "x");
+        assert_eq!(trace["calls"][0]["value"], "x");
+        assert_eq!(trace["calls"][0]["run"]["inputs"][0]["truncated"], true);
+        assert_eq!(trace["calls"][1]["args"][0]["truncated"], true);
+        assert_eq!(root.outcome, Ok(value));
+    }
+
+    #[test]
+    fn ac_run_45_three_hundred_large_arguments_cut_in_iteration_order() {
+        let text = Value::text(&"x".repeat(1024 * 1024 - 2));
+        let child = GoalRun {
+            goal: "Child".into(),
+            artifact: None,
+            kind: GoalKind::Leaf,
+            inputs: vec![("x".into(), text.clone())],
+            calls: vec![],
+            gates: vec![],
+            checks: vec![],
+            bindings: vec![],
+            fuel: 0,
+            memory: 0,
+            outcome: Ok(Value::Nothing),
+            timing: Timing::default(),
+            stopped_by: None,
+        };
+        let mut root = child.clone();
+        root.inputs.clear();
+        root.calls = (0..300)
+            .map(|index| CallRun {
+                binding: "xs".into(),
+                callee: "Child".into(),
+                wave: 1,
+                index: Some(index),
+                args: vec![text.clone()],
+                run: Some(child.clone()),
+            })
+            .collect();
+        // AC-RUN-45: exercise the actual 256 MiB budget, including child inputs and outputs in render order.
+        let trace = serde_json::to_value(GoalEvent(
+            &root,
+            &ValueBudget::new(velme_builtins::limits::MAX_TRACE_VALUE_BYTES),
+        ))
+        .unwrap_or_default();
+        let calls = trace["calls"].as_array().expect("calls");
+        let slots: Vec<_> = calls
+            .iter()
+            .flat_map(|call| [&call["args"][0], &call["run"]["inputs"][0]])
+            .collect();
+        let first_cut = slots
+            .iter()
+            .position(|slot| slot.get("truncated").is_some())
+            .expect("cut");
+        assert!((200..300).contains(&first_cut), "first cut: {first_cut}");
+        assert!(slots[..first_cut].iter().all(|slot| slot.get("value").is_some()));
+        assert!(
+            slots[first_cut..]
+                .iter()
+                .all(|slot| slot["truncated"] == true && slot.get("value").is_none())
+        );
+        assert_eq!(root.outcome, Ok(Value::Nothing));
     }
 }

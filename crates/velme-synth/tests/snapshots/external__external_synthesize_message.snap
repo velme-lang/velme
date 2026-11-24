@@ -7,7 +7,7 @@ expression: "serde_json::to_string_pretty(&shown).expect(\"prints\")"
   "budget": {
     "max_call_depth": 32,
     "max_fuel": 10000000,
-    "max_goal_calls": 128,
+    "max_goal_calls": 10000,
     "max_list_size": 10000,
     "max_memory": 67108864,
     "max_output_bytes": 1048576

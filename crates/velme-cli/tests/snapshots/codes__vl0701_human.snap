@@ -11,5 +11,5 @@ Error: The built version of `Add` is missing — run `velme build`.  [VL0701]
     │ │                                    
     │ ╰──────────────────────────────────── here
     │     
-    │     Note: there is no file for artifact b3:3f85332dba2aecf032e291e4a3cb7bcc2bc73cc60a941a0142b832285148336e
+    │     Note: there is no file for artifact b3:4e820129233c221a48e80ff3be52282e207054f8797db3801db08b16902fea09
 ────╯

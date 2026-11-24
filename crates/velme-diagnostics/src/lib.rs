@@ -91,6 +91,7 @@ codes! {
     CallLimitExceeded = "VL0605", Error;
     SizeLimitExceeded = "VL0606", Error;
     InternalError = "VL0607", Error;
+    RunLimitExceeded = "VL0611", Error;
     ArtifactUnavailable = "VL0701", Error;
     LockStale = "VL0702", Error;
     ArtifactCorrupt = "VL0703", Error;

@@ -5,14 +5,14 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::runtime::Builder;
 use tokio::task::JoinSet;
 use velme_builtins::Value;
-use velme_builtins::limits::MAX_WALL_CLOCK_MS;
+use velme_builtins::limits::{MAX_GOAL_CALLS, MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES, MAX_WALL_CLOCK_MS};
 use velme_check::{Membership, Outside, Part, Refused};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_interp::{Budget, Error, Failure, Interrupt, Limits, Spent};
@@ -38,7 +38,7 @@ pub struct Options {
     pub jobs: usize,
     /// The watchdog's clock, injectable so tests need no real time (`runtime/30` R-RUN-24, R-QA-02).
     pub clock: Arc<dyn Clock>,
-    /// How long the whole run may take by that clock before the watchdog stops it with `VL0603`: `max_wall_clock`, 60 s
+    /// How long the whole run may take by that clock before the watchdog stops it with `VL0603`: `max_wall_clock`, 300 s
     /// (D-51). Only a safety net: the deterministic limits stop a run long before.
     pub max_wall_clock: Duration,
     /// The calendar clock for the time of each synth-log line (`compiler/22` R-SYNTH-23), injectable so tests read the
@@ -47,6 +47,12 @@ pub struct Options {
     /// What evaluates leaf goal bodies (`--backend`, `runtime/31` R-SBX-02): the interpreter unless `run`, `test` or
     /// `trace` asks otherwise, since build verification is the interpreter's (R-SBX-17).
     pub backend: Backend,
+    #[cfg(test)]
+    pub(crate) test_limits: (u64, u64),
+    #[cfg(test)]
+    pub(crate) test_fuel_clock: Option<Arc<AtomicU64>>,
+    #[cfg(test)]
+    pub(crate) test_delay_mid: u64,
 }
 
 impl Default for Options {
@@ -58,6 +64,12 @@ impl Default for Options {
             max_wall_clock: Duration::from_millis(MAX_WALL_CLOCK_MS),
             wall_clock: Arc::new(SystemWallClock),
             backend: Backend::Interp,
+            #[cfg(test)]
+            test_limits: (MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES),
+            #[cfg(test)]
+            test_fuel_clock: None,
+            #[cfg(test)]
+            test_delay_mid: 0,
         }
     }
 }
@@ -335,7 +347,20 @@ pub struct GoalRun {
     pub outcome: Result<Value, Failed>,
     /// When it ran.
     pub timing: Timing,
+    /// The first run limit crossed, if the whole run stopped (a timing-dependent field).
+    pub stopped_by: Option<StoppedBy>,
 }
+
+/// A timing-dependent stop key, excluded from comparisons.
+#[derive(Debug, Clone)]
+pub struct StoppedBy(pub String);
+
+impl PartialEq for StoppedBy {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for StoppedBy {}
 
 impl GoalRun {
     /// A run of `goal` that has not got anywhere: an internal error until something else is known.
@@ -353,6 +378,7 @@ impl GoalRun {
             memory: 0,
             outcome: Err(Failed::internal(goal)),
             timing: Timing::default(),
+            stopped_by: None,
         }
     }
 
@@ -397,6 +423,81 @@ struct Shared {
     backend: Backend,
     /// The program's domains, for the requested goal's input walk and every output walk (`runtime/30` R-RUN-26–28).
     membership: Arc<Membership>,
+    meter: Mutex<RunMeter>,
+    #[cfg(test)]
+    test_delay_mid: u64,
+}
+
+struct RunMeter {
+    calls: u64,
+    fuel: u64,
+    output: u64,
+    stopped_by: Option<String>,
+    fuel_limit: u64,
+    output_limit: u64,
+    #[cfg(test)]
+    test_fuel_clock: Option<Arc<AtomicU64>>,
+}
+
+impl Default for RunMeter {
+    fn default() -> Self {
+        Self {
+            calls: 0,
+            fuel: 0,
+            output: 0,
+            stopped_by: None,
+            fuel_limit: MAX_RUN_FUEL,
+            output_limit: MAX_RUN_OUTPUT_BYTES,
+            #[cfg(test)]
+            test_fuel_clock: None,
+        }
+    }
+}
+
+struct Subtree {
+    calls: AtomicU64,
+    limit: u64,
+    key: String,
+}
+
+impl RunMeter {
+    fn start(&mut self, subtrees: &[Arc<Subtree>]) -> bool {
+        if self.stopped_by.is_some() {
+            return false;
+        }
+        if self.calls >= MAX_GOAL_CALLS {
+            self.stopped_by = Some("max_goal_calls".into());
+            return false;
+        }
+        for subtree in subtrees {
+            if subtree.calls.load(Ordering::Relaxed) >= subtree.limit {
+                self.stopped_by = Some(subtree.key.clone());
+                return false;
+            }
+        }
+        self.calls += 1;
+        for subtree in subtrees {
+            subtree.calls.fetch_add(1, Ordering::Relaxed);
+        }
+        true
+    }
+
+    fn finish(&mut self, run: &GoalRun, output_bytes: Option<u64>) {
+        self.fuel = self.fuel.saturating_add(run.fuel);
+        #[cfg(test)]
+        if let Some(clock) = &self.test_fuel_clock {
+            clock.fetch_add(run.fuel, Ordering::Relaxed);
+        }
+        if self.fuel > self.fuel_limit && self.stopped_by.is_none() {
+            self.stopped_by = Some("max_run_fuel".into());
+        }
+        if let Some(bytes) = output_bytes {
+            self.output = self.output.saturating_add(bytes);
+            if self.output > self.output_limit && self.stopped_by.is_none() {
+                self.stopped_by = Some("max_run_output_bytes".into());
+            }
+        }
+    }
 }
 
 /// Runs the goal `goal` of `program`, whose source is `source`, on `inputs`, with every locked artifact it needs in
@@ -459,6 +560,14 @@ fn run_goal_with(
         let kind = program.goals.get(goal.0).map_or(GoalKind::Leaf, |g| g.kind);
         return (GoalRun::unstarted(name, kind), 0);
     };
+    let meter = RunMeter::default();
+    #[cfg(test)]
+    let meter = RunMeter {
+        fuel_limit: options.test_limits.0,
+        output_limit: options.test_limits.1,
+        test_fuel_clock: options.test_fuel_clock.clone(),
+        ..meter
+    };
     let shared = Arc::new(Shared {
         program: program.clone(),
         source: source.to_owned(),
@@ -470,9 +579,56 @@ fn run_goal_with(
         unchecked: unchecked.then_some(goal),
         backend: options.backend.clone(),
         membership: Arc::new(membership),
+        meter: Mutex::new(meter),
+        #[cfg(test)]
+        test_delay_mid: options.test_delay_mid,
     });
-    let run = runtime.block_on(invocation(Arc::clone(&shared), goal, inputs, true));
+    let mut run = runtime.block_on(invocation(Arc::clone(&shared), goal, inputs, true, Vec::new()));
+    let stopped = shared
+        .meter
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .stopped_by
+        .clone();
+    if let Some(key) = stopped {
+        run.calls.clear();
+        run.checks.clear();
+        run.bindings.clear();
+        run.stopped_by = Some(StoppedBy(key));
+        let span = program
+            .goals
+            .get(goal.0)
+            .map_or_else(Span::default, |target| target.span);
+        let calls = grouped(MAX_GOAL_CALLS);
+        let fuel = if MAX_RUN_FUEL.is_multiple_of(1_000_000_000) {
+            format!("{} × 10⁹", MAX_RUN_FUEL / 1_000_000_000)
+        } else {
+            grouped(MAX_RUN_FUEL)
+        };
+        let output = if MAX_RUN_OUTPUT_BYTES.is_multiple_of(velme_builtins::limits::MIB) {
+            format!("{} MiB", MAX_RUN_OUTPUT_BYTES / velme_builtins::limits::MIB)
+        } else {
+            format!("{} bytes", grouped(MAX_RUN_OUTPUT_BYTES))
+        };
+        let diagnostic = Diagnostic::new(Code::RunLimitExceeded, span,
+            "This run went past a whole-run limit and was stopped.")
+            .with_help(format!("The limits are `max_goal_calls` = {calls} invocations, `max_run_fuel` = {fuel} steps, `max_run_output_bytes` = {output} of results, and the project's `read_max_ops`, `fetch_max_ops`, `write_max_files` and `write_max_bytes`, or a goal's `budget calls=`; the four run counters can be raised in `[effects.limits]` up to their ceilings, and a goal's `budget calls=` up to the system cap."));
+        run.outcome = Err(Failed::new(&run.goal, vec![diagnostic]));
+    }
     (run, shared.peak.load(Ordering::SeqCst))
+}
+
+/// Render a limit in human-readable groups without rounding it.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut result = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            result.push(' ');
+        }
+        result.push(digit);
+    }
+    result
 }
 
 impl Shared {
@@ -530,11 +686,54 @@ fn invocation(
     goal: GoalId,
     inputs: Vec<Value>,
     entry: bool,
+    mut subtrees: Vec<Arc<Subtree>>,
 ) -> Pin<Box<dyn Future<Output = GoalRun> + Send>> {
-    Box::pin(invoke(shared, goal, inputs, entry))
+    Box::pin(async move {
+        let Some(target) = shared.program.goals.get(goal.0) else {
+            return GoalRun::unstarted("", GoalKind::Leaf);
+        };
+        if target.budget.max_goal_calls < MAX_GOAL_CALLS {
+            subtrees.push(Arc::new(Subtree {
+                calls: AtomicU64::new(0),
+                limit: target.budget.max_goal_calls,
+                key: format!("calls:{}", target.name),
+            }));
+        }
+        let started = shared.meter.lock().unwrap_or_else(|e| e.into_inner()).start(&subtrees);
+        if !started {
+            return GoalRun::unstarted(&target.name, target.kind);
+        }
+        #[cfg(test)]
+        if shared.test_delay_mid > 0
+            && target.name == "Mid"
+            && inputs.first() == Some(&Value::from(velme_builtins::Number::from(2_i64)))
+        {
+            let delay = shared.test_delay_mid;
+            let _ = tokio::task::spawn_blocking(move || std::thread::sleep(Duration::from_millis(delay))).await;
+        }
+        let run = invoke(Arc::clone(&shared), goal, inputs, entry, subtrees).await;
+        let output_bytes = run
+            .outcome
+            .as_ref()
+            .ok()
+            .and_then(|value| velme_ir::encode_value(value).ok())
+            .map(|json| json.len() as u64);
+        shared
+            .meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .finish(&run, output_bytes);
+        run
+    })
 }
 
-async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bool) -> GoalRun {
+async fn invoke(
+    shared: Arc<Shared>,
+    goal: GoalId,
+    inputs: Vec<Value>,
+    entry: bool,
+    subtrees: Vec<Arc<Subtree>>,
+) -> GoalRun {
     let started = shared.origin.elapsed();
     let Some(target) = shared.program.goals.get(goal.0) else {
         return GoalRun::unstarted("", GoalKind::Leaf);
@@ -687,8 +886,8 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
                 if let Some(call) = record(&records, i, index).and_then(|r| run.calls.get_mut(r)) {
                     call.args.clone_from(&args);
                 }
-                let (shared, callee) = (Arc::clone(&shared), binding.callee);
-                children.spawn(async move { (i, index, invocation(shared, callee, args, false).await) });
+                let (shared, callee, subtrees) = (Arc::clone(&shared), binding.callee, subtrees.clone());
+                children.spawn(async move { (i, index, invocation(shared, callee, args, false, subtrees).await) });
             }
             // Every call of the wave runs to completion, whatever the others do (D-9); they finish in any order.
             let mut done = Vec::new();
@@ -698,6 +897,17 @@ async fn invoke(shared: Arc<Shared>, goal: GoalId, inputs: Vec<Value>, entry: bo
                     Ok(child) => done.push(child),
                     Err(_) => lost = true,
                 }
+            }
+            // P4d2 review F1: a stopped wave must not assemble or open any later work.
+            if shared
+                .meter
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stopped_by
+                .is_some()
+            {
+                let failed = Failed::internal(name);
+                return fail(&shared, run, started, failed);
             }
             done.sort_by_key(|(i, index, _)| (*i, *index));
             for (i, index, child) in done {
@@ -1020,4 +1230,346 @@ fn record(records: &[(usize, usize)], i: usize, index: Option<usize>) -> Option<
     let &(first, count) = records.get(i)?;
     let k = index.unwrap_or(0);
     (k < count).then_some(first + k)
+}
+
+#[cfg(test)]
+mod run_limit_tests {
+    #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
+    use super::*;
+    use crate::{Lock, Store, Wasm};
+    use serde_json::{Value as Json, json};
+    use std::fs;
+    use velme_builtins::limits::FUEL_PER_MS;
+    use velme_builtins::{BUILTINS_VERSION, Number};
+    use velme_check::calls;
+    use velme_ir::IR_VERSION;
+    use velme_test_support::ir_json::{binary, input, literal, local, number, numbers};
+    use velme_test_support::{goal_id, install, program};
+
+    const SOURCE: &str = "language: velme/0.3\n\ngoal Work(n: Number) -> Number:\n    plan: \"Divide 100 by n.\"\n\ngoal Main(xs: List<Number>) -> List<Number>:\n    call:\n        ys = for x in xs: Work(x)\n    plan: \"Return ys.\"\n\ngoal Small(text: Text) -> Number:\n    plan: \"Return one.\"\n\ngoal TraceMany(text: Text, xs: List<Number>) -> Number:\n    call:\n        ys = for x in xs: Small(text)\n    plan: \"Return one.\"\n\ngoal ReturnText(text: Text) -> Text:\n    plan: \"Return text.\"\n\ngoal BigOutputs(text: Text, xs: List<Number>) -> Number:\n    call:\n        ys = for x in xs: ReturnText(text)\n    plan: \"Return one.\"\n\ngoal Mid(n: Number, xs: List<Number>) -> List<Number>:\n    call:\n        ys = for x in xs: Work(x)\n    plan: \"Return ys.\"\n\ngoal Total(xss: List<List<Number>>) -> Number:\n    plan: \"Return one.\"\n\ngoal GateRoot(n: Number, xs: List<Number>) -> Number:\n    call:\n        when n > 0:\n            ys = for x in xs: Mid(x, xs)\n        otherwise:\n            ys = for x in xs: Mid(x, xs)\n        z = Total(ys)\n    plan: \"Return z.\"\n";
+    const FILE: &str = "limits.velme";
+
+    fn fixture(name: &str) -> (Program, Registry) {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp/run-limits")
+            .join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("project directory");
+        let program = program(SOURCE);
+        for (name, inputs, output, body) in [
+            (
+                "Work",
+                json!([["n", number()]]),
+                number(),
+                binary("div", literal(100), input("n")),
+            ),
+            ("Main", json!([["xs", numbers()]]), numbers(), local("ys")),
+            (
+                "Mid",
+                json!([["n", number()], ["xs", numbers()]]),
+                numbers(),
+                local("ys"),
+            ),
+            (
+                "Total",
+                json!([["xss", {"t":"List", "of": numbers()}]]),
+                number(),
+                literal(1),
+            ),
+            (
+                "GateRoot",
+                json!([["n", number()], ["xs", numbers()]]),
+                number(),
+                local("z"),
+            ),
+            ("Small", json!([["text", {"t":"Text"}]]), number(), literal(1)),
+            (
+                "TraceMany",
+                json!([["text", {"t":"Text"}], ["xs", numbers()]]),
+                number(),
+                literal(1),
+            ),
+            (
+                "ReturnText",
+                json!([["text", {"t":"Text"}]]),
+                json!({"t":"Text"}),
+                input("text"),
+            ),
+            (
+                "BigOutputs",
+                json!([["text", {"t":"Text"}], ["xs", numbers()]]),
+                number(),
+                literal(1),
+            ),
+        ] {
+            let calls = calls(&program, goal_id(&program, name)).expect("calls");
+            let ir = json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": name,
+                "types": {}, "domains": {}, "inputs": inputs, "output": output, "calls": calls, "body": body});
+            install(&dir, FILE, &program, &ir.to_string());
+        }
+        let id = goal_id(&program, "Main");
+        let lock = Lock::read(&dir).expect("lock").expect("a lock");
+        let registry = Registry::load(&program, id, FILE, &lock, &Store::new(&dir)).expect("registry");
+        (program, registry)
+    }
+
+    fn run_fixture(program: &Program, registry: &Registry, options: Options, values: &[i64]) -> GoalRun {
+        let values = Value::list(values.iter().map(|n| Value::from(Number::from(*n))).collect());
+        run_goal(
+            program,
+            goal_id(program, "Main"),
+            SOURCE,
+            registry,
+            vec![values],
+            options,
+        )
+    }
+
+    fn without_time(value: &Json) -> Json {
+        match value {
+            Json::Object(fields) => Json::Object(
+                fields
+                    .iter()
+                    .filter(|(k, _)| !k.ends_with("_us") && *k != "stopped_by")
+                    .map(|(k, v)| (k.clone(), without_time(v)))
+                    .collect(),
+            ),
+            Json::Array(items) => Json::Array(items.iter().map(without_time).collect()),
+            other => other.clone(),
+        }
+    }
+
+    #[test]
+    fn ac_run_26_caps_are_strict_and_no_invocation_starts_after_a_stop() {
+        let mut meter = RunMeter {
+            fuel_limit: 10,
+            output_limit: 2,
+            ..RunMeter::default()
+        };
+        assert!(meter.start(&[]));
+        let mut run = GoalRun::unstarted("Work", GoalKind::Leaf);
+        run.fuel = 10;
+        run.outcome = Ok(Value::from(Number::from(1_i64)));
+        meter.finish(&run, Some(1));
+        assert!(meter.stopped_by.is_none());
+        assert!(meter.start(&[]));
+        run.fuel = 1;
+        meter.finish(&run, Some(1));
+        assert_eq!(meter.stopped_by.as_deref(), Some("max_run_fuel"));
+        assert!(!meter.start(&[]));
+        assert_eq!(meter.calls, 2);
+        meter.finish(&run, Some(1));
+        assert_eq!(meter.stopped_by.as_deref(), Some("max_run_fuel"));
+    }
+
+    #[test]
+    fn ac_run_26_fuel_stop_outranks_failure_across_jobs_and_backends() {
+        let (program, registry) = fixture("fuel");
+        let wasm = Arc::new(Wasm::new(None));
+        let mut expected = None;
+        for backend in [Backend::Interp, Backend::Wasm(Arc::clone(&wasm)), Backend::Auto(wasm)] {
+            for jobs in [1, 8] {
+                let options = Options {
+                    backend: backend.clone(),
+                    jobs,
+                    test_limits: (1, u64::MAX),
+                    ..Options::default()
+                };
+                let run = run_fixture(&program, &registry, options, &[0, 1, 2, 3, 4, 5]);
+                let errors = run.result().expect_err("whole-run limit");
+                assert_eq!(errors[0].code, Code::RunLimitExceeded);
+                assert!(errors[0].notes.is_empty());
+                assert_eq!(run.stopped_by.as_ref().map(|s| s.0.as_str()), Some("max_run_fuel"));
+                let trace = run.trace(FILE).to_json();
+                assert_eq!(trace["stopped"], true);
+                assert_eq!(trace["goal"]["calls"], json!([]));
+                assert_eq!(trace["goal"]["checks"], json!([]));
+                let stable = without_time(&trace);
+                if let Some(expected) = &expected {
+                    assert_eq!(&stable, expected);
+                } else {
+                    expected = Some(stable);
+                }
+            }
+        }
+    }
+
+    // P4d2 review F1 and F2: the first stopped wave fixes root costs and retains its evaluated gate.
+    #[test]
+    fn ac_run_26_stopped_nested_wave_keeps_root_cost_and_gate_across_jobs() {
+        let (program, _) = fixture("nested-waves");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/run-limits/nested-waves");
+        let goal = goal_id(&program, "GateRoot");
+        let lock = Lock::read(&dir).expect("lock").expect("a lock");
+        let registry = Registry::load(&program, goal, FILE, &lock, &Store::new(&dir)).expect("registry");
+        let mut expected = None;
+        let mut jitter = 0x91e1_0da5_u64;
+        for (iteration, jobs) in (0..100).flat_map(|i| [1, 8].map(|jobs| (i, jobs))) {
+            jitter ^= jitter << 13;
+            jitter ^= jitter >> 7;
+            jitter ^= jitter << 17;
+            let options = Options {
+                jobs,
+                test_delay_mid: if jobs == 1 {
+                    0
+                } else if iteration == 0 {
+                    20
+                } else {
+                    1 + jitter % 5
+                },
+                test_limits: (1, u64::MAX),
+                ..Options::default()
+            };
+            let xs = Value::list((1_i64..=3).map(|n| Value::from(Number::from(n))).collect());
+            let run = run_goal(
+                &program,
+                goal,
+                SOURCE,
+                &registry,
+                vec![Value::from(Number::from(1_i64)), xs],
+                options,
+            );
+            let diagnostic = run.result().expect_err("limit").remove(0);
+            assert_eq!(diagnostic.code, Code::RunLimitExceeded);
+            // P4d2 review F4 and F5: the diagnostic identifies the root and uses the reference wording.
+            assert_eq!(diagnostic.span, program.goals[goal.0].span);
+            assert!(
+                diagnostic
+                    .help
+                    .as_deref()
+                    .expect("help")
+                    .contains("or a goal's `budget calls=`; the four run counters")
+            );
+            let trace = run.trace(FILE).to_json();
+            assert_eq!(trace["stopped"], true);
+            assert_eq!(trace["goal"]["gates"].as_array().expect("evaluated gate").len(), 1);
+            let stable = without_time(&trace);
+            if let Some(expected) = &expected {
+                assert_eq!(&stable, expected);
+            } else {
+                expected = Some(stable);
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct FuelClock(Arc<AtomicU64>);
+    impl Clock for FuelClock {
+        fn now(&self) -> Duration {
+            Duration::from_millis(self.0.load(Ordering::Relaxed).min(1) * (MAX_RUN_FUEL / FUEL_PER_MS))
+        }
+    }
+
+    // P4d2 review F3: one injected fuel unit represents the real whole-run fuel limit.
+    #[test]
+    fn ac_run_27_fuel_clock_reaches_run_limit_before_watchdog() {
+        let (program, registry) = fixture("clock");
+        let fuel = Arc::new(AtomicU64::new(0));
+        let options = Options {
+            clock: Arc::new(FuelClock(Arc::clone(&fuel))),
+            test_fuel_clock: Some(Arc::clone(&fuel)),
+            test_limits: (1, u64::MAX),
+            ..Options::default().with_jobs(1)
+        };
+        let run = run_fixture(&program, &registry, options, &[1, 2, 3]);
+        assert_eq!(run.result().expect_err("limit")[0].code, Code::RunLimitExceeded);
+        assert!(fuel.load(Ordering::Relaxed) > 1);
+        assert!(FuelClock(fuel).now() < Duration::from_millis(MAX_WALL_CLOCK_MS));
+    }
+
+    #[test]
+    fn ac_run_44_output_stop_is_identical_across_jobs_and_backends() {
+        let (program, _) = fixture("output");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/run-limits/output");
+        let goal = goal_id(&program, "BigOutputs");
+        let lock = Lock::read(&dir).expect("lock").expect("a lock");
+        let registry = Registry::load(&program, goal, FILE, &lock, &Store::new(&dir)).expect("registry");
+        let text = Value::text(&"x".repeat(1024 * 1024 - 2));
+        let items = Value::list((0..300).map(|_| Value::from(Number::from(1_i64))).collect());
+        let wasm = Arc::new(Wasm::new(None));
+        let mut expected = None;
+        for backend in [Backend::Interp, Backend::Wasm(Arc::clone(&wasm)), Backend::Auto(wasm)] {
+            for jobs in [1, 8] {
+                let options = Options {
+                    backend: backend.clone(),
+                    jobs,
+                    test_limits: (
+                        u64::MAX,
+                        if matches!(backend, Backend::Interp) {
+                            MAX_RUN_OUTPUT_BYTES
+                        } else {
+                            3 * 1024 * 1024
+                        },
+                    ),
+                    ..Options::default()
+                };
+                let run = run_goal(
+                    &program,
+                    goal,
+                    SOURCE,
+                    &registry,
+                    vec![text.clone(), items.clone()],
+                    options,
+                );
+                assert_eq!(run.result().expect_err("limit")[0].code, Code::RunLimitExceeded);
+                assert_eq!(
+                    run.stopped_by.as_ref().map(|s| s.0.as_str()),
+                    Some("max_run_output_bytes")
+                );
+                let trace = without_time(&run.trace(FILE).to_json());
+                if let Some(expected) = &expected {
+                    assert_eq!(&trace, expected);
+                } else {
+                    expected = Some(trace);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ac_run_45_trace_cut_is_stable_across_jobs_and_backends() {
+        let (program, _) = fixture("trace");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/run-limits/trace");
+        let goal = goal_id(&program, "TraceMany");
+        let lock = Lock::read(&dir).expect("lock").expect("a lock");
+        let registry = Registry::load(&program, goal, FILE, &lock, &Store::new(&dir)).expect("registry");
+        let text = Value::text(&"x".repeat(1024 * 1024 - 2));
+        let items = Value::list((0..300).map(|_| Value::from(Number::from(1_i64))).collect());
+        let wasm = Arc::new(Wasm::new(None));
+        let mut expected = None;
+        for backend in [Backend::Interp, Backend::Wasm(Arc::clone(&wasm)), Backend::Auto(wasm)] {
+            for jobs in [1, 8] {
+                let options = Options {
+                    backend: backend.clone(),
+                    jobs,
+                    ..Options::default()
+                };
+                let run = run_goal(
+                    &program,
+                    goal,
+                    SOURCE,
+                    &registry,
+                    vec![text.clone(), items.clone()],
+                    options,
+                );
+                assert_eq!(run.result(), Ok(Value::from(Number::from(1_i64))));
+                let trace = run.trace(FILE).goal_json_with_limit(3 * 1024 * 1024);
+                let calls = trace["calls"].as_array().expect("calls");
+                assert_eq!(calls.len(), 300);
+                let first = calls
+                    .iter()
+                    .position(|call| {
+                        call["args"][0].get("truncated").is_some()
+                            || call["run"]["inputs"][0].get("truncated").is_some()
+                    })
+                    .expect("cut");
+                assert!(calls[299]["args"][0]["truncated"] == true);
+                if let Some(expected) = expected {
+                    assert_eq!(first, expected);
+                } else {
+                    expected = Some(first);
+                }
+            }
+        }
+    }
 }

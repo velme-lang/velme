@@ -299,10 +299,10 @@ fn ac_rdm_07_on_wasm_fuel_is_vl0601_and_the_watchdog_vl0603() {
         assert_eq!(stopped, interp);
         assert!(stopped.reproducible());
     }
-    // Read at the start, before the body, then by the body's watchdog: past 60 s from there on.
+    // Read at the start, before the body, then by the body's watchdog: past 300 s from there on.
     let options = Options {
         clock: Arc::new(Script {
-            readings: vec![0, 0, 61_000],
+            readings: vec![0, 0, 301_000],
             next: AtomicUsize::new(0),
         }),
         ..on(&wasm, 1)

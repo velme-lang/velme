@@ -248,7 +248,7 @@
           "items": {
             "type": "object",
             "required": ["text"],
-            "properties": { "text": { "type": "string" }, "value": { "$ref": "#/$defs/value" } }
+            "properties": { "text": { "type": "string" }, "value": { "$ref": "#/$defs/value" }, "truncated": { "const": true } }
           }
         }
       }
@@ -260,6 +260,8 @@
         "version": { "const": 1 },
         "file": { "type": "string" },
         "reproducible": { "type": "boolean" },
+        "stopped": { "const": true },
+        "stopped_by": { "type": "string" },
         "goal": { "$ref": "#/$defs/goalEvent" }
       }
     }

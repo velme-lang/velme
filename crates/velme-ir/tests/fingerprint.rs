@@ -143,9 +143,16 @@ fn canonical_json_is_jcs_like_not_jcs() {
 /// bump (R-ART-27): `language_version` is part of the key document.
 #[test]
 fn contract_key_golden_value() {
+    let mut old_budget = program(SUMMARY);
+    let goal = goal_id(&old_budget, "CalculateScore");
+    old_budget.goals[goal.0].budget.max_goal_calls = 128;
+    assert_eq!(
+        contract_key(&old_budget, goal).expect("old contract key").to_string(),
+        "b3:dddd525d05a4f6d1baeb668611137409582febd394162d3dbf555c14bcf914b4"
+    );
     assert_eq!(
         key(&program(SUMMARY), "CalculateScore").to_string(),
-        "b3:dddd525d05a4f6d1baeb668611137409582febd394162d3dbf555c14bcf914b4"
+        "b3:62869f23aad41d438202c9cd5b5815b0f4622c5b4a3402d680108c6c5fc23f80"
     );
 }
 
