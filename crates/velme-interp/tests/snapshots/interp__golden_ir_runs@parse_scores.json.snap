@@ -1,0 +1,9 @@
+---
+source: crates/velme-interp/tests/interp.rs
+expression: out
+input_file: tests/golden/ir/accept/parse_scores.json
+---
+{"raw":"{\"names\": [\"Ada\", \"Lin\"], \"total\": 12.5, \"extra\": {\"deep\": [1, 2, {\"x\": null}]}}"} -> {"names":["Ada","Lin"],"total":12.5} (fuel 15, memory 96)
+{"raw":"{\"names\": [], \"total\": 0}"} -> {"names":[],"total":0} (fuel 6, memory 48)
+{"raw":"{\"names\": [\"Ada\"]}"} -> null (fuel 6, memory 0)
+{"raw":"not json"} -> null (fuel 3, memory 0)

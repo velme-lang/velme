@@ -65,7 +65,21 @@ struct Lower<'r> {
 }
 
 /// The notation's own call forms (R-SYNTH-52), which a `def` may not take the name of (R-SYNTH-70, D-195).
-const FORM_NAMES: [&str; 8] = ["len", "unwrap_or", "sum", "all", "any", "next", "sorted", "reduce"];
+const FORM_NAMES: [&str; 13] = [
+    "len",
+    "unwrap_or",
+    "sum",
+    "all",
+    "any",
+    "next",
+    "sorted",
+    "reduce",
+    "decode_json",
+    "encode_json",
+    "split",
+    "to_number",
+    "header",
+];
 
 pub(super) fn body(body: &Body, request: &SynthRequest) -> Result<Lowered, Rejected> {
     let mut lower = Lower {
@@ -467,9 +481,25 @@ impl Lower<'_> {
             ExprKind::Compare(first, rest) => self.comparison(first, rest, span),
             ExprKind::Conditional(then, cond, other) => self.conditional_expr(then, cond, other, span),
             ExprKind::Call(name, args) => self.call(name, args, span),
+            ExprKind::Decode(text, target) => self.decode(text, target, span),
             ExprKind::Comprehension(generator) => self.comprehension(generator),
             ExprKind::Lambda(_, _) | ExprKind::Generator { .. } => Err(Rule::Expression.reject(span)),
         }
+    }
+
+    /// `decode_json(e, T)`: a `decode` of `e` as `T`, read as an annotation (R-SYNTH-52, R-SYNTH-69).
+    fn decode(&mut self, text: &Expr, target: &Annotation, span: Span) -> Result<Built, Rejected> {
+        let text = self.expr(text)?;
+        let ty = self.annotation(target);
+        self.make(
+            Node::Decode {
+                text: Box::new(text.node),
+                ty,
+            },
+            span,
+            Form::Other,
+            vec![("text".to_owned(), text.places)],
+        )
     }
 
     fn fields(&mut self, of: &Expr, fields: &[(String, Span)], span: Span) -> Result<Built, Rejected> {

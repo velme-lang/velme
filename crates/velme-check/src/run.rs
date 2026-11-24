@@ -466,6 +466,10 @@ impl<'r> Report<'r> {
                     self.collect(arg, parts);
                 }
             }
+            ExprKind::Decode { text, .. } => {
+                parts.push(part(Some(value.clone())));
+                self.collect(text, parts);
+            }
             // A body's values are those of the element that decided the answer; without one they'd be arbitrary.
             ExprKind::Quantified { collection, body, .. } => {
                 self.collect(collection, parts);

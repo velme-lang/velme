@@ -586,6 +586,16 @@ pub enum Node {
         /// Positional arguments.
         args: Vec<Node>,
     },
+    /// `decode_json`: the JSON in `text` read as `as`, or nothing (`language/14` R-BLT-13). Unknown object members are
+    /// ignored; the result is `T?`.
+    Decode {
+        /// The `Text` holding the JSON.
+        text: Box<Node>,
+        /// What to decode: a body annotation type, not optional at the top level, already reachable (R-IR-01).
+        #[serde(rename = "as", deserialize_with = "body_type")]
+        #[schemars(with = "BodyType")]
+        ty: Type,
+    },
     /// A child goal call; valid only in `calls` (§4, D-5).
     Call(Call),
 }
@@ -603,6 +613,7 @@ impl Node {
                 Node::Record { fields, .. } => fields.values().collect(),
                 Node::List { items, .. } | Node::Builtin { args: items, .. } => items.iter().collect(),
                 Node::FieldGet { of, .. } => vec![of],
+                Node::Decode { text, .. } => vec![text],
                 Node::BinaryOp { left, right, .. } => vec![left, right],
                 Node::UnaryOp { arg, .. } => vec![arg],
                 Node::Let { bind, body } => bind.iter().map(|(_, v)| v).chain([&**body]).collect(),
@@ -662,6 +673,7 @@ impl Node {
             Node::Builtin { .. } => "builtin",
             Node::LetFn { .. } => "letfn",
             Node::Apply { .. } => "apply",
+            Node::Decode { .. } => "decode",
             Node::Call(_) => "call",
         }
     }

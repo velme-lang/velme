@@ -1,0 +1,16 @@
+{
+  "body": {
+    "as": {
+      "of": {
+        "t": "Number"
+      },
+      "t": "List"
+    },
+    "kind": "decode",
+    "text": {
+      "kind": "input",
+      "name": "raw"
+    }
+  },
+  "goal": "DecodedNumbers"
+}

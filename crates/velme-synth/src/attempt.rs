@@ -348,7 +348,10 @@ fn rule_words(rule: &str) -> &'static str {
         "names-17" => "calls a local function that isn't defined there",
         "types-1" | "types-2" | "types-5" => "gives a result of a different type than the goal promises",
         "types-4" => "takes inputs that differ from the goal's",
-        "types-6" | "types-7" | "types-26" | "types-31" | "types-32" => "passes the wrong number or type of inputs",
+        "types-6" | "types-7" | "types-26" | "types-31" | "types-32" | "types-34" => {
+            "passes the wrong number or type of inputs"
+        }
+        "types-35" => "decodes into an optional type, which `decode` already returns",
         "types-33" => "gives a local function a result of another type than it says",
         "types-8" => "holds a value that doesn't fit its type",
         "types-9" | "types-10" => "builds a record with the wrong fields",

@@ -1407,8 +1407,119 @@ impl<'f, 'a> Body<'f, 'a> {
         }
     }
 
+    /// `decode_json(text, T)` (R-BLT-15): `text` is a `Text`, and `T` is read as a type name, not an expression: a
+    /// record, `Number`, `Text` or `Boolean`. The value is a `T?`.
+    fn decode_json(&mut self, args: &'a [ast::Arg], span: Span) -> (ExprKind, Type) {
+        let [text, target] = args else {
+            self.diags.push(arity("decode_json", 2, args.len(), span));
+            self.skip(args.iter().map(|a| &a.value));
+            return (ExprKind::Nothing, Type::Error);
+        };
+        for named in args.iter().filter_map(|a| a.name.as_ref()) {
+            self.diags.push(
+                Diagnostic::new(
+                    Code::UnexpectedToken,
+                    named.span,
+                    "`decode_json` takes its inputs without names.".to_owned(),
+                )
+                .with_help(format!("remove `{}:`", named.name)),
+            );
+        }
+        let text = self.expr(&text.value, Some(&Type::Text));
+        let text_ok = Vars::default().unify(&velme_builtins::Shape::Text, &text.ty);
+        if !text_ok {
+            let diag = self.mismatch(&text, &["Text".to_owned()]);
+            self.diags.push(diag);
+        }
+        let found = self.decode_target(&target.value);
+        let ty = match &found {
+            Some(target) if text_ok => Type::Optional(Box::new(target.clone())),
+            _ => Type::Error,
+        };
+        let kind = match found {
+            Some(target) => ExprKind::Decode {
+                text: Box::new(text),
+                target,
+            },
+            None => ExprKind::Nothing,
+        };
+        (kind, ty)
+    }
+
+    /// The type `decode_json`'s second argument names (R-BLT-15), or `None` with the diagnostic pushed.
+    fn decode_target(&mut self, e: &'a ast::Expr) -> Option<Type> {
+        let Ast::Name { name } = &e.kind else {
+            self.diags.push(
+                Diagnostic::new(
+                    Code::TypeMismatch,
+                    e.span,
+                    "`decode_json` needs a type name as its second input.".to_owned(),
+                )
+                .with_help("write a record's name, `Number`, `Text` or `Boolean`"),
+            );
+            return None;
+        };
+        match velme_syntax::BuiltinType::from_name(name) {
+            Some(velme_syntax::BuiltinType::Number) => return Some(Type::Number),
+            Some(velme_syntax::BuiltinType::Text) => return Some(Type::Text),
+            Some(velme_syntax::BuiltinType::Boolean) => return Some(Type::Boolean),
+            Some(velme_syntax::BuiltinType::List | velme_syntax::BuiltinType::Nothing) => {
+                self.diags.push(
+                    Diagnostic::new(
+                        Code::TypeMismatch,
+                        e.span,
+                        format!("`decode_json` can't read into `{name}` here."),
+                    )
+                    .with_help("wrap a list in a record with one field, and decode that"),
+                );
+                return None;
+            }
+            None => {}
+        }
+        // A name whose declaration already failed has its diagnostic.
+        if self.file.scope.is_failed(name) {
+            return None;
+        }
+        match self.file.scope.names.get(name.as_str()).copied() {
+            Some(Declared::Type(id)) => Some(Type::Record(id)),
+            Some(Declared::Domain(..)) => {
+                self.diags.push(
+                    Diagnostic::new(
+                        Code::TypeMismatch,
+                        e.span,
+                        format!("`decode_json` can't read into the domain `{name}`."),
+                    )
+                    .with_help("decode into its base type, then check the value is a member"),
+                );
+                None
+            }
+            _ => {
+                let mut diag = Diagnostic::new(
+                    Code::UnknownType,
+                    e.span,
+                    format!("I don't know a type called `{name}`."),
+                );
+                let records = self
+                    .file
+                    .scope
+                    .names
+                    .iter()
+                    .filter(|(_, d)| matches!(d, Declared::Type(_)))
+                    .map(|(n, _)| *n);
+                if let Some(help) = did_you_mean(name, ["Number", "Text", "Boolean"].into_iter().chain(records)) {
+                    diag = diag.with_help(help);
+                }
+                self.diags.push(diag);
+                None
+            }
+        }
+    }
+
     /// A call to a built-in allowed in checks (`language/14` §2), matched against its signatures in order.
     fn builtin(&mut self, builtin: &'static Builtin, args: &'a [ast::Arg], span: Span) -> (ExprKind, Type) {
+        if builtin.name == "decode_json" {
+            return self.decode_json(args, span);
+        }
         if let Some(named) = args.iter().find_map(|a| a.name.as_ref()) {
             self.diags.push(
                 Diagnostic::new(
@@ -1443,7 +1554,7 @@ impl<'f, 'a> Body<'f, 'a> {
             .collect();
         let arg_types: Vec<Type> = args.iter().map(|a| a.ty.clone()).collect();
         for signature in &candidates {
-            if let Some(ty) = signature_output(signature, &arg_types) {
+            if let Some(ty) = signature_output(signature, &arg_types, self.file.types) {
                 return (
                     ExprKind::Builtin {
                         name: builtin.name,
@@ -1458,7 +1569,17 @@ impl<'f, 'a> Body<'f, 'a> {
             .params
             .iter()
             .zip(&args)
-            .position(|(s, a)| !vars.unify(s, &a.ty))
+            .position(|(s, a)| {
+                let named = match (s, &a.ty) {
+                    (velme_builtins::Shape::Record(name), Type::Record(id)) => {
+                        self.file.types.get(id.0).is_some_and(|r| r.name == *name)
+                    }
+                    (velme_builtins::Shape::Record(_), Type::Error) => true,
+                    (velme_builtins::Shape::Record(_), _) => false,
+                    _ => true,
+                };
+                !(vars.unify(s, &a.ty) && named)
+            })
             .unwrap_or(0);
         let mut wanted: Vec<String> = Vec::new();
         for shape in candidates.iter().filter_map(|s| s.params.get(bad)) {

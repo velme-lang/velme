@@ -493,6 +493,8 @@ fn ac_sbx_06_every_node_kind_and_builtin_validates() {
     let catalog: BTreeSet<&str> = CATALOG
         .iter()
         .filter(|b| b.function.is_some())
+        // The WASM backend declines these until P4j emits them (`wasm_declines_the_json_and_text_nodes_until_p4j`).
+        .filter(|b| !["encode_json", "split", "to_number", "header"].contains(&b.name))
         .map(|b| b.name)
         .collect();
     assert_eq!(called, catalog);
@@ -770,6 +772,81 @@ fn a_list_of_nothing_is_a_module_however_it_is_made() {
     assert_eq!(
         emit(&nothing_goal("Boolean", r#"{"t": "Boolean"}"#, &found)),
         Err(EmitError::Declined("a type that holds Nothing"))
+    );
+}
+
+/// Until P4j emits them, the WASM backend declines `decode` and the builtins `encode_json`, `split`, `to_number` and
+/// `header`, so `auto` runs such a goal on the interpreter and an explicit `wasm` says why it can't.
+#[test]
+fn wasm_declines_the_json_and_text_nodes_until_p4j() {
+    let text = r#"{"kind": "input", "name": "raw"}"#;
+    let source = "language: velme/0.3\n\ntype T:\n    n: Number\n\n\
+                  goal D(raw: Text) -> T?:\n    plan: \"Decode.\"\n\n\
+                  goal S(raw: Text) -> List<Text>:\n    plan: \"Split.\"\n\n\
+                  goal N(raw: Text) -> Number?:\n    plan: \"Parse.\"\n\n\
+                  goal E(t: T) -> Text:\n    plan: \"Encode.\"\n\n\
+                  goal H(r: HttpResponse) -> Text?:\n    plan: \"Header.\"\n";
+    let program = program(source);
+    let document = |goal: &str, inputs: &str, output: &str, body: &str| {
+        let types = match goal {
+            "D" | "E" => r#""T": {"fields": [["n", {"t": "Number"}]]}"#,
+            "H" => {
+                r#""HttpResponse": {"fields": [["status", {"t": "Number"}], ["headers", {"t": "List", "of":
+                {"t": "Record", "name": "HttpHeader"}}], ["body", {"t": "Text"}]]},
+                "HttpHeader": {"fields": [["name", {"t": "Text"}], ["value", {"t": "Text"}]]}"#
+            }
+            _ => "",
+        };
+        valid_ir(
+            &program,
+            &format!(
+                r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "{goal}",
+                    "types": {{{types}}}, "domains": {{}}, "inputs": {inputs}, "output": {output}, "body": {body}}}"#
+            ),
+        )
+    };
+    let raw = r#"[["raw", {"t": "Text"}]]"#;
+    let optional = |of: &str| format!(r#"{{"t": "Optional", "of": {of}}}"#);
+    let declined = Err(EmitError::Declined(
+        "decode_json, encode_json, split, to_number or header",
+    ));
+    let decode = format!(r#"{{"kind": "decode", "text": {text}, "as": {{"t": "Record", "name": "T"}}}}"#);
+    assert_eq!(
+        emit(&document(
+            "D",
+            raw,
+            &optional(r#"{"t": "Record", "name": "T"}"#),
+            &decode
+        )),
+        declined
+    );
+    let split = builtin(
+        "split",
+        &[text, r#"{"kind": "literal", "type": {"t": "Text"}, "value": ","}"#],
+    );
+    assert_eq!(
+        emit(&document("S", raw, r#"{"t": "List", "of": {"t": "Text"}}"#, &split)),
+        declined
+    );
+    let number = builtin("to_number", &[text]);
+    assert_eq!(
+        emit(&document("N", raw, &optional(r#"{"t": "Number"}"#), &number)),
+        declined
+    );
+    let record = r#"[["t", {"t": "Record", "name": "T"}]]"#;
+    let encode = builtin("encode_json", &[text.replace("raw", "t").as_str()]);
+    assert_eq!(emit(&document("E", record, r#"{"t": "Text"}"#, &encode)), declined);
+    let response = r#"[["r", {"t": "Record", "name": "HttpResponse"}]]"#;
+    let header = builtin(
+        "header",
+        &[
+            &text.replace("raw", "r"),
+            r#"{"kind": "literal", "type": {"t": "Text"}, "value": "x"}"#,
+        ],
+    );
+    assert_eq!(
+        emit(&document("H", response, &optional(r#"{"t": "Text"}"#), &header)),
+        declined
     );
 }
 

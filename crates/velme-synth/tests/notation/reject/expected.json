@@ -763,5 +763,51 @@
       1
     ],
     "hint": "annotate every parameter"
+  },
+  "decode_one_argument": {
+    "rule": "notation-9",
+    "at": [
+      1,
+      8
+    ],
+    "hint": "decode_json(text, Type)"
+  },
+  "decode_expression_type": {
+    "rule": "notation-13",
+    "at": [
+      1,
+      36
+    ]
+  },
+  "decode_missing_type": {
+    "rule": "notation-9",
+    "at": [
+      1,
+      8
+    ],
+    "hint": "decode_json(text, Type)"
+  },
+  "decode_no_arguments": {
+    "rule": "notation-9",
+    "at": [
+      1,
+      8
+    ],
+    "hint": "decode_json(text, Type)"
+  },
+  "decode_three_arguments": {
+    "rule": "notation-9",
+    "at": [
+      1,
+      8
+    ],
+    "hint": "decode_json(text, Type)"
+  },
+  "decode_unclosed": {
+    "rule": "notation-13",
+    "at": [
+      1,
+      27
+    ]
   }
 }

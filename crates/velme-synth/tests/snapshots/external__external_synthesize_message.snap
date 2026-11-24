@@ -113,6 +113,36 @@ expression: "serde_json::to_string_pretty(&shown).expect(\"prints\")"
       ]
     },
     {
+      "name": "decode_json",
+      "signatures": [
+        "(Text, T) -> T? (write as a `decode` node, not a builtin call)"
+      ]
+    },
+    {
+      "name": "encode_json",
+      "signatures": [
+        "(T) -> Text"
+      ]
+    },
+    {
+      "name": "split",
+      "signatures": [
+        "(Text, Text) -> List<Text>"
+      ]
+    },
+    {
+      "name": "to_number",
+      "signatures": [
+        "(Text) -> Number?"
+      ]
+    },
+    {
+      "name": "header",
+      "signatures": [
+        "(HttpResponse, Text) -> Text?"
+      ]
+    },
+    {
       "name": "map",
       "signatures": [
         "(List<T>, (T) -> U) -> List<U> (write as a `map` node, not a builtin call)"

@@ -239,7 +239,8 @@ One mapping is used by `velme run` input/output, `examples`, fixtures and IR lit
 ignored, and a value that doesn't decode gives `nothing` instead of `VL0902` (D-183).
 
 **R-TYP-23** Encoding is canonical: records emit fields in declaration order, numbers per R-TYP-08. Hashing uses the
-canonical form of D-21 (sorted keys) — a separate, internal encoding.
+canonical form of D-21 (sorted keys) — a separate, internal encoding. `encode_json` (`language/14` R-BLT-14)
+produces that sorted form too, not declaration order.
 
 ## 11. Limits
 

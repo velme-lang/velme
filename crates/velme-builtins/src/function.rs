@@ -97,6 +97,15 @@ pub enum Function {
     Range,
     /// `random`
     Random,
+    /// `split`
+    Split,
+    /// `to_number`
+    ToNumber,
+    /// `header`
+    Header,
+    /// `encode_json`: its rendering is the canonical encoder's, which lives with the IR's JSON (`velme-ir`), so a back
+    /// end calls that and [`Function::call`] never sees this one.
+    EncodeJson,
 }
 
 impl Function {
@@ -189,6 +198,70 @@ impl Function {
                 (Value::list((0..length).map(|i| Number::from(i).into()).collect()), cost)
             }
             (Function::Random, [Value::Number(seed), Value::Number(index)]) => (random(*seed, *index)?.into(), 1),
+            (Function::Split, [Text(text), Text(sep)]) => {
+                if sep.is_empty() {
+                    return Err(Error::arithmetic("split text by an empty separator".to_owned()));
+                }
+                let count = text.split(sep.as_ref()).count();
+                let count_u64 = n(count);
+                if count_u64 > MAX_LIST_SIZE {
+                    return Err(Error::ListTooLong {
+                        length: Number::from(count_u64),
+                    });
+                }
+                let cost = 1u64
+                    .saturating_add(blocks(text.len().saturating_mul(sep.len().max(1))))
+                    .saturating_add(count_u64);
+                let bytes = text
+                    .split(sep.as_ref())
+                    .fold(16u64, |total, part| total.saturating_add(text_bytes(part.len())));
+                afford(bytes, cost)?;
+                let items = text.split(sep.as_ref()).map(|part| Text(part.into())).collect();
+                (Value::list(items), cost)
+            }
+            (Function::ToNumber, [Text(text)]) => {
+                let raw = text.strip_prefix('-').unwrap_or(text);
+                let (int, frac) = raw.split_once('.').map_or((raw, None), |(a, b)| (a, Some(b)));
+                let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+                let result = if digits(int) && frac.is_none_or(|f| f.len() <= 28 && digits(f)) {
+                    let int = int.trim_start_matches('0');
+                    let int = if int.is_empty() { "0" } else { int };
+                    let sign = if text.starts_with('-') { "-" } else { "" };
+                    let normalized = frac.map_or_else(|| format!("{sign}{int}"), |f| format!("{sign}{int}.{f}"));
+                    Number::parse(&normalized)
+                } else {
+                    None
+                };
+                (optional(result), 1 + blocks(text.len()))
+            }
+            // The first header named `name` lowercased (R-BLT-17). Each header scanned costs what comparing its name to
+            // `name` costs (D-83): its unit, and the text blocks if the two have the same byte length.
+            (Function::Header, [Value::Record(response), Text(name)]) => {
+                let wanted = name.to_ascii_lowercase();
+                let mut meter = Meter { spent: 0, budget: fuel };
+                meter.charge(1 + blocks(name.len()))?;
+                let Some(List(headers)) = response.get("headers") else {
+                    return Err(Error::Internal);
+                };
+                let mut found = Value::Nothing;
+                for header in headers.iter() {
+                    let Value::Record(header) = header else {
+                        return Err(Error::Internal);
+                    };
+                    let (Some(Text(have)), Some(value)) = (header.get("name"), header.get("value")) else {
+                        return Err(Error::Internal);
+                    };
+                    meter.charge(1)?;
+                    if have.len() == wanted.len() {
+                        meter.charge(blocks(have.len()))?;
+                    }
+                    if **have == *wanted {
+                        found = value.clone();
+                        break;
+                    }
+                }
+                (found, meter.spent)
+            }
             _ => return Err(Error::Internal),
         };
         let bytes = charged_bytes(&value);

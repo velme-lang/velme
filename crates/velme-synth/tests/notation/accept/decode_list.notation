@@ -1,0 +1,1 @@
+return decode_json(raw, list[Number])

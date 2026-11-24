@@ -323,3 +323,25 @@ fn ac_synth_63_the_request_is_version_0_2_with_its_declarations() {
         );
     }
 }
+
+/// Review finding: a prelude record reached only by a domain condition has no source to show, so the request lists it
+/// among the types, never as an empty declaration.
+#[test]
+fn review_a_prelude_record_reached_by_a_condition_is_a_type_not_a_blank_declaration() {
+    let source = "language: velme/0.3\n\n\
+                  type ValidFile = Text where decode_json(value, OutputFile) is not empty\n\n\
+                  goal Check(s: ValidFile) -> Boolean:\n    plan: \"Say yes.\"\n";
+    let program = program(source);
+    let request = build_request(&program, goal_id(&program, "Check"), source).expect("a request");
+    assert!(
+        !request.declarations.contains_key("OutputFile"),
+        "{:?}",
+        request.declarations
+    );
+    assert!(request.declarations.values().all(|text| !text.is_empty()));
+    assert!(
+        request.types.iter().any(|t| t.name == "OutputFile"),
+        "{:?}",
+        request.types
+    );
+}

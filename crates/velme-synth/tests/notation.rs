@@ -1013,11 +1013,48 @@ fn ac_synth_76_defs_without_every_annotation_are_notation_15_and_a_def_elsewhere
 /// D-195: a `def` named like one of the notation's own call forms is `notation-6` at its name.
 #[test]
 fn ac_synth_76_a_def_named_like_a_call_form_is_notation_6_at_its_name() {
-    for name in ["len", "unwrap_or", "sum", "all", "any", "next", "sorted", "reduce"] {
+    for name in [
+        "len",
+        "unwrap_or",
+        "sum",
+        "all",
+        "any",
+        "next",
+        "sorted",
+        "reduce",
+        "decode_json",
+        "encode_json",
+        "split",
+        "to_number",
+        "header",
+    ] {
         let text = format!("def {name}(n: Number) -> Number:\n    return n\nreturn x");
         let error = lowered(&text, "N").expect_err(name);
         assert_eq!(error.rule.id(), "notation-6", "{name}");
         assert_eq!(notation::locate(&text, error.span.start), (1, 5), "{name}");
         assert_eq!(error.hint.as_deref(), Some("use a new name"), "{name}");
     }
+}
+
+/// Review finding: a `decode_json` in the wrong shape is `notation-9` over the whole call through its `)`, a missing
+/// type is that shape error and not `notation-15`, and an unclosed `(` is a syntax error (`notation-13`).
+#[test]
+fn review_decode_json_shape_errors_span_the_call() {
+    for (text, call) in [
+        ("return decode_json()", "decode_json()"),
+        ("return decode_json(text)", "decode_json(text)"),
+        ("return decode_json(text, )", "decode_json(text, )"),
+        ("return decode_json(text, T, 1)", "decode_json(text, T, 1)"),
+    ] {
+        let rejected = lowered(text, "N").expect_err(text);
+        assert_eq!(rejected.rule.id(), "notation-9", "{text}");
+        assert_eq!(&text[rejected.span.start..rejected.span.end], call, "{text}");
+    }
+    assert_eq!(
+        lowered("return decode_json(text, T", "N")
+            .expect_err("unclosed")
+            .rule
+            .id(),
+        "notation-13"
+    );
 }

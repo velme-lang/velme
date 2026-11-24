@@ -1,0 +1,14 @@
+{
+  "body": {
+    "as": {
+      "name": "T",
+      "t": "Record"
+    },
+    "kind": "decode",
+    "text": {
+      "kind": "input",
+      "name": "raw"
+    }
+  },
+  "goal": "Decoded"
+}

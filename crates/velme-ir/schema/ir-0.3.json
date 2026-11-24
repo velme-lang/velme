@@ -1028,6 +1028,30 @@
         },
         {
           "additionalProperties": false,
+          "description": "`decode_json`: the JSON in `text` read as `as`, or nothing (`language/14` R-BLT-13). Unknown object members are\nignored; the result is `T?`.",
+          "properties": {
+            "as": {
+              "$ref": "#/$defs/BodyType",
+              "description": "What to decode: a body annotation type, not optional at the top level, already reachable (R-IR-01)."
+            },
+            "kind": {
+              "const": "decode",
+              "type": "string"
+            },
+            "text": {
+              "$ref": "#/$defs/Node",
+              "description": "The `Text` holding the JSON."
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "as"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A child goal call; valid only in `calls` (§4, D-5).",
           "properties": {
             "args": {

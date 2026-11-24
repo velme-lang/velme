@@ -11,6 +11,8 @@ use velme_syntax::ast::{self, BaseType, Decl, TypeExpr};
 use crate::graph::shortest_cycle;
 use crate::hir::{Budget, DomainId, FieldDef, Goal, GoalId, GoalKind, Param, RecordType, Type, TypeId};
 
+const PRELUDE: [&str; 3] = ["OutputFile", "HttpResponse", "HttpHeader"];
+
 /// What a declared name refers to.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Declared {
@@ -101,6 +103,18 @@ pub(crate) fn resolve<'a>(
     let mut domain_decls: Vec<&Decl> = Vec::new();
     for decl in &program.decls {
         let name = decl.name();
+        if PRELUDE.contains(&name.name.as_str()) {
+            diags.push(
+                Diagnostic::new(
+                    Code::DuplicateDeclaration,
+                    name.span,
+                    format!("`{}` is already the name of a prelude record.", name.name),
+                )
+                .with_help("choose a different name"),
+            );
+            unnamed.push(decl);
+            continue;
+        }
         if let Some(builtin) = BuiltinType::from_name(&name.name) {
             diags.push(
                 Diagnostic::new(
@@ -148,15 +162,47 @@ pub(crate) fn resolve<'a>(
         }
     }
 
+    let first_prelude = type_decls.len();
+    for (offset, name) in PRELUDE.iter().enumerate() {
+        scope.names.insert(name, Declared::Type(TypeId(first_prelude + offset)));
+    }
+
     // Bases first: a field or parameter of a domain type carries its base (R-TYP-30).
     scope.domains = domain_decls
         .iter()
         .map(|decl| domain_source(decl, &scope, diags))
         .collect();
-    let types: Vec<RecordType> = type_decls
+    let mut types: Vec<RecordType> = type_decls
         .iter()
         .map(|t| record_type(t, &scope, &lines, diags))
         .collect();
+    let span = Span::new(0, 0);
+    let field = |name: &str, ty| FieldDef {
+        name: name.to_owned(),
+        ty,
+        span,
+    };
+    types.extend([
+        RecordType {
+            name: PRELUDE[0].to_owned(),
+            fields: vec![field("path", Type::Text), field("text", Type::Text)],
+            span,
+        },
+        RecordType {
+            name: PRELUDE[1].to_owned(),
+            fields: vec![
+                field("status", Type::Number),
+                field("headers", Type::List(Box::new(Type::Record(TypeId(first_prelude + 2))))),
+                field("body", Type::Text),
+            ],
+            span,
+        },
+        RecordType {
+            name: PRELUDE[2].to_owned(),
+            fields: vec![field("name", Type::Text), field("value", Type::Text)],
+            span,
+        },
+    ]);
     report_recursive_types(&types, &type_decls, diags);
     let goals = scope
         .goals

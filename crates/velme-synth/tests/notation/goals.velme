@@ -64,3 +64,9 @@ type Age = Number where value >= 0 and value <= 150 and value is whole
 
 goal Aged(age: Age, ages: List<Age>) -> Number:
     plan: "Use the age."
+
+goal Decoded(raw: Text) -> T?:
+    plan: "Read a T out of the JSON text."
+
+goal DecodedNumbers(raw: Text) -> List<Number>?:
+    plan: "Read the numbers out of the JSON text."

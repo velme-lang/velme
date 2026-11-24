@@ -35,6 +35,7 @@ Notation: a small Python subset that Velme translates; it never runs as Python.
 - Calls: only the builtins below, with positional arguments. No methods (`x.f()`), f-strings, subscripts, dicts, sets
   or tuples, except `x in (a, b)`. `round(x)` gives a whole number, halves away from zero; to cents
   `round(x * 100) / 100`. Join Text with `concat`; make a Number Text with `to_text`.
+  Read JSON with `decode_json(text, T)`: `T` a record name or `list[T]`, the result `T | None`.
 
 Worked example, for a made-up goal that is not yours:
   type Item = { title: Text, stock: Number, price: Number }
@@ -64,6 +65,10 @@ Allowed builtins:
 - to_text: (Number) -> Text
 - range: (Number) -> List<Number>
 - random: (Number, Number) -> Number
+- encode_json: (T) -> Text
+- split: (Text, Text) -> List<Text>
+- to_number: (Text) -> Number?
+- header: (HttpResponse, Text) -> Text?
 
 
 Task: write the whole `body` of this goal.

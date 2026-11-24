@@ -57,3 +57,8 @@ pub fn letfn(fns: &[Json], body: Json) -> Json {
 pub fn apply(name: &str, args: &[Json]) -> Json {
     json!({"kind": "apply", "fn": name, "args": args})
 }
+
+/// `decode_json`: the JSON in `text` read as the type `ty` (`language/14` R-BLT-13).
+pub fn decode(text: Json, ty: Json) -> Json {
+    json!({"kind": "decode", "text": text, "as": ty})
+}

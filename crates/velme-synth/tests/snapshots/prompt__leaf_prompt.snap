@@ -48,6 +48,7 @@ The IR expression node kinds, and the question object:
 - builtin {args, name}: A call to a builtin of the goal's `builtins_version` (`language/14`).
 - letfn {body, fns[{body, name, output, params}]}: Local functions that may call themselves and each other, then `body`; only at the body's root; each `params` is `[[name, type], …]` (R-IR-31).
 - apply {args, fn}: Calls a function of the `letfn` group, one argument per parameter (R-IR-32).
+- decode {as, text}: `decode_json`: the JSON in `text` read as `as`, or nothing (`language/14` R-BLT-13). Unknown object members are ignored; the result is `T?`.
 - question {question}: ask only when the plan leaves open a choice that changes the result
 
 Worked example, for a made-up goal that is not yours (a goal's inputs are read with `input`, a record's fields with
@@ -77,6 +78,11 @@ Allowed builtins:
 - to_text: (Number) -> Text
 - range: (Number) -> List<Number>
 - random: (Number, Number) -> Number
+- decode_json: (Text, T) -> T? (write as a `decode` node, not a builtin call)
+- encode_json: (T) -> Text
+- split: (Text, Text) -> List<Text>
+- to_number: (Text) -> Number?
+- header: (HttpResponse, Text) -> Text?
 - map: (List<T>, (T) -> U) -> List<U> (write as a `map` node, not a builtin call)
 - filter: (List<T>, (T) -> Boolean) -> List<T> (write as a `filter` node, not a builtin call)
 - find: (List<T>, (T) -> Boolean) -> T? (write as a `find` node, not a builtin call)

@@ -144,6 +144,93 @@ input_file: tests/golden/sema/accept/calls_and_waves.velme
         330,
         406
       ]
+    },
+    {
+      "name": "OutputFile",
+      "fields": [
+        {
+          "name": "path",
+          "ty": "text",
+          "span": [
+            0,
+            0
+          ]
+        },
+        {
+          "name": "text",
+          "ty": "text",
+          "span": [
+            0,
+            0
+          ]
+        }
+      ],
+      "span": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "HttpResponse",
+      "fields": [
+        {
+          "name": "status",
+          "ty": "number",
+          "span": [
+            0,
+            0
+          ]
+        },
+        {
+          "name": "headers",
+          "ty": {
+            "list": {
+              "record": 7
+            }
+          },
+          "span": [
+            0,
+            0
+          ]
+        },
+        {
+          "name": "body",
+          "ty": "text",
+          "span": [
+            0,
+            0
+          ]
+        }
+      ],
+      "span": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "HttpHeader",
+      "fields": [
+        {
+          "name": "name",
+          "ty": "text",
+          "span": [
+            0,
+            0
+          ]
+        },
+        {
+          "name": "value",
+          "ty": "text",
+          "span": [
+            0,
+            0
+          ]
+        }
+      ],
+      "span": [
+        0,
+        0
+      ]
     }
   ],
   "goals": [

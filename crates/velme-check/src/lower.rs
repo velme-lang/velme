@@ -195,6 +195,14 @@ impl<'p> Lowering<'p> {
                 };
                 Tree::new(span, node, spans)
             }
+            ExprKind::Decode { text, target } => {
+                let text = self.expr(text)?;
+                let node = Node::Decode {
+                    text: Box::new(text.node),
+                    ty: body_type(self.program, target)?,
+                };
+                Tree::new(span, node, vec![text.spans])
+            }
             ExprKind::Record { record, fields } => {
                 let declared = self.program.record(*record)?;
                 let mut lowered = BTreeMap::new();

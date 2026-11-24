@@ -68,6 +68,8 @@ fn r_sbx_15_generated_goals_validate_and_cover_every_node_kind_operator_and_buil
     let catalog: BTreeSet<String> = CATALOG
         .iter()
         .filter(|b| b.function.is_some())
+        // Not generated until P4j emits them: the WASM backend declines these (`runtime/31` §4).
+        .filter(|b| !["encode_json", "split", "to_number", "header"].contains(&b.name))
         .map(|b| b.name.to_owned())
         .collect();
     assert_eq!(called, catalog);

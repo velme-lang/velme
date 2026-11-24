@@ -563,7 +563,9 @@ pub fn builtins() -> Vec<BuiltinSig> {
                     let line = format!("({}) -> {}", params.join(", "), shape(&s.output));
                     // A collection primitive is an IR node of its own kind; the validator rejects it as a `builtin`.
                     if b.function.is_none() {
-                        format!("{line} (write as a `{}` node, not a builtin call)", b.name)
+                        // `decode_json` is the IR's `decode` node.
+                        let node = if b.name == "decode_json" { "decode" } else { b.name };
+                        format!("{line} (write as a `{node}` node, not a builtin call)")
                     } else {
                         line
                     }
@@ -581,6 +583,7 @@ fn shape(shape: &Shape) -> String {
         Shape::Boolean => "Boolean".to_owned(),
         Shape::T => "T".to_owned(),
         Shape::U => "U".to_owned(),
+        Shape::Record(name) => (*name).to_owned(),
         Shape::List(inner) => format!("List<{}>", self::shape(inner)),
         Shape::Optional(inner) => format!("{}?", self::shape(inner)),
         Shape::Lambda(params, output) => {
@@ -623,9 +626,12 @@ fn types(
         declarations(program, roots.iter().copied(), reachability).ok_or_else(Diagnostic::internal_error)
     };
     let (tables, contract) = (reached(Reachability::Ir)?, reached(Reachability::Contract)?);
+    // A prelude record has no source to show, so one reached only by a contract is listed as a type (R-TYP-34).
+    let prelude = |id: &&velme_sema::hir::TypeId| program.record(**id).is_some_and(|r| r.span.start == r.span.end);
     let mut types = tables
         .records
         .iter()
+        .chain(contract.records.difference(&tables.records).filter(prelude))
         .map(|id| {
             let record = program.record(*id).ok_or_else(Diagnostic::internal_error)?;
             let fields = record
@@ -653,6 +659,7 @@ fn types(
             contract
                 .records
                 .difference(&tables.records)
+                .filter(|id| !prelude(id))
                 .map(|id| program.record(*id).map(|r| (r.name.as_str(), r.span))),
         )
         .collect::<Option<_>>()
