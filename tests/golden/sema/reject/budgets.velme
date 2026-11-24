@@ -6,7 +6,7 @@ goal Leaf(x: Number) -> Number:
     plan: "Return x."
 
 goal Bad(x: Number) -> Number:
-    budget cpu=1.5ms cpu=10ms calls=999 memory=65mb depth=0 time=3
+    budget cpu=1.5ms cpu=10ms calls=10001 memory=65mb depth=0 time=3
     plan: "Return x."
 
 goal Units(x: Number) -> Number:

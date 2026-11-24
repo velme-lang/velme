@@ -772,9 +772,9 @@ fn a_memory_failure_in_an_argument_shows_the_memory_spent() {
 fn ac_run_11_a_wall_clock_timeout_is_not_reproducible_and_writes_nothing() {
     let (project, program) = installed("ac_run_11");
     let before = tree(&project);
-    // Read once at the start, once before the body, then at each look of the fuel meter: 60 001 ms is the second.
+    // Read once at the start, once before the body, then at each look of the fuel meter: 300 001 ms is the second.
     let options = Options {
-        clock: Script::new(&[0, 30_000, 60_000, 60_001]),
+        clock: Script::new(&[0, 150_000, 300_000, 300_001]),
         ..Options::default().with_jobs(1)
     };
     let run = run_with(&project, &program, "Spin", &[300], options);
@@ -801,7 +801,7 @@ fn ac_run_11_a_wall_clock_timeout_is_not_reproducible_and_writes_nothing() {
     assert_eq!(tree(&project), before, "a timeout leaves the project as it was");
     // Nothing is left of a goal's siblings either: past the limit before the first wave, `Fan` stops with `VL0603`.
     let options = Options {
-        clock: Script::new(&[0, 61_000]),
+        clock: Script::new(&[0, 301_000]),
         ..Options::default().with_jobs(2)
     };
     let fan = run_with(&project, &program, "Fan", &[300], options);
@@ -810,7 +810,7 @@ fn ac_run_11_a_wall_clock_timeout_is_not_reproducible_and_writes_nothing() {
     assert!(!fan.reproducible());
     // A timeout in a call is the run's too, whichever failure is reported: a child that ran out of time.
     let options = Options {
-        clock: Script::new(&[0, 0, 61_000]),
+        clock: Script::new(&[0, 0, 301_000]),
         ..Options::default().with_jobs(1)
     };
     let fan = run_with(&project, &program, "Fan", &[300], options);
@@ -820,12 +820,12 @@ fn ac_run_11_a_wall_clock_timeout_is_not_reproducible_and_writes_nothing() {
     assert_eq!(tree(&project), before);
 }
 
-/// With an injected clock, the run is stopped only once the clock passes 60 s, and a full `max_fuel` stays far below
+/// With an injected clock, the run is stopped only once the clock passes 300 s, and a full `max_fuel` stays far below
 /// that at `FUEL_PER_MS` (AC-RUN-12, D-51).
 #[test]
-fn ac_run_12_the_watchdog_stops_a_run_only_once_the_clock_passes_sixty_seconds() {
+fn ac_run_12_the_watchdog_stops_a_run_only_once_the_clock_passes_three_hundred_seconds() {
     let (project, program) = installed("ac_run_12");
-    let limit = 60_000;
+    let limit = 300_000;
     assert_eq!(MAX_WALL_CLOCK_MS, limit);
     let elapsed = |readings: &[u64]| {
         let options = Options {
@@ -834,14 +834,14 @@ fn ac_run_12_the_watchdog_stops_a_run_only_once_the_clock_passes_sixty_seconds()
         };
         run_with(&project, &program, "Spin", &[300], options)
     };
-    // Exactly 60 s is not past it, however many times it is looked at; the next millisecond is.
-    let at_limit = elapsed(&[0, 30_000, limit]);
+    // Exactly 300 s is not past it, however many times it is looked at; the next millisecond is.
+    let at_limit = elapsed(&[0, 150_000, limit]);
     assert_eq!(at_limit.result(), Ok(number_value(90_000)));
     assert!(at_limit.reproducible());
-    let past = elapsed(&[0, 30_000, limit, limit + 1]);
+    let past = elapsed(&[0, 150_000, limit, limit + 1]);
     assert_eq!(code_of(&past), Some(Code::Timeout));
     // The clock's origin doesn't matter, only its readings' differences.
-    let later = elapsed(&[1_000_000, 1_030_000, 1_000_000 + limit]);
+    let later = elapsed(&[1_000_000, 1_150_000, 1_000_000 + limit]);
     assert_eq!(later.result(), Ok(number_value(90_000)));
 }
 
@@ -851,7 +851,7 @@ fn ac_run_12_the_watchdog_stops_a_run_only_once_the_clock_passes_sixty_seconds()
 fn vl0603_a_run_stopped_by_the_watchdog() {
     let (project, program) = installed("vl0603");
     let options = Options {
-        clock: Script::new(&[0, 30_000, 60_000, 60_001]),
+        clock: Script::new(&[0, 150_000, 300_000, 300_001]),
         ..Options::default().with_jobs(1)
     };
     let diagnostics = run_with(&project, &program, "Spin", &[300], options)
@@ -874,7 +874,7 @@ fn vl0603_a_run_stopped_by_the_watchdog() {
 /// A wired goal of 128 invocations, each spending about a full `max_fuel` on a clock that advances a millisecond per
 /// `FUEL_PER_MS`, completes without `VL0603` (AC-RUN-12, D-51). At the real `max_fuel` that is 128 × 10M fuel, minutes in
 /// a debug build, so each leaf spends 201 204 fuel, a 49th of it, and the clock advances 49 ms per `FUEL_PER_MS`
-/// (a read every `FUEL_PER_MS` of fuel): the same 12.8 s of the run against the 60 s limit.
+/// (a read every `FUEL_PER_MS` of fuel): the same 12.8 s of the run against the 300 s limit.
 #[test]
 fn ac_run_12_a_hundred_and_twenty_eight_full_invocations_finish_within_the_watchdog() {
     const CALLS: usize = 127;
@@ -928,7 +928,7 @@ fn a_check_is_stopped_by_the_watchdog_too() {
     let ok = run(&project, &program, "Heavy", &[1], 1);
     assert_eq!(ok.result(), Ok(number_value(1)));
     let options = Options {
-        clock: Script::new(&[0, 0, 61_000]),
+        clock: Script::new(&[0, 0, 301_000]),
         ..Options::default().with_jobs(1)
     };
     let run = run_with(&project, &program, "Heavy", &[1], options);
@@ -946,7 +946,7 @@ fn a_check_is_stopped_by_the_watchdog_too() {
         Ok(1)
     );
     let options = Options {
-        clock: Script::new(&[0, 61_000]),
+        clock: Script::new(&[0, 301_000]),
         ..Options::default()
     };
     let failures = test_goal(&program, id, SOURCE, &registry, &options).expect_err("timed out");
@@ -954,7 +954,7 @@ fn a_check_is_stopped_by_the_watchdog_too() {
 }
 
 /// The watchdog bounds one run, and each example of `velme test` is its own run (`runtime/30` D-51): examples that
-/// together take more than 60 s of a fake clock, each well under it, all pass.
+/// together take more than 300 s of a fake clock, each well under it, all pass.
 #[test]
 fn each_example_is_its_own_run_for_the_watchdog() {
     let (project, program) = installed("example_watchdog");

@@ -1,0 +1,15 @@
+---
+source: crates/velme-runtime/tests/loops.rs
+expression: human
+---
+Error: This run went past a whole-run limit and was stopped.  [VL0611]
+    ╭─[ loops.velme:16:1 ]
+    │
+ 16 │ ╭─▶ goal Doubles(xs: List<Number>) -> List<Number>:
+    ┆ ┆   
+ 25 │ ├─▶         - Doubles([]) == []
+    │ │                                 
+    │ ╰───────────────────────────────── here
+    │     
+    │     Help: The limits are `max_goal_calls` = 10 000 invocations, `max_run_fuel` = 5 × 10⁹ steps, `max_run_output_bytes` = 256 MiB of results, and the project's `read_max_ops`, `fetch_max_ops`, `write_max_files` and `write_max_bytes`, or a goal's `budget calls=`; the four run counters can be raised in `[effects.limits]` up to their ceilings, and a goal's `budget calls=` up to the system cap.
+────╯

@@ -1,0 +1,21 @@
+---
+source: crates/velme-runtime/tests/loops.rs
+expression: "serde_json::to_string_pretty(&json).expect(\"diagnostics serialize\")"
+---
+[
+  {
+    "code": "VL0611",
+    "severity": "error",
+    "message": "This run went past a whole-run limit and was stopped.",
+    "file": "loops.velme",
+    "span": {
+      "start": 281,
+      "end": 542,
+      "line": 16,
+      "column": 1
+    },
+    "labels": [],
+    "notes": [],
+    "help": "The limits are `max_goal_calls` = 10 000 invocations, `max_run_fuel` = 5 × 10⁹ steps, `max_run_output_bytes` = 256 MiB of results, and the project's `read_max_ops`, `fetch_max_ops`, `write_max_files` and `write_max_bytes`, or a goal's `budget calls=`; the four run counters can be raised in `[effects.limits]` up to their ceilings, and a goal's `budget calls=` up to the system cap."
+  }
+]

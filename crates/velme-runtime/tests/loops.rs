@@ -69,6 +69,22 @@ goal Top(xs: List<Number>) -> List<Number>:
         r = Tight(xs)
     plan: \"Return r.\"
 
+goal Nested(xss: List<List<Number>>) -> List<List<Number>>:
+    call:
+        ys = for xs in xss: Doubles(xs)
+    plan: \"Return ys.\"
+
+goal Limited(xs: List<Number>) -> List<Number>:
+    budget calls=3
+    call:
+        ys = for x in xs: Double(x)
+    plan: \"Return ys.\"
+
+goal Repeated(xss: List<List<Number>>) -> List<List<Number>>:
+    call:
+        ys = for xs in xss: Limited(xs)
+    plan: \"Return ys.\"
+
 goal Branchy(n: Number, xs: List<Number>) -> Number:
     call:
         when n > 0:
@@ -152,7 +168,11 @@ fn ir(program: &Program, name: &str) -> String {
             binary("div", count(field(input("job"), "spin")), field(input("job"), "div")),
         ),
         "Total" => (xs, number(), builtin("sum", &[input("xs")])),
-        "Doubles" | "Tight" => (xs, numbers(), local("ys")),
+        "Doubles" | "Tight" | "Limited" => (xs, numbers(), local("ys")),
+        "Nested" | "Repeated" => {
+            let lists = json!({"t": "List", "of": numbers()});
+            (json!([["xss", lists]]), lists, local("ys"))
+        }
         "Thrifty" => (json!([["pad", numbers()], ["xs", numbers()]]), numbers(), local("ys")),
         "Pair" | "Riap" | "Later" => (json!([["job", job], ["xs", numbers()]]), numbers(), local("ys")),
         "Jobs" => (json!([["jobs", jobs]]), number(), local("after")),
@@ -588,4 +608,73 @@ fn checks_see_a_for_binding_as_its_list() {
     let registry = Registry::load(&program, id, FILE, &lock, &Store::new(&project)).expect("registry");
     let tested = test_goal(&program, id, SOURCE, &registry, &Options::default()).unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!(tested.examples, 2);
+}
+
+/// AC-RUN-25 counts the root and rejects the next invocation, without lifting max_list_size.
+#[test]
+fn ac_run_25_flat_and_nested_invocation_boundaries() {
+    let (project, program) = installed("ac_run_25_boundaries");
+    let wasm = wasm();
+    for backend in [Backend::Interp, Backend::Wasm(Arc::clone(&wasm)), Backend::Auto(wasm)] {
+        let options = Options {
+            backend: backend.clone(),
+            ..Options::default()
+        };
+        let below = run(
+            &project,
+            &program,
+            "Doubles",
+            vec![nums(&vec![1; 9_999])],
+            options.clone(),
+        );
+        assert!(below.outcome.is_ok(), "{:?}", below.result());
+        let above = run(
+            &project,
+            &program,
+            "Doubles",
+            vec![nums(&vec![1; 10_000])],
+            options.clone(),
+        );
+        let diagnostics = above.result().expect_err("whole-run limit");
+        assert_eq!(diagnostics[0].code, Code::RunLimitExceeded);
+        let human = velme_diagnostics::render::render_human(&diagnostics, FILE, Some(SOURCE), false);
+        let lines = velme_diagnostics::render::LineIndex::new(SOURCE);
+        let json: Vec<_> = diagnostics
+            .iter()
+            .map(|d| velme_diagnostics::render::JsonDiagnostic::new(d, FILE, &lines))
+            .collect();
+        insta::assert_snapshot!("vl0611_human", human);
+        insta::assert_snapshot!(
+            "vl0611_json",
+            serde_json::to_string_pretty(&json).expect("diagnostics serialize")
+        );
+        assert_eq!(above.stopped_by.as_ref().map(|s| s.0.as_str()), Some("max_goal_calls"));
+        let nested = Value::list((0..3).map(|_| nums(&vec![1; 3_334])).collect());
+        let above = run(&project, &program, "Nested", vec![nested], options);
+        assert_eq!(above.outcome.unwrap_err().code(), Some(Code::RunLimitExceeded));
+    }
+}
+
+/// A calls= cap applies separately to each invocation, including itself (AC-RUN-25).
+#[test]
+fn ac_run_25_calls_budget_is_per_invocation_across_backends() {
+    let (project, program) = installed("ac_run_25_calls");
+    let wasm = wasm();
+    for backend in [Backend::Interp, Backend::Wasm(Arc::clone(&wasm)), Backend::Auto(wasm)] {
+        let inputs = Value::list(vec![nums(&[1, 2]), nums(&[3, 4])]);
+        let options = Options {
+            backend: backend.clone(),
+            ..Options::default()
+        };
+        let done = run(&project, &program, "Repeated", vec![inputs], options);
+        assert!(done.outcome.is_ok(), "{:?}", done.result());
+        let inputs = Value::list(vec![nums(&[1, 2]), nums(&[3, 4, 5])]);
+        let options = Options {
+            backend,
+            ..Options::default()
+        };
+        let done = run(&project, &program, "Repeated", vec![inputs], options);
+        assert_eq!(done.result().unwrap_err()[0].code, Code::RunLimitExceeded);
+        assert_eq!(done.stopped_by.as_ref().map(|s| s.0.as_str()), Some("calls:Limited"));
+    }
 }

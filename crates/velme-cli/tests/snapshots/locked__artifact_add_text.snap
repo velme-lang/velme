@@ -2,13 +2,13 @@
 source: crates/velme-cli/tests/locked.rs
 expression: head
 ---
-b3:3f85332dba2aecf032e291e4a3cb7bcc2bc73cc60a941a0142b832285148336e
+b3:4e820129233c221a48e80ff3be52282e207054f8797db3801db08b16902fea09
 format: velme-artifact/1
 goal: Add
 kind: leaf
 signature: b3:678ccec2a045f67022d91f8236b3d8f802baa08611aa6ea6caed4c95f35e97e7
-contract_key: b3:791bc783154a3dc0d7e660096a33262d47d275536e21aac4ea96aa200642e346
-synthesis_key: b3:3c9c7e98e5e645cb9270a1c2fa95a93eb728efa34d8604574a0e72cbaf74d305
+contract_key: b3:288e78a9ca356c55f9c0a35315b6d1620e2f2648f01165141cd2f2add24ef16d
+synthesis_key: b3:457bafd55faabc2d5351584acecc4275bd0ba01d21fa7fe3f9f11695b1e03006
 language_version: 0.3
 compiler_version: 0.3.0-alpha.1
 ir_version: 0.3

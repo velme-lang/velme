@@ -13,7 +13,7 @@ use proptest::prelude::{ProptestConfig, any};
 use proptest::test_runner::{RngSeed, TestCaseError};
 use serde_json::{Value as Json, json};
 use velme_builtins::execution::Limits;
-use velme_builtins::limits::{MAX_FUEL, MAX_GOAL_CALLS, MAX_WALL_CLOCK_MS};
+use velme_builtins::limits::{MAX_FUEL, MAX_RUN_FUEL, MAX_WALL_CLOCK_MS};
 use velme_builtins::{BUILTINS_VERSION, CATALOG, Number, Value};
 use velme_diagnostics::Code;
 use velme_ir::{IR_VERSION, Node, ValidIr, decode_str, encode_value, to_canonical_string};
@@ -264,7 +264,7 @@ fn timed(mut run: impl FnMut() -> Outcome) -> Duration {
 
 /// The fuel per second of each backend, printed for the gate report: the interpreter; WASM with its module compiled
 /// in memory; and WASM with no disk cache, a new sandbox and a compile on every run. The deterministic bound of a
-/// whole run is `max_goal_calls` × `max_fuel` (D-51); this fails only if that would take longer than
+/// whole run is `max_run_fuel` (D-187); this fails only if that would take longer than
 /// `max_wall_clock` on either backend, counting a compile for each call. The speed target is M8's (`delivery/51` §6).
 #[test]
 #[ignore = "a release-mode measurement: cargo test --release -p velme-runtime --test differential -- --ignored --nocapture fuel_per_second"]
@@ -288,8 +288,8 @@ fn fuel_per_second_keeps_the_largest_run_under_the_wall_clock() {
         ("wasm, compiled each run", cold),
     ] {
         let per_second = MAX_FUEL as f64 / took.as_secs_f64();
-        let largest = took * u32::try_from(MAX_GOAL_CALLS).expect("fits");
-        println!("{name}: {per_second:.3e} fuel/s; {MAX_GOAL_CALLS} calls at max_fuel take {largest:.2?}");
+        let largest = took * u32::try_from(MAX_RUN_FUEL / MAX_FUEL).expect("fits");
+        println!("{name}: {per_second:.3e} fuel/s; max_run_fuel takes {largest:.2?}");
         assert!(largest <= limit, "{name}: {largest:?} is over {limit:?}");
     }
 }

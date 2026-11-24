@@ -593,7 +593,7 @@ fn ac_goal_07_mixed_waves() {
 
 #[test]
 fn ac_goal_10_budget_only_lowers_the_caps() {
-    let d = only("goal G(x: Number) -> Number:\n    budget cpu=10ms calls=999\n    plan: \"x\"\n");
+    let d = only("goal G(x: Number) -> Number:\n    budget cpu=10ms calls=10001\n    plan: \"x\"\n");
     assert_eq!(d.code, Code::InvalidBudget);
     assert_eq!(
         d.message,
