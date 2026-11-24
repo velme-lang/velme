@@ -36,3 +36,24 @@ pub fn binary(op: &str, left: Json, right: Json) -> Json {
 pub fn builtin(name: &str, args: &[Json]) -> Json {
     json!({"kind": "builtin", "name": name, "args": args})
 }
+
+/// `if cond then then else otherwise`.
+pub fn condition(cond: Json, then: Json, otherwise: Json) -> Json {
+    json!({"kind": "if", "cond": cond, "then": then, "else": otherwise})
+}
+
+/// A function of a `letfn` group: its parameters, each a name and a type, its output type and its body.
+pub fn function(name: &str, params: &[(&str, Json)], output: Json, body: Json) -> Json {
+    let params: Vec<Json> = params.iter().map(|(name, ty)| json!([name, ty])).collect();
+    json!({"name": name, "params": params, "output": output, "body": body})
+}
+
+/// The `letfn` group `fns` around `body`, which only the root of a goal's body may be (R-IR-31).
+pub fn letfn(fns: &[Json], body: Json) -> Json {
+    json!({"kind": "letfn", "fns": fns, "body": body})
+}
+
+/// A call of the local function `name` (R-IR-32).
+pub fn apply(name: &str, args: &[Json]) -> Json {
+    json!({"kind": "apply", "fn": name, "args": args})
+}

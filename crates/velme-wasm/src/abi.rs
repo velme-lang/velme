@@ -26,6 +26,10 @@ pub const MEMORY_LEFT: &str = "velme_memory_left";
 /// The exported mutable `i32` global holding the [`Reason`] of a trap the module raised itself (R-SBX-03, D-113).
 pub const REASON: &str = "velme_reason";
 
+/// The exported mutable `i32` global holding the frames of local recursion an `apply` may still open: the host sets
+/// it to `max_recursion_depth` before `velme_run` (R-SBX-03, D-184).
+pub const DEPTH_LEFT: &str = "velme_depth_left";
+
 /// The module name of every import (`runtime/31` §5).
 pub const IMPORT_MODULE: &str = "velme";
 
@@ -44,6 +48,9 @@ pub enum Reason {
     Internal,
     /// The host refused to grow the linear memory: the `StoreLimits` backstop (`runtime/31` §6, R-SBX-12).
     GrowRefused,
+    /// `VL0610`: an `apply` found `velme_depth_left` at 0, so its function's body would be one frame past
+    /// `max_recursion_depth`, and it never ran (`runtime/31` §4, D-184).
+    TooDeep,
     /// `VL0610`: a collection node's push would take the scratch stack past `SCRATCH_STACK_BYTES`, and nothing was
     /// pushed (R-SBX-19, D-184).
     ScratchFull,
@@ -51,12 +58,13 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason, in code order.
-    pub const ALL: [Reason; 6] = [
+    pub const ALL: [Reason; 7] = [
         Reason::None,
         Reason::OutOfFuel,
         Reason::OutOfMemory,
         Reason::Internal,
         Reason::GrowRefused,
+        Reason::TooDeep,
         Reason::ScratchFull,
     ];
 
@@ -68,6 +76,7 @@ impl Reason {
             Reason::OutOfMemory => 2,
             Reason::Internal => 3,
             Reason::GrowRefused => 4,
+            Reason::TooDeep => 5,
             Reason::ScratchFull => 6,
         }
     }

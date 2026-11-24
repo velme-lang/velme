@@ -10,7 +10,7 @@ use velme_builtins::Value;
 use velme_builtins::execution::{Interrupt, Limits, Spent};
 use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic};
-use velme_ir::{CallNode, Goal, Node, Origin, Request, ValidIr, decode_str, encode_value, from_json_str};
+use velme_ir::{CallNode, Goal, Origin, Request, ValidIr, decode_str, encode_value, from_json_str};
 use velme_runtime::{Backend, Wasm, eval_leaf};
 use velme_sema::hir::{GoalId, Program};
 use velme_wasm::backstop_fuel;
@@ -84,10 +84,6 @@ pub fn corpus() -> Vec<Leaf> {
         let parsed: Goal = from_json_str(&document).expect("an IR document");
         let id = goal_id(&golden, &parsed.goal);
         if !calls(&golden, id).expect("a checked goal").is_empty() {
-            continue;
-        }
-        // The WASM backend declines local functions until P4h emits them; their parity tests join then.
-        if matches!(parsed.body, Node::LetFn { .. }) {
             continue;
         }
         let file = path.file_name().and_then(|n| n.to_str()).expect("a file name");

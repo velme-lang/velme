@@ -32,6 +32,11 @@ pub(crate) const G_MEMORY: u32 = 1;
 pub(crate) const G_REASON: u32 = 2;
 /// The bump allocator's next free address; not exported.
 pub(crate) const G_HEAP: u32 = 3;
+/// The exported depth global: frames of local recursion left (R-SBX-03, D-184).
+pub(crate) const G_DEPTH: u32 = 4;
+/// The address of the inputs, `velme_run`'s parameter, where the functions of a `letfn` group read them; not
+/// exported (`runtime/31` §4).
+pub(crate) const G_INPUTS: u32 = 5;
 
 /// A memory operand at `offset` from the address on the stack, aligned for a value of `2^align` bytes.
 pub(crate) fn mem(offset: u32, align: u32) -> wasm_encoder::MemArg {
@@ -117,6 +122,11 @@ impl Func {
     /// Calls the runtime function or import at `index`.
     pub(crate) fn call(&mut self, index: u32) {
         self.code.push(Instruction::Call(index));
+    }
+
+    /// The WASM locals it has, its parameters included: what [`crate::MAX_FN_LOCALS`] bounds.
+    pub(crate) fn locals(&self) -> usize {
+        self.params.len() + self.locals.len()
     }
 
     /// The instructions of the body so far: the most it runs between two turns of a loop in it, since each costs
@@ -236,6 +246,8 @@ impl Assembly {
         globals.global(global(ValType::I32), &ConstExpr::i32_const(0));
         // Below 2^31 for any module a validator accepts, so the cast keeps its value.
         globals.global(global(ValType::I32), &ConstExpr::i32_const(heap as i32));
+        globals.global(global(ValType::I32), &ConstExpr::i32_const(0));
+        globals.global(global(ValType::I32), &ConstExpr::i32_const(0));
         module.section(&globals);
 
         let mut exports = ExportSection::new();
@@ -245,6 +257,7 @@ impl Assembly {
         exports.export(abi::FUEL_LEFT, ExportKind::Global, G_FUEL);
         exports.export(abi::MEMORY_LEFT, ExportKind::Global, G_MEMORY);
         exports.export(abi::REASON, ExportKind::Global, G_REASON);
+        exports.export(abi::DEPTH_LEFT, ExportKind::Global, G_DEPTH);
         module.section(&exports);
 
         let mut code = CodeSection::new();

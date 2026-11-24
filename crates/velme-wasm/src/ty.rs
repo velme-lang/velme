@@ -285,6 +285,7 @@ impl Typing {
             types,
             inputs,
             scope: Vec::new(),
+            functions: Vec::new(),
             of: HashMap::new(),
         };
         typer.node(body)?;
@@ -304,6 +305,8 @@ struct Typer<'a> {
     types: &'a Types,
     inputs: &'a [(&'a str, Ty)],
     scope: Vec<(&'a str, Ty)>,
+    /// The functions of the body's `letfn` group: each name with its parameters' types and its output type.
+    functions: Vec<(&'a str, Vec<Ty>, Ty)>,
     of: HashMap<*const Node, Ty>,
 }
 
@@ -440,8 +443,29 @@ impl<'a> Typer<'a> {
                     Function::Range => Ty::List(Box::new(Ty::Number)),
                 }
             }
-            // Local recursion is the interpreter's until the emitter has frames for it (P4h).
-            Node::LetFn { .. } | Node::Apply { .. } => return Err(EmitError::Declined("local functions")),
+            Node::LetFn { fns, body } => {
+                for function in fns {
+                    let params = function.params.iter().map(|(_, ty)| self.types.resolve(ty));
+                    let params = params.collect::<Result<Vec<Ty>, EmitError>>()?;
+                    let output = self.types.resolve(&function.output)?;
+                    self.functions.push((&function.name, params, output));
+                }
+                for (function, (_, params, _)) in fns.iter().zip(self.functions.clone()) {
+                    // The group is at the body's root, so a function's body sees its parameters alone (R-IR-31).
+                    let names = function.params.iter().map(|(name, _)| name.as_str());
+                    let outer = std::mem::replace(&mut self.scope, names.zip(params).collect());
+                    self.node(&function.body)?;
+                    self.scope = outer;
+                }
+                self.node(body)?
+            }
+            Node::Apply { func, args } => {
+                for arg in args {
+                    self.node(arg)?;
+                }
+                let function = self.functions.iter().find(|(name, ..)| name == func);
+                function.map(|(_, _, output)| output.clone()).ok_or_else(untyped)?
+            }
             Node::Call(_) => return Err(untyped()),
         })
     }

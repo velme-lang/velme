@@ -31,6 +31,7 @@ use std::sync::Arc;
 use velme_ir::ValidIr;
 
 pub use cache::{CacheDir, Misplaced, cache_off_note};
+pub use emit::MAX_FN_LOCALS;
 pub use kept::Modules;
 pub use sandbox::{
     Backstop, FUEL_ALLOWANCE, FUEL_FACTOR, LoadError, MAX_WASM_RUNS, MEMORY_FACTOR, Program, Run, Sandbox,
