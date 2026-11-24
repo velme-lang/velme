@@ -90,28 +90,29 @@ bump-allocated, effect results included (§5.1); (b) the invocation's inputs, wr
 segments; (d) the **scratch region**: a fixed base frame of 88 bytes, then a scratch stack of `SCRATCH_STACK_BYTES`,
 never bump-allocated. S, the size of the region, is 88 + `SCRATCH_STACK_BYTES`. Nothing else takes memory that grows
 with fuel or with input size (D-90, D-113, D-119, D-184).
-`SCRATCH_STACK_BYTES` is 16 MiB, a constant shared with the interpreter (D-54, D-182; 30 R-RUN-39). P4g measures the
-per-run cost of the region against D-134's workloads; if the region shows in it, the fallback is 4 MiB, and check and
-example evaluation (about 7.7 MB at D-71's 32 levels) then needs its own allowance on the interpreter. P4g settles this
-and records the figure (D-184). The constant is in `contract_key`'s budget document as `scratch_stack_bytes`
+`SCRATCH_STACK_BYTES` is 16 MiB, a constant shared with the interpreter (D-54, D-182; 30 R-RUN-39). P4g measured the
+region against D-134's workloads and kept 16 MiB: it adds about 5 µs to a run (instantiate and run, about 15 µs a leaf
+of the examples against 10 µs at the 4 MiB fallback), which doesn't show in D-134's `velme test` figures, whose noise
+between runs is milliseconds (D-184). The constant is in `contract_key`'s budget document as `scratch_stack_bytes`
 (32 R-ART-23), so a change re-keys every goal like any cap change.
-The region starts at address 0, the literal data follows it and the bump allocator starts after that, so every
-instance starts with at least S bytes of memory; untouched pages are zeroed lazily on Linux and macOS. The base frame
-holds, at offset 0, the address of the top frame; at offset 16, 48 bytes for host-call marshalling outside any
-collection node; at offset 64 the result slot (24 bytes): the slot of an output that is not a record, with the `T` of a
-present `T?` right after it. A record is never in a frame — a record output is returned by its own address (R-SBX-03) —
-so no record type is too wide for one (D-119). The base frame is outside the stack's budget; the interpreter has no
-counterpart, and needs none.
+The region starts at address 0, the literal data follows it and the bump allocator starts after that, so every instance
+starts with at least S bytes of memory; untouched pages are zeroed lazily on Linux and macOS. The base frame holds, at
+offset 0, the address of the top frame, which is 0, the base frame's own, while no frame is open; at offset 8, an `i32`
+count of the bytes the open frames take, the interpreter's counter, so the next frame starts at 88 plus it; at offset
+16, 48 bytes for host-call marshalling outside any collection node; at offset 64 the result slot (24 bytes): the slot of
+an output that is not a record, with the `T` of a present `T?` right after it. A record is never in a frame — a record
+output is returned by its own address (R-SBX-03) — so no record type is too wide for one (D-119). The base frame is
+outside the stack's budget; the interpreter has no counterpart, and needs none.
 Every collection node (`map`, `filter`, `find`, `reduce`, `all`, `any`, `sort_by`, and the comprehensions that lower to
 them) pushes a frame when it starts and pops it when it ends, failing or not: a 64-byte header, then 24 bytes per item
 of the list it visits, the interpreter's 64 + 24 × n (30 R-RUN-39). The header holds, at offset 0, an `i32` that is 0,
 or 1 + the index of the element whose lambda the node is running (the visiting index); at offset 8, the address of the
 frame below; at offset 16, 48 bytes for host-call marshalling. The item area holds sort order and keys, filter
-selection, and `map` results until their list is charged. A push bumps the top pointer, and emitted code checks it
-against the region's end: past it, `velme_reason` is 6 and the module traps, which the host maps to `VL0610` with the
-"nested too deeply" message and the same `velme-builtins` failure as the interpreter (D-114). The push comes after the
-node's entry fuel and all its operands (`list`, then `reduce`'s `init`) and before any element is visited (D-88, D-182,
-D-195). A pop restores the pointer.
+selection, and `map` results until their list is charged. A push bumps the count of open bytes, and emitted code checks
+it against `SCRATCH_STACK_BYTES`, the region's end: past it, `velme_reason` is 6 and the module traps, which the host
+maps to `VL0610` with the "nested too deeply" message and the same `velme-builtins` failure as the interpreter (D-114).
+The push comes after the node's entry fuel and all its operands (`list`, then `reduce`'s `init`) and before any element
+is visited (D-88, D-182, D-195). A pop restores the count, and the top frame from its link.
 Neither touches `velme_memory_left`: the stack has its own budget and is not charged as memory. A local function called
 inside a lambda pushes its frames above its caller's, so no frame is reused, nothing is copied, and nothing is declined.
 A list that `decode` reads doesn't know its length when it starts, so it pushes a 64-byte frame at its `[` and grows it

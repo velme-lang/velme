@@ -8,7 +8,10 @@ use velme_builtins::memory::{HEADER_BYTES, NUMBER_BYTES, SLOT_BYTES};
 use wasm_encoder::BlockType::Empty;
 use wasm_encoder::Instruction as I;
 
-use crate::abi::{Import, LIST_ITEMS, LIST_PREFIX, MARSHAL_BYTES, Reason, SORT_ORDER, SORT_SPARE};
+use crate::abi::{
+    AREA_ITEM_BYTES, BASE_FRAME_BYTES, BASE_OPEN, BASE_TOP, FRAME_AREA, FRAME_LINK, FRAME_VISITING, Import, LIST_ITEMS,
+    LIST_PREFIX, MARSHAL_BYTES, Reason, STACK_BYTES, sort_order, sort_spare,
+};
 use crate::code::{Assembly, Func, G_FUEL, G_HEAP, G_MEMORY, G_REASON, PAGE_BYTES, V, mem};
 
 /// A runtime function, in function-index order after the imports.
@@ -54,14 +57,18 @@ pub(crate) enum Rt {
     Sum,
     /// `(ptr, len, want: i32) -> (tag, lo, hi)`: `maximum` for `want` 1, `minimum` for -1.
     Extreme,
-    /// `(area: i32, n: i32, descending: i32)`: sorts the order of `sort_by` by the keys in a collection area.
+    /// `(area: i32, n: i32, descending: i32)`: sorts the order of `sort_by` by the keys in a frame's item area.
     Sort,
+    /// `(n: i32) -> i32`: pushes the scratch-stack frame of a collection node over `n` items, and gives its address.
+    Push,
+    /// `(frame: i32)`: pops the top frame, at `frame`.
+    Pop,
     /// `(size: i32) -> i32`: the export `velme_alloc`.
     Alloc,
 }
 
 impl Rt {
-    pub(crate) const ALL: [Rt; 22] = [
+    pub(crate) const ALL: [Rt; 24] = [
         Rt::Fail,
         Rt::Tick,
         Rt::ChargeFuel,
@@ -83,6 +90,8 @@ impl Rt {
         Rt::Sum,
         Rt::Extreme,
         Rt::Sort,
+        Rt::Push,
+        Rt::Pop,
         Rt::Alloc,
     ];
 
@@ -120,6 +129,8 @@ impl Rt {
             Rt::Sum => sum(),
             Rt::Extreme => extreme(),
             Rt::Sort => sort(),
+            Rt::Push => push(),
+            Rt::Pop => pop(),
             Rt::Alloc => alloc(),
         }
     }
@@ -683,14 +694,13 @@ fn sort() -> Func {
     let (area, n, descending) = (0, 1, 2);
     let mut f = Func::new(&[I32, I32, I32], &[]);
     let [from, to, width, low, mid, high, a, b, k, c] = [(); 10].map(|()| f.local(I32));
-    let order = SORT_ORDER.cast_signed();
-    f.ops([I::LocalGet(area), I::I32Const(order), I::I32Add, I::LocalSet(from)]);
-    f.ops([
-        I::LocalGet(area),
-        I::I32Const(SORT_SPARE.cast_signed()),
-        I::I32Add,
-        I::LocalSet(to),
-    ]);
+    // The order after the `n` keys, and the spare buffer after it (`abi::sort_order`, `abi::sort_spare`).
+    let at = |f: &mut Func, per_item: u32, into: u32| {
+        f.ops([I::LocalGet(area), I::LocalGet(n), I::I32Const(per_item.cast_signed())]);
+        f.ops([I::I32Mul, I::I32Add, I::LocalSet(into)]);
+    };
+    at(&mut f, sort_order(1), from);
+    at(&mut f, sort_spare(1), to);
     f.ops([I::I32Const(0), I::LocalSet(k)]);
     open_loop(&mut f, k, n);
     f.ops([I::LocalGet(from), I::LocalGet(k), I::I32Const(4), I::I32Mul, I::I32Add]);
@@ -782,8 +792,8 @@ fn sort() -> Func {
     f.ops([I::LocalGet(width), I::I32Const(2), I::I32Mul, I::LocalSet(width)]);
     f.ops([I::Br(0), I::End, I::End]);
     // The caller reads the order where it started.
-    f.ops([I::LocalGet(area), I::I32Const(order), I::I32Add, I::LocalTee(to)]);
-    f.ops([I::LocalGet(from), I::I32Ne, I::If(Empty)]);
+    at(&mut f, sort_order(1), to);
+    f.ops([I::LocalGet(to), I::LocalGet(from), I::I32Ne, I::If(Empty)]);
     f.ops([
         I::LocalGet(to),
         I::LocalGet(from),
@@ -793,6 +803,64 @@ fn sort() -> Func {
         COPY,
     ]);
     f.op(I::End);
+    f
+}
+
+/// `Scratch::push` of `Scratch::frame(n)` (`runtime/30` R-RUN-39, R-SBX-19): past `SCRATCH_STACK_BYTES` it traps
+/// with [`Reason::ScratchFull`] and pushes nothing. Otherwise the frame starts where the open frames end, its visiting
+/// index 0 and its link the top frame, and becomes the top frame.
+fn push() -> Func {
+    let n = 0;
+    let mut f = Func::new(&[I32], &[I32]);
+    let (open, end, frame) = (f.local(I32), f.local(I64), f.local(I32));
+    f.ops([I::I32Const(0), I::I32Load(mem(BASE_OPEN, 2)), I::LocalTee(open)]);
+    f.ops([I::I64ExtendI32U, I::LocalGet(n), I::I64ExtendI32U]);
+    f.ops([size(u64::from(AREA_ITEM_BYTES)), I::I64Mul, I::I64Add]);
+    f.ops([size(u64::from(FRAME_AREA)), I::I64Add, I::LocalTee(end)]);
+    f.ops([size(u64::from(STACK_BYTES)), I::I64GtU, I::If(Empty)]);
+    trap(&mut f, Reason::ScratchFull);
+    f.op(I::End);
+    f.ops([
+        I::LocalGet(open),
+        I::I32Const(BASE_FRAME_BYTES.cast_signed()),
+        I::I32Add,
+        I::LocalSet(frame),
+    ]);
+    f.ops([I::LocalGet(frame), I::I32Const(0), I::I32Store(mem(FRAME_VISITING, 2))]);
+    f.ops([
+        I::LocalGet(frame),
+        I::I32Const(0),
+        I::I32Load(mem(BASE_TOP, 2)),
+        I::I32Store(mem(FRAME_LINK, 2)),
+    ]);
+    f.ops([I::I32Const(0), I::LocalGet(frame), I::I32Store(mem(BASE_TOP, 2))]);
+    f.ops([
+        I::I32Const(0),
+        I::LocalGet(end),
+        I::I32WrapI64,
+        I::I32Store(mem(BASE_OPEN, 2)),
+    ]);
+    f.op(I::LocalGet(frame));
+    f
+}
+
+/// `Scratch::pop` of the top frame, at `frame`: the open frames end where it started, and the one below is the top.
+fn pop() -> Func {
+    let frame = 0;
+    let mut f = Func::new(&[I32], &[]);
+    f.ops([
+        I::I32Const(0),
+        I::LocalGet(frame),
+        I::I32Const(BASE_FRAME_BYTES.cast_signed()),
+        I::I32Sub,
+    ]);
+    f.op(I::I32Store(mem(BASE_OPEN, 2)));
+    f.ops([
+        I::I32Const(0),
+        I::LocalGet(frame),
+        I::I32Load(mem(FRAME_LINK, 2)),
+        I::I32Store(mem(BASE_TOP, 2)),
+    ]);
     f
 }
 

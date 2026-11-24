@@ -17,6 +17,10 @@ wasm-encoder.workspace = true
 wasmparser.workspace = true
 wasmtime.workspace = true
 
+[features]
+# Test seams for other crates' tests (`Program::with_scratch_open`); never on in a build of `velme`.
+test-hooks = []
+
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 

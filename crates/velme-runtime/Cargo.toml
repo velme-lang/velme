@@ -30,6 +30,7 @@ insta.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
 velme-test-support.workspace = true
+velme-wasm = { workspace = true, features = ["test-hooks"] }
 
 [[bench]]
 name = "eval"

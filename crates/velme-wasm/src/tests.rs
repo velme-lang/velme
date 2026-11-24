@@ -795,12 +795,15 @@ fn a_module_says_what_its_data_segment_takes() {
 #[test]
 fn reasons_and_imports_keep_their_numbers() {
     // The host reads a reason by its code and links an import by its index's name (R-SBX-11, `runtime/31` §5).
-    for (code, reason) in Reason::ALL.into_iter().enumerate() {
-        assert_eq!(usize::try_from(reason.code()).ok(), Some(code));
-        assert_eq!(i32::try_from(code).ok().and_then(Reason::from_code), Some(reason));
+    // 5, a depth past `max_recursion_depth`, comes with local functions (P4h); 6 is a full scratch stack (D-184).
+    let codes: Vec<i32> = Reason::ALL.iter().map(|reason| reason.code()).collect();
+    assert_eq!(codes, [0, 1, 2, 3, 4, 6]);
+    for reason in Reason::ALL {
+        assert_eq!(Reason::from_code(reason.code()), Some(reason));
     }
-    assert_eq!(Reason::from_code(5), None);
-    assert_eq!(Reason::from_code(-1), None);
+    for unknown in [-1, 5, 7] {
+        assert_eq!(Reason::from_code(unknown), None);
+    }
     for (index, import) in Import::ALL.into_iter().enumerate() {
         assert_eq!(import.index() as usize, index);
     }
