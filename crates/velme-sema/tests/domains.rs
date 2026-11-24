@@ -269,7 +269,7 @@ fn unwrap_or(args: &[Type]) -> Option<Type> {
         params: &[Shape::Optional(&Shape::T), Shape::T],
         output: Shape::T,
     };
-    signature_output(&SIGNATURE, args)
+    signature_output(&SIGNATURE, args, &[])
 }
 
 fn age() -> Type {

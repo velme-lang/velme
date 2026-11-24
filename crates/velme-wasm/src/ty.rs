@@ -8,9 +8,9 @@ use velme_builtins::memory::{BOOLEAN_BYTES, HEADER_BYTES, NUMBER_BYTES};
 use velme_builtins::{Builtin, Function};
 use velme_ir::{BinaryOperator, Goal, Node, Type, UnaryOperator};
 
-use crate::EmitError;
 use crate::abi::RECORD_PREFIX;
 use crate::code::V;
+use crate::{EmitError, JSON_TEXT_NODES};
 
 /// A value type with its record names resolved. An optional is never of an optional (`compiler/21` §2.1).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -322,6 +322,7 @@ impl<'a> Typer<'a> {
             Node::Literal { ty, .. } => self.types.resolve(ty)?,
             Node::Input { name } => lookup(self.inputs, name)?,
             Node::Local { name } => lookup(&self.scope, name)?,
+            Node::Decode { .. } => return Err(EmitError::Declined(JSON_TEXT_NODES)),
             Node::Record { ty, fields } => {
                 for field in fields.values() {
                     self.node(field)?;
@@ -441,6 +442,9 @@ impl<'a> Typer<'a> {
                     Function::Maximum | Function::Minimum => Ty::Number.optional(),
                     Function::Concat | Function::ToText => Ty::Text,
                     Function::Range => Ty::List(Box::new(Ty::Number)),
+                    Function::Split | Function::ToNumber | Function::Header | Function::EncodeJson => {
+                        return Err(EmitError::Declined(JSON_TEXT_NODES));
+                    }
                 }
             }
             Node::LetFn { fns, body } => {

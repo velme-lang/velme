@@ -245,6 +245,28 @@ pub fn encode_value(value: &Value) -> Result<String, OutputTooBig> {
     Ok(sink.out)
 }
 
+/// What [`encode_canonical`] wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Canonical {
+    /// The canonical JSON.
+    pub text: String,
+    /// The JSON values in it, containers included: what `encode_json` pays 1 fuel each for (`language/14` §2).
+    pub values: u64,
+}
+
+/// `value` as canonical JSON (`compiler/21` R-IR-21, `language/14` R-BLT-14): a record's members sorted by name in UTF-8
+/// byte order, numbers per R-TYP-08, strings escaped as R-IR-21 says, no whitespace. It stops once the text passes
+/// `max_bytes`, as [`encode_value`] does.
+pub fn encode_canonical(value: &Value, max_bytes: usize) -> Result<Canonical, OutputTooBig> {
+    let mut sink = Sink::new(max_bytes);
+    sink.sorted = true;
+    encode_into(value, &mut sink).map_err(|Full| OutputTooBig)?;
+    Ok(Canonical {
+        text: sink.out,
+        values: sink.values,
+    })
+}
+
 /// Items of a list shown in the human view before the rest are counted (`runtime/30` R-RUN-20).
 pub const SHOWN_ITEMS: usize = 10;
 
@@ -280,6 +302,10 @@ struct Full;
 struct Sink {
     out: String,
     max: usize,
+    /// Whether a record's members come sorted by name (the canonical form) rather than as declared.
+    sorted: bool,
+    /// The values written so far, containers included.
+    values: u64,
 }
 
 impl Sink {
@@ -287,6 +313,8 @@ impl Sink {
         Sink {
             out: String::new(),
             max,
+            sorted: false,
+            values: 0,
         }
     }
 
@@ -343,6 +371,7 @@ fn display_into(value: &Value, out: &mut Sink) -> Result<(), Full> {
 }
 
 fn encode_into(value: &Value, out: &mut Sink) -> Result<(), Full> {
+    out.values = out.values.saturating_add(1);
     match value {
         Value::Number(n) => out.push(&n.to_string()),
         Value::Text(t) => out.string(t),
@@ -360,7 +389,12 @@ fn encode_into(value: &Value, out: &mut Sink) -> Result<(), Full> {
         }
         Value::Record(record) => {
             out.push("{")?;
-            for (i, (name, item)) in record.fields.iter().enumerate() {
+            let mut members: Vec<&(String, Value)> = record.fields.iter().collect();
+            if out.sorted {
+                // `String` order is UTF-8 byte order, which is code point order (R-IR-21).
+                members.sort_by(|a, b| a.0.cmp(&b.0));
+            }
+            for (i, (name, item)) in members.into_iter().enumerate() {
                 if i > 0 {
                     out.push(",")?;
                 }

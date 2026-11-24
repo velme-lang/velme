@@ -1,0 +1,1 @@
+return unwrap_or(decode_json(text, 3), 0)

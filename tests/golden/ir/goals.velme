@@ -63,3 +63,10 @@ goal CountWays(n: Number) -> Number:
 
 goal NameParity(numbers: List<Number>) -> List<Text>:
     plan: "Name each whole number from 0 up even or odd."
+
+type Scores:
+    names: List<Text>
+    total: Number
+
+goal ParseScores(raw: Text) -> Scores?:
+    plan: "Read the scores out of the JSON text, or nothing when it isn't a set of scores."

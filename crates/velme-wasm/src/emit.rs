@@ -10,7 +10,6 @@ use velme_ir::{BinaryOperator, Goal, Lambda, LocalFn, Node, ReduceLambda, UnaryO
 use wasm_encoder::BlockType::{self, Empty};
 use wasm_encoder::{Instruction as I, ValType};
 
-use crate::EmitError;
 use crate::abi::{
     AREA_ITEM_BYTES, BASE_TOP, FRAME_AREA, FRAME_MARSHAL, FRAME_VISITING, Import, LIST_ITEMS, LIST_PREFIX, RESULT,
     Reason, sort_order,
@@ -19,6 +18,7 @@ use crate::code::{Assembly, Func, G_DEPTH, G_INPUTS, V, mem};
 use crate::data::{Const, Data};
 use crate::runtime::{self, COPY, Rt};
 use crate::ty::{Signature, Ty, Types, Typing, assignable, join};
+use crate::{EmitError, JSON_TEXT_NODES};
 use crate::{Literals, codec};
 
 /// The parameter of `velme_run`: the address of the inputs, each in its slot, in declared order.
@@ -524,6 +524,7 @@ impl<'ir> Emitter<'ir> {
             Node::Literal { ty, value } => self.literal(ty, value),
             Node::Input { name } => self.input(name),
             Node::Local { name } => self.local(name),
+            Node::Decode { .. } => Err(EmitError::Declined(JSON_TEXT_NODES)),
             Node::Record { ty, fields } => self.record(ty, fields),
             Node::List { items, .. } => self.list(node, items),
             Node::FieldGet { of, field } => self.field(of, field),
@@ -1316,6 +1317,9 @@ impl<'ir> Emitter<'ir> {
             Function::Pow => self.call(Rt::Pow),
             Function::Range => self.call(Rt::Range),
             Function::Contains => return Err(internal()),
+            Function::Split | Function::ToNumber | Function::Header | Function::EncodeJson => {
+                return Err(EmitError::Declined(JSON_TEXT_NODES));
+            }
         }
         Ok(())
     }

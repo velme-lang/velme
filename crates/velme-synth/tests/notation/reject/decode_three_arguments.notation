@@ -1,0 +1,1 @@
+return decode_json(text, T, 1)

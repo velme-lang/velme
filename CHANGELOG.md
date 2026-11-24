@@ -9,6 +9,7 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 ### Added
 
 - Notation grammar `2` reads `def` for local recursion: annotated functions lead the body and lower to one `letfn` (`notation-15` for a missing annotation, `notation-6` for a name taken by a call form); the prompt's notation reference changes, so every `notation` build's `synthesis_key` changes (R-SYNTH-69 to R-SYNTH-71, D-182, D-195).
+- Builtins `decode_json` (the IR `decode` node, also written `decode_json(e, T)` in the notation), `encode_json` (canonical JSON, sorted keys), `split`, `to_number` and `header`, and the prelude records `OutputFile`, `HttpResponse` and `HttpHeader` (`VL0203` for a user type of those names). The WASM backend declines goals that use them until it emits them; the interpreter runs them.
 
 ## [0.3.0-alpha.1] - 2026-11-16
 

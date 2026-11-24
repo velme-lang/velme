@@ -42,8 +42,93 @@ fn code(name: &str, args: &[Value]) -> Code {
 }
 
 #[test]
+fn split_and_to_number_examples() {
+    let text = |s: &str| Value::Text(s.into());
+    for (input, expected) in [
+        ("a,b", vec!["a", "b"]),
+        ("a,,b", vec!["a", "", "b"]),
+        ("a,", vec!["a", ""]),
+        ("", vec![""]),
+    ] {
+        assert_eq!(
+            value("split", &[text(input), text(",")]),
+            Value::list(expected.into_iter().map(text).collect())
+        );
+    }
+    assert_eq!(code("split", &[text("a"), text("")]), Code::ArithmeticError);
+    for (input, expected) in [("12.5", "12.5"), ("007", "7"), ("-0.0", "0")] {
+        assert_eq!(value("to_number", &[text(input)]), n(expected));
+    }
+    for input in [
+        "abc",
+        "+1",
+        "1e3",
+        " 12",
+        "12 ",
+        "1,000",
+        "1_000",
+        ".5",
+        "5.",
+        "0.00000000000000000000000000001",
+        "0.00000000000000000000000000000",
+    ] {
+        assert_eq!(value("to_number", &[text(input)]), Value::Nothing, "{input}");
+    }
+}
+
+#[test]
+fn split_and_to_number_fuel() {
+    let text = |s: &str| Value::Text(s.into());
+    assert_eq!(call("to_number", &[text(&"1".repeat(65))]).expect("ok").fuel, 3);
+    let input = format!("{},a,b", "x".repeat(60));
+    assert_eq!(call("split", &[text(&input), text(",")]).expect("ok").fuel, 5);
+    assert_eq!(call("split", &[text(&input), text(",a")]).expect("ok").fuel, 5);
+}
+
+#[test]
+fn header_finds_the_first_header_of_the_lowercased_name() {
+    let text = |s: &str| Value::Text(s.into());
+    let header = |name: &str, value: &str| {
+        Value::record(
+            "HttpHeader",
+            vec![("name".to_owned(), text(name)), ("value".to_owned(), text(value))],
+        )
+    };
+    let response = Value::record(
+        "HttpResponse",
+        vec![
+            ("status".to_owned(), n("200")),
+            (
+                "headers".to_owned(),
+                Value::list(vec![
+                    header("x-a", "1"),
+                    header("content-type", "text/plain"),
+                    header("content-type", "late"),
+                ]),
+            ),
+            ("body".to_owned(), text("")),
+        ],
+    );
+    assert_eq!(
+        value("header", &[response.clone(), text("Content-Type")]),
+        text("text/plain")
+    );
+    assert_eq!(value("header", &[response.clone(), text("accept")]), Value::Nothing);
+    // 1 + 1 for the name, 1 for the first header (another length), 1 + 1 for the second (the same length).
+    assert_eq!(
+        call("header", &[response, text("Content-Type")]).expect("ok").fuel,
+        1 + 1 + 1 + 2
+    );
+}
+
+#[test]
 fn every_value_builtin_has_a_function_and_no_primitive_does() {
     for b in CATALOG {
+        if b.name == "decode_json" {
+            // The IR's `decode` node, which a check calls by this name and an IR document never calls as a builtin.
+            assert!(b.function.is_none() && b.in_checks && b.in_ir);
+            continue;
+        }
         assert_eq!(b.function.is_some(), b.in_checks, "{}", b.name);
     }
 }

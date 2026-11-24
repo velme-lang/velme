@@ -88,7 +88,7 @@ fn golden_ir_covers_every_node_kind() {
     }
     let missing: Vec<_> = kinds.iter().filter(|k| !seen.contains(**k)).collect();
     assert!(
-        kinds.len() == 22 && missing.is_empty(),
+        kinds.len() == 23 && missing.is_empty(),
         "kinds {kinds:?}, missing {missing:?}"
     );
 }

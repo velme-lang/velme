@@ -25,8 +25,8 @@ use crate::limits::{
 use crate::lower::{body_type, domain_entry, ir_type};
 use crate::mapping::{DecodeProblem, decode_value};
 use crate::node::{
-    ArmCall, BinaryOperator, Call, CallNode, Gate, GateForm, Goal, Lambda, LiteralValue, LocalFn, Node, RecordType,
-    ReduceLambda, Type, UnaryOperator,
+    ArmCall, BinaryOperator, Call, CallNode, Domain, Gate, GateForm, Goal, Lambda, LiteralValue, LocalFn, Node,
+    RecordType, ReduceLambda, Type, UnaryOperator,
 };
 use crate::{Fingerprint, IR_VERSION, ParseError, from_json_str, to_canonical_string};
 
@@ -74,6 +74,7 @@ impl ValidIr {
             .map(|node| Trusted {
                 node,
                 types: &self.0.types,
+                domains: &self.0.domains,
             })
             .collect()
     }
@@ -87,6 +88,7 @@ impl ValidIr {
             Trusted {
                 node: &each.list,
                 types: &self.0.types,
+                domains: &self.0.domains,
             },
         ))
     }
@@ -107,6 +109,7 @@ impl ValidIr {
         Some(Trusted {
             node: &gate.arms.get(arm)?.cond,
             types: &self.0.types,
+            domains: &self.0.domains,
         })
     }
 
@@ -115,6 +118,7 @@ impl ValidIr {
         Trusted {
             node: &self.0.body,
             types: &self.0.types,
+            domains: &self.0.domains,
         }
     }
 
@@ -136,6 +140,7 @@ impl ValidIr {
 pub struct Trusted<'ir> {
     node: &'ir Node,
     types: &'ir BTreeMap<String, RecordType>,
+    domains: &'ir BTreeMap<String, Domain>,
 }
 
 impl<'ir> Trusted<'ir> {
@@ -148,6 +153,11 @@ impl<'ir> Trusted<'ir> {
     pub fn types(self) -> &'ir BTreeMap<String, RecordType> {
         self.types
     }
+
+    /// The domain types in scope, by name: what a `decode` reads a domain-typed field as is the base (R-BLT-13).
+    pub fn domains(self) -> &'ir BTreeMap<String, Domain> {
+        self.domains
+    }
 }
 
 /// A check item or example lowered to IR (`language/13` R-CHK-11) that passed stages 2–4 in its goal's check scope
@@ -156,6 +166,7 @@ impl<'ir> Trusted<'ir> {
 pub struct TrustedExpr {
     node: Node,
     types: Arc<BTreeMap<String, RecordType>>,
+    domains: Arc<BTreeMap<String, Domain>>,
 }
 
 impl TrustedExpr {
@@ -169,6 +180,7 @@ impl TrustedExpr {
         Trusted {
             node: &self.node,
             types: &self.types,
+            domains: &self.domains,
         }
     }
 }
@@ -184,6 +196,7 @@ pub struct CheckScope<'p> {
     program: &'p Program,
     goal: &'p hir::Goal,
     types: Arc<BTreeMap<String, RecordType>>,
+    domains: Arc<BTreeMap<String, Domain>>,
 }
 
 impl<'p> CheckScope<'p> {
@@ -193,6 +206,7 @@ impl<'p> CheckScope<'p> {
             program,
             goal,
             types: Arc::new(check_types(program).ok_or_else(Diagnostic::internal_error)?),
+            domains: Arc::new(check_domains(program).ok_or_else(Diagnostic::internal_error)?),
         })
     }
 
@@ -243,8 +257,18 @@ impl<'p> CheckScope<'p> {
         Ok(TrustedExpr {
             node: holder.body,
             types: Arc::clone(&self.types),
+            domains: Arc::clone(&self.domains),
         })
     }
+}
+
+/// Every domain type of `program`, by name, for a lowered check that decodes JSON into a record with a domain field.
+fn check_domains(program: &Program) -> Option<BTreeMap<String, Domain>> {
+    program
+        .domains
+        .iter()
+        .map(|domain| Some((domain.name.clone(), domain_entry(program, domain)?)))
+        .collect()
 }
 
 /// Every record type of `program`, by name, for a lowered check or condition that may build any of them.
@@ -316,6 +340,7 @@ pub fn validate_condition(
     Ok(TrustedExpr {
         node: holder.body,
         types: Arc::new(types),
+        domains: Arc::new(check_domains(program).ok_or_else(internal)?),
     })
 }
 
@@ -1506,6 +1531,7 @@ impl<'a> Validator<'a> {
             Node::Builtin { name, args } => self.builtin(name, args, inner, nesting),
             Node::LetFn { fns, body } => self.letfn(node, fns, body, inner),
             Node::Apply { func, args } => self.apply(func, args, inner, nesting),
+            Node::Decode { text, ty } => self.decode(text, ty, inner, nesting),
             Node::Call(call) => {
                 self.find(
                     Stage::Structure,
@@ -1808,6 +1834,25 @@ impl<'a> Validator<'a> {
     }
 
     /// A field of a record that is not optional (R-IR-05).
+    /// `decode`: `text` is a `Text`, `as` is a body type that isn't optional at the top (R-IR-14, R-BLT-13), and the
+    /// result is `as?`. `as` names only records of the goal's `types` (R-IR-01), which `resolve` checks.
+    fn decode(&mut self, text: &'a Node, ty: &Type, depth: usize, nesting: usize) -> HirType {
+        let found = self.expected_child("text", text, depth, nesting, Some(HirType::Text));
+        if !is(&found, &HirType::Text) {
+            let rule = format!("`decode` reads a Text, not {}", self.name(&found));
+            self.find_at(&["text"], Stage::Types, "types-34", rule, None);
+        }
+        match self.resolve_at("as", ty) {
+            HirType::Error => HirType::Error,
+            HirType::Optional(_) | HirType::Nothing => {
+                let rule = "`decode` can't read into an optional type: its result is already optional, so `as` is the type of a present value".to_owned();
+                self.find_at(&["as"], Stage::Types, "types-35", rule, None);
+                HirType::Error
+            }
+            target => optional(target),
+        }
+    }
+
     fn field(&mut self, of: &'a Node, field: &str, depth: usize, nesting: usize) -> HirType {
         let base = self.child("of", of, depth, nesting);
         // A record domain's fields are its underlying record's (R-TYP-30).
@@ -2347,13 +2392,22 @@ impl<'a> Validator<'a> {
             self.about(Subject::Builtin(name.to_owned()));
             return HirType::Error;
         };
+        if name == "decode_json" {
+            let rule = "`decode_json` is written as a `decode` node, not a built-in call".to_owned();
+            self.find_at(&["name"], Stage::Types, "types-25", rule, None);
+            return HirType::Error;
+        }
         let takes_function = |shape: &Shape| matches!(shape, Shape::Lambda(..));
         if builtin.signatures.iter().any(|s| s.params.iter().any(takes_function)) {
             let rule = format!("`{name}` takes a function, so it is written as a `{name}` node, not a built-in call");
             self.find_at(&["name"], Stage::Types, "types-25", rule, None);
             return HirType::Error;
         }
-        if let Some(ty) = builtin.signatures.iter().find_map(|s| signature_output(s, &found)) {
+        if let Some(ty) = builtin
+            .signatures
+            .iter()
+            .find_map(|s| signature_output(s, &found, &self.program.types))
+        {
             return ty;
         }
         let rule = if builtin.signatures.iter().any(|s| s.params.len() == found.len()) {
@@ -2457,7 +2511,7 @@ fn set_list_types(node: &mut Node, lists: &BTreeMap<usize, Type>) {
             set_list_types(left, lists);
             set_list_types(right, lists);
         }
-        Node::UnaryOp { arg, .. } => set_list_types(arg, lists),
+        Node::UnaryOp { arg, .. } | Node::Decode { text: arg, .. } => set_list_types(arg, lists),
         Node::Let { bind, body } => {
             for (_, value) in bind {
                 set_list_types(value, lists);
@@ -2524,6 +2578,7 @@ fn list_pointers(body: &Node) -> Vec<String> {
                 }
             }
             Node::FieldGet { of, .. } => children.push((format!("{path}/of"), &**of)),
+            Node::Decode { text, .. } => children.push((format!("{path}/text"), &**text)),
             Node::BinaryOp { left, right, .. } => {
                 children.push((format!("{path}/left"), &**left));
                 children.push((format!("{path}/right"), &**right));
@@ -2590,7 +2645,7 @@ fn fixed_parameter(name: &str, arity: usize, index: usize) -> Option<HirType> {
             Shape::Boolean => Some(HirType::Boolean),
             Shape::List(of) => Some(HirType::List(Box::new(fixed(of)?))),
             Shape::Optional(of) => Some(optional(fixed(of)?)),
-            Shape::T | Shape::U | Shape::Lambda(..) => None,
+            Shape::T | Shape::U | Shape::Lambda(..) | Shape::Record(_) => None,
         }
     }
     let builtin = Builtin::find(name)?;

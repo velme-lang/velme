@@ -32,6 +32,22 @@ fn program(text: &str) -> Program {
 }
 
 #[test]
+fn ac_typ_33_prelude_records_are_visible_and_their_names_are_reserved() {
+    let p = program(
+        "goal Save() -> OutputFile:\n    plan: \"Write a file.\"\n    check:\n        - result == OutputFile(path: \"out/a.txt\", text: \"x\")\n",
+    );
+    assert!(p.types.iter().any(|t| t.name == "OutputFile"));
+    for name in ["OutputFile", "HttpResponse", "HttpHeader"] {
+        let d = only(&format!("type {name}:\n    x: Text\n"));
+        assert_eq!(d.code, Code::DuplicateDeclaration);
+        assert!(d.help.as_deref().unwrap_or_default().contains("different name"));
+    }
+    program(
+        "goal Response() -> HttpResponse:\n    plan: \"Make a response.\"\n    check:\n        - result == HttpResponse(status: 200, headers: [HttpHeader(name: \"x\", value: \"y\")], body: \"\")\n",
+    );
+}
+
+#[test]
 fn golden_accept() {
     insta::glob!("../../../tests/golden/sema/accept", "*.velme", |path| {
         let bytes = std::fs::read(path).expect("golden file is readable");
@@ -368,6 +384,73 @@ fn ac_blt_08_ir_primitive_in_a_check() {
 fn ac_blt_14_builtin_call_ignores_an_input_of_the_same_name() {
     program(&check_item("sum: Number, xs: List<Number>", "Number", "sum(xs) > sum"));
     program(&check_item("pow: Number, x: Number", "Number", "pow(x, 2) > pow"));
+}
+
+#[test]
+fn ac_blt_26_decode_and_encode_json_type_check_in_a_check() {
+    program(&check_item("t: Text", "Number", "decode_json(t, Player) == nothing"));
+    program(&check_item("t: Text", "Number", "decode_json(t, Number) == 3"));
+    program(&check_item(
+        "t: Text",
+        "Number",
+        "decode_json(t, Text) == nothing and decode_json(t, Boolean) == nothing",
+    ));
+    program(&check_item(
+        "t: Text",
+        "Player",
+        "decode_json(encode_json(result), Player) == result",
+    ));
+    program(&check_item("t: Text", "Player", "encode_json(result) == t"));
+    // The first argument is a Text; the second is a type name, and a Domain is `VL0204`.
+    let d = only(&check_item("n: Number", "Number", "decode_json(n, Player) == nothing"));
+    assert_eq!(d.code, Code::TypeMismatch);
+    assert_eq!(d.message, "Expected Text, but got Number.");
+    let domain = "type Age = Number where value >= 0\n\n\
+                  goal G(t: Text) -> Number:\n    plan: \"x\"\n    check:\n        - decode_json(t, Age) == nothing\n";
+    let d = only(domain);
+    assert_eq!(d.code, Code::TypeMismatch);
+    assert!(d.message.contains("Age"), "{}", d.message);
+    // `List<Player>` and `Player?` can't be written there, and a value isn't a type.
+    for second in ["List<Player>", "Player?", "3", "t", "List", "Nothing"] {
+        let diagnostics = analyze_str(&check_item(
+            "t: Text",
+            "Number",
+            &format!("decode_json(t, {second}) == nothing"),
+        ))
+        .1;
+        assert!(!diagnostics.is_empty(), "{second}");
+    }
+    assert_eq!(
+        codes(&check_item("t: Text", "Number", "decode_json(t, Missing) == nothing")),
+        [Code::UnknownType]
+    );
+    assert_eq!(
+        codes(&check_item("t: Text", "Number", "decode_json(t) == nothing")),
+        [Code::CallArityMismatch]
+    );
+}
+
+/// Review finding: `header(player, 123)` blames its first argument (a `Player`, not an `HttpResponse`), and a type whose
+/// declaration failed isn't reported again by `decode_json`, whose suggestions are types it can read.
+#[test]
+fn review_header_blames_the_record_argument_and_decode_json_skips_failed_types() {
+    let d = only(&check_item(
+        "player: Player",
+        "Number",
+        "header(player, \"x\") == nothing",
+    ));
+    assert_eq!(d.code, Code::TypeMismatch);
+    assert_eq!(d.message, "Expected HttpResponse, but got Player.");
+    let d = only(&check_item(
+        "player: Player",
+        "Number",
+        "header(player, 123) == nothing",
+    ));
+    assert_eq!(d.message, "Expected HttpResponse, but got Player.");
+    let failed = "type Foo:\n    a: Missing\n\ngoal G(t: Text) -> Number:\n    plan: \"x\"\n    check:\n        - decode_json(t, Foo) == nothing\n";
+    assert_eq!(codes(failed), [Code::UnknownType]);
+    let d = only(&check_item("t: Text", "Number", "decode_json(t, Numbr) == nothing"));
+    assert_eq!(d.help.as_deref(), Some("did you mean `Number`?"));
 }
 
 #[test]

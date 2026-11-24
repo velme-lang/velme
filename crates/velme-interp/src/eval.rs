@@ -7,7 +7,7 @@ use velme_builtins::limits::{MAX_RECURSION_DEPTH, SCRATCH_STACK_BYTES};
 use velme_builtins::memory::charged_bytes;
 use velme_builtins::{Builtin, Function, Value, equals, sort_by_fuel, sort_order};
 use velme_ir::{
-    BinaryOperator, ItemShape, Lambda, LocalFn, Node, RecordType, ReduceLambda, Trusted, Type, UnaryOperator,
+    BinaryOperator, Domain, ItemShape, Lambda, LocalFn, Node, RecordType, ReduceLambda, Trusted, Type, UnaryOperator,
 };
 
 use crate::{Budget, Error, Failure, Interrupt, Limits, POLL_FUEL, Spent};
@@ -39,6 +39,9 @@ impl Probe for NoProbe {
 /// The record types of an evaluator that has evaluated nothing yet.
 static NO_TYPES: BTreeMap<String, RecordType> = BTreeMap::new();
 
+/// The domain types of an evaluator that has evaluated nothing yet.
+static NO_DOMAINS: BTreeMap<String, Domain> = BTreeMap::new();
+
 /// Evaluates IR expressions over named inputs and locals, charging one fuel and one memory budget across every
 /// evaluation it runs (`runtime/30` R-RUN-04, §7.1, R-RUN-17). It evaluates only [`Trusted`] IR: a validated goal's body, or a lowered check or
 /// example that passed the validator (INV-1).
@@ -46,6 +49,8 @@ static NO_TYPES: BTreeMap<String, RecordType> = BTreeMap::new();
 pub struct Evaluator<'ir> {
     /// The record types of the expression being evaluated, by name (`compiler/21` R-IR-01).
     types: &'ir BTreeMap<String, RecordType>,
+    /// The domain types of the expression being evaluated, by name: a `decode` reads one as its base.
+    domains: &'ir BTreeMap<String, Domain>,
     inputs: Vec<(&'ir str, Value)>,
     /// Call bindings, then `let` names and lambda parameters as they come into scope; names never repeat (R-IR-12).
     locals: Vec<(&'ir str, Value)>,
@@ -65,6 +70,8 @@ pub struct Evaluator<'ir> {
     scratch: Scratch,
 }
 
+mod decode;
+
 type Eval = Result<Value, Failure>;
 
 impl<'ir> Evaluator<'ir> {
@@ -77,6 +84,7 @@ impl<'ir> Evaluator<'ir> {
     pub fn from_budget(budget: Budget) -> Self {
         Evaluator {
             types: &NO_TYPES,
+            domains: &NO_DOMAINS,
             inputs: Vec::new(),
             locals: Vec::new(),
             fuel: budget.spent.fuel,
@@ -174,6 +182,7 @@ impl<'ir> Evaluator<'ir> {
     /// The value of `expr`, showing `probe` every value computed on the way and every element visited.
     pub fn eval_probed<P: Probe>(&mut self, expr: Trusted<'ir>, probe: &mut P) -> Eval {
         self.types = expr.types();
+        self.domains = expr.domains();
         self.probed(expr.node(), probe)
     }
 
@@ -292,6 +301,10 @@ impl<'ir> Evaluator<'ir> {
             Node::Builtin { name, args } => self.builtin(name, args, probe),
             Node::LetFn { fns, body } => self.letfn(fns, body, probe),
             Node::Apply { func, args } => self.apply(func, args, probe),
+            Node::Decode { text, ty } => {
+                let text = self.probed(text, probe)?;
+                self.decode(text, ty)
+            }
             Node::Call(_) => Err(internal()),
         }
     }
@@ -421,6 +434,9 @@ impl<'ir> Evaluator<'ir> {
     fn builtin<P: Probe>(&mut self, name: &str, args: &'ir [Node], probe: &mut P) -> Eval {
         let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(internal)?;
         let args = self.each(args, probe)?;
+        if let (Function::EncodeJson, [value]) = (function, args.as_slice()) {
+            return self.encode_json(value);
+        }
         self.call(function, &args)
     }
 

@@ -69,6 +69,93 @@ input_file: tests/golden/sema/accept/checks_and_examples.velme
         201,
         250
       ]
+    },
+    {
+      "name": "OutputFile",
+      "fields": [
+        {
+          "name": "path",
+          "ty": "text",
+          "span": [
+            0,
+            0
+          ]
+        },
+        {
+          "name": "text",
+          "ty": "text",
+          "span": [
+            0,
+            0
+          ]
+        }
+      ],
+      "span": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "HttpResponse",
+      "fields": [
+        {
+          "name": "status",
+          "ty": "number",
+          "span": [
+            0,
+            0
+          ]
+        },
+        {
+          "name": "headers",
+          "ty": {
+            "list": {
+              "record": 4
+            }
+          },
+          "span": [
+            0,
+            0
+          ]
+        },
+        {
+          "name": "body",
+          "ty": "text",
+          "span": [
+            0,
+            0
+          ]
+        }
+      ],
+      "span": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "HttpHeader",
+      "fields": [
+        {
+          "name": "name",
+          "ty": "text",
+          "span": [
+            0,
+            0
+          ]
+        },
+        {
+          "name": "value",
+          "ty": "text",
+          "span": [
+            0,
+            0
+          ]
+        }
+      ],
+      "span": [
+        0,
+        0
+      ]
     }
   ],
   "goals": [

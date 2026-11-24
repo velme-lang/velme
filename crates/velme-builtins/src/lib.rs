@@ -36,6 +36,9 @@ pub enum Shape {
     Optional(&'static Shape),
     /// A lambda `(…) -> …`, taken only by the collection primitives (§4).
     Lambda(&'static [Shape], &'static Shape),
+    /// The record type of this name, one of the prelude records of `language/11` R-TYP-34. A signature can't hold a
+    /// type id, so the caller that knows the program checks the name (`velme-sema`, `velme-ir`).
+    Record(&'static str),
 }
 
 /// One way to call a built-in: its parameter types in order, and its output type.
@@ -77,6 +80,9 @@ const T: Shape = Shape::T;
 const U: Shape = Shape::U;
 const LIST_T: Shape = Shape::List(&T);
 const LIST_NUMBER: Shape = Shape::List(&NUMBER);
+/// The prelude record `fetch` returns (`language/11` R-TYP-34).
+pub const HTTP_RESPONSE: &str = "HttpResponse";
+const LIST_TEXT: Shape = Shape::List(&TEXT);
 
 const fn sig(params: &'static [Shape], output: Shape) -> Signature {
     Signature { params, output }
@@ -142,6 +148,27 @@ pub const CATALOG: &[Builtin] = &[
     value("to_text", Function::ToText, &[sig(&[NUMBER], TEXT)]),
     value("range", Function::Range, &[sig(&[NUMBER], LIST_NUMBER)]),
     value("random", Function::Random, &[sig(&[NUMBER, NUMBER], NUMBER)]),
+    // An IR `decode` node (`compiler/21`), so its type argument is no value: the checker and the validator read it
+    // apart from the signature, which only tells the learner.
+    Builtin {
+        name: "decode_json",
+        signatures: &[sig(&[TEXT, T], Shape::Optional(&T))],
+        in_checks: true,
+        in_ir: true,
+        function: None,
+    },
+    value("encode_json", Function::EncodeJson, &[sig(&[T], TEXT)]),
+    value("split", Function::Split, &[sig(&[TEXT, TEXT], LIST_TEXT)]),
+    value(
+        "to_number",
+        Function::ToNumber,
+        &[sig(&[TEXT], Shape::Optional(&NUMBER))],
+    ),
+    value(
+        "header",
+        Function::Header,
+        &[sig(&[Shape::Record(HTTP_RESPONSE), TEXT], Shape::Optional(&TEXT))],
+    ),
     primitive("map", &[sig(&[LIST_T, Shape::Lambda(&[T], &U)], Shape::List(&U))]),
     primitive("filter", &[sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], LIST_T)]),
     primitive(

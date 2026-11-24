@@ -1,0 +1,6 @@
+[
+  {"inputs": {"raw": "{\"names\": [\"Ada\", \"Lin\"], \"total\": 12.5, \"extra\": {\"deep\": [1, 2, {\"x\": null}]}}"}},
+  {"inputs": {"raw": "{\"names\": [], \"total\": 0}"}},
+  {"inputs": {"raw": "{\"names\": [\"Ada\"]}"}},
+  {"inputs": {"raw": "not json"}}
+]

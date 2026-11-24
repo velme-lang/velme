@@ -481,6 +481,7 @@ impl Expr {
             | ExprKind::Record { fields: items, .. }
             | ExprKind::List { items } => items.iter().collect(),
             ExprKind::Field { base, .. } | ExprKind::Project { base, .. } => vec![base],
+            ExprKind::Decode { text, .. } => vec![text],
             ExprKind::Unary { operand, .. } | ExprKind::IsEmpty { operand, .. } | ExprKind::IsWhole { operand, .. } => {
                 vec![operand]
             }
@@ -540,6 +541,14 @@ pub enum ExprKind {
         name: &'static str,
         /// The arguments.
         args: Vec<Expr>,
+    },
+    /// `decode_json(text, T)`: the JSON in `text` read as `T`, or nothing (`language/14` R-BLT-13). The type is a
+    /// record, `Number`, `Text` or `Boolean` in a check (R-BLT-15); this node's own type is `T?`.
+    Decode {
+        /// The `Text` holding the JSON.
+        text: Box<Expr>,
+        /// What it is read as.
+        target: Type,
     },
     /// `Type(field: value, …)`, fields in declaration order.
     Record {
@@ -706,10 +715,20 @@ fn domain_join(a: &Type, b: &Type) -> Option<Type> {
 
 /// The output type of a call to a built-in with `signature` on arguments of types `args`, or `None` if they don't fit
 /// it (`language/14`): shared by checks and the IR validator so both read the catalog alike (R-BLT-01).
-pub fn signature_output(signature: &Signature, args: &[Type]) -> Option<Type> {
+pub fn signature_output(signature: &Signature, args: &[Type], types: &[RecordType]) -> Option<Type> {
     let mut vars = Vars::default();
-    (signature.params.len() == args.len() && signature.params.iter().zip(args).all(|(s, a)| vars.unify(s, a)))
-        .then(|| vars.instantiate(&signature.output).unwrap_or(Type::Error))
+    // A prelude record parameter takes that record and no other (`header`'s `HttpResponse`).
+    let named = |shape: &Shape, arg: &Type| match (shape, arg) {
+        (Shape::Record(name), Type::Record(id)) => types.get(id.0).is_some_and(|r| r.name == *name),
+        _ => true,
+    };
+    (signature.params.len() == args.len()
+        && signature
+            .params
+            .iter()
+            .zip(args)
+            .all(|(s, a)| vars.unify(s, a) && named(s, a)))
+    .then(|| vars.instantiate(&signature.output).unwrap_or(Type::Error))
 }
 
 /// What `T` and `U` stand for in one call of a built-in.
@@ -738,7 +757,7 @@ impl Vars {
             Shape::U => self.u.clone()?,
             Shape::List(element) => Type::List(Box::new(self.instantiate(element)?)),
             Shape::Optional(inner) => Type::Optional(Box::new(self.instantiate(inner)?)),
-            Shape::Lambda(..) => return None,
+            Shape::Lambda(..) | Shape::Record(_) => return None,
         })
     }
 
@@ -770,7 +789,9 @@ impl Vars {
             (_, Type::Error)
             | (Shape::Number, Type::Number)
             | (Shape::Text, Type::Text)
-            | (Shape::Boolean, Type::Boolean) => true,
+            | (Shape::Boolean, Type::Boolean)
+            // Which record it is isn't known here; the caller holding the program checks the name.
+            | (Shape::Record(_), Type::Record(_)) => true,
             (Shape::T | Shape::U, _) => match self.slot(shape) {
                 Some(Some(bound)) if same(ty, bound) => true,
                 Some(Some(bound)) => domain_join(ty, bound).map(|joined| *bound = joined).is_some(),
@@ -792,6 +813,7 @@ impl Vars {
         }
         match shape {
             Shape::List(_) => "a list".to_owned(),
+            Shape::Record(name) => (*name).to_owned(),
             Shape::Optional(_) => "a value that may be `nothing`".to_owned(),
             _ => "a value".to_owned(),
         }

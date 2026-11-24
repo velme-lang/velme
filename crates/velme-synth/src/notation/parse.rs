@@ -49,6 +49,7 @@ impl ExprKind {
             Self::Field(of, _) => of.depth,
             Self::List(items) | Self::Tuple(items) => 1 + deepest(&mut items.iter()),
             Self::Unary(_, value) | Self::Lambda(_, value) | Self::Comprehension(value) => 1 + value.depth,
+            Self::Decode(text, _) => 1 + text.depth,
             Self::Chain(first, rest) | Self::Compare(first, rest) => {
                 let precedence = match self {
                     Self::Compare(_, _) => 4,
@@ -88,6 +89,8 @@ pub(super) enum ExprKind {
     Compare(Box<Expr>, Vec<(String, Expr)>),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     Call(String, Vec<Argument>),
+    /// `decode_json(e, T)`: the second argument is a type, read as an annotation (R-SYNTH-52).
+    Decode(Box<Expr>, Annotation),
     Lambda(Vec<Token>, Box<Expr>),
     Generator {
         item: Box<Expr>,
@@ -930,7 +933,52 @@ impl Parser<'_> {
         ))
     }
 
+    /// `decode_json(e, T)`: `T` is an annotation, not an expression (R-SYNTH-52).
+    fn decode_call(&mut self, start: Span) -> Result<Expr, Rejected> {
+        self.want("(")?;
+        self.enter(start)?;
+        let shape = |at: Span| Rule::Shape.reject(at).hint("decode_json(text, Type)");
+        // A shape error spans the call through its `)`.
+        if self.is(")")? {
+            let close = self.take()?;
+            return Err(shape(start.through(close.span)));
+        }
+        let text = self.expr(false, false)?;
+        if self.is(")")? {
+            let close = self.take()?;
+            return Err(shape(start.through(close.span)));
+        }
+        self.want(",")?;
+        if self.is(")")? {
+            let close = self.take()?;
+            return Err(shape(start.through(close.span)));
+        }
+        let target = self.annotation(start)?;
+        if self.is(",")? {
+            // More than two arguments: skip to the call's own `)`.
+            let mut open = 1usize;
+            loop {
+                let token = self.take()?;
+                if token.is("(") {
+                    open += 1;
+                } else if token.is(")") {
+                    open -= 1;
+                    if open == 0 {
+                        return Err(shape(start.through(token.span)));
+                    }
+                }
+            }
+        }
+        let end = self.want(")")?.span;
+        self.nesting -= 1;
+        let span = start.through(end);
+        Ok(Expr::new(ExprKind::Decode(Box::new(text), target), span))
+    }
+
     fn call(&mut self, name: String, start: Span) -> Result<Expr, Rejected> {
+        if name == "decode_json" {
+            return self.decode_call(start);
+        }
         self.want("(")?;
         self.enter(start)?;
         let args = self.arguments(&name).map_err(|rejected| {

@@ -172,6 +172,69 @@ fn golden_ir_rejects() {
 
 // ---- compiler/21 criteria ----
 
+/// AC-BLT-23, the builtin's side of AC-IR-26: IR `decode` whose `as` is optional at the top level yields `VL0402`, one
+/// naming a Domain `VL0401`.
+#[test]
+fn ac_blt_23_decode_as_optional_or_a_domain_is_rejected() {
+    let program = goals();
+    let good = golden("parse_scores");
+    let optional = edit(
+        good.clone(),
+        "/body/as",
+        json!({"t": "Optional", "of": {"t": "Number"}}),
+    );
+    rejects(&program, "ParseScores", Origin::Complete, &optional, Code::IRInvalid);
+    let domain = edit(good, "/body/as", json!({"t": "Domain", "name": "Age"}));
+    rejects(
+        &program,
+        "ParseScores",
+        Origin::Complete,
+        &domain,
+        Code::IRSchemaInvalid,
+    );
+}
+
+/// AC-IR-26 and AC-BLT-23: a `decode` into a reachable record is a `T?`; an `as` that is optional at the top level
+/// or names an unreachable record is `VL0402` at its path, a Domain `VL0401`, and `text` must be a `Text`.
+#[test]
+fn ac_ir_26_decode_validates_as_an_optional_of_a_reachable_record() {
+    let program = goals();
+    let good = golden("parse_scores");
+    let valid = accepts(&program, "ParseScores", &good.to_string());
+    assert!(matches!(valid.goal().body, velme_ir::Node::Decode { .. }));
+    // Optional at the top level.
+    let optional = edit(
+        good.clone(),
+        "/body/as",
+        json!({"t": "Optional", "of": {"t": "Record", "name": "Scores"}}),
+    );
+    at(
+        &rejects(&program, "ParseScores", Origin::Complete, &optional, Code::IRInvalid),
+        "/body/as",
+    );
+    // A record the goal doesn't reach.
+    let unreachable = edit(good.clone(), "/body/as", json!({"t": "Record", "name": "Player"}));
+    at(
+        &rejects(&program, "ParseScores", Origin::Complete, &unreachable, Code::IRInvalid),
+        "/body/as/name",
+    );
+    // A Domain in `as` is not a body annotation (R-IR-25): the schema stage.
+    let domain = edit(good.clone(), "/body/as", json!({"t": "Domain", "name": "Age"}));
+    rejects(
+        &program,
+        "ParseScores",
+        Origin::Complete,
+        &domain,
+        Code::IRSchemaInvalid,
+    );
+    // The text is a Text.
+    let number_text = edit(good, "/body/text", serde_json::from_str(NUMBER).expect("JSON"));
+    at(
+        &rejects(&program, "ParseScores", Origin::Complete, &number_text, Code::IRInvalid),
+        "/body/text",
+    );
+}
+
 #[test]
 fn ac_ir_02_calls_from_synthesized_ir_are_rejected() {
     calls_from_synthesized_ir_are_rejected();
@@ -1749,4 +1812,37 @@ fn applies_and_function_bodies_are_typed_and_scoped() {
         "there's no name `x` here",
         "/body/fns/0/body/name",
     );
+}
+
+/// R-IR-01: the prelude records are listed like any record when reached, through fields too, and `types` lists
+/// exactly those: a goal that reaches `HttpResponse` reaches `HttpHeader`, and one that doesn't lists neither.
+#[test]
+fn prelude_records_are_listed_in_the_ir_types_when_reached() {
+    let program = program(
+        "language: velme/0.3\n\n\
+         goal Pick(r: HttpResponse) -> Text?:\n    plan: \"The body.\"\n\n\
+         goal Save(t: Text) -> List<OutputFile>:\n    plan: \"A file.\"\n\n\
+         goal Plain(t: Text) -> Text:\n    plan: \"Echo.\"\n",
+    );
+    let types = |goal: &str| -> Vec<String> {
+        let (types, _) = velme_ir::goal_tables(&program, goal_id(&program, goal)).expect("the compiler's tables");
+        types.keys().cloned().collect()
+    };
+    assert_eq!(types("Pick"), ["HttpHeader", "HttpResponse"]);
+    assert_eq!(types("Save"), ["OutputFile"]);
+    assert!(types("Plain").is_empty());
+    // A document that leaves out what is reached, or lists what isn't, is `VL0402` at `/types`.
+    let header = r#""HttpHeader": {"fields": [["name", {"t": "Text"}], ["value", {"t": "Text"}]]}"#;
+    let response = r#""HttpResponse": {"fields": [["status", {"t": "Number"}],
+        ["headers", {"t": "List", "of": {"t": "Record", "name": "HttpHeader"}}], ["body", {"t": "Text"}]]}"#;
+    let doc = |types: &str| {
+        format!(
+            r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Pick",
+              "types": {{{types}}}, "domains": {{}}, "inputs": [["r", {{"t": "Record", "name": "HttpResponse"}}]],
+              "output": {{"t": "Optional", "of": {{"t": "Text"}}}},
+              "body": {{"kind": "field", "of": {{"kind": "input", "name": "r"}}, "field": "body"}}}}"#
+        )
+    };
+    accepts(&program, "Pick", &doc(&format!("{header}, {response}")));
+    rejects(&program, "Pick", Origin::Complete, &doc(response), Code::IRInvalid);
 }

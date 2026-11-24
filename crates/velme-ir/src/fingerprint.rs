@@ -393,6 +393,9 @@ impl Reach {
         if let ExprKind::Record { record, .. } = &e.kind {
             self.ty(program, &HirType::Record(*record))?;
         }
+        if let ExprKind::Decode { target, .. } = &e.kind {
+            self.ty(program, target)?;
+        }
         for child in children(e) {
             self.constructors(program, child)?;
         }
@@ -435,6 +438,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
             items.iter().collect()
         }
         ExprKind::Field { base, .. } | ExprKind::Project { base, .. } => vec![base],
+        ExprKind::Decode { text, .. } => vec![text],
         ExprKind::Unary { operand, .. } | ExprKind::IsEmpty { operand, .. } | ExprKind::IsWhole { operand, .. } => {
             vec![operand]
         }
@@ -593,6 +597,9 @@ impl<'p> Contract<'p> {
                 json!({"kind": "record", "type": record.name, "fields": fields})
             }
             ExprKind::List { items } => json!({"kind": "list", "items": self.exprs(items)?}),
+            ExprKind::Decode { text, target } => {
+                json!({"kind": "decode", "text": self.expr(text)?, "as": sig_type(self.program, target)?})
+            }
             ExprKind::Field { base, field } => json!({
                 "kind": "field",
                 "base": self.expr(base)?,
