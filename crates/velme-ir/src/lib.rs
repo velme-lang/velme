@@ -21,7 +21,7 @@ pub use mapping::{
 };
 pub use node::{
     ArmCall, BinaryOperator, Bound, Call, CallNode, Domain, FOR_ITEM, ForEach, Gate, GateArm, GateForm, Goal,
-    ItemShape, Lambda, Length, LiteralValue, Node, RecordType, ReduceLambda, Type, UnaryOperator,
+    ItemShape, Lambda, Length, LiteralValue, LocalFn, Node, RecordType, ReduceLambda, Type, UnaryOperator,
 };
 pub use validate::{
     CheckScope, Invalid, Origin, Request, Subject, Trusted, TrustedExpr, ValidIr, infer_list_types, validate,

@@ -332,7 +332,9 @@ fn rule_words(rule: &str) -> &'static str {
         "structure-1" | "structure-3" => "is longer than an IR program may be",
         "structure-2" | "structure-6" => "calls another goal itself, which only the goal's `call` block may do",
         "structure-4" => "is written for another version of the IR",
-        "structure-5" => "uses one name twice in the same place",
+        "structure-5" | "structure-9" | "structure-10" => "uses one name twice in the same place",
+        "structure-8" => "puts local functions somewhere other than the start of the body",
+        "structure-11" => "has a `letfn` with no functions",
         "names-1" => "is for a different goal than the one asked for",
         "names-2" | "names-3" | "names-5" | "types-3" => {
             "describes a record type the goal doesn't have, or describes one wrongly"
@@ -342,9 +344,12 @@ fn rule_words(rule: &str) -> &'static str {
         "names-7" | "names-8" => "uses a name that isn't defined there",
         "names-9" | "names-10" => "uses a field its record doesn't have",
         "names-11" => "uses a built-in that doesn't exist",
+        "names-16" | "structure-12" => "gives a local function a name that is already taken",
+        "names-17" => "calls a local function that isn't defined there",
         "types-1" | "types-2" | "types-5" => "gives a result of a different type than the goal promises",
         "types-4" => "takes inputs that differ from the goal's",
-        "types-6" | "types-7" | "types-26" => "passes the wrong number or type of inputs",
+        "types-6" | "types-7" | "types-26" | "types-31" | "types-32" => "passes the wrong number or type of inputs",
+        "types-33" => "gives a local function a result of another type than it says",
         "types-8" => "holds a value that doesn't fit its type",
         "types-9" | "types-10" => "builds a record with the wrong fields",
         "types-11" => "puts an item in a list of another type",
@@ -361,7 +366,7 @@ fn rule_words(rule: &str) -> &'static str {
         "types-28" => "gives a value of one declared type where another is needed",
         "types-29" | "types-30" => "uses a literal its declared type doesn't allow",
         "callgraph-1" | "callgraph-2" => "lists calls that differ from the goal's `call` block",
-        "resources-1" | "resources-2" | "resources-6" => "is too large or too deeply nested",
+        "resources-1" | "resources-2" | "resources-6" | "resources-7" => "is too large or too deeply nested",
         "resources-3" | "resources-4" | "resources-5" => "holds a text or list that is too long",
         _ => "broke a rule of the IR",
     }

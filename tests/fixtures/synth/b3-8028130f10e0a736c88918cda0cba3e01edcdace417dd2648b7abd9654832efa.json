@@ -1,0 +1,1 @@
+[{"reply":"{\"body\":{\"field\":\"treasure_count\",\"kind\":\"field\",\"of\":{\"kind\":\"input\",\"name\":\"level\"}}}","request":"b3:87a2bad6860da9bf5634bb47dd24fa191b285cfc0fb0291205bf23b69e388fbc","usage":{"cache_read_tokens":0,"cache_write_tokens":0,"input_tokens":0,"output_tokens":0}}]

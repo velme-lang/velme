@@ -57,3 +57,9 @@ goal ScoreRoster(roster: Roster) -> List<Number>:
     call:
         scores = for p in roster.players: CalculateScore(p)
     plan: "Keep the players' scores."
+
+goal CountWays(n: Number) -> Number:
+    plan: "Count the ways to climb n steps taking one or two at a time."
+
+goal NameParity(numbers: List<Number>) -> List<Text>:
+    plan: "Name each whole number from 0 up even or odd."

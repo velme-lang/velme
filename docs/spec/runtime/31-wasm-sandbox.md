@@ -110,7 +110,8 @@ frame below; at offset 16, 48 bytes for host-call marshalling. The item area hol
 selection, and `map` results until their list is charged. A push bumps the top pointer, and emitted code checks it
 against the region's end: past it, `velme_reason` is 6 and the module traps, which the host maps to `VL0610` with the
 "nested too deeply" message and the same `velme-builtins` failure as the interpreter (D-114). The push comes after the
-node's entry fuel and its `list` argument and before any element is visited (D-88, D-182). A pop restores the pointer.
+node's entry fuel and all its operands (`list`, then `reduce`'s `init`) and before any element is visited (D-88, D-182,
+D-195). A pop restores the pointer.
 Neither touches `velme_memory_left`: the stack has its own budget and is not charged as memory. A local function called
 inside a lambda pushes its frames above its caller's, so no frame is reused, nothing is copied, and nothing is declined.
 A list that `decode` reads doesn't know its length when it starts, so it pushes a 64-byte frame at its `[` and grows it
@@ -180,10 +181,10 @@ by regular files of at most `read_max_bytes` (D-184).
 **Local functions** (0.3, D-184). Each function of a `letfn` group (`compiler/21`) is one WASM function of the module.
 Parameters and the output cross as slots: a `Number` as two `i64`, anything else as an `i32` address (§3); inputs are
 read through `input_ptr`, kept in a module global. `apply` runs in the interpreter's order (30 §7): it takes its entry
-fuel off `velme_fuel_left` (reason 1, `VL0601`), evaluates the arguments left to right, then decrements
-`velme_depth_left`; at 0 it sets `velme_reason` to 5 and traps, which the host maps to `VL0610` with the same
-`velme-builtins` failure as the interpreter (D-114), so the wording is identical. The function's return increments the
-global. Stack use is bounded as §6's WASM stack row says.
+fuel off `velme_fuel_left` (reason 1, `VL0601`), evaluates the arguments left to right, then checks
+`velme_depth_left`: if it is 0, it sets `velme_reason` to 5 and traps, which the host maps to `VL0610` with the same
+`velme-builtins` failure as the interpreter (D-114), so the wording is identical; otherwise it decrements it. The
+function's return increments the global. Stack use is bounded as §6's WASM stack row says.
 
 ## 5. Host imports (whitelist)
 
@@ -371,7 +372,7 @@ then, effects reach the host only through the effect imports of §5.1, a Velme-s
 | AC-SBX-11 | A module exports `velme_depth_left`, which the host sets to `max_recursion_depth` before `velme_run`; a trap with `velme_reason` 5 or 6 is `VL0610`, and a reason outside 0..6 is `VL0607` (R-SBX-03, R-SBX-11). |
 | AC-SBX-12 | A deep bill-of-materials recursion through comprehensions over long lists fails with `VL0610` "nested too deeply" at the same scratch-stack push on both backends, with identical fuel and memory, and every 0.2 golden program's fuel and memory figures are unchanged (R-SBX-19, D-182). |
 | AC-SBX-13 | When a collection node's scratch-stack push and another limit fall on the same node, both backends report the first in order: the entry fuel (`VL0601`), then the push (`VL0610`), then the element, size and memory failures (`VL0602`, `VL0606`, `VL0604`) (R-SBX-19, D-88, D-182). |
-| AC-SBX-14 | A failure inside a local function applied in a nested `map` names the same items ("at item …") on both backends, read through the frame walk; a frame link outside the region or not below its frame, and a `to_text` pointer off the frame chain, are `VL0607` (R-SBX-11, R-SBX-19). |
+| AC-SBX-14 | A failure inside a local function applied in a nested `map` names the same items ("at item …", the innermost 8 and an "and N more" note past them, D-196) on both backends, read through the frame walk; a frame link outside the region or not below its frame, and a `to_text` pointer off the frame chain, are `VL0607` (R-SBX-11, R-SBX-19). |
 | AC-SBX-15 | `decode_json` over the corpus of malformed JSON, inexact numbers, duplicate keys, deep unknown members and nested lists gives identical values, fuel and memory on both backends, a list too long for the scratch stack fails with `VL0610` at the same item, and `encode_json` round trips match (R-SBX-08, R-SBX-19). |
 | AC-SBX-16 | A module importing an `effect_*` import whose capability isn't in its goal's IR `effects` is refused with `VL0801` naming the import, and is never compiled or run (R-SBX-09). |
 | AC-SBX-17 | An effectful leaf run with a stub handler gives, for every operation and for `nothing` results, the identical value, figures and trace `effect` events, with equal invocation paths and ordinals, on `interp` and `wasm` (§5.1). |

@@ -439,6 +439,48 @@
       },
       "type": "object"
     },
+    "LocalFn": {
+      "additionalProperties": false,
+      "description": "A function of a `letfn` group (R-IR-31), only ever applied (R-IR-32). Its types are never a Domain (R-IR-25).",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Node",
+          "description": "Reads the parameters with `local`."
+        },
+        "name": {
+          "description": "Unique in the group.",
+          "type": "string"
+        },
+        "output": {
+          "$ref": "#/$defs/BodyType",
+          "description": "The result type."
+        },
+        "params": {
+          "description": "`[name, type]` each, in order.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/BodyType"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "params",
+        "output",
+        "body"
+      ],
+      "type": "object"
+    },
     "Node": {
       "description": "An expression node, tagged by `kind` (`compiler/21` §3).",
       "oneOf": [
@@ -486,7 +528,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A call binding, `let` name or lambda parameter in scope.",
+          "description": "A call binding, `let` name, lambda parameter or function parameter in scope.",
           "properties": {
             "kind": {
               "const": "local",
@@ -925,6 +967,61 @@
           "required": [
             "kind",
             "name",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Local functions that may call themselves and each other, then `body`; only at the body's root; each\n`params` is `[[name, type], …]` (R-IR-31).",
+          "properties": {
+            "body": {
+              "$ref": "#/$defs/Node",
+              "description": "The result."
+            },
+            "fns": {
+              "description": "One or more functions (D-195).",
+              "items": {
+                "$ref": "#/$defs/LocalFn"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "kind": {
+              "const": "letfn",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fns",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Calls a function of the `letfn` group, one argument per parameter (R-IR-32).",
+          "properties": {
+            "args": {
+              "description": "Positional arguments.",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "fn": {
+              "description": "The function.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "apply",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fn",
             "args"
           ],
           "type": "object"

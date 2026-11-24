@@ -144,7 +144,7 @@ expression: "serde_json::to_string_pretty(&document).expect(\"serializes\")"
       }
     ],
     "compiler_version": "0.1.4",
-    "contract_key": "b3:6b9d329246b40e6b8055981909d7cbdba70bb32ef03a70b0e02339f7f109c180",
+    "contract_key": "b3:6bedfa4a1c97dc651f760f1b8b021fb401877979f1e54a7d46ea02412c24723e",
     "format": "velme-artifact/1",
     "goal": "BuildPlayerSummary",
     "ir_version": "0.3",
@@ -154,7 +154,7 @@ expression: "serde_json::to_string_pretty(&document).expect(\"serializes\")"
     "prompt_version": "leaf-v1",
     "provider": "anthropic",
     "signature": "b3:ab92627fe12e92ede0753f955cd76067be0814b0ddb4853c220e9baeb72a8100",
-    "synthesis_key": "b3:c21e036f7695f58a902803e113ce680097ae56d1f9dc0225e88925570649179c",
+    "synthesis_key": "b3:e883306af52c959662682e3d32e31d525d01f4e7fc7a058e059dd39636bad6ac",
     "verification": {
       "examples": 3,
       "generated_inputs": 61,

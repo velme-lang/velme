@@ -33,7 +33,9 @@ in declared order). Values are immutable and structurally compared.
 **R-RUN-02** Evaluation is strict and left-to-right: `binary` left then right (except short-circuit `and`/`or`),
 record fields in declared order, list items in order, `let` binds in order, `reduce` its `list` before its `init`,
 collection lambdas over elements in list order. Evaluation order is observable only through which error is reported
-first, and it is fixed.
+first, and it is fixed. A failure inside collection lambdas carries a note "this happened at item i of a list
+(counting from 0)" for each enclosing item, outermost first; past `MAX_ITEM_NOTES` = 8 (`velme-builtins`) only the
+innermost 8 are listed, then one "and N more enclosing lists" note (D-196).
 **R-RUN-03** Arithmetic follows `language/11` R-TYP-04..06: exact decimal, half-to-even rounding; division by zero or
 overflow is `VL0602`; `-0` results are normalized to `0` (D-36).
 **R-RUN-04** Every IR node evaluation costs 1 fuel unit; each element visited by
@@ -436,15 +438,16 @@ the caller's is still open, so each needs its own frame.
   every 0.2 memory figure are unchanged.
 - **Failure:** a push or growth past the budget is `VL0610`, worded "nested too deeply" (`reference/90`), and the node
   visits nothing.
-- **Order** (D-88's steps): the node's entry fuel (`VL0601`), then its `list` argument, then the push (`VL0610`), then
-  step (2), visiting the elements, where `VL0602`, `VL0606` and `VL0604` arise, then the remaining fuel. So the push
-  comes after the node's entry fuel and before any element, size or memory check.
+- **Order** (D-88's steps): the node's entry fuel (`VL0601`), then all its operands (its `list` argument, then
+  `reduce`'s `init`), then the push (`VL0610`), then step (2), visiting the elements, where `VL0602`, `VL0606` and
+  `VL0604` arise, then the remaining fuel. So the push comes after the node's entry fuel and operands and before any
+  element, size or memory check, and nothing that recurses through an operand holds the node's frame (D-195).
 - **Same on both engines:** the interpreter tracks the identical counter as the WASM region (`runtime/31` §6.1). It is
   deterministic because it depends only on the specified evaluation order: a frame lives exactly from its node's start
   to its end, and nodes start and end in R-RUN-02's order. The lifetime is lexical, so the counter is a plain sum of
   open frames with no liveness analysis, unlike the live-bytes peak D-53 rejected.
 - **0.2 programs never reach it:** collection nodes nest at most `MAX_COLLECTION_NESTING` = 4 inside one another's
-  lambdas (one in another's `list` position has ended before the outer node pushes), so at most 5 frames are open,
+  lambdas (one in another's `list` or `init` position has ended before the outer node pushes), so at most 5 frames are open,
   each at most 64 + 24 × 10 000 = 240 064 bytes: 1 200 320 bytes in all. A check line at D-71's 32 levels of nesting
   stays under too (7.7 MB). Only `letfn` recursion through a lambda can stack more: 16 MiB holds about 69 frames over
   10 000-item lists, or 256 recursion levels over lists of about 2 700 items.
@@ -568,7 +571,7 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-35 | A local function recursing 256 frames deep returns; at 257 the run fails with `VL0610` ("called itself too deeply"), and the 257th body never runs; `apply` charges its entry fuel before evaluating its arguments, and the arguments before the depth check, so an argument failing with `VL0602` at depth 257 reports `VL0602` (R-RUN-35). |
 | AC-RUN-36 | Recursion that never stops fails with `VL0601`, not a stack overflow; local-function frames add nothing to the memory figure (R-RUN-36). |
 | AC-RUN-37 | The CLI runs the deepest local recursion (256 frames of 64-level function bodies) on its 64 MiB stack without overflow (R-RUN-25). |
-| AC-RUN-38 | A collection node whose push takes the open scratch frames past 16 MiB fails with `VL0610` ("nested too deeply") after its entry fuel and `list` argument and before any element is visited: with fuel for only the entry it is `VL0601`, and an element that would fail `VL0602`, `VL0606` or `VL0604` is never reached (R-RUN-39). |
+| AC-RUN-38 | A collection node whose push takes the open scratch frames past 16 MiB fails with `VL0610` ("nested too deeply") after its entry fuel and operands and before any element is visited: with fuel for only the entry it is `VL0601`, with memory for all but its `list` it is `VL0604`, a `reduce` whose `init` fails reports that failure, and an element that would fail `VL0602`, `VL0606` or `VL0604` is never reached (R-RUN-39, D-195). |
 | AC-RUN-39 | Every 0.2 golden program's fuel and memory figures are unchanged by the scratch stack, and a check line nested 32 levels deep over 10 000-item lists stays within `SCRATCH_STACK_BYTES` (R-RUN-39). |
 | AC-RUN-40 | Two runs with `--seed 7` give the same `fresh_seed()` values, which equal the BLAKE3 derivation of R-RUN-05 over their path and ordinal; two concurrent goals' first `fresh_seed()` differ; every `now_ms()` in one run returns one value (R-RUN-05). |
 | AC-RUN-41 | `--record` writes a `velme-run/1` document with the format, goal, `execution_id`, versions, inputs, the effective effect config, `run_seed`, `now_ms`, effect events and outcome; with `digest` a `read` event keeps its arguments and `{"digest","bytes"}`, with `full` the payload, with `none` only digests (R-RUN-37, R-RUN-38). |

@@ -379,10 +379,10 @@ A local function called inside a `map` runs its own collection nodes while the c
 - **Frames:** a collection node pushes a frame of **64 + 24 × n** bytes, n being the length of the list it visits, when it starts, and pops it when it ends, failing or not.
 - **Budget:** the frames open at once may total at most **`SCRATCH_STACK_BYTES` = 16 MiB** per invocation, a shared constant (D-54). One counter covers all evaluation in `velme-interp`: goal bodies, call arguments and conditions, checks and example expressions. The stack is **not charged as memory**: it has its own budget, so `max_memory` and every 0.2 memory figure are unchanged.
 - **Failure:** a push past the budget is `VL0610`, with the message "nested too deeply", and the node visits nothing.
-- **Order** (D-88's steps): the node's entry fuel (`VL0601`), then its `list` argument, then the push (`VL0610`), then step (2), visiting the elements, where `VL0602`, `VL0606` and `VL0604` arise, then the remaining fuel. So the push comes after the node's entry fuel and before any element, size or memory check.
+- **Order** (D-88's steps): the node's entry fuel (`VL0601`), then all its operands (`list`, then `reduce`'s `init`; D-195), then the push (`VL0610`), then step (2), visiting the elements, where `VL0602`, `VL0606` and `VL0604` arise, then the remaining fuel. So the push comes after the node's entry fuel and before any element, size or memory check.
 - **Same on both engines:** the interpreter tracks the identical counter. It is deterministic because it depends only on the specified evaluation order: a frame lives exactly from its node's start to its end, and nodes start and end in R-RUN-02's order.
 - **Not what D-53 rejected:** D-53 rejected a peak of *live* bytes because it needs liveness tracking, which the interpreter doesn't do and WASM's never-freeing bump allocator can't match. Here the lifetime is lexical: push and pop are fixed points of evaluation, so the counter is a plain sum of open frames, with no liveness analysis, and the same on any engine that follows the evaluation order.
-- **0.2 programs never reach it:** collection nodes nest at most `MAX_COLLECTION_NESTING` = 4 inside one another's lambdas (one in another's `list` position has ended before the outer node pushes), so at most 5 frames are open, each at most 64 + 24 × 10 000 = 240 064 bytes: 1 200 320 bytes in all, under 16 MiB. A check line at D-71's 32 levels of nesting stays under too (7.7 MB). Only `letfn` recursion through a lambda can stack more: 16 MiB holds about 69 frames over 10 000-item lists, or 256 recursion levels over lists of about 2 700 items.
+- **0.2 programs never reach it:** collection nodes nest at most `MAX_COLLECTION_NESTING` = 4 inside one another's lambdas (one in another's `list` or `init` position has ended before the outer node pushes), so at most 5 frames are open, each at most 64 + 24 × 10 000 = 240 064 bytes: 1 200 320 bytes in all, under 16 MiB. A check line at D-71's 32 levels of nesting stays under too (7.7 MB). Only `letfn` recursion through a lambda can stack more: 16 MiB holds about 69 frames over 10 000-item lists, or 256 recursion levels over lists of about 2 700 items.
 - **Why not charge memory:** any charge per call, cumulative under D-53, grows with the calls, not with the nesting. A bill of materials whose every recursive call scans a 10 000-row list would pay it once per call, which is quadratic in practice.
 
 **In the notation (grammar version 2):**
@@ -482,7 +482,7 @@ The emitter still declines one shape, with D-123's decline note, and `auto` runs
 
 - Each function of a group is one WASM function of the module. Parameters and the output cross as slots: a `Number` as two `i64`, anything else as an `i32` address (§3). Inputs are read through `input_ptr`, kept in a module global.
 - **Depth:** the module exports a fourth mutable global, `velme_depth_left` (`i32`). The host sets it to `max_recursion_depth` before `velme_run`, like the other limits (D-113: limits are never baked in).
-- **Order**, the interpreter's: `apply` takes its entry fuel off `velme_fuel_left` (reason 1, `VL0601`), evaluates the arguments left to right, then decrements `velme_depth_left`. At 0 it sets `velme_reason` to a new reason **5** and traps, which the host maps to `VL0610` with the same `velme-builtins` failure (D-114), so the wording is identical. The function's return increments the global.
+- **Order**, the interpreter's: `apply` takes its entry fuel off `velme_fuel_left` (reason 1, `VL0601`), evaluates the arguments left to right, then checks `velme_depth_left`: if it is 0, it sets `velme_reason` to a new reason **5** and traps, which the host maps to `VL0610` with the same `velme-builtins` failure (D-114), so the wording is identical; otherwise it decrements it. The function's return increments the global.
 - R-SBX-03 lists the fourth global; R-SBX-05 and R-SBX-11 gain reason 5, and a reason outside 0..5 is `VL0607`.
 - **Stack:** emitted code recurses only through `apply`, at most `max_recursion_depth` frames deep. The emitter bounds each function to at most `MAX_FN_LOCALS` WASM locals, a named constant of `velme-wasm`; with the 64-level body bound, 256 frames fit the 4 MiB WASM stack (§6), and the emitter declines a function past the constant. A test runs the deepest case on WASM. A stack overflow stays `VL0607`, a bug. This is R-RUN-25's WASM figure.
 - **Scratch stack** (§4.1), replacing D-113's fixed frames for every collection node:
@@ -724,6 +724,14 @@ The P4a recheck found further gaps; the owner decided three, and the rest are sp
 - **D-191:** a trace value budget: once a trace's rendered values reach 256 MiB, the slot that would pass it and every later one keeps `truncated: true` without its value (source order, deterministic). P4d owns it.
 - **Verification at ceilings (D-178):** build, test and re-verification apply every `[effects.limits]` key at its fixed ceiling; `velme run` applies the project's values. P4o owns it.
 - A `gate` entry is `{form, conds: [{text, value}], taken, not_taken}` (D-189). After a stop, `results[].calls[]` is omitted, the diagnostic has no notes, no further effect operation is performed, and `stopped_by` is an open string (D-187). Replay of a `VL0611` record or a commit-outcome record is not `VL0607` (D-179). Commit writes through directory handles (R-SEC-14). `fresh_seed` reads its 8 bytes little-endian. A condition naming `result` has its own `VL0101` message. P4a creates `language/spec/0.3/`.
+
+## Amendments from the P4e review (owner, 2026-11-24)
+
+The spec is authoritative:
+
+- **D-195:** a collection node pushes its scratch frame after all its operands (`list`, then `reduce`'s `init`), so `init` doesn't count toward collection nesting; a `letfn` holds at least one function (zero-parameter ones allowed); a local function may not take a record type's or domain's name, and the notation rejects a `def` named like one of its own forms.
+- **D-196:** a failure's "at item i of a list" notes keep the innermost 8, then one "and N more enclosing lists" note.
+- `apply` on WASM traps when `velme_depth_left` is already 0 and decrements it otherwise (§6.1).
 
 ## Spec gaps and contradictions found
 

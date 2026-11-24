@@ -1,0 +1,20 @@
+---
+source: crates/velme-interp/tests/recursion.rs
+expression: "serde_json::to_string_pretty(&json).expect(\"diagnostics serialize\")"
+---
+[
+  {
+    "code": "VL0610",
+    "severity": "error",
+    "message": "`Depth`'s code called itself too deeply (more than 256 levels).",
+    "file": "depth.velme",
+    "span": {
+      "start": 0,
+      "end": 73,
+      "line": 1,
+      "column": 1
+    },
+    "labels": [],
+    "notes": []
+  }
+]

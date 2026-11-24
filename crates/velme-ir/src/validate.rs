@@ -19,11 +19,13 @@ use velme_sema::hir::{
 
 use crate::fingerprint::{Declarations, Reachability, declarations};
 use crate::json::pointer;
-use crate::limits::{MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_NODES, MAX_TEXT_BYTES};
+use crate::limits::{
+    MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_FN_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_NODES, MAX_TEXT_BYTES,
+};
 use crate::lower::{body_type, domain_entry, ir_type};
 use crate::mapping::{DecodeProblem, decode_value};
 use crate::node::{
-    ArmCall, BinaryOperator, Call, CallNode, Gate, GateForm, Goal, Lambda, LiteralValue, Node, RecordType,
+    ArmCall, BinaryOperator, Call, CallNode, Gate, GateForm, Goal, Lambda, LiteralValue, LocalFn, Node, RecordType,
     ReduceLambda, Type, UnaryOperator,
 };
 use crate::{Fingerprint, IR_VERSION, ParseError, from_json_str, to_canonical_string};
@@ -570,6 +572,13 @@ struct Validator<'a> {
     nodes: usize,
     too_deep: bool,
     too_nested: bool,
+    /// The goal body's root, the one place a `letfn` may stand (R-IR-31); `None` for a lowered check.
+    root: Option<&'a Node>,
+    /// The functions of the `letfn` group in scope, each with its parameter types and output (R-IR-31–32).
+    group: Vec<(&'a str, Vec<HirType>, HirType)>,
+    /// The depth of the root of the local function body being walked, if any (R-IR-31, §7).
+    fn_root: Option<usize>,
+    fn_too_deep: bool,
     /// The type expected where the node being checked stands, carried through `let` bodies, branches, record fields,
     /// list items and `unwrap_or` defaults: the expected-type pass (R-IR-25), and in [`infer_list_types`] the list
     /// types (R-SYNTH-58).
@@ -602,6 +611,10 @@ impl<'a> Validator<'a> {
             nodes: 0,
             too_deep: false,
             too_nested: false,
+            root: None,
+            group: Vec::new(),
+            fn_root: None,
+            fn_too_deep: false,
             expected: None,
             inference: None,
         }
@@ -694,6 +707,7 @@ impl<'a> Validator<'a> {
         self.domain_types(&reached);
         self.signature();
         self.calls();
+        self.root = Some(&goal.body);
         let body = self.expected_child("body", &goal.body, 1, 0, Some(target.output.clone()));
         if !compat(&body, &target.output) {
             let rule = format!(
@@ -1255,7 +1269,14 @@ impl<'a> Validator<'a> {
 
     /// Binds a local; no local may shadow another (R-IR-12).
     fn bind(&mut self, name: &'a str, ty: HirType) {
-        if self.scope.iter().any(|(n, _)| *n == name) {
+        if self.group.iter().any(|(n, ..)| *n == name) {
+            self.help(
+                Stage::Structure,
+                "structure-10",
+                format!("the name `{name}` is already the name of a local function"),
+                Some("give it a name of its own".to_owned()),
+            );
+        } else if self.scope.iter().any(|(n, _)| *n == name) {
             self.help(
                 Stage::Structure,
                 "structure-5",
@@ -1427,6 +1448,17 @@ impl<'a> Validator<'a> {
                 format!("it nests expressions more than {MAX_DEPTH} deep"),
             );
         }
+        if let Some(root) = self.fn_root
+            && depth - root >= MAX_FN_DEPTH
+            && !self.fn_too_deep
+        {
+            self.fn_too_deep = true;
+            self.find(
+                Stage::Resources,
+                "resources-7",
+                format!("it nests a local function's body more than {MAX_FN_DEPTH} deep"),
+            );
+        }
         let inner = depth + 1;
         let ty = match node {
             Node::Literal { ty, value } => {
@@ -1472,6 +1504,8 @@ impl<'a> Validator<'a> {
             Node::Reduce { list, init, func } => self.reduce(node, list, init, func, inner, nesting),
             Node::Sort { list, key, .. } => self.sort(node, list, key, inner, nesting),
             Node::Builtin { name, args } => self.builtin(name, args, inner, nesting),
+            Node::LetFn { fns, body } => self.letfn(node, fns, body, inner),
+            Node::Apply { func, args } => self.apply(func, args, inner, nesting),
             Node::Call(call) => {
                 self.find(
                     Stage::Structure,
@@ -2052,8 +2086,10 @@ impl<'a> Validator<'a> {
         depth: usize,
         nesting: usize,
     ) -> HirType {
-        let (element, nesting) = self.list_of(node, list, depth, nesting);
+        let (element, inside) = self.list_of(node, list, depth, nesting);
+        // `init` is an operand, like `list`: only the lambda is inside the node (D-79, D-195).
         let acc = self.expected_child("init", init, depth, nesting, self.expected());
+        let nesting = inside;
         self.path.push("fn".to_owned());
         let mark = self.scope.len();
         self.path.push("acc".to_owned());
@@ -2095,6 +2131,193 @@ impl<'a> Validator<'a> {
             self.find_at(&["key", "body"], Stage::Types, "types-24", rule, help);
         }
         HirType::List(Box::new(element))
+    }
+
+    /// A `letfn` group (R-IR-31): only at the root of the body, with at least one function, its functions' names
+    /// unique and none a record type, a domain, an input, a call binding or a built-in (D-195); every signature is known before any body is walked, so functions may call themselves
+    /// and each other. Each body sees the inputs, the call bindings, its parameters and the group. The `body`'s type.
+    fn letfn(&mut self, node: &'a Node, fns: &'a [LocalFn], body: &'a Node, depth: usize) -> HirType {
+        if !self.root.is_some_and(|root| std::ptr::eq(root, node)) {
+            self.find(
+                Stage::Structure,
+                "structure-8",
+                "it has local functions (`letfn`) somewhere other than the root of the body".to_owned(),
+            );
+        }
+        if fns.is_empty() {
+            self.find_at(
+                &["fns"],
+                Stage::Structure,
+                "structure-11",
+                "it has a `letfn` with no functions".to_owned(),
+                Some("write the body without `letfn`".to_owned()),
+            );
+        }
+        let outer = std::mem::take(&mut self.group);
+        self.path.push("fns".to_owned());
+        for (i, func) in fns.iter().enumerate() {
+            self.path.push(i.to_string());
+            let name = func.name.as_str();
+            let program = self.program;
+            let declared = if program.types.iter().any(|r| r.name == name) {
+                Some("a record type")
+            } else if program.domains.iter().any(|d| d.name == name) {
+                Some("a domain type")
+            } else {
+                None
+            };
+            if let Some(what) = declared {
+                self.find_at(
+                    &["name"],
+                    Stage::Structure,
+                    "structure-12",
+                    format!("the local function `{name}` has the name of {what}"),
+                    Some("give the function a name of its own".to_owned()),
+                );
+            }
+            if fns.iter().take(i).any(|f| f.name == name) {
+                self.find_at(
+                    &["name"],
+                    Stage::Structure,
+                    "structure-9",
+                    format!("it has two local functions called `{name}`"),
+                    Some("give each function a name of its own".to_owned()),
+                );
+            }
+            self.function_name(name);
+            self.path.push("params".to_owned());
+            let params = func
+                .params
+                .iter()
+                .enumerate()
+                .map(|(k, (_, ty))| {
+                    self.path.push(k.to_string());
+                    let ty = self.resolve_at("1", ty);
+                    self.path.pop();
+                    ty
+                })
+                .collect();
+            self.path.pop();
+            let output = self.resolve_at("output", &func.output);
+            self.group.push((name, params, output));
+            self.path.pop();
+        }
+        for (i, func) in fns.iter().enumerate() {
+            self.path.push(i.to_string());
+            self.function_body(i, func, depth);
+            self.path.pop();
+        }
+        self.path.pop();
+        let ty = self.expected_child("body", body, depth, 0, self.expected());
+        self.group = outer;
+        ty
+    }
+
+    /// A local function's name reuses no input, call binding or built-in (R-IR-31, R-IR-13).
+    fn function_name(&mut self, name: &str) {
+        let taken = if self.compiler_names {
+            self.target.params.iter().any(|p| p.name == name)
+        } else {
+            self.inputs.iter().any(|(n, _)| *n == name)
+        };
+        let what = if taken {
+            Some("an input")
+        } else if self.scope.iter().any(|(n, _)| *n == name) {
+            Some("a call's result")
+        } else if Builtin::find(name).is_some() {
+            Some("a built-in")
+        } else {
+            None
+        };
+        if let Some(what) = what {
+            self.find_at(
+                &["name"],
+                Stage::Names,
+                "names-16",
+                format!("the local function `{name}` has the name of {what}"),
+                Some("give the function a name of its own".to_owned()),
+            );
+        }
+    }
+
+    /// The body of the `index`th function of the group, at `depth`: its parameters bound over the call bindings
+    /// alone, nested at most [`MAX_FN_DEPTH`] deep (§7) and assignable to its output.
+    fn function_body(&mut self, index: usize, func: &'a LocalFn, depth: usize) {
+        let Some((_, params, output)) = self.group.get(index).cloned() else {
+            return;
+        };
+        // Only the call bindings are in scope at the root, so nothing the caller binds is seen.
+        let mark = self.scope.len();
+        self.path.push("params".to_owned());
+        for (k, ((name, _), ty)) in func.params.iter().zip(params).enumerate() {
+            self.path.push(k.to_string());
+            self.path.push("0".to_owned());
+            self.bind(name, ty);
+            self.path.pop();
+            self.path.pop();
+        }
+        self.path.pop();
+        let saved = (self.fn_root.replace(depth), self.fn_too_deep);
+        self.fn_too_deep = false;
+        let ty = self.expected_child("body", &func.body, depth, 0, Some(output.clone()));
+        (self.fn_root, self.fn_too_deep) = (saved.0, self.fn_too_deep || saved.1);
+        self.scope.truncate(mark);
+        if !compat(&ty, &output) {
+            let rule = format!(
+                "the local function `{}` gives {}, but it says it gives {}",
+                func.name,
+                self.name(&ty),
+                self.name(&output)
+            );
+            self.find_at(&["body"], Stage::Types, "types-33", rule, None);
+        }
+    }
+
+    /// An `apply` of a function of the group, one argument per parameter, each assignable to it (R-IR-32): the
+    /// function's output.
+    fn apply(&mut self, name: &str, args: &'a [Node], depth: usize, nesting: usize) -> HirType {
+        let function = self.group.iter().find(|(n, ..)| *n == name).cloned();
+        self.path.push("args".to_owned());
+        let found: Vec<HirType> = args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                let expected = function.as_ref().and_then(|(_, params, _)| params.get(i).cloned());
+                self.expected_child(&i.to_string(), arg, depth, nesting, expected)
+            })
+            .collect();
+        self.path.pop();
+        let Some((_, params, output)) = function else {
+            let help = did_you_mean(name, self.group.iter().map(|(n, ..)| *n));
+            self.find_at(
+                &["fn"],
+                Stage::Names,
+                "names-17",
+                format!("there's no local function called `{name}` here"),
+                help,
+            );
+            return HirType::Error;
+        };
+        if params.len() != found.len() {
+            let rule = format!(
+                "the local function `{name}` takes {} inputs, not {}",
+                params.len(),
+                found.len()
+            );
+            self.find(Stage::Types, "types-31", rule);
+            return output;
+        }
+        for (i, (arg, param)) in found.iter().zip(&params).enumerate() {
+            if !compat(arg, param) {
+                let rule = format!(
+                    "input {i} of the local function `{name}` is {}, but it takes {}",
+                    self.name(arg),
+                    self.name(param)
+                );
+                self.find_at(&["args", &i.to_string()], Stage::Types, "types-32", rule, None);
+            }
+        }
+        output
     }
 
     /// A built-in of the catalog, matched against its signatures in order (`language/14`, D-63).
@@ -2196,6 +2419,7 @@ fn infer_types(body: &Node, request: &Request<'_>) -> Inference {
         validator.expected = Some(target.output.clone());
         validator.inference = Some(Inference::default());
         validator.path.push("body".to_owned());
+        validator.root = Some(body);
         validator.expr(body, 1, 0);
         let inference = validator.inference.unwrap_or_default();
         #[cfg(test)]
@@ -2259,10 +2483,16 @@ fn set_list_types(node: &mut Node, lists: &BTreeMap<usize, Type>) {
             set_list_types(init, lists);
             set_list_types(&mut func.body, lists);
         }
-        Node::Builtin { args, .. } => {
+        Node::Builtin { args, .. } | Node::Apply { args, .. } => {
             for arg in args {
                 set_list_types(arg, lists);
             }
+        }
+        Node::LetFn { fns, body } => {
+            for func in fns {
+                set_list_types(&mut func.body, lists);
+            }
+            set_list_types(body, lists);
         }
         Node::Call(call) => {
             for arg in &mut call.args {
@@ -2334,10 +2564,16 @@ fn list_pointers(body: &Node) -> Vec<String> {
                 children.push((format!("{path}/init"), &**init));
                 children.push((format!("{path}/fn/body"), &*func.body));
             }
-            Node::Builtin { args, .. } => {
+            Node::Builtin { args, .. } | Node::Apply { args, .. } => {
                 for (i, arg) in args.iter().enumerate() {
                     children.push((format!("{path}/args/{i}"), arg));
                 }
+            }
+            Node::LetFn { fns, body } => {
+                for (i, func) in fns.iter().enumerate() {
+                    children.push((format!("{path}/fns/{i}/body"), &func.body));
+                }
+                children.push((format!("{path}/body"), &**body));
             }
             Node::Call(_) | Node::Literal { .. } | Node::Input { .. } | Node::Local { .. } => {}
         }

@@ -19,6 +19,14 @@ pub const MAX_RUN_FUEL: u64 = 5_000_000_000;
 /// Total canonical output bytes retained by a whole run.
 pub const MAX_RUN_OUTPUT_BYTES: u64 = 256 * MIB;
 
+/// `max_recursion_depth`: frames of local recursion (`letfn`/`apply`) open at once per goal invocation (`runtime/30`
+/// R-RUN-35, D-182); one more is `VL0610`.
+pub const MAX_RECURSION_DEPTH: u64 = 256;
+
+/// `SCRATCH_STACK_BYTES`: the bytes the open scratch-stack frames of collection nodes may total per goal invocation,
+/// 16 MiB, outside `max_memory` (`runtime/30` R-RUN-39, D-182); a push past it is `VL0610`.
+pub const SCRATCH_STACK_BYTES: u64 = 16 * MIB;
+
 /// `max_call_depth`: call depth of a whole run tree, checked statically (`VL0605`).
 pub const MAX_CALL_DEPTH: u64 = 32;
 

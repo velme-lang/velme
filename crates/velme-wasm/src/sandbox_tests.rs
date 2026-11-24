@@ -11,7 +11,7 @@ use velme_builtins::limits::{MAX_FUEL, MAX_LIST_SIZE, MAX_MEMORY};
 use velme_builtins::{BUILTINS_VERSION, Number, TEXT_BLOCK_BYTES, Value};
 use velme_diagnostics::{Code, Span};
 use velme_ir::limits::{MAX_COLLECTION_NESTING, MAX_DEPTH};
-use velme_ir::{Goal, IR_VERSION, decode_str, encode_value, from_json_str};
+use velme_ir::{Goal, IR_VERSION, Node, decode_str, encode_value, from_json_str};
 use velme_test_support::calls;
 use velme_test_support::{example_cases, goal_id, interpret, program, read, repo, valid_ir};
 use wasm_encoder::BlockType::Empty;
@@ -173,7 +173,8 @@ fn r_sbx_15_golden_and_example_leaves_give_their_outputs_on_wasm() {
         let name = path.file_name().and_then(|n| n.to_str()).expect("a file name");
         let parsed: Goal = from_json_str(&text).expect("an IR document");
         let id = goal_id(&golden, &parsed.goal);
-        if !calls(&golden, id).expect("a checked goal").is_empty() {
+        // Local functions are declined until P4h emits them (`local_functions_are_declined_until_p4h`).
+        if !calls(&golden, id).expect("a checked goal").is_empty() || matches!(parsed.body, Node::LetFn { .. }) {
             continue;
         }
         leaves += 1;

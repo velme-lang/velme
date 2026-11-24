@@ -1407,9 +1407,8 @@ fn code_exit(code: Code) -> u8 {
         | SynthesisBlocked
         | VerificationFailed => EXIT_BUILD_FAILED,
         CheckFailed | ExampleFailed | OutputOutsideDomain | BudgetExceeded | ArithmeticError | Timeout
-        | MemoryLimitExceeded | CallLimitExceeded | SizeLimitExceeded | RunLimitExceeded | CapabilityDenied => {
-            EXIT_EXECUTION_FAILED
-        }
+        | MemoryLimitExceeded | CallLimitExceeded | SizeLimitExceeded | NestingTooDeep | RunLimitExceeded
+        | CapabilityDenied => EXIT_EXECUTION_FAILED,
         InternalError => EXIT_INTERNAL,
         ArtifactUnavailable | LockStale | ArtifactCorrupt => EXIT_ARTIFACT,
         FileError | InvalidInput | GoalNotFound => EXIT_USAGE,

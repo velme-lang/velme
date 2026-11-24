@@ -1,0 +1,35 @@
+{
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "NameParity",
+  "types": {},
+  "domains": {},
+  "inputs": [["numbers", {"t": "List", "of": {"t": "Number"}}]],
+  "output": {"t": "List", "of": {"t": "Text"}},
+  "body": {
+    "kind": "letfn",
+    "fns": [
+      {"name": "is_even", "params": [["k", {"t": "Number"}]], "output": {"t": "Boolean"},
+       "body": {"kind": "if",
+                "cond": {"kind": "binary", "op": "eq", "left": {"kind": "local", "name": "k"},
+                         "right": {"kind": "literal", "type": {"t": "Number"}, "value": 0}},
+                "then": {"kind": "literal", "type": {"t": "Boolean"}, "value": true},
+                "else": {"kind": "apply", "fn": "is_odd",
+                         "args": [{"kind": "binary", "op": "sub", "left": {"kind": "local", "name": "k"},
+                                   "right": {"kind": "literal", "type": {"t": "Number"}, "value": 1}}]}}},
+      {"name": "is_odd", "params": [["k", {"t": "Number"}]], "output": {"t": "Boolean"},
+       "body": {"kind": "if",
+                "cond": {"kind": "binary", "op": "eq", "left": {"kind": "local", "name": "k"},
+                         "right": {"kind": "literal", "type": {"t": "Number"}, "value": 0}},
+                "then": {"kind": "literal", "type": {"t": "Boolean"}, "value": false},
+                "else": {"kind": "apply", "fn": "is_even",
+                         "args": [{"kind": "binary", "op": "sub", "left": {"kind": "local", "name": "k"},
+                                   "right": {"kind": "literal", "type": {"t": "Number"}, "value": 1}}]}}}
+    ],
+    "body": {"kind": "map", "list": {"kind": "input", "name": "numbers"},
+             "fn": {"param": "x",
+                    "body": {"kind": "if", "cond": {"kind": "apply", "fn": "is_even", "args": [{"kind": "local", "name": "x"}]},
+                             "then": {"kind": "literal", "type": {"t": "Text"}, "value": "even"},
+                             "else": {"kind": "literal", "type": {"t": "Text"}, "value": "odd"}}}}
+  }
+}

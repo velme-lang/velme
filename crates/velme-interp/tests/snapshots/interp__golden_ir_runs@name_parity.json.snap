@@ -1,0 +1,8 @@
+---
+source: crates/velme-interp/tests/interp.rs
+expression: out
+input_file: tests/golden/ir/accept/name_parity.json
+---
+{"numbers":[]} -> [] (fuel 3, memory 16)
+{"numbers":[0,1,4,7]} -> ["even","odd","even","odd"] (fuel 139, memory 112)
+{"numbers":[9,40]} -> ["odd","even"] (fuel 415, memory 64)

@@ -1,0 +1,9 @@
+---
+source: crates/velme-interp/tests/interp.rs
+expression: out
+input_file: tests/golden/ir/accept/count_ways.json
+---
+{"n":0} -> 1 (fuel 8, memory 0)
+{"n":1} -> 1 (fuel 8, memory 0)
+{"n":5} -> 8 (fuel 134, memory 0)
+{"n":12} -> 233 (fuel 4184, memory 0)

@@ -4,15 +4,6 @@
 # undefined, and this file is empty at the P4 gate.
 
 
-# P4e
-AC-ART-21 P4e
-AC-IR-27 P4e
-AC-RUN-35 P4e
-AC-RUN-36 P4e
-AC-RUN-37 P4e
-AC-RUN-38 P4e
-AC-RUN-39 P4e
-
 # P4f
 AC-SYNTH-75 P4f
 AC-SYNTH-76 P4f

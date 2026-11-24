@@ -1,0 +1,20 @@
+{
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "CountWays",
+  "types": {},
+  "domains": {},
+  "inputs": [["n", {"t": "Number"}]],
+  "output": {"t": "Number"},
+  "body": {
+    "kind": "let",
+    "bind": [["m", {"kind": "input", "name": "n"}]],
+    "body": {
+      "kind": "letfn",
+      "fns": [{"name": "twice", "params": [["k", {"t": "Number"}]], "output": {"t": "Number"},
+               "body": {"kind": "binary", "op": "mul", "left": {"kind": "local", "name": "k"},
+                        "right": {"kind": "literal", "type": {"t": "Number"}, "value": 2}}}],
+      "body": {"kind": "apply", "fn": "twice", "args": [{"kind": "local", "name": "m"}]}
+    }
+  }
+}

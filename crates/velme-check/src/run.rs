@@ -237,6 +237,8 @@ impl<'p> GoalChecks<'p> {
                     Error::OutOfFuel { .. }
                     | Error::OutOfMemory { .. }
                     | Error::Interrupted
+                    | Error::TooDeep { .. }
+                    | Error::ScratchFull { .. }
                     | Error::Builtin(velme_builtins::Error::ListTooLong { .. }) => {
                         return Err(failure.diagnostic(&self.goal.name, check.span));
                     }
@@ -674,8 +676,11 @@ fn text(source: &str, span: Span) -> &str {
 fn cause_text(cause: &Failure) -> String {
     match &cause.error {
         Error::Builtin(velme_builtins::Error::Arithmetic { op }) => format!("it tried to {op}, which has no answer"),
-        Error::Builtin(_) | Error::OutOfFuel { .. } | Error::OutOfMemory { .. } | Error::Interrupted => {
-            "something went wrong inside Velme".to_owned()
-        }
+        Error::Builtin(_)
+        | Error::OutOfFuel { .. }
+        | Error::OutOfMemory { .. }
+        | Error::Interrupted
+        | Error::TooDeep { .. }
+        | Error::ScratchFull { .. } => "something went wrong inside Velme".to_owned(),
     }
 }

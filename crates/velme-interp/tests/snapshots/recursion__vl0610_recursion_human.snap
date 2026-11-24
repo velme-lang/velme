@@ -1,0 +1,12 @@
+---
+source: crates/velme-interp/tests/recursion.rs
+expression: "render_human(&diagnostics, \"depth.velme\", Some(SOURCE), false)"
+---
+Error: `Depth`'s code called itself too deeply (more than 256 levels).  [VL0610]
+   ╭─[ depth.velme:1:1 ]
+   │
+ 1 │ ╭─▶ goal Depth(n: Number) -> Number:
+ 2 │ ├─▶     plan: "Something of n, recursively."
+   │ │                                              
+   │ ╰────────────────────────────────────────────── here
+───╯
