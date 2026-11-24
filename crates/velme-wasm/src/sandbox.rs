@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use velme_builtins::execution::{Error, Failure, Interrupt, Limits, Spent};
-use velme_builtins::limits::{MAX_LIST_SIZE, MAX_MEMORY, MIB};
+use velme_builtins::limits::{MAX_LIST_SIZE, MAX_MEMORY, MIB, SCRATCH_STACK_BYTES};
 use velme_builtins::{Function, Number, TEXT_BLOCK_BYTES, Value, range_length};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use wasmparser::{Parser, Payload};
@@ -21,7 +21,10 @@ use wasmtime::{
     TypedFunc, UpdateDeadline, Val, WasmFeatures,
 };
 
-use crate::abi::{self, FRAME_BYTES, FRAME_MARSHAL, FRAME_VISITING, FRAMES, Import, MARSHAL_BYTES, Reason};
+use crate::abi::{
+    self, BASE_FRAME_BYTES, BASE_TOP, FRAME_AREA, FRAME_LINK, FRAME_MARSHAL, FRAME_VISITING, Import, MARSHAL_BYTES,
+    Reason,
+};
 use crate::cache::{Cache, CacheDir};
 use crate::code::PAGE_BYTES;
 use crate::codec::{Image, Reader};
@@ -95,8 +98,8 @@ const MEMORY_OVERHEAD_BYTES: u64 = MIB;
 /// The most pages a run's memory may have: under 4 GiB, whatever the limits are.
 const MAX_PAGES: u64 = 65_535;
 
-/// The `StoreLimits` figure (`runtime/31` §6, D-90, D-113): `max_memory`, the inputs' bytes, the data segment, the
-/// scratch stack and the overhead, rounded up to pages, saturating.
+/// The `StoreLimits` figure (`runtime/31` §6, D-90, D-113, D-184): `max_memory`, the inputs' bytes, the data segment,
+/// S (the scratch region, R-SBX-19) and the overhead, rounded up to pages, saturating.
 pub(crate) const fn memory_limit(max_memory: u64, inputs: u32, data: u32) -> u64 {
     let bytes = max_memory
         .saturating_add(inputs as u64)
@@ -314,15 +317,22 @@ fn to_text(mut caller: Caller<'_, Host>, lo: i64, hi: i64, ptr: i32) -> wasmtime
         return refused();
     };
     let ptr = ptr.cast_unsigned();
-    let frame = ptr.checked_sub(FRAME_MARSHAL);
-    let marshal = frame.is_some_and(|at| at.is_multiple_of(FRAME_BYTES) && at / FRAME_BYTES < FRAMES);
     let len = i32::try_from(text.len())
         .ok()
         .filter(|len| len.cast_unsigned() <= MARSHAL_BYTES);
-    let (true, Some(len)) = (marshal, len) else {
+    let Some(memory) = caller.get_export(abi::MEMORY).and_then(Extern::into_memory) else {
         return refused();
     };
-    let Some(memory) = caller.get_export(abi::MEMORY).and_then(Extern::into_memory) else {
+    // The marshalling bytes of the base frame, or of a frame on the chain from the top frame (R-SBX-19).
+    let marshal = ptr == FRAME_MARSHAL || {
+        let mut on_chain = false;
+        let walked = walk(memory.data(&caller), |frame, _| {
+            on_chain = frame + FRAME_MARSHAL == ptr;
+            on_chain
+        });
+        walked.is_some() && on_chain
+    };
+    let (true, Some(len)) = (marshal, len) else {
         return refused();
     };
     match memory.write(&mut caller, ptr as usize, text.as_bytes()) {
@@ -610,6 +620,8 @@ impl Sandbox {
             literals: like.literals,
             #[cfg(test)]
             ticks_before_call: 0,
+            #[cfg(feature = "test-hooks")]
+            scratch_open: 0,
         })
     }
 
@@ -698,6 +710,10 @@ pub struct Program {
     /// meets a deadline whatever the ticker does.
     #[cfg(test)]
     ticks_before_call: u64,
+    /// Bytes of the scratch stack the tests open before the call, as the interpreter's `push_scratch` does, so a
+    /// leaf meets the stack's budget at the nesting the validator allows (R-SBX-19).
+    #[cfg(feature = "test-hooks")]
+    scratch_open: u32,
 }
 
 /// What a run thread gives back: the run, or the panic of the host that ended it.
@@ -808,6 +824,19 @@ impl Program {
     pub(crate) fn with_ticks_before_call(self, ticks: u64) -> Program {
         Program {
             ticks_before_call: ticks,
+            ..self
+        }
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl Program {
+    /// The same program, run with `bytes` of its scratch stack already open, as the interpreter's `push_scratch`
+    /// opens them: a test seam, so a leaf meets the stack's budget at the nesting the validator allows (R-SBX-19).
+    #[must_use]
+    pub fn with_scratch_open(self, bytes: u32) -> Program {
+        Program {
+            scratch_open: bytes,
             ..self
         }
     }
@@ -933,6 +962,14 @@ impl Program {
         let Ok(base) = prepare(&exports, &mut store, image, limits) else {
             return run;
         };
+        #[cfg(feature = "test-hooks")]
+        if exports
+            .memory
+            .write(&mut store, abi::BASE_OPEN as usize, &self.scratch_open.to_le_bytes())
+            .is_err()
+        {
+            return run;
+        }
         let setup = setup_fuel.saturating_sub(store.get_fuel().unwrap_or(0));
         if store.set_fuel(run.wasmtime_fuel.given.saturating_sub(setup)).is_err() {
             return run;
@@ -1030,6 +1067,13 @@ fn classify(
             Reason::OutOfFuel if fuel_left == 0 => Some((out_of_fuel, None)),
             Reason::OutOfMemory if memory_left == 0 => Some((out_of_memory, None)),
             Reason::GrowRefused => Some((out_of_memory, Some(Backstop::Memory))),
+            // The interpreter's failure for the same push, so the wording is identical (D-114).
+            Reason::ScratchFull => Some((
+                Error::ScratchFull {
+                    max_bytes: SCRATCH_STACK_BYTES,
+                },
+                None,
+            )),
             Reason::None | Reason::OutOfFuel | Reason::OutOfMemory | Reason::Internal => None,
         },
         _ => None,
@@ -1040,14 +1084,40 @@ fn classify(
 /// (R-BLT-07, R-SBX-19); `None` if a frame holds what no run leaves there.
 fn visiting(memory: &[u8]) -> Option<Vec<usize>> {
     let mut elements = Vec::new();
-    for level in (0..FRAMES).rev() {
-        let at = (abi::frame(level) + FRAME_VISITING) as usize;
-        let cell = memory.get(at..at + 4)?.first_chunk()?;
-        match u64::from(u32::from_le_bytes(*cell)) {
+    let mut corrupt = false;
+    walk(memory, |_, visiting| {
+        match u64::from(visiting) {
             0 => {}
-            next if next <= MAX_LIST_SIZE => elements.push(usize::try_from(next - 1).ok()?),
-            _ => return None,
+            next if next <= MAX_LIST_SIZE => elements.extend(usize::try_from(next - 1).ok()),
+            _ => corrupt = true,
         }
+        corrupt
+    })?;
+    (!corrupt).then_some(elements)
+}
+
+/// Walks the scratch-stack frames from the top frame through their links, innermost first, giving `visit` each one's
+/// address and visiting index until it says to stop (R-SBX-19). `None` if a frame is not inside the stack or its link
+/// is not below it (R-SBX-11): links only go down, so the walk ends.
+fn walk(memory: &[u8], mut visit: impl FnMut(u32, u32) -> bool) -> Option<()> {
+    let word = |at: u32| -> Option<u32> {
+        let at = at as usize;
+        Some(u32::from_le_bytes(*memory.get(at..at.checked_add(4)?)?.first_chunk()?))
+    };
+    let mut frame = word(BASE_TOP)?;
+    // The base frame, at 0, ends the chain.
+    while frame != 0 {
+        if !(BASE_FRAME_BYTES..=abi::SCRATCH_BYTES - FRAME_AREA).contains(&frame) {
+            return None;
+        }
+        if visit(frame, word(frame + FRAME_VISITING)?) {
+            return Some(());
+        }
+        let link = word(frame + FRAME_LINK)?;
+        if link >= frame {
+            return None;
+        }
+        frame = link;
     }
-    Some(elements)
+    Some(())
 }

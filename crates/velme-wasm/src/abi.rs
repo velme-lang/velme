@@ -1,8 +1,8 @@
 //! The interface of an emitted module and the layout of its memory, shared by the emitter and the host (`runtime/31`
 //! §3, §5): the exports, the imports whitelist, the trap reasons and the scratch stack. Defined once (CC-CONST-01).
 
-use velme_builtins::limits::MAX_LIST_SIZE;
-use velme_ir::limits::MAX_COLLECTION_NESTING;
+use velme_builtins::execution::{SCRATCH_FRAME_BYTES, SCRATCH_ITEM_BYTES};
+use velme_builtins::limits::{MAX_LIST_SIZE, SCRATCH_STACK_BYTES};
 
 use crate::code::V;
 
@@ -44,16 +44,20 @@ pub enum Reason {
     Internal,
     /// The host refused to grow the linear memory: the `StoreLimits` backstop (`runtime/31` §6, R-SBX-12).
     GrowRefused,
+    /// `VL0610`: a collection node's push would take the scratch stack past `SCRATCH_STACK_BYTES`, and nothing was
+    /// pushed (R-SBX-19, D-184).
+    ScratchFull,
 }
 
 impl Reason {
     /// Every reason, in code order.
-    pub const ALL: [Reason; 5] = [
+    pub const ALL: [Reason; 6] = [
         Reason::None,
         Reason::OutOfFuel,
         Reason::OutOfMemory,
         Reason::Internal,
         Reason::GrowRefused,
+        Reason::ScratchFull,
     ];
 
     /// The value of `velme_reason`.
@@ -64,6 +68,7 @@ impl Reason {
             Reason::OutOfMemory => 2,
             Reason::Internal => 3,
             Reason::GrowRefused => 4,
+            Reason::ScratchFull => 6,
         }
     }
 
@@ -178,46 +183,62 @@ impl Import {
 /// The items a list may hold, as the `i32` emitted code counts in.
 pub(crate) const LIST_ITEMS: u32 = MAX_LIST_SIZE as u32;
 
-/// Frames of the scratch stack: one per nesting depth of collection nodes, and one for the innermost lambda body
-/// (R-SBX-19, D-113).
-pub const FRAMES: u32 = MAX_COLLECTION_NESTING as u32 + 1;
+// The scratch region (R-SBX-19, D-184): at address 0 a base frame of `BASE_FRAME_BYTES`, then the scratch stack of
+// `SCRATCH_STACK_BYTES`, never bump-allocated. Every collection node pushes a frame there of a `FRAME_AREA` header
+// and `AREA_ITEM_BYTES` per item of its list, the interpreter's 64 + 24 × n, and pops it when it ends.
 
-/// Offset in a frame of the `i32` that is 0, or 1 + the index of the element the collection node at this depth is
-/// running its lambda on: the host reads the frames innermost first to name the items of a failure (R-BLT-07, D-118).
+/// Offset in the base frame of the `i32` address of the top frame: 0, the base frame itself, while none is open.
+pub const BASE_TOP: u32 = 0;
+
+/// Offset in the base frame of the `i32` count of bytes the open frames take, which is where the next one starts:
+/// the interpreter's counter (`runtime/30` R-RUN-39). The memory starts zeroed, so the stack starts empty.
+pub const BASE_OPEN: u32 = 8;
+
+/// Size of the base frame: the top frame, the open bytes, the marshalling bytes of code outside any collection node
+/// at [`FRAME_MARSHAL`], and the result slot at [`RESULT`]. It is outside the stack's budget.
+pub const BASE_FRAME_BYTES: u32 = 88;
+
+/// Where `velme_run` leaves the slot of an output that isn't a record, in the base frame: 24 bytes, the slot and,
+/// for a present `T?` other than a record, its `T` right after it at [`RESULT`] + 8 (R-SBX-03).
+pub const RESULT: u32 = 64;
+
+/// The bytes of the scratch stack, `SCRATCH_STACK_BYTES`, as the `i32` emitted code counts in.
+pub const STACK_BYTES: u32 = SCRATCH_STACK_BYTES as u32;
+
+/// S: the size of the whole region, which starts at address 0 (R-SBX-19).
+pub const SCRATCH_BYTES: u32 = BASE_FRAME_BYTES + STACK_BYTES;
+
+/// Offset in a frame of the `i32` that is 0, or 1 + the index of the element the collection node is running its
+/// lambda on: the host reads the frames from the top through their links to name the items of a failure (R-BLT-07,
+/// D-118).
 pub const FRAME_VISITING: u32 = 0;
 
-/// Offset in a frame of the bytes an import writes into (`to_text`).
+/// Offset in a frame of the `i32` address of the frame below it, 0 for the base frame.
+pub const FRAME_LINK: u32 = 8;
+
+/// Offset in a frame, and in the base frame, of the bytes an import writes into (`to_text`).
 pub const FRAME_MARSHAL: u32 = 16;
 
 /// Size of a frame's marshalling bytes: the longest `Number` as text is 31 bytes.
 pub const MARSHAL_BYTES: u32 = 48;
 
-/// Offset in a frame of the collection area: what the collection node at this depth holds while it runs.
+/// Size of a frame's header, and the offset of its item area: what the collection node holds while it runs.
 pub const FRAME_AREA: u32 = FRAME_MARSHAL + MARSHAL_BYTES;
 
-/// Bytes of the collection area one item takes at most: a `map` result before it is stored in its list (a `Number?`
-/// is the largest, as its tag and its value; a record is a pointer), or a `sort_by` key of 16 with two `i32` of its
-/// order.
+/// Bytes of the item area per item of the list: a `map` result before it is stored in its list (a `Number?` is the
+/// largest, as its tag and its value; a record is a pointer), a `filter` index, or a `sort_by` key of 16 with two
+/// `i32` of its order, at `sort_order` and `sort_spare`.
 pub const AREA_ITEM_BYTES: u32 = 24;
 
-/// Size of a frame's collection area, for a list of `max_list_size` items.
-pub const AREA_BYTES: u32 = AREA_ITEM_BYTES * LIST_ITEMS;
+/// Offset in the item area of `n` items of the `i32` order `sort_by` sorts, after its keys.
+pub(crate) const fn sort_order(n: u32) -> u32 {
+    16 * n
+}
 
-/// Size of a frame.
-pub const FRAME_BYTES: u32 = FRAME_AREA + AREA_BYTES;
-
-/// S: the size of the whole scratch stack, which starts at address 0 (R-SBX-19, D-113).
-pub const SCRATCH_BYTES: u32 = FRAMES * FRAME_BYTES;
-
-/// Where `velme_run` leaves the slot of an output that isn't a record: the collection area of frame 0, free once the
-/// body is done. A present `T?` points at its `T` right after the slot, at [`RESULT`] + 8, unless `T` is a record.
-pub const RESULT: u32 = FRAME_AREA;
-
-/// Offset in a collection area of the `i32` order `sort_by` sorts, after its keys.
-pub(crate) const SORT_ORDER: u32 = 16 * LIST_ITEMS;
-
-/// Offset in a collection area of the second `i32` buffer of the merge sort.
-pub(crate) const SORT_SPARE: u32 = SORT_ORDER + 4 * LIST_ITEMS;
+/// Offset in the item area of `n` items of the second `i32` buffer of the merge sort.
+pub(crate) const fn sort_spare(n: u32) -> u32 {
+    20 * n
+}
 
 /// Bytes before a list's items holding its logical size (`runtime/30` §7.1) as an `i64`, so charging a value that
 /// holds the list never walks it. Every list has them, the empty one too, so no list's address is 0 (D-119).
@@ -227,11 +248,9 @@ pub const LIST_PREFIX: u32 = 8;
 /// that holds the record reads it, whatever the record's width (D-119).
 pub const RECORD_PREFIX: u32 = 8;
 
-const _: () = assert!(MAX_LIST_SIZE <= u32::MAX as u64 / AREA_ITEM_BYTES as u64);
-const _: () = assert!(SORT_SPARE + 4 * LIST_ITEMS <= AREA_BYTES);
-const _: () = assert!(FRAME_BYTES.is_multiple_of(8));
-
-/// The address of frame `level`.
-pub(crate) fn frame(level: u32) -> u32 {
-    level * FRAME_BYTES
-}
+// The frames are the interpreter's (R-RUN-39), the region fits an `i32` address, the base frame ends with the
+// result slot, and every frame starts 8-aligned.
+const _: () = assert!(FRAME_AREA as u64 == SCRATCH_FRAME_BYTES && AREA_ITEM_BYTES as u64 == SCRATCH_ITEM_BYTES);
+const _: () = assert!(SCRATCH_STACK_BYTES <= i32::MAX as u64 / 2);
+const _: () = assert!(RESULT + 24 == BASE_FRAME_BYTES && BASE_OPEN + 4 <= FRAME_MARSHAL);
+const _: () = assert!(BASE_FRAME_BYTES.is_multiple_of(8) && AREA_ITEM_BYTES.is_multiple_of(8));

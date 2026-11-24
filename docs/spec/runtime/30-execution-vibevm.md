@@ -447,8 +447,8 @@ the caller's is still open, so each needs its own frame.
   to its end, and nodes start and end in R-RUN-02's order. The lifetime is lexical, so the counter is a plain sum of
   open frames with no liveness analysis, unlike the live-bytes peak D-53 rejected.
 - **0.2 programs never reach it:** collection nodes nest at most `MAX_COLLECTION_NESTING` = 4 inside one another's
-  lambdas (one in another's `list` or `init` position has ended before the outer node pushes), so at most 5 frames are open,
-  each at most 64 + 24 × 10 000 = 240 064 bytes: 1 200 320 bytes in all. A check line at D-71's 32 levels of nesting
+  lambdas (one in another's `list` or `init` position has ended before the outer node pushes), so at most 4 frames are open,
+  each at most 64 + 24 × 10 000 = 240 064 bytes: 960 256 bytes in all. A check line at D-71's 32 levels of nesting
   stays under too (7.7 MB). Only `letfn` recursion through a lambda can stack more: 16 MiB holds about 69 frames over
   10 000-item lists, or 256 recursion levels over lists of about 2 700 items.
 

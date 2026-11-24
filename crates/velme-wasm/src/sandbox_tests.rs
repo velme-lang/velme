@@ -1026,6 +1026,49 @@ fn claim(f: &mut Func, reason: i32, fuel_left: i64) {
     f.ops([I::I64Const(fuel_left), I::GlobalSet(G_FUEL)]);
 }
 
+/// The address of the first frame of the scratch stack, right above the base frame (R-SBX-19).
+const BOTTOM: i32 = abi::BASE_FRAME_BYTES.cast_signed();
+
+/// Makes `frame` the top frame, as a push leaves it.
+fn top_frame(f: &mut Func, frame: i32) {
+    f.ops([
+        I::I32Const(abi::BASE_TOP.cast_signed()),
+        I::I32Const(frame),
+        I::I32Store(mem(0, 2)),
+    ]);
+}
+
+/// Writes the header of a frame at `frame`: its visiting index and its link.
+fn frame_header(f: &mut Func, frame: i32, visiting: i32, link: i32) {
+    f.ops([
+        I::I32Const(frame),
+        I::I32Const(visiting),
+        I::I32Store(mem(abi::FRAME_VISITING, 2)),
+    ]);
+    f.ops([
+        I::I32Const(frame),
+        I::I32Const(link),
+        I::I32Store(mem(abi::FRAME_LINK, 2)),
+    ]);
+}
+
+/// Stops as an honest run out of fuel does, its global at 0, so the host walks the frames for the items.
+fn out_of_fuel(f: &mut Func) {
+    claim(f, Reason::OutOfFuel.code(), 0);
+    f.ops([I::Unreachable, I::I32Const(0)]);
+}
+
+/// Calls `to_text` on 1 with `ptr` and returns the result slot.
+fn to_text_at(f: &mut Func, ptr: i32) {
+    f.ops([
+        I::I64Const(1),
+        I::I64Const(0),
+        I::I32Const(ptr),
+        I::Call(Import::ToText.index()),
+    ]);
+    f.ops([I::Drop, I::I32Const(RESULT.cast_signed())]);
+}
+
 #[test]
 fn r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607() {
     let like = goal("x: Number -> Number", "", &input("x"));
@@ -1063,9 +1106,9 @@ fn r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607() {
             }),
         ),
         (
-            "a reason outside 0..4",
+            "a reason outside 0..6",
             hostile(|f| {
-                claim(f, 5, 0);
+                claim(f, 7, 0);
                 f.op(I::Unreachable);
             }),
         ),
@@ -1142,7 +1185,11 @@ fn r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607() {
             "a visiting index above the list limit",
             hostile(|f| {
                 let above = i32::try_from(MAX_LIST_SIZE + 1).expect("fits");
-                f.ops([I::I32Const(abi::FRAME_VISITING.cast_signed()), I::I32Const(above)]);
+                top_frame(f, BOTTOM);
+                f.ops([
+                    I::I32Const(BOTTOM + abi::FRAME_VISITING.cast_signed()),
+                    I::I32Const(above),
+                ]);
                 f.ops([I::I32Store(mem(0, 2)), I::I64Const(0), I::GlobalSet(G_FUEL)]);
                 f.ops([
                     I::I32Const(Reason::OutOfFuel.code()),
@@ -1152,7 +1199,85 @@ fn r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607() {
             }),
         ),
     ];
-    for (what, bytes) in cases {
+    // The frame walk of R-SBX-19 refuses a chain no push makes (R-SBX-11, D-184).
+    let end = abi::SCRATCH_BYTES.cast_signed();
+    let chains: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "a top frame inside the base frame",
+            hostile(|f| {
+                top_frame(f, 8);
+                out_of_fuel(f);
+            }),
+        ),
+        (
+            "a top frame past the scratch stack",
+            hostile(|f| {
+                top_frame(f, end);
+                out_of_fuel(f);
+            }),
+        ),
+        (
+            "a top frame without room for its header",
+            hostile(|f| {
+                top_frame(f, end - 8);
+                out_of_fuel(f);
+            }),
+        ),
+        (
+            "a link to itself",
+            hostile(|f| {
+                frame_header(f, BOTTOM, 1, BOTTOM);
+                top_frame(f, BOTTOM);
+                out_of_fuel(f);
+            }),
+        ),
+        (
+            "a link above its frame",
+            hostile(|f| {
+                frame_header(f, BOTTOM + 64, 1, BOTTOM + 128);
+                frame_header(f, BOTTOM + 128, 1, BOTTOM + 64);
+                top_frame(f, BOTTOM + 64);
+                out_of_fuel(f);
+            }),
+        ),
+        (
+            "a link into the base frame",
+            hostile(|f| {
+                frame_header(f, BOTTOM, 1, 40);
+                top_frame(f, BOTTOM);
+                out_of_fuel(f);
+            }),
+        ),
+        (
+            "a link outside the memory",
+            hostile(|f| {
+                frame_header(f, BOTTOM, 1, -64);
+                top_frame(f, BOTTOM);
+                out_of_fuel(f);
+            }),
+        ),
+        (
+            "a text written into a frame no push left open",
+            hostile(|f| to_text_at(f, BOTTOM + abi::FRAME_MARSHAL.cast_signed())),
+        ),
+        (
+            "a text written into a frame below a broken link",
+            hostile(|f| {
+                frame_header(f, BOTTOM + 64, 0, BOTTOM + 64);
+                top_frame(f, BOTTOM + 64);
+                to_text_at(f, BOTTOM + abi::FRAME_MARSHAL.cast_signed());
+            }),
+        ),
+        (
+            "a text written into a frame's header",
+            hostile(|f| {
+                frame_header(f, BOTTOM, 0, 0);
+                top_frame(f, BOTTOM);
+                to_text_at(f, BOTTOM + 8);
+            }),
+        ),
+    ];
+    for (what, bytes) in cases.into_iter().chain(chains) {
         let done = run_hostile(&bytes, &like, &[num(1)], limits);
         assert_eq!(done.result, internal(), "{what}");
         assert_eq!(done.backstop, None, "{what}");
@@ -1169,6 +1294,49 @@ fn r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607() {
     let done = run_hostile(&honest, &like, &[num(1)], limits);
     assert_eq!(done.result, Err(Error::OutOfFuel { max_fuel: 100 }.into()));
     assert_eq!((done.spent.fuel, done.backstop), (100, None));
+}
+
+/// The frame walk of R-SBX-19: the items from the top frame down its links, innermost first, a frame visiting no
+/// element naming none, and past the innermost 8 a note of how many more (D-196). `to_text` writes into the
+/// marshalling bytes of the base frame or of any frame on the chain.
+#[test]
+fn r_sbx_19_the_host_walks_the_frames_from_the_top_through_their_links() {
+    let like = goal("x: Number -> Number", "", &input("x"));
+    let limits = Limits {
+        fuel: 100,
+        memory: 1 << 16,
+    };
+    let chain = |f: &mut Func| {
+        for k in 0..10 {
+            let link = if k == 0 { 0 } else { BOTTOM + 64 * (k - 1) };
+            frame_header(f, BOTTOM + 64 * k, if k == 4 { 0 } else { k + 1 }, link);
+        }
+        top_frame(f, BOTTOM + 64 * 9);
+    };
+    let stopped = hostile(|f| {
+        chain(f);
+        out_of_fuel(f);
+    });
+    let failure = run_hostile(&stopped, &like, &[num(1)], limits)
+        .result
+        .expect_err("out of fuel");
+    assert_eq!(failure.error, Error::OutOfFuel { max_fuel: 100 });
+    assert_eq!(failure.elements, vec![9, 8, 7, 6, 5, 3, 2, 1, 0]);
+    let notes = failure.diagnostic("G", Span::new(0, 1)).notes;
+    let items = notes
+        .iter()
+        .filter(|note| note.starts_with("this happened at item"))
+        .count();
+    assert_eq!(items, 8, "{notes:?}");
+    assert_eq!(notes.last().map(String::as_str), Some("and 1 more enclosing list"));
+    for ptr in [abi::FRAME_MARSHAL.cast_signed(), BOTTOM + 64 * 9 + 16, BOTTOM + 16] {
+        let written = hostile(|f| {
+            chain(f);
+            to_text_at(f, ptr);
+        });
+        let done = run_hostile(&written, &like, &[num(1)], limits);
+        assert_eq!(done.result, Ok(num(0)), "{ptr}");
+    }
 }
 
 #[test]
@@ -1229,7 +1397,7 @@ fn r_sbx_11_decoding_stops_at_what_a_run_could_have_made() {
     );
     let like = goal("xs: List<Number> -> List<List<Number>>", "", &body);
     let result = RESULT.cast_signed();
-    let area = (abi::frame(1) + abi::FRAME_AREA).cast_signed();
+    let area = (abi::BASE_FRAME_BYTES + abi::FRAME_AREA).cast_signed();
     let count = i32::try_from(MAX_LIST_SIZE).expect("fits");
     let aliased = hostile(|f| {
         let i = f.local(V::I32);
@@ -1271,7 +1439,7 @@ fn r_sbx_11_lists_of_nothing_are_read_back_only_as_far_as_a_run_paid_for_them() 
         r#"{"kind": "list", "of": {"t": "List", "of": {"t": "Nothing"}}, "items": []}"#,
     );
     let result = RESULT.cast_signed();
-    let area = (abi::frame(1) + abi::FRAME_AREA).cast_signed();
+    let area = (abi::BASE_FRAME_BYTES + abi::FRAME_AREA).cast_signed();
     let shared = result + 64;
     let count = i32::try_from(MAX_LIST_SIZE).expect("fits");
     let lengths = hostile(|f| {
@@ -1429,6 +1597,8 @@ fn the_fuel_backstop_covers_every_runtime_function() {
             | Rt::Concat
             | Rt::ToText
             | Rt::Pow
+            | Rt::Push
+            | Rt::Pop
             | Rt::Alloc => {}
         }
     }

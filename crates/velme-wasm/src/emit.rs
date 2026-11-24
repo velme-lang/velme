@@ -12,8 +12,8 @@ use wasm_encoder::{Instruction as I, ValType};
 
 use crate::EmitError;
 use crate::abi::{
-    AREA_ITEM_BYTES, FRAME_AREA, FRAME_MARSHAL, FRAME_VISITING, FRAMES, Import, LIST_ITEMS, LIST_PREFIX, RESULT,
-    Reason, SORT_ORDER, frame,
+    AREA_ITEM_BYTES, BASE_TOP, FRAME_AREA, FRAME_MARSHAL, FRAME_VISITING, Import, LIST_ITEMS, LIST_PREFIX, RESULT,
+    Reason, sort_order,
 };
 use crate::code::{Assembly, Func, V, mem};
 use crate::data::{Const, Data};
@@ -73,7 +73,6 @@ pub(crate) fn module(goal: &Goal, body: &Node) -> Result<(Vec<u8>, u32, Signatur
         f: Func::new(&[V::I32], &[V::I32]),
         inputs,
         scope: Vec::new(),
-        level: 0,
         list_equals: BTreeMap::new(),
         record_equals: BTreeMap::new(),
         literals: Literals::default(),
@@ -118,8 +117,6 @@ struct Emitter<'ir> {
     /// `let` names and lambda parameters in scope, each with the locals holding its flat value; names never repeat
     /// (R-IR-12).
     scope: Vec<(&'ir str, Vec<u32>)>,
-    /// How many lambdas the code being emitted is inside: the scratch frame it may use (R-SBX-19).
-    level: u32,
     /// The helper comparing two lists, by item type.
     list_equals: BTreeMap<Ty, u32>,
     /// The helper comparing two records, by record.
@@ -130,6 +127,8 @@ struct Emitter<'ir> {
 
 /// A collection node's loop over its list, open at the point its lambda runs.
 struct Loop {
+    /// The node's scratch frame, which says which element it is visiting.
+    frame: u32,
     /// The index of the element.
     i: u32,
     /// The element's flat value: the lambda's parameter.
@@ -834,14 +833,40 @@ impl<'ir> Emitter<'ir> {
         Ok((*item, at, n))
     }
 
+    /// Pushes the node's scratch-stack frame for its `n` items, once its entry fuel and all its operands are paid
+    /// for and before any element is visited (`runtime/30` R-RUN-39, R-SBX-19, D-195): a local holding its address.
+    /// Past the stack's budget the module traps with `VL0610`.
+    fn push_frame(&mut self, n: u32) -> u32 {
+        let frame = self.f.local(V::I32);
+        self.f.op(I::LocalGet(n));
+        self.call(Rt::Push);
+        self.f.op(I::LocalSet(frame));
+        frame
+    }
+
+    /// Pops the frame [`Emitter::push_frame`] pushed, on every way out of the node that returns.
+    fn pop_frame(&mut self, frame: u32) {
+        self.f.op(I::LocalGet(frame));
+        self.call(Rt::Pop);
+        self.f.release(&[frame]);
+    }
+
+    /// A local holding the address of `frame`'s item area, `offset` into it.
+    fn area(&mut self, frame: u32, offset: Option<u32>) -> u32 {
+        let area = self.f.local(V::I32);
+        self.f.ops([I::LocalGet(frame), int(FRAME_AREA), I::I32Add]);
+        if let Some(n) = offset {
+            self.f.ops([I::LocalGet(n), int(sort_order(1)), I::I32Mul, I::I32Add]);
+        }
+        self.f.op(I::LocalSet(area));
+        area
+    }
+
     /// Opens the loop of a collection node over the `n` items of type `item` at `at`, up to where its lambda runs
     /// with `param` bound: `Evaluator::visit`. The element's unit is charged first; from then until
-    /// [`Emitter::visited`] the frame says which element a failure happened at (R-BLT-07). Inside, `br 0` is the next
-    /// element and `br 1` leaves the loop.
-    fn visit(&mut self, item: &Ty, at: u32, n: u32, param: &'ir str) -> Result<Loop, EmitError> {
-        if self.level + 1 >= FRAMES {
-            return Err(internal());
-        }
+    /// [`Emitter::visited`] the node's `frame` says which element a failure happened at (R-BLT-07). Inside, `br 0`
+    /// is the next element and `br 1` leaves the loop.
+    fn visit(&mut self, item: &Ty, at: u32, n: u32, param: &'ir str, frame: u32) -> Result<Loop, EmitError> {
         let slot = self.types.slot(item)?;
         let (i, element) = (self.f.local(V::I32), self.f.local(V::I32));
         self.f
@@ -854,28 +879,27 @@ impl<'ir> Emitter<'ir> {
         self.load(item, element, 0, true)?;
         let locals = self.pop(item);
         self.f.release(&[element]);
-        self.f.ops([
-            int(frame(self.level) + FRAME_VISITING),
-            I::LocalGet(i),
-            I::I32Const(1),
-            I::I32Add,
-        ]);
-        self.f.op(I::I32Store(mem(0, 2)));
+        self.f
+            .ops([I::LocalGet(frame), I::LocalGet(i), I::I32Const(1), I::I32Add]);
+        self.f.op(I::I32Store(mem(FRAME_VISITING, 2)));
         let mark = self.scope.len();
         self.scope.push((param, locals.clone()));
-        self.level += 1;
-        Ok(Loop { i, param: locals, mark })
+        Ok(Loop {
+            frame,
+            i,
+            param: locals,
+            mark,
+        })
     }
 
     /// The lambda has run: a failure from here on is the node's own, not the element's. The lambda's value stays
     /// on the stack.
     fn visited(&mut self, open: &Loop) {
-        self.level -= 1;
         self.scope.truncate(open.mark);
         self.f.ops([
-            int(frame(self.level) + FRAME_VISITING),
+            I::LocalGet(open.frame),
             I::I32Const(0),
-            I::I32Store(mem(0, 2)),
+            I::I32Store(mem(FRAME_VISITING, 2)),
         ]);
     }
 
@@ -888,20 +912,10 @@ impl<'ir> Emitter<'ir> {
         self.f.release(&[open.i]);
     }
 
-    /// The address of this level's collection area.
-    fn area(&self) -> u32 {
-        frame(self.level) + FRAME_AREA
-    }
-
-    /// Sets `cell` to the address of cell `i` of `bytes` bytes, `offset` into this level's collection area.
-    fn cell(&mut self, cell: u32, offset: u32, i: u32, bytes: u32) {
-        self.f.ops([
-            int(self.area() + offset),
-            I::LocalGet(i),
-            int(bytes),
-            I::I32Mul,
-            I::I32Add,
-        ]);
+    /// Sets `cell` to the address of cell `i` of `bytes` bytes from the address in `base`, in a frame's item area.
+    fn cell(&mut self, cell: u32, base: u32, i: u32, bytes: u32) {
+        self.f
+            .ops([I::LocalGet(base), I::LocalGet(i), int(bytes), I::I32Mul, I::I32Add]);
         self.f.op(I::LocalSet(cell));
     }
 
@@ -913,14 +927,16 @@ impl<'ir> Emitter<'ir> {
         };
         let slot = self.types.slot(&result)?;
         let (item, at, n) = self.operand(list, true)?;
+        let frame = self.push_frame(n);
+        let area = self.area(frame, None);
         let (total, cell) = (self.f.local(V::I64), self.f.local(V::I32));
         self.f.ops([size(HEADER_BYTES), I::LocalSet(total)]);
-        let open = self.visit(&item, at, n, &func.param)?;
+        let open = self.visit(&item, at, n, &func.param, frame)?;
         self.expr(&func.body)?;
         self.visited(&open);
         let vals = self.pop(&result);
         self.add_bytes(total, &result, &vals)?;
-        self.cell(cell, 0, open.i, AREA_ITEM_BYTES);
+        self.cell(cell, area, open.i, AREA_ITEM_BYTES);
         self.store(&result, cell, 0, &vals, false)?;
         self.f.release(&vals);
         self.next(open);
@@ -931,7 +947,7 @@ impl<'ir> Emitter<'ir> {
         self.f
             .ops([I::I32Const(0), I::LocalSet(i), I::Block(Empty), I::Loop(Empty)]);
         self.f.ops([I::LocalGet(i), I::LocalGet(n), I::I32GeU, I::BrIf(1)]);
-        self.cell(cell, 0, i, AREA_ITEM_BYTES);
+        self.cell(cell, area, i, AREA_ITEM_BYTES);
         self.f.ops([
             I::LocalGet(out),
             I::LocalGet(i),
@@ -946,13 +962,14 @@ impl<'ir> Emitter<'ir> {
         self.f.release(&vals);
         self.f.ops([I::LocalGet(i), I::I32Const(1), I::I32Add, I::LocalSet(i)]);
         self.f.ops([I::Br(0), I::End, I::End]);
+        self.pop_frame(frame);
         self.f.ops([I::LocalGet(out), I::LocalGet(n)]);
-        self.f.release(&[at, n, total, cell, out, i, to]);
+        self.f.release(&[at, n, area, total, cell, out, i, to]);
         Ok(())
     }
 
     /// Copies `count` slots of `slot` bytes into a new list whose logical size is in `total`, the `j`th from the
-    /// slot of `at` whose index is the `j`th `i32` at `indexes` in this level's collection area; pushes the list.
+    /// slot of `at` whose index is the `j`th `i32` from the address in `indexes`; pushes the list.
     fn gather(&mut self, at: u32, slot: u32, count: u32, indexes: u32, total: u32) {
         let out = self.new_list(I::LocalGet(count), slot, total);
         let (j, from) = (self.f.local(V::I32), self.f.local(V::I32));
@@ -989,11 +1006,13 @@ impl<'ir> Emitter<'ir> {
             I::I32Const(0),
             I::LocalSet(kept),
         ]);
-        let open = self.visit(&item, at, n, &func.param)?;
+        let frame = self.push_frame(n);
+        let area = self.area(frame, None);
+        let open = self.visit(&item, at, n, &func.param, frame)?;
         self.expr(&func.body)?;
         self.visited(&open);
         self.f.op(I::If(Empty));
-        self.cell(cell, 0, kept, 4);
+        self.cell(cell, area, kept, 4);
         self.f
             .ops([I::LocalGet(cell), I::LocalGet(open.i), I::I32Store(mem(0, 2))]);
         self.f
@@ -1003,8 +1022,9 @@ impl<'ir> Emitter<'ir> {
         self.next(open);
         self.f.op(I::LocalGet(total));
         self.call(Rt::ChargeMemory);
-        self.gather(at, slot, kept, 0, total);
-        self.f.release(&[at, n, total, kept, cell]);
+        self.gather(at, slot, kept, area, total);
+        self.pop_frame(frame);
+        self.f.release(&[at, n, area, total, kept, cell]);
         Ok(())
     }
 
@@ -1014,7 +1034,8 @@ impl<'ir> Emitter<'ir> {
         let (item, at, n) = self.operand(list, false)?;
         self.zeros(&ty);
         let found = self.pop(&ty);
-        let open = self.visit(&item, at, n, &func.param)?;
+        let frame = self.push_frame(n);
+        let open = self.visit(&item, at, n, &func.param, frame)?;
         self.expr(&func.body)?;
         self.visited(&open);
         self.f.op(I::If(Empty));
@@ -1023,6 +1044,7 @@ impl<'ir> Emitter<'ir> {
         self.f.set(&found);
         self.f.ops([I::Br(2), I::End]);
         self.next(open);
+        self.pop_frame(frame);
         self.f.get(&found);
         self.f.release(&found);
         self.f.release(&[at, n]);
@@ -1034,7 +1056,8 @@ impl<'ir> Emitter<'ir> {
         let (item, at, n) = self.operand(list, false)?;
         let answer = self.f.local(V::I32);
         self.f.ops([I::I32Const(i32::from(!any)), I::LocalSet(answer)]);
-        let open = self.visit(&item, at, n, &func.param)?;
+        let frame = self.push_frame(n);
+        let open = self.visit(&item, at, n, &func.param, frame)?;
         self.expr(&func.body)?;
         self.visited(&open);
         if !any {
@@ -1048,12 +1071,14 @@ impl<'ir> Emitter<'ir> {
             I::End,
         ]);
         self.next(open);
+        self.pop_frame(frame);
         self.f.op(I::LocalGet(answer));
         self.f.release(&[at, n, answer]);
         Ok(())
     }
 
-    /// `Evaluator::reduce`: the list first, then `init` (R-RUN-02), then the body once per element.
+    /// `Evaluator::reduce`: the list first, then `init` (R-RUN-02), then the frame (D-195), then the body once per
+    /// element.
     fn reduce(&mut self, list: &'ir Node, init: &'ir Node, func: &'ir ReduceLambda) -> Result<(), EmitError> {
         let (item, at, n) = self.operand(list, false)?;
         self.expr(init)?;
@@ -1061,13 +1086,15 @@ impl<'ir> Emitter<'ir> {
         let acc = self.pop(&ty);
         let mark = self.scope.len();
         self.scope.push((&func.acc, acc.clone()));
-        let open = self.visit(&item, at, n, &func.param)?;
+        let frame = self.push_frame(n);
+        let open = self.visit(&item, at, n, &func.param, frame)?;
         self.expr(&func.body)?;
         let found = self.ty(&func.body)?;
         self.coerce(&found, &ty)?;
         self.visited(&open);
         self.f.set(&acc);
         self.next(open);
+        self.pop_frame(frame);
         self.scope.truncate(mark);
         self.f.get(&acc);
         self.f.release(&acc);
@@ -1080,12 +1107,14 @@ impl<'ir> Emitter<'ir> {
     fn sort(&mut self, list: &'ir Node, key: &'ir Lambda, descending: bool) -> Result<(), EmitError> {
         let (item, at, n) = self.operand(list, true)?;
         let slot = self.types.slot(&item)?;
+        let frame = self.push_frame(n);
+        let area = self.area(frame, None);
         let (cell, total) = (self.f.local(V::I32), self.f.local(V::I64));
-        let open = self.visit(&item, at, n, &key.param)?;
+        let open = self.visit(&item, at, n, &key.param, frame)?;
         self.expr(&key.body)?;
         self.visited(&open);
         let vals = self.pop(&Ty::Number);
-        self.cell(cell, 0, open.i, 16);
+        self.cell(cell, area, open.i, 16);
         self.store(&Ty::Number, cell, 0, &vals, true)?;
         self.f.release(&vals);
         self.next(open);
@@ -1100,10 +1129,12 @@ impl<'ir> Emitter<'ir> {
             .ops([I::LocalGet(n), I::I64ExtendI32U, I::I64Clz, I::I64Sub, I::I64Mul]);
         self.call(Rt::ChargeFuel);
         self.f
-            .ops([int(self.area()), I::LocalGet(n), I::I32Const(i32::from(descending))]);
+            .ops([I::LocalGet(area), I::LocalGet(n), I::I32Const(i32::from(descending))]);
         self.call(Rt::Sort);
-        self.gather(at, slot, n, SORT_ORDER, total);
-        self.f.release(&[at, n, cell, total]);
+        let order = self.area(frame, Some(n));
+        self.gather(at, slot, n, order, total);
+        self.pop_frame(frame);
+        self.f.release(&[at, n, area, order, cell, total]);
         Ok(())
     }
 
@@ -1159,8 +1190,10 @@ impl<'ir> Emitter<'ir> {
             Function::Clamp => self.import(Import::Clamp),
             Function::Random => self.import(Import::Random),
             Function::Concat => self.call(Rt::Concat),
+            // The marshalling bytes of the top frame, the base frame's outside any collection node (R-SBX-19).
             Function::ToText => {
-                self.f.op(int(frame(self.level) + FRAME_MARSHAL));
+                self.f.ops([I::I32Const(0), I::I32Load(mem(BASE_TOP, 2))]);
+                self.f.ops([int(FRAME_MARSHAL), I::I32Add]);
                 self.call(Rt::ToText);
             }
             Function::Pow => self.call(Rt::Pow),

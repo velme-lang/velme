@@ -4,10 +4,6 @@
 # undefined, and this file is empty at the P4 gate.
 
 
-# P4g
-AC-SBX-12 P4g
-AC-SBX-13 P4g
-
 # P4h
 AC-SBX-10 P4h
 AC-SBX-11 P4h

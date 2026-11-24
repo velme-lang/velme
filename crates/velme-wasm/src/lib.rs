@@ -66,7 +66,7 @@ impl Module {
         &self.bytes
     }
 
-    /// The bytes its literal data segment takes, which follows the scratch stack of [`abi::SCRATCH_BYTES`]: with
+    /// The bytes its literal data segment takes, which follows the scratch region of [`abi::SCRATCH_BYTES`]: with
     /// the inputs' bytes, the two figures `StoreLimits` adds to `max_memory` (R-SBX-19, `runtime/31` §6, D-90).
     pub fn data_bytes(&self) -> u32 {
         self.data_bytes
