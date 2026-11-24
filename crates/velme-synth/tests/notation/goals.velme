@@ -59,3 +59,8 @@ goal Found(xs: List<Number>) -> Number?:
 
 goal Quantified(xs: List<Number>) -> Boolean:
     plan: "Test the numbers."
+
+type Age = Number where value >= 0 and value <= 150 and value is whole
+
+goal Aged(age: Age, ages: List<Age>) -> Number:
+    plan: "Use the age."

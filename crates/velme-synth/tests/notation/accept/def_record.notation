@@ -1,0 +1,3 @@
+def make(v: Number) -> T:
+    return T(from=v)
+return make(x)

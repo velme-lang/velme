@@ -166,8 +166,8 @@ impl<'t> Lexer<'t> {
                 self.pos += c.len_utf8();
                 return Err(Rule::Character.reject(self.span(start)));
             }
-            const OPS: [&str; 16] = [
-                "//=", "**=", "+=", "-=", "*=", "/=", "%=", "==", "!=", "<=", ">=", "**", "//", "<<", ">>", ":=",
+            const OPS: [&str; 17] = [
+                "//=", "**=", "+=", "-=", "*=", "/=", "%=", "==", "!=", "<=", ">=", "**", "//", "<<", ">>", ":=", "->",
             ];
             let symbol = OPS
                 .iter()

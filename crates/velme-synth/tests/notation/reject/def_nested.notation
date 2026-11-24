@@ -1,0 +1,5 @@
+def f(n: Number) -> Number:
+    def g(m: Number) -> Number:
+        return m
+    return g(n)
+return f(x)

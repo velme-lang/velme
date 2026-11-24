@@ -6,6 +6,10 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+### Added
+
+- Notation grammar `2` reads `def` for local recursion: annotated functions lead the body and lower to one `letfn` (`notation-15` for a missing annotation, `notation-6` for a name taken by a call form); the prompt's notation reference changes, so every `notation` build's `synthesis_key` changes (R-SYNTH-69 to R-SYNTH-71, D-182, D-195).
+
 ## [0.3.0-alpha.1] - 2026-11-16
 
 Coordinated language break to `velme/0.3`, IR `0.3`, builtins `0.3`, notation grammar `2` (R-REL-14, D-185). Invalidates locks: yes.

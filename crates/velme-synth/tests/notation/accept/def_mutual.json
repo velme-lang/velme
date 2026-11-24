@@ -1,0 +1,138 @@
+{
+  "body": {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "x"
+        }
+      ],
+      "fn": "even",
+      "kind": "apply"
+    },
+    "fns": [
+      {
+        "body": {
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "n"
+            },
+            "op": "eq",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            }
+          },
+          "else": {
+            "args": [
+              {
+                "kind": "binary",
+                "left": {
+                  "kind": "local",
+                  "name": "n"
+                },
+                "op": "sub",
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 1
+                }
+              }
+            ],
+            "fn": "odd",
+            "kind": "apply"
+          },
+          "kind": "if",
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Boolean"
+            },
+            "value": true
+          }
+        },
+        "name": "even",
+        "output": {
+          "t": "Boolean"
+        },
+        "params": [
+          [
+            "n",
+            {
+              "t": "Number"
+            }
+          ]
+        ]
+      },
+      {
+        "body": {
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "n"
+            },
+            "op": "eq",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            }
+          },
+          "else": {
+            "args": [
+              {
+                "kind": "binary",
+                "left": {
+                  "kind": "local",
+                  "name": "n"
+                },
+                "op": "sub",
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 1
+                }
+              }
+            ],
+            "fn": "even",
+            "kind": "apply"
+          },
+          "kind": "if",
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Boolean"
+            },
+            "value": false
+          }
+        },
+        "name": "odd",
+        "output": {
+          "t": "Boolean"
+        },
+        "params": [
+          [
+            "n",
+            {
+              "t": "Number"
+            }
+          ]
+        ]
+      }
+    ],
+    "kind": "letfn"
+  },
+  "goal": "Comparisons"
+}

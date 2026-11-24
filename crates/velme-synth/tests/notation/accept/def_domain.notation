@@ -1,0 +1,3 @@
+def twice(a: Age, more: list[Age]) -> Number:
+    return a * 2 + len(more)
+return twice(age, ages)

@@ -1,0 +1,5 @@
+def even(n: Number) -> Boolean:
+    return True if n == 0 else odd(n - 1)
+def odd(n: Number) -> Boolean:
+    return False if n == 0 else even(n - 1)
+return even(x)

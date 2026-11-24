@@ -4,12 +4,6 @@
 # undefined, and this file is empty at the P4 gate.
 
 
-# P4f
-AC-SYNTH-75 P4f
-AC-SYNTH-76 P4f
-AC-SYNTH-78 P4f
-AC-SYNTH-79 P4f
-
 # P4g
 AC-SBX-12 P4g
 AC-SBX-13 P4g

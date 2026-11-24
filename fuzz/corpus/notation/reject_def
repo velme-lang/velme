@@ -1,2 +1,4 @@
-def f():
-    return 1
+y = 1
+def f(n: Number) -> Number:
+    return n
+return f(x)

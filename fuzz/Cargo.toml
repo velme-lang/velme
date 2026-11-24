@@ -11,6 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
+velme-check = { path = "../crates/velme-check" }
 velme-diagnostics = { path = "../crates/velme-diagnostics" }
 velme-syntax = { path = "../crates/velme-syntax" }
 velme-ir = { path = "../crates/velme-ir" }

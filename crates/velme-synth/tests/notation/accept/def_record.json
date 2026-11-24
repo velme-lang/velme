@@ -1,0 +1,43 @@
+{
+  "body": {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "x"
+        }
+      ],
+      "fn": "make",
+      "kind": "apply"
+    },
+    "fns": [
+      {
+        "body": {
+          "fields": {
+            "from": {
+              "kind": "local",
+              "name": "v"
+            }
+          },
+          "kind": "record",
+          "type": "T"
+        },
+        "name": "make",
+        "output": {
+          "name": "T",
+          "t": "Record"
+        },
+        "params": [
+          [
+            "v",
+            {
+              "t": "Number"
+            }
+          ]
+        ]
+      }
+    ],
+    "kind": "letfn"
+  },
+  "goal": "R"
+}

@@ -199,4 +199,37 @@ mod tests {
             assert_eq!(crate::prompt_version(), prompt_version);
         }
     }
+
+    #[test]
+    fn ac_synth_78_grammar_two_rekeys_notation_builds_and_the_external_version() {
+        assert_eq!(crate::notation::GRAMMAR_VERSION, "2");
+        assert_eq!(
+            crate::request::external_input_version(ReplyFormat::Notation),
+            "0.2+reply_format=notation@2"
+        );
+        let program = velme_test_support::program(
+            "language: velme/0.3\n\ngoal G(x: Number) -> Number:\n    plan: \"Return x.\"\n",
+        );
+        let contract = velme_ir::contract_key(&program, velme_sema::hir::GoalId(0)).expect("contract");
+        let key = |input_version: &str| {
+            velme_ir::synthesis_key(
+                contract,
+                &velme_ir::Synthesis {
+                    input_version,
+                    compiler_version: "0.1",
+                    provider: "anthropic",
+                    model: "test",
+                },
+            )
+            .expect("key")
+        };
+        let prompt_version = crate::prompt_version();
+        let options = SynthOptions {
+            reply_format: ReplyFormat::Notation,
+            ..SynthOptions::default()
+        };
+        let current = options.input_version(&prompt_version);
+        let grammar_one = options.input_version_with_notation(&prompt_version, "1", crate::notation::PROMPT);
+        assert_ne!(key(&current), key(&grammar_one));
+    }
 }

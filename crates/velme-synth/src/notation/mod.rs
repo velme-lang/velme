@@ -62,6 +62,8 @@ pub enum Rule {
     Limit,
     /// Other invalid syntax.
     Syntax,
+    /// A leading `def` without every annotation (grammar 2).
+    Annotation,
 }
 
 impl Rule {
@@ -81,6 +83,7 @@ impl Rule {
             Self::ListType => "notation-11",
             Self::Limit => "notation-12",
             Self::Syntax => "notation-13",
+            Self::Annotation => "notation-15",
         }
     }
 
@@ -100,6 +103,7 @@ impl Rule {
             Self::ListType => "had a list whose item type Velme couldn't tell",
             Self::Limit => "was too large or nested too deeply",
             Self::Syntax => "had a syntax error",
+            Self::Annotation => "wrote a `def` without types",
         }
     }
 
@@ -120,6 +124,9 @@ impl Rule {
             Self::Shape | Self::PythonBuiltin | Self::Syntax => "",
             Self::ListType => "return the list, put it in a record field, or compare it with a typed value",
             Self::Limit => "simplify it, or the plan may be too big for one goal",
+            Self::Annotation => {
+                "annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name"
+            }
         };
         Rejected {
             rule: self,

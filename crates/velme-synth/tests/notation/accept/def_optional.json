@@ -1,0 +1,63 @@
+{
+  "body": {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "xs"
+        }
+      ],
+      "fn": "first",
+      "kind": "apply"
+    },
+    "fns": [
+      {
+        "body": {
+          "fn": {
+            "body": {
+              "kind": "binary",
+              "left": {
+                "kind": "local",
+                "name": "v"
+              },
+              "op": "gt",
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "param": "v"
+          },
+          "kind": "find",
+          "list": {
+            "kind": "local",
+            "name": "items"
+          }
+        },
+        "name": "first",
+        "output": {
+          "of": {
+            "t": "Number"
+          },
+          "t": "Optional"
+        },
+        "params": [
+          [
+            "items",
+            {
+              "of": {
+                "t": "Number"
+              },
+              "t": "List"
+            }
+          ]
+        ]
+      }
+    ],
+    "kind": "letfn"
+  },
+  "goal": "Found"
+}

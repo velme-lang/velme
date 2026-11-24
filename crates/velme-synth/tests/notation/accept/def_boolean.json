@@ -1,0 +1,40 @@
+{
+  "body": {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "c"
+        }
+      ],
+      "fn": "negate",
+      "kind": "apply"
+    },
+    "fns": [
+      {
+        "body": {
+          "arg": {
+            "kind": "local",
+            "name": "b"
+          },
+          "kind": "unary",
+          "op": "not"
+        },
+        "name": "negate",
+        "output": {
+          "t": "Boolean"
+        },
+        "params": [
+          [
+            "b",
+            {
+              "t": "Boolean"
+            }
+          ]
+        ]
+      }
+    ],
+    "kind": "letfn"
+  },
+  "goal": "Flags"
+}

@@ -114,10 +114,10 @@
   "def": {
     "rule": "notation-4",
     "at": [
-      1,
+      2,
       1
     ],
-    "hint": "only the body"
+    "hint": "put every `def` first, at the top of the body"
   },
   "import": {
     "rule": "notation-4",
@@ -616,5 +616,152 @@
       13
     ],
     "hint": "write a list `[a, b]`"
+  },
+  "def_nested": {
+    "rule": "notation-4",
+    "at": [
+      2,
+      5
+    ],
+    "hint": "at the top of the body"
+  },
+  "def_in_branch": {
+    "rule": "notation-4",
+    "at": [
+      2,
+      5
+    ],
+    "hint": "at the top of the body"
+  },
+  "def_param_unannotated": {
+    "rule": "notation-15",
+    "at": [
+      1,
+      1
+    ],
+    "hint": "annotate every parameter and the result"
+  },
+  "def_second_param_unannotated": {
+    "rule": "notation-15",
+    "at": [
+      1,
+      1
+    ],
+    "hint": "`list[T]`"
+  },
+  "def_result_unannotated": {
+    "rule": "notation-15",
+    "at": [
+      1,
+      1
+    ],
+    "hint": "def f(n: Number) -> Number:"
+  },
+  "def_form_name": {
+    "rule": "notation-6",
+    "at": [
+      1,
+      5
+    ],
+    "hint": "use a new name"
+  },
+  "def_duplicate": {
+    "rule": "notation-6",
+    "at": [
+      3,
+      5
+    ],
+    "hint": "use a new name"
+  },
+  "def_input_name": {
+    "rule": "notation-6",
+    "at": [
+      1,
+      5
+    ],
+    "hint": "use a new name"
+  },
+  "def_param_input_name": {
+    "rule": "notation-6",
+    "at": [
+      1,
+      7
+    ],
+    "hint": "use a new name"
+  },
+  "def_param_function_name": {
+    "rule": "notation-6",
+    "at": [
+      3,
+      7
+    ],
+    "hint": "use a new name"
+  },
+  "def_assign_function_name": {
+    "rule": "notation-6",
+    "at": [
+      3,
+      1
+    ],
+    "hint": "use a new name"
+  },
+  "def_union": {
+    "rule": "notation-7",
+    "at": [
+      1,
+      17
+    ]
+  },
+  "def_arrow_elsewhere": {
+    "rule": "notation-13",
+    "at": [
+      1,
+      10
+    ]
+  },
+  "def_missing_colon": {
+    "rule": "notation-13",
+    "at": [
+      1,
+      27
+    ]
+  },
+  "for_statement": {
+    "rule": "notation-4",
+    "at": [
+      1,
+      1
+    ]
+  },
+  "def_error_before_duplicate": {
+    "rule": "notation-10",
+    "at": [
+      2,
+      12
+    ]
+  },
+  "def_keyword_argument": {
+    "rule": "notation-8",
+    "at": [
+      3,
+      10
+    ],
+    "hint": "a function's arguments are positional"
+  },
+  "def_empty_param_annotation": {
+    "rule": "notation-15",
+    "at": [
+      1,
+      1
+    ],
+    "hint": "annotate every parameter"
+  },
+  "def_empty_result_annotation": {
+    "rule": "notation-15",
+    "at": [
+      1,
+      1
+    ],
+    "hint": "annotate every parameter"
   }
 }
