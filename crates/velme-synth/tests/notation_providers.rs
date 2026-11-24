@@ -38,6 +38,32 @@ fn anthropic(schema: SchemaInPrompt) -> Value {
 }
 
 #[test]
+fn ac_synth_79_the_notation_prompt_carries_the_def_lines_and_keeps_the_budgets() {
+    let program = program(SOURCE);
+    let request = build_request(&program, goal_id(&program, "FindBadge"), SOURCE).expect("request");
+    let options = SynthOptions {
+        reply_format: ReplyFormat::Notation,
+        ..SynthOptions::default()
+    };
+    let prompt = render_with(&request, &options.prompt()).expect("prompt");
+    let flat = prompt.prefix.split_whitespace().collect::<Vec<_>>().join(" ");
+    // The form line, with every annotation form named.
+    assert!(flat.contains(
+        "- `def f(n: Number) -> Number:` blocks come first, every parameter and the result typed; prefer comprehensions, `def` only for recursion."
+    ));
+    // One example, a recursive `def` whose body is the one string.
+    assert!(
+        flat.contains(r#"{"body":"def f(k: Number) -> Number:\n return 1 if k <= 1 else k * f(k - 1)\nreturn f(n)"}"#)
+    );
+    // Grammar 1 said no `def`, and the budgets of AC-SYNTH-55 still hold.
+    assert!(!flat.contains("No loops, `def`"));
+    let body = anthropic(SchemaInPrompt::Summary);
+    assert!(body.to_string().len() <= 7_168);
+    let fixed = body["system"].to_string().len() + body["tools"].to_string().len() + prompt.prefix.len();
+    assert!(fixed <= 5_120, "{fixed}");
+}
+
+#[test]
 fn ac_synth_55_leaf_prompt_and_fixed_prefix_meet_the_byte_budgets() {
     let body = anthropic(SchemaInPrompt::Summary);
     assert!(body.to_string().len() <= 7_168, "{}", body.to_string().len());

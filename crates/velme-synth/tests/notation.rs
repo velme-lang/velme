@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use velme_check::calls;
-use velme_ir::{Node, Origin, Request, to_canonical_string, validate_detailed};
+use velme_ir::{Node, Origin, Request, Type, to_canonical_string, validate_detailed};
 use velme_synth::{
     Outcome, ReplyFormat, Scripted, Session, Step, SynthOptions, Task, build_request, notation, synthesize,
 };
@@ -250,6 +250,23 @@ fn ac_synth_53_caps_and_determinism_on_a_two_mib_debug_stack() {
                 format!("if c: return 1\n{}else: return 0", "elif c: return 1\n".repeat(127)),
                 format!("return {}x", "-".repeat(128)),
                 format!("return {}True", "not ".repeat(128)),
+                // The parameter list's `(` and each annotation `list[` count a nesting level (R-SYNTH-57).
+                format!(
+                    "def f(n: {}Number{}) -> Number:\n    return 1\nreturn 1",
+                    "list[".repeat(128),
+                    "]".repeat(128)
+                ),
+                {
+                    let mut text = String::from("def f(n: Number) -> Number:\n");
+                    for depth in 0..128 {
+                        text.push_str(&format!("{}if c:\n", " ".repeat(depth + 1)));
+                    }
+                    text.push_str(&format!("{}return 1\n", " ".repeat(129)));
+                    for depth in (0..128).rev() {
+                        text.push_str(&format!("{}else: return 0\n", " ".repeat(depth + 1)));
+                    }
+                    text + "return f(x)"
+                },
                 // Chains held in chains of another precedence count toward the nesting (R-SYNTH-57).
                 format!("return {}x{}", "c or c and x == x + x * (".repeat(70), ")".repeat(70)),
             ] {
@@ -273,6 +290,19 @@ fn ac_synth_53_caps_and_determinism_on_a_two_mib_debug_stack() {
         .expect("thread")
         .join()
         .expect("no panic");
+}
+
+#[test]
+fn ac_synth_53_a_def_header_nests_to_the_cap_exactly() {
+    let header = |lists: usize| {
+        format!(
+            "def f(n: {}Number{}) -> Number:\n    return 1\nreturn 1",
+            "list[".repeat(lists),
+            "]".repeat(lists)
+        )
+    };
+    assert!(lowered(&header(126), "N").is_ok());
+    assert_eq!(lowered(&header(128), "N").expect_err("cap").rule, notation::Rule::Limit);
 }
 
 #[test]
@@ -725,4 +755,269 @@ fn ac_synth_53_comprehension_scope_growth_is_linear() {
     let small = measure(1450);
     let large = measure(2900);
     assert!(large < small.mul_f64(3.3), "1450: {small:?}; 2900: {large:?}");
+}
+
+/// The function group and body of a golden `def` body.
+fn group(node: &Node) -> (&[velme_ir::LocalFn], &Node) {
+    let Node::LetFn { fns, body } = node else {
+        panic!("not a letfn: {node:?}")
+    };
+    (fns, body)
+}
+
+fn applies(node: &Node) -> Vec<&str> {
+    node.preorder()
+        .into_iter()
+        .filter_map(|n| match n {
+            Node::Apply { func, .. } => Some(func.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn ac_synth_75_def_goldens_lower_to_one_root_letfn_whose_calls_are_apply() {
+    let dir = repo("crates/velme-synth/tests/notation/accept");
+    let golden = |name: &str| -> Node {
+        let text = read(&dir.join(format!("def_{name}.notation")));
+        let expected: Value = velme_ir::from_json_str(&read(&dir.join(format!("def_{name}.json")))).expect("IR");
+        let node = body(&text, expected["goal"].as_str().expect("goal"));
+        assert_eq!(serde_json::to_value(&node).expect("JSON"), expected["body"], "{name}");
+        node
+    };
+    // One recursive `def`: it applies itself, and the body applies it once.
+    let recursive = golden("recursive");
+    let (fns, root) = group(&recursive);
+    assert_eq!(fns.len(), 1);
+    assert_eq!(applies(&fns[0].body), ["fact"]);
+    assert_eq!(applies(root), ["fact"]);
+    // Two mutually recursive `def`s, in source order, each applying the other.
+    let mutual = golden("mutual");
+    let (fns, _) = group(&mutual);
+    assert_eq!(fns.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["even", "odd"]);
+    assert_eq!(applies(&fns[0].body), ["odd"]);
+    assert_eq!(applies(&fns[1].body), ["even"]);
+    // Each annotation form, as the parameter's and the result's type.
+    let number = || Type::Number {};
+    let list = |of| Type::List { of: Box::new(of) };
+    for (name, param, output) in [
+        ("recursive", number(), number()),
+        ("text", Type::Text {}, Type::Text {}),
+        ("boolean", Type::Boolean {}, Type::Boolean {}),
+        ("list", list(number()), list(number())),
+        ("optional", list(number()), Type::Optional { of: Box::new(number()) }),
+        ("record", number(), Type::Record { name: "T".to_owned() }),
+    ] {
+        let node = golden(name);
+        let (fns, root) = group(&node);
+        assert_eq!(fns.len(), 1, "{name}");
+        assert_eq!(fns[0].params[0].1, param, "{name}");
+        assert_eq!(fns[0].output, output, "{name}");
+        assert!(!applies(root).is_empty(), "{name}");
+    }
+    // A domain annotation, bare or in a list, is the domain's base (R-SYNTH-69).
+    let domain = golden("domain");
+    let (fns, _) = group(&domain);
+    assert_eq!(fns[0].params[0].1, number());
+    assert_eq!(fns[0].params[1].1, list(number()));
+}
+
+#[test]
+fn ac_synth_75_a_def_is_judged_by_the_validator_and_lists_take_their_type_from_annotations() {
+    let check = |text: &str, goal: &str| {
+        let program = program(SOURCE);
+        let id = goal_id(&program, goal);
+        let request = build_request(&program, id, SOURCE).expect("request");
+        let ir = Request {
+            program: &program,
+            goal: id,
+            calls: &[],
+            origin: Origin::Candidate,
+        };
+        let lowered = notation::lower(text, &request, &ir).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        let assembled = request
+            .assemble(&serde_json::to_value(&lowered.body).expect("body"))
+            .expect("assembly");
+        (validate_detailed(&assembled, &ir), lowered.spans)
+    };
+    // `[]` is typed by a parameter's and by a result annotation.
+    assert!(
+        check(
+            "def f(items: list[Number]) -> Number:\n    return len(items)\nreturn f([])",
+            "N"
+        )
+        .0
+        .is_ok()
+    );
+    assert!(
+        check(
+            "def g(n: Number) -> list[Number]:\n    return []\nreturn len(g(x))",
+            "N"
+        )
+        .0
+        .is_ok()
+    );
+    // An annotation naming no type is a record name the validator rejects, at the annotation.
+    let text = "def f(n: Numbr) -> Number:\n    return 1\nreturn f(x)";
+    let (result, spans) = check(text, "N");
+    let found = result.expect_err("unknown type");
+    assert_eq!(found[0].rule, "names-6", "{found:?}");
+    assert!(found[0].diagnostic.message.contains("`Numbr`"), "{found:?}");
+    let place = spans.at(&found[0].path).expect("place");
+    assert_eq!(notation::locate(text, place.start), (1, 10));
+    let (result, _) = check("def f(n: Bnd) -> Number:\n    return 1\nreturn f(x)", "N");
+    let found = result.expect_err("unknown type");
+    assert!(
+        found[0].diagnostic.help.as_deref().is_some_and(|h| h.contains("Bond")),
+        "{found:?}"
+    );
+    // A function named like a record type or domain is the validator's (D-195).
+    let (result, _) = check("def T(n: Number) -> Number:\n    return n\nreturn x", "N");
+    assert_eq!(result.expect_err("record name")[0].rule, "structure-12");
+    // A wrong argument count or type is the validator's too.
+    let (result, _) = check("def f(n: Number) -> Number:\n    return n\nreturn f(x, y)", "N");
+    assert_eq!(result.expect_err("arity")[0].rule, "types-31");
+    let (result, _) = check("def f(n: Number) -> Number:\n    return n\nreturn f(c)", "N");
+    assert_eq!(result.expect_err("argument type")[0].rule, "types-32");
+    // A function reads inputs but not the body's own assignments, which come after it.
+    let (result, _) = check(
+        "def f(n: Number) -> Number:\n    return n + x\ny2 = 1\nreturn f(y2)",
+        "N",
+    );
+    assert!(result.is_ok());
+    let (result, _) = check(
+        "def f(n: Number) -> Number:\n    return n + y2\ny2 = 1\nreturn f(y2)",
+        "N",
+    );
+    assert_eq!(result.expect_err("later assignment")[0].rule, "names-8");
+}
+
+#[test]
+fn ac_synth_76_defs_without_every_annotation_are_notation_15_and_a_def_elsewhere_is_notation_4() {
+    for (text, rule, at, hint) in [
+        (
+            "def f(n):\n    return n\nreturn f(x)",
+            "notation-15",
+            (1, 1),
+            "def f(n: Number) -> Number:",
+        ),
+        (
+            "def f(n: Number):\n    return n\nreturn f(x)",
+            "notation-15",
+            (1, 1),
+            "`list[T]`",
+        ),
+        (
+            "def f(n: Number, m) -> Number:\n    return n\nreturn x",
+            "notation-15",
+            (1, 1),
+            "record name",
+        ),
+        ("def f(n: Number,) -> Number: return n\nreturn f(x)", "", (0, 0), ""),
+        // An annotation with nothing in its place is `notation-15` at the `def`, not a syntax error.
+        (
+            "def f(n: ) -> Number:\n    return n\nreturn x",
+            "notation-15",
+            (1, 1),
+            "annotate every parameter",
+        ),
+        (
+            "def f(n: Number) -> :\n    return n\nreturn x",
+            "notation-15",
+            (1, 1),
+            "annotate every parameter",
+        ),
+        // Keyword arguments to a local function are `notation-8` at the keyword's name.
+        (
+            "def f(n: Number) -> Number:\n    return n\nreturn f(n=x)",
+            "notation-8",
+            (3, 10),
+            "a function's arguments are positional",
+        ),
+        // A name is judged where the text reaches it: the first body's error beats the second `def f`.
+        (
+            "def f(n: Number) -> Number:\n    return print(n)\ndef f(m: Number) -> Number:\n    return m\nreturn x",
+            "notation-10",
+            (2, 12),
+            "",
+        ),
+        // After another statement, and inside a function's or a branch's block.
+        (
+            "y = 1\ndef f(n: Number) -> Number:\n    return n\nreturn x",
+            "notation-4",
+            (2, 1),
+            "at the top of the body",
+        ),
+        (
+            "def f(n: Number) -> Number:\n    def g(m: Number) -> Number:\n        return m\n    return g(n)\nreturn f(x)",
+            "notation-4",
+            (2, 5),
+            "only for recursion",
+        ),
+        (
+            "if c:\n    def f(n: Number) -> Number:\n        return n\n    return 1\nreturn 2",
+            "notation-4",
+            (2, 5),
+            "first",
+        ),
+        // A leading `def` with no name, and `class`, keep grammar 1's behaviour.
+        (
+            "def (n: Number) -> Number:\n    return n\nreturn x",
+            "notation-4",
+            (1, 1),
+            "first",
+        ),
+        ("class A:\n    return 1", "notation-4", (1, 1), "write only the body"),
+        // `while` and `for` stay `notation-4`.
+        ("while c:\n    return 1\nreturn 2", "notation-4", (1, 1), ""),
+        ("for v in xs:\n    return v\nreturn 2", "notation-4", (1, 1), ""),
+        (
+            "def f(n: Number) -> Number:\n    for v in xs:\n        return v\n    return n\nreturn x",
+            "notation-4",
+            (2, 5),
+            "",
+        ),
+        // `->` is read only in a header.
+        ("return x -> 1", "notation-13", (1, 10), ""),
+        (
+            "def f(n: Number) -> Number\n    return n\nreturn x",
+            "notation-13",
+            (1, 27),
+            "",
+        ),
+        // `|` is read only before `None` in an annotation.
+        (
+            "def f(n: Number | Text) -> Number:\n    return 1\nreturn x",
+            "notation-7",
+            (1, 17),
+            "",
+        ),
+        ("return x | None", "notation-7", (1, 10), ""),
+    ] {
+        let result = lowered(text, "N");
+        if rule.is_empty() {
+            // A trailing comma in the parameters, and a one-line `def`, are accepted.
+            result.unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            continue;
+        }
+        let error = result.expect_err(text);
+        assert_eq!(error.rule.id(), rule, "{text}: {error:?}");
+        assert_eq!(notation::locate(text, error.span.start), at, "{text}");
+        assert!(
+            error.hint.as_deref().unwrap_or_default().contains(hint),
+            "{text}: {error:?}"
+        );
+    }
+}
+
+/// D-195: a `def` named like one of the notation's own call forms is `notation-6` at its name.
+#[test]
+fn ac_synth_76_a_def_named_like_a_call_form_is_notation_6_at_its_name() {
+    for name in ["len", "unwrap_or", "sum", "all", "any", "next", "sorted", "reduce"] {
+        let text = format!("def {name}(n: Number) -> Number:\n    return n\nreturn x");
+        let error = lowered(&text, "N").expect_err(name);
+        assert_eq!(error.rule.id(), "notation-6", "{name}");
+        assert_eq!(notation::locate(&text, error.span.start), (1, 5), "{name}");
+        assert_eq!(error.hint.as_deref(), Some("use a new name"), "{name}");
+    }
 }

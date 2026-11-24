@@ -1,0 +1,52 @@
+{
+  "body": {
+    "body": {
+      "args": [
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "hi"
+        }
+      ],
+      "fn": "shout",
+      "kind": "apply"
+    },
+    "fns": [
+      {
+        "body": {
+          "args": [
+            {
+              "kind": "local",
+              "name": "t"
+            },
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "!"
+            }
+          ],
+          "kind": "builtin",
+          "name": "concat"
+        },
+        "name": "shout",
+        "output": {
+          "t": "Text"
+        },
+        "params": [
+          [
+            "t",
+            {
+              "t": "Text"
+            }
+          ]
+        ]
+      }
+    ],
+    "kind": "letfn"
+  },
+  "goal": "TextValue"
+}

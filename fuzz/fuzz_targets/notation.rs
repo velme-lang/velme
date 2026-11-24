@@ -4,7 +4,8 @@
 use std::sync::LazyLock;
 
 use libfuzzer_sys::fuzz_target;
-use velme_ir::{Origin, Request, calls, validate_detailed};
+use velme_check::calls;
+use velme_ir::{Origin, Request, validate_detailed};
 use velme_sema::hir::{GoalId, Program};
 use velme_synth::{build_request, notation};
 

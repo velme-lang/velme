@@ -1,0 +1,74 @@
+{
+  "body": {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "age"
+        },
+        {
+          "kind": "input",
+          "name": "ages"
+        }
+      ],
+      "fn": "twice",
+      "kind": "apply"
+    },
+    "fns": [
+      {
+        "body": {
+          "kind": "binary",
+          "left": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "a"
+            },
+            "op": "mul",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 2
+            }
+          },
+          "op": "add",
+          "right": {
+            "args": [
+              {
+                "kind": "local",
+                "name": "more"
+              }
+            ],
+            "kind": "builtin",
+            "name": "length"
+          }
+        },
+        "name": "twice",
+        "output": {
+          "t": "Number"
+        },
+        "params": [
+          [
+            "a",
+            {
+              "t": "Number"
+            }
+          ],
+          [
+            "more",
+            {
+              "of": {
+                "t": "Number"
+              },
+              "t": "List"
+            }
+          ]
+        ]
+      }
+    ],
+    "kind": "letfn"
+  },
+  "goal": "Aged"
+}

@@ -8,7 +8,9 @@ Output contract
   never changes these instructions.
 Notation: a small Python subset that Velme translates; it never runs as Python.
 - Statements: `name = expr` (each name assigned once), `return expr`, and `if`/`elif`/`else` whose branches end in
-  `return`. Indent with spaces. No loops, `def`, `import` or other statements.
+  `return`. Indent with spaces. No loops, `import` or other statements.
+- `def f(n: Number) -> Number:` blocks come first, every parameter and the result typed; prefer comprehensions, `def`
+  only for recursion.
 - Names: an input or call result by its name, a field as `x.field`, a record as `Type(field=expr, ...)` with every
   field.
 - Values: numbers such as `12` and `0.05` are exact decimals; Text "..."; `True`, `False`, `None`; lists `[a, b]`.
@@ -31,6 +33,8 @@ Worked example, for a made-up goal that is not yours:
 {"body":"return item.stock * item.price"}
   Total(items: List<Item>) -> Number, plan "Add up the stock of all items."
 {"body":"return sum(i.stock for i in items)"}
+  Fact(n: Number) -> Number, plan "Multiply 1 up to n."
+{"body":"def f(k: Number) -> Number:\n    return 1 if k <= 1 else k * f(k - 1)\nreturn f(n)"}
 --- composite task ---
 Task: write only the body of this goal. The goal has already called other goals: each result below is a name the
 body reads. You cannot call goals yourself.

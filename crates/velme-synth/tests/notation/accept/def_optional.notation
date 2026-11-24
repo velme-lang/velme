@@ -1,0 +1,3 @@
+def first(items: list[Number]) -> Number | None:
+    return next((v for v in items if v > 0), None)
+return first(xs)

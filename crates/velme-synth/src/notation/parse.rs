@@ -122,16 +122,62 @@ pub(super) enum Statement {
     },
 }
 
-pub(super) fn body(text: &str) -> Result<Block, Rejected> {
-    Parser {
+/// A type annotation of a `def` (R-SYNTH-57).
+#[derive(Debug)]
+pub(super) struct Annotation {
+    pub kind: AnnotationKind,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub(super) enum AnnotationKind {
+    Name(String),
+    List(Box<Annotation>),
+    Optional(Box<Annotation>),
+}
+
+/// A `def` leading the body (R-SYNTH-69).
+#[derive(Debug)]
+pub(super) struct Function {
+    pub name: Token,
+    pub params: Vec<(Token, Annotation)>,
+    pub output: Annotation,
+    pub block: Block,
+    /// From the `def` token to the end of its block.
+    pub span: Span,
+}
+
+/// The functions that lead a body, then its block (R-SYNTH-57).
+#[derive(Debug)]
+pub(super) struct Body {
+    pub functions: Vec<Function>,
+    pub block: Block,
+}
+
+pub(super) fn body(text: &str) -> Result<Body, Rejected> {
+    let mut parser = Parser {
         lexer: Lexer::new(text),
         tokens: Vec::new(),
         pos: 0,
         nesting: 0,
         settled: false,
         end: text.len(),
+    };
+    let mut functions = Vec::new();
+    loop {
+        let token = parser.token()?;
+        if token.kind == Kind::Newline {
+            parser.take()?;
+        } else if token.is("def") && matches!(&parser.peek(1)?.kind, Kind::Word(s) if !keyword(s)) {
+            functions.push(parser.function()?);
+        } else {
+            break;
+        }
     }
-    .block(None)
+    Ok(Body {
+        functions,
+        block: parser.block(None)?,
+    })
 }
 
 struct Parser<'t> {
@@ -259,6 +305,92 @@ impl Parser<'_> {
         }
     }
 
+    /// `def NAME(p: T, …) -> U:` and its branch (R-SYNTH-57); a header missing an annotation is `notation-15`.
+    fn function(&mut self) -> Result<Function, Rejected> {
+        let def = self.take()?;
+        let name = self.name()?;
+        self.want("(")?;
+        // The parameter list's brackets count toward the nesting (R-SYNTH-57).
+        self.enter(def.span)?;
+        let mut params = Vec::new();
+        while !self.is(")")? {
+            let param = self.name()?;
+            if !self.eat(":")? {
+                let next = self.token()?;
+                return Err(if next.is(",") || next.is(")") {
+                    Rule::Annotation.reject(def.span)
+                } else {
+                    self.unexpected(&next)
+                });
+            }
+            params.push((param, self.annotation(def.span)?));
+            if !self.eat(",")? {
+                break;
+            }
+        }
+        self.want(")")?;
+        self.nesting -= 1;
+        if !self.eat("->")? {
+            let next = self.token()?;
+            return Err(if next.is(":") {
+                Rule::Annotation.reject(def.span)
+            } else {
+                self.unexpected(&next)
+            });
+        }
+        let output = self.annotation(def.span)?;
+        let colon = self.want(":")?;
+        let block = self.branch(def.span.through(colon.span))?;
+        let span = def.span.through(block.span);
+        Ok(Function {
+            name,
+            params,
+            output,
+            block,
+            span,
+        })
+    }
+
+    /// `type = type_base [ "|" "None" ]`, `type_base = "list" "[" type "]" | NAME`.
+    fn annotation(&mut self, def: Span) -> Result<Annotation, Rejected> {
+        // Nothing where a header's annotation belongs is a missing annotation (R-SYNTH-70).
+        if [",", ")", ":"].iter().any(|s| self.is(s).unwrap_or(false)) {
+            return Err(Rule::Annotation.reject(def));
+        }
+        let first = self.name()?;
+        let mut annotation = if matches!(&first.kind, Kind::Word(s) if s == "list") && self.is("[")? {
+            self.take()?;
+            self.enter(first.span)?;
+            let inner = self.annotation(def)?;
+            self.nesting -= 1;
+            let close = self.want("]")?;
+            Annotation {
+                kind: AnnotationKind::List(Box::new(inner)),
+                span: first.span.through(close.span),
+            }
+        } else {
+            Annotation {
+                kind: AnnotationKind::Name(match &first.kind {
+                    Kind::Word(s) => s.clone(),
+                    _ => String::new(),
+                }),
+                span: first.span,
+            }
+        };
+        if self.is("|")? {
+            let bar = self.take()?;
+            if !self.is("None")? {
+                return Err(Rule::Operator.reject(bar.span));
+            }
+            let none = self.take()?;
+            annotation = Annotation {
+                span: annotation.span.through(none.span),
+                kind: AnnotationKind::Optional(Box::new(annotation)),
+            };
+        }
+        Ok(annotation)
+    }
+
     fn block(&mut self, header: Option<Span>) -> Result<Block, Rejected> {
         let start = self.token()?.span;
         let mut statements = Vec::new();
@@ -313,7 +445,9 @@ impl Parser<'_> {
                 if is_name {
                     let next = self.peek(1)?;
                     if matches!(&t.kind, Kind::Word(s) if reserved(s)) && !next.is("=") && !next.is(".") {
-                        let hint = if t.is("def") || t.is("class") {
+                        let hint = if t.is("def") {
+                            "put every `def` first, at the top of the body, before any other line, and only for recursion"
+                        } else if t.is("class") {
                             "write only the body, and inputs are read by their names"
                         } else if t.is("import") || t.is("from") {
                             "builtins need no import, write `floor(x)`, `reduce(…)`"

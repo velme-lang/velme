@@ -1,0 +1,86 @@
+{
+  "body": {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "x"
+        }
+      ],
+      "fn": "fact",
+      "kind": "apply"
+    },
+    "fns": [
+      {
+        "body": {
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "k"
+            },
+            "op": "le",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            }
+          },
+          "else": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "k"
+            },
+            "op": "mul",
+            "right": {
+              "args": [
+                {
+                  "kind": "binary",
+                  "left": {
+                    "kind": "local",
+                    "name": "k"
+                  },
+                  "op": "sub",
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 1
+                  }
+                }
+              ],
+              "fn": "fact",
+              "kind": "apply"
+            }
+          },
+          "kind": "if",
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 1
+          }
+        },
+        "name": "fact",
+        "output": {
+          "t": "Number"
+        },
+        "params": [
+          [
+            "k",
+            {
+              "t": "Number"
+            }
+          ]
+        ]
+      }
+    ],
+    "kind": "letfn"
+  },
+  "goal": "N"
+}

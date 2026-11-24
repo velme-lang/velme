@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
-use velme_ir::{BinaryOperator as Bin, ItemShape, Lambda, Node, ReduceLambda, Type, UnaryOperator as Un, limits};
+use velme_ir::{
+    BinaryOperator as Bin, ItemShape, Lambda, LocalFn, Node, ReduceLambda, Type, UnaryOperator as Un, limits,
+};
 
 use super::lex::{Kind, Token};
-use super::parse::{Argument, Block, Expr, ExprKind, Statement};
+use super::parse::{Annotation, AnnotationKind, Argument, Block, Body, Expr, ExprKind, Function, Statement};
 use super::{Form, Lowered, Rejected, Rule, Span, Spans};
 use crate::SynthRequest;
 
@@ -58,17 +60,23 @@ struct Lower<'r> {
     counter: usize,
     nodes: usize,
     blocks: usize,
+    /// The names of the body's `def`s, bound before any block is lowered (R-SYNTH-69).
+    functions: Vec<String>,
 }
 
-pub(super) fn body(block: &Block, request: &SynthRequest) -> Result<Lowered, Rejected> {
+/// The notation's own call forms (R-SYNTH-52), which a `def` may not take the name of (R-SYNTH-70, D-195).
+const FORM_NAMES: [&str; 8] = ["len", "unwrap_or", "sum", "all", "any", "next", "sorted", "reduce"];
+
+pub(super) fn body(body: &Body, request: &SynthRequest) -> Result<Lowered, Rejected> {
     let mut lower = Lower {
         request,
         scope: Scope::default(),
         counter: 0,
         nodes: 0,
         blocks: 0,
+        functions: Vec::new(),
     };
-    let built = lower.block(block, 0)?;
+    let built = lower.root(body)?;
     let mut spans = Spans::default();
     let mut stack = vec![("/body".to_owned(), built.places)];
     while let Some((path, places)) = stack.pop() {
@@ -81,6 +89,17 @@ pub(super) fn body(block: &Block, request: &SynthRequest) -> Result<Lowered, Rej
         body: built.node,
         spans,
     })
+}
+
+/// A place with no node of its own, outside the depth and node counts.
+fn note(span: Span) -> Places {
+    Places {
+        span,
+        form: Form::Other,
+        children: Vec::new(),
+        depth: 0,
+        nodes: 0,
+    }
 }
 
 fn word(token: &Token) -> &str {
@@ -197,18 +216,42 @@ impl Lower<'_> {
     }
     fn bind(&mut self, token: &Token) -> Result<String, Rejected> {
         let name = word(token);
+        self.fresh_name(token)?;
+        self.scope.insert(name.to_owned());
+        Ok(name.to_owned())
+    }
+    /// R-SYNTH-51's once-only binding: no reserved `__v<n>`, and no input, call binding, function or name in scope.
+    fn fresh_name(&self, token: &Token) -> Result<(), Rejected> {
+        let name = word(token);
         let reserved = name
             .strip_prefix("__v")
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
         if reserved
             || self.scope.contains(name)
+            || self.functions.iter().any(|f| f == name)
             || self.request.signature.params.iter().any(|p| p.name == name)
             || self.request.locals.iter().any(|p| p.name == name)
         {
             return Err(Rule::Binding.reject(token.span));
         }
-        self.scope.insert(name.to_owned());
-        Ok(name.to_owned())
+        Ok(())
+    }
+    /// A `def`'s name: no call form, no earlier function, and nothing `fresh_name` refuses besides the group itself.
+    fn def_name(&self, function: &Function, earlier: &[Function]) -> Result<(), Rejected> {
+        let name = word(&function.name);
+        if FORM_NAMES.contains(&name) || earlier.iter().any(|f| word(&f.name) == name) {
+            return Err(Rule::Binding.reject(function.name.span));
+        }
+        let reserved = name
+            .strip_prefix("__v")
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+        if reserved
+            || self.request.signature.params.iter().any(|p| p.name == name)
+            || self.request.locals.iter().any(|p| p.name == name)
+        {
+            return Err(Rule::Binding.reject(function.name.span));
+        }
+        Ok(())
     }
     fn fresh(&mut self) -> String {
         loop {
@@ -227,6 +270,93 @@ impl Lower<'_> {
         }
         self.nodes += built.places.nodes;
         Ok(built.clone())
+    }
+
+    /// The body's `letfn`, if it has `def`s, around its block (R-SYNTH-51, R-SYNTH-69).
+    fn root(&mut self, body: &Body) -> Result<Built, Rejected> {
+        if body.functions.is_empty() {
+            return self.block(&body.block, 0);
+        }
+        // Every name is known before any function is lowered, so a function reads itself and the others.
+        self.functions = body.functions.iter().map(|f| word(&f.name).to_owned()).collect();
+        let mut fns = Vec::new();
+        let mut places = Vec::new();
+        for (i, function) in body.functions.iter().enumerate() {
+            // A name is judged where the text reaches it, so an earlier body's error comes first (R-SYNTH-59).
+            self.def_name(function, body.functions.get(..i).unwrap_or_default())?;
+            let (func, wrapper) = self.function(function)?;
+            fns.push(func);
+            places.push((format!("fns/{i}"), wrapper));
+        }
+        let result = self.block(&body.block, 0)?;
+        places.push(("body".to_owned(), result.places));
+        let first = body.functions.first().map_or(body.block.span, |f| f.span);
+        self.make(
+            Node::LetFn {
+                fns,
+                body: Box::new(result.node),
+            },
+            first.through(body.block.span),
+            Form::Other,
+            places,
+        )
+    }
+
+    /// One function, its parameters bound over its block alone, and the places of the function and its annotations.
+    fn function(&mut self, function: &Function) -> Result<(LocalFn, Places), Rejected> {
+        let scope = self.scope.len();
+        let mut params = Vec::new();
+        let mut notes = vec![("name".to_owned(), note(function.name.span))];
+        for (i, (token, annotation)) in function.params.iter().enumerate() {
+            let name = self.bind(token)?;
+            params.push((name, self.annotation(annotation)));
+            notes.push((format!("params/{i}/0"), note(token.span)));
+            notes.push((format!("params/{i}/1"), note(annotation.span)));
+        }
+        notes.push(("output".to_owned(), note(function.output.span)));
+        let output = self.annotation(&function.output);
+        let body = self.block(&function.block, 0);
+        self.scope.truncate(scope);
+        let body = body?;
+        let mut children = vec![("body".to_owned(), body.places.clone())];
+        children.extend(notes);
+        let wrapper = Places {
+            span: function.span,
+            form: Form::Other,
+            children,
+            depth: body.places.depth,
+            nodes: body.places.nodes,
+        };
+        let func = LocalFn {
+            name: word(&function.name).to_owned(),
+            params,
+            output,
+            body: body.node,
+        };
+        Ok((func, wrapper))
+    }
+
+    /// An annotation as a body type: a domain is its base (R-SYNTH-69, R-IR-25), a name of no type of the request is
+    /// a record name the validator rejects (`names-6`).
+    fn annotation(&self, annotation: &Annotation) -> Type {
+        match &annotation.kind {
+            AnnotationKind::List(of) => Type::List {
+                of: Box::new(self.annotation(of)),
+            },
+            AnnotationKind::Optional(of) => Type::Optional {
+                of: Box::new(self.annotation(of)),
+            },
+            AnnotationKind::Name(name) => match name.as_str() {
+                "Number" => Type::Number {},
+                "Text" => Type::Text {},
+                "Boolean" => Type::Boolean {},
+                _ => self
+                    .request
+                    .domains
+                    .get(name)
+                    .map_or_else(|| Type::Record { name: name.clone() }, |domain| domain.base.clone()),
+            },
+        }
     }
 
     fn block(&mut self, block: &Block, offset: usize) -> Result<Built, Rejected> {
@@ -546,6 +676,9 @@ impl Lower<'_> {
     }
 
     fn call(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {
+        if self.functions.iter().any(|f| f == name) {
+            return self.apply(name, args, span);
+        }
         match name {
             "len" | "unwrap_or" => {
                 let first = self.expr(&args.first().ok_or_else(|| Rule::Shape.reject(span))?.value)?;
@@ -574,6 +707,31 @@ impl Lower<'_> {
             _ => {}
         }
         self.catalog_call(name, args, span)
+    }
+
+    /// `f(e, …)` for a `def`'d `f` (R-SYNTH-52): the arguments in order, no keywords.
+    fn apply(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {
+        let mut nodes = Vec::new();
+        let mut places = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            if let Some(keyword) = &arg.name {
+                return Err(Rule::Expression
+                    .reject(keyword.span)
+                    .hint("a function's arguments are positional"));
+            }
+            let built = self.expr(&arg.value)?;
+            nodes.push(built.node);
+            places.push((format!("args/{i}"), built.places));
+        }
+        self.make(
+            Node::Apply {
+                func: name.to_owned(),
+                args: nodes,
+            },
+            span,
+            Form::Other,
+            places,
+        )
     }
 
     fn catalog_call(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {

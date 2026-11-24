@@ -1,0 +1,3 @@
+def negate(b: Boolean) -> Boolean:
+    return not b
+return negate(c)

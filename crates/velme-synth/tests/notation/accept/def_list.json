@@ -1,0 +1,73 @@
+{
+  "body": {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "xs"
+        }
+      ],
+      "fn": "keep",
+      "kind": "apply"
+    },
+    "fns": [
+      {
+        "body": {
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "args": [
+                {
+                  "kind": "local",
+                  "name": "items"
+                }
+              ],
+              "kind": "builtin",
+              "name": "length"
+            },
+            "op": "eq",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            }
+          },
+          "else": {
+            "kind": "local",
+            "name": "items"
+          },
+          "kind": "if",
+          "then": {
+            "items": [],
+            "kind": "list",
+            "of": {
+              "t": "Number"
+            }
+          }
+        },
+        "name": "keep",
+        "output": {
+          "of": {
+            "t": "Number"
+          },
+          "t": "List"
+        },
+        "params": [
+          [
+            "items",
+            {
+              "of": {
+                "t": "Number"
+              },
+              "t": "List"
+            }
+          ]
+        ]
+      }
+    ],
+    "kind": "letfn"
+  },
+  "goal": "L"
+}

@@ -1,0 +1,5 @@
+def f(n: Number) -> Number:
+    return print(n)
+def f(m: Number) -> Number:
+    return m
+return x

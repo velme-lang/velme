@@ -1,0 +1,3 @@
+def shout(t: Text) -> Text:
+    return concat(t, "!")
+return shout("hi")
