@@ -26,6 +26,7 @@ type Step<T> = Result<Option<T>, Failure>;
 struct Reader<'t> {
     text: &'t str,
     at: usize,
+    list_frames: usize,
 }
 
 impl<'t> Reader<'t> {
@@ -169,7 +170,11 @@ impl<'ir> Evaluator<'ir> {
             return Err(internal());
         };
         self.charge(blocks(text.len()))?;
-        let mut reader = Reader { text: &text, at: 0 };
+        let mut reader = Reader {
+            text: &text,
+            at: 0,
+            list_frames: 0,
+        };
         let Some(value) = self.document(&mut reader, ty)? else {
             return Ok(Value::Nothing);
         };
@@ -280,7 +285,9 @@ impl<'ir> Evaluator<'ir> {
     fn decode_list(&mut self, r: &mut Reader<'_>, of: &'ir Type) -> Step<Value> {
         self.push_scratch(SCRATCH_FRAME_BYTES)?;
         let mut pushed = SCRATCH_FRAME_BYTES;
+        r.list_frames += 1;
         let out = self.decode_items(r, of, &mut pushed);
+        r.list_frames -= 1;
         self.pop_scratch(pushed);
         out
     }
@@ -375,6 +382,15 @@ impl<'ir> Evaluator<'ir> {
     /// Walks one JSON value the type doesn't ask for, validating it as it goes. What is open is a list of bytes on
     /// the heap, not a recursion, so a value nested as deep as the text is long takes no Rust stack (R-RUN-25).
     fn skip(&mut self, r: &mut Reader<'_>) -> Step<()> {
+        let frame = if r.list_frames == 0 { SCRATCH_FRAME_BYTES } else { 0 };
+        self.push_scratch(frame)?;
+        let mut pushed = frame;
+        let result = self.skip_value(r, &mut pushed);
+        self.pop_scratch(pushed);
+        result
+    }
+
+    fn skip_value(&mut self, r: &mut Reader<'_>, pushed: &mut u64) -> Step<()> {
         let mut open: Vec<u8> = Vec::new();
         loop {
             // A value starts here.
@@ -385,12 +401,20 @@ impl<'ir> Evaluator<'ir> {
                 b'[' | b'{' => {
                     r.at += 1;
                     self.started()?;
+                    if open.len().is_multiple_of(64) {
+                        self.push_scratch(8)?;
+                        *pushed += 8;
+                    }
+                    open.push(first);
                     r.skip_space();
                     let close = if first == b'[' { b']' } else { b'}' };
                     if r.eat(close) {
-                        // Empty: the value is whole at once.
+                        open.pop();
+                        if open.len().is_multiple_of(64) {
+                            self.pop_scratch(8);
+                            *pushed -= 8;
+                        }
                     } else {
-                        open.push(first);
                         if first == b'{' && !member_key(r) {
                             return Ok(None);
                         }
@@ -433,6 +457,10 @@ impl<'ir> Evaluator<'ir> {
                     return Ok(None);
                 }
                 open.pop();
+                if open.len().is_multiple_of(64) {
+                    self.pop_scratch(8);
+                    *pushed -= 8;
+                }
             }
         }
     }

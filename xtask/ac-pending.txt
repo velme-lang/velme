@@ -4,10 +4,6 @@
 # undefined, and this file is empty at the P4 gate.
 
 
-# P4j
-AC-BLT-25 P4j
-AC-SBX-15 P4j
-
 # P4k
 AC-ART-17 P4k
 AC-ART-18 P4k

@@ -274,6 +274,7 @@ enum Move {
     Find,
     OrNothing,
     Deep,
+    Decode,
 }
 
 struct Generator<'u, 'd> {
@@ -410,11 +411,174 @@ impl Generator<'_, '_> {
         }
     }
 
+    /// `json` as text the way a hand or another program might write it: sometimes with space between the tokens,
+    /// characters as `\u` escapes (a pair of surrogates past the BMP), numbers with an exponent, and objects with
+    /// members no type declares, holding nested lists and objects, whose brackets rarely don't match.
+    fn spell(&mut self, json: &Json) -> String {
+        let mut out = String::new();
+        self.spell_into(json, &mut out);
+        out
+    }
+
+    fn space(&mut self, out: &mut String) {
+        if self.rarely(4) {
+            out.push_str([" ", "\n", "\t ", "\r\n  "][self.pick(4)]);
+        }
+    }
+
+    fn spell_into(&mut self, json: &Json, out: &mut String) {
+        self.space(out);
+        match json {
+            Json::String(text) => self.spell_string(text, out),
+            Json::Number(number) => {
+                let text = number.to_string();
+                if self.rarely(3) && !text.contains(['e', 'E']) {
+                    out.push_str(&Self::with_exponent(&text, self.coin(), self.coin()));
+                } else {
+                    out.push_str(&text);
+                }
+            }
+            Json::Array(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    self.spell_into(item, out);
+                }
+                self.space(out);
+                out.push(']');
+            }
+            Json::Object(members) => {
+                out.push('{');
+                let mut first = true;
+                for (name, value) in members {
+                    if self.pick(3) == 0 {
+                        self.unknown_member(&mut first, out);
+                    }
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    self.spell_string(name, out);
+                    self.space(out);
+                    out.push(':');
+                    self.spell_into(value, out);
+                }
+                if self.pick(3) == 0 {
+                    self.unknown_member(&mut first, out);
+                }
+                self.space(out);
+                out.push('}');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+
+    /// `text` as a JSON string, some characters as `\u` escapes.
+    fn spell_string(&mut self, text: &str, out: &mut String) {
+        out.push('"');
+        for c in text.chars() {
+            if self.rarely(3) {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+                continue;
+            }
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+
+    /// The number `text`, which has no exponent, the same value with one: its digits as `d.ddd` and the exponent
+    /// that makes up for it, `E` or `e`, with a `+` or not.
+    fn with_exponent(text: &str, upper: bool, plus: bool) -> String {
+        let (sign, digits) = text.strip_prefix('-').map_or(("", text), |rest| ("-", rest));
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        let all = format!("{whole}{fraction}");
+        let exponent = i64::try_from(whole.len()).unwrap_or(0) - 1;
+        let (first, rest) = all.split_at(1);
+        let rest = if rest.is_empty() {
+            String::new()
+        } else {
+            format!(".{rest}")
+        };
+        let e = if upper { "E" } else { "e" };
+        let plus = if plus && exponent >= 0 { "+" } else { "" };
+        format!("{sign}{first}{rest}{e}{plus}{exponent}")
+    }
+
+    /// A member no type declares, before the next one: its value a few levels of lists and objects, whose closing
+    /// bracket is rarely the other kind, so the text is no value at all.
+    fn unknown_member(&mut self, first: &mut bool, out: &mut String) {
+        if !*first {
+            out.push(',');
+        }
+        *first = false;
+        let name = ["zz", "extra", "é\n", ""][self.pick(4)].to_owned();
+        self.spell_string(&name, out);
+        out.push(':');
+        self.nested(3, out);
+    }
+
+    fn nested(&mut self, depth: usize, out: &mut String) {
+        self.space(out);
+        match self.pick(5) {
+            2 => {
+                let number = self.number();
+                out.push_str(&number.to_string());
+            }
+            3 => {
+                let text = TEXTS[self.pick(TEXTS.len())];
+                self.spell_string(text, out);
+            }
+            _ if depth == 0 => out.push_str(["null", "true", "false"][self.pick(3)]),
+            4 => out.push_str(["null", "true", "false"][self.pick(3)]),
+            0 => {
+                out.push('[');
+                for i in 0..self.pick(3) {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    self.nested(depth - 1, out);
+                }
+                out.push(if self.rarely(4) { '}' } else { ']' });
+            }
+            _ => {
+                out.push('{');
+                for i in 0..self.pick(3) {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    let name = ["a", "b", "\\"][self.pick(3)];
+                    self.spell_string(name, out);
+                    out.push(':');
+                    self.nested(depth - 1, out);
+                }
+                out.push(if self.rarely(4) { ']' } else { '}' });
+            }
+        }
+    }
+
     fn literal(&mut self, ty: &Ty) -> Node {
         let value = self.json(ty, 3);
         Node::Literal {
             ty: ty.ir(),
             value: LiteralValue::from(value),
+        }
+    }
+
+    /// The text literal `text`.
+    fn text(text: &str) -> Node {
+        Node::Literal {
+            ty: Type::Text {},
+            value: LiteralValue::from(Json::from(text)),
         }
     }
 
@@ -514,7 +678,7 @@ impl Generator<'_, '_> {
                     moves.extend([Move::All, Move::Any]);
                 }
             }
-            Ty::Text => moves.extend(["concat", "to_text"].map(Move::Builtin)),
+            Ty::Text => moves.extend(["concat", "to_text", "encode_json"].map(Move::Builtin)),
             Ty::List(of) => {
                 moves.push(Move::List);
                 if collections {
@@ -523,15 +687,18 @@ impl Generator<'_, '_> {
                 if **of == Ty::Number {
                     moves.push(Move::Builtin("range"));
                 }
+                if **of == Ty::Text {
+                    moves.push(Move::Builtin("split"));
+                }
             }
             Ty::Record(_) => moves.push(Move::Record),
             Ty::Optional(of) => {
-                moves.push(Move::OrNothing);
+                moves.extend([Move::OrNothing, Move::Decode]);
                 if collections {
                     moves.push(Move::Find);
                 }
                 if **of == Ty::Number {
-                    moves.extend(["maximum", "minimum"].map(Move::Builtin));
+                    moves.extend(["maximum", "minimum", "to_number"].map(Move::Builtin));
                 }
             }
         }
@@ -718,6 +885,24 @@ impl Generator<'_, '_> {
                     }
                 }
             }
+            Move::Decode => {
+                let Ty::Optional(of) = ty else { return self.leaf(ty) };
+                // Mostly the JSON of a value of the type, so most decodes have a value; sometimes any text.
+                let text = if self.rarely(4) {
+                    self.expr(&Ty::Text)
+                } else {
+                    let json = self.json(of, 3);
+                    let json = self.spell(&json);
+                    Node::Literal {
+                        ty: Type::Text {},
+                        value: LiteralValue::from(Json::from(json)),
+                    }
+                };
+                Node::Decode {
+                    text: Box::new(text),
+                    ty: of.ir(),
+                }
+            }
             Move::Deep => {
                 let mut node = self.leaf(&Ty::Number);
                 for _ in 0..=self.pick(48) {
@@ -765,6 +950,26 @@ impl Generator<'_, '_> {
                 vec![self.expr(&element.clone().list()), self.expr(&element)]
             }
             "concat" => (0..2).map(|_| self.expr(&Ty::Text)).collect(),
+            "encode_json" => {
+                let arg = self.local_ty();
+                vec![self.expr(&arg)]
+            }
+            // Mostly a separator of one or two characters, sometimes any text, the empty one among them (R-BLT-16, D-198).
+            "split" if !self.rarely(4) => {
+                let separator = [",", " ", "a", "ab", "\n"][self.pick(5)];
+                vec![self.expr(&Ty::Text), Self::text(separator)]
+            }
+            "split" => (0..2).map(|_| self.expr(&Ty::Text)).collect(),
+            // Mostly a number's text, sometimes any.
+            "to_number" if !self.rarely(4) => {
+                let number = if self.coin() {
+                    NUMBERS[self.pick(NUMBERS.len())]
+                } else {
+                    EDGES[self.pick(EDGES.len())]
+                };
+                vec![Self::text(number)]
+            }
+            "to_number" => vec![self.expr(&Ty::Text)],
             // Mostly bounds in order and a whole seed and index, which have an answer; sometimes any (R-BLT-02).
             "clamp" if !self.rarely(4) => {
                 let low = self.small(-10, 10);

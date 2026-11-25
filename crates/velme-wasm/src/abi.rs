@@ -35,7 +35,7 @@ pub const IMPORT_MODULE: &str = "velme";
 
 /// Why a module trapped, as `velme_reason` holds it (R-SBX-05, R-SBX-11). A failure an import raises — `VL0602`,
 /// `VL0606` — is kept by the host, which has the operands its message names, and leaves the reason at `None`
-/// (R-SBX-06).
+/// (R-SBX-06). Emitted `split` and `decode` raise their own two, whose messages the host words (D-198).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     /// The module raised nothing: it finished, an import failed, or the trap is Wasmtime's own.
@@ -54,11 +54,18 @@ pub enum Reason {
     /// `VL0610`: a collection node's push would take the scratch stack past `SCRATCH_STACK_BYTES`, and nothing was
     /// pushed (R-SBX-19, D-184).
     ScratchFull,
+    /// `VL0602`: `split` by an empty separator, worded as the interpreter's "split text by an empty separator"
+    /// (D-198).
+    EmptySeparator,
+    /// `VL0606`: a list past `max_list_size` that `split` or `decode` would make. The emitted code first writes the
+    /// item count, an `i64`, into the top frame's marshalling bytes ([`FRAME_MARSHAL`], the base frame's when none is
+    /// open), and the host words the interpreter's failure from it (D-198).
+    ListTooLong,
 }
 
 impl Reason {
     /// Every reason, in code order.
-    pub const ALL: [Reason; 7] = [
+    pub const ALL: [Reason; 9] = [
         Reason::None,
         Reason::OutOfFuel,
         Reason::OutOfMemory,
@@ -66,6 +73,8 @@ impl Reason {
         Reason::GrowRefused,
         Reason::TooDeep,
         Reason::ScratchFull,
+        Reason::EmptySeparator,
+        Reason::ListTooLong,
     ];
 
     /// The value of `velme_reason`.
@@ -78,6 +87,8 @@ impl Reason {
             Reason::GrowRefused => 4,
             Reason::TooDeep => 5,
             Reason::ScratchFull => 6,
+            Reason::EmptySeparator => 7,
+            Reason::ListTooLong => 8,
         }
     }
 

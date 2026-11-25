@@ -120,7 +120,7 @@ A list that `decode` reads doesn't know its length when it starts, so it pushes 
 by 24 bytes as each item is appended, with the same budget check at each growth (`VL0610`); its item slots collect
 there until `]`, then move into one charged allocation, and the frame pops. A list inside an item pushes above it and
 pops before the outer list appends again, so the growing frame is always the top one. The interpreter counts the same
-64 + 24 per item at the same points (D-184).
+64 + 24 per item at the same points (D-184). A skipped member records each open list or object as one bit on the current decode frame, or on a new 64-byte frame when none is open. The frame grows by 8 bytes as depth enters each group of 64, with the same budget check, and shrinks when that group closes (D-197).
 After a trap the host walks the frames from the top through their links, innermost first, to name the items of the
 failure (language/14 R-BLT-07, D-118); R-SBX-11 lists what it refuses.
 **R-SBX-04** The host validates every pointer/length it reads back against memory bounds; an out-of-range result, or a
@@ -135,7 +135,10 @@ memory used is the cumulative bytes allocated (30 §7.1, D-53). Crossing a limit
 `u64::MAX` is past every limit, on both backends. The reasons are: 0, the module raised
 nothing; 1, out of fuel (`VL0601`); 2, out of memory (`VL0604`); 3, a state the emitted code rules out (`VL0607`); 4,
 the host refused to grow the memory (the `StoreLimits` backstop, R-SBX-12); from 0.3, 5, an `apply` past
-`max_recursion_depth` (`VL0610`, §6), and 6, a scratch-stack push past its budget (`VL0610`, R-SBX-19) (D-184). One
+`max_recursion_depth` (`VL0610`, §6), and 6, a scratch-stack push past its budget (`VL0610`, R-SBX-19) (D-184); 7,
+`split` by an empty separator (`VL0602`), and 8, a list past `max_list_size` (`VL0606`), whose item count the module
+writes as an `i64` into the top frame's marshalling bytes, the base frame's when none is open, before it traps (D-198).
+One
 paid fuel unit covers at most a
 constant number of emitted instructions, whatever the program's types (§6, D-115, D-119).
 The cost table is one constant set in `velme-builtins`, depended on by both `velme-interp` and `velme-wasm` (D-54).
@@ -169,9 +172,10 @@ values, and the collection nodes (`map`,
 `filter`, `find`, `reduce`, `all`, `any`, `sort_by`); `sort_by` is an emitted stable merge sort. From 0.3, `decode`,
 `encode_json`, `split`, `to_number` and `header` are emitted too, never imports (D-112, D-184): `decode` is
 type-directed, one emitted routine per type reachable from its `as`, which don't recurse, since types are not
-recursive; it passes over skipped members with a nesting counter and no stack, matching 30 R-RUN-25's iterative walk;
+recursive; it passes over skipped members iteratively, keeping one bit per open level on the scratch stack (30 R-RUN-39, D-197);
 it parses numbers into the canonical slot (D-113), an inexact one giving `nothing`; and it tracks the fields of a record
-it has seen in a bitset, for the missing-field and duplicate checks. `encode_json` measures, then writes, inside its
+it has seen in a bitset, for the missing-field and duplicate checks. `split`'s two failures are trap reasons 7
+and 8 (R-SBX-05, D-198). `encode_json` measures, then writes, inside its
 one charge, rendering numbers through `velme.to_text` into its frame's marshalling bytes. Their values are
 bump-allocated and charged their 30 §7.1 size, the interpreter's figure. Emitted code charges
 fuel and memory from the shared cost constants (R-SBX-05), and the differential suite (§8) holds it equal to the
@@ -284,11 +288,13 @@ watchdog's clock stops while at least one effect is waiting (30 R-RUN-32), and t
 `VL0608`, `VL0609`, `VL0611`, `VL0803`, `VL0601` or `VL0604`; (2) the watchdog's interrupt (the epoch
 deadline) → `VL0603`; (3) Wasmtime out of fuel → the backstop `VL0601`; (4) `unreachable` with `velme_reason` 1 →
 `VL0601`, 2 → `VL0604`, 3 → `VL0607`, 4 (`ResourceLimiter` denial) → the backstop `VL0604`, 5 or 6 → `VL0610` (§6,
-R-SBX-19); (5) anything else — a
+R-SBX-19), 7 → `VL0602` and 8 → `VL0606`, each with the interpreter's message, 8's naming the count the module wrote
+(D-198); (5) anything else — a
 stack overflow, an out-of-bounds access, `unreachable` with reason 0 → `VL0607 InternalError` (and is a bug).
 The host also reports `VL0607` for: a `left` global above the limit it set, `velme_depth_left` below 0 among them; a
-reason outside 0..6; a non-zero reason, or `velme_depth_left` other than `max_recursion_depth`, after a normal return;
-reason 1 or 2 with its global not 0, or reason 5 with `velme_depth_left` not 0; a visiting index, or a list length, above `max_list_size`;
+reason outside 0..8; a non-zero reason, or `velme_depth_left` other than `max_recursion_depth`, after a normal return;
+reason 1 or 2 with its global not 0, reason 5 with `velme_depth_left` not 0, or reason 8 with a count not above
+`max_list_size`; a visiting index, or a list length, above `max_list_size`;
 in the frame walk of R-SBX-19, a link outside the scratch region or not below its frame (D-184).
 Decoding the result stops, as `VL0607`, once it passes either of two budgets (D-120). Bytes: the logical size decoded
 passes `max_memory` plus what no run is charged for: the logical size of the inputs, the sum of the logical sizes of the
@@ -374,7 +380,7 @@ then, effects reach the host only through the effect imports of §5.1, a Velme-s
 | AC-SBX-08 | With the injected clock past `max_wall_clock`, a run on WASM ends with `VL0603`, flagged non-reproducible (D-115). |
 | AC-SBX-09 | A garbage `.cwasm` file planted under the project's `.velme/` is never read: the goal compiles from IR and runs normally, and the loader refuses any path outside the configured cache directory (D-48, D-116). |
 | AC-SBX-10 | A local recursion 256 frames deep succeeds and one 257 frames deep fails with `VL0610` and the interpreter's wording, with identical fuel and memory on `interp` and `wasm`; so do mutual recursion and fuel running out mid-recursion (`VL0601`) (§4, D-184). |
-| AC-SBX-11 | A module exports `velme_depth_left`, which the host sets to `max_recursion_depth` before `velme_run`; a trap with `velme_reason` 5 or 6 is `VL0610`, and a reason outside 0..6 is `VL0607` (R-SBX-03, R-SBX-11). |
+| AC-SBX-11 | A module exports `velme_depth_left`, which the host sets to `max_recursion_depth` before `velme_run`; a trap with `velme_reason` 5 or 6 is `VL0610`, 7 is `VL0602` and 8 is `VL0606` with the interpreter's messages, and a reason outside 0..8, or 8 with a count not above `max_list_size`, is `VL0607` (R-SBX-03, R-SBX-11, D-198). |
 | AC-SBX-12 | A deep bill-of-materials recursion through comprehensions over long lists fails with `VL0610` "nested too deeply" at the same scratch-stack push on both backends, with identical fuel and memory, and every 0.2 golden program's fuel and memory figures are unchanged (R-SBX-19, D-182). |
 | AC-SBX-13 | When a collection node's scratch-stack push and another limit fall on the same node, both backends report the first in order: the entry fuel (`VL0601`), then the push (`VL0610`), then the element, size and memory failures (`VL0602`, `VL0606`, `VL0604`) (R-SBX-19, D-88, D-182). |
 | AC-SBX-14 | A failure inside a local function applied in a nested `map` names the same items ("at item …", the innermost 8 and an "and N more" note past them, D-196) on both backends, read through the frame walk; a frame link outside the region or not below its frame, and a `to_text` pointer off the frame chain, are `VL0607` (R-SBX-11, R-SBX-19). |

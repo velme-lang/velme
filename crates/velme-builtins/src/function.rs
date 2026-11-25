@@ -37,6 +37,11 @@ impl Error {
         Error::Arithmetic { op }
     }
 
+    /// `split` by an empty separator: the one failure the WASM host words for emitted `split` too (D-198).
+    pub fn empty_separator() -> Error {
+        Error::arithmetic("split text by an empty separator".to_owned())
+    }
+
     /// The diagnostic code this error is reported with.
     pub fn code(&self) -> Code {
         match self {
@@ -200,7 +205,7 @@ impl Function {
             (Function::Random, [Value::Number(seed), Value::Number(index)]) => (random(*seed, *index)?.into(), 1),
             (Function::Split, [Text(text), Text(sep)]) => {
                 if sep.is_empty() {
-                    return Err(Error::arithmetic("split text by an empty separator".to_owned()));
+                    return Err(Error::empty_separator());
                 }
                 let count = text.split(sep.as_ref()).count();
                 let count_u64 = n(count);

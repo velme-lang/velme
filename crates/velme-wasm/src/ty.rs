@@ -8,9 +8,9 @@ use velme_builtins::memory::{BOOLEAN_BYTES, HEADER_BYTES, NUMBER_BYTES};
 use velme_builtins::{Builtin, Function};
 use velme_ir::{BinaryOperator, Goal, Node, Type, UnaryOperator};
 
+use crate::EmitError;
 use crate::abi::RECORD_PREFIX;
 use crate::code::V;
-use crate::{EmitError, JSON_TEXT_NODES};
 
 /// A value type with its record names resolved. An optional is never of an optional (`compiler/21` §2.1).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -322,7 +322,11 @@ impl<'a> Typer<'a> {
             Node::Literal { ty, .. } => self.types.resolve(ty)?,
             Node::Input { name } => lookup(self.inputs, name)?,
             Node::Local { name } => lookup(&self.scope, name)?,
-            Node::Decode { .. } => return Err(EmitError::Declined(JSON_TEXT_NODES)),
+            // `T?` of a `T` that is never optional at the top (R-IR-25).
+            Node::Decode { text, ty } => {
+                self.node(text)?;
+                inside(self.types.resolve(ty)?)?.optional()
+            }
             Node::Record { ty, fields } => {
                 for field in fields.values() {
                     self.node(field)?;
@@ -440,11 +444,11 @@ impl<'a> Typer<'a> {
                     | Function::Random => Ty::Number,
                     Function::IsEmpty | Function::Contains => Ty::Boolean,
                     Function::Maximum | Function::Minimum => Ty::Number.optional(),
-                    Function::Concat | Function::ToText => Ty::Text,
+                    Function::Concat | Function::ToText | Function::EncodeJson => Ty::Text,
+                    Function::Header => Ty::Text.optional(),
+                    Function::ToNumber => Ty::Number.optional(),
                     Function::Range => Ty::List(Box::new(Ty::Number)),
-                    Function::Split | Function::ToNumber | Function::Header | Function::EncodeJson => {
-                        return Err(EmitError::Declined(JSON_TEXT_NODES));
-                    }
+                    Function::Split => Ty::List(Box::new(Ty::Text)),
                 }
             }
             Node::LetFn { fns, body } => {
