@@ -973,6 +973,33 @@
         },
         {
           "additionalProperties": false,
+          "description": "One operation of `builtins_version`'s catalog (`language/14` §6), named by `op`, of a capability in the goal's\n`effects` (R-IR-28).",
+          "properties": {
+            "args": {
+              "description": "Positional arguments.",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "effect",
+              "type": "string"
+            },
+            "op": {
+              "description": "The operation name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "op",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Local functions that may call themselves and each other, then `body`; only at the body's root; each\n`params` is `[[name, type], …]` (R-IR-31).",
           "properties": {
             "body": {
@@ -1455,6 +1482,13 @@
       "description": "Every domain type reachable from the goal, by name, filled by the compiler only (R-IR-24).",
       "type": "object"
     },
+    "effects": {
+      "description": "The goal's declared capabilities, sorted in byte order (R-IR-27).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "goal": {
       "description": "Name of the goal this IR implements.",
       "type": "string"
@@ -1496,6 +1530,7 @@
     "ir_version",
     "builtins_version",
     "goal",
+    "effects",
     "types",
     "domains",
     "inputs",

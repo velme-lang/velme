@@ -92,6 +92,17 @@ pub enum EmitError {
 /// The module of the leaf goal `ir` (R-SBX-01): only validated IR is emitted (INV-1), and the module is validated
 /// under the R-SBX-07 feature set before anyone sees it.
 pub fn emit(ir: &ValidIr) -> Result<Module, EmitError> {
+    if ir
+        .body()
+        .node()
+        .preorder()
+        .iter()
+        .any(|node| matches!(node, velme_ir::Node::Effect { .. }))
+    {
+        return Err(EmitError::Declined(
+            "effect operations are not yet supported by the WASM backend",
+        ));
+    }
     let (bytes, data_bytes, signature, literals) = emit::module(ir.goal(), ir.body().node())?;
     validate::validate(&bytes).map_err(EmitError::Internal)?;
     Ok(Module {

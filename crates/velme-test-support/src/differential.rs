@@ -83,7 +83,8 @@ pub fn corpus() -> Vec<Leaf> {
         let document = read(&path);
         let parsed: Goal = from_json_str(&document).expect("an IR document");
         let id = goal_id(&golden, &parsed.goal);
-        if !calls(&golden, id).expect("a checked goal").is_empty() {
+        // Effects run on neither backend yet (P4l–P4p): the `effect` golden runs in the interpreter's unit test.
+        if !calls(&golden, id).expect("a checked goal").is_empty() || !parsed.effects.is_empty() {
             continue;
         }
         let file = path.file_name().and_then(|n| n.to_str()).expect("a file name");

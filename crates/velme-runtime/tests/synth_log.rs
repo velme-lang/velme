@@ -55,7 +55,7 @@ fn double() -> String {
     let n = json!({"t": "Number"});
     let body = json!({"kind": "binary", "op": "mul", "left": {"kind": "input", "name": "n"},
         "right": {"kind": "literal", "type": n, "value": 2}});
-    json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "Double", "types": {},
+    json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "Double", "types": {},
            "domains": {}, "inputs": [["n", n]], "output": n, "body": body})
     .to_string()
 }

@@ -133,3 +133,35 @@ fn ac_goal_30_explain_words_for_bindings() {
          Finally: Add up the prices.\n"
     );
 }
+
+/// The plan row's explain item for effects: `runtime/30` R-RUN-22 says nothing of a goal's `effects`, so a goal that
+/// declares them, and its callers, explain exactly as their pure twins do.
+#[test]
+fn effects_leave_the_explanation_unchanged() {
+    let effectful = SOURCE
+        .replace(
+            "goal Leaf(n: Number) -> Number:\n",
+            "goal Leaf(n: Number) -> Number:\n    effects clock, fetch\n",
+        )
+        .replace(
+            "goal Plain(n: Number) -> Number:\n",
+            "goal Plain(n: Number) -> Number:\n    effects clock, fetch\n",
+        )
+        .replace(
+            "goal Base(n: Number) -> Number:\n",
+            "goal Base(n: Number) -> Number:\n    effects clock, fetch\n",
+        )
+        .replace(
+            "goal Top(n: Number) -> Number:\n",
+            "goal Top(n: Number) -> Number:\n    effects clock, fetch\n",
+        );
+    let pure = program(SOURCE);
+    let with = program(&effectful);
+    for goal in ["Top", "Plain", "Leaf"] {
+        assert_eq!(
+            explain(&with, goal_id(&with, goal), &effectful),
+            explain(&pure, goal_id(&pure, goal), SOURCE),
+            "{goal}"
+        );
+    }
+}

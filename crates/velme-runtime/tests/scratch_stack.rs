@@ -40,7 +40,7 @@ impl Stacked {
     fn new(body: &Json) -> Stacked {
         let source = "language: velme/0.3\n\ngoal G(n: Number) -> List<List<Number>>:\n    plan: \"x\"\n";
         let document = json!({
-            "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "G", "types": {},
+            "effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "G", "types": {},
             "domains": {}, "inputs": [["n", number()]],
             "output": {"t": "List", "of": {"t": "List", "of": number()}}, "body": body,
         });
@@ -203,7 +203,7 @@ fn recursive(body: Json, n: i64) -> Outcome {
         let checked: Checked = program("language: velme/0.3\n\ngoal G(n: Number) -> Number:\n    plan: \"x\"\n");
         let goal: GoalId = goal_id(&checked, "G");
         let document = json!({
-            "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "G", "types": {},
+            "effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "G", "types": {},
             "domains": {}, "inputs": [["n", number()]], "output": number(), "body": body,
         });
         let ir = valid_ir(&checked, &document.to_string());

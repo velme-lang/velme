@@ -12,6 +12,26 @@ use crate::hir::{Goal, GoalId};
 
 /// Checks the graph of `goals`, declared by `decls`.
 pub(crate) fn check_graph(goals: &[Goal], decls: &[&ast::GoalDecl], diags: &mut Vec<Diagnostic>) {
+    // R-GOAL-25: a goal declares every effect its children declare; one finding per child and effect (D-76).
+    for goal in goals {
+        let mut reported = BTreeSet::new();
+        for binding in &goal.bindings {
+            if let Some(child) = goals.get(binding.callee.0) {
+                for effect in &child.effects {
+                    if !goal.effects.contains(effect) && reported.insert((binding.callee.0, effect)) {
+                        diags.push(Diagnostic::new(
+                            Code::EffectNotDeclared,
+                            binding.span,
+                            format!(
+                                "`{}` calls `{}`, which uses `{effect}` — add `{effect}` to `{}`'s `effects` line.",
+                                goal.name, child.name, goal.name
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
     report_cycles(goals, diags);
     check_limits(goals, decls, diags);
 }

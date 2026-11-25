@@ -1,0 +1,17 @@
+---
+source: crates/velme-syntax/tests/parser.rs
+expression: "serde_json::to_string_pretty(&diagnostics_json(&diags)).expect(\"JSON value serializes\")"
+input_file: tests/golden/parser/reject/effects.velme
+---
+[
+  {
+    "code": "VL0101",
+    "help": "a goal's parts go in this order: `effects`, `budget`, `call:`, `plan:`, `check:`, `examples:`",
+    "message": "`effects` has to come before `budget`.",
+    "severity": "error",
+    "span": [
+      180,
+      187
+    ]
+  }
+]

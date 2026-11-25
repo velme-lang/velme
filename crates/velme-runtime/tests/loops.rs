@@ -187,7 +187,7 @@ fn ir(program: &Program, name: &str) -> String {
         json!({})
     };
     let calls = calls(program, goal_id(program, name)).expect("calls");
-    json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": name, "types": types,
+    json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": name, "types": types,
            "domains": {}, "inputs": inputs, "output": output, "calls": calls, "body": body})
     .to_string()
 }

@@ -70,6 +70,8 @@ codes! {
     DuplicateBinding = "VL0306", Error;
     GoalHasNoBody = "VL0307", Error;
     InvalidBudget = "VL0308", Error;
+    EffectNotDeclared = "VL0309", Error;
+    InvalidEffects = "VL0310", Error;
     BranchMismatch = "VL0311", Error;
     IRSchemaInvalid = "VL0401", Error;
     IRInvalid = "VL0402", Error;

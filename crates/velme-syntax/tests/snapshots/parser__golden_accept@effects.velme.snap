@@ -1,0 +1,136 @@
+---
+source: crates/velme-syntax/tests/parser.rs
+expression: program
+input_file: tests/golden/parser/accept/effects.velme
+---
+{
+  "header": null,
+  "decls": [
+    {
+      "kind": "goal",
+      "name": {
+        "name": "Fetch",
+        "span": [
+          151,
+          156
+        ]
+      },
+      "params": [
+        {
+          "name": {
+            "name": "read",
+            "span": [
+              157,
+              161
+            ]
+          },
+          "ty": {
+            "kind": "named",
+            "name": {
+              "name": "Text",
+              "span": [
+                163,
+                167
+              ]
+            },
+            "optional": false,
+            "span": [
+              163,
+              167
+            ]
+          },
+          "span": [
+            157,
+            167
+          ]
+        }
+      ],
+      "output": {
+        "kind": "named",
+        "name": {
+          "name": "Text",
+          "span": [
+            172,
+            176
+          ]
+        },
+        "optional": false,
+        "span": [
+          172,
+          176
+        ]
+      },
+      "effects": [
+        {
+          "name": "fetch",
+          "span": [
+            190,
+            195
+          ]
+        },
+        {
+          "name": "write",
+          "span": [
+            197,
+            202
+          ]
+        }
+      ],
+      "budget": {
+        "items": [
+          {
+            "name": {
+              "name": "time",
+              "span": [
+                214,
+                218
+              ]
+            },
+            "value": {
+              "text": "500",
+              "span": [
+                221,
+                224
+              ]
+            },
+            "unit": {
+              "unit": "ms",
+              "span": [
+                224,
+                226
+              ]
+            },
+            "span": [
+              214,
+              226
+            ]
+          }
+        ],
+        "span": [
+          207,
+          226
+        ]
+      },
+      "call": null,
+      "plan": {
+        "text": "p",
+        "form": "inline",
+        "span": [
+          237,
+          240
+        ]
+      },
+      "check": null,
+      "examples": null,
+      "span": [
+        146,
+        240
+      ]
+    }
+  ],
+  "failed": [],
+  "span": [
+    0,
+    241
+  ]
+}

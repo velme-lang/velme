@@ -1033,6 +1033,7 @@ impl Generator<'_, '_> {
             ir_version: IR_VERSION.to_owned(),
             builtins_version: BUILTINS_VERSION.to_owned(),
             goal: GOAL.to_owned(),
+            effects: Vec::new(),
             types: types.collect(),
             domains: BTreeMap::new(),
             inputs: self.inputs.iter().map(|(n, ty)| (n.clone(), ty.ir())).collect(),

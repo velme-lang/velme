@@ -345,3 +345,33 @@ fn review_a_prelude_record_reached_by_a_condition_is_a_type_not_a_blank_declarat
         request.types
     );
 }
+
+/// P4k architect review F2 (D-199): an effectful goal's request lists the operations its declared capabilities
+/// unlock, as `builtins` entries, so a backend needs no table of its own; a pure goal's request has no such member,
+/// and a `write`-only goal, whose capability has no operation, has none either (R-SYNTH-61).
+#[test]
+fn p4k_f2_effect_operations_follow_the_declared_capabilities() {
+    let source = "language: velme/0.3\n\ngoal Read() -> Text:\n    effects read\n    plan: \"p\"\n\n\
+                  goal Write() -> Text:\n    effects write\n    plan: \"p\"\n\ngoal Pure() -> Text:\n    plan: \"p\"\n";
+    let program = program(source);
+    let request = |goal: &str| build_request(&program, goal_id(&program, goal), source).expect("a request");
+    let read = serde_json::to_value(request("Read")).expect("serializes");
+    assert_eq!(read["effects"], json!(["read"]));
+    assert_eq!(
+        read["effect_operations"],
+        json!([
+            {"name": "read_text", "signatures": ["(Text) -> Text?"]},
+            {"name": "list_files", "signatures": ["(Text) -> List<Text>"]},
+        ])
+    );
+    for goal in ["Pure", "Write"] {
+        let shown = serde_json::to_value(request(goal)).expect("serializes");
+        assert!(shown.get("effect_operations").is_none(), "{goal}: {shown}");
+    }
+    let pure = serde_json::to_value(request("Pure")).expect("serializes");
+    assert!(pure.get("effects").is_none(), "{pure}");
+    // The member round-trips through the committed schema's type.
+    let text = velme_ir::to_canonical_string(&request("Read")).expect("canonical");
+    let back: SynthRequest = velme_ir::from_json_str(&text).expect("parses");
+    assert_eq!(back, request("Read"));
+}

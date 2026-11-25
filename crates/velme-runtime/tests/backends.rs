@@ -76,7 +76,7 @@ fn literal(n: i64) -> Value {
 }
 
 fn ir(goal: &str, body: &Value) -> Value {
-    json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": goal, "types": {},
+    json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": goal, "types": {},
            "domains": {}, "inputs": [["n", number()]], "output": number(), "body": body})
 }
 

@@ -57,7 +57,7 @@ pub fn load(program: &Program, goal: GoalId, file: &str, lock: &Lock, store: &St
         let causes = if manifest.goal != target.name
             || (manifest.signature == computed_signature && manifest.contract_key == computed_contract)
         {
-            mismatches(manifest, entry)
+            mismatches(manifest, entry, &target.effects)
         } else {
             let causes = changes(program, goal, target, &artifact).ok_or(EntryError::Internal)?;
             if causes.is_empty() { vec![Cause::Source] } else { causes }
@@ -65,7 +65,7 @@ pub fn load(program: &Program, goal: GoalId, file: &str, lock: &Lock, store: &St
         return Err(EntryError::Stale(causes));
     }
     let Artifact { manifest, ir } = store.get(entry.artifact).map_err(EntryError::Load)?;
-    let mismatches = mismatches(&manifest, entry);
+    let mismatches = mismatches(&manifest, entry, &target.effects);
     if !mismatches.is_empty() {
         return Err(EntryError::Stale(mismatches));
     }
@@ -85,8 +85,9 @@ pub fn load(program: &Program, goal: GoalId, file: &str, lock: &Lock, store: &St
     })
 }
 
-/// The fields where `manifest` disagrees with the lock entry it is pinned by (D-46).
-fn mismatches(manifest: &Manifest, entry: &Entry) -> Vec<Cause> {
+/// The fields where `manifest` disagrees with the lock entry it is pinned by, or with the goal's declared `effects`
+/// (D-46): the manifest is a record, never the authority, so a hand-edited capability list is caught on load.
+fn mismatches(manifest: &Manifest, entry: &Entry, effects: &[String]) -> Vec<Cause> {
     // Another goal's artifact differs in its keys too; that it is another goal's is the whole story.
     if manifest.goal != entry.name {
         return vec![Cause::Manifest { field: "goal" }];
@@ -94,6 +95,7 @@ fn mismatches(manifest: &Manifest, entry: &Entry) -> Vec<Cause> {
     [
         ("signature", manifest.signature == entry.signature),
         ("contract_key", manifest.contract_key == entry.contract_key),
+        ("effects", manifest.effects == effects),
     ]
     .into_iter()
     .filter(|(_, agrees)| !agrees)
@@ -138,6 +140,9 @@ fn changes(program: &Program, id: GoalId, goal: &hir::Goal, artifact: &Artifact)
     }
     if ir.output != ir_type(program, &goal.output)? {
         causes.push(Cause::Output);
+    }
+    if ir.effects != goal.effects {
+        causes.push(Cause::Effects);
     }
     let now = calls(program, id).ok()?;
     // Same blocks in the same places, then the same calls in them (R-IR-29).
@@ -326,6 +331,8 @@ pub enum Cause {
     Inputs,
     /// The goal's output type changed.
     Output,
+    /// The goal's `effects` line changed.
+    Effects,
     /// A goal it calls changed its signature (D-11).
     Child {
         /// The child goal.
@@ -353,6 +360,7 @@ impl Cause {
             | Self::Record { .. }
             | Self::Inputs
             | Self::Output
+            | Self::Effects
             | Self::Child { .. }
             | Self::Calls
             | Self::Source => true,
@@ -408,6 +416,7 @@ impl fmt::Display for Cause {
             },
             Self::Inputs => write!(f, "its inputs changed"),
             Self::Output => write!(f, "its output type changed"),
+            Self::Effects => write!(f, "its `effects` line changed"),
             Self::Child { goal } => write!(f, "`{goal}`, which it calls, changed its inputs or output"),
             Self::Calls => write!(f, "its `call` block changed"),
             Self::Source => write!(f, "its plan, checks, examples or budget changed"),

@@ -41,7 +41,8 @@ const MAX_COEFFICIENT: &str = "79228162514264337593543950335";
 /// Most digits a `Number` keeps after the `.` (R-SYN-03).
 const MAX_FRACTION_DIGITS: usize = 28;
 
-const BLOCK_ORDER_HELP: &str = "a goal's parts go in this order: `budget`, `call:`, `plan:`, `check:`, `examples:`";
+const BLOCK_ORDER_HELP: &str =
+    "a goal's parts go in this order: `effects`, `budget`, `call:`, `plan:`, `check:`, `examples:`";
 
 /// Parses a whole file (`language/10` §4). Always returns a program; every problem, including the lexer's, is a
 /// diagnostic, one per root cause (D-76), sorted by position then code (R-SYN-17, R-SYN-19, R-CMP-16).
@@ -796,6 +797,7 @@ fn type_decl<'t, I: TokenInput<'t>>() -> impl Parser<'t, I, Decl, Extra<'t>> + C
 
 /// One goal body block, with the span of its keyword (for order errors).
 enum Block {
+    Effects(Vec<Ident>),
     Budget(Budget),
     Call(CallBlock),
     Plan(Plan),
@@ -807,11 +809,12 @@ impl Block {
     /// Position in the required order (R-SYN-14) and the block's word.
     fn rank(&self) -> (usize, &'static str) {
         match self {
-            Block::Budget(_) => (0, "budget"),
-            Block::Call(_) => (1, "call:"),
-            Block::Plan(_) => (2, "plan:"),
-            Block::Check(_) => (3, "check:"),
-            Block::Examples(_) => (4, "examples:"),
+            Block::Effects(_) => (0, "effects"),
+            Block::Budget(_) => (1, "budget"),
+            Block::Call(_) => (2, "call:"),
+            Block::Plan(_) => (3, "plan:"),
+            Block::Check(_) => (4, "check:"),
+            Block::Examples(_) => (5, "examples:"),
         }
     }
 }
@@ -851,7 +854,11 @@ fn goal_decl<'t, I: TokenInput<'t>>() -> impl Parser<'t, I, GoalDecl, Extra<'t>>
                 span: sp(e.span()),
             }
         });
+    let effects = kw(Keyword::Effects)
+        .ignore_then(name().separated_by(punct(Punct::Comma)).at_least(1).collect())
+        .then_ignore(newline());
     let block = choice((
+        effects.map(Block::Effects),
         budget_line().map(Block::Budget),
         call_block().map(Block::Call),
         plan_block().map(Block::Plan),
@@ -875,6 +882,7 @@ fn goal_decl<'t, I: TokenInput<'t>>() -> impl Parser<'t, I, GoalDecl, Extra<'t>>
                 name,
                 params,
                 output,
+                effects: None,
                 budget: None,
                 call: None,
                 plan: None,
@@ -887,6 +895,7 @@ fn goal_decl<'t, I: TokenInput<'t>>() -> impl Parser<'t, I, GoalDecl, Extra<'t>>
                 let (rank, word) = block.rank();
                 let at = SimpleSpan::from(start..start + word.trim_end_matches(':').len());
                 let taken = match &block {
+                    Block::Effects(_) => goal.effects.is_some(),
                     Block::Budget(_) => goal.budget.is_some(),
                     Block::Call(_) => goal.call.is_some(),
                     Block::Plan(_) => goal.plan.is_some(),
@@ -912,6 +921,7 @@ fn goal_decl<'t, I: TokenInput<'t>>() -> impl Parser<'t, I, GoalDecl, Extra<'t>>
                     _ => furthest = Some((rank, word)),
                 }
                 match block {
+                    Block::Effects(effects) => goal.effects = Some(effects),
                     Block::Budget(b) => goal.budget = Some(b),
                     Block::Call(c) => goal.call = Some(c),
                     Block::Plan(p) => goal.plan = Some(p),

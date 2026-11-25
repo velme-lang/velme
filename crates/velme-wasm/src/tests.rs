@@ -327,7 +327,7 @@ pub(super) fn document(body: &str) -> String {
     let number = r#"{"t": "Number"}"#;
     let item = r#"{"t": "Record", "name": "Item"}"#;
     format!(
-        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Everything",
+        r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Everything",
             "types": {{"Item": {{"fields": [["k", {number}], ["name", {{"t": "Text"}}]]}}}},
             "domains": {{}}, "inputs": [["xs", {{"t": "List", "of": {number}}}], ["items", {{"t": "List", "of": {item}}}],
                 ["s", {{"t": "Text"}}], ["n", {{"t": "Optional", "of": {number}}}]],
@@ -754,7 +754,7 @@ fn wide(depth: usize, input: &str) -> (String, String) {
         "\ngoal Count(book: {param}) -> Number:\n    plan: \"How many numbers.\"\n"
     ));
     let document = format!(
-        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Count",
+        r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Count",
             "types": {{{}}}, "domains": {{}}, "inputs": [["book", {ty}]], "output": {{"t": "Number"}}, "body": {}}}"#,
         types.join(", "),
         number("20000")
@@ -781,7 +781,7 @@ fn a_record_is_declined_only_when_no_address_reaches_its_slot() {
 pub(super) fn nothing_goal(output: &str, output_ir: &str, body: &str) -> ValidIr {
     let source = format!("language: velme/0.3\n\ngoal G(xs: List<Number>) -> {output}:\n    plan: \"Nothing much.\"\n");
     let document = format!(
-        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G", "types": {{}},
+        r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G", "types": {{}},
             "domains": {{}}, "inputs": [["xs", {{"t": "List", "of": {{"t": "Number"}}}}]], "output": {output_ir}, "body": {body}}}"#
     );
     valid_ir(&program(&source), &document)
@@ -815,6 +815,19 @@ fn a_list_of_nothing_is_a_module_however_it_is_made() {
     );
 }
 
+/// An `effect` node is declined, not emitted, until P4p adds the effect imports: the module stays import-free.
+#[test]
+fn effect_nodes_are_declined_until_their_imports_exist() {
+    let golden = program(&read(&repo("tests/golden/ir/goals.velme")));
+    let ir = valid_ir(&golden, &read(&repo("tests/golden/ir/accept/effect.json")));
+    assert_eq!(
+        emit(&ir),
+        Err(EmitError::Declined(
+            "effect operations are not yet supported by the WASM backend"
+        ))
+    );
+}
+
 /// R-SBX-08, D-184: `decode` and the builtins `encode_json`, `split`, `to_number` and `header` are emitted, never
 /// declined, so `auto` runs such a goal on WASM.
 #[test]
@@ -840,7 +853,7 @@ fn r_sbx_08_the_json_and_text_nodes_are_emitted() {
         valid_ir(
             &program,
             &format!(
-                r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "{goal}",
+                r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "{goal}",
                     "types": {{{types}}}, "domains": {{}}, "inputs": {inputs}, "output": {output}, "body": {body}}}"#
             ),
         )

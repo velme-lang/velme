@@ -191,6 +191,7 @@ fn wrap(code: Code, name: String, id: LogCause, inner: &Diagnostic, input: &Test
     Rejection {
         cause: Cause { code, name },
         log_cause: id,
+        effect: None,
         input: given(input, names),
         verbose: format!("{}: {line} (input {})", Code::VerificationFailed.as_str(), input.json),
         line,

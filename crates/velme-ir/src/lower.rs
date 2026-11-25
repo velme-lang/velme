@@ -96,6 +96,7 @@ pub fn wired_goal(program: &Program, goal: GoalId, calls: Vec<CallNode>) -> Resu
         ir_version: IR_VERSION.to_owned(),
         builtins_version: velme_builtins::BUILTINS_VERSION.to_owned(),
         goal: target.name.clone(),
+        effects: target.effects.clone(),
         types,
         domains,
         inputs,
@@ -110,12 +111,27 @@ pub fn wired_goal(program: &Program, goal: GoalId, calls: Vec<CallNode>) -> Resu
 /// An IR goal's `types` and `domains`, by name (`compiler/21` R-IR-01, R-IR-24).
 pub type Tables = (BTreeMap<String, RecordType>, BTreeMap<String, Domain>);
 
+/// The result type reached by a goal's declared fetch capability (R-IR-01).
+pub fn fetch_result_type(program: &Program, goal: &hir::Goal) -> Result<Option<HirType>, Diagnostic> {
+    if !goal.effects.iter().any(|effect| effect == "fetch") {
+        return Ok(None);
+    }
+    let index = program
+        .types
+        .iter()
+        .position(|record| record.name == velme_builtins::HTTP_RESPONSE)
+        .ok_or_else(Diagnostic::internal_error)?;
+    Ok(Some(HirType::Record(hir::TypeId(index))))
+}
+
 /// The IR's `types` and `domains` of `goal`, by name: the records and domains its inputs, output and calls' signatures
 /// reach (`compiler/21` R-IR-01, R-IR-24). What the compiler writes, and a candidate is completed with (`compiler/22`
 /// R-SYNTH-10).
 pub fn goal_tables(program: &Program, goal: GoalId) -> Result<Tables, Diagnostic> {
     let target = program.goals.get(goal.0).ok_or_else(Diagnostic::internal_error)?;
+    let fetch_result = fetch_result_type(program, target)?;
     let mut roots: Vec<&HirType> = target.params.iter().map(|p| &p.ty).chain([&target.output]).collect();
+    roots.extend(fetch_result.iter());
     for binding in &target.bindings {
         let callee = program
             .goals

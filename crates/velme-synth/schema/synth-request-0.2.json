@@ -796,6 +796,20 @@
       "description": "The goal's IR `domains` table (`compiler/21` R-IR-24), which the IR assembled from a reply carries unchanged:\nwhat a backend reads a domain's base from (D-166).",
       "type": "object"
     },
+    "effect_operations": {
+      "description": "The effect operations the declared capabilities unlock, in catalog order (`language/14` §6), each written as\nan `effect` node: present exactly when `effects` lists a capability with an operation (R-SYNTH-61, D-199).",
+      "items": {
+        "$ref": "#/$defs/BuiltinSig"
+      },
+      "type": "array"
+    },
+    "effects": {
+      "description": "Declared capabilities; omitted from a pure goal's request (R-SYNTH-61).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "examples": {
       "description": "The `examples:` items, in source order.",
       "items": {

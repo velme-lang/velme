@@ -104,6 +104,10 @@ pub fn prompt_version() -> String {
 /// The line after the Types section of a goal that reaches a domain (R-SYNTH-60); part of [`prompt_version`].
 const DOMAIN_RULE: &str = "\nDeclared types are their base in the body.";
 
+/// The rule lines closing the Effects section of a goal that declares effects (R-SYNTH-68); part of [`prompt_version`].
+const EFFECT_RULES: &str = "tests give made-up results of these types: handle `nothing`, any text and any HTTP status\n\
+                            save a file by returning `OutputFile`";
+
 fn compute_version() -> String {
     let doc = json!({
         "leaf": {"id": LEAF_ID, "template": LEAF},
@@ -112,6 +116,7 @@ fn compute_version() -> String {
         "examples": EXAMPLES,
         "operators": operators(),
         "domain_rule": DOMAIN_RULE,
+        "effect_rules": EFFECT_RULES,
     });
     let hash = Fingerprint::of(&doc).map(|f| f.hex()).unwrap_or_default();
     format!("prompt-3:{hash}")
@@ -254,7 +259,13 @@ fn fields(request: &SynthRequest, options: &PromptOptions) -> Result<BTreeMap<&'
     fields.insert("prompt_version", prompt_version());
     fields.insert("ir_version", request.ir_version.clone());
     fields.insert("builtins_version", request.builtins_version.clone());
-    fields.insert("schema_summary", schema_summary().join("\n"));
+    // The `effect` node's line is never in the fixed prefix, which is then the same for every goal (R-SYNTH-34): an
+    // effectful goal gets it in its Effects section instead (D-199).
+    let (effect_node, summary): (Vec<String>, Vec<String>) = schema_summary()
+        .iter()
+        .cloned()
+        .partition(|line| line.starts_with("- effect "));
+    fields.insert("schema_summary", summary.join("\n"));
     fields.insert(
         "builtins",
         request
@@ -270,6 +281,26 @@ fn fields(request: &SynthRequest, options: &PromptOptions) -> Result<BTreeMap<&'
     );
     fields.insert("signature", signature(&request.signature));
     fields.insert("types", or_none(types(request)));
+    // Rendered from the request, so the prompt stays a function of it (D-166, D-199).
+    let effects = if request.effects.is_empty() {
+        String::new()
+    } else {
+        let mut lines = if options.reply_format == ReplyFormat::Notation {
+            Vec::new()
+        } else {
+            effect_node
+        };
+        // A goal declaring only `write` has no operation, only the rule lines.
+        lines.extend(
+            request
+                .effect_operations
+                .iter()
+                .flat_map(|op| op.signatures.iter().map(move |sig| format!("- {}{sig}", op.name))),
+        );
+        lines.push(EFFECT_RULES.to_owned());
+        format!("\n\nEffects:\n{}", lines.join("\n"))
+    };
+    fields.insert("effects", effects);
     // Only a goal that reaches a domain gets the rule (R-SYNTH-60).
     let rule = if request.declarations.is_empty() {
         ""

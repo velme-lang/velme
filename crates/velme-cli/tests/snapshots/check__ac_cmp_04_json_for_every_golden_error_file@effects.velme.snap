@@ -1,0 +1,28 @@
+---
+source: crates/velme-cli/tests/check.rs
+expression: "serde_json::to_string_pretty(&json).expect(\"JSON value serializes\")"
+input_file: tests/golden/parser/reject/effects.velme
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0101",
+      "file": "effects.velme",
+      "help": "a goal's parts go in this order: `effects`, `budget`, `call:`, `plan:`, `check:`, `examples:`",
+      "labels": [],
+      "message": "`effects` has to come before `budget`.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 5,
+        "end": 187,
+        "line": 5,
+        "start": 180
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}

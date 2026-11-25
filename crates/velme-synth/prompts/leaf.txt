@@ -44,7 +44,7 @@ Task: write the whole `body` of this goal.
 Goal: {{signature}}
 
 Types:
-{{types}}{{domain_rule}}
+{{types}}{{domain_rule}}{{effects}}
 
 Plan:
 {{plan}}

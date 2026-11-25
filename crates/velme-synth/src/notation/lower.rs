@@ -207,15 +207,18 @@ impl Lower<'_> {
         } else {
             Form::Other
         };
-        self.make(
+        let node = if velme_builtins::EFFECT_OPERATIONS.iter().any(|op| op.name == name) {
+            Node::Effect {
+                op: name.to_owned(),
+                args: nodes,
+            }
+        } else {
             Node::Builtin {
                 name: name.to_owned(),
                 args: nodes,
-            },
-            span,
-            form,
-            places,
-        )
+            }
+        };
+        self.make(node, span, form, places)
     }
     fn narrow(&mut self, of: Built, default: Built, span: Span) -> Result<Built, Rejected> {
         self.make(
@@ -253,7 +256,10 @@ impl Lower<'_> {
     /// A `def`'s name: no call form, no earlier function, and nothing `fresh_name` refuses besides the group itself.
     fn def_name(&self, function: &Function, earlier: &[Function]) -> Result<(), Rejected> {
         let name = word(&function.name);
-        if FORM_NAMES.contains(&name) || earlier.iter().any(|f| word(&f.name) == name) {
+        if FORM_NAMES.contains(&name)
+            || velme_builtins::EFFECT_OPERATIONS.iter().any(|op| op.name == name)
+            || earlier.iter().any(|f| word(&f.name) == name)
+        {
             return Err(Rule::Binding.reject(function.name.span));
         }
         let reserved = name

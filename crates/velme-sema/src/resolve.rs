@@ -353,11 +353,30 @@ fn goal_signature(decl: &ast::GoalDecl, scope: &Scope<'_>, lines: &LineIndex<'_>
             }
         })
         .collect();
+    let mut effects = BTreeSet::new();
+    for effect in decl.effects.iter().flatten() {
+        let message = if !velme_builtins::CAPABILITIES.contains(&effect.name.as_str()) {
+            format!(
+                "`{}` isn't an effect Velme knows. Effects are: {}.",
+                effect.name,
+                velme_builtins::CAPABILITIES.join(", ")
+            )
+        } else if !effects.insert(effect.name.clone()) {
+            format!(
+                "`{}` is listed twice in `{}`'s `effects` line.",
+                effect.name, decl.name.name
+            )
+        } else {
+            continue;
+        };
+        diags.push(Diagnostic::new(Code::InvalidEffects, effect.span, message));
+    }
     Goal {
         name: decl.name.name.clone(),
         params,
         output: declared_type(&decl.output, scope, diags),
         kind: GoalKind::Leaf,
+        effects: effects.into_iter().collect(),
         budget: Budget::SYSTEM,
         bindings: Vec::new(),
         gates: Vec::new(),

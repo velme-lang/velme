@@ -1,0 +1,10 @@
+# A goal whose `call` child declares an effect its own `effects` line lacks is VL0309 (R-GOAL-25).
+language: velme/0.3
+
+goal Child() -> Text:
+    effects fetch
+    plan: "Fetch the page."
+
+goal Parent() -> Text:
+    call:
+        result = Child()

@@ -88,7 +88,7 @@ fn golden_ir_covers_every_node_kind() {
     }
     let missing: Vec<_> = kinds.iter().filter(|k| !seen.contains(**k)).collect();
     assert!(
-        kinds.len() == 23 && missing.is_empty(),
+        kinds.len() == 24 && missing.is_empty(),
         "kinds {kinds:?}, missing {missing:?}"
     );
 }
@@ -244,7 +244,7 @@ fn ir_at_the_expression_depth_limit_parses() {
         body = format!(r#"{{"kind": "let", "bind": [["x", {body}]], "body": {{"kind": "local", "name": "x"}}}}"#);
     }
     let ir = format!(
-        r#"{{"ir_version": "0.3", "builtins_version": "0.3", "goal": "Deep", "types": {{}}, "domains": {{}}, "inputs": [],
+        r#"{{"effects": [], "ir_version": "0.3", "builtins_version": "0.3", "goal": "Deep", "types": {{}}, "domains": {{}}, "inputs": [],
             "output": {{"t": "List", "of": {{"t": "Optional", "of": {{"t": "Number"}}}}}}, "body": {body}}}"#
     );
     let goal: Goal = from_json_str(&ir).expect("IR at the depth limit parses");

@@ -93,7 +93,7 @@ fn document(goal: &str, body: &Json) -> String {
         "Nest" => (json!([["n", {"t": "Number"}]]), json!({"t": "Boolean"})),
         _ => panic!("no goal {goal}"),
     };
-    json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": goal, "types": {}, "domains": {},
+    json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": goal, "types": {}, "domains": {},
            "inputs": inputs, "output": output, "body": body})
     .to_string()
 }
@@ -414,7 +414,8 @@ fn ac_run_39_scratch_frames_change_no_0_2_figure_and_hold_a_32_level_check() {
     let mut compared = 0;
     for path in documents(&repo("tests/golden/ir/accept")) {
         let text = read(&path);
-        if text.contains("\"letfn\"") {
+        // The `effect` golden runs with a stub host in the interpreter's unit test, not on the run cases.
+        if text.contains("\"letfn\"") || text.contains("\"effect\"") {
             continue;
         }
         let name = path.file_name().and_then(|n| n.to_str()).expect("a file name");

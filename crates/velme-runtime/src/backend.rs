@@ -445,7 +445,7 @@ mod tests {
     fn half() -> (Checked, ValidIr) {
         let program = program(SOURCE);
         let ir = format!(
-            r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Half", "types": {{}},
+            r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Half", "types": {{}},
                 "domains": {{}}, "inputs": [["x", {{"t": "Number"}}]], "output": {{"t": "Number"}}, "calls": [],
                 "body": {{"kind": "binary", "op": "div", "left": {{"kind": "input", "name": "x"}},
                           "right": {{"kind": "literal", "type": {{"t": "Number"}}, "value": 2}}}}}}"#

@@ -1,12 +1,12 @@
 ---
 source: crates/velme-syntax/tests/parser.rs
-expression: diagnostics_json(&diags)
+expression: "serde_json::to_string_pretty(&diagnostics_json(&diags)).expect(\"JSON value serializes\")"
 input_file: tests/golden/parser/reject/goal_body_order.velme
 ---
 [
   {
     "code": "VL0101",
-    "help": "a goal's parts go in this order: `budget`, `call:`, `plan:`, `check:`, `examples:`",
+    "help": "a goal's parts go in this order: `effects`, `budget`, `call:`, `plan:`, `check:`, `examples:`",
     "message": "`plan:` has to come before `check:`.",
     "severity": "error",
     "span": [
@@ -16,7 +16,7 @@ input_file: tests/golden/parser/reject/goal_body_order.velme
   },
   {
     "code": "VL0101",
-    "help": "a goal's parts go in this order: `budget`, `call:`, `plan:`, `check:`, `examples:`",
+    "help": "a goal's parts go in this order: `effects`, `budget`, `call:`, `plan:`, `check:`, `examples:`",
     "message": "This goal already has a `plan:` part.",
     "severity": "error",
     "span": [

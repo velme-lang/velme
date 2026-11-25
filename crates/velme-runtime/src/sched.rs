@@ -1303,7 +1303,7 @@ mod run_limit_tests {
             ),
         ] {
             let calls = calls(&program, goal_id(&program, name)).expect("calls");
-            let ir = json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": name,
+            let ir = json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": name,
                 "types": {}, "domains": {}, "inputs": inputs, "output": output, "calls": calls, "body": body});
             install(&dir, FILE, &program, &ir.to_string());
         }

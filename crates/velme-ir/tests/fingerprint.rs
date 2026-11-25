@@ -669,3 +669,50 @@ fn a_gate_block_enters_the_contract_key_normalized() {
         );
     assert_ne!(key(&program(&swapped), "Pick"), base);
 }
+
+#[test]
+fn ac_goal_19_sorted_effects_are_in_signatures_and_keys() {
+    let a = program("goal G() -> Text:\n    effects write, fetch\n    plan: \"p\"\n");
+    let b = program("goal G() -> Text:\n    effects fetch, write\n    plan: \"p\"\n");
+    assert_eq!(sig(&a, "G"), sig(&b, "G"));
+    assert_eq!(key(&a, "G"), key(&b, "G"));
+    let doc = velme_ir::signature_document(&a, goal_id(&a, "G")).expect("document");
+    assert_eq!(doc["effects"], json!(["fetch", "write"]));
+    let pure = program("goal G() -> Text:\n    plan: \"p\"\n");
+    assert!(
+        velme_ir::signature_document(&pure, goal_id(&pure, "G"))
+            .expect("document")
+            .get("effects")
+            .is_none()
+    );
+}
+
+#[test]
+fn ac_goal_22_child_effect_changes_both_contracts() {
+    let source = "goal Child() -> Text:\n    plan: \"p\"\ngoal Parent() -> Text:\n    effects clock\n    call:\n        result = Child()\n";
+    let a = program(source);
+    let b = program(&source.replacen("    plan:", "    effects clock\n    plan:", 1));
+    assert_ne!(key(&a, "Child"), key(&b, "Child"));
+    assert_ne!(key(&a, "Parent"), key(&b, "Parent"));
+}
+
+#[test]
+fn ac_art_18_effects_change_child_and_parent_keys_and_have_a_canonical_position() {
+    let source = "type Age = Number where value >= 18\ngoal Child(x: Age) -> Age:\n    plan: \"p\"\ngoal Parent(x: Age) -> Age:\n    effects fetch\n    call:\n        result = Child(x)\n";
+    let pure = program(source);
+    let effectful = program(&source.replacen("    plan:", "    effects fetch\n    plan:", 1));
+    assert_ne!(sig(&pure, "Child"), sig(&effectful, "Child"));
+    assert_ne!(key(&pure, "Child"), key(&effectful, "Child"));
+    assert_ne!(key(&pure, "Parent"), key(&effectful, "Parent"));
+    let doc = velme_ir::signature_document(&effectful, goal_id(&effectful, "Child")).expect("document");
+    assert_eq!(
+        to_canonical_string(&doc).expect("canonical"),
+        r#"{"domains":[{"base":{"t":"Number"},"name":"Age","where":{"kind":"binary","lhs":{"kind":"value"},"op":">=","rhs":{"kind":"number","value":"18"}}}],"effects":["fetch"],"goal":"Child","inputs":[["x",{"name":"Age","t":"Domain"}]],"output":{"name":"Age","t":"Domain"},"types":{}}"#
+    );
+    assert!(
+        velme_ir::signature_document(&pure, goal_id(&pure, "Child"))
+            .expect("document")
+            .get("effects")
+            .is_none()
+    );
+}

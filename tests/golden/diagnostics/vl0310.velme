@@ -1,0 +1,6 @@
+# An unknown capability name in an `effects` line is VL0310 (R-GOAL-24).
+language: velme/0.3
+
+goal Ping() -> Text:
+    effects network
+    plan: "Ping the server."

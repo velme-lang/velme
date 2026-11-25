@@ -160,6 +160,7 @@ pub fn fixture_manifest(program: &Program, ir: &ValidIr) -> Manifest {
     Manifest {
         format: ArtifactFormat,
         goal: goal.goal.clone(),
+        effects: program.goals.get(id.0).expect("a goal of the program").effects.clone(),
         kind: program.goals.get(id.0).expect("a goal of the program").kind.into(),
         signature: signature(program, id).expect("signature"),
         contract_key: contract,

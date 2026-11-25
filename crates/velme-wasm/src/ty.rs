@@ -474,6 +474,11 @@ impl<'a> Typer<'a> {
                 let function = self.functions.iter().find(|(name, ..)| name == func);
                 function.map(|(_, _, output)| output.clone()).ok_or_else(untyped)?
             }
+            Node::Effect { .. } => {
+                return Err(EmitError::Declined(
+                    "effect operations are not yet supported by the WASM backend",
+                ));
+            }
             Node::Call(_) => return Err(untyped()),
         })
     }

@@ -144,7 +144,7 @@ fn golden_reject() {
 
 /// Productions `language/10` §4 already has for a slice of the phase in progress that doesn't parse them yet, with that
 /// slice (D-139's spec-first exception). The slice that adds golden files covering one removes its entry here.
-const PENDING_PRODUCTIONS: &[(&str, &str)] = &[("effects_line", "P4k"), ("given_block", "P4o"), ("given_stub", "P4o")];
+const PENDING_PRODUCTIONS: &[(&str, &str)] = &[("given_block", "P4o"), ("given_stub", "P4o")];
 
 /// R-SYN-20: every EBNF production in `language/10` §4 is named by a `# covers:` line in an accepting and a
 /// rejecting golden file.
@@ -850,5 +850,41 @@ fn ac_err_02_every_reserved_word_as_a_name() {
         assert_eq!(codes(&diags), [Code::ReservedWord], "{kw}");
         let (_, diags) = parse_str(&format!("type {kw}:\n    x: Number\n"));
         assert!(codes(&diags).contains(&Code::ReservedWord), "{kw}");
+    }
+}
+
+#[test]
+fn ac_syn_21_effects_line_and_order() {
+    let (program, diags) = parse_str("goal G() -> Text:\n    effects fetch, write\n    plan: \"p\"\n");
+    assert!(diags.is_empty(), "{diags:?}");
+    let effects = only_goal(&program).effects.as_ref().expect("effects");
+    assert_eq!(
+        effects.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        ["fetch", "write"]
+    );
+    let (_, diags) = parse_str("goal G() -> Text:\n    budget fuel=1\n    effects fetch\n    plan: \"p\"\n");
+    assert!(
+        diags.iter().any(|d| d.code == Code::UnexpectedToken
+            && d.help.as_deref()
+                == Some(
+                    "a goal's parts go in this order: `effects`, `budget`, `call:`, `plan:`, `check:`, `examples:`"
+                )),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn ac_syn_22_effect_keywords_and_contextual_names() {
+    for word in ["effects", "for", "when", "choose", "otherwise"] {
+        let (_, diags) = parse_str(&format!("goal G({word}: Text) -> Text:\n    plan: \"p\"\n"));
+        assert!(
+            diags.iter().any(|d| d.code == Code::UnexpectedToken),
+            "{word}: {diags:?}"
+        );
+        assert!(!diags.iter().any(|d| d.code == Code::ReservedWord));
+    }
+    for word in ["clock", "random", "read", "fetch", "write", "given"] {
+        let (_, diags) = parse_str(&format!("goal G({word}: Text) -> Text:\n    plan: \"p\"\n"));
+        assert!(diags.is_empty(), "{word}: {diags:?}");
     }
 }

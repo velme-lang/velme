@@ -1,0 +1,27 @@
+---
+source: crates/velme-cli/tests/codes.rs
+expression: pretty
+input_file: tests/golden/diagnostics/vl0310.velme
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0310",
+      "file": "vl0310.velme",
+      "labels": [],
+      "message": "`network` isn't an effect Velme knows. Effects are: clock, random, read, fetch, write.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 13,
+        "end": 134,
+        "line": 5,
+        "start": 127
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}

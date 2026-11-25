@@ -176,7 +176,7 @@ fn ir(program: &Program, name: &str) -> String {
         _ => panic!("no goal {name}"),
     };
     let calls = calls(program, goal_id(program, name)).expect("calls");
-    json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": name, "types": {},
+    json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": name, "types": {},
            "domains": {}, "inputs": inputs, "output": output, "calls": calls, "body": body})
     .to_string()
 }
@@ -435,7 +435,7 @@ goal Either(n: Number) -> Number:
     let parsed = program(text);
     let leaf = |name: &str, body: Json| {
         let calls = calls(&parsed, goal_id(&parsed, name)).expect("calls");
-        json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": name, "types": {},
+        json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": name, "types": {},
                "domains": {}, "inputs": [["n", number()]], "output": number(), "calls": calls, "body": body})
         .to_string()
     };

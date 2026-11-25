@@ -1384,7 +1384,12 @@ impl<'f, 'a> Body<'f, 'a> {
                         callee.span,
                         format!("I don't know what `{name}` is here."),
                     );
-                    if found.is_some() {
+                    if let Some(op) = velme_builtins::EFFECT_OPERATIONS.iter().find(|op| op.name == name) {
+                        diag = diag.with_help(format!(
+                            "`{name}` uses the `{}` effect, and checks never use effects",
+                            op.capability
+                        ));
+                    } else if found.is_some() {
                         diag = diag.with_help(format!(
                             "`{name}` works only in generated code; in a check, use `every … in … has …` or \
                              `some … in … has …`"

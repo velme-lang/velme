@@ -1,0 +1,6 @@
+# covers: goal_body, effects_line
+# An `effects` line first in the body, before `budget`; capability names stay legal parameter names (R-SYN-25).
+goal Fetch(read: Text) -> Text:
+    effects fetch, write
+    budget time = 500ms
+    plan: "p"

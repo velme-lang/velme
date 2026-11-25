@@ -20,6 +20,8 @@ pub struct Goal {
     pub builtins_version: String,
     /// Name of the goal this IR implements.
     pub goal: String,
+    /// The goal's declared capabilities, sorted in byte order (R-IR-27).
+    pub effects: Vec<String>,
     /// Every record type reachable from the goal, by name (R-IR-01).
     pub types: BTreeMap<String, RecordType>,
     /// Every domain type reachable from the goal, by name, filled by the compiler only (R-IR-24).
@@ -568,6 +570,14 @@ pub enum Node {
         /// Positional arguments.
         args: Vec<Node>,
     },
+    /// One operation of `builtins_version`'s catalog (`language/14` §6), named by `op`, of a capability in the goal's
+    /// `effects` (R-IR-28).
+    Effect {
+        /// The operation name.
+        op: String,
+        /// Positional arguments.
+        args: Vec<Node>,
+    },
     /// Local functions that may call themselves and each other, then `body`; only at the body's root; each
     /// `params` is `[[name, type], …]` (R-IR-31).
     #[serde(rename = "letfn")]
@@ -611,7 +621,9 @@ impl Node {
             let children: Vec<&Node> = match node {
                 Node::Literal { .. } | Node::Input { .. } | Node::Local { .. } => Vec::new(),
                 Node::Record { fields, .. } => fields.values().collect(),
-                Node::List { items, .. } | Node::Builtin { args: items, .. } => items.iter().collect(),
+                Node::List { items, .. } | Node::Builtin { args: items, .. } | Node::Effect { args: items, .. } => {
+                    items.iter().collect()
+                }
                 Node::FieldGet { of, .. } => vec![of],
                 Node::Decode { text, .. } => vec![text],
                 Node::BinaryOp { left, right, .. } => vec![left, right],
@@ -671,6 +683,7 @@ impl Node {
             Node::All { .. } => "all",
             Node::Any { .. } => "any",
             Node::Builtin { .. } => "builtin",
+            Node::Effect { .. } => "effect",
             Node::LetFn { .. } => "letfn",
             Node::Apply { .. } => "apply",
             Node::Decode { .. } => "decode",

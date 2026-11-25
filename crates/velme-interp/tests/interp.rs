@@ -108,7 +108,7 @@ fn document(goal: &str, body: &str) -> String {
         _ => panic!("no goal {goal}"),
     };
     format!(
-        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "{goal}",
+        r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "{goal}",
             "types": {{{types}}}, "domains": {{}}, "inputs": {inputs}, "output": {output}, "body": {body}}}"#
     )
 }
@@ -182,13 +182,17 @@ fn builtin(name: &str, args: &[&str]) -> String {
 
 // ---- golden corpus ----
 
-/// Every golden IR file runs on the cases of `tests/golden/ir/run/`, so every node kind has an interpreter test
+/// Pure golden IR files run on the cases of `tests/golden/ir/run/`; the effect golden runs with a stub in the unit test,
+/// so every node kind has an interpreter test
 /// (`compiler/21` R-IR-23): each case gives JSON `inputs` by parameter name and, for a composite goal, `bindings`
 /// standing in for its children. The snapshot is each case's output, fuel and memory.
 #[test]
 fn golden_ir_runs() {
     let program = program(&read(&repo("tests/golden/ir/goals.velme")));
     insta::glob!("../../../tests/golden/ir/accept", "*.json", |path| {
+        if path.file_name().and_then(|n| n.to_str()) == Some("effect.json") {
+            return;
+        }
         let ir = valid_ir(&program, &read(path));
         let goal = &program.goals[goal_id(&program, &ir.goal().goal).0];
         let name = path.file_name().and_then(|n| n.to_str()).expect("file name");

@@ -35,3 +35,6 @@ NameParity
 ParseScores
   signature    b3:408fcd621035e4aef4ac1614122a90228d28067089c341fd10c788ab65c5fcbe
   contract_key b3:b95765d8fac7c56c16845ef02ecb547f2e89266e3753b6dc7325e089435d2dc3
+CurrentTime
+  signature    b3:ba47a2fe61fdc1a5fbd1fcfe798956e2550fff30f894e9ea9b9d7ba6ad13ed67
+  contract_key b3:b4861635253f03d2255792acf99b16c96c873f03708bdaeebf169f60a26578c4
