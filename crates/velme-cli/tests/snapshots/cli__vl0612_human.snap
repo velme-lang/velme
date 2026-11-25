@@ -1,0 +1,13 @@
+---
+source: crates/velme-cli/tests/cli.rs
+expression: human
+---
+Error: Different texts were saved to `out/c.txt`, so nothing was saved.  [VL0612]
+    ╭─[ effects.velme:11:1 ]
+    │
+ 11 │ ╭─▶ goal Clash() -> List<OutputFile>:
+    ┆ ┆   
+ 13 │ ├─▶     plan: "Save two texts to one path."
+    │ │                                             
+    │ ╰───────────────────────────────────────────── here
+────╯

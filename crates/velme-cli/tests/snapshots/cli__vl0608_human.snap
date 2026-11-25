@@ -1,0 +1,13 @@
+---
+source: crates/velme-cli/tests/cli.rs
+expression: human
+---
+Error: `Scan` couldn't list `data/missing`: it doesn't exist.  [VL0608]
+    ╭─[ effects.velme:15:1 ]
+    │
+ 15 │ ╭─▶ goal Scan() -> List<Text>:
+    ┆ ┆   
+ 17 │ ├─▶     plan: "List a missing directory."
+    │ │                                           
+    │ ╰─────────────────────────────────────────── here
+────╯

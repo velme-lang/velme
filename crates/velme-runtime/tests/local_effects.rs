@@ -1,0 +1,1138 @@
+//! Local effects at run time (`runtime/30` R-RUN-05, R-RUN-13, R-RUN-31–34, `language/14` §6, `tooling/41` R-SEC-14):
+//! the clock and the run seed, `read_text` and `list_files` inside the grant, the run counters, staging and commit.
+// `clippy.toml` allows these in `#[test]` bodies only; the helpers below are test code too.
+#![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value as Json, json};
+use velme_builtins::effect::{EffectHandler, InvocationStep};
+use velme_builtins::execution::{Error, Failure};
+use velme_builtins::{BUILTINS_VERSION, Number, Value};
+use velme_diagnostics::Code;
+use velme_ir::IR_VERSION;
+use velme_runtime::{
+    Clock, EffectConfig, GoalRun, Grants, Lock, Options, ProjectConfig, RealEffectHandler, Registry, Store,
+    StubEffectHandler, fresh_seed, run_goal,
+};
+use velme_sema::hir::Program;
+use velme_test_support::ir_json::{binary, input, literal, local, number, numbers};
+use velme_test_support::{goal_id, install, program};
+
+const FILE: &str = "effects.velme";
+/// `fresh_seed(7, [], 0)`: the BLAKE3 of `{"n":0,"path":[],"run_seed":7}`, first 8 bytes little-endian, shifted right by 1.
+const GOLDEN: u64 = 8_169_408_743_780_179_228;
+
+const SOURCE: &str = "language: velme/0.3
+
+goal Weather(c: Text) -> List<Number>:
+    effects clock, random
+    plan: \"Two seeds and the time.\"
+
+goal Main(cities: List<Text>) -> List<List<Number>>:
+    effects clock, random
+    call:
+        reports = for c in cities: Weather(c)
+    plan: \"Return reports.\"
+
+goal Stamp() -> Number:
+    effects clock
+    plan: \"The time.\"
+
+goal Both(c: Text) -> List<List<Number>>:
+    effects clock, random
+    call:
+        w = Weather(c)
+        s = Stamp()
+    plan: \"Both.\"
+
+goal Add(n: Number) -> Number:
+    plan: \"Add one.\"
+
+goal Read(n: Number) -> Text?:
+    effects read
+    plan: \"Read data/a.\"
+
+goal Reads(xs: List<Number>) -> List<Text?>:
+    effects read
+    call:
+        ys = for x in xs: Read(x)
+    plan: \"Return ys.\"
+
+goal SaveTwo(t: Text) -> List<OutputFile>:
+    effects write
+    plan: \"Two files.\"
+
+goal ReadBack(files: List<OutputFile>) -> Text?:
+    effects read
+    plan: \"Read out/a.txt.\"
+
+goal Commit(t: Text) -> Text?:
+    effects read, write
+    call:
+        x = SaveTwo(t)
+        r = ReadBack(x)
+    plan: \"Return r.\"
+
+goal Fail(n: Number) -> Number:
+    plan: \"Divide one by n.\"
+
+goal Doomed(t: Text) -> Number:
+    effects write
+    call:
+        x = SaveTwo(t)
+        f = Fail(0)
+    plan: \"Return one.\"
+
+goal SaveText(t: Text) -> OutputFile:
+    effects write
+    plan: \"Save t.\"
+
+goal Twice(a: Text, b: Text) -> Number:
+    effects write
+    call:
+        x = SaveText(a)
+        y = SaveText(b)
+    plan: \"Return one.\"
+
+goal SavePath(p: Text) -> OutputFile:
+    effects write
+    plan: \"Save x at p.\"
+";
+
+fn text_type() -> Json {
+    json!({"t": "Text"})
+}
+
+fn text(value: &str) -> Json {
+    json!({"kind": "literal", "type": text_type(), "value": value})
+}
+
+fn effect(op: &str, args: &[Json]) -> Json {
+    json!({"kind": "effect", "op": op, "args": args})
+}
+
+fn file_type() -> Json {
+    json!({"t": "Record", "name": "OutputFile"})
+}
+
+fn output_file(path: Json, text: Json) -> Json {
+    json!({"kind": "record", "type": "OutputFile", "fields": {"path": path, "text": text}})
+}
+
+fn list(of: Json, items: Vec<Json>) -> Json {
+    json!({"kind": "list", "of": of, "items": items})
+}
+
+/// A project in a fresh directory for `test`, with every goal of [`SOURCE`] installed from hand-written IR.
+fn fixture(test: &str) -> (PathBuf, Program) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("local_effects").join(test);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("project directory");
+    let program = program(SOURCE);
+    let files = json!({"OutputFile": {"fields": [["path", text_type()], ["text", text_type()]]}});
+    let none = json!({});
+    let texts = json!({"t": "List", "of": text_type()});
+    let optional_text = json!({"t": "Optional", "of": text_type()});
+    let goals = [
+        (
+            "Weather",
+            json!(["clock", "random"]),
+            &none,
+            json!([["c", text_type()]]),
+            numbers(),
+            list(
+                number(),
+                vec![
+                    effect("fresh_seed", &[]),
+                    effect("fresh_seed", &[]),
+                    effect("now_ms", &[]),
+                ],
+            ),
+        ),
+        (
+            "Main",
+            json!(["clock", "random"]),
+            &none,
+            json!([["cities", texts]]),
+            json!({"t": "List", "of": numbers()}),
+            local("reports"),
+        ),
+        (
+            "Stamp",
+            json!(["clock"]),
+            &none,
+            json!([]),
+            number(),
+            effect("now_ms", &[]),
+        ),
+        (
+            "Both",
+            json!(["clock", "random"]),
+            &none,
+            json!([["c", text_type()]]),
+            json!({"t": "List", "of": numbers()}),
+            list(numbers(), vec![local("w"), list(number(), vec![local("s")])]),
+        ),
+        (
+            "Add",
+            json!([]),
+            &none,
+            json!([["n", number()]]),
+            number(),
+            binary("add", input("n"), literal(1)),
+        ),
+        (
+            "Read",
+            json!(["read"]),
+            &none,
+            json!([["n", number()]]),
+            optional_text.clone(),
+            effect("read_text", &[text("data/a")]),
+        ),
+        (
+            "Reads",
+            json!(["read"]),
+            &none,
+            json!([["xs", numbers()]]),
+            json!({"t": "List", "of": optional_text}),
+            local("ys"),
+        ),
+        (
+            "SaveTwo",
+            json!(["write"]),
+            &files,
+            json!([["t", text_type()]]),
+            json!({"t": "List", "of": file_type()}),
+            list(
+                file_type(),
+                vec![
+                    output_file(text("out/new/b.txt"), input("t")),
+                    output_file(text("out/a.txt"), input("t")),
+                ],
+            ),
+        ),
+        (
+            "ReadBack",
+            json!(["read"]),
+            &files,
+            json!([["files", {"t": "List", "of": file_type()}]]),
+            json!({"t": "Optional", "of": text_type()}),
+            effect("read_text", &[text("out/a.txt")]),
+        ),
+        (
+            "Commit",
+            json!(["read", "write"]),
+            &files,
+            json!([["t", text_type()]]),
+            json!({"t": "Optional", "of": text_type()}),
+            local("r"),
+        ),
+        (
+            "Fail",
+            json!([]),
+            &none,
+            json!([["n", number()]]),
+            number(),
+            binary("div", literal(1), input("n")),
+        ),
+        (
+            "Doomed",
+            json!(["write"]),
+            &files,
+            json!([["t", text_type()]]),
+            number(),
+            literal(1),
+        ),
+        (
+            "SaveText",
+            json!(["write"]),
+            &files,
+            json!([["t", text_type()]]),
+            file_type(),
+            output_file(text("out/d.txt"), input("t")),
+        ),
+        (
+            "Twice",
+            json!(["write"]),
+            &files,
+            json!([["a", text_type()], ["b", text_type()]]),
+            number(),
+            literal(1),
+        ),
+        (
+            "SavePath",
+            json!(["write"]),
+            &files,
+            json!([["p", text_type()]]),
+            file_type(),
+            output_file(input("p"), text("x")),
+        ),
+    ];
+    for (goal, effects, types, inputs, output, body) in goals {
+        let calls = velme_check::calls(&program, goal_id(&program, goal)).expect("calls");
+        let ir = json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": goal,
+            "effects": effects, "types": types, "domains": {}, "inputs": inputs, "output": output, "calls": calls,
+            "body": body});
+        install(&dir, FILE, &program, &ir.to_string());
+    }
+    (dir, program)
+}
+
+/// Runs `goal` of the project at `dir` on `inputs`.
+fn run(dir: &Path, program: &Program, goal: &str, inputs: Vec<Value>, options: Options) -> GoalRun {
+    let id = goal_id(program, goal);
+    let lock = Lock::require(dir).expect("lock");
+    let registry = Registry::load(program, id, FILE, &lock, &Store::new(dir)).expect("registry");
+    run_goal(program, id, SOURCE, &registry, inputs, options)
+}
+
+/// The effect config of a `velme.toml` holding `toml`.
+fn config(toml: &str) -> EffectConfig {
+    ProjectConfig::parse(toml, "velme.toml")
+        .expect("a valid config")
+        .effects
+}
+
+/// Options whose effects reach what `toml` grants in the project at `dir`, seeded with 7 at the clock reading 1234.
+fn effects(dir: &Path, toml: &str) -> Options {
+    Options::default().with_effects(Arc::new(Grants::new(config(toml), dir.to_path_buf())), 7, 1234)
+}
+
+fn n(value: u64) -> Value {
+    Value::Number(Number::from(value))
+}
+
+fn texts(values: &[&str]) -> Value {
+    Value::list(values.iter().map(|t| Value::text(t)).collect())
+}
+
+/// The code of the first diagnostic of `run`'s failure.
+fn code(run: &GoalRun) -> Code {
+    run.result().expect_err("the run fails")[0].code
+}
+
+/// A trace with its timing fields and `stopped_by` left out, which may differ between runs (`runtime/30` §8).
+fn stable(value: &Json) -> Json {
+    match value {
+        Json::Object(fields) => Json::Object(
+            fields
+                .iter()
+                .filter(|(k, _)| !k.ends_with("_us") && *k != "stopped_by")
+                .map(|(k, v)| (k.clone(), stable(v)))
+                .collect(),
+        ),
+        Json::Array(items) => Json::Array(items.iter().map(stable).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The derivation of `language/14` §6, written out: BLAKE3 of the canonical document, first 8 bytes little-endian,
+/// shifted right by 1.
+fn derived(canonical: &str) -> u64 {
+    let hash = blake3::hash(canonical.as_bytes());
+    u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap()) >> 1
+}
+
+#[test]
+fn ac_blt_29_fresh_seed_is_the_derivation_over_path_and_ordinal() {
+    let (dir, program) = fixture("seed");
+    let options = effects(&dir, "[effects]\nclock = true\nrandom = true\n");
+    let run = run(&dir, &program, "Main", vec![texts(&["paris", "oslo"])], options);
+    let Value::List(reports) = run.result().expect("the run succeeds") else {
+        panic!("a list")
+    };
+    let expected = |path: &str, k: u64| n(derived(&format!(r#"{{"n":{k},"path":{path},"run_seed":7}}"#)));
+    // The second iteration of `reports = for c in cities: Weather(c)` hashes `["reports", 1]`, its first call ordinal 0.
+    assert_eq!(
+        reports[0],
+        Value::list(vec![
+            expected(r#"["reports",0]"#, 0),
+            expected(r#"["reports",0]"#, 1),
+            n(1234)
+        ])
+    );
+    assert_eq!(
+        reports[1],
+        Value::list(vec![
+            expected(r#"["reports",1]"#, 0),
+            expected(r#"["reports",1]"#, 1),
+            n(1234)
+        ])
+    );
+    let path = [InvocationStep::Binding("reports".into()), InvocationStep::Index(1)];
+    assert_eq!(n(fresh_seed(7, &path, 0).unwrap()), expected(r#"["reports",1]"#, 0));
+    let seeds: std::collections::BTreeSet<String> = reports
+        .iter()
+        .flat_map(|r| match r {
+            Value::List(items) => items[..2].iter().map(|v| format!("{v:?}")).collect::<Vec<_>>(),
+            _ => panic!("a list"),
+        })
+        .collect();
+    assert_eq!(
+        seeds.len(),
+        4,
+        "two calls of one invocation and two iterations all differ"
+    );
+    // The root is `[]`, and every value is in [0, 2⁶³).
+    assert_eq!(
+        fresh_seed(7, &[], 0),
+        Some(derived(r#"{"n":0,"path":[],"run_seed":7}"#))
+    );
+    // F11: one value pinned, so the derivation can't drift with the canonical form it hashes.
+    assert_eq!(fresh_seed(7, &[], 0), Some(GOLDEN));
+    assert!(fresh_seed(u64::MAX, &path, u64::MAX).unwrap() < 1 << 63);
+}
+
+#[test]
+fn ac_run_40_one_seed_gives_one_run_and_the_clock_is_read_once() {
+    let (dir, program) = fixture("same_seed");
+    let toml = "[effects]\nclock = true\nrandom = true\n";
+    let first = run(
+        &dir,
+        &program,
+        "Main",
+        vec![texts(&["a", "b", "c"])],
+        effects(&dir, toml).with_jobs(1),
+    );
+    let second = run(
+        &dir,
+        &program,
+        "Main",
+        vec![texts(&["a", "b", "c"])],
+        effects(&dir, toml).with_jobs(8),
+    );
+    assert_eq!(first.result().expect("ok"), second.result().expect("ok"));
+    assert_eq!(
+        stable(&first.trace(FILE).to_json()),
+        stable(&second.trace(FILE).to_json())
+    );
+    // Concurrent goals' first `fresh_seed()` differ.
+    let Value::List(reports) = first.result().expect("ok") else {
+        panic!("a list")
+    };
+    let firsts: Vec<&Value> = reports
+        .iter()
+        .map(|r| match r {
+            Value::List(items) => &items[0],
+            _ => panic!(),
+        })
+        .collect();
+    assert!(firsts[0] != firsts[1] && firsts[1] != firsts[2] && firsts[0] != firsts[2]);
+    let other = Options::default().with_effects(Arc::new(Grants::new(config(toml), dir.clone())), 8, 1234);
+    let third = run(&dir, &program, "Main", vec![texts(&["a", "b", "c"])], other);
+    assert_ne!(first.result().expect("ok"), third.result().expect("ok"));
+}
+
+#[test]
+fn ac_blt_30_every_now_ms_of_a_run_in_any_goal_is_one_value() {
+    let (dir, program) = fixture("clock");
+    let options = effects(&dir, "[effects]\nclock = true\nrandom = true\n");
+    let run = run(&dir, &program, "Both", vec![Value::text("x")], options);
+    let Value::List(parts) = run.result().expect("ok") else {
+        panic!("a list")
+    };
+    let (Value::List(weather), Value::List(stamp)) = (&parts[0], &parts[1]) else {
+        panic!("lists")
+    };
+    assert_eq!(weather[2], n(1234));
+    assert_eq!(stamp[0], n(1234));
+}
+
+#[test]
+fn ac_run_43_a_pure_goal_is_the_same_with_any_seed_on_any_day() {
+    let (dir, program) = fixture("pure");
+    let toml = "[effects]\nclock = true\nrandom = true\n";
+    let grants = || Arc::new(Grants::new(config(toml), dir.clone()));
+    let a = run(
+        &dir,
+        &program,
+        "Add",
+        vec![n(1)],
+        Options::default().with_effects(grants(), 1, 0),
+    );
+    let b = run(
+        &dir,
+        &program,
+        "Add",
+        vec![n(1)],
+        Options::default().with_effects(grants(), 99, 4_102_444_800_000),
+    );
+    assert_eq!(a.result().expect("ok"), b.result().expect("ok"));
+    let trace = stable(&a.trace(FILE).to_json());
+    assert_eq!(trace, stable(&b.trace(FILE).to_json()));
+    assert!(trace.get("run_seed").is_none(), "a pure run records no seed");
+    // A run with `random` in its subtree records the seed it derives from (`tooling/40` §2.1).
+    let random = run(
+        &dir,
+        &program,
+        "Main",
+        vec![texts(&["a"])],
+        Options::default().with_effects(grants(), 99, 0),
+    );
+    assert_eq!(random.trace(FILE).to_json()["run_seed"], json!(99));
+}
+
+/// Runs `Reads` over `items` reads with `handler`, at most `read_max_ops` of them, on `jobs` workers.
+fn reads(
+    dir: &Path,
+    program: &Program,
+    handler: &Arc<StubEffectHandler>,
+    items: u64,
+    max: u64,
+    jobs: usize,
+) -> GoalRun {
+    let mut options = Options {
+        effects: handler.clone(),
+        ..Options::default()
+    }
+    .with_jobs(jobs);
+    options.effect_limits.read_max_ops = max;
+    run(
+        dir,
+        program,
+        "Reads",
+        vec![Value::list((0..items).map(n).collect())],
+        options,
+    )
+}
+
+#[test]
+fn ac_run_28_the_257th_read_stops_the_run_and_is_never_performed() {
+    let (dir, program) = fixture("read_max_ops");
+    let mut expected = None;
+    for jobs in [1, 8] {
+        let handler = Arc::new(StubEffectHandler::new(Ok(Value::text("x"))));
+        let stopped = reads(&dir, &program, &handler, 300, 256, jobs);
+        let errors = stopped.result().expect_err("past read_max_ops");
+        assert_eq!(errors[0].code, Code::RunLimitExceeded);
+        assert!(errors[0].notes.is_empty());
+        assert_eq!(stopped.stopped_by.as_ref().map(|s| s.0.as_str()), Some("read_max_ops"));
+        // Neither the 257th nor any later operation reached the handler.
+        assert_eq!(handler.calls().len(), 256, "jobs {jobs}");
+        let trace = stable(&stopped.trace(FILE).to_json());
+        assert_eq!(trace["stopped"], true);
+        assert_eq!(trace["goal"]["calls"], json!([]));
+        let seen = (errors[0].message.clone(), trace);
+        match &expected {
+            Some(expected) => assert_eq!(&seen, expected),
+            None => expected = Some(seen),
+        }
+    }
+    // Exactly the default is fine, and a project raising the limit lets the same run through.
+    let handler = Arc::new(StubEffectHandler::new(Ok(Value::text("x"))));
+    assert!(reads(&dir, &program, &handler, 256, 256, 8).result().is_ok());
+    let handler = Arc::new(StubEffectHandler::new(Ok(Value::text("x"))));
+    assert!(reads(&dir, &program, &handler, 300, 300, 8).result().is_ok());
+    assert_eq!(handler.calls().len(), 300);
+    assert_eq!(
+        config("[effects.limits]\nread_max_ops = 300\n").limits["read_max_ops"],
+        300
+    );
+    let above = ProjectConfig::parse("[effects.limits]\nread_max_ops = 10001\n", "velme.toml").expect_err("ceiling");
+    assert_eq!(above.code, Code::InvalidInput);
+}
+
+/// A clock that moves only when told to.
+#[derive(Debug, Default)]
+struct FakeClock(AtomicU64);
+
+impl Clock for FakeClock {
+    fn now(&self) -> Duration {
+        Duration::from_secs(self.0.load(Ordering::SeqCst))
+    }
+}
+
+/// A handler that takes 400 s of the fake clock to answer.
+#[derive(Debug)]
+struct Slow(Arc<FakeClock>);
+
+impl EffectHandler for Slow {
+    fn perform(&self, _: &[InvocationStep], _: u64, _: &str, _: &[Value]) -> Result<Value, Failure> {
+        self.0.0.fetch_add(400, Ordering::SeqCst);
+        Ok(n(1))
+    }
+}
+
+#[test]
+fn r_run_32_time_waiting_on_effects_is_not_watched() {
+    let (dir, program) = fixture("watchdog");
+    let clock = Arc::new(FakeClock::default());
+    let options = Options {
+        clock: clock.clone(),
+        effects: Arc::new(Slow(clock.clone())),
+        ..Options::default()
+    };
+    // Four operations of 400 s each, far past `max_wall_clock` (300 s), none of it counted when `Both` checks the
+    // watchdog before its body.
+    let done = run(&dir, &program, "Both", vec![Value::text("x")], options);
+    let ones = Value::list(vec![Value::list(vec![n(1), n(1), n(1)]), Value::list(vec![n(1)])]);
+    assert_eq!(done.result().expect("not stopped by the watchdog"), ones);
+    assert_eq!(clock.now(), Duration::from_secs(1600));
+    // Time outside effects still counts.
+    let late = Options {
+        clock: Arc::new(Ticking::default()),
+        max_wall_clock: Duration::from_secs(0),
+        ..Options::default()
+    };
+    assert_eq!(code(&run(&dir, &program, "Add", vec![n(1)], late)), Code::Timeout);
+}
+
+/// A clock that moves one second every time it is read.
+#[derive(Debug, Default)]
+struct Ticking(AtomicU64);
+
+impl Clock for Ticking {
+    fn now(&self) -> Duration {
+        Duration::from_secs(self.0.fetch_add(1, Ordering::SeqCst))
+    }
+}
+
+// ---- reading (`tooling/41` R-SEC-14, `language/14` §6) ----
+
+/// The real handler of a run in `dir` granted what `toml` says.
+fn handler(dir: &Path, toml: &str) -> RealEffectHandler {
+    RealEffectHandler::new(Arc::new(Grants::new(config(toml), dir.to_path_buf())), 7, 1234)
+}
+
+fn perform(handler: &RealEffectHandler, op: &str, path: &str) -> Result<Value, Failure> {
+    handler.perform(&[], 0, op, &[Value::text(path)])
+}
+
+/// The code `result` failed with.
+fn failed(result: Result<Value, Failure>) -> Code {
+    result.expect_err("the operation fails").code()
+}
+
+/// A fresh project directory for a test of the handler alone, with `files` written in it.
+fn tree(test: &str, files: &[(&str, &[u8])]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("local_effects_fs")
+        .join(test);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("project directory");
+    for (path, bytes) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        std::fs::write(path, bytes).expect("file");
+    }
+    dir
+}
+
+#[test]
+fn ac_sec_10_dotdot_and_paths_outside_the_read_grant_are_out_of_scope() {
+    let dir = tree(
+        "read_scope",
+        &[("data/a.txt", b"a"), ("secret.txt", b"s"), ("data/sub/b.txt", b"b")],
+    );
+    let reader = handler(&dir, "[effects]\nread = [\"data\"]\n");
+    for path in [
+        "data/../secret.txt",
+        "../secret.txt",
+        "secret.txt",
+        "other/a.txt",
+        "data\\a.txt",
+        "/data/a.txt",
+        "dat/a.txt",
+        "",
+        &format!("data/{}", "x".repeat(1020)),
+    ] {
+        assert_eq!(
+            failed(perform(&reader, "read_text", path)),
+            Code::EffectOutOfScope,
+            "{path}"
+        );
+        assert_eq!(
+            failed(perform(&reader, "list_files", path)),
+            Code::EffectOutOfScope,
+            "{path}"
+        );
+    }
+    let refused = perform(&reader, "read_text", "data/../secret.txt").expect_err("refused");
+    assert_eq!(
+        refused.diagnostic("Peek", velme_diagnostics::Span::default()).message,
+        "`Peek` tried to read `data/../secret.txt`, which this project doesn't allow: a path can't contain `..`."
+    );
+    // Inside the grant: read in the grant's form, `.` and empty components dropped.
+    assert_eq!(
+        perform(&reader, "read_text", "data/a.txt").expect("read"),
+        Value::text("a")
+    );
+    assert_eq!(
+        perform(&reader, "read_text", "data/./sub//b.txt").expect("read"),
+        Value::text("b")
+    );
+}
+
+#[test]
+fn language_14_read_text_and_list_files_semantics() {
+    let big = vec![b'x'; 2049];
+    let dir = tree(
+        "read_semantics",
+        &[
+            ("data/b.txt", b"bee"),
+            ("data/a.txt", b"a"),
+            ("data/Z.txt", b"z"),
+            ("data/sub/c.txt", b"c"),
+            ("data/big.txt", &big),
+            ("data/latin1.txt", &[0xe9]),
+        ],
+    );
+    let reader = handler(
+        &dir,
+        "[effects]\nread = [\"data\"]\n[effects.limits]\nread_max_bytes = \"2 KiB\"\n",
+    );
+    assert_eq!(
+        perform(&reader, "read_text", "data/missing.txt").expect("missing"),
+        Value::Nothing
+    );
+    assert_eq!(
+        perform(&reader, "read_text", "data/nowhere/x.txt").expect("missing"),
+        Value::Nothing
+    );
+    assert_eq!(
+        perform(&reader, "read_text", "data/b.txt/x").expect("not a directory"),
+        Value::Nothing
+    );
+    let too_big = perform(&reader, "read_text", "data/big.txt").expect_err("past read_max_bytes");
+    let diagnostic = too_big.diagnostic("Load", velme_diagnostics::Span::default());
+    assert_eq!(diagnostic.code, Code::EffectFailed);
+    assert_eq!(
+        diagnostic.message,
+        "`Load` couldn't read `data/big.txt`: it's bigger than `read_max_bytes` (2 KiB)."
+    );
+    assert!(diagnostic.help.as_deref().is_some_and(|h| h.contains("read_max_bytes")));
+    assert_eq!(
+        failed(perform(&reader, "read_text", "data/latin1.txt")),
+        Code::EffectFailed
+    );
+    assert_eq!(failed(perform(&reader, "read_text", "data/sub")), Code::EffectFailed);
+    assert_eq!(failed(perform(&reader, "read_text", "data")), Code::EffectFailed);
+    // Regular files directly in the directory, in byte order, as paths in the grant's form.
+    assert_eq!(
+        perform(&reader, "list_files", "data/").expect("listed"),
+        texts(&[
+            "data/Z.txt",
+            "data/a.txt",
+            "data/b.txt",
+            "data/big.txt",
+            "data/latin1.txt"
+        ])
+    );
+    assert_eq!(
+        perform(&reader, "list_files", "data/sub").expect("listed"),
+        texts(&["data/sub/c.txt"])
+    );
+    assert_eq!(
+        failed(perform(&reader, "list_files", "data/missing")),
+        Code::EffectFailed
+    );
+    assert_eq!(failed(perform(&reader, "list_files", "data/a.txt")), Code::EffectFailed);
+    // `fetch` waits for its own slice.
+    assert!(matches!(
+        perform(&reader, "fetch", "https://example.com")
+            .expect_err("not yet")
+            .error,
+        Error::EffectUnavailable { .. }
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn ac_run_31_a_fifo_in_the_grant_is_vl0608_without_blocking() {
+    let dir = tree("fifo", &[("data/a.txt", b"a")]);
+    let made = std::process::Command::new("mkfifo")
+        .arg(dir.join("data/pipe"))
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success());
+    let reader = handler(&dir, "[effects]\nread = [\"data\"]\n");
+    let fifo = perform(&reader, "read_text", "data/pipe").expect_err("not a regular file");
+    assert_eq!(fifo.code(), Code::EffectFailed);
+    assert!(
+        fifo.diagnostic("G", velme_diagnostics::Span::default())
+            .message
+            .contains("isn't a regular file")
+    );
+    assert_eq!(
+        perform(&reader, "list_files", "data").expect("listed"),
+        texts(&["data/a.txt"])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ac_sec_11_read_links_are_followed_only_by_the_option_and_only_into_read_grants() {
+    use std::os::unix::fs::symlink;
+    let dir = tree(
+        "read_links",
+        &[("data/a.txt", b"a"), ("more/m.txt", b"m"), ("secret/s.txt", b"s")],
+    );
+    symlink(dir.join("secret/s.txt"), dir.join("data/out.txt")).expect("link");
+    symlink(dir.join("more/m.txt"), dir.join("data/in.txt")).expect("link");
+    symlink(dir.join("secret"), dir.join("data/outdir")).expect("link");
+    symlink(dir.join("more"), dir.join("data/indir")).expect("link");
+    let closed = handler(&dir, "[effects]\nread = [\"data\", \"more\"]\n");
+    for path in ["data/out.txt", "data/in.txt", "data/outdir/s.txt", "data/indir/m.txt"] {
+        assert_eq!(
+            failed(perform(&closed, "read_text", path)),
+            Code::EffectOutOfScope,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        perform(&closed, "list_files", "data").expect("listed"),
+        texts(&["data/a.txt"])
+    );
+    let open = handler(
+        &dir,
+        "[effects]\nread = [\"data\", \"more\"]\n[effects.options]\nread_follow_symlinks = true\n",
+    );
+    assert_eq!(
+        perform(&open, "read_text", "data/in.txt").expect("followed"),
+        Value::text("m")
+    );
+    assert_eq!(
+        perform(&open, "read_text", "data/indir/m.txt").expect("followed"),
+        Value::text("m")
+    );
+    assert_eq!(
+        failed(perform(&open, "read_text", "data/out.txt")),
+        Code::EffectOutOfScope
+    );
+    assert_eq!(
+        failed(perform(&open, "read_text", "data/outdir/s.txt")),
+        Code::EffectOutOfScope
+    );
+    assert_eq!(
+        perform(&open, "list_files", "data").expect("listed"),
+        texts(&["data/a.txt", "data/in.txt"])
+    );
+}
+
+/// P4l architect finding F8 (D-200): a relative grant's own components are walked from the project root without
+/// following links, so a committed `data -> outside` is never project data, even with `read_follow_symlinks`.
+#[cfg(unix)]
+#[test]
+fn p4l_arch_f8_a_linked_grant_directory_is_not_project_read() {
+    use std::os::unix::fs::symlink;
+    let outside = tree("linked_grant_outside", &[("s.txt", b"s")]);
+    let dir = tree("linked_grant", &[]);
+    symlink(&outside, dir.join("data")).expect("link");
+    for toml in [
+        "[effects]\nread = [\"data\"]\n",
+        "[effects]\nread = [\"data\"]\n[effects.options]\nread_follow_symlinks = true\n",
+    ] {
+        let reader = handler(&dir, toml);
+        assert_eq!(
+            failed(perform(&reader, "read_text", "data/s.txt")),
+            Code::EffectOutOfScope,
+            "{toml}"
+        );
+        assert_eq!(
+            failed(perform(&reader, "list_files", "data")),
+            Code::EffectOutOfScope,
+            "{toml}"
+        );
+    }
+}
+
+// ---- writing (`runtime/30` R-RUN-33, R-RUN-34) ----
+
+const WRITE: &str = "[effects]\nwrite = [\"out\"]\nread = [\"out\"]\n";
+
+/// The file at `path` under `dir`, if there is one.
+fn content(dir: &Path, path: &str) -> Option<String> {
+    std::fs::read_to_string(dir.join(path)).ok()
+}
+
+/// The names in `dir/out`, temporary files included.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("out"))
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn ac_run_32_staged_files_are_saved_after_the_run_in_staging_order() {
+    let mut saved = None;
+    for jobs in [1, 8] {
+        let (dir, program) = fixture(&format!("commit_{jobs}"));
+        std::fs::create_dir_all(dir.join("out")).expect("out");
+        std::fs::write(dir.join("out/a.txt"), "old").expect("an existing file");
+        let options = effects(&dir, WRITE).with_jobs(jobs);
+        let done = run(&dir, &program, "Commit", vec![Value::text("new")], options);
+        // A read in the same run never sees its writes: they are committed only once the whole run succeeded.
+        assert_eq!(done.result().expect("ok"), Value::text("old"));
+        assert_eq!(
+            content(&dir, "out/a.txt").as_deref(),
+            Some("new"),
+            "an existing file is replaced"
+        );
+        assert_eq!(
+            content(&dir, "out/new/b.txt").as_deref(),
+            Some("new"),
+            "a missing directory is made"
+        );
+        assert_eq!(names(&dir), ["a.txt", "new"], "no temporary file is left");
+        // The output's type order, not path order.
+        assert_eq!(done.saved, ["out/new/b.txt", "out/a.txt"]);
+        match &saved {
+            Some(saved) => assert_eq!(&done.saved, saved),
+            None => saved = Some(done.saved.clone()),
+        }
+    }
+}
+
+#[test]
+fn ac_run_32_a_run_whose_later_sibling_fails_writes_nothing() {
+    let (dir, program) = fixture("doomed");
+    let failed = run(&dir, &program, "Doomed", vec![Value::text("new")], effects(&dir, WRITE));
+    assert_eq!(code(&failed), Code::ArithmeticError);
+    assert!(failed.saved.is_empty());
+    assert!(!dir.join("out").exists(), "nothing written, no directory made");
+}
+
+#[cfg(unix)]
+#[test]
+fn ac_run_32_a_link_at_a_staged_path_is_refused_at_commit_and_nothing_is_written() {
+    use std::os::unix::fs::symlink;
+    let (dir, program) = fixture("commit_link");
+    let outside = tree("commit_link_outside", &[("target.txt", b"keep")]);
+    std::fs::create_dir_all(dir.join("out")).expect("out");
+    symlink(outside.join("target.txt"), dir.join("out/a.txt")).expect("link");
+    let refused = run(
+        &dir,
+        &program,
+        "SaveTwo",
+        vec![Value::text("new")],
+        effects(&dir, WRITE),
+    );
+    let errors = refused.result().expect_err("refused at commit");
+    assert_eq!(errors[0].code, Code::EffectOutOfScope);
+    assert_eq!(
+        errors[0].message,
+        "`SaveTwo` tried to save `out/a.txt`, which this project doesn't allow: it goes through a symbolic link, and \
+         `write_follow_symlinks` is off."
+    );
+    assert!(refused.saved.is_empty());
+    assert_eq!(content(&outside, "target.txt").as_deref(), Some("keep"));
+    assert_eq!(names(&dir), ["a.txt"], "out/new and every temporary file are removed");
+    assert!(
+        std::fs::symlink_metadata(dir.join("out/a.txt"))
+            .expect("still there")
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn ac_run_33_same_text_twice_is_saved_once_and_different_texts_conflict() {
+    let (dir, program) = fixture("conflict");
+    let same = run(
+        &dir,
+        &program,
+        "Twice",
+        vec![Value::text("x"), Value::text("x")],
+        effects(&dir, WRITE),
+    );
+    assert!(same.result().is_ok());
+    assert_eq!(same.saved, ["out/d.txt"]);
+    assert_eq!(content(&dir, "out/d.txt").as_deref(), Some("x"));
+    std::fs::remove_dir_all(dir.join("out")).expect("cleared");
+    let different = run(
+        &dir,
+        &program,
+        "Twice",
+        vec![Value::text("x"), Value::text("y")],
+        effects(&dir, WRITE),
+    );
+    let errors = different.result().expect_err("a conflict");
+    assert_eq!(errors[0].code, Code::WriteConflict);
+    assert_eq!(
+        errors[0].message,
+        "Different texts were saved to `out/d.txt`, so nothing was saved."
+    );
+    assert!(different.saved.is_empty());
+    assert!(!dir.join("out").exists());
+}
+
+#[test]
+fn ac_run_34_staging_past_the_write_limits_is_vl0611_and_writes_nothing() {
+    let (dir, program) = fixture("write_limits");
+    for (limits, key) in [
+        ("write_max_files = 1", "write_max_files"),
+        ("write_max_bytes = \"5 B\"", "write_max_bytes"),
+    ] {
+        let toml = format!("{WRITE}[effects.limits]\n{limits}\n");
+        let stopped = run(
+            &dir,
+            &program,
+            "SaveTwo",
+            vec![Value::text("abc")],
+            effects(&dir, &toml),
+        );
+        assert_eq!(code(&stopped), Code::RunLimitExceeded, "{key}");
+        assert_eq!(stopped.stopped_by.as_ref().map(|s| s.0.as_str()), Some(key));
+        assert!(stopped.saved.is_empty());
+        assert!(!dir.join("out").exists(), "{key}");
+    }
+    // Two files of 3 bytes fit 2 files and 6 bytes exactly.
+    let toml = format!("{WRITE}[effects.limits]\nwrite_max_files = 2\nwrite_max_bytes = \"6 B\"\n");
+    assert!(
+        run(
+            &dir,
+            &program,
+            "SaveTwo",
+            vec![Value::text("abc")],
+            effects(&dir, &toml)
+        )
+        .result()
+        .is_ok()
+    );
+}
+
+#[test]
+fn ac_sec_10_protected_and_escaping_write_paths_are_refused_at_staging() {
+    let (dir, program) = fixture("write_scope");
+    let protected =
+        "a goal can never save Velme's own files (`velme.toml`, `velme.lock`, `.velme/` or a `*.velme` file)";
+    let outside = "it isn't inside a directory granted to `write` in `velme.toml`";
+    for (path, reason) in [
+        ("out/velme.toml", protected),
+        ("out/VELME.LOCK", protected),
+        ("out/VELME.LOC\u{212a}", protected),
+        ("out/.Velme/x", protected),
+        ("out/a.VeLmE", protected),
+        ("out/../x.txt", "a path can't contain `..`"),
+        ("other/x.txt", outside),
+        ("/tmp/x.txt", outside),
+        ("out", outside),
+        ("velme.toml", protected),
+        (
+            "out/CON.txt",
+            "a name ending in a dot or a space, or a device name such as `CON` or `NUL`, means something else on Windows",
+        ),
+        (
+            "out/a\u{1b}.txt",
+            "a path can't contain `\\`, `:`, `<`, `>`, `\"`, `|`, `?`, `*`, or control or invisible formatting characters",
+        ),
+    ] {
+        let refused = run(
+            &dir,
+            &program,
+            "SavePath",
+            vec![Value::text(path)],
+            effects(&dir, WRITE),
+        );
+        let errors = refused.result().expect_err("refused");
+        assert_eq!(errors[0].code, Code::EffectOutOfScope, "{path}");
+        assert_eq!(
+            errors[0].message,
+            format!("`SavePath` tried to save `{path}`, which this project doesn't allow: {reason}.")
+        );
+    }
+    assert!(!dir.join("out").exists());
+    assert!(!dir.join("other").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn ac_sec_11_write_links_are_followed_only_by_the_option_and_only_into_write_grants() {
+    use std::os::unix::fs::symlink;
+    let (dir, program) = fixture("write_links");
+    let outside = tree("write_links_outside", &[]);
+    std::fs::create_dir_all(dir.join("out")).expect("out");
+    std::fs::create_dir_all(dir.join("more")).expect("more");
+    symlink(&outside, dir.join("out/away")).expect("link");
+    symlink(dir.join("more"), dir.join("out/near")).expect("link");
+    let closed = "[effects]\nwrite = [\"out\", \"more\"]\n";
+    let open = "[effects]\nwrite = [\"out\", \"more\"]\n[effects.options]\nwrite_follow_symlinks = true\n";
+    for (toml, path, written) in [
+        (closed, "out/away/x.txt", None),
+        (closed, "out/near/x.txt", None),
+        (open, "out/away/x.txt", None),
+        (open, "out/near/x.txt", Some("more/x.txt")),
+    ] {
+        let done = run(&dir, &program, "SavePath", vec![Value::text(path)], effects(&dir, toml));
+        match written {
+            Some(written) => {
+                assert!(done.result().is_ok(), "{path}: {:?}", done.result());
+                assert_eq!(done.saved, [path]);
+                assert_eq!(content(&dir, written).as_deref(), Some("x"));
+            }
+            None => {
+                assert_eq!(code(&done), Code::EffectOutOfScope, "{toml} {path}");
+                assert!(done.saved.is_empty());
+            }
+        }
+    }
+    assert!(
+        std::fs::read_dir(&outside).expect("outside").next().is_none(),
+        "nothing written outside"
+    );
+    // A linked grant directory is never followed from the project root (D-200).
+    let linked = tree("write_linked_grant", &[]);
+    let (dir, program) = fixture("write_linked_grant_project");
+    symlink(&linked, dir.join("out")).expect("link");
+    for toml in [
+        WRITE,
+        &format!("{WRITE}[effects.options]\nwrite_follow_symlinks = true\n"),
+    ] {
+        let done = run(
+            &dir,
+            &program,
+            "SavePath",
+            vec![Value::text("out/x.txt")],
+            effects(&dir, toml),
+        );
+        assert_eq!(code(&done), Code::EffectOutOfScope, "{toml}");
+    }
+    assert!(std::fs::read_dir(&linked).expect("linked").next().is_none());
+}
+
+/// Without a `write` grant (`velme build` and `velme test`), nothing is staged or saved.
+#[test]
+fn without_a_write_grant_nothing_is_staged() {
+    let (dir, program) = fixture("no_writes");
+    let done = run(&dir, &program, "SaveTwo", vec![Value::text("x")], Options::default());
+    assert!(done.result().is_ok());
+    assert!(done.staged.is_empty() && done.saved.is_empty());
+    assert!(!dir.join("out").exists());
+}
+
+/// R-SEC-14: an absolute grant is reached by absolute paths only, and a relative path never by an absolute grant.
+#[test]
+fn ac_sec_10_an_absolute_grant_takes_absolute_paths_inside_it() {
+    let outside = tree("absolute_outside", &[("s.txt", b"s")]);
+    let dir = tree("absolute", &[("s.txt", b"project")]);
+    let root = outside.to_str().expect("UTF-8");
+    let reader = handler(&dir, &format!("[effects]\nread = [{root:?}]\n"));
+    assert_eq!(
+        perform(&reader, "read_text", &format!("{root}/s.txt")).expect("read"),
+        Value::text("s")
+    );
+    assert_eq!(
+        perform(&reader, "list_files", root).expect("listed"),
+        texts(&[&format!("{root}/s.txt")])
+    );
+    assert_eq!(failed(perform(&reader, "read_text", "s.txt")), Code::EffectOutOfScope);
+    assert_eq!(
+        failed(perform(&reader, "read_text", &format!("{root}/../s.txt"))),
+        Code::EffectOutOfScope
+    );
+    assert_eq!(
+        failed(perform(&reader, "read_text", &format!("{root}x/s.txt"))),
+        Code::EffectOutOfScope
+    );
+}

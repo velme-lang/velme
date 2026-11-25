@@ -240,6 +240,9 @@ impl<'p> GoalChecks<'p> {
                     | Error::TooDeep { .. }
                     | Error::ScratchFull { .. }
                     | Error::EffectUnavailable { .. }
+                    | Error::EffectFailed(_)
+                    | Error::EffectOutOfScope(_)
+                    | Error::RunStopped
                     | Error::Builtin(velme_builtins::Error::ListTooLong { .. }) => {
                         return Err(failure.diagnostic(&self.goal.name, check.span));
                     }
@@ -683,6 +686,9 @@ fn cause_text(cause: &Failure) -> String {
         Error::Builtin(velme_builtins::Error::Arithmetic { op }) => format!("it tried to {op}, which has no answer"),
         Error::Builtin(_)
         | Error::EffectUnavailable { .. }
+        | Error::EffectFailed(_)
+        | Error::EffectOutOfScope(_)
+        | Error::RunStopped
         | Error::OutOfFuel { .. }
         | Error::OutOfMemory { .. }
         | Error::Interrupted

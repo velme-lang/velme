@@ -93,13 +93,16 @@ codes! {
     CallLimitExceeded = "VL0605", Error;
     SizeLimitExceeded = "VL0606", Error;
     InternalError = "VL0607", Error;
+    EffectFailed = "VL0608", Error;
     NestingTooDeep = "VL0610", Error;
     RunLimitExceeded = "VL0611", Error;
+    WriteConflict = "VL0612", Error;
     ArtifactUnavailable = "VL0701", Error;
     LockStale = "VL0702", Error;
     ArtifactCorrupt = "VL0703", Error;
     CapabilityDenied = "VL0801", Error;
     EffectNotAllowed = "VL0802", Error;
+    EffectOutOfScope = "VL0803", Error;
     FileError = "VL0901", Error;
     InvalidInput = "VL0902", Error;
     GoalNotFound = "VL0903", Error;

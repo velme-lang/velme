@@ -74,9 +74,11 @@ JSON array from the run's root goal (`[]` for the root): each step is a binding 
 index as a number after it, e.g. `["reports", 2, "weather"]`; a gate arm adds no step, since only one arm runs and binding
 names are otherwise unique in the goal (`language/12` R-GOAL-10, R-GOAL-28, `VL0306`). The **ordinal** `k` counts every effect operation of one invocation from 0, a failing
 one included. The same `P` and `k` key records and `effect` events; stubs answer by operation and arguments instead
-(`language/12` R-GOAL-31). `now_ms()` is read once per run, and every call in the run returns that value.
+(`language/12` R-GOAL-31). `now_ms()` is read once per run, when execution starts (after any `--build`), and every
+call in the run returns that value.
 `fresh_seed()` is the first 8 bytes of the BLAKE3 of the canonical `{"n": k, "path": P, "run_seed": S}`, read as a
-little-endian u64 and shifted right by 1, `S` being the run seed (`--seed N` or the operating system's RNG, and recorded), so
+little-endian u64 and shifted right by 1, `S` being the run seed (`--seed N` or the operating system's RNG masked to
+53 bits, so in [0, 2⁵³), and recorded, D-201), so
 concurrent goals get distinct seeds and no result depends on scheduling (INV-3). `random` stays a pure builtin of its
 arguments (D-22).
 **R-RUN-25** Validated IR never fails for lack of stack, on any backend: its nesting is bounded, statically for the
@@ -231,7 +233,9 @@ statically typed inter-goal arguments; every producer's output is checked as abo
 
 A goal's effects, their operations and results are `language/12` R-GOAL-24–26 and `language/14`'s catalog; grants,
 the fixed floor and approval are `tooling/41` R-SEC-14–15. This section is what the runtime does with them. A path or
-host outside the grant, or refused by the floor, is `VL0803`, which depends only on the arguments.
+host outside the grant, or refused by the floor, is `VL0803`. A refusal from the path's text alone depends only on the
+arguments; one found while walking (a link, a file identity) depends on the file system and is recorded as the
+operation's failure (R-RUN-37, D-201).
 
 **R-RUN-32** Fetch retries and fetch time (D-176). A request is retried at most `fetch_retries` times (R-RUN-31), and
 only after a timeout, a connection reset, a DNS failure, or a final status of 429, 502, 503 or 504; no other 4xx
@@ -246,7 +250,10 @@ stop and the requests fail with `VL0609` naming `fetch_max_wait`. That failure d
 like an effect failure and is not a monotone verdict (R-RUN-31). Reads open regular files only, so their wait is
 bounded by `read_max_ops` × `read_max_bytes`; a FIFO, device or socket is `VL0608`. A file past `read_max_bytes` is
 `VL0608` too, its reason naming `read_max_bytes` with help to raise it, like a body past `fetch_max_bytes` (D-177); it
-is an effect result and is recorded as one.
+is an effect result and is recorded as one. `list_files` (D-201) charges the bytes of every name it scans to
+`read_max_bytes`, whatever order the directory gives them in, and is `VL0608` past it; it keeps at most
+`max_list_size` + 1 names, so more than `max_list_size` is `VL0606`; it leaves out every name `read_text` would refuse
+(R-SEC-14's characters and Windows names), so each path it lists can be read; a name that isn't UTF-8 is `VL0608`.
 
 **R-RUN-33** Staging writes (`language/11` R-TYP-34, D-174). A goal declaring `write` saves files only by returning
 `OutputFile` values. When such a goal succeeds (output membership and checks pass), its output is walked in type
@@ -260,13 +267,23 @@ index ascending, depth-first), then each output's type-order walk.
 order and in two phases. First, every file is written to a temporary file in its target directory, creating missing
 directories inside the grant, with each path checked again against the grant and the floor, no link followed unless
 `write_follow_symlinks` says so (`tooling/41` R-SEC-14, T-17). Commit walks each path from the grant root by
-directory handle, never following a link unless `write_follow_symlinks` allows it (`openat` with `O_NOFOLLOW`,
-directories it creates included), and writes and renames within that handle, so the path checked is the path
-written. A path refused there is `VL0803` and a failed temporary
-write `VL0608`, each naming the path; either way every temporary is removed and nothing is written. Then all are renamed into place, replacing existing files. A
-rename failing part-way (rare) is `VL0608` naming the path, the files already saved being listed in `saved` and in a
-note. Identical duplicates (same path, same text) collapse into the first in staging order; two different texts for
-one path is `VL0612`, and nothing is written. A run that fails writes nothing. Reads never see this run's writes, so effectful goals stay free to run concurrently. Text only, and no
+directory handle, never following a link unless `write_follow_symlinks` allows it (`cap-std` handles with no-follow
+opens on every platform, directories it creates included, D-201), and writes and renames within that handle, so the
+path checked is the path written. A relative grant's own missing directories are created; a missing absolute grant
+directory is `VL0608` and is not created. A temporary file has a fixed-length name (`.velme-` and 24 hex digits,
+`.tmp`), so a final name that fits never makes it too long; one replacing a file is created owner-only and then given
+the replaced file's permission bits, less setuid, setgid and sticky, before the rename, and a new file gets the default
+mode less the umask. Off Unix the only such bit is read-only: a replaced read-only file is made writable just before
+its rename and the new file read-only just after, so the replacement succeeds as on Unix. A path refused there is `VL0803` and a failed temporary write `VL0608`, each naming the path;
+either way every temporary file and every directory the commit created is removed, and nothing is written. Then all
+are renamed into place, replacing existing files. A rename failing part-way (rare) is `VL0608` naming the path, the
+files already saved being listed in `saved` and in a note; the remaining temporary files are removed, and so are the
+directories the commit created that are left empty. Before the commit, in one pass over the staging order: identical
+duplicates (same path, same text) collapse into the first; two different texts for one path, or two spellings of one
+path equal under R-SEC-14's folding whatever their texts, are `VL0612`, on every platform, and nothing is written
+(D-201). At commit, two paths that reach one file by another route (an absolute spelling of a project path, a
+followed link), compared by the directory's identity and the folded final name, are one file: equal texts are written
+once and listed once, at the first path; different texts are `VL0612` naming both paths, and nothing is written. A run that fails writes nothing. Reads never see this run's writes, so effectful goals stay free to run concurrently. Text only, and no
 append mode. Each saved file is listed in the run's output (`Saved out/paris.txt`; `--json` `results[].saved`,
 `tooling/40` R-CLI-27).
 
@@ -467,10 +484,10 @@ A trace is a tree of events, ordered by **source order**, never by completion ti
 
 **R-RUN-19** Trace JSON is versioned and additive-only; `velme trace --json` emits it; `velme run` renders the human
 view on failure (layout: each call with ✓/✗ and value, then the failed check with expected vs received). A `goal`
-event's `gates[]` and `effects[]`, a call's `index` and the `trace` object's `stopped` and `stopped_by` are 0.3's additions, all
+event's `gates[]` and `effects[]`, a call's `index` and the `trace` object's `stopped`, `stopped_by` and `run_seed` are 0.3's additions, all
 optional, so the `velme-cli/1` envelope and trace `version` 1 still hold (D-111, D-189). `docs/schemas/velme-cli-1.schema.json`
 documents each as an optional member (`stopped` as `{"const": true}`, like `truncated`), added by the slice that
-emits it: P4c `gates[]`, P4d `index`, `stopped` and `stopped_by`, P4m `results[].saved` and P4q `effects[]`. After a
+emits it: P4c `gates[]`, P4d `index`, `stopped` and `stopped_by`, P4m `results[].saved` and the `trace` object's `run_seed` (when a goal of the run declares `random`, §2.1 of `tooling/40`), and P4q `effects[]`. After a
 run-wide cap (R-RUN-31) the trace holds only the root event, and the `trace` object is marked `"stopped": true`;
 `truncated` keeps its meaning, a value slot whose value is left out because it passed a size cap (R-RUN-20), never a
 stopped run.

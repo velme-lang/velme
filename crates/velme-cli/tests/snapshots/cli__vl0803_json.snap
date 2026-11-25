@@ -1,0 +1,33 @@
+---
+source: crates/velme-cli/tests/cli.rs
+expression: json
+---
+{
+  "diagnostics": [],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [
+    {
+      "diagnostics": [
+        {
+          "code": "VL0803",
+          "file": "effects.velme",
+          "help": "Name it from the project root, or from inside an absolute grant, without `..`.",
+          "labels": [],
+          "message": "`Peek` tried to read `data/../velme.toml`, which this project doesn't allow: a path can't contain `..`.",
+          "notes": [],
+          "severity": "error",
+          "span": {
+            "column": 1,
+            "end": 428,
+            "line": 19,
+            "start": 354
+          }
+        }
+      ],
+      "goal": "Peek",
+      "status": "failed"
+    }
+  ],
+  "status": "failed"
+}

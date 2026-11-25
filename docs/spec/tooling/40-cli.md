@@ -79,7 +79,7 @@ spelling suggestion.
 | `--backend interp\|wasm\|auto` | `interp` on every platform for v0.1: none passed D-134's flip test at M8e, since `velme test` under `auto` is still slower than the interpreter on small programs (D-122, D-134) | execution backend for leaf goal bodies in `run`/`test`/`trace` (`runtime/31` R-SBX-02, R-SBX-17); output is byte-identical (INV-3), apart from the always-printed note of a leaf `auto` ran on the interpreter because of a bug in Velme (D-123), which `--json` puts in `notices[]` (D-136); a flag only, with no `velme.toml` key; any other value is `VL0902` (R-CLI-21, D-117). A run on which a backstop fired (R-SBX-12) is a bug in Velme and is outside this rule; its note is given as R-SBX-12 says. On a run with neither kind of bug, `notices[]` is byte-identical across backends. |
 | `--config PATH` | nearest `velme.toml` upward from `FILE` | alternative project config: it supplies settings only and does not move the project root (R-CLI-25) |
 | `--allow-effects` | off | `run`/`trace`: approve the project's effect grant, limits and options for this run only, without recording it; with `--replay`, only together with `--live` (R-CLI-31, 0.3) |
-| `--seed N` | the operating system's RNG | `run`/`trace`: the run seed from which `fresh_seed()` derives its results (`random`, D-173); recorded in the trace and in a `--record` file; not with `--replay`, whose record supplies the seed (0.3) |
+| `--seed N` | the operating system's RNG, masked to 53 bits | `run`/`trace`: the run seed from which `fresh_seed()` derives its results (`random`, D-173), a whole number from 0 to 2⁵³ − 1 (9 007 199 254 740 991), else `VL0902` (D-201); taken, like the clock, when execution starts, after any `--build`; recorded in the trace and in a `--record` file; not with `--replay`, whose record supplies the seed (0.3) |
 | `--record RUN.json` | off | `run`/`trace`: write the run's record, `velme-run/1`; not with `--replay`, which writes nothing (R-CLI-32, 0.3) |
 | `--replay RUN.json` | off | `run`: re-execute a recorded run with its recorded effect results (R-CLI-33, 0.3) |
 | `--live` | off | only with `--replay`: perform the reads and fetches again and require the recorded digests (R-CLI-34, 0.3) |
@@ -168,11 +168,14 @@ optional `index` for a `for` iteration (0.3). A binding of a gate arm not taken 
 an entry is told apart by its position and `goal` (D-192). After a run stopped by a whole-run cap
 (`VL0611`), `calls[]` is omitted, since which calls ran depends on timing (`runtime/30` R-RUN-31). Child results
 and traces are not repeated there; the human output lists the same calls (§3.3). From 0.3, a successful run whose
-goal declares `write` lists each file it saved, `Saved out/paris.txt`, in human output, and `--json` adds them as
-`results[].saved`, an addition within `velme-cli/1` (D-174), both in canonical staging order (`runtime/30` R-RUN-33),
-never completion order; a run that fails saves nothing and lists nothing. The schema documents each 0.3 addition
+goal declares `write` lists each file it saved, `Saved out/paris.txt`, in human output (kept under `-q`, like the
+result), and `--json` adds them as `results[].saved`, an array of `{"path": …}` objects, an addition within
+`velme-cli/1` (D-174, D-201), both in canonical staging order (`runtime/30` R-RUN-33), never completion order; a run
+that fails saves nothing and lists nothing, except after a rename failed part-way, when the files already renamed are
+listed on the failed result (`runtime/30` R-RUN-34). A failed run of a goal declaring `random` adds the line
+`run seed N (rerun with --seed N)` to stderr after its diagnostics, `-q` or not (D-201). The schema documents each 0.3 addition
 as an optional member, added by the slice that emits it: `index` (P4d), `results[].saved` (P4m), and the trace's
-`gates[]` (P4c), `stopped` and `stopped_by` (P4d) and `effects[]` (P4q) (`runtime/30` R-RUN-19). The enum values (`goalStatus`, `severity`, `kind`, the trace `version`) are closed within `velme-cli/1`: a new value needs
+`gates[]` (P4c), `stopped` and `stopped_by` (P4d), `run_seed` (P4m, present when the run's goal declares `random`, which by `VL0309` it does whenever a goal it calls does, and below 2⁵³, D-201) and `effects[]` (P4q) (`runtime/30` R-RUN-19). The enum values (`goalStatus`, `severity`, `kind`, the trace `version`) are closed within `velme-cli/1`: a new value needs
 `velme-cli/2` (D-111). A diagnostic with no place in a source file carries in `file` the file it is about (`velme.toml`,
 the user config path, `velme.lock`, or the empty string when there is none) and the span `0,0,1,1`, documented in the
 schema as "no place" (D-111). Human output names the same file, or has no file header when there is none. Changes within `velme-cli/1` are additive only, as `runtime/30` R-RUN-19 already requires for the

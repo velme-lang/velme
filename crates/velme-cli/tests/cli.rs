@@ -1591,7 +1591,7 @@ fn ac_cli_31_bad_effect_limits_exit_64_with_unit_help() {
 }
 
 #[test]
-fn real_effect_operation_reports_unavailable() {
+fn the_real_clock_reads_the_time_since_the_epoch() {
     let dir = effect_project("effect_operation", "clock", "[effects]\nclock = true\n");
     let source = "language: velme/0.3\n\ngoal Now() -> Number:\n    effects clock\n    plan: \"Read the clock.\"\n";
     fs::write(dir.join("now.velme"), source).expect("source");
@@ -1599,9 +1599,21 @@ fn real_effect_operation_reports_unavailable() {
         "types":{}, "domains":{}, "inputs":[], "output":{"t":"Number"},
         "body":{"kind":"effect", "op":"now_ms", "args":[]}});
     install(&dir, "now.velme", &program(source), &ir.to_string());
-    let run = velme(&dir, &["run", "now.velme", "--goal", "Now"]);
-    assert_eq!(run.code, 70, "{}", run.stderr);
-    assert!(run.stderr.contains("now_ms") && run.stderr.contains("not available until a later slice"));
+    let millis = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_millis()
+    };
+    let before = millis();
+    let run = velme(&dir, &["run", "now.velme", "--goal", "Now", "--json"]);
+    let after = millis();
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    let now = parsed(&run)["results"][0]["result"].as_u64().expect("a whole number");
+    assert!(
+        (before..=after).contains(&u128::from(now)),
+        "{before} <= {now} <= {after}"
+    );
 }
 
 #[cfg(unix)]
@@ -1657,4 +1669,338 @@ fn p4l_arch_f10_non_utf8_current_project_root_is_refused() {
     assert_eq!(run.code, 64);
     assert!(run.stderr.contains("not UTF-8"), "{}", run.stderr);
     assert!(!invalid.join("no-home/velme/approvals.toml").exists());
+}
+
+/// Goals with local effects (`runtime/30` R-RUN-05, R-RUN-32–34): random seeds, files saved and refused, a missing
+/// directory listed and a path escaping the grant.
+const LOCAL_EFFECTS: &str = "language: velme/0.3
+
+goal Roll() -> List<Number>:
+    effects random
+    plan: \"Two seeds.\"
+
+goal Save(t: Text) -> List<OutputFile>:
+    effects write
+    plan: \"Save t twice.\"
+
+goal Clash() -> List<OutputFile>:
+    effects write
+    plan: \"Save two texts to one path.\"
+
+goal Scan() -> List<Text>:
+    effects read
+    plan: \"List a missing directory.\"
+
+goal Peek() -> Text?:
+    effects read
+    plan: \"Read outside the grant.\"
+
+goal ReadTwice() -> List<Text?>:
+    effects read
+    plan: \"Read two files.\"
+
+goal Unlucky() -> Number:
+    effects random
+    plan: \"Divide a seed by zero.\"
+";
+
+/// A project in a fresh directory for `test` holding [`LOCAL_EFFECTS`], with hand-written IR for each goal and a grant
+/// of `random`, `read` of `data` and `write` of `out`.
+fn local_effects(test: &str) -> PathBuf {
+    let dir = copy("add", test);
+    fs::write(dir.join("effects.velme"), LOCAL_EFFECTS).expect("source");
+    fs::write(
+        dir.join("velme.toml"),
+        "[effects]\nrandom = true\nread = [\"data\"]\nwrite = [\"out\"]\n",
+    )
+    .expect("config");
+    let text = serde_json::json!({"t": "Text"});
+    let file = serde_json::json!({"t": "Record", "name": "OutputFile"});
+    let literal = |value: &str| serde_json::json!({"kind": "literal", "type": text, "value": value});
+    let saved = |path: &str, body: serde_json::Value| serde_json::json!({"kind": "record", "type": "OutputFile", "fields": {"path": literal(path), "text": body}});
+    let effect = |op: &str, args: Vec<serde_json::Value>| serde_json::json!({"kind": "effect", "op": op, "args": args});
+    let files = serde_json::json!({"OutputFile": {"fields": [["path", text], ["text", text]]}});
+    let numbers = serde_json::json!({"t": "List", "of": {"t": "Number"}});
+    let file_list = serde_json::json!({"t": "List", "of": file});
+    let input = serde_json::json!({"kind": "input", "name": "t"});
+    let goals = [
+        (
+            "Roll",
+            "random",
+            serde_json::json!({}),
+            serde_json::json!([]),
+            numbers.clone(),
+            serde_json::json!({"kind": "list", "of": {"t": "Number"},
+                "items": [effect("fresh_seed", vec![]), effect("fresh_seed", vec![])]}),
+        ),
+        (
+            "Save",
+            "write",
+            files.clone(),
+            serde_json::json!([["t", text]]),
+            file_list.clone(),
+            serde_json::json!({"kind": "list", "of": file,
+                "items": [saved("out/b.txt", input.clone()), saved("out/sub/a.txt", input)]}),
+        ),
+        (
+            "Clash",
+            "write",
+            files,
+            serde_json::json!([]),
+            file_list,
+            serde_json::json!({"kind": "list", "of": file,
+                "items": [saved("out/c.txt", literal("x")), saved("out/c.txt", literal("y"))]}),
+        ),
+        (
+            "Scan",
+            "read",
+            serde_json::json!({}),
+            serde_json::json!([]),
+            serde_json::json!({"t": "List", "of": text}),
+            effect("list_files", vec![literal("data/missing")]),
+        ),
+        (
+            "ReadTwice",
+            "read",
+            serde_json::json!({}),
+            serde_json::json!([]),
+            serde_json::json!({"t": "List", "of": {"t": "Optional", "of": text}}),
+            serde_json::json!({"kind": "list", "of": {"t": "Optional", "of": text},
+                "items": [effect("read_text", vec![literal("data/a")]), effect("read_text", vec![literal("data/b")])]}),
+        ),
+        (
+            "Peek",
+            "read",
+            serde_json::json!({}),
+            serde_json::json!([]),
+            serde_json::json!({"t": "Optional", "of": text}),
+            effect("read_text", vec![literal("data/../velme.toml")]),
+        ),
+        (
+            "Unlucky",
+            "random",
+            serde_json::json!({}),
+            serde_json::json!([]),
+            serde_json::json!({"t": "Number"}),
+            serde_json::json!({"kind": "binary", "op": "div", "left": effect("fresh_seed", vec![]),
+                "right": {"kind": "literal", "type": {"t": "Number"}, "value": 0}}),
+        ),
+    ];
+    let program = program(LOCAL_EFFECTS);
+    for (goal, capability, types, inputs, output, body) in goals {
+        let ir = serde_json::json!({"ir_version": "0.3", "builtins_version": "0.3", "goal": goal,
+            "effects": [capability], "types": types, "domains": {}, "inputs": inputs, "output": output, "body": body});
+        install(&dir, "effects.velme", &program, &ir.to_string());
+    }
+    dir
+}
+
+/// A trace without its timing fields.
+fn untimed(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .filter(|(k, _)| !k.ends_with("_us"))
+                .map(|(k, v)| (k.clone(), untimed(v)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(untimed).collect()),
+        other => other.clone(),
+    }
+}
+
+#[test]
+fn ac_cli_37_one_seed_gives_the_same_seeds_result_and_trace() {
+    let dir = local_effects("effects_seed");
+    let trace = |seed: &str| {
+        let run = velme(
+            &dir,
+            &["trace", "effects.velme", "--goal", "Roll", "--seed", seed, "--json"],
+        );
+        assert_eq!(run.code, 0, "{}", run.stdout);
+        parsed(&run)["results"][0].clone()
+    };
+    let (first, second) = (trace("7"), trace("7"));
+    assert_eq!(untimed(&first), untimed(&second));
+    assert_eq!(first["trace"]["run_seed"], 7);
+    let seeds = first["result"].as_array().expect("two seeds");
+    assert_eq!(seeds.len(), 2);
+    assert_ne!(seeds[0], seeds[1]);
+    assert_ne!(first["result"], trace("8")["result"]);
+    // Without `--seed`, the operating system's RNG seeds the run, and the trace records it.
+    let unseeded = trace("0");
+    assert_eq!(unseeded["trace"]["run_seed"], 0);
+    // F6: the seed is below 2⁵³, so every JSON reader keeps it exactly; `parsed` checks the schema's maximum.
+    for _ in 0..8 {
+        let random = velme(&dir, &["trace", "effects.velme", "--goal", "Roll", "--json"]);
+        let seed = parsed(&random)["results"][0]["trace"]["run_seed"]
+            .as_u64()
+            .expect("a seed");
+        assert!(seed < 1 << 53, "{seed}");
+    }
+    let past = velme(
+        &dir,
+        &["run", "effects.velme", "--goal", "Roll", "--seed", "9007199254740992"],
+    );
+    assert_eq!(past.code, 64, "{}", past.stderr);
+    assert!(past.stderr.contains("from 0 to 9007199254740991"), "{}", past.stderr);
+}
+
+/// F12: a failed run of a goal declaring `random` names its seed on stderr, beside the failure and under `-q` too, so
+/// it can be run again; a run that didn't fail, or doesn't declare `random`, doesn't.
+#[test]
+fn f12_a_failed_random_run_names_its_seed() {
+    let dir = local_effects("effects_failed_seed");
+    for quiet in [&[][..], &["-q"]] {
+        let args: Vec<&str> = [
+            &[
+                "run",
+                "effects.velme",
+                "--goal",
+                "Unlucky",
+                "--seed",
+                "42",
+                "--allow-effects",
+            ][..],
+            quiet,
+        ]
+        .concat();
+        let failed = velme(&dir, &args);
+        assert_eq!(failed.code, 3, "{}", failed.stderr);
+        assert!(
+            failed.stderr.ends_with("run seed 42 (rerun with `--seed 42`)\n"),
+            "{}",
+            failed.stderr
+        );
+        assert!(!failed.stdout.contains("run seed"), "{}", failed.stdout);
+    }
+    let ok = velme(&dir, &["run", "effects.velme", "--goal", "Roll", "--seed", "42"]);
+    assert!(!ok.stderr.contains("run seed") && !ok.stdout.contains("run seed"));
+    let pure = velme(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--goal",
+            "Peek",
+            "--seed",
+            "42",
+            "--allow-effects",
+        ],
+    );
+    assert_eq!(pure.code, 3, "{}", pure.stderr);
+    assert!(!pure.stderr.contains("run seed"), "{}", pure.stderr);
+}
+
+#[test]
+fn ac_cli_40_a_run_lists_the_files_it_saved_and_a_failed_run_none() {
+    let dir = local_effects("effects_saved");
+    let args = [
+        "run",
+        "effects.velme",
+        "--goal",
+        "Save",
+        "--arg",
+        "t=\"hi\"",
+        "--allow-effects",
+    ];
+    let human = velme(&dir, &args);
+    assert_eq!(human.code, 0, "{}", human.stderr);
+    assert!(
+        human.stdout.contains("Saved out/b.txt\nSaved out/sub/a.txt\n"),
+        "{}",
+        human.stdout
+    );
+    assert_eq!(fs::read_to_string(dir.join("out/sub/a.txt")).expect("saved"), "hi");
+    let json = velme(&dir, &[&args[..], &["--json"]].concat());
+    let envelope = parsed(&json);
+    // F7: each file is an object, so the entry can grow without breaking readers.
+    assert_eq!(
+        envelope["results"][0]["saved"],
+        serde_json::json!([{"path": "out/b.txt"}, {"path": "out/sub/a.txt"}])
+    );
+    // F14, D-201: `-q` keeps the `Saved` lines, which report writes to the user's disk, like the result.
+    let quiet = velme(&dir, &[&args[..], &["-q"]].concat());
+    assert_eq!(
+        quiet.stdout,
+        "Saved out/b.txt\nSaved out/sub/a.txt\n\nResult:\n[\n  {\n    \"path\": \"out/b.txt\",\n    \"text\": \"hi\"\n  },\n  {\n    \"path\": \"out/sub/a.txt\",\n    \"text\": \"hi\"\n  }\n]\n"
+    );
+    // A failed run saves nothing and lists nothing.
+    let clash = ["run", "effects.velme", "--goal", "Clash", "--allow-effects"];
+    let failed = velme(&dir, &clash);
+    assert_eq!(failed.code, 3, "{}", failed.stderr);
+    assert!(!failed.stdout.contains("Saved"));
+    assert!(!dir.join("out/c.txt").exists());
+    let envelope = parsed(&velme(&dir, &[&clash[..], &["--json"]].concat()));
+    assert!(envelope["results"][0].get("saved").is_none());
+}
+
+/// AC-RUN-28 and AC-RUN-34 through the CLI: a run counter of `[effects.limits]` stops the run with `VL0611`, the trace's
+/// `stopped_by` and `-v`'s `run limit:` line naming it, and a stopped run saves nothing.
+#[test]
+fn ac_run_28_ac_run_34_run_counters_are_named_by_stopped_by_and_verbose() {
+    let dir = local_effects("effects_counters");
+    let config = fs::read_to_string(dir.join("velme.toml")).expect("config");
+    for (goal, input, limit, key) in [
+        ("ReadTwice", &[][..], "read_max_ops = 1", "read_max_ops"),
+        (
+            "Save",
+            &["--arg", "t=\"hi\""][..],
+            "write_max_files = 1",
+            "write_max_files",
+        ),
+    ] {
+        fs::write(dir.join("velme.toml"), format!("{config}[effects.limits]\n{limit}\n")).expect("config");
+        let args: Vec<&str> = [
+            &["run", "effects.velme", "--goal", goal][..],
+            input,
+            &["--allow-effects", "-v"],
+        ]
+        .concat();
+        let run = velme(&dir, &args);
+        assert_eq!(run.code, 3, "{}", run.stderr);
+        assert!(run.stderr.contains("[VL0611]"), "{}", run.stderr);
+        assert!(run.stderr.contains(&format!("run limit: {key}\n")), "{}", run.stderr);
+        let trace_args: Vec<&str> = [&["trace"][..], &args[1..args.len() - 1], &["--json"]].concat();
+        let traced = parsed(&velme(&dir, &trace_args));
+        assert_eq!(traced["results"][0]["trace"]["stopped_by"], key);
+        assert!(!dir.join("out").exists());
+    }
+}
+
+/// Runs `goal` of a [`local_effects`] project as is and with `--json`, and snapshots both as `<name>_human` and
+/// `<name>_json`.
+fn local_effect_snapshots(goal: &str, code: &str) -> (String, String) {
+    let dir = local_effects(&format!("effects_{}", code.to_lowercase()));
+    let args = ["run", "effects.velme", "--goal", goal, "--allow-effects"];
+    let human = velme(&dir, &args);
+    assert_eq!(human.code, 3, "{}", human.stderr);
+    assert!(human.stderr.contains(&format!("  [{code}]")), "{}", human.stderr);
+    let json = velme(&dir, &[&args[..], &["--json"]].concat());
+    let envelope = parsed(&json);
+    let pretty = serde_json::to_string_pretty(&envelope).expect("JSON value serializes");
+    assert!(pretty.contains(&format!("\"code\": \"{code}\"")), "{pretty}");
+    (human.stderr, pretty)
+}
+
+#[test]
+fn vl0608_a_missing_directory_listed() {
+    let (human, json) = local_effect_snapshots("Scan", "VL0608");
+    insta::assert_snapshot!("vl0608_human", human);
+    insta::assert_snapshot!("vl0608_json", json);
+}
+
+#[test]
+fn vl0612_two_texts_saved_to_one_path() {
+    let (human, json) = local_effect_snapshots("Clash", "VL0612");
+    insta::assert_snapshot!("vl0612_human", human);
+    insta::assert_snapshot!("vl0612_json", json);
+}
+
+#[test]
+fn vl0803_a_read_outside_the_grant() {
+    let (human, json) = local_effect_snapshots("Peek", "VL0803");
+    insta::assert_snapshot!("vl0803_human", human);
+    insta::assert_snapshot!("vl0803_json", json);
 }

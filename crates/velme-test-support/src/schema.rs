@@ -71,6 +71,16 @@ fn check(root: &Value, schema: &Value, instance: &Value, path: &str, out: &mut V
                     out.push(format!("{path}: should be at least {min}, but is {instance}"));
                 }
             }
+            "maximum" => {
+                let max = rule.as_u64().unwrap_or_default();
+                // A number above `u64` is past any maximum.
+                if instance
+                    .as_u64()
+                    .map_or(instance.is_number() && instance.as_i64().is_none(), |n| n > max)
+                {
+                    out.push(format!("{path}: should be at most {max}, but is {instance}"));
+                }
+            }
             "pattern" => {
                 let pattern = rule.as_str().unwrap_or_default();
                 if instance.as_str().is_some_and(|text| !matches(pattern, text)) {
@@ -207,7 +217,7 @@ mod tests {
             "properties": {
                 "code": {"$ref": "#/$defs/code"},
                 "items": {"type": "array", "items": {"enum": ["a", "b"]}},
-                "n": {"type": "integer", "minimum": 1},
+                "n": {"type": "integer", "minimum": 1, "maximum": 9},
                 "either": {"oneOf": [{"type": "string"}, {"type": "null"}]},
                 "any": {"anyOf": [{"type": "string"}, {}]}
             }
@@ -221,6 +231,10 @@ mod tests {
         );
         let bad = violations(&schema, &json!({"code": "VL01", "items": ["c"], "n": 0, "either": 3}));
         assert_eq!(bad.len(), 4, "{bad:?}");
+        for n in [json!(10), json!(1e30)] {
+            let bad = violations(&schema, &json!({"code": "VL0101", "items": [], "n": n}));
+            assert!(bad.iter().any(|v| v.contains("should be at most 9")), "{bad:?}");
+        }
         assert_eq!(violations(&schema, &json!({"items": []})), ["$: `code` is missing"]);
     }
 }
