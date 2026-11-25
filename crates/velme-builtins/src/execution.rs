@@ -116,6 +116,15 @@ pub enum Error {
         /// The requested operation.
         operation: String,
     },
+    /// `VL0608`: an effect failed for a reason outside the program (`reference/90`, `runtime/30` R-RUN-32). Boxed, like
+    /// [`Error::EffectOutOfScope`], so a failure stays small on the interpreter's stack.
+    EffectFailed(Box<EffectFailure>),
+    /// `VL0803`: an operation's path or host is outside the grant or refused by the fixed floor (`tooling/41` R-SEC-14);
+    /// nothing was read or written. The reason says which rule refused it.
+    EffectOutOfScope(Box<EffectFailure>),
+    /// `VL0611`: the run had already crossed a whole-run cap, or this operation would cross an effect counter, so it was
+    /// not performed (`runtime/30` R-RUN-31). The scheduler reports the run's one `VL0611` in its place.
+    RunStopped,
     /// A built-in or operator had no answer: `VL0602`, `VL0606`, or `VL0607` for IR the validator should have rejected.
     Builtin(crate::Error),
     /// `VL0601`: the invocation needed more than its `max_fuel` (R-RUN-16).
@@ -142,6 +151,53 @@ pub enum Error {
         /// The limit it hit, in bytes.
         max_bytes: u64,
     },
+}
+
+/// What an effect operation was doing: `read`, `list` or `save`, and the path or host it named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectTarget {
+    /// What the goal tried to do.
+    pub action: String,
+    /// The path or host.
+    pub target: String,
+}
+
+/// Why an effect operation failed, "`{goal}` couldn't {action} `{target}`: {reason}." (`reference/90` `VL0608`), or was
+/// refused, "`{goal}` tried to {action} `{target}`, which this project doesn't allow: {reason}." (`VL0803`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectFailure {
+    /// What it tried, on what.
+    pub at: EffectTarget,
+    /// Why it failed, in words.
+    pub reason: String,
+    /// What to do about it, if anything can be.
+    pub help: Option<String>,
+}
+
+impl Error {
+    /// `VL0608` for `action` on `target`, failed because of `reason`.
+    pub fn effect_failed(action: &str, target: &str, reason: &str, help: Option<String>) -> Error {
+        Error::EffectFailed(Box::new(EffectFailure {
+            at: EffectTarget {
+                action: action.to_owned(),
+                target: target.to_owned(),
+            },
+            reason: reason.to_owned(),
+            help,
+        }))
+    }
+
+    /// `VL0803` for `action` on `target`, refused because of `reason`.
+    pub fn out_of_scope(action: &str, target: &str, reason: &str, help: Option<String>) -> Error {
+        Error::EffectOutOfScope(Box::new(EffectFailure {
+            at: EffectTarget {
+                action: action.to_owned(),
+                target: target.to_owned(),
+            },
+            reason: reason.to_owned(),
+            help,
+        }))
+    }
 }
 
 /// The "at item i of a list" notes a failure's diagnostic shows, the innermost ones; one more note counts the lists
@@ -177,6 +233,9 @@ impl Failure {
     pub fn code(&self) -> Code {
         match &self.error {
             Error::EffectUnavailable { .. } => Code::InternalError,
+            Error::EffectFailed(_) => Code::EffectFailed,
+            Error::EffectOutOfScope(_) => Code::EffectOutOfScope,
+            Error::RunStopped => Code::RunLimitExceeded,
             Error::Builtin(error) => error.code(),
             Error::OutOfFuel { .. } => Code::BudgetExceeded,
             Error::OutOfMemory { .. } => Code::MemoryLimitExceeded,
@@ -193,6 +252,38 @@ impl Failure {
                     "effect operation `{operation}` is not available until a later slice"
                 ));
             }
+            Error::EffectFailed(failure) => {
+                let EffectFailure { at, reason, help } = failure.as_ref();
+                let diag = Diagnostic::new(
+                    Code::EffectFailed,
+                    span,
+                    format!("`{goal}` couldn't {} `{}`: {reason}.", at.action, at.target),
+                );
+                match help {
+                    Some(help) => diag.with_help(help.clone()),
+                    None => diag,
+                }
+            }
+            Error::EffectOutOfScope(refusal) => {
+                let EffectFailure { at, reason, help } = refusal.as_ref();
+                let diag = Diagnostic::new(
+                    Code::EffectOutOfScope,
+                    span,
+                    format!(
+                        "`{goal}` tried to {} `{}`, which this project doesn't allow: {reason}.",
+                        at.action, at.target
+                    ),
+                );
+                match help {
+                    Some(help) => diag.with_help(help.clone()),
+                    None => diag,
+                }
+            }
+            Error::RunStopped => Diagnostic::new(
+                Code::RunLimitExceeded,
+                span,
+                "This run went past a whole-run limit and was stopped.",
+            ),
             Error::Builtin(crate::Error::Arithmetic { op }) => Diagnostic::new(
                 Code::ArithmeticError,
                 span,
@@ -266,6 +357,14 @@ fn working_space(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Error, Scratch};
+
+    /// Every evaluation step returns a `Result` holding an [`Error`], on the interpreter's Rust stack (R-RUN-25): an
+    /// effect failure's text is boxed so an error is no bigger than the built-in error it wraps. Unboxed, P4m's effect
+    /// errors overflowed the 64 MiB stack of AC-SBX-22's deepest local recursion in a debug build.
+    #[test]
+    fn an_error_is_no_bigger_than_a_builtin_error() {
+        assert!(std::mem::size_of::<Error>() <= std::mem::size_of::<crate::Error>());
+    }
 
     /// R-RUN-39: frames may fill the budget exactly; a push past it fails and opens nothing, as a growth by one more
     /// item does, and a pop gives the bytes back.

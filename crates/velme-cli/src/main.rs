@@ -290,6 +290,8 @@ struct Outcome {
     summary: Option<serde_json::Value>,
     /// The diagnostics of the file rather than of one goal (D-72), besides the analysis's own.
     diagnostics: Vec<Diagnostic>,
+    /// Printed to stderr in human mode after the diagnostics, `-q` or not: the run seed of a failed run (D-201).
+    after_errors: String,
     /// One per goal the command reports on.
     results: Vec<GoalResult>,
 }
@@ -307,6 +309,8 @@ struct GoalResult {
     /// The goals it called, in source order (R-CLI-27).
     calls: Vec<CallJson>,
     stopped_by: Option<String>,
+    /// The files a run saved, in staging order (R-CLI-27).
+    saved: Vec<SavedJson>,
 }
 
 impl GoalResult {
@@ -324,6 +328,7 @@ impl GoalResult {
             artifact: None,
             calls: Vec::new(),
             stopped_by: None,
+            saved: Vec::new(),
         }
     }
 
@@ -599,17 +604,16 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         return finish(&analyzed, &Outcome::with(diagnostics.clone()), cli);
     }
     // Before the build and the lock are read, so the WASM backend starts meanwhile (D-133).
-    let mut options = run_options(cli, &project.root);
-    options.effects = Arc::new(velme_runtime::RealEffectHandler::new(
-        settings.project.effects.clone(),
-        project.root.clone(),
-    ));
+    let options = run_options(cli, &project.root);
     let built = cli
         .build
         .then(|| build_phase(cli, &analyzed, (program, text, project), &settings));
     if let Some(built) = built.as_ref().filter(|b| build_stopped(b)) {
         return finish(&analyzed, built, cli);
     }
+    // The seed and the clock are read when execution starts, after any `--build` (`runtime/30` R-RUN-05).
+    let grants = velme_runtime::Grants::new(settings.project.effects.clone(), project.root.clone());
+    let options = options.with_effects(Arc::new(grants), run_seed(cli), now_ms());
     // Input and lock problems are both reported, so the exit code follows R-CLI-16's precedence.
     let registry = registry(project, program, id);
     let (executed, result) = match (inputs, registry) {
@@ -637,19 +641,36 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         Some(executed) if traced => executed.trace_text(),
         _ => String::new(),
     };
+    // Each file the run saved, in staging order, kept under `-q` like the result (`tooling/40` R-CLI-27, `runtime/30`
+    // R-RUN-34, D-201).
+    let mut saved = String::new();
+    for path in executed.iter().flat_map(|executed| &executed.saved) {
+        saved.push_str(&format!("Saved {path}\n"));
+    }
+    shown.push_str(&saved);
     if let Ok(Some(value)) = &result {
         // The blank line sits between the lines before it and the value.
-        if traced {
+        if traced || !saved.is_empty() {
             shown.push('\n');
         } else {
             progress.push('\n');
         }
         shown.push_str(&format!("Result:\n{}\n", pretty(value)));
     }
+    // A failed run of a goal declaring `random` names its seed beside the failure, so it can be run again (D-201).
+    let after_errors = match (&result, executed.as_ref().and_then(|executed| executed.run_seed)) {
+        (Err(_), Some(seed)) => format!("run seed {seed} (rerun with `--seed {seed}`)\n"),
+        _ => String::new(),
+    };
     let mut goal_result = GoalResult::new(goal, result);
     if let Some(executed) = &executed {
         goal_result.calls = executed.calls.iter().map(CallJson::of).collect();
         goal_result.stopped_by = executed.stopped_by.as_ref().map(|stopped| stopped.0.clone());
+        goal_result.saved = executed
+            .saved
+            .iter()
+            .map(|path| SavedJson { path: path.clone() })
+            .collect();
     }
     if traced {
         goal_result.trace = executed.map(|executed| (executed, analyzed.path.clone()));
@@ -658,6 +679,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         progress,
         shown,
         diagnostics: Vec::new(),
+        after_errors,
         results: vec![goal_result],
         ..Outcome::default()
     };
@@ -1076,6 +1098,30 @@ fn read_lock(project: &Project, program: &Program) -> Result<Lock, Vec<Diagnosti
         .unwrap_or_else(|| Lock::new(program.language_version.clone())))
 }
 
+/// The run seed: `--seed N`, or else one from the operating system's RNG (`tooling/40` §2.1, `runtime/30` R-RUN-05),
+/// which seeds every `HashMap` of the process from it; the time and process id are mixed in as well. It is below 2⁵³
+/// either way (D-201).
+fn run_seed(cli: &Cli) -> u64 {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    cli.seed.unwrap_or_else(|| {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        hasher.write_u32(std::process::id());
+        hasher.finish() & args::MAX_SEED
+    })
+}
+
+/// The clock, read once for the whole run: milliseconds since the Unix epoch (`language/14` §6).
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// The execution options `--jobs` and `--backend` ask for, for the project at `root`. Only leaf bodies of this
 /// command use the backend: a `--build` before it verifies on the interpreter (`runtime/31` R-SBX-17).
 fn run_options(cli: &Cli, root: &Path) -> Options {
@@ -1338,6 +1384,7 @@ fn print_outcome(analyzed: &Analyzed, outcome: &Outcome, cli: &Cli, notices: Vec
                 }),
                 trace: r.trace.as_ref().map(|(run, file)| run.trace(file)),
                 calls: r.calls.clone(),
+                saved: r.saved.clone(),
             })
             .collect();
         let failed = exit != EXIT_OK || results.iter().any(|r| r.status == "failed");
@@ -1378,6 +1425,7 @@ fn print_outcome(analyzed: &Analyzed, outcome: &Outcome, cli: &Cli, notices: Vec
             .partition(|d| d.span != Span::default());
         err.push_str(&render::render_human(&unplaced, path, None, err_color));
         err.push_str(&render::render_human(&placed, path, text, err_color));
+        err.push_str(&outcome.after_errors);
         if !err.is_empty() {
             print_err(&err);
         }
@@ -1453,6 +1501,15 @@ struct JsonResult<'a> {
     /// The goals it called, in source order (R-CLI-27).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     calls: Vec<CallJson>,
+    /// The files a run saved, in staging order (R-CLI-27, 0.3).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    saved: Vec<SavedJson>,
+}
+
+/// One file a run saved, in the `--json` envelope (R-CLI-27, D-201).
+#[derive(Debug, Clone, Serialize)]
+struct SavedJson {
+    path: String,
 }
 
 /// One call of a goal in the `--json` envelope (R-CLI-27): its binding, the goal called and how it ended.
@@ -1552,7 +1609,9 @@ fn code_exit(code: Code) -> u8 {
         | VerificationFailed => EXIT_BUILD_FAILED,
         CheckFailed | ExampleFailed | OutputOutsideDomain | BudgetExceeded | ArithmeticError | Timeout
         | MemoryLimitExceeded | CallLimitExceeded | SizeLimitExceeded | NestingTooDeep | RunLimitExceeded
-        | CapabilityDenied | EffectNotAllowed => EXIT_EXECUTION_FAILED,
+        | CapabilityDenied | EffectNotAllowed | EffectFailed | WriteConflict | EffectOutOfScope => {
+            EXIT_EXECUTION_FAILED
+        }
         InternalError => EXIT_INTERNAL,
         ArtifactUnavailable | LockStale | ArtifactCorrupt => EXIT_ARTIFACT,
         FileError | InvalidInput | GoalNotFound => EXIT_USAGE,

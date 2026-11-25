@@ -69,6 +69,9 @@ impl Cmd {
     }
 }
 
+/// The largest run seed: 2⁵³ − 1 (D-201).
+pub const MAX_SEED: u64 = (1 << 53) - 1;
+
 /// A command line that parsed.
 #[derive(Debug, Clone)]
 pub struct Cli {
@@ -86,6 +89,8 @@ pub struct Cli {
     pub locked: bool,
     pub offline: bool,
     pub allow_effects: bool,
+    /// The run seed `fresh_seed()` derives from (`--seed N`, `run`/`trace` only; `tooling/40` §2.1).
+    pub seed: Option<u64>,
     pub yes: bool,
     pub build: bool,
     pub jobs: Option<usize>,
@@ -201,6 +206,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         locked: false,
         offline: false,
         allow_effects: false,
+        seed: None,
         yes: false,
         build: false,
         jobs: None,
@@ -282,6 +288,24 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
                     &file,
                 )?;
                 cli.allow_effects = true;
+            }
+            "--seed" => {
+                only(
+                    arg,
+                    matches!(cmd, Cmd::Run | Cmd::Trace),
+                    "only `velme run` and `velme trace` take it",
+                    &file,
+                )?;
+                once(arg, cli.seed.is_some(), &file)?;
+                let v = value(arg, &file)?;
+                // Below 2⁵³, so the seed is a JSON integer every reader keeps exactly (D-201).
+                let seed = v.parse::<u64>().ok().filter(|seed| *seed <= MAX_SEED);
+                cli.seed = Some(seed.ok_or_else(|| {
+                    fail(
+                        &file,
+                        expected(arg, "a whole number from 0 to 9007199254740991", &format!("`{v}`")),
+                    )
+                })?);
             }
             "--yes" => {
                 only(arg, cmd == Cmd::Allow, "only `velme allow` takes it", &file)?;
@@ -530,6 +554,8 @@ mod tests {
         for command in [
             "run a.velme --goal G --allow-effects",
             "trace a.velme --goal G --allow-effects",
+            "run a.velme --goal G --seed 7",
+            "trace a.velme --goal G --seed 9007199254740991",
             "allow --yes",
         ] {
             assert!(parsed(command).is_ok(), "{command}");
@@ -554,6 +580,30 @@ mod tests {
                 }),
                 "{command}"
             );
+        }
+    }
+
+    /// `tooling/40` §2.1, R-CLI-21: `--seed` is a whole number, given once, to `run` or `trace` only.
+    #[test]
+    fn seed_is_a_whole_number_for_run_and_trace_only() {
+        for command in [
+            "check a.velme --seed 1",
+            "build a.velme --seed 1",
+            "test a.velme --seed 1",
+            "explain a.velme --seed 1",
+            "artifact a.velme --seed 1",
+            "gc --seed 1",
+            "allow --seed 1",
+            "run a.velme --goal G --seed -1",
+            "run a.velme --goal G --seed 1.5",
+            "run a.velme --goal G --seed 18446744073709551616",
+            // F6: the seed is below 2⁵³.
+            "run a.velme --goal G --seed 9007199254740992",
+            "run a.velme --goal G --seed 1 --seed 2",
+            "run a.velme --goal G --seed",
+        ] {
+            let error = parsed(command).expect_err(command);
+            assert!(error.diagnostic.message.contains("--seed"), "{command}");
         }
     }
 }

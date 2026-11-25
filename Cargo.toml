@@ -36,6 +36,12 @@ async-trait = "0.1"
 ariadne = { version = "0.6", default-features = false }
 # Every fingerprint and artifact address is BLAKE3 over canonical JSON (D-21, `runtime/32` §2).
 blake3 = "1"
+# Effect paths reached by directory handle, never following a link, on every platform (`tooling/41` R-SEC-14,
+# `runtime/30` R-RUN-34, D-201).
+cap-fs-ext = "4"
+cap-std = "4"
+# Protected names compared under Unicode default case folding after NFKC (D-201).
+caseless = "0.2"
 chumsky = { version = "0.12", default-features = false, features = ["std"] }
 # Benchmarks in each crate's `benches/`, report-only and never in PR CI (`delivery/51` §2, D-130); no plotting or rayon.
 criterion = { version = "0.8", default-features = false }
@@ -64,6 +70,8 @@ wasmparser = { version = "0.258", default-features = false, features = ["std", "
 # async, component model or profiling.
 wasmtime = { version = "49", default-features = false, features = ["runtime", "cranelift", "std"] }
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse", "display"] }
+# NFKC before case folding protected names (D-201); already what `caseless` builds on.
+unicode-normalization = "0.1"
 
 # CC-ERR-01, CC-STY-03. `unsafe_code` is forbidden per crate (`#![forbid(unsafe_code)]`), not here, because
 # `velme-wasm` is the one crate that may use it (CC-API-04).

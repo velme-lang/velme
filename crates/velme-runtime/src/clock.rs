@@ -3,8 +3,8 @@
 //! (R-RUN-05); the interpreter only asks whether the run has been stopped.
 
 use std::fmt::Debug;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use velme_interp::Interrupt;
@@ -43,13 +43,41 @@ impl Clock for SystemClock {
 }
 
 /// The wall-clock watchdog of one run (`runtime/30` §7, D-10): the clock, when the run started by it, how long it may
-/// take, and whether it has run out. Once out of time it stays out, so everything that shares it stops.
+/// take, and whether it has run out. Once out of time it stays out, so everything that shares it stops. Its clock stops
+/// while at least one effect operation is waiting (R-RUN-32): `max_wall_clock` excludes that time.
 #[derive(Debug)]
 pub(crate) struct Watchdog {
     clock: Arc<dyn Clock>,
     started: Duration,
     max_wall_clock: Duration,
     expired: AtomicBool,
+    paused: Mutex<Paused>,
+}
+
+/// The time effects have kept the watchdog's clock stopped.
+#[derive(Debug, Default)]
+struct Paused {
+    /// Effect operations waiting now.
+    waiting: usize,
+    /// When the current pause began, by the clock, while `waiting` > 0.
+    since: Duration,
+    /// The length of every pause that has ended.
+    total: Duration,
+}
+
+/// An effect operation waiting: the watchdog's clock is stopped until every one is dropped.
+pub(crate) struct Waiting<'a>(&'a Watchdog);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let now = self.0.clock.now();
+        let mut paused = self.0.paused.lock().unwrap_or_else(|e| e.into_inner());
+        paused.waiting = paused.waiting.saturating_sub(1);
+        if paused.waiting == 0 {
+            let length = now.saturating_sub(paused.since);
+            paused.total = paused.total.saturating_add(length);
+        }
+    }
 }
 
 impl Watchdog {
@@ -60,7 +88,33 @@ impl Watchdog {
             clock: Arc::clone(&options.clock),
             max_wall_clock: options.max_wall_clock,
             expired: AtomicBool::new(false),
+            paused: Mutex::new(Paused::default()),
         }
+    }
+
+    /// Stops the clock while the returned guard lives: an effect operation is waiting (R-RUN-32).
+    pub(crate) fn waiting(&self) -> Waiting<'_> {
+        let now = self.clock.now();
+        let mut paused = self.paused.lock().unwrap_or_else(|e| e.into_inner());
+        if paused.waiting == 0 {
+            paused.since = now;
+        }
+        paused.waiting += 1;
+        Waiting(self)
+    }
+
+    /// The time the run has been going by the clock, less the time effects kept it stopped.
+    fn elapsed(&self) -> Duration {
+        let now = self.clock.now();
+        let paused = self.paused.lock().unwrap_or_else(|e| e.into_inner());
+        let current = if paused.waiting > 0 {
+            now.saturating_sub(paused.since)
+        } else {
+            Duration::ZERO
+        };
+        now.saturating_sub(self.started)
+            .saturating_sub(paused.total)
+            .saturating_sub(current)
     }
 
     /// Whether the run has been going longer than `max_wall_clock`.
@@ -68,7 +122,7 @@ impl Watchdog {
         if self.expired.load(Ordering::SeqCst) {
             return true;
         }
-        if self.clock.now().saturating_sub(self.started) > self.max_wall_clock {
+        if self.elapsed() > self.max_wall_clock {
             self.expired.store(true, Ordering::SeqCst);
             return true;
         }

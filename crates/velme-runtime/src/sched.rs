@@ -22,9 +22,11 @@ use velme_synth::{SystemWallClock, WallClock};
 
 use crate::backend::Backend;
 use crate::clock::{Clock, SystemClock, Watchdog};
+use crate::effects::EffectLimits;
 use crate::leaf::{Body, Progress, limits, run_body};
 use crate::plan::{Unit, lines, steps, waves};
 use crate::registry::Registry;
+use crate::scope::{Capability, CommitError, Grants, fold, out_of_scope};
 
 /// Stack of each thread that evaluates a goal, as the CLI's is: the limits bound how deep evaluation and value
 /// rendering recurse, and a blocking-pool thread's default stack is smaller than that needs on some platforms.
@@ -49,6 +51,15 @@ pub struct Options {
     pub backend: Backend,
     /// Handler shared by all effectful invocations.
     pub effects: Arc<dyn velme_builtins::effect::EffectHandler>,
+    /// The run counters of `[effects.limits]`, metered here whatever handler performs the operations (`runtime/30`
+    /// R-RUN-31).
+    pub effect_limits: EffectLimits,
+    /// Where `write` may save: with a grant, a goal declaring `write` stages the `OutputFile`s of its output and a
+    /// successful run commits them (R-RUN-33, R-RUN-34); without one (`build`, `test`) nothing is staged or saved.
+    pub writes: Option<Arc<Grants>>,
+    /// The run seed `fresh_seed()` derives from, recorded in the trace of a run whose goals declare `random`
+    /// (R-RUN-05).
+    pub run_seed: Option<u64>,
     #[cfg(test)]
     pub(crate) test_limits: (u64, u64),
     #[cfg(test)]
@@ -67,6 +78,9 @@ impl Default for Options {
             wall_clock: Arc::new(SystemWallClock),
             backend: Backend::Interp,
             effects: Arc::new(crate::effects::DenyEffectHandler),
+            effect_limits: EffectLimits::default(),
+            writes: None,
+            run_seed: None,
             #[cfg(test)]
             test_limits: (MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES),
             #[cfg(test)]
@@ -81,6 +95,20 @@ impl Options {
     /// The same options with `jobs` workers.
     pub fn with_jobs(mut self, jobs: usize) -> Options {
         self.jobs = jobs;
+        self
+    }
+
+    /// The same options for a run whose effects reach what `grants` allow, seeded with `run_seed` and reading the
+    /// clock as `now_ms` (`runtime/30` R-RUN-05): the real handler, the project's run counters and its `write` grant.
+    pub fn with_effects(mut self, grants: Arc<Grants>, run_seed: u64, now_ms: u64) -> Options {
+        self.effect_limits = EffectLimits::of(&grants.config);
+        self.effects = Arc::new(crate::effects::RealEffectHandler::new(
+            Arc::clone(&grants),
+            run_seed,
+            now_ms,
+        ));
+        self.writes = Some(grants);
+        self.run_seed = Some(run_seed);
         self
     }
 }
@@ -352,6 +380,13 @@ pub struct GoalRun {
     pub timing: Timing,
     /// The first run limit crossed, if the whole run stopped (a timing-dependent field).
     pub stopped_by: Option<StoppedBy>,
+    /// The `OutputFile`s this invocation staged, path (in the grant's form) and text, in its output's type order
+    /// (`runtime/30` R-RUN-33); empty unless its goal declares `write` and the run has a `write` grant.
+    pub staged: Vec<(String, Arc<str>)>,
+    /// The top-level run only: the files its commit saved, in staging order (R-RUN-34, `tooling/40` R-CLI-27).
+    pub saved: Vec<String>,
+    /// The top-level run only: the run seed, when a goal of the run declares `random` (R-RUN-05, `tooling/40` §2.1).
+    pub run_seed: Option<u64>,
 }
 
 /// A timing-dependent stop key, excluded from comparisons.
@@ -382,6 +417,9 @@ impl GoalRun {
             outcome: Err(Failed::internal(goal)),
             timing: Timing::default(),
             stopped_by: None,
+            staged: Vec::new(),
+            saved: Vec::new(),
+            run_seed: None,
         }
     }
 
@@ -425,6 +463,7 @@ struct Shared {
     unchecked: Option<GoalId>,
     backend: Backend,
     effects: Arc<dyn velme_builtins::effect::EffectHandler>,
+    writes: Option<Arc<Grants>>,
     /// The program's domains, for the requested goal's input walk and every output walk (`runtime/30` R-RUN-26–28).
     membership: Arc<Membership>,
     meter: Mutex<RunMeter>,
@@ -436,6 +475,12 @@ struct RunMeter {
     calls: u64,
     fuel: u64,
     output: u64,
+    /// The effect counters: reads, fetches, staged files and staged bytes (R-RUN-31).
+    reads: u64,
+    fetches: u64,
+    files: u64,
+    bytes: u64,
+    effect_limits: EffectLimits,
     stopped_by: Option<String>,
     fuel_limit: u64,
     output_limit: u64,
@@ -449,6 +494,11 @@ impl Default for RunMeter {
             calls: 0,
             fuel: 0,
             output: 0,
+            reads: 0,
+            fetches: 0,
+            files: 0,
+            bytes: 0,
+            effect_limits: EffectLimits::default(),
             stopped_by: None,
             fuel_limit: MAX_RUN_FUEL,
             output_limit: MAX_RUN_OUTPUT_BYTES,
@@ -484,6 +534,45 @@ impl RunMeter {
             subtree.calls.fetch_add(1, Ordering::Relaxed);
         }
         true
+    }
+
+    /// Counts the effect operation `operation`, or stops the run if it would pass its counter, which then isn't
+    /// performed; after any stop, no operation is (R-RUN-31).
+    fn effect(&mut self, operation: &str) -> bool {
+        if self.stopped_by.is_some() {
+            return false;
+        }
+        let (count, limit, key) = match operation {
+            "read_text" | "list_files" => (&mut self.reads, self.effect_limits.read_max_ops, "read_max_ops"),
+            "fetch" | "fetch_text" => (&mut self.fetches, self.effect_limits.fetch_max_ops, "fetch_max_ops"),
+            _ => return true,
+        };
+        if *count >= limit {
+            self.stopped_by = Some(key.into());
+            return false;
+        }
+        *count += 1;
+        true
+    }
+
+    /// Counts the staged `files` toward `write_max_files` and `write_max_bytes`, or stops the run at the first that
+    /// would pass either (R-RUN-33, R-RUN-31).
+    fn stage(&mut self, files: &[(String, Arc<str>)]) -> bool {
+        for (_, text) in files {
+            if self.stopped_by.is_some() {
+                return false;
+            }
+            let bytes = self.bytes.saturating_add(text.len() as u64);
+            if self.files >= self.effect_limits.write_max_files {
+                self.stopped_by = Some("write_max_files".into());
+            } else if bytes > self.effect_limits.write_max_bytes {
+                self.stopped_by = Some("write_max_bytes".into());
+            } else {
+                self.files += 1;
+                self.bytes = bytes;
+            }
+        }
+        self.stopped_by.is_none()
     }
 
     fn finish(&mut self, run: &GoalRun, output_bytes: Option<u64>) {
@@ -564,7 +653,10 @@ fn run_goal_with(
         let kind = program.goals.get(goal.0).map_or(GoalKind::Leaf, |g| g.kind);
         return (GoalRun::unstarted(name, kind), 0);
     };
-    let meter = RunMeter::default();
+    let meter = RunMeter {
+        effect_limits: options.effect_limits,
+        ..RunMeter::default()
+    };
     #[cfg(test)]
     let meter = RunMeter {
         fuel_limit: options.test_limits.0,
@@ -583,6 +675,7 @@ fn run_goal_with(
         unchecked: unchecked.then_some(goal),
         backend: options.backend.clone(),
         effects: Arc::clone(&options.effects),
+        writes: options.writes.clone(),
         membership: Arc::new(membership),
         meter: Mutex::new(meter),
         #[cfg(test)]
@@ -626,8 +719,159 @@ fn run_goal_with(
             "This run went past a whole-run limit and was stopped.")
             .with_help(format!("The limits are `max_goal_calls` = {calls} invocations, `max_run_fuel` = {fuel} steps, `max_run_output_bytes` = {output} of results, and the project's `read_max_ops`, `fetch_max_ops`, `write_max_files` and `write_max_bytes`, or a goal's `budget calls=`; the four run counters can be raised in `[effects.limits]` up to their ceilings, and a goal's `budget calls=` up to the system cap."));
         run.outcome = Err(Failed::new(&run.goal, vec![diagnostic]));
+    } else if let (Ok(_), Some(writes)) = (&run.outcome, &options.writes) {
+        let span = program
+            .goals
+            .get(goal.0)
+            .map_or_else(Span::default, |target| target.span);
+        let mut staged = Vec::new();
+        staging_order(&run, &mut staged);
+        match deduplicate(staged, span).map(|files| writes.commit(&files)) {
+            Ok(Ok(saved)) => run.saved = saved,
+            Ok(Err(error)) => {
+                let (diagnostic, saved) = commit_failure(&run.goal, span, error);
+                run.saved = saved;
+                run.outcome = Err(Failed::new(&run.goal, vec![diagnostic]));
+            }
+            Err(diagnostic) => run.outcome = Err(Failed::new(&run.goal, vec![*diagnostic])),
+        }
+    }
+    if program
+        .goals
+        .get(goal.0)
+        .is_some_and(|target| target.effects.iter().any(|e| e == "random"))
+    {
+        run.run_seed = options.run_seed;
     }
     (run, shared.peak.load(Ordering::SeqCst))
+}
+
+/// The files `run` and the invocations under it staged, in staging order: invocations in invocation-path order (source
+/// order of bindings, `for` index ascending, depth-first, each before its calls), then each output's type-order walk
+/// (`runtime/30` R-RUN-33).
+fn staging_order(run: &GoalRun, files: &mut Vec<(String, Arc<str>)>) {
+    files.extend(run.staged.iter().cloned());
+    for call in &run.calls {
+        if let Some(child) = &call.run {
+            staging_order(child, files);
+        }
+    }
+}
+
+/// `files` in staging order without duplicates (`runtime/30` R-RUN-33): one path staged again with the same text is
+/// kept once, at its first place; one path staged with different texts, or two spellings of a path equal under
+/// [`fold`], is `VL0612` (D-201), so the outcome is the same whether or not the file system ignores case.
+pub(crate) fn deduplicate(
+    files: Vec<(String, Arc<str>)>,
+    span: Span,
+) -> Result<Vec<(String, Arc<str>)>, Box<Diagnostic>> {
+    let mut seen: std::collections::HashMap<String, (String, Arc<str>)> =
+        std::collections::HashMap::with_capacity(files.len());
+    let mut kept: Vec<(String, Arc<str>)> = Vec::with_capacity(files.len());
+    for (path, text) in files {
+        match seen.entry(fold(&path)) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert((path.clone(), Arc::clone(&text)));
+                kept.push((path, text));
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                let (first, first_text) = slot.get();
+                if *first != path {
+                    return Err(Box::new(
+                        Diagnostic::new(
+                            Code::WriteConflict,
+                            span,
+                            format!("`{first}` and `{path}` were both saved, so nothing was saved."),
+                        )
+                        .with_note(
+                            "the two spellings name one file on a file system that ignores case, so neither can be \
+                             saved"
+                                .to_owned(),
+                        ),
+                    ));
+                }
+                if *first_text != text {
+                    return Err(Box::new(Diagnostic::new(
+                        Code::WriteConflict,
+                        span,
+                        format!("Different texts were saved to `{path}`, so nothing was saved."),
+                    )));
+                }
+            }
+        }
+    }
+    Ok(kept)
+}
+
+/// The diagnostic of a failed commit of the run of `goal`, declared at `span`, and the files saved before it failed
+/// (`runtime/30` R-RUN-34).
+fn commit_failure(goal: &str, span: Span, error: CommitError) -> (Diagnostic, Vec<String>) {
+    match error {
+        CommitError::Conflict { first, path } => (
+            Diagnostic::new(
+                Code::WriteConflict,
+                span,
+                format!("Different texts were saved to `{first}` and `{path}`, so nothing was saved."),
+            )
+            .with_note("the two paths reach one file".to_owned()),
+            Vec::new(),
+        ),
+        CommitError::OutOfScope(path, refusal) => (
+            out_of_scope("save", &path, Capability::Write, refusal).diagnostic(goal, span),
+            Vec::new(),
+        ),
+        CommitError::Failed { path, reason, saved } => {
+            let mut diagnostic =
+                Failure::from(Error::effect_failed("save", &path, &reason, None)).diagnostic(goal, span);
+            if !saved.is_empty() {
+                diagnostic =
+                    diagnostic.with_note(format!("these files were saved before it failed: {}", saved.join(", ")));
+            }
+            (diagnostic, saved)
+        }
+    }
+}
+
+/// The handler an invocation's body calls: the run's, behind the run counters and the stop (R-RUN-31), with the
+/// watchdog's clock paused while the operation waits (R-RUN-32).
+struct Metered(Arc<Shared>);
+
+impl std::fmt::Debug for Metered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Metered")
+    }
+}
+
+impl velme_builtins::effect::EffectHandler for Metered {
+    fn perform(
+        &self,
+        path: &[velme_builtins::effect::InvocationStep],
+        ordinal: u64,
+        operation: &str,
+        args: &[Value],
+    ) -> Result<Value, Failure> {
+        let shared = &self.0;
+        if !shared.meter.lock().unwrap_or_else(|e| e.into_inner()).effect(operation) {
+            return Err(Error::RunStopped.into());
+        }
+        let _waiting = shared.watchdog.waiting();
+        shared.effects.perform(path, ordinal, operation, args)
+    }
+}
+
+/// The `OutputFile`s in `value`, in type order (`runtime/30` R-RUN-33): record fields in declaration order, list items
+/// in order. A user record can't take the prelude's name (`VL0203`), so the name finds them.
+fn output_files(value: &Value, files: &mut Vec<(Arc<str>, Arc<str>)>) {
+    match value {
+        Value::Record(record) if record.name == "OutputFile" => {
+            if let (Some(Value::Text(path)), Some(Value::Text(text))) = (record.get("path"), record.get("text")) {
+                files.push((Arc::clone(path), Arc::clone(text)));
+            }
+        }
+        Value::Record(record) => record.fields.iter().for_each(|(_, field)| output_files(field, files)),
+        Value::List(items) => items.iter().for_each(|item| output_files(item, files)),
+        Value::Number(_) | Value::Text(_) | Value::Boolean(_) | Value::Nothing => {}
+    }
 }
 
 /// Render a limit in human-readable groups without rounding it.
@@ -1027,7 +1271,7 @@ async fn invoke(
             interrupt: Some(watchdog(&shared)),
             backend: shared.backend.clone(),
             membership: Some(Arc::clone(&shared.membership)),
-            effects: Some(Arc::clone(&shared.effects)),
+            effects: Some(Arc::new(Metered(Arc::clone(&shared)))),
             path,
         };
         let checked = shared.unchecked != Some(goal);
@@ -1067,6 +1311,29 @@ async fn invoke(
             };
         }
         Err(_) => run.timing = Timing::default(),
+    }
+    if let (Ok(value), Some(writes)) = (&run.outcome, &shared.writes)
+        && target.effects.iter().any(|e| e == "write")
+    {
+        let mut found = Vec::new();
+        output_files(value, &mut found);
+        let mut staged = Vec::new();
+        for (path, text) in found {
+            match writes.check(Capability::Write, &path) {
+                Ok(checked) => staged.push((checked.text, text)),
+                Err(refusal) => {
+                    let failure = out_of_scope("save", &path, Capability::Write, refusal);
+                    run.outcome = Err(Failed::new(name, vec![failure.diagnostic(name, target.span)]));
+                    return run;
+                }
+            }
+        }
+        if !shared.meter.lock().unwrap_or_else(|e| e.into_inner()).stage(&staged) {
+            let failure = Failure::from(Error::RunStopped);
+            run.outcome = Err(Failed::new(name, vec![failure.diagnostic(name, target.span)]));
+            return run;
+        }
+        run.staged = staged;
     }
     run
 }
@@ -1600,3 +1867,7 @@ mod run_limit_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "sched_effects_tests.rs"]
+mod effects_tests;

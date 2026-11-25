@@ -49,12 +49,25 @@ environment variables and authenticated requests (Q-36), and other HTTP methods,
   granted directory of the operation's capability. A `..` component is always refused. Symbolic links are not followed
   unless `read_follow_symlinks` or `write_follow_symlinks` is `true`; then the link's target must resolve inside a grant
   of the same capability. A relative grant's own components are walked from the project root by handle without following links unless the corresponding option allows a target inside a grant of the same capability (D-200). A write never names `velme.toml`, `velme.lock`, anything under `.velme/` or a `*.velme`
-  file. Reads open regular files only; a FIFO, device or socket is `VL0608`.
+  file. Reads open regular files only; a FIFO, device or socket is `VL0608`. On every platform (D-201): `.` and empty
+  components are dropped and the path is shown in that form; a write names a file strictly below its grant, while a
+  read may name the grant directory; no component holds `\`, `:` (but a drive letter beginning an absolute path), `<`,
+  `>`, `"`, `|`, `?`, `*`, or a control or Unicode format character, ends in `.` or a space, or is a Windows device name (`CON`, `PRN`, `AUX`, `NUL`,
+  `COM0`–`COM9`, `LPT0`–`LPT9`, superscript digits included, `CONIN$`, `CONOUT$`, in any case, with any extension), so a
+  path names one file everywhere. Protected names are compared under NFKC, then Unicode default case folding, then
+  NFKC. A followed link's target is resolved, must lie inside a grant of the same capability and, for a write, not be
+  protected; it is then walked by handle from that grant's directory, and a link met on that walk (one that changed
+  meanwhile) is refused. A write is also refused when the file it would replace is the project's own `velme.toml` or
+  `velme.lock`, or a directory it walks is the project's `.velme/`, compared by file identity (device and inode, or
+  volume and file index), which catches a hard link and a Windows 8.3 short name; and when a directory it walks,
+  an absolute grant's own directory included, resolves to a path with a `.velme` component, which is how any
+  project's `.velme/` is recognised under a short name such as `VELME~1` (Windows resolves to long names). A link or
+  short name met while a component is opened is refused (`VL0803`), not an effect failure.
 - **Writes** are checked at staging (`VL0803` fails the staging invocation) and again at commit, with no link followed
   unless `write_follow_symlinks` is `true`, since a link can appear between the two (T-17). Commit walks each path
-  from the grant root by directory handle, never following a link unless `write_follow_symlinks` allows it (`openat`
-  with `O_NOFOLLOW`, directories it creates included), and writes and renames within that handle, so the path checked
-  is the path written. Commit creates missing
+  from the grant root by directory handle, never following a link unless `write_follow_symlinks` allows it (`cap-std`
+  handles with no-follow opens on every platform, directories it creates included, D-201), and writes and renames
+  within that handle, so the path checked is the path written. Commit creates missing
   directories inside the grant and replaces existing files; a refused path or a failed temporary write leaves nothing
   written (`runtime/30` R-RUN-34).
 - **Hosts** (`fetch`): entries use lowercase ASCII LDH labels; a wildcard has at least two labels after `*.`, and a `:port` of digits is permitted only on a loopback name (D-200). An entry is an exact host name, compared as text, or a wildcard `*.example.com`, which matches any
@@ -69,8 +82,10 @@ environment variables and authenticated requests (Q-36), and other HTTP methods,
   are always refused; `..` in an operation's argument is always refused; plain `http` goes only to a granted loopback
   port; paths are at most 1 024 bytes and URLs at most 2 048 bytes; the semantics are fixed (a missing file is
   `nothing`, text is UTF-8, `list_files` is sorted and non-recursive).
-- A path or host outside the grant, or refused by the floor, is `VL0803` at the operation. It depends only on the
-  arguments, so it is deterministic.
+- A path or host outside the grant, or refused by the floor, is `VL0803` at the operation, its message naming the
+  reason (`reference/90`). A refusal from the path's text alone depends only on the arguments, so it is deterministic;
+  one found while walking (a link, a file identity) depends on the file system and is recorded as the operation's
+  failure (`runtime/30` R-RUN-37, D-201).
 
 **R-SEC-15** Approval (D-173, D-175). Before the entry goal runs, the runtime compares its transitive effect set with the
 effective grant: the project grant, narrowed by the user's approval. A missing capability is `VL0802`, and no goal runs.
@@ -118,7 +133,7 @@ did not produce (`tooling/40` R-CLI-17, T-13).
 | T-14 | Cloned project runs up the user's API bill | a project's `velme.toml` requests an expensive model with a high `max_calls_per_build`, and a learner builds it without reading it | user-level config sets ceilings (`allowed_models`, `max_calls_per_build`, `max_retries`, `max_output_tokens`) that a project's settings can only tighten, never loosen; the build notice names what the project requested; residual: a project may choose among the providers the user has configured, Q-28 | D-50, D-111, `compiler/22` R-SYNTH-27..29, `tooling/40` R-CLI-11 |
 | T-15 | A module reaches the host through its imports (amended 0.3) | a module imports `wasi_snapshot_preview1.fd_write`, a host function beyond the whitelist, or an effect import its IR doesn't declare; or a whitelisted import is handed a non-canonical `Number`, a pointer outside scratch, a text past its bytes or an effect argument past its cap, to make the host do unbounded work or write where it shouldn't | imports scanned against the 22-entry whitelist after validation and before compilation (`VL0801`, never compiled), effect imports also against the IR's `effects`; the linker defines those 22 and no WASI; each scalar import does constant work with the `velme-builtins` code, except `pow`, bounded (D-168); effect imports' argument slots are bounds-, length- and UTF-8-checked before any I/O, their results written only by `effect_take` into memory emitted code allocated, after fuel and memory are charged, with no re-entry into the module (R-SEC-16); every `Number` goes through the canonical check, `to_text` checks its pointer and length, and a failing import traps with its own error (`VL0602`/`VL0606`/`VL0607`); a whitelisted import with another signature fails at link (`VL0607`, never run); the result read back is bounds- and size-checked against the bytes and the items a run could have made; Wasmtime fuel counts every byte bulk memory moves, bounded by `M ×` the memory limit | INV-4, R-SEC-02, R-SEC-16, D-112, D-116, D-120, D-184, `runtime/31` R-SBX-06/09/11, §5.1, §6 |
 | T-16 | A cloned project grants itself network or write access | a cloned repo's `velme.toml` grants `fetch` to its own host and `write` to a directory, and a learner runs it without reading it | `fetch`, `write` and `read` with an outside entry need the user's approval of the grant's hash (D-50 precedent); a changed grant, limit or option needs approving again; outside entries and wildcards shown prominently; nothing recorded without an explicit "y" or `--yes`, in an owner-only `approvals.toml` outside the project. Residual: any source under an approved root inherits its grant | INV-4, R-SEC-15, D-173, D-175, `tooling/40` R-CLI-31 |
-| T-17 | Path escape | `read_text("data/../../.ssh/id_rsa")`, a link under `data/` pointing at `~/.ssh`, or an `OutputFile` saved to `velme.lock` | no `..`; links not followed unless an option says so, and then only into a grant of the same capability; absolute paths only through an approved grant; protected files never writable | R-SEC-14, D-173, D-175 |
+| T-17 | Path escape | `read_text("data/../../.ssh/id_rsa")`, a link under `data/` pointing at `~/.ssh`, or an `OutputFile` saved to `velme.lock` | no `..`; links not followed unless an option says so, and then only into a grant of the same capability; absolute paths only through an approved grant; protected files never writable, by name under Unicode folding, through a followed link, or by file identity (D-201). Residuals: a hard link inside a `read` grant to a secret elsewhere can't be told from a file by its path (git can't carry one, an archive can); a directory moved outside the grant between commit's two phases still receives the rename through its handle; a crash between the phases leaves `.velme-*.tmp` files; there is no directory `fsync` after the renames, so a power loss may lose them | R-SEC-14, D-173, D-175, D-201 |
 | T-18 | Server-side request forgery | a fetch of `http://169.254.169.254/`, or of a granted host that redirects or resolves to a metadata address | link-local and metadata refused after DNS and on every redirect hop; literal addresses and known metadata names refused before lookup; with the `env` proxy, Velme resolves each host itself and refuses those answers before sending; plain `http` only to a granted loopback port; wildcards spelled out at approval. Residual with a proxy: the proxy may resolve a name differently from Velme (DNS rebinding between the two lookups, or split-horizon DNS on the proxy's side) | R-SEC-14, D-173, D-175 |
 | T-19 | Exfiltration of read data through a fetch URL | a goal reads a granted file and puts its text in the query of a fetch to a granted host | residual within the approved hosts; approval names them; effect values never reach a provider | R-SEC-08, R-SEC-15 |
 | T-20 | Resource exhaustion through effects or their config | a loop of fetches, or a project asking for a 1 h fetch budget and 1 GiB of writes | every limit has a fixed ceiling (`VL0902` above it); monotone run counters; per-attempt timeout and total wait; results charged fuel and memory. Residual: a user may approve large values without reading them | R-SEC-17, D-175, D-181 |

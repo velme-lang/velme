@@ -28,14 +28,7 @@ fn listed() -> BTreeSet<(String, String)> {
 /// Codes `reference/90` already lists for a slice of the phase in progress that hasn't implemented them yet, with that
 /// slice (D-139's spec-first exception). The slice that adds a code to the enum removes its entry here; a listed code
 /// that is already in the enum fails `ac_err_01`.
-const PENDING_CODES: &[(&str, &str)] = &[
-    ("VL0505", "P4o"),
-    ("VL0608", "P4m"),
-    ("VL0609", "P4m"),
-    ("VL0612", "P4m"),
-    ("VL0803", "P4m"),
-    ("VL0904", "P4q"),
-];
+const PENDING_CODES: &[(&str, &str)] = &[("VL0505", "P4o"), ("VL0609", "P4n"), ("VL0904", "P4q")];
 
 /// Whether `code` is in [`PENDING_CODES`].
 fn pending(code: &str) -> bool {

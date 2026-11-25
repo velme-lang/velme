@@ -1,10 +1,12 @@
 //! Effect handlers supplied to the execution backends (R-RUN-05).
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use velme_builtins::Value;
 use velme_builtins::effect::{EffectHandler, InvocationStep};
 use velme_builtins::execution::Failure;
+
+use crate::scope::Grants;
 
 /// A call received by a stub effect handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,20 +67,77 @@ impl EffectHandler for StubEffectHandler {
     }
 }
 
-/// The production handler, whose operations are added in later slices.
+/// The production handler (`runtime/30` R-RUN-05, `language/14` §6): the run's one clock reading and seed, and the
+/// project's grant for `read`. `fetch` is not performed yet.
 #[derive(Debug)]
 pub struct RealEffectHandler {
-    _config: crate::EffectConfig,
-    _root: std::path::PathBuf,
+    grants: Arc<Grants>,
+    run_seed: u64,
+    now_ms: u64,
 }
 
 impl RealEffectHandler {
-    /// Create the run handler with the approved grant and project root.
-    pub fn new(config: crate::EffectConfig, root: std::path::PathBuf) -> Self {
+    /// The handler of one run: `grants` the approved grant, `run_seed` the run seed (`--seed N` or the operating
+    /// system's RNG) and `now_ms` the clock, read once for the whole run.
+    pub fn new(grants: Arc<Grants>, run_seed: u64, now_ms: u64) -> Self {
         Self {
-            _config: config,
-            _root: root,
+            grants,
+            run_seed,
+            now_ms,
         }
+    }
+}
+
+/// `fresh_seed()` at `path` and `ordinal` in a run seeded with `run_seed` (`runtime/30` R-RUN-05, `language/14` §6): the
+/// first 8 bytes of the BLAKE3 of the canonical `{"n": k, "path": P, "run_seed": S}`, read as a little-endian `u64` and
+/// shifted right by 1, so a whole number in [0, 2⁶³).
+pub fn fresh_seed(run_seed: u64, path: &[InvocationStep], ordinal: u64) -> Option<u64> {
+    let path: Vec<serde_json::Value> = path
+        .iter()
+        .map(|step| match step {
+            InvocationStep::Binding(name) => serde_json::Value::from(name.as_str()),
+            InvocationStep::Index(index) => serde_json::Value::from(*index),
+        })
+        .collect();
+    let document = serde_json::json!({"n": ordinal, "path": path, "run_seed": run_seed});
+    // Whole numbers below 2⁶⁴ and texts always have a canonical form; `None` would be a bug of ours (`VL0607`).
+    let canonical = velme_ir::to_canonical_string(&document).ok()?;
+    let hash = blake3::hash(canonical.as_bytes());
+    let first: [u8; 8] = hash.as_bytes().get(..8)?.try_into().ok()?;
+    Some(u64::from_le_bytes(first) >> 1)
+}
+
+/// The run counters of `[effects.limits]` (`runtime/30` R-RUN-31): how many reads, fetches, staged files and staged
+/// bytes a whole run may have. The scheduler meters them, whatever handler performs the operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectLimits {
+    /// `read_text` and `list_files` calls per run.
+    pub read_max_ops: u64,
+    /// `fetch` and `fetch_text` calls per run.
+    pub fetch_max_ops: u64,
+    /// Staged files per run.
+    pub write_max_files: u64,
+    /// Staged bytes per run.
+    pub write_max_bytes: u64,
+}
+
+impl EffectLimits {
+    /// The limits `config` resolves to.
+    pub fn of(config: &crate::EffectConfig) -> EffectLimits {
+        let get = |key: &str| config.limits.get(key).copied().unwrap_or(u64::MAX);
+        EffectLimits {
+            read_max_ops: get("read_max_ops"),
+            fetch_max_ops: get("fetch_max_ops"),
+            write_max_files: get("write_max_files"),
+            write_max_bytes: get("write_max_bytes"),
+        }
+    }
+}
+
+impl Default for EffectLimits {
+    /// The defaults of R-RUN-31's table.
+    fn default() -> Self {
+        EffectLimits::of(&crate::EffectConfig::default())
     }
 }
 
@@ -103,14 +162,26 @@ impl EffectHandler for DenyEffectHandler {
 impl EffectHandler for RealEffectHandler {
     fn perform(
         &self,
-        _path: &[InvocationStep],
-        _ordinal: u64,
+        path: &[InvocationStep],
+        ordinal: u64,
         operation: &str,
-        _args: &[Value],
+        args: &[Value],
     ) -> Result<Value, Failure> {
-        Err(velme_builtins::execution::Error::EffectUnavailable {
-            operation: operation.to_owned(),
+        let text = || match args.first() {
+            Some(Value::Text(text)) => Ok(text.clone()),
+            _ => Err(Failure::from(velme_builtins::Error::Internal)),
+        };
+        match operation {
+            "now_ms" => Ok(Value::Number(self.now_ms.into())),
+            "fresh_seed" => fresh_seed(self.run_seed, path, ordinal)
+                .map(|seed| Value::Number(seed.into()))
+                .ok_or_else(|| Failure::from(velme_builtins::Error::Internal)),
+            "read_text" => self.grants.read_text(&text()?),
+            "list_files" => self.grants.list_files(&text()?),
+            _ => Err(velme_builtins::execution::Error::EffectUnavailable {
+                operation: operation.to_owned(),
+            }
+            .into()),
         }
-        .into())
     }
 }

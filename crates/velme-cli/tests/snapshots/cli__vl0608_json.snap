@@ -1,0 +1,32 @@
+---
+source: crates/velme-cli/tests/cli.rs
+expression: json
+---
+{
+  "diagnostics": [],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [
+    {
+      "diagnostics": [
+        {
+          "code": "VL0608",
+          "file": "effects.velme",
+          "labels": [],
+          "message": "`Scan` couldn't list `data/missing`: it doesn't exist.",
+          "notes": [],
+          "severity": "error",
+          "span": {
+            "column": 1,
+            "end": 352,
+            "line": 15,
+            "start": 271
+          }
+        }
+      ],
+      "goal": "Scan",
+      "status": "failed"
+    }
+  ],
+  "status": "failed"
+}

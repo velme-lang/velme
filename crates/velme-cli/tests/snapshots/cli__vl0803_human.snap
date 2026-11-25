@@ -1,0 +1,15 @@
+---
+source: crates/velme-cli/tests/cli.rs
+expression: human
+---
+Error: `Peek` tried to read `data/../velme.toml`, which this project doesn't allow: a path can't contain `..`.  [VL0803]
+    ╭─[ effects.velme:19:1 ]
+    │
+ 19 │ ╭─▶ goal Peek() -> Text?:
+    ┆ ┆   
+ 21 │ ├─▶     plan: "Read outside the grant."
+    │ │                                         
+    │ ╰───────────────────────────────────────── here
+    │     
+    │     Help: Name it from the project root, or from inside an absolute grant, without `..`.
+────╯

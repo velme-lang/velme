@@ -1,0 +1,32 @@
+---
+source: crates/velme-cli/tests/cli.rs
+expression: json
+---
+{
+  "diagnostics": [],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [
+    {
+      "diagnostics": [
+        {
+          "code": "VL0612",
+          "file": "effects.velme",
+          "labels": [],
+          "message": "Different texts were saved to `out/c.txt`, so nothing was saved.",
+          "notes": [],
+          "severity": "error",
+          "span": {
+            "column": 1,
+            "end": 269,
+            "line": 11,
+            "start": 178
+          }
+        }
+      ],
+      "goal": "Clash",
+      "status": "failed"
+    }
+  ],
+  "status": "failed"
+}

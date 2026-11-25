@@ -108,6 +108,9 @@ impl Serialize for Trace<'_> {
             map.serialize_entry("stopped", &true)?;
             map.serialize_entry("stopped_by", &stopped.0)?;
         }
+        if let Some(seed) = self.run.run_seed {
+            map.serialize_entry("run_seed", &seed)?;
+        }
         let budget = ValueBudget::new(MAX_TRACE_VALUE_BYTES);
         map.serialize_entry("goal", &GoalEvent(self.run, &budget))?;
         map.end()
@@ -499,6 +502,9 @@ mod tests {
             outcome: Ok(value.clone()),
             timing: Timing::default(),
             stopped_by: None,
+            staged: vec![],
+            saved: vec![],
+            run_seed: None,
         };
         let mut root = child.clone();
         root.inputs.clear();
@@ -539,6 +545,9 @@ mod tests {
             outcome: Ok(Value::Nothing),
             timing: Timing::default(),
             stopped_by: None,
+            staged: vec![],
+            saved: vec![],
+            run_seed: None,
         };
         let mut root = child.clone();
         root.inputs.clear();
