@@ -16,6 +16,54 @@ pub use value::{List, Record, Value};
 /// The catalog's version, recorded in every artifact manifest and synthesis cache key (R-BLT-09).
 pub const BUILTINS_VERSION: &str = "0.3";
 
+/// The capability names accepted by `effects` (`language/12` R-GOAL-24).
+pub const CAPABILITIES: &[&str] = &["clock", "random", "read", "fetch", "write"];
+
+/// An effect operation and its signature (`language/14` §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectOperation {
+    /// Operation name.
+    pub name: &'static str,
+    /// Required capability.
+    pub capability: &'static str,
+    /// Parameter and result types.
+    pub signature: Signature,
+}
+
+/// The effect operation catalog (`language/14` §6).
+pub const EFFECT_OPERATIONS: &[EffectOperation] = &[
+    EffectOperation {
+        name: "now_ms",
+        capability: "clock",
+        signature: sig(&[], NUMBER),
+    },
+    EffectOperation {
+        name: "fresh_seed",
+        capability: "random",
+        signature: sig(&[], NUMBER),
+    },
+    EffectOperation {
+        name: "read_text",
+        capability: "read",
+        signature: sig(&[TEXT], Shape::Optional(&TEXT)),
+    },
+    EffectOperation {
+        name: "list_files",
+        capability: "read",
+        signature: sig(&[TEXT], LIST_TEXT),
+    },
+    EffectOperation {
+        name: "fetch",
+        capability: "fetch",
+        signature: sig(&[TEXT], Shape::Record(HTTP_RESPONSE)),
+    },
+    EffectOperation {
+        name: "fetch_text",
+        capability: "fetch",
+        signature: sig(&[TEXT], Shape::Optional(&TEXT)),
+    },
+];
+
 /// A type in a built-in's signature. `T` and `U` stand for any type, the same one wherever they repeat in one
 /// signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

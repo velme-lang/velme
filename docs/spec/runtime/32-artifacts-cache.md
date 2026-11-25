@@ -116,7 +116,8 @@ and a generated input keep the plain input text.
 
 **R-ART-29** Every artifact manifest gains `effects`, the goal's sorted declared capabilities as in its IR
 (`compiler/21` R-IR-27), omitted when empty, and keeps `"format": "velme-artifact/1"` (R-ART-24, D-173). A pure goal's
-manifest is therefore unchanged in shape.
+manifest is therefore unchanged in shape. The manifest's `effects` is a record, checked on load (R-ART-10), never the
+authority: the runtime takes a goal's effects from its source and validated IR, never from the manifest (D-46, D-199).
 **R-ART-30** Effects in keys (D-173, D-178). The sorted effect set is a signature member, `effects`, omitted when
 empty (the D-165 pattern), so it enters the goal's `contract_key` and, through child signatures, its callers' keys. An
 example's `given` stubs enter `contract_key` as part of `examples`. Effect config never enters any key: `[effects]`,
@@ -168,7 +169,7 @@ or `.velme/tmp` that is a link is `VL0901` too, checked before use — best effo
 after that check is not caught.
 **R-ART-10** Every load re-hashes the file, re-runs IR validation (21 §6, cached per hash for the process), and
 cross-checks the manifest's `goal`, `signature` and `contract_key` against the lock entry and against the key computed
-from current source (D-46): the manifest's claims are informational, never trusted on their own. A read stops past the
+from current source, and its `effects` against the goal's declared effects (D-46, D-199): the manifest's claims are informational, never trusted on their own. A read stops past the
 largest artifact, 1 MiB of IR (21 §7) plus 64 KiB for the manifest, and past 16 MiB for `velme.lock`; the document
 nests at most 513 JSON levels, the 512 IR may nest (`MAX_JSON_DEPTH`) under the `ir` member. A hash mismatch,
 a file past that size, or bytes that hash to their name but aren't the canonical JSON the store writes are
@@ -207,9 +208,10 @@ artifact      = "b3:e2f7…"
 build produces no diff.
 **R-ART-14** An entry is **stale** when its `contract_key` differs from the one computed from current source, when its
 artifact is missing/corrupt, or when the R-ART-10 cross-check finds the manifest's `goal`/`signature`/`contract_key`
-disagreeing with the lock entry or fails re-validation (D-46). A missing or corrupt artifact file makes it stale for `build` only, which then re-synthesizes; everywhere else that file is `VL0701`/`VL0703` (R-ART-10). The CLI names the cause by comparing key components
-("the plan changed", "`Player` gained a field", "built for language 0.2, file says 0.3", "the stored artifact doesn't
-match its own lock entry").
+disagreeing with the lock entry, or its `effects` with the goal's declared effects, or fails re-validation (D-46,
+D-199). A missing or corrupt artifact file makes it stale for `build` only, which then re-synthesizes; everywhere else that file is `VL0701`/`VL0703` (R-ART-10). The CLI names the cause by comparing key components
+("the plan changed", "`Player` gained a field", "the `effects` line changed", "built for language 0.2, file says 0.3",
+"the stored artifact doesn't match its own lock entry").
 **R-ART-15** `velme build` re-synthesizes only stale or missing goals (post-order, 22 R-SYNTH-01), updates their entries
 and prunes entries for deleted goals. `--locked` performs no synthesis and fails with `VL0702 LockStale` listing every
 goal whose entry is missing or changed, or whose locked artifact no longer passes its examples (re-verified as `build`

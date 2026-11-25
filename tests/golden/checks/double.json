@@ -2,6 +2,7 @@
   "ir_version": "0.3",
   "builtins_version": "0.3",
   "goal": "Double",
+  "effects": [],
   "types": {},
   "domains": {},
   "inputs": [["x", {"t": "Number"}]],

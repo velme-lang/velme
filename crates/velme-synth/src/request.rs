@@ -11,8 +11,8 @@ use velme_builtins::{BUILTINS_VERSION, CATALOG, Shape, limits as caps};
 use velme_check::{GoalChecks, lower_check};
 use velme_diagnostics::{Diagnostic, Span};
 use velme_ir::{
-    CheckScope, Domain, Fingerprint, IR_VERSION, Reachability, Type, declarations, encode_value, goal_tables, ir_type,
-    to_canonical_string,
+    CheckScope, Domain, Fingerprint, IR_VERSION, Reachability, Type, declarations, encode_value, fetch_result_type,
+    goal_tables, ir_type, to_canonical_string,
 };
 use velme_sema::hir::{self, GoalId, GoalKind, Program, Type as HirType};
 
@@ -255,6 +255,13 @@ pub struct SynthRequest {
     pub task: TaskKind,
     /// The goal's name.
     pub goal: String,
+    /// Declared capabilities; omitted from a pure goal's request (R-SYNTH-61).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<String>,
+    /// The effect operations the declared capabilities unlock, in catalog order (`language/14` §6), each written as
+    /// an `effect` node: present exactly when `effects` lists a capability with an operation (R-SYNTH-61, D-199).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effect_operations: Vec<BuiltinSig>,
     /// The goal's signature.
     pub signature: Signature,
     /// Every record type reachable from the signature and the bindings, by name: the IR's `types` (`compiler/21`
@@ -355,6 +362,7 @@ impl SynthRequest {
             "ir_version": self.ir_version,
             "builtins_version": self.builtins_version,
             "goal": self.goal,
+            "effects": self.effects,
             "types": types,
             "domains": serde_json::to_value(&self.domains).map_err(fail)?,
             "inputs": inputs,
@@ -405,7 +413,9 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
     let (locals, gates) = bindings(program, hir, source)?;
+    let fetch_result = fetch_result_type(program, hir)?;
     let mut roots: Vec<&HirType> = hir.params.iter().map(|p| &p.ty).chain([&hir.output]).collect();
+    roots.extend(fetch_result.iter());
     for binding in &hir.bindings {
         roots.push(&binding.ty);
         if let Some(child) = program.goals.get(binding.callee.0) {
@@ -421,6 +431,8 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
         builtins_version: BUILTINS_VERSION.to_owned(),
         task,
         goal: hir.name.clone(),
+        effects: hir.effects.clone(),
+        effect_operations: effect_operations(&hir.effects),
         signature: signature(program, hir)?,
         types,
         domains,
@@ -575,8 +587,24 @@ pub fn builtins() -> Vec<BuiltinSig> {
         .collect()
 }
 
+/// The effect operations of the capabilities `effects`, in catalog order (`language/14` §6, D-199): `fetch_text` with
+/// the one signature `(Text) -> Text?`. A goal declaring only `write` has none.
+fn effect_operations(effects: &[String]) -> Vec<BuiltinSig> {
+    velme_builtins::EFFECT_OPERATIONS
+        .iter()
+        .filter(|op| effects.iter().any(|cap| cap == op.capability))
+        .map(|op| {
+            let params: Vec<String> = op.signature.params.iter().map(shape).collect();
+            BuiltinSig {
+                name: op.name.to_owned(),
+                signatures: vec![format!("({}) -> {}", params.join(", "), shape(&op.signature.output))],
+            }
+        })
+        .collect()
+}
+
 /// `shape` as a learner reads it: `List<T>`, `Number?`, `(T) -> U`.
-fn shape(shape: &Shape) -> String {
+pub(crate) fn shape(shape: &Shape) -> String {
     match shape {
         Shape::Number => "Number".to_owned(),
         Shape::Text => "Text".to_owned(),

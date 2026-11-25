@@ -1,0 +1,11 @@
+{
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "CurrentTime",
+  "effects": ["clock"],
+  "types": {},
+  "domains": {},
+  "inputs": [],
+  "output": {"t": "Number"},
+  "body": {"kind": "effect", "op": "now_ms", "args": []}
+}

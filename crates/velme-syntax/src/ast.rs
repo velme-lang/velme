@@ -171,6 +171,9 @@ pub struct GoalDecl {
     pub params: Vec<Param>,
     /// Its output type.
     pub output: TypeExpr,
+    /// Declared capability names (R-SYN-25).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effects: Option<Vec<Ident>>,
     /// `budget …`
     pub budget: Option<Budget>,
     /// `call:`

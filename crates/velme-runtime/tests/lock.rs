@@ -64,7 +64,7 @@ fn ir(program: &Program, goal: &str) -> String {
         _ => panic!("no goal {goal}"),
     };
     let calls = calls(program, goal_id(program, goal)).expect("calls");
-    json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": goal, "types": types,
+    json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": goal, "types": types,
            "domains": {}, "inputs": inputs, "output": number, "calls": calls, "body": body})
     .to_string()
 }
@@ -215,6 +215,70 @@ fn causes_name_what_changed() {
     ));
     assert_eq!(stale(&project, &extra, "Nowhere"), [Cause::NotLocked]);
     load_goal(&project, &built, "Score").expect("fresh");
+}
+
+/// A goal `Tick` declaring `effects` (empty for none), and IR for it that returns 1.
+fn tick(effects: &[&str]) -> (Program, String) {
+    let line = if effects.is_empty() {
+        String::new()
+    } else {
+        format!("    effects {}\n", effects.join(", "))
+    };
+    let program = program(&format!(
+        "language: velme/0.3\n\ngoal Tick() -> Number:\n{line}    plan: \"Return 1.\"\n"
+    ));
+    let number = json!({"t": "Number"});
+    let ir = json!({"effects": effects, "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "Tick",
+                    "types": {}, "domains": {}, "inputs": [], "output": number, "calls": [],
+                    "body": {"kind": "literal", "type": number, "value": 1}});
+    (program, ir.to_string())
+}
+
+/// P4k architect review F3: the manifest's `effects` is a record, never the authority (D-46, R-ART-29), so one that
+/// differs from the goal's declared effects, hand-edited to add, drop or reorder a capability, is stale on load.
+#[test]
+fn p4k_f3_manifest_effects_differing_from_the_source_are_stale() {
+    for (name, declared, edited) in [
+        ("f3_added", &[][..], &["read"][..]),
+        ("f3_dropped", &["clock"][..], &[][..]),
+        ("f3_reordered", &["clock", "read"][..], &["read", "clock"][..]),
+    ] {
+        let project = project(name);
+        let (program, ir) = tick(declared);
+        let valid = valid_ir(&program, &ir);
+        let mut manifest = fixture_manifest(&program, &valid);
+        manifest.effects = edited.iter().map(|&e| e.to_owned()).collect();
+        install_artifact(&project, FILE, &program, &manifest, &valid);
+        let causes = stale(&project, &program, "Tick");
+        assert_eq!(causes, [Cause::Manifest { field: "effects" }], "{name}");
+        let diag = EntryError::Stale(causes).diagnostic("Tick", Span::default());
+        assert_eq!(
+            diag.notes,
+            ["the stored artifact doesn't match its own lock entry: its `effects` differs"]
+        );
+        // The same goal with its true manifest loads.
+        let project = self::project(&format!("{name}_true"));
+        install(&project, FILE, &program, &ir);
+        load_goal(&project, &program, "Tick").expect("fresh");
+    }
+}
+
+/// P4k architect review F7: adding or removing a capability names the `effects` line as the cause (R-ART-14).
+#[test]
+fn p4k_f7_an_effects_change_is_named() {
+    let project = project("f7");
+    let (pure, ir) = tick(&[]);
+    install(&project, FILE, &pure, &ir);
+    let (clock, _) = tick(&["clock"]);
+    let causes = stale(&project, &clock, "Tick");
+    assert_eq!(causes, [Cause::Effects]);
+    assert!(causes.iter().all(Cause::is_source_change));
+    let diag = EntryError::Stale(causes).diagnostic("Tick", Span::default());
+    assert_eq!(diag.notes, ["its `effects` line changed"]);
+    let project = self::project("f7_removed");
+    let (clock, ir) = tick(&["clock"]);
+    install(&project, FILE, &clock, &ir);
+    assert_eq!(stale(&project, &pure, "Tick"), [Cause::Effects]);
 }
 
 /// An entry that disagrees with an artifact built from the current source names the entry, not a source change; an

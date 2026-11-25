@@ -1,0 +1,27 @@
+---
+source: crates/velme-cli/tests/codes.rs
+expression: pretty
+input_file: tests/golden/diagnostics/vl0309.velme
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0309",
+      "file": "vl0309.velme",
+      "labels": [],
+      "message": "`Parent` calls `Child`, which uses `fetch` — add `fetch` to `Parent`'s `effects` line.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 9,
+        "end": 246,
+        "line": 10,
+        "start": 230
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}

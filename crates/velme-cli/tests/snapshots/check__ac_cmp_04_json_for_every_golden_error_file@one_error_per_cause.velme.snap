@@ -24,7 +24,7 @@ input_file: tests/golden/parser/reject/one_error_per_cause.velme
       "code": "VL0101",
       "file": "one_error_per_cause.velme",
       "labels": [],
-      "message": "I didn't expect `when` here — I was looking for `budget`, `call`, `check`, `examples` or `plan`.",
+      "message": "I didn't expect `when` here — I was looking for `budget`, `call`, `check`, `effects`, `examples` or `plan`.",
       "notes": [],
       "severity": "error",
       "span": {

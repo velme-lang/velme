@@ -1,0 +1,6 @@
+# covers: effects_line
+# An `effects` line after `budget` is out of order, VL0101 with the block-order hint (R-SYN-14, R-SYN-25).
+goal Fetch() -> Text:
+    budget time = 500ms
+    effects fetch
+    plan: "p"

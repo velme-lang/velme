@@ -147,7 +147,7 @@ fn document(goal: &str, body: &str) -> String {
         ""
     };
     format!(
-        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "{goal}",
+        r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "{goal}",
             "types": {{{types}}}, "domains": {{{domains}}}, "inputs": {inputs}, "output": {output}, "body": {body}}}"#
     )
 }

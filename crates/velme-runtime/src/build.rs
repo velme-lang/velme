@@ -867,6 +867,7 @@ pub(crate) fn manifest(program: &Program, id: GoalId, ir: &ValidIr, key: Fingerp
     Ok(Manifest {
         format: ArtifactFormat,
         goal: goal.goal.clone(),
+        effects: target.effects.clone(),
         kind: target.kind.into(),
         signature: signature(program, id)?,
         contract_key: contract_key(program, id)?,
@@ -979,6 +980,27 @@ mod tests {
     use velme_test_support::{goal_id, program};
 
     use super::*;
+
+    #[test]
+    fn ac_art_17_manifest_records_declared_effects() {
+        let source = "language: velme/0.3\n\ngoal Read() -> Text:\n    effects read\n    plan: \"Read a file.\"\n\ngoal Pure() -> Text:\n    plan: \"Return text.\"\n";
+        let program = program(source);
+        for (name, effects) in [("Read", vec!["read"]), ("Pure", vec![])] {
+            let document = serde_json::json!({"ir_version":"0.3", "builtins_version":"0.3", "goal":name,
+                "effects":effects, "types":{}, "domains":{}, "inputs":[], "output":{"t":"Text"},
+                "body":{"kind":"literal", "type":{"t":"Text"}, "value":"ok"}});
+            let ir = velme_test_support::valid_ir(&program, &document.to_string());
+            let id = goal_id(&program, name);
+            let manifest = manifest(&program, id, &ir, Fingerprint::of_bytes(b"test")).expect("manifest");
+            let json = serde_json::to_value(manifest).expect("json");
+            assert_eq!(json["format"], "velme-artifact/1");
+            if name == "Read" {
+                assert_eq!(json["effects"], serde_json::json!(["read"]));
+            } else {
+                assert!(json.get("effects").is_none());
+            }
+        }
+    }
 
     /// Gate F4: the generator and the walk can only disagree through a bug of ours, and no source can make them (the
     /// analyzer refuses a literal outside its domain), so `admit` is called with the input they would disagree on. It

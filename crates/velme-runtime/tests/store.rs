@@ -53,6 +53,7 @@ fn manifest(program: &Program, ir: &ValidIr) -> Manifest {
     Manifest {
         format: ArtifactFormat,
         goal: goal.goal.clone(),
+        effects: program.goals[id.0].effects.clone(),
         kind: program.goals[id.0].kind.into(),
         signature: signature(program, id).expect("signature"),
         contract_key: contract,
@@ -505,7 +506,7 @@ fn stores_and_loads_ir_at_the_depth_limit() {
     let literal = format!(r#"{{"kind": "literal", "type": {ty}, "value": {value}}}"#);
     let text = |t: &str| format!(r#"{{"kind": "literal", "type": {{"t": "Text"}}, "value": "{t}"}}"#);
     let ir = format!(
-        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Words", "types": {{}},
+        r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Words", "types": {{}},
             "domains": {{}}, "inputs": [["xs", {{"t": "List", "of": {{"t": "Number"}}}}]], "output": {{"t": "Text"}},
             "body": {{"kind": "if", "cond": {{"kind": "binary", "op": "eq", "left": {literal}, "right": {literal}}},
                 "then": {}, "else": {}}}}}"#,
@@ -599,4 +600,21 @@ fn put_of_an_existing_artifact_refreshes_its_modification_time() {
     assert_eq!(store.put(&manifest, &ir).expect("stored again"), id);
     let modified = fs::metadata(store.path(id)).and_then(|m| m.modified()).expect("mtime");
     assert!(modified > old + Duration::from_secs(3000), "{modified:?}");
+}
+
+#[test]
+fn ac_art_17_manifest_effects_are_optional_and_round_trip() {
+    let program = goals();
+    let ir = golden(&program, "player_summary");
+    let pure = manifest(&program, &ir);
+    let json = serde_json::to_value(&pure).expect("manifest");
+    assert!(json.get("effects").is_none());
+    assert_eq!(json["format"], "velme-artifact/1");
+    let effectful = Manifest {
+        effects: vec!["read".into()],
+        ..pure
+    };
+    let json = serde_json::to_value(&effectful).expect("manifest");
+    assert_eq!(json["effects"], serde_json::json!(["read"]));
+    assert_eq!(serde_json::from_value::<Manifest>(json).expect("manifest"), effectful);
 }

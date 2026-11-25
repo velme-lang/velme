@@ -47,6 +47,59 @@ fn request(source: &str, goal: &str) -> SynthRequest {
     build_request(&program, goal_id(&program, goal), source).expect("a request")
 }
 
+/// AC-SYNTH-74, and AC-BLT-31's prompt half: a goal with no `effects` line lists no operation (R-BLT-10).
+#[test]
+fn ac_synth_74_effects_section_follows_declared_capabilities() {
+    let source = "language: velme/0.3\n\ngoal Read() -> Text:\n    effects read\n    plan: \"p\"\n\ngoal Fetch() -> Text:\n    effects fetch\n    plan: \"p\"\n\ngoal Pure() -> Text:\n    plan: \"p\"\n";
+    let read = render(&request(source, "Read")).expect("render").first_turn();
+    assert!(read.contains("Effects:\n- effect {args, op}: "), "{read}");
+    assert!(read.contains("\n- read_text(Text) -> Text?\n- list_files(Text) -> List<Text>\n"));
+    assert!(read.contains("tests give made-up results of these types: handle `nothing`, any text and any HTTP status"));
+    assert!(read.contains("save a file by returning `OutputFile`"));
+    assert!(!read.contains("fetch_text("));
+    assert!(!read.contains("type HttpResponse ="));
+    // A goal declaring only `write` has no operation, only the two rule lines.
+    let write = render(&request(
+        source.replace("effects read", "effects write").as_str(),
+        "Read",
+    ))
+    .expect("render")
+    .first_turn();
+    assert!(write.contains("Effects:\n- effect {args, op}: "), "{write}");
+    assert!(!write.contains("_text("), "{write}");
+    assert!(write.contains("\ntests give made-up results"), "{write}");
+    let fetch = render(&request(source, "Fetch")).expect("render").first_turn();
+    assert!(fetch.contains("fetch(Text) -> HttpResponse"));
+    assert!(fetch.contains("type HttpResponse ="));
+    assert!(fetch.contains("type HttpHeader ="));
+    let pure = render(&request(source, "Pure")).expect("render").first_turn();
+    assert!(!pure.to_lowercase().contains("effect"), "{pure}");
+    assert!(!pure.contains("type HttpResponse ="));
+    for op in velme_builtins::EFFECT_OPERATIONS {
+        assert!(!pure.contains(&format!("{}(", op.name)), "{}", op.name);
+    }
+}
+
+/// P4k architect review F5: the `effect` node's line is never in the fixed prefix, so a pure and a `fetch` goal share
+/// it byte for byte under either reply format (R-SYNTH-34, D-199); under `ir-json` the line opens the Effects section.
+#[test]
+fn p4k_f5_pure_and_effectful_goals_share_the_fixed_prefix() {
+    let source = "language: velme/0.3\n\ngoal Fetch() -> Text:\n    effects fetch\n    plan: \"p\"\n\ngoal Pure() -> Text:\n    plan: \"p\"\n";
+    for format in [ReplyFormat::IrJson, ReplyFormat::Notation] {
+        let fetch = render_with(&request(source, "Fetch"), &options(format)).expect("render");
+        let pure = render_with(&request(source, "Pure"), &options(format)).expect("render");
+        assert_eq!(fetch.prefix, pure.prefix, "{format:?}");
+        assert!(!fetch.prefix.contains("- effect "), "{format:?}");
+        assert_eq!(
+            fetch.task.contains("Effects:\n- effect {args, op}: "),
+            format == ReplyFormat::IrJson,
+            "{format:?}: {}",
+            fetch.task
+        );
+        assert!(fetch.task.contains("\n- fetch_text(Text) -> Text?\n"), "{format:?}");
+    }
+}
+
 /// The rendered prompts of the golden goals match their snapshots, and hold nothing outside the table of `compiler/22`
 /// §4: no child plan or IR, no file path, no environment value, no user identity (R-SYNTH-08).
 #[test]

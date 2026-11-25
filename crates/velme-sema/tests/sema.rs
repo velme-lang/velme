@@ -1271,3 +1271,52 @@ fn for_lines_leave_the_call_count_to_run_time() {
     let d = only(&format!("{leaf}{}{plain}", fan("Wide", "Leaf", 1)));
     assert_eq!(d.code, Code::CallLimitExceeded);
 }
+
+#[test]
+fn ac_goal_20_invalid_or_repeated_effects() {
+    let d = only("goal G() -> Text:\n    effects network\n    plan: \"p\"\n");
+    assert_eq!(d.code, Code::InvalidEffects);
+    assert_eq!(
+        d.message,
+        "`network` isn't an effect Velme knows. Effects are: clock, random, read, fetch, write."
+    );
+    // P4k review: a repeat has a message of its own, not the unknown-name one that lists it. The second `read` is the
+    // one reported.
+    let d = only("goal G() -> Text:\n    effects read, read\n    plan: \"p\"\n");
+    assert_eq!(d.code, Code::InvalidEffects);
+    assert_eq!(d.message, "`read` is listed twice in `G`'s `effects` line.");
+    assert_eq!(d.span.start, "goal G() -> Text:\n    effects read, ".len());
+    let program = program("goal G() -> Text:\n    effects write, fetch\n    plan: \"p\"\n");
+    assert_eq!(program.goals[0].effects, ["fetch", "write"]);
+}
+
+#[test]
+fn ac_goal_21_effects_are_transitive() {
+    let source = "goal Child() -> Text:\n    effects fetch\n    plan: \"p\"\ngoal Parent() -> Text:\n    call:\n        result = Child()\n";
+    let d = only(source);
+    assert_eq!(d.code, Code::EffectNotDeclared);
+    assert_eq!(
+        d.message,
+        "`Parent` calls `Child`, which uses `fetch` — add `fetch` to `Parent`'s `effects` line."
+    );
+    // Declaring it, or more, is enough; a child called twice, or in a `for` line, is reported once per effect.
+    program(&source.replace("Parent() -> Text:\n", "Parent() -> Text:\n    effects fetch, read\n"));
+    let twice = "goal Child(x: Number) -> Text:\n    effects clock, fetch\n    plan: \"p\"\n\
+                 goal Parent(xs: List<Number>) -> Text:\n    call:\n        a = Child(1)\n        \
+                 b = for x in xs: Child(x)\n    plan: \"p\"\n";
+    let (_, diags) = analyze_str(twice);
+    let found: Vec<_> = diags.iter().map(|d| (d.code, d.message.as_str())).collect();
+    assert_eq!(found.len(), 2, "{diags:#?}");
+    assert!(found.iter().all(|(code, _)| *code == Code::EffectNotDeclared));
+    assert!(found[0].1.contains("uses `clock`") && found[1].1.contains("uses `fetch`"));
+}
+
+#[test]
+fn ac_chk_19_effect_operations_are_not_callable_in_checks() {
+    let d = only("goal G() -> Number:\n    plan: \"p\"\n    check:\n        - result == now_ms()\n");
+    assert_eq!(d.code, Code::UnknownName);
+    assert_eq!(
+        d.help.as_deref(),
+        Some("`now_ms` uses the `clock` effect, and checks never use effects")
+    );
+}

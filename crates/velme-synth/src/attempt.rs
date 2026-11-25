@@ -82,6 +82,8 @@ pub struct Rejection {
     pub reply: String,
     /// The diagnostics the next request carries, the primary one first (R-SYNTH-31).
     pub diagnostics: Vec<AttemptDiagnostic>,
+    /// For a `VL0801`, the capability the candidate used that the goal doesn't declare: a catalog name, for the help.
+    pub effect: Option<&'static str>,
 }
 
 impl Rejection {
@@ -112,6 +114,7 @@ impl Rejection {
                 name: cause.to_owned(),
             },
             log_cause: log,
+            effect: None,
             line: clause.to_owned(),
             verbose: format!("{}: {clause}", Code::IRSchemaInvalid.as_str()),
             input: String::new(),
@@ -150,6 +153,7 @@ impl Rejection {
                 name: "schema/schema-1".to_owned(),
             },
             log_cause: LogCause::Rule("schema-1"),
+            effect: None,
             verbose: format!("{}: {line} (schema-1)", code.as_str()),
             input: String::new(),
             line,
@@ -195,6 +199,10 @@ impl Rejection {
             .map_or((Code::IRInvalid, "internal", "internal-1", String::new()), |f| {
                 (f.diagnostic.code, f.stage, f.rule, safe_path(&f.path))
             });
+        let effect = found.first().and_then(|f| match f.subject {
+            Subject::Capability(effect) => Some(effect),
+            _ => None,
+        });
         let log_cause = if found.is_empty() {
             LogCause::Internal
         } else {
@@ -214,6 +222,7 @@ impl Rejection {
                 name: format!("{stage}/{rule}"),
             },
             log_cause,
+            effect,
             verbose: format!("{}: {line} ({rule})", code.as_str()),
             input: String::new(),
             line,
@@ -233,6 +242,7 @@ impl Rejection {
                 name: format!("notation/{}", rule.id()),
             },
             log_cause: LogCause::Rule(rule.id()),
+            effect: None,
             verbose: format!("{}: {line}", Code::IRSchemaInvalid.as_str()),
             line,
             input: String::new(),
@@ -296,7 +306,12 @@ impl Rejection {
     }
 
     /// What to suggest for this cause (`compiler/22` R-SYNTH-31's table).
-    pub fn help(&self) -> &'static str {
+    pub fn help(&self) -> String {
+        if self.cause.code == Code::CapabilityDenied
+            && let Some(effect) = self.effect
+        {
+            return format!("add `{effect}` to the goal's `effects` line, or take the need out of the plan");
+        }
         match self.cause.code {
             Code::ExampleFailed => "check the example, or say in the plan how that case is handled",
             Code::CheckFailed | Code::VerificationFailed => {
@@ -317,10 +332,13 @@ impl Rejection {
                     "the AI helper's code didn't fit the goal: build again, or add an example that shows the result"
                 }
             },
-            Code::CapabilityDenied => "goals can't use it: take the need out of the plan",
+            Code::CapabilityDenied => {
+                "add the capability to the goal's `effects` line, or take the need out of the plan"
+            }
             Code::ArithmeticError => "say in the plan what should happen in that case",
             _ => "make the plan do less work per input, or split the goal",
         }
+        .to_owned()
     }
 }
 
@@ -333,10 +351,11 @@ fn rule_words(rule: &str) -> &'static str {
         "structure-2" | "structure-6" => "calls another goal itself, which only the goal's `call` block may do",
         "structure-4" => "is written for another version of the IR",
         "structure-5" | "structure-9" | "structure-10" => "uses one name twice in the same place",
+        "structure-7" => "has a `when` or `choose` block whose arms don't fit its form",
         "structure-8" => "puts local functions somewhere other than the start of the body",
         "structure-11" => "has a `letfn` with no functions",
         "names-1" => "is for a different goal than the one asked for",
-        "names-2" | "names-3" | "names-5" | "types-3" => {
+        "names-2" | "names-3" | "names-5" | "names-19" | "types-3" => {
             "describes a record type the goal doesn't have, or describes one wrongly"
         }
         "names-6" => "uses a record type the goal doesn't have",
@@ -344,11 +363,12 @@ fn rule_words(rule: &str) -> &'static str {
         "names-7" | "names-8" => "uses a name that isn't defined there",
         "names-9" | "names-10" => "uses a field its record doesn't have",
         "names-11" => "uses a built-in that doesn't exist",
+        "names-18" => "uses an effect operation that doesn't exist",
         "names-16" | "structure-12" => "gives a local function a name that is already taken",
         "names-17" => "calls a local function that isn't defined there",
         "types-1" | "types-2" | "types-5" => "gives a result of a different type than the goal promises",
         "types-4" => "takes inputs that differ from the goal's",
-        "types-6" | "types-7" | "types-26" | "types-31" | "types-32" | "types-34" => {
+        "types-6" | "types-7" | "types-26" | "types-31" | "types-32" | "types-34" | "types-36" => {
             "passes the wrong number or type of inputs"
         }
         "types-35" => "decodes into an optional type, which `decode` already returns",
@@ -369,6 +389,8 @@ fn rule_words(rule: &str) -> &'static str {
         "types-28" => "gives a value of one declared type where another is needed",
         "types-29" | "types-30" => "uses a literal its declared type doesn't allow",
         "callgraph-1" | "callgraph-2" => "lists calls that differ from the goal's `call` block",
+        "callgraph-3" => "declares effects that differ from the goal's `effects` line",
+        "capabilities-1" => "uses an effect the goal doesn't declare",
         "resources-1" | "resources-2" | "resources-6" | "resources-7" => "is too large or too deeply nested",
         "resources-3" | "resources-4" | "resources-5" => "holds a text or list that is too long",
         _ => "broke a rule of the IR",
@@ -741,7 +763,7 @@ pub(crate) fn summary(goal: &str, history: &[Rejection], stopped: bool, span: ve
     let help = if stopped {
         format!("{}; `stop_on_repeat = false` retries anyway", main.help())
     } else {
-        main.help().to_owned()
+        main.help()
     };
     diagnostic.with_help(help)
 }
@@ -751,15 +773,17 @@ mod tests {
     use super::rule_words;
 
     /// Every rule id of the validator (`compiler/21` §6) has words of its own (they are fixed text, so none can quote the candidate).
+    /// P4k review: the count runs to each stage's last rule, so `structure-7` to `structure-12` are checked too.
     #[test]
     fn every_validator_rule_has_a_learner_sentence() {
-        let stages: [(&str, u32); 6] = [
+        let stages: [(&str, u32); 7] = [
             ("schema", 1),
-            ("structure", 6),
-            ("names", 11),
-            ("types", 26),
-            ("callgraph", 2),
-            ("resources", 6),
+            ("structure", 12),
+            ("names", 19),
+            ("types", 36),
+            ("capabilities", 1),
+            ("callgraph", 3),
+            ("resources", 7),
         ];
         for (stage, count) in stages {
             for n in 1..=count {

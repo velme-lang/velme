@@ -75,7 +75,7 @@ fn literal(n: i64) -> Value {
 }
 
 fn ir(goal: &str, body: &Value) -> String {
-    json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": goal, "types": {},
+    json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": goal, "types": {},
            "domains": {}, "inputs": [["n", number()]], "output": number(), "body": body})
     .to_string()
 }
@@ -1072,7 +1072,7 @@ goal Hidden(xs: List<Number>) -> Boolean:
     let mapped = json!({"kind": "map", "list": {"kind": "input", "name": "xs"}, "fn": {"param": "x", "body": nothing}});
     let yes = json!({"kind": "literal", "type": {"t": "Boolean"}, "value": true});
     let found = json!({"kind": "find", "list": mapped, "fn": {"param": "y", "body": yes}});
-    let hidden = json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "Hidden", "types": {},
+    let hidden = json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "Hidden", "types": {},
                         "domains": {}, "inputs": [["xs", {"t": "List", "of": number()}]], "output": {"t": "Boolean"},
                         "body": {"kind": "unary", "op": "is_empty", "arg": found}})
     .to_string();

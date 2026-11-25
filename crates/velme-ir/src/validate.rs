@@ -1,9 +1,8 @@
 //! The IR validator (`compiler/21` §6): the trust boundary every IR crosses before a back end runs it (INV-1).
 //!
 //! Stage 1 is parsing ([`from_json_str`]). Stages 2–4 and 7 are one walk that tags each finding with its stage; stage
-//! 6 compares `calls`. Only the findings of the earliest failing stage are reported, which is what running the stages
-//! in order and stopping at the first failure reports. Stage 5 has nothing to check in v0.1: no node can name a host
-//! function or capability, and unknown fields already fail the schema (D-63).
+//! 5 checks capabilities and stage 6 compares `calls` and effects. Only findings of the earliest failing stage are
+//! reported, as if the stages ran in order and stopped at the first failure.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,7 +21,7 @@ use crate::json::pointer;
 use crate::limits::{
     MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_FN_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_NODES, MAX_TEXT_BYTES,
 };
-use crate::lower::{body_type, domain_entry, ir_type};
+use crate::lower::{body_type, domain_entry, fetch_result_type, ir_type};
 use crate::mapping::{DecodeProblem, decode_value};
 use crate::node::{
     ArmCall, BinaryOperator, Call, CallNode, Domain, Gate, GateForm, Goal, Lambda, LiteralValue, LocalFn, Node,
@@ -210,8 +209,8 @@ impl<'p> CheckScope<'p> {
         })
     }
 
-    /// `node`, an expression lowered from the goal's checks or examples, validated at stages 2–4 (`compiler/21` §6)
-    /// in this scope, with a type assignable to `expected`: no `call` node or reused name either. A finding is a
+    /// `node`, an expression lowered from the goal's checks or examples, validated at stages 2–5 (`compiler/21` §6)
+    /// in this scope, with a type assignable to `expected`: no `call` node, reused name or `effect` node either. A finding is a
     /// lowering bug: the source was checked.
     pub fn validate(&self, node: Node, expected: &HirType) -> Result<TrustedExpr, Vec<Diagnostic>> {
         let target = self.goal;
@@ -219,6 +218,9 @@ impl<'p> CheckScope<'p> {
             ir_version: IR_VERSION.to_owned(),
             builtins_version: BUILTINS_VERSION.to_owned(),
             goal: target.name.clone(),
+            // No capabilities: a check, example or gate condition performs no effect (INV-2, INV-4, INV-6), so an
+            // `effect` node in one is `capabilities-1` even when the goal declares it.
+            effects: Vec::new(),
             types: BTreeMap::new(),
             domains: BTreeMap::new(),
             inputs: Vec::new(),
@@ -306,6 +308,7 @@ pub fn validate_condition(
         ir_version: IR_VERSION.to_owned(),
         builtins_version: BUILTINS_VERSION.to_owned(),
         goal: target.name.clone(),
+        effects: target.effects.clone(),
         types: BTreeMap::new(),
         domains: BTreeMap::new(),
         inputs: Vec::new(),
@@ -366,6 +369,9 @@ pub enum Subject {
     Builtin(String),
     /// `add`, `sub`, `mul` or `div` given a Text operand (`types-15`).
     TextArithmetic,
+    /// The capability an `effect` node needs that the goal doesn't declare (`capabilities-1`): a catalog name
+    /// (`language/14` §6), never the document's text.
+    Capability(&'static str),
 }
 
 /// One finding of [`validate_detailed`]: the diagnostic, and which rule it is, without any of what the document said.
@@ -373,7 +379,7 @@ pub enum Subject {
 pub struct Invalid {
     /// The diagnostic, as [`validate`] reports it.
     pub diagnostic: Diagnostic,
-    /// The stage: `schema`, `structure`, `names`, `types`, `callgraph` or `resources`.
+    /// The stage: `schema`, `structure`, `names`, `types`, `capabilities`, `callgraph` or `resources`.
     pub stage: &'static str,
     /// The rule's stable id, such as `types-7`: the same rule has the same id whatever the document names.
     pub rule: &'static str,
@@ -408,6 +414,9 @@ pub fn validate_detailed(text: &str, request: &Request<'_>) -> Result<ValidIr, V
             ));
         }
         goal.calls = request.calls.to_vec();
+        // The source is the only authority on a candidate's capabilities, as on its calls (INV-4): stage 5 then
+        // refuses an `effect` node the goal doesn't declare, whatever the document's envelope claims.
+        goal.effects = target.effects.clone();
     }
     let findings = {
         let mut v = Validator::new(request.program, target, &goal, request.calls, request.origin, findings);
@@ -499,6 +508,8 @@ enum Stage {
     Names,
     /// Stage 4 (R-IR-14).
     Types,
+    /// Stage 5 (R-IR-15).
+    Capabilities,
     /// Stage 6 (R-IR-16).
     CallGraph,
     /// Stage 7 (R-IR-17).
@@ -511,6 +522,7 @@ impl Stage {
             Stage::Structure => "structure",
             Stage::Names => "names",
             Stage::Types => "types",
+            Stage::Capabilities => "capabilities",
             Stage::CallGraph => "callgraph",
             Stage::Resources => "resources",
         }
@@ -556,12 +568,15 @@ impl Finding {
         } else {
             format!("at `{}`", self.path)
         };
-        let diag = Diagnostic::new(
-            Code::IRInvalid,
-            span,
-            format!("The generated program broke a rule: {}.", self.rule),
-        )
-        .with_note(at);
+        let (code, message) = if self.stage == Stage::Capabilities {
+            (Code::CapabilityDenied, self.rule)
+        } else {
+            (
+                Code::IRInvalid,
+                format!("The generated program broke a rule: {}.", self.rule),
+            )
+        };
+        let diag = Diagnostic::new(code, span, message).with_note(at);
         match self.help {
             Some(help) => diag.with_help(help),
             None => diag,
@@ -799,6 +814,24 @@ impl<'a> Validator<'a> {
             }
             self.path.pop();
         }
+        if let Ok(Some(result)) = fetch_result_type(self.program, self.target)
+            && let Some(fetch_types) = declarations(self.program, [&result], Reachability::Ir)
+        {
+            for id in fetch_types.records {
+                if let Some(record) = self.program.record(id)
+                    && !goal.types.contains_key(&record.name)
+                {
+                    self.find(
+                        Stage::Names,
+                        "names-19",
+                        format!(
+                            "it doesn't describe the record type `{}`, which `fetch` uses",
+                            record.name
+                        ),
+                    );
+                }
+            }
+        }
         self.path.pop();
     }
 
@@ -812,10 +845,12 @@ impl<'a> Validator<'a> {
             .iter()
             .flat_map(CallNode::calls)
             .filter_map(|call| self.program.goals.iter().find(|g| g.name == call.goal));
+        let fetch_result = fetch_result_type(self.program, target).ok().flatten();
         let roots = [target]
             .into_iter()
             .chain(callees)
-            .flat_map(|goal| goal.params.iter().map(|p| &p.ty).chain([&goal.output]));
+            .flat_map(|goal| goal.params.iter().map(|p| &p.ty).chain([&goal.output]))
+            .chain(fetch_result.iter());
         declarations(self.program, roots, Reachability::Ir).unwrap_or_default()
     }
 
@@ -1168,6 +1203,16 @@ impl<'a> Validator<'a> {
     /// Stage 6 (R-IR-16): `calls` equal the compiler's, call for call and gate block for gate block, conditions
     /// and arms included (R-IR-29).
     fn call_graph(&mut self, expected: &[CallNode]) {
+        self.path.clear();
+        if self.goal.effects != self.target.effects {
+            self.find_at(
+                &["effects"],
+                Stage::CallGraph,
+                "callgraph-3",
+                "its declared effects differ from the goal's".to_owned(),
+                None,
+            );
+        }
         let found = &self.goal.calls;
         self.path.clear();
         self.path.push("calls".to_owned());
@@ -1529,6 +1574,7 @@ impl<'a> Validator<'a> {
             Node::Reduce { list, init, func } => self.reduce(node, list, init, func, inner, nesting),
             Node::Sort { list, key, .. } => self.sort(node, list, key, inner, nesting),
             Node::Builtin { name, args } => self.builtin(name, args, inner, nesting),
+            Node::Effect { op, args } => self.effect(op, args, inner, nesting),
             Node::LetFn { fns, body } => self.letfn(node, fns, body, inner),
             Node::Apply { func, args } => self.apply(func, args, inner, nesting),
             Node::Decode { text, ty } => self.decode(text, ty, inner, nesting),
@@ -2271,6 +2317,8 @@ impl<'a> Validator<'a> {
             Some("a call's result")
         } else if Builtin::find(name).is_some() {
             Some("a built-in")
+        } else if velme_builtins::EFFECT_OPERATIONS.iter().any(|op| op.name == name) {
+            Some("an effect operation")
         } else {
             None
         };
@@ -2365,6 +2413,44 @@ impl<'a> Validator<'a> {
         output
     }
 
+    fn effect(&mut self, name: &str, args: &'a [Node], depth: usize, nesting: usize) -> HirType {
+        self.path.push("args".to_owned());
+        let found: Vec<_> = args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| self.expected_child(&i.to_string(), arg, depth, nesting, None))
+            .collect();
+        self.path.pop();
+        let Some(op) = velme_builtins::EFFECT_OPERATIONS.iter().find(|op| op.name == name) else {
+            self.find_at(
+                &["op"],
+                Stage::Names,
+                "names-18",
+                format!("there's no effect operation called `{name}`"),
+                None,
+            );
+            return HirType::Error;
+        };
+        let Some(result) = signature_output(&op.signature, &found, &self.program.types) else {
+            self.find(Stage::Types, "types-36", format!("`{name}` can't take those inputs"));
+            return HirType::Error;
+        };
+        if !self.goal.effects.iter().any(|effect| effect == op.capability) {
+            self.find_at(
+                &["op"],
+                Stage::Capabilities,
+                "capabilities-1",
+                format!(
+                    "`{}` tried to use `{}`, which goals aren't allowed to use.",
+                    self.target.name, op.capability
+                ),
+                None,
+            );
+            self.about(Subject::Capability(op.capability));
+        }
+        result
+    }
+
     /// A built-in of the catalog, matched against its signatures in order (`language/14`, D-63).
     fn builtin(&mut self, name: &str, args: &'a [Node], depth: usize, nesting: usize) -> HirType {
         self.path.push("args".to_owned());
@@ -2449,6 +2535,7 @@ fn infer_types(body: &Node, request: &Request<'_>) -> Inference {
         ir_version: IR_VERSION.to_owned(),
         builtins_version: BUILTINS_VERSION.to_owned(),
         goal: target.name.clone(),
+        effects: target.effects.clone(),
         types: BTreeMap::new(),
         domains: BTreeMap::new(),
         inputs: Vec::new(),
@@ -2537,7 +2624,7 @@ fn set_list_types(node: &mut Node, lists: &BTreeMap<usize, Type>) {
             set_list_types(init, lists);
             set_list_types(&mut func.body, lists);
         }
-        Node::Builtin { args, .. } | Node::Apply { args, .. } => {
+        Node::Builtin { args, .. } | Node::Effect { args, .. } | Node::Apply { args, .. } => {
             for arg in args {
                 set_list_types(arg, lists);
             }
@@ -2619,7 +2706,7 @@ fn list_pointers(body: &Node) -> Vec<String> {
                 children.push((format!("{path}/init"), &**init));
                 children.push((format!("{path}/fn/body"), &*func.body));
             }
-            Node::Builtin { args, .. } | Node::Apply { args, .. } => {
+            Node::Builtin { args, .. } | Node::Effect { args, .. } | Node::Apply { args, .. } => {
                 for (i, arg) in args.iter().enumerate() {
                     children.push((format!("{path}/args/{i}"), arg));
                 }

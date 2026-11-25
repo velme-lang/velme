@@ -29,6 +29,9 @@ pub struct Manifest {
     pub format: ArtifactFormat,
     /// The goal's name.
     pub goal: String,
+    /// Sorted declared capabilities (R-ART-29).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<String>,
     /// What was synthesized for it.
     pub kind: Kind,
     /// The goal's signature (`runtime/32` §2).

@@ -1395,6 +1395,8 @@ fn code_exit(code: Code) -> u8 {
         | DuplicateBinding
         | GoalHasNoBody
         | InvalidBudget
+        | EffectNotDeclared
+        | InvalidEffects
         | BranchMismatch => EXIT_INVALID_PROGRAM,
         IRSchemaInvalid
         | IRInvalid

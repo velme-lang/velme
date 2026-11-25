@@ -154,14 +154,17 @@ fn ac_synth_04_a_call_node_is_refused_and_the_retry_cites_vl0402() {
     assert_eq!(requests[1].attempts[0].reply, call_node());
 }
 
-/// Only `body` is read from a reply: the goal's name, versions, `inputs`, `output` and `types` come from the request, so
-/// a reply that spells any of them wrongly builds the same IR as one that leaves them out (AC-SYNTH-40, D-103).
+/// Only `body` is read from a reply: the goal's name, versions, `effects`, `inputs`, `output` and `types` come from the
+/// request, so a reply that spells any of them wrongly builds the same IR as one that leaves them out (AC-SYNTH-40,
+/// D-103).
 #[test]
 fn ac_synth_40_only_the_body_is_read_from_a_reply() {
     let noisy = json!({
         "body": double(), "goal": "Other", "ir_version": "9.9", "builtins_version": "9.9",
         "inputs": [["a", {"t": "Record", "name": "Number"}]], "output": {"t": "Text"},
         "types": {"Ghost": {"fields": []}},
+        // Nor its `effects`: the compiler fills them from the goal's `effects` line (R-IR-27).
+        "effects": ["fetch"],
         // A reply's own `domains` is ignored like its `types`: the compiler's table completes the IR (AC-SYNTH-62).
         "domains": {"Ghost": {"base": {"t": "Number"}, "lower": {"value": 0, "inclusive": true}}},
     })
@@ -557,6 +560,25 @@ fn ac_synth_05_a_failed_example_is_rejected() {
         d.message
     );
     assert!(d.help.as_deref().is_some_and(|h| h.contains("check the example")));
+}
+
+/// P4k review: a candidate for a pure goal that reads the clock fails with `VL0801`'s retry help naming the
+/// capability to declare, not "goals can't use it" (R-SYNTH-31, R-GOAL-24).
+#[test]
+fn p4k_vl0801_help_names_the_effect_to_declare() {
+    let run = run(
+        SynthOptions {
+            max_retries: 0,
+            ..options()
+        },
+        vec![reply(&json!({"kind": "effect", "op": "now_ms", "args": []}))],
+    );
+    let d = failure(&run);
+    assert_eq!(d.code, Code::SynthesisFailed);
+    assert_eq!(
+        d.help.as_deref(),
+        Some("add `clock` to the goal's `effects` line, or take the need out of the plan")
+    );
 }
 
 /// With `stop_on_repeat = false`, attempts 1, 2 and 4 fail the same check on different inputs and attempt 3 an example:

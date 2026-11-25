@@ -56,7 +56,7 @@ impl Leaf {
     /// `body` as the IR of `G`, or the first rule it breaks.
     fn validate(program: &Program, goal: GoalId, body: &Json) -> Result<ValidIr, String> {
         let document = json!({
-            "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "G", "types": {},
+            "effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "G", "types": {},
             "domains": {}, "inputs": [["n", number()]], "output": number(), "body": body,
         });
         let calls = calls(program, goal).expect("a checked goal");

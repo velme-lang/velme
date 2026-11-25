@@ -87,7 +87,7 @@ fn document(program: &Program, goal: &str, body: Value) -> Value {
     let ty = |t| serde_json::to_value(ir_type(program, t).expect("type")).expect("json");
     let inputs: Vec<Value> = target.params.iter().map(|p| json!([p.name, ty(&p.ty)])).collect();
     json!({
-        "ir_version": "0.3", "builtins_version": velme_builtins::BUILTINS_VERSION, "goal": goal,
+        "effects": [], "ir_version": "0.3", "builtins_version": velme_builtins::BUILTINS_VERSION, "goal": goal,
         "types": types, "domains": domains, "inputs": inputs, "output": ty(&target.output), "body": body,
     })
 }

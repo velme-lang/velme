@@ -29,8 +29,6 @@ fn listed() -> BTreeSet<(String, String)> {
 /// slice (D-139's spec-first exception). The slice that adds a code to the enum removes its entry here; a listed code
 /// that is already in the enum fails `ac_err_01`.
 const PENDING_CODES: &[(&str, &str)] = &[
-    ("VL0309", "P4k"),
-    ("VL0310", "P4k"),
     ("VL0505", "P4o"),
     ("VL0608", "P4m"),
     ("VL0609", "P4m"),

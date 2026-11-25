@@ -26,6 +26,36 @@ fn notation_pow_lowers_to_builtin_call_under_request_0_2() {
 
 const SOURCE: &str = include_str!("notation/goals.velme");
 
+#[test]
+fn ac_synth_77_effect_calls_lower_and_require_capability() {
+    let source = "language: velme/0.3\n\ngoal Fetch(url: Text) -> Text?:\n    effects fetch\n    plan: \"p\"\n\ngoal Pure(url: Text) -> Text?:\n    plan: \"p\"\n";
+    let program = program(source);
+    for (goal, allowed) in [("Fetch", true), ("Pure", false)] {
+        let id = goal_id(&program, goal);
+        let request = build_request(&program, id, source).expect("request");
+        let ir = Request {
+            program: &program,
+            goal: id,
+            calls: &[],
+            origin: Origin::Candidate,
+        };
+        let lowered = notation::lower("return fetch_text(url)", &request, &ir).expect("lower");
+        assert!(matches!(&lowered.body, Node::Effect { op, .. } if op == "fetch_text"));
+        let assembled = request
+            .assemble(&serde_json::to_value(&lowered.body).expect("body"))
+            .expect("assembly");
+        let result = validate_detailed(&assembled, &ir);
+        if allowed {
+            assert!(result.is_ok(), "{result:?}");
+        } else {
+            assert_eq!(
+                result.expect_err("denied")[0].diagnostic.code,
+                velme_diagnostics::Code::CapabilityDenied
+            );
+        }
+    }
+}
+
 fn lowered(text: &str, goal: &str) -> Result<notation::Lowered, notation::Rejected> {
     let program = program(SOURCE);
     let id = goal_id(&program, goal);
@@ -1033,6 +1063,16 @@ fn ac_synth_76_a_def_named_like_a_call_form_is_notation_6_at_its_name() {
         assert_eq!(error.rule.id(), "notation-6", "{name}");
         assert_eq!(notation::locate(&text, error.span.start), (1, 5), "{name}");
         assert_eq!(error.hint.as_deref(), Some("use a new name"), "{name}");
+    }
+}
+
+#[test]
+fn effect_operation_names_are_reserved_for_notation_calls() {
+    for op in velme_builtins::EFFECT_OPERATIONS {
+        let text = format!("def {}() -> Number:\n    return 1\nreturn x", op.name);
+        let error = lowered(&text, "N").expect_err(op.name);
+        assert_eq!(error.rule.id(), "notation-6", "{}", op.name);
+        assert_eq!(notation::locate(&text, error.span.start), (1, 5));
     }
 }
 

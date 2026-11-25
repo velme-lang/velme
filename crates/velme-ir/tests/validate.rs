@@ -104,7 +104,7 @@ fn edit(mut value: Value, pointer: &str, with: Value) -> String {
 /// A goal document for the test programs below.
 fn document(goal: &str, inputs: Value, output: Value, body: &str) -> String {
     format!(
-        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "{goal}", "types": {{}},
+        r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "{goal}", "types": {{}},
             "domains": {{}}, "inputs": {inputs}, "output": {output}, "body": {body}}}"#
     )
 }
@@ -585,7 +585,7 @@ fn ac_ir_11_sort_by_key_is_a_number() {
         );
         let player = json!({"t": "Record", "name": "Player"});
         format!(
-            r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Rank",
+            r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Rank",
                 "types": {{"Player": {{"fields": [["name", {{"t": "Text"}}], ["score", {{"t": "Number"}}]]}}}},
                 "domains": {{}}, "inputs": [["players", {{"t": "List", "of": {player}}}]], "output": {{"t": "List", "of": {player}}},
                 "body": {body}}}"#
@@ -892,7 +892,7 @@ fn a_dropped_call_is_a_call_graph_error_not_an_unused_type() {
          goal Parent(x: Number) -> Number:\n    call:\n        i = Child(x)\n    plan: \"Unwrap it.\"\n",
     );
     let mut ir = json!({
-        "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "Parent",
+        "effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "Parent",
         "types": {"Inner": {"fields": [["v", {"t": "Number"}]]}},
         "domains": {}, "inputs": [["x", {"t": "Number"}]], "output": {"t": "Number"},
         "calls": serde_json::to_value(compiler_calls(&program, "Parent")).expect("calls"),
@@ -943,7 +943,7 @@ fn compiler_calls_lower_every_argument_form() {
     let calls = compiler_calls(&program, "Show");
     assert_eq!(serde_json::to_value(&calls).expect("serializes"), expected);
     let player = json!({"fields": [["name", {"t": "Text"}], ["score", {"t": "Number"}]]});
-    let doc = json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "Show",
+    let doc = json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "Show",
                      "types": {"Player": player},
                      "domains": {}, "inputs": [["players", {"t": "List", "of": {"t": "Record", "name": "Player"}}]],
                      "output": {"t": "Text"}, "calls": calls, "body": {"kind": "local", "name": "label"}});
@@ -1040,7 +1040,7 @@ fn types_list_the_record_types_of_called_goals() {
         "goal_signature": "b3:00", "args": [{"kind": "input", "name": "player"}]}]))
     .expect("calls");
     let doc = |types: Value| {
-        json!({"ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "Show", "types": types,
+        json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": "Show", "types": types,
                "domains": {}, "inputs": [["player", {"t": "Record", "name": "Player"}]], "output": {"t": "Text"}, "calls": calls,
                "body": {"kind": "field", "of": {"kind": "local", "name": "badge"}, "field": "label"}})
         .to_string()
@@ -1078,7 +1078,7 @@ fn documents_whose_canonical_form_is_too_long_are_rejected() {
         format!(r#"{{"kind": "literal", "type": {{"t": "List", "of": {{"t": "Number"}}}}, "value": [{numbers}]}}"#);
     let doc = |items: usize| {
         format!(
-            r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Big", "types": {{}},
+            r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Big", "types": {{}},
                 "domains": {{}}, "inputs": [["x", {{"t": "Number"}}]], "output": {{"t": "List", "of": {{"t": "List", "of": {{"t": "Number"}}}}}},
                 "body": {{"kind": "list", "of": {{"t": "List", "of": {{"t": "Number"}}}}, "items": [{}]}}}}"#,
             vec![item.as_str(); items].join(",")
@@ -1585,8 +1585,7 @@ fn ways_rejects(body: Value, rule: &str, path: &str) {
 
 /// AC-IR-27: a `letfn` at the body's root with two mutually recursive functions validates, and a lambda applies one
 /// of them; a `letfn` anywhere else, an `apply` naming no function of the group, a function named like an input, a
-/// call binding or a built-in, and two functions of one name are `VL0402` (R-IR-31–32, R-IR-12). No operation
-/// catalog exists before P4k, so the operation name is covered by the built-in one until then.
+/// call binding, built-in or effect operation, and two functions of one name are `VL0402` (R-IR-31–32, R-IR-12).
 #[test]
 fn ac_ir_27_letfn_stands_at_the_root_and_its_names_are_its_own() {
     let program = goals();
@@ -1642,6 +1641,13 @@ fn ac_ir_27_letfn_stands_at_the_root_and_its_names_are_its_own() {
             "/body/fns/0/name",
         );
     }
+    for op in velme_builtins::EFFECT_OPERATIONS {
+        ways_rejects(
+            root(op.name),
+            &format!("the local function `{}` has the name of an effect operation", op.name),
+            "/body/fns/0/name",
+        );
+    }
     // Named like a call binding.
     let summary = edit(
         golden("player_summary"),
@@ -1663,6 +1669,179 @@ fn ac_ir_27_letfn_stands_at_the_root_and_its_names_are_its_own() {
     let first = two["fns"][0].clone();
     two["fns"].as_array_mut().expect("fns").push(first);
     ways_rejects(two, "it has two local functions called `twice`", "/body/fns/1/name");
+}
+
+#[test]
+fn fetch_capability_reaches_http_prelude_records() {
+    let p = program(
+        "goal Fetch() -> Text:\n    effects fetch\n    plan: \"p\"\ngoal Read() -> Text:\n    effects read\n    plan: \"p\"\n",
+    );
+    let (fetch, _) = velme_ir::goal_tables(&p, goal_id(&p, "Fetch")).expect("tables");
+    assert!(fetch.contains_key("HttpResponse"));
+    assert!(fetch.contains_key("HttpHeader"));
+    let (read, _) = velme_ir::goal_tables(&p, goal_id(&p, "Read")).expect("tables");
+    assert!(!read.contains_key("HttpResponse"));
+    assert!(!read.contains_key("HttpHeader"));
+}
+
+fn effect_document(program: &Program, name: &str, body: Value) -> Value {
+    let goal = velme_ir::wired_goal(program, goal_id(program, name), Vec::new()).expect("compiler envelope");
+    let mut document = serde_json::to_value(goal).expect("JSON");
+    document["body"] = body;
+    document
+}
+
+#[test]
+fn ac_ir_22_effects_are_required_sorted_and_match_the_source() {
+    let p = program(
+        "goal Pure() -> Text:\n    plan: \"p\"\ngoal Effects() -> Text:\n    effects read, fetch\n    plan: \"p\"\n",
+    );
+    let body = json!({"kind":"literal", "type":{"t":"Text"}, "value":"ok"});
+    let pure = effect_document(&p, "Pure", body.clone());
+    assert_eq!(pure["effects"], json!([]));
+    accepts(&p, "Pure", &pure.to_string());
+    let mut effects = effect_document(&p, "Effects", body);
+    assert_eq!(effects["effects"], json!(["fetch", "read"]));
+    accepts(&p, "Effects", &effects.to_string());
+    effects["effects"] = json!(["read", "fetch"]);
+    rejects(&p, "Effects", Origin::Complete, &effects.to_string(), Code::IRInvalid);
+    effects.as_object_mut().expect("object").remove("effects");
+    rejects(
+        &p,
+        "Effects",
+        Origin::Complete,
+        &effects.to_string(),
+        Code::IRSchemaInvalid,
+    );
+}
+
+#[test]
+fn ac_ir_23_effect_operations_check_names_types_and_capabilities() {
+    let p =
+        program("goal Fetch() -> Text?:\n    effects fetch\n    plan: \"p\"\ngoal Pure() -> Text?:\n    plan: \"p\"\n");
+    let arg = json!({"kind":"literal", "type":{"t":"Text"}, "value":"https://example.test"});
+    let body = json!({"kind":"effect", "op":"fetch_text", "args":[arg]});
+    let valid = effect_document(&p, "Fetch", body.clone());
+    accepts(&p, "Fetch", &valid.to_string());
+    // Names (stage 3) and types (stage 4) come before capabilities (stage 5): in the pure goal too, they are VL0402.
+    for goal in ["Fetch", "Pure"] {
+        let mut unknown = effect_document(&p, goal, body.clone());
+        unknown["body"]["op"] = json!("missing");
+        let diag = invalid(&p, goal, &unknown.to_string());
+        assert!(
+            diag.message.contains("there's no effect operation called `missing`"),
+            "{diag:#?}"
+        );
+        at(&diag, "/body/op");
+        let mut wrong = effect_document(&p, goal, body.clone());
+        wrong["body"]["args"][0] = json!({"kind":"literal", "type":{"t":"Number"}, "value":1});
+        let diag = invalid(&p, goal, &wrong.to_string());
+        assert!(
+            diag.message.contains("`fetch_text` can't take those inputs"),
+            "{diag:#?}"
+        );
+    }
+    let pure = effect_document(&p, "Pure", body);
+    let diag = rejects(&p, "Pure", Origin::Complete, &pure.to_string(), Code::CapabilityDenied);
+    assert_eq!(
+        diag.message,
+        "`Pure` tried to use `fetch`, which goals aren't allowed to use."
+    );
+    at(&diag, "/body/op");
+}
+
+/// AC-IR-22: IR that claims an effect the goal doesn't declare is `VL0402` even when its body uses it: stage 5 checks
+/// the body against `effects`, and stage 6 holds `effects` to HIR's (R-IR-15, R-IR-16).
+#[test]
+fn effects_claimed_beyond_the_source_are_rejected() {
+    let p = program("goal Pure() -> Text?:\n    plan: \"p\"\n");
+    let arg = json!({"kind":"literal", "type":{"t":"Text"}, "value":"https://example.test"});
+    let mut document = effect_document(&p, "Pure", json!({"kind":"effect", "op":"fetch_text", "args":[arg]}));
+    document["effects"] = json!(["fetch"]);
+    let diag = invalid(&p, "Pure", &document.to_string());
+    assert!(
+        diag.message.contains("its declared effects differ from the goal's"),
+        "{diag:#?}"
+    );
+    at(&diag, "/effects");
+}
+
+/// P4k review R1: a candidate's capabilities come from the source, as its calls do, so a candidate for a pure goal
+/// that claims `fetch` in its envelope is still refused its `fetch_text` at stage 5 (`VL0801`), and a candidate that
+/// leaves out a declared capability still has it.
+#[test]
+fn p4k_r1_candidate_effects_come_from_the_source() {
+    let p =
+        program("goal Pure() -> Text?:\n    plan: \"p\"\ngoal Fetch() -> Text?:\n    effects fetch\n    plan: \"p\"\n");
+    let arg = json!({"kind":"literal", "type":{"t":"Text"}, "value":"https://example.test"});
+    let body = json!({"kind":"effect", "op":"fetch_text", "args":[arg]});
+    let mut claims = effect_document(&p, "Pure", body.clone());
+    claims["effects"] = json!(["fetch"]);
+    let diag = rejects(
+        &p,
+        "Pure",
+        Origin::Candidate,
+        &claims.to_string(),
+        Code::CapabilityDenied,
+    );
+    at(&diag, "/body/op");
+    let mut omits = effect_document(&p, "Fetch", body);
+    omits["effects"] = json!([]);
+    let valid = run(&p, "Fetch", Origin::Candidate, &omits.to_string()).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(valid.goal().effects, ["fetch"]);
+}
+
+/// P4k architect review F1: a lowered check, example or `when` condition is validated with no capabilities (INV-2,
+/// INV-4, INV-6), so an `effect` node in one is `VL0801` even in a goal that declares the capability; a domain's
+/// condition likewise.
+#[test]
+fn p4k_f1_checks_examples_and_conditions_hold_no_effect() {
+    let p = program("type Age = Number where value >= 0\ngoal Now() -> Number:\n    effects clock\n    plan: \"p\"\n");
+    let goal = &p.goals[goal_id(&p, "Now").0];
+    let scope = CheckScope::new(&p, goal).expect("scope");
+    let now = || from_json_str::<Node>(r#"{"kind":"effect","op":"now_ms","args":[]}"#).expect("a node");
+    let diags = scope.validate(now(), &HirType::Number).expect_err("refused");
+    assert!(diags.iter().any(|d| d.code == Code::CapabilityDenied), "{diags:#?}");
+    let positive = from_json_str::<Node>(
+        r#"{"kind":"binary","op":"gt","left":{"kind":"effect","op":"now_ms","args":[]},"right":{"kind":"literal","type":{"t":"Number"},"value":0}}"#,
+    )
+    .expect("a node");
+    let diags = scope
+        .validate(positive.clone(), &HirType::Boolean)
+        .expect_err("refused");
+    assert!(diags.iter().any(|d| d.code == Code::CapabilityDenied), "{diags:#?}");
+    let domain = p.domains.iter().position(|d| d.name == "Age").expect("domain");
+    let diags =
+        velme_ir::validate_condition(&p, velme_sema::hir::DomainId(domain), positive, "value").expect_err("refused");
+    assert!(diags.iter().any(|d| d.code == Code::CapabilityDenied), "{diags:#?}");
+}
+
+/// AC-BLT-31's IR half: an `effect` node whose `op` isn't in the catalog's §6 is `VL0402`, like an unknown builtin
+/// (R-BLT-01); the prompt half is `velme-synth`'s `ac_synth_74_…`.
+#[test]
+fn ac_blt_31_an_operation_outside_the_catalog_is_vl0402() {
+    let p = program("goal Now() -> Number:\n    effects clock\n    plan: \"p\"\n");
+    for op in ["now", "random", "length", "write_text"] {
+        let document = effect_document(&p, "Now", json!({"kind":"effect", "op":op, "args":[]}));
+        let diag = invalid(&p, "Now", &document.to_string());
+        assert!(
+            diag.message
+                .contains(&format!("there's no effect operation called `{op}`")),
+            "{diag:#?}"
+        );
+    }
+    let document = effect_document(&p, "Now", json!({"kind":"effect", "op":"now_ms", "args":[]}));
+    accepts(&p, "Now", &document.to_string());
+}
+
+#[test]
+fn ac_ir_25_fetch_reaches_response_types() {
+    let p = program("goal Fetch() -> Number:\n    effects fetch\n    plan: \"p\"\n");
+    let body = json!({"kind":"field", "field":"status", "of":{"kind":"effect", "op":"fetch", "args":[{"kind":"literal", "type":{"t":"Text"}, "value":"https://example.test"}]}});
+    let mut document = effect_document(&p, "Fetch", body);
+    accepts(&p, "Fetch", &document.to_string());
+    document["types"].as_object_mut().expect("types").remove("HttpResponse");
+    invalid(&p, "Fetch", &document.to_string());
 }
 
 /// P4e architect review 5, D-195: a `letfn` holds at least one function; an empty group is `VL0402` at `fns`, and a
@@ -1837,7 +2016,7 @@ fn prelude_records_are_listed_in_the_ir_types_when_reached() {
         ["headers", {"t": "List", "of": {"t": "Record", "name": "HttpHeader"}}], ["body", {"t": "Text"}]]}"#;
     let doc = |types: &str| {
         format!(
-            r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Pick",
+            r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Pick",
               "types": {{{types}}}, "domains": {{}}, "inputs": [["r", {{"t": "Record", "name": "HttpResponse"}}]],
               "output": {{"t": "Optional", "of": {{"t": "Text"}}}},
               "body": {{"kind": "field", "of": {{"kind": "input", "name": "r"}}, "field": "body"}}}}"#

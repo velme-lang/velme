@@ -68,9 +68,37 @@ pub struct Evaluator<'ir> {
     depth: u64,
     /// The frames collection nodes have open now (R-RUN-39).
     scratch: Scratch,
+    #[cfg(test)]
+    effect_stub: Option<fn(&str, &[Value]) -> Eval>,
 }
 
 mod decode;
+
+#[cfg(test)]
+mod effect_tests {
+    use super::*;
+
+    #[test]
+    fn ac_ir_29_golden_effect_runs_with_a_stub_host() {
+        let source = include_str!("../../../tests/golden/ir/goals.velme");
+        let document = include_str!("../../../tests/golden/ir/accept/effect.json");
+        let program = velme_test_support::program(source);
+        let ir = velme_test_support::valid_ir(&program, document);
+        let mut evaluator = Evaluator::new(Limits {
+            fuel: 100,
+            memory: 1000,
+        });
+        evaluator.effect_stub = Some(|op, args| {
+            assert_eq!(op, "now_ms");
+            assert!(args.is_empty());
+            Ok(Value::Number(123_i64.into()))
+        });
+        assert_eq!(
+            evaluator.eval(ir.body()).expect("effect"),
+            Value::Number(123_i64.into())
+        );
+    }
+}
 
 type Eval = Result<Value, Failure>;
 
@@ -96,6 +124,8 @@ impl<'ir> Evaluator<'ir> {
             group: &[],
             depth: 0,
             scratch: Scratch::new(SCRATCH_STACK_BYTES),
+            #[cfg(test)]
+            effect_stub: None,
         }
     }
 
@@ -299,6 +329,18 @@ impl<'ir> Evaluator<'ir> {
             Node::Reduce { list, init, func } => self.reduce(node, list, init, func, probe),
             Node::Sort { list, key, descending } => self.sort(node, list, key, *descending, probe),
             Node::Builtin { name, args } => self.builtin(name, args, probe),
+            Node::Effect { op, args } => {
+                #[cfg(test)]
+                if let Some(stub) = self.effect_stub {
+                    let values = args
+                        .iter()
+                        .map(|arg| self.probed(arg, probe))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    return stub(op, &values);
+                }
+                let _ = (op, args);
+                Err(internal())
+            }
             Node::LetFn { fns, body } => self.letfn(fns, body, probe),
             Node::Apply { func, args } => self.apply(func, args, probe),
             Node::Decode { text, ty } => {
@@ -753,7 +795,7 @@ mod tests {
             .iter()
             .map(|body| {
                 let doc = format!(
-                    r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Compute",
+                    r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "Compute",
                         "types": {{}}, "domains": {{}}, "inputs": [["n", {{"t": "Number"}}]], "output": {{"t": "Number"}}, "body": {body}}}"#
                 );
                 valid_ir(&program, &doc)

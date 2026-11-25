@@ -253,6 +253,7 @@ impl Goal {
             params: Vec::new(),
             output,
             kind: GoalKind::Leaf,
+            effects: Vec::new(),
             budget: Budget::SYSTEM,
             bindings: Vec::new(),
             gates: Vec::new(),
@@ -275,6 +276,9 @@ pub struct Goal {
     pub output: Type,
     /// What is synthesized for it (`language/12` §2, D-4).
     pub kind: GoalKind,
+    /// Sorted declared capabilities (R-GOAL-24).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<String>,
     /// The limits of its own invocation (R-GOAL-20).
     pub budget: Budget,
     /// The `call` bindings, in block order, a conditional block's arms in turn with `otherwise` last; a wired goal's

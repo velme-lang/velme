@@ -193,6 +193,11 @@ fn signature_doc(program: &Program, goal: &hir::Goal) -> Option<Json> {
         "output": sig_type(program, &goal.output)?,
         "types": reach.types(program)?,
     });
+    if !goal.effects.is_empty()
+        && let Some(map) = doc.as_object_mut()
+    {
+        map.insert("effects".to_owned(), json!(goal.effects));
+    }
     if !reach.domains.is_empty()
         && let Some(map) = doc.as_object_mut()
     {

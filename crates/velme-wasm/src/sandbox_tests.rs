@@ -66,7 +66,7 @@ fn goal(signature: &str, types: &str, body: &str) -> Module {
         })
         .collect();
     let ir = format!(
-        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G", "types": {{{types}}},
+        r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G", "types": {{{types}}},
             "domains": {{}}, "inputs": [{}], "output": {}, "body": {body}}}"#,
         inputs.join(", "),
         ty_ir(output)
@@ -173,7 +173,8 @@ fn r_sbx_15_golden_and_example_leaves_give_their_outputs_on_wasm() {
         let name = path.file_name().and_then(|n| n.to_str()).expect("a file name");
         let parsed: Goal = from_json_str(&text).expect("an IR document");
         let id = goal_id(&golden, &parsed.goal);
-        if !calls(&golden, id).expect("a checked goal").is_empty() {
+        // The WASM backend declines `effect` nodes until P4p.
+        if !calls(&golden, id).expect("a checked goal").is_empty() || !parsed.effects.is_empty() {
             continue;
         }
         leaves += 1;
@@ -367,7 +368,7 @@ fn a_list_of_nothing_is_read_back_as_its_length() {
     let body = collection("map", &builtin("range", &[&input("x")]), "v", nothing);
     let source = "language: velme/0.3\n\ngoal G(x: Number) -> List<Nothing>:\n    plan: \"x\"\n";
     let ir = format!(
-        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G", "types": {{}},
+        r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G", "types": {{}},
             "domains": {{}}, "inputs": [["x", {{"t": "Number"}}]], "output": {{"t": "List", "of": {{"t": "Nothing"}}}},
             "body": {body}}}"#
     );
@@ -854,7 +855,7 @@ pub(super) fn goal_ir(signature: &str, body: &str) -> velme_ir::ValidIr {
         })
         .collect();
     let ir = format!(
-        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G", "types": {{}},
+        r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G", "types": {{}},
             "domains": {{}}, "inputs": [{}], "output": {}, "body": {body}}}"#,
         inputs.join(", "),
         ty_ir(output)
@@ -1899,7 +1900,7 @@ fn wide_goal(width: usize, output: &str, body: &str) -> velme_ir::ValidIr {
         .collect();
     let w = r#"{"t": "Record", "name": "W"}"#;
     let ir = format!(
-        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G",
+        r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G",
             "types": {{"W": {{"fields": [{}]}}}},
             "domains": {{}}, "inputs": [["xs", {{"t": "List", "of": {w}}}], ["a", {w}], ["b", {w}]], "output": {}, "body": {body}}}"#,
         listed.join(", "),
@@ -2516,7 +2517,7 @@ fn decoding(source: &str, ir: &str, ty: &str) -> Module {
         "language: velme/0.3\n\n{source}\ngoal G(raw: Text) -> {ty}?:\n    plan: \"x\"\n"
     ));
     let document = format!(
-        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G", "types": {{{ir}}},
+        r#"{{"effects": [], "ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G", "types": {{{ir}}},
             "domains": {{}}, "inputs": [["raw", {{"t": "Text"}}]], "output": {{"t": "Optional", "of": {as_ir}}},
             "body": {{"kind": "decode", "text": {{"kind": "input", "name": "raw"}}, "as": {as_ir}}}}}"#,
         as_ir = ty_ir(ty)

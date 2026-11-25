@@ -554,6 +554,9 @@ impl<'ir> Emitter<'ir> {
             Node::Builtin { name, args } => self.builtin(name, args),
             Node::LetFn { fns, body } => self.letfn(fns, body),
             Node::Apply { func, args } => self.apply(func, args),
+            Node::Effect { .. } => Err(EmitError::Declined(
+                "effect operations are not yet supported by the WASM backend",
+            )),
             Node::Call(_) => Err(internal()),
         }
     }

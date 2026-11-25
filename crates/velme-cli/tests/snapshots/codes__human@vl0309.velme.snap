@@ -1,0 +1,12 @@
+---
+source: crates/velme-cli/tests/codes.rs
+expression: human.stderr
+input_file: tests/golden/diagnostics/vl0309.velme
+---
+Error: `Parent` calls `Child`, which uses `fetch` — add `fetch` to `Parent`'s `effects` line.  [VL0309]
+    ╭─[ vl0309.velme:10:9 ]
+    │
+ 10 │         result = Child()
+    │         ────────┬───────  
+    │                 ╰───────── here
+────╯

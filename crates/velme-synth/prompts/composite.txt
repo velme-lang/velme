@@ -45,7 +45,7 @@ you read with a `local` node. You cannot call goals yourself.
 Goal: {{signature}}
 
 Types:
-{{types}}{{domain_rule}}
+{{types}}{{domain_rule}}{{effects}}
 
 Locals (`name: Type = Goal(args)`):
 {{locals}}

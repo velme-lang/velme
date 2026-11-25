@@ -53,9 +53,9 @@ capabilities (`effect` nodes, `compiler/21`; any other is `VL0801`), and a goal 
 Otherwise `VL0309 EffectNotDeclared`, with help naming the child and the missing word. So a goal with no `effects` line
 is pure in its whole subtree.
 
-**R-GOAL-26** The sorted effect set is a signature member, `effects`, omitted when empty (the D-165 pattern). It
-therefore enters the goal's `contract_key` and its callers' keys. The project's grants, limits and options in
-`velme.toml` and the user's approval decide whether the entry goal may run (`tooling/41` R-SEC-14–15, `tooling/40`
+**R-GOAL-26** The effect set, sorted in byte order, is a signature member, `effects`, omitted when empty (the D-165
+pattern). It therefore enters the goal's `contract_key` and its callers' keys. The project's grants, limits and options
+in `velme.toml` and the user's approval decide whether the entry goal may run (`tooling/41` R-SEC-14–15, `tooling/40`
 R-CLI-30–31); they never enter any goal's keys.
 
 ## 3. The `call` block
@@ -481,7 +481,7 @@ threshold make them verified. When `VL0407` asks a question, an example like the
 | AC-GOAL-17 | `velme test` runs a goal's `examples` before any generated verification input, and evaluates that goal's `check` items on every example's result too; a check failing on an example's input is reported the same way as on a generated one. |
 | AC-GOAL-18 | A binding named `result` written before the goal's last binding, or `result` used as a call argument, yields `VL0101` (D-62); a binding named `result` that is the last binding wires the goal (D-4). |
 | AC-GOAL-19 | `effects write, fetch` and `effects fetch, write` give the same signature, whose `effects` member is `["fetch", "write"]`, and the same `contract_key`; a goal with no `effects` line has no `effects` member (R-GOAL-26). |
-| AC-GOAL-20 | `effects network` yields `VL0310` naming `network` and listing the five capabilities; `effects read, read` yields `VL0310` (R-GOAL-24). |
+| AC-GOAL-20 | `effects network` yields `VL0310` naming `network` and listing the five capabilities; `effects read, read` in `G` yields `VL0310` "`read` is listed twice in `G`'s `effects` line." at the second `read` (R-GOAL-24). |
 | AC-GOAL-21 | A goal with no `effects` line whose `call` block calls a child declaring `fetch` yields `VL0309` naming the child and `fetch` (R-GOAL-25). |
 | AC-GOAL-22 | Adding `effects clock` to a child changes the `contract_key` of the child and of its caller (R-GOAL-26). |
 | AC-GOAL-23 | A `when` condition of type `Number` yields `VL0204` (R-GOAL-27). |

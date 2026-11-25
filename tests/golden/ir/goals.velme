@@ -70,3 +70,7 @@ type Scores:
 
 goal ParseScores(raw: Text) -> Scores?:
     plan: "Read the scores out of the JSON text, or nothing when it isn't a set of scores."
+
+goal CurrentTime() -> Number:
+    effects clock
+    plan: "Read the current time."
