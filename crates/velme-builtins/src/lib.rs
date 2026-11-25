@@ -2,6 +2,7 @@
 //! Rust implementations over the value model (`Number`, D-36), and the budget caps every layer checks against (D-77).
 #![forbid(unsafe_code)]
 
+pub mod effect;
 pub mod execution;
 mod function;
 pub mod limits;

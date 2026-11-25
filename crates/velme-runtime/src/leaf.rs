@@ -14,7 +14,7 @@ use velme_synth::{ChildRunner, Verdict, goal_inputs, verify};
 
 use std::sync::Arc;
 
-use crate::backend::{Backend, eval_leaf_after};
+use crate::backend::Backend;
 use crate::build::invoke_registry;
 use crate::clock::Watchdog;
 use crate::locked::LockedGoal;
@@ -38,6 +38,8 @@ pub(crate) struct Progress {
     pub(crate) interrupt: Option<Interrupt>,
     pub(crate) backend: Backend,
     pub(crate) membership: Option<Arc<Membership>>,
+    pub(crate) effects: Option<Arc<dyn velme_builtins::effect::EffectHandler>>,
+    pub(crate) path: Vec<velme_builtins::effect::InvocationStep>,
 }
 
 /// What running a body left, for the goal's trace event (`runtime/30` §8 `goal`, `check`).
@@ -335,7 +337,7 @@ fn invoke(
     // interpreter's (R-SBX-17, `runtime/30` R-RUN-27).
     let (value, spent) = if target.kind == GoalKind::Leaf && bindings.is_empty() {
         let limits = limits(target);
-        eval_leaf_after(
+        crate::backend::eval_leaf_after_effects(
             &progress.backend,
             target,
             &locked.ir,
@@ -343,12 +345,20 @@ fn invoke(
             limits,
             progress.spent,
             progress.interrupt,
+            (progress.effects.clone(), progress.path.clone()),
         )
     } else {
         let budget = Budget::new(limits(target))
             .after(progress.spent)
             .watched(progress.interrupt);
-        let (value, spent) = velme_interp::run_measured(&locked.ir, inputs.clone(), bindings.clone(), budget);
+        let (value, spent) = velme_interp::run_measured_with_effects(
+            &locked.ir,
+            inputs.clone(),
+            bindings.clone(),
+            budget,
+            progress.effects.as_deref(),
+            &progress.path,
+        );
         (
             value.map_err(|failure| failure.diagnostic(&target.name, target.span)),
             spent,

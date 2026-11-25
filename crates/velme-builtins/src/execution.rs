@@ -111,6 +111,11 @@ impl std::fmt::Debug for Interrupt {
 /// Why evaluation stopped without a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    /// An effect operation is not implemented by this runtime yet.
+    EffectUnavailable {
+        /// The requested operation.
+        operation: String,
+    },
     /// A built-in or operator had no answer: `VL0602`, `VL0606`, or `VL0607` for IR the validator should have rejected.
     Builtin(crate::Error),
     /// `VL0601`: the invocation needed more than its `max_fuel` (R-RUN-16).
@@ -171,6 +176,7 @@ impl Failure {
     /// The diagnostic code.
     pub fn code(&self) -> Code {
         match &self.error {
+            Error::EffectUnavailable { .. } => Code::InternalError,
             Error::Builtin(error) => error.code(),
             Error::OutOfFuel { .. } => Code::BudgetExceeded,
             Error::OutOfMemory { .. } => Code::MemoryLimitExceeded,
@@ -182,6 +188,11 @@ impl Failure {
     /// The failure of the goal `goal` declared at `span`, worded as in `reference/90`.
     pub fn diagnostic(&self, goal: &str, span: Span) -> Diagnostic {
         let diag = match &self.error {
+            Error::EffectUnavailable { operation } => {
+                return Diagnostic::internal_error().with_note(format!(
+                    "effect operation `{operation}` is not available until a later slice"
+                ));
+            }
             Error::Builtin(crate::Error::Arithmetic { op }) => Diagnostic::new(
                 Code::ArithmeticError,
                 span,

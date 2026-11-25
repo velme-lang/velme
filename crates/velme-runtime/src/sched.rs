@@ -47,6 +47,8 @@ pub struct Options {
     /// What evaluates leaf goal bodies (`--backend`, `runtime/31` R-SBX-02): the interpreter unless `run`, `test` or
     /// `trace` asks otherwise, since build verification is the interpreter's (R-SBX-17).
     pub backend: Backend,
+    /// Handler shared by all effectful invocations.
+    pub effects: Arc<dyn velme_builtins::effect::EffectHandler>,
     #[cfg(test)]
     pub(crate) test_limits: (u64, u64),
     #[cfg(test)]
@@ -64,6 +66,7 @@ impl Default for Options {
             max_wall_clock: Duration::from_millis(MAX_WALL_CLOCK_MS),
             wall_clock: Arc::new(SystemWallClock),
             backend: Backend::Interp,
+            effects: Arc::new(crate::effects::DenyEffectHandler),
             #[cfg(test)]
             test_limits: (MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES),
             #[cfg(test)]
@@ -421,6 +424,7 @@ struct Shared {
     /// The goal whose own checks are not run (verification runs them, `compiler/22` §6).
     unchecked: Option<GoalId>,
     backend: Backend,
+    effects: Arc<dyn velme_builtins::effect::EffectHandler>,
     /// The program's domains, for the requested goal's input walk and every output walk (`runtime/30` R-RUN-26–28).
     membership: Arc<Membership>,
     meter: Mutex<RunMeter>,
@@ -578,12 +582,20 @@ fn run_goal_with(
         peak: AtomicUsize::new(0),
         unchecked: unchecked.then_some(goal),
         backend: options.backend.clone(),
+        effects: Arc::clone(&options.effects),
         membership: Arc::new(membership),
         meter: Mutex::new(meter),
         #[cfg(test)]
         test_delay_mid: options.test_delay_mid,
     });
-    let mut run = runtime.block_on(invocation(Arc::clone(&shared), goal, inputs, true, Vec::new()));
+    let mut run = runtime.block_on(invocation(
+        Arc::clone(&shared),
+        goal,
+        inputs,
+        true,
+        Vec::new(),
+        Vec::new(),
+    ));
     let stopped = shared
         .meter
         .lock()
@@ -687,6 +699,7 @@ fn invocation(
     inputs: Vec<Value>,
     entry: bool,
     mut subtrees: Vec<Arc<Subtree>>,
+    path: Vec<velme_builtins::effect::InvocationStep>,
 ) -> Pin<Box<dyn Future<Output = GoalRun> + Send>> {
     Box::pin(async move {
         let Some(target) = shared.program.goals.get(goal.0) else {
@@ -711,7 +724,7 @@ fn invocation(
             let delay = shared.test_delay_mid;
             let _ = tokio::task::spawn_blocking(move || std::thread::sleep(Duration::from_millis(delay))).await;
         }
-        let run = invoke(Arc::clone(&shared), goal, inputs, entry, subtrees).await;
+        let run = invoke(Arc::clone(&shared), goal, inputs, entry, subtrees, path).await;
         let output_bytes = run
             .outcome
             .as_ref()
@@ -733,6 +746,7 @@ async fn invoke(
     inputs: Vec<Value>,
     entry: bool,
     subtrees: Vec<Arc<Subtree>>,
+    path: Vec<velme_builtins::effect::InvocationStep>,
 ) -> GoalRun {
     let started = shared.origin.elapsed();
     let Some(target) = shared.program.goals.get(goal.0) else {
@@ -887,7 +901,18 @@ async fn invoke(
                     call.args.clone_from(&args);
                 }
                 let (shared, callee, subtrees) = (Arc::clone(&shared), binding.callee, subtrees.clone());
-                children.spawn(async move { (i, index, invocation(shared, callee, args, false, subtrees).await) });
+                let mut child_path = path.clone();
+                child_path.push(velme_builtins::effect::InvocationStep::Binding(binding.name.clone()));
+                if let Some(index) = index {
+                    child_path.push(velme_builtins::effect::InvocationStep::Index(index));
+                }
+                children.spawn(async move {
+                    (
+                        i,
+                        index,
+                        invocation(shared, callee, args, false, subtrees, child_path).await,
+                    )
+                });
             }
             // Every call of the wave runs to completion, whatever the others do (D-9); they finish in any order.
             let mut done = Vec::new();
@@ -1002,6 +1027,8 @@ async fn invoke(
             interrupt: Some(watchdog(&shared)),
             backend: shared.backend.clone(),
             membership: Some(Arc::clone(&shared.membership)),
+            effects: Some(Arc::clone(&shared.effects)),
+            path,
         };
         let checked = shared.unchecked != Some(goal);
         let shared = Arc::clone(&shared);

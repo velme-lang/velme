@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use velme_builtins::effect::{EffectHandler, InvocationStep};
 use velme_builtins::execution::Scratch;
 use velme_builtins::limits::{MAX_RECURSION_DEPTH, SCRATCH_STACK_BYTES};
 use velme_builtins::memory::charged_bytes;
@@ -68,8 +69,9 @@ pub struct Evaluator<'ir> {
     depth: u64,
     /// The frames collection nodes have open now (R-RUN-39).
     scratch: Scratch,
-    #[cfg(test)]
-    effect_stub: Option<fn(&str, &[Value]) -> Eval>,
+    handler: Option<&'ir dyn EffectHandler>,
+    effect_path: &'ir [InvocationStep],
+    effect_ordinal: u64,
 }
 
 mod decode;
@@ -77,6 +79,32 @@ mod decode;
 #[cfg(test)]
 mod effect_tests {
     use super::*;
+
+    #[test]
+    fn ac_ir_24_effect_bytes_and_list_and_header_items() {
+        let header = |name: &str, value: &str| {
+            Value::record(
+                "HttpHeader",
+                vec![("name".into(), Value::text(name)), ("value".into(), Value::text(value))],
+            )
+        };
+        let response = Value::record(
+            "HttpResponse",
+            vec![
+                ("status".into(), Value::Number(200_i64.into())),
+                (
+                    "headers".into(),
+                    Value::list(vec![header("a", "bc"), header("de", "f")]),
+                ),
+                ("body".into(), Value::text(&"x".repeat(60))),
+            ],
+        );
+        assert_eq!(effect_size(&response), (66, 2));
+        assert_eq!(
+            effect_size(&Value::list(vec![Value::text("abc"), Value::text("de")])),
+            (5, 2)
+        );
+    }
 
     #[test]
     fn ac_ir_29_golden_effect_runs_with_a_stub_host() {
@@ -88,11 +116,16 @@ mod effect_tests {
             fuel: 100,
             memory: 1000,
         });
-        evaluator.effect_stub = Some(|op, args| {
-            assert_eq!(op, "now_ms");
-            assert!(args.is_empty());
-            Ok(Value::Number(123_i64.into()))
-        });
+        #[derive(Debug)]
+        struct Clock;
+        impl EffectHandler for Clock {
+            fn perform(&self, _: &[InvocationStep], _: u64, op: &str, args: &[Value]) -> Eval {
+                assert_eq!(op, "now_ms");
+                assert!(args.is_empty());
+                Ok(Value::Number(123_i64.into()))
+            }
+        }
+        evaluator = evaluator.with_effect_handler(&Clock, &[]);
         assert_eq!(
             evaluator.eval(ir.body()).expect("effect"),
             Value::Number(123_i64.into())
@@ -101,6 +134,25 @@ mod effect_tests {
 }
 
 type Eval = Result<Value, Failure>;
+
+// Only result text and list/header counts enter the effect's extra fuel (R-IR-28).
+fn effect_size(value: &Value) -> (u64, u64) {
+    match value {
+        Value::Text(text) => (u64::try_from(text.len()).unwrap_or(u64::MAX), 0),
+        Value::List(items) => items.iter().fold(
+            (0, u64::try_from(items.len()).unwrap_or(u64::MAX)),
+            |(bytes, count), item| {
+                let (more_bytes, more_items) = effect_size(item);
+                (bytes.saturating_add(more_bytes), count.saturating_add(more_items))
+            },
+        ),
+        Value::Record(record) => record.fields.iter().fold((0_u64, 0_u64), |(bytes, count), (_, value)| {
+            let (more_bytes, more_items) = effect_size(value);
+            (bytes.saturating_add(more_bytes), count.saturating_add(more_items))
+        }),
+        _ => (0, 0),
+    }
+}
 
 impl<'ir> Evaluator<'ir> {
     /// An evaluator with no names in scope that may spend `limits`.
@@ -124,9 +176,17 @@ impl<'ir> Evaluator<'ir> {
             group: &[],
             depth: 0,
             scratch: Scratch::new(SCRATCH_STACK_BYTES),
-            #[cfg(test)]
-            effect_stub: None,
+            handler: None,
+            effect_path: &[],
+            effect_ordinal: 0,
         }
+    }
+
+    /// Installs the invocation's effect handler and path (R-RUN-05).
+    pub fn with_effect_handler(mut self, handler: &'ir dyn EffectHandler, path: &'ir [InvocationStep]) -> Self {
+        self.handler = Some(handler);
+        self.effect_path = path;
+        self
     }
 
     /// The same evaluator having already spent `spent` of its limits: the rest of an invocation's budget, for its
@@ -329,18 +389,7 @@ impl<'ir> Evaluator<'ir> {
             Node::Reduce { list, init, func } => self.reduce(node, list, init, func, probe),
             Node::Sort { list, key, descending } => self.sort(node, list, key, *descending, probe),
             Node::Builtin { name, args } => self.builtin(name, args, probe),
-            Node::Effect { op, args } => {
-                #[cfg(test)]
-                if let Some(stub) = self.effect_stub {
-                    let values = args
-                        .iter()
-                        .map(|arg| self.probed(arg, probe))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    return stub(op, &values);
-                }
-                let _ = (op, args);
-                Err(internal())
-            }
+            Node::Effect { op, args } => self.effect(op, args, probe),
             Node::LetFn { fns, body } => self.letfn(fns, body, probe),
             Node::Apply { func, args } => self.apply(func, args, probe),
             Node::Decode { text, ty } => {
@@ -349,6 +398,23 @@ impl<'ir> Evaluator<'ir> {
             }
             Node::Call(_) => Err(internal()),
         }
+    }
+
+    fn effect<P: Probe>(&mut self, op: &str, args: &'ir [Node], probe: &mut P) -> Eval {
+        let values = args
+            .iter()
+            .map(|arg| self.probed(arg, probe))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ordinal = self.effect_ordinal;
+        self.effect_ordinal = self.effect_ordinal.saturating_add(1);
+        let result = self
+            .handler
+            .ok_or_else(internal)?
+            .perform(self.effect_path, ordinal, op, &values)?;
+        let (bytes, items) = effect_size(&result);
+        self.charge(bytes.div_ceil(64).saturating_add(items))?;
+        self.allocate_value(&result)?;
+        Ok(result)
     }
 
     fn list_node<P: Probe>(&mut self, items: &'ir [Node], of: &Type, probe: &mut P) -> Eval {

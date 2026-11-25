@@ -258,7 +258,7 @@ code: the host never re-enters the module.
 host's trap, with `velme_reason` 0 (R-SBX-06, R-SBX-11 (1)). The handler has already recorded the failure event, so the
 trace matches the interpreter's.
 
-**The handler.** `velme-wasm` takes a `&dyn EffectHandler` in its run call and keeps it in the `Store`'s data. The trait
+**The handler.** `velme-wasm` takes an `Arc<dyn EffectHandler>` in its run call and keeps it in the `Store`'s data; the run owns its invocation path (D-200). The trait
 and its value types live in `velme-builtins` (D-114), so `velme-wasm` doesn't depend on `velme-runtime`, and the runtime
 passes the same real, stub, generated or replay handler it would give the interpreter. No crate edge is added (INV-9).
 

@@ -33,7 +33,6 @@ const PENDING_CODES: &[(&str, &str)] = &[
     ("VL0608", "P4m"),
     ("VL0609", "P4m"),
     ("VL0612", "P4m"),
-    ("VL0802", "P4l"),
     ("VL0803", "P4m"),
     ("VL0904", "P4q"),
 ];

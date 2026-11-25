@@ -49,6 +49,8 @@ impl BudgetConfig {
 /// (R-CLI-13).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectConfig {
+    /// The project's resolved effect grant, limits and options (R-CLI-30).
+    pub effects: EffectConfig,
     /// `[synthesis] provider`.
     pub provider: Option<String>,
     /// `[synthesis] model`.
@@ -81,6 +83,67 @@ pub struct ProjectConfig {
     pub budget: BudgetConfig,
 }
 
+/// Resolved effect settings; record settings are intentionally separate from approval (R-CLI-31).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct EffectConfig {
+    /// Clock capability grant.
+    pub clock: bool,
+    /// Random capability grant.
+    pub random: bool,
+    /// Read directory grants.
+    pub read: Vec<String>,
+    /// Fetch host grants.
+    pub fetch: Vec<String>,
+    /// Write directory grants.
+    pub write: Vec<String>,
+    /// Resolved limits in bytes, milliseconds, or operation counts.
+    pub limits: std::collections::BTreeMap<String, u64>,
+    /// Resolved effect options.
+    pub options: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Recording settings, excluded from approval.
+    #[serde(skip)]
+    pub record: std::collections::BTreeMap<String, String>,
+}
+
+const EFFECT_LIMITS: &[(&str, u64, u64, &str)] = &[
+    ("read_max_bytes", 1 << 20, 64 << 20, "size"),
+    ("read_max_ops", 256, 10_000, "count"),
+    ("fetch_max_bytes", 1 << 20, 64 << 20, "size"),
+    ("fetch_max_ops", 256, 10_000, "count"),
+    ("fetch_timeout", 10_000, 120_000, "time"),
+    ("fetch_max_wait", 120_000, 3_600_000, "time"),
+    ("fetch_retries", 2, 5, "retries"),
+    ("write_max_files", 1_000, 100_000, "count"),
+    ("write_max_bytes", 16 << 20, 1 << 30, "size"),
+];
+
+impl Default for EffectConfig {
+    fn default() -> Self {
+        Self {
+            clock: false,
+            random: false,
+            read: Vec::new(),
+            fetch: Vec::new(),
+            write: Vec::new(),
+            limits: EFFECT_LIMITS
+                .iter()
+                .map(|(key, value, _, _)| ((*key).to_owned(), *value))
+                .collect(),
+            options: [
+                ("read_follow_symlinks", serde_json::Value::Bool(false)),
+                ("write_follow_symlinks", serde_json::Value::Bool(false)),
+                ("fetch_redirects", serde_json::Value::String("same-host".into())),
+                ("fetch_max_redirects", serde_json::Value::Number(5.into())),
+                ("fetch_proxy", serde_json::Value::String("none".into())),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.into(), value))
+            .collect(),
+            record: [("read".into(), "digest".into()), ("fetch".into(), "digest".into())].into(),
+        }
+    }
+}
+
 /// What the user-level config sets: where plans go and what a build may spend, and nothing else (D-105).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserConfig {
@@ -107,7 +170,10 @@ impl ProjectConfig {
     /// or an out-of-range value, and for a service URL, which only the user may name (R-CLI-13).
     pub fn parse(text: &str, file: &str) -> Result<ProjectConfig, Diagnostic> {
         let mut r = Reader::new(text, file)?;
-        let mut config = ProjectConfig::default();
+        let mut config = ProjectConfig {
+            effects: r.effects()?,
+            ..ProjectConfig::default()
+        };
         let mut project = r.table("project")?;
         let expected = format!("velme/{LANGUAGE_VERSION}");
         if let Some(lang) = r.string(&mut project, "project", "language")?
@@ -212,6 +278,41 @@ impl ProjectConfig {
     }
 }
 
+/// Whether grant text is confined to the project, independent of host OS.
+pub fn project_relative_grant(entry: &str) -> bool {
+    let bytes = entry.as_bytes();
+    !entry.starts_with(['/', '\\'])
+        && !matches!(bytes, [drive, b':', ..] if drive.is_ascii_alphabetic())
+        && !entry.split(['/', '\\']).any(|part| part == "..")
+}
+
+fn has_forbidden_chars(entry: &str) -> bool {
+    entry.chars().any(|c| c.is_control() || matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}'))
+}
+
+fn valid_effect_host(host: &str) -> bool {
+    let (wildcard, rest) = host.strip_prefix("*.").map_or((false, host), |s| (true, s));
+    let (name, port) = rest.split_once(':').map_or((rest, None), |(n, p)| (n, Some(p)));
+    if let Some(port) = port
+        && (wildcard
+            || !(name == "localhost" || name.ends_with(".localhost") || name == "127.0.0.1")
+            || port.is_empty()
+            || !port.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    let labels: Vec<_> = name.split('.').collect();
+    (!wildcard || labels.len() >= 2)
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        })
+}
+
 impl UserConfig {
     /// The settings in `text`, the content of the user-level file shown as `file`; the same `VL0902` as
     /// [`ProjectConfig::parse`], and any key beyond the eight the user-level file holds is one (D-105).
@@ -257,6 +358,115 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    fn effects(&mut self) -> Result<EffectConfig, Diagnostic> {
+        let mut table = self.table("effects")?;
+        let mut config = EffectConfig {
+            clock: self.boolean(&mut table, "effects", "clock")?.unwrap_or(false),
+            random: self.boolean(&mut table, "effects", "random")?.unwrap_or(false),
+            read: self.strings(&mut table, "effects", "read")?.unwrap_or_default(),
+            write: self.strings(&mut table, "effects", "write")?.unwrap_or_default(),
+            fetch: self.strings(&mut table, "effects", "fetch")?.unwrap_or_default(),
+            ..EffectConfig::default()
+        };
+        for (key, paths) in [("read", &config.read), ("write", &config.write)] {
+            for path in paths {
+                if path.is_empty()
+                    || has_forbidden_chars(path)
+                    || path
+                        .split(['/', '\\'])
+                        .any(|part| part == "." || part == ".." || part.eq_ignore_ascii_case(".velme"))
+                {
+                    return Err(self.bad(
+                        &format!("effects.{key}"),
+                        "directories without `.`, `..` or `.velme` components",
+                        &format!("{path:?}"),
+                    ));
+                }
+            }
+        }
+        for host in &config.fetch {
+            if has_forbidden_chars(host) || !valid_effect_host(host) {
+                return Err(self.bad(
+                    "effects.fetch",
+                    "host names or `*.example.com` wildcards",
+                    &format!("{host:?}"),
+                ));
+            }
+        }
+        let mut limits = self.subtable(&mut table, "limits")?;
+        for &(key, _, ceiling, kind) in EFFECT_LIMITS {
+            if let Some(value) = limits.remove(key) {
+                let converted = effect_quantity(&value, kind);
+                let floor = u64::from(kind != "retries");
+                let Some(number) = converted.filter(|n| (floor..=ceiling).contains(n)) else {
+                    let format_value = |value| effect_unit(value, kind);
+                    let mut error = self.bad(
+                        &format!("effects.limits.{key}"),
+                        &format!("a value from {} to {}", format_value(floor), format_value(ceiling)),
+                        &describe(&value),
+                    );
+                    if matches!(kind, "size" | "time") {
+                        error = error.with_help("Use B, KiB, MiB or GiB for sizes; ms, s or min for times.");
+                    }
+                    return Err(error);
+                };
+                config.limits.insert(key.into(), number);
+            }
+        }
+        self.finish(&limits, "effects.limits")?;
+        let mut options = self.subtable(&mut table, "options")?;
+        for key in ["read_follow_symlinks", "write_follow_symlinks"] {
+            if let Some(value) = self.boolean(&mut options, "effects.options", key)? {
+                config.options.insert(key.into(), serde_json::Value::Bool(value));
+            }
+        }
+        for (key, words) in [
+            ("fetch_redirects", &["none", "same-host", "granted-hosts"][..]),
+            ("fetch_proxy", &["none", "env"][..]),
+        ] {
+            if let Some(value) = self.string(&mut options, "effects.options", key)? {
+                if !words.contains(&value.as_str()) {
+                    return Err(self.bad(
+                        &format!("effects.options.{key}"),
+                        &format!("one of {}", words.join(", ")),
+                        &format!("{value:?}"),
+                    ));
+                }
+                config.options.insert(key.into(), serde_json::Value::String(value));
+            }
+        }
+        if let Some(value) = self.int(&mut options, "effects.options", "fetch_max_redirects", 0, 10)? {
+            config
+                .options
+                .insert("fetch_max_redirects".into(), serde_json::Value::Number(value.into()));
+        }
+        self.finish(&options, "effects.options")?;
+        let mut record = self.subtable(&mut table, "record")?;
+        for key in ["read", "fetch"] {
+            if let Some(value) = self.string(&mut record, "effects.record", key)? {
+                if !["full", "digest", "none"].contains(&value.as_str()) {
+                    return Err(self.bad(
+                        &format!("effects.record.{key}"),
+                        "full, digest or none",
+                        &format!("{value:?}"),
+                    ));
+                }
+                config.record.insert(key.into(), value);
+            }
+        }
+        self.finish(&record, "effects.record")?;
+        self.finish(&table, "effects")?;
+        Ok(config)
+    }
+
+    fn subtable(&self, table: &mut toml::Table, key: &str) -> Result<toml::Table, Diagnostic> {
+        match table.remove(key) {
+            None => Ok(toml::Table::new()),
+            Some(toml::Value::Table(table)) => Ok(table),
+            Some(other) => Err(self.bad(&format!("effects.{key}"), "a table", &describe(&other))),
+        }
+    }
+
     fn new(text: &str, file: &'a str) -> Result<Self, Diagnostic> {
         match text.parse::<toml::Table>() {
             Ok(root) => Ok(Reader { file, root }),
@@ -466,6 +676,47 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn effect_unit(value: u64, kind: &str) -> String {
+    let units: &[(u64, &str)] = match kind {
+        "size" => &[(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB"), (1, "B")],
+        "time" => &[(60_000, "min"), (1_000, "s"), (1, "ms")],
+        _ => return value.to_string(),
+    };
+    let (scale, unit) = units
+        .iter()
+        .find(|(scale, _)| value.is_multiple_of(*scale))
+        .copied()
+        .unwrap_or((1, ""));
+    format!("{} {unit}", value / scale)
+}
+
+fn effect_quantity(value: &toml::Value, kind: &str) -> Option<u64> {
+    match value {
+        toml::Value::Integer(n) => u64::try_from(*n)
+            .ok()?
+            .checked_mul(if kind == "time" { 1000 } else { 1 }),
+        toml::Value::String(text) if matches!(kind, "size" | "time") => {
+            let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                return None;
+            }
+            let number = text[..digits].parse::<u64>().ok()?;
+            let unit = text[digits..].strip_prefix(' ').unwrap_or(&text[digits..]);
+            let multiplier = match (kind, unit) {
+                ("size", "B") | ("time", "ms") => 1,
+                ("size", "KiB") => 1 << 10,
+                ("size", "MiB") => 1 << 20,
+                ("size", "GiB") => 1 << 30,
+                ("time", "s") => 1000,
+                ("time", "min") => 60_000,
+                _ => return None,
+            };
+            number.checked_mul(multiplier)
+        }
+        _ => None,
+    }
+}
+
 fn first(units: &[(&str, u64)]) -> &'static str {
     match units.first() {
         Some(("ms", _)) => "ms",
@@ -499,6 +750,95 @@ fn describe(value: &toml::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p4l_review_2_arch_f1_f6_f7_grant_validation() {
+        for path in ["/x", "\\x", "C:/x", "C:x", "\\\\host\\share", "a/../b"] {
+            assert!(!project_relative_grant(path), "{path:?}");
+        }
+        assert!(project_relative_grant("data/files"));
+        for host in [
+            "API.example.com",
+            "a..com",
+            "*.com",
+            "bad:80",
+            "a.example.com.",
+            "bücher.de",
+            "evil\u{202e}.com",
+            "evil\r.com",
+        ] {
+            assert!(!valid_effect_host(host) || has_forbidden_chars(host), "{host:?}");
+        }
+        for host in ["api.example.com", "*.example.com", "localhost:8080", "127.0.0.1:1"] {
+            assert!(valid_effect_host(host), "{host:?}");
+        }
+        for setting in [
+            "write = [\"a/.VelMe/b\"]",
+            "read = [\"bad\\u202Epath\"]",
+            "fetch = [\"API.example.com\"]",
+        ] {
+            assert!(
+                ProjectConfig::parse(&format!("[effects]\n{setting}"), "velme.toml").is_err(),
+                "{setting}"
+            );
+        }
+    }
+
+    #[test]
+    fn ac_cli_31_effect_limits_validate_units_floors_and_ceilings() {
+        for (key, value) in [
+            ("read_max_bytes", "\"16 MiB\""),
+            ("fetch_timeout", "\"500ms\""),
+            ("fetch_retries", "0"),
+            ("read_max_bytes", "42"),
+            ("fetch_timeout", "2"),
+        ] {
+            let config =
+                ProjectConfig::parse(&format!("[effects.limits]\n{key} = {value}"), "velme.toml").expect("valid limit");
+            let expected = match value {
+                "\"16 MiB\"" => 16 << 20,
+                "\"500ms\"" => 500,
+                "2" => 2000,
+                "42" => 42,
+                _ => 0,
+            };
+            assert_eq!(config.effects.limits[key], expected);
+        }
+        for setting in [
+            "read_max_bytes = \"65 MiB\"",
+            "fetch_timeout = \"0ms\"",
+            "fetch_retries = 6",
+            "wrong = 1",
+            "read_max_bytes = \"16MB\"",
+            "read_max_bytes = \"16\"",
+        ] {
+            let error =
+                ProjectConfig::parse(&format!("[effects.limits]\n{setting}"), "velme.toml").expect_err("invalid limit");
+            assert_eq!(error.code, Code::InvalidInput);
+            assert!(error.message.contains("should be") && error.message.contains("but got"));
+            if setting.contains("16MB") || setting.ends_with("\"16\"") {
+                assert!(error.help.as_deref().unwrap_or_default().contains("KiB"));
+            }
+        }
+    }
+
+    #[test]
+    fn effect_config_rejects_invalid_grants_options_and_record_settings() {
+        for text in [
+            "[effects]\nread = [\"\"]",
+            "[effects]\nread = [\"a/../b\"]",
+            "[effects]\nwrite = [\".velme/data\"]",
+            "[effects]\nfetch = [\"api.*.example.com\"]",
+            "[effects]\nunknown = true",
+            "[effects.options]\nfetch_redirects = \"anywhere\"",
+            "[effects.options]\nfetch_max_redirects = 11",
+            "[effects.record]\nfetch = \"everything\"",
+            "[effects.record]\nwrite = \"full\"",
+        ] {
+            let error = ProjectConfig::parse(text, "velme.toml").expect_err("invalid effect config");
+            assert_eq!(error.code, Code::InvalidInput, "{text}");
+        }
+    }
 
     fn message(result: Result<impl std::fmt::Debug, Diagnostic>) -> String {
         result.expect_err("an error").message

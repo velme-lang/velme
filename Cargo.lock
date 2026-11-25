@@ -1616,10 +1616,13 @@ name = "velme-cli"
 version = "0.3.0-alpha.1"
 dependencies = [
  "async-trait",
+ "blake3",
  "criterion",
  "insta",
+ "rustix",
  "serde",
  "serde_json",
+ "toml",
  "velme-builtins",
  "velme-check",
  "velme-diagnostics",

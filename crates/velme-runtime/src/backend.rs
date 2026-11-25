@@ -348,10 +348,32 @@ pub fn eval_leaf_after(
     spent: Spent,
     interrupt: Option<Interrupt>,
 ) -> (Result<Value, Diagnostic>, Spent) {
+    eval_leaf_after_effects(backend, goal, ir, inputs, limits, spent, interrupt, (None, Vec::new()))
+}
+
+type Effects = (
+    Option<std::sync::Arc<dyn velme_builtins::effect::EffectHandler>>,
+    Vec<velme_builtins::effect::InvocationStep>,
+);
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "backend state and invocation budgets are passed separately"
+)]
+pub(crate) fn eval_leaf_after_effects(
+    backend: &Backend,
+    goal: &Goal,
+    ir: &ValidIr,
+    inputs: Vec<Value>,
+    limits: Limits,
+    spent: Spent,
+    interrupt: Option<Interrupt>,
+    effects: Effects,
+) -> (Result<Value, Diagnostic>, Spent) {
     let (wasm, explicit) = match backend {
         Backend::Wasm(wasm) if goal.kind == GoalKind::Leaf => (wasm, true),
         Backend::Auto(wasm) if goal.kind == GoalKind::Leaf => (wasm, false),
-        _ => return interpret(goal, ir, inputs, limits, spent, interrupt),
+        _ => return interpret(goal, ir, inputs, limits, spent, interrupt, effects),
     };
     let watchdog = interrupt.clone().unwrap_or_else(|| Interrupt::new(|| false));
     let left = Limits {
@@ -390,7 +412,7 @@ pub fn eval_leaf_after(
             } else {
                 wasm.note(format!("`{}` ran on the interpreter: {}", goal.name, unrun.why()));
             }
-            interpret(goal, ir, inputs, limits, spent, interrupt)
+            interpret(goal, ir, inputs, limits, spent, interrupt, effects)
         }
         Err(unrun) => (Err(unrun.diagnostic(&goal.name, goal.span)), spent),
     }
@@ -421,9 +443,11 @@ fn interpret(
     limits: Limits,
     spent: Spent,
     interrupt: Option<Interrupt>,
+    effects: Effects,
 ) -> (Result<Value, Diagnostic>, Spent) {
     let budget = Budget::new(limits).after(spent).watched(interrupt);
-    let (value, spent) = velme_interp::run_measured(ir, inputs, Vec::new(), budget);
+    let (value, spent) =
+        velme_interp::run_measured_with_effects(ir, inputs, Vec::new(), budget, effects.0.as_deref(), &effects.1);
     (
         value.map_err(|failure| failure.diagnostic(&goal.name, goal.span)),
         spent,

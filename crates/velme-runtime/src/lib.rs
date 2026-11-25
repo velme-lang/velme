@@ -6,6 +6,7 @@ mod backend;
 mod build;
 mod clock;
 mod config;
+mod effects;
 mod explain;
 mod input;
 mod leaf;
@@ -22,7 +23,10 @@ pub use artifact::{ARTIFACT_FORMAT, Artifact, ArtifactFormat, Child, Kind, Manif
 pub use backend::{Backend, MAX_WASM_RUNS, Unrun, Wasm, eval_leaf, eval_leaf_after};
 pub use build::{BuildInput, BuildReport, GoalOutcome, Mode, Source, Status, Summary, build};
 pub use clock::{Clock, SystemClock};
-pub use config::{BudgetConfig, PROJECT_FILE, ProjectConfig, UserConfig, inside_project};
+pub use config::{
+    BudgetConfig, EffectConfig, PROJECT_FILE, ProjectConfig, UserConfig, inside_project, project_relative_grant,
+};
+pub use effects::{EffectCall, RealEffectHandler, StubEffectHandler};
 pub use explain::explain;
 pub use input::{MAX_INPUT_BYTES, decode_inputs, find_goal, read_input};
 pub use leaf::{Tested, test_goal};
