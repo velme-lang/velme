@@ -99,6 +99,7 @@ codes! {
     LockStale = "VL0702", Error;
     ArtifactCorrupt = "VL0703", Error;
     CapabilityDenied = "VL0801", Error;
+    EffectNotAllowed = "VL0802", Error;
     FileError = "VL0901", Error;
     InvalidInput = "VL0902", Error;
     GoalNotFound = "VL0903", Error;

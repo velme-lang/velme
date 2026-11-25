@@ -435,7 +435,7 @@ change meaning: what an operation returns for a given world is fixed by the lang
 any goal's keys (INV-8), so changing them leaves every lock entry fresh. A bad value in any of them — a wrong type, an
 unknown key, an unknown option, a value above its ceiling or below its floor (`fetch_retries` takes 0..5; every other
 limit must be at least 1 of its base unit after conversion, 1 byte or 1 ms), or a granted path or host that breaks
-`tooling/41` R-SEC-14 — is `VL0902`, exit 64.
+`tooling/41` R-SEC-14 — is `VL0902`, exit 64. Grant entries reject control and Unicode format characters; path classification and host syntax follow R-SEC-14 (D-200).
 - `[effects]`: `clock` and `random` are Booleans; `read` and `write` list granted directories, `fetch` granted hosts
   (`tooling/41` R-SEC-14).
 - `[effects.limits]`: the keys, defaults and ceilings of `runtime/30` R-RUN-31. A size or time is a whole number or a
@@ -460,7 +460,7 @@ limit must be at least 1 of its base unit after conversion, 1 byte or 1 ms), or 
 **R-CLI-31** Approval (`tooling/41` R-SEC-15, D-173). `velme allow [FILE]` acts on the project of FILE (its nearest
 `velme.toml` upward, R-CLI-25), or with no FILE on that of the current directory, as `gc` does. It shows the grant prominently: its hosts,
 directories, wildcards spelled out and entries outside the project, and every limit or option that differs from its
-default. It records the project root and the BLAKE3 of the canonical JSON (D-21) of the *resolved* effect config, in
+default. It records the project root and the BLAKE3 derive-key hash, context `"velme 2026 effect approval v1"`, of the canonical JSON (D-21, D-200) of the *resolved* effect config, in
 the user-level `approvals.toml`: every `[effects]` capability, and every `[effects.limits]` and `[effects.options]` key
 with its default filled in, sizes in bytes and times in milliseconds, grant lists as written (order kept, since
 approval shows them in that order), and without `[effects.record]`. So an explicit key equal to its default, or
@@ -471,7 +471,7 @@ nothing. With `--yes` it records without asking; when standard input is not a te
 without it the command is `VL0902` ("`velme allow` needs `--yes` outside a terminal") and records nothing.
 `approvals.toml` lives in the user-level config directory, beside `config.toml` (R-CLI-25's location), keyed by the
 project's canonical absolute root, and is created readable and writable by its owner only (mode `0600` on Unix);
-it is written atomically. `--allow-effects` approves the
+it is written atomically. On Unix its directory is created `0700`; a file or directory that is a link, owned by another user, or group- or world-writable is `VL0901` and approves nothing (D-200). The grant and root in the prompt are escaped under R-CLI-17. A release widening the reach of an unchanged value bumps the hash context. `--allow-effects` approves the
 grant for one run only and records nothing. A changed grant, limit or option needs approving again; a changed
 `[effects.record]` does not. Before the entry goal runs, a capability its call subtree declares that the effective
 grant lacks is `VL0802` and no goal runs: "This project doesn't let goals use `{effect}`." when the project doesn't

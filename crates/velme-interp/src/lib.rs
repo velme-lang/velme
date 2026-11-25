@@ -88,12 +88,27 @@ pub fn run_measured(
     bindings: Vec<Value>,
     budget: Budget,
 ) -> (Result<Value, Failure>, Spent) {
+    run_measured_with_effects(ir, inputs, bindings, budget, None, &[])
+}
+
+/// [`run_measured`] with the invocation's effect handler and path (R-RUN-05).
+pub fn run_measured_with_effects(
+    ir: &ValidIr,
+    inputs: Vec<Value>,
+    bindings: Vec<Value>,
+    budget: Budget,
+    handler: Option<&dyn velme_builtins::effect::EffectHandler>,
+    path: &[velme_builtins::effect::InvocationStep],
+) -> (Result<Value, Failure>, Spent) {
     let spent = budget.spent;
     let goal = ir.goal();
     if inputs.len() != goal.inputs.len() || bindings.len() != goal.names().count() {
         return (Err(Error::Builtin(velme_builtins::Error::Internal).into()), spent);
     }
     let mut evaluator = Evaluator::from_budget(budget);
+    if let Some(handler) = handler {
+        evaluator = evaluator.with_effect_handler(handler, path);
+    }
     for ((name, _), value) in goal.inputs.iter().zip(inputs) {
         evaluator.bind_input(name, value);
     }

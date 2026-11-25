@@ -1,0 +1,26 @@
+---
+source: crates/velme-cli/tests/cli.rs
+expression: redact(&pretty)
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0802",
+      "file": "effects.velme",
+      "labels": [],
+      "message": "Run `velme allow` to let this project use: fetch.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 1,
+        "end": 0,
+        "line": 1,
+        "start": 0
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}

@@ -1,6 +1,7 @@
 //! `velme` binary: the only crate that prints, reads the environment and picks exit codes (R-CMP-03).
 #![forbid(unsafe_code)]
 
+mod approval;
 mod args;
 mod config;
 mod project;
@@ -163,6 +164,7 @@ fn command(args: &[String]) -> u8 {
             Cmd::Test => test(&cli),
             Cmd::Gc => gc(&cli),
             Cmd::CacheClean => cache_clean(&cli),
+            Cmd::Allow => allow(&cli),
         },
         Err(bad) => usage_error(&bad),
     }
@@ -584,6 +586,9 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         Ok(id) => id,
         Err(diag) => return finish(&analyzed, &Outcome::with(vec![diag]), cli),
     };
+    if let Err(diagnostic) = effect_preflight(program, id, &settings.project.effects, &project.root, cli) {
+        return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
+    }
     let input = match cli.input.as_deref().map(read_input).transpose() {
         Ok(input) => input,
         Err(diag) => return finish(&analyzed, &Outcome::with(vec![diag]), cli),
@@ -594,7 +599,11 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         return finish(&analyzed, &Outcome::with(diagnostics.clone()), cli);
     }
     // Before the build and the lock are read, so the WASM backend starts meanwhile (D-133).
-    let options = run_options(cli, &project.root);
+    let mut options = run_options(cli, &project.root);
+    options.effects = Arc::new(velme_runtime::RealEffectHandler::new(
+        settings.project.effects.clone(),
+        project.root.clone(),
+    ));
     let built = cli
         .build
         .then(|| build_phase(cli, &analyzed, (program, text, project), &settings));
@@ -828,9 +837,142 @@ fn no_file() -> Analyzed {
     }
 }
 
-/// `velme gc`: deletes the artifact files the project's lock doesn't name, and the temporary files left in `.velme/tmp`, and
-/// prints how many (`tooling/40` R-CLI-23, D-108). The project is the one whose `velme.toml` is nearest above the current
-/// directory, else the current directory.
+/// The approval store lives beside the user-level config.
+fn approval_path() -> std::io::Result<std::path::PathBuf> {
+    let get = |name: &str| std::env::var_os(name);
+    config::user_config_path(&get, config::Platform::current())
+        .map(|p| p.with_file_name("approvals.toml"))
+        .ok_or_else(|| std::io::Error::other("user config directory is unavailable"))
+}
+
+fn approval_error(path: &Path, error: &std::io::Error) -> Diagnostic {
+    let diagnostic = SourceFile::unreadable(&path.to_string_lossy(), error);
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        diagnostic.with_help("Fix or delete it, then run `velme allow` again.")
+    } else {
+        diagnostic
+    }
+}
+
+fn effect_preflight(
+    program: &Program,
+    id: GoalId,
+    config: &velme_runtime::EffectConfig,
+    root: &Path,
+    cli: &Cli,
+) -> Result<(), Diagnostic> {
+    let mut pending = vec![id];
+    let mut visited = std::collections::HashSet::new();
+    let mut effects = std::collections::BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id.0) {
+            continue;
+        }
+        if let Some(goal) = program.goals.get(id.0) {
+            effects.extend(goal.effects.iter().map(String::as_str));
+            pending.extend(goal.bindings.iter().map(|binding| binding.callee));
+        }
+    }
+    let denied = |message: String| Diagnostic::new(Code::EffectNotAllowed, Span::default(), message);
+    if cli.offline && effects.contains("fetch") {
+        return Err(denied("`fetch` can't be used with `--offline`.".into()));
+    }
+    for effect in &effects {
+        let granted = match *effect {
+            "clock" => config.clock,
+            "random" => config.random,
+            "read" => !config.read.is_empty(),
+            "write" => !config.write.is_empty(),
+            "fetch" => !config.fetch.is_empty(),
+            _ => false,
+        };
+        if !granted {
+            return Err(denied(format!("This project doesn't let goals use `{effect}`.")));
+        }
+    }
+    let needs: Vec<_> = effects
+        .into_iter()
+        .filter(|effect| match *effect {
+            "fetch" | "write" => true,
+            "read" => config
+                .read
+                .iter()
+                .any(|entry| !velme_runtime::project_relative_grant(entry)),
+            _ => false,
+        })
+        .collect();
+    if !needs.is_empty() && !cli.allow_effects {
+        let path = approval_path().map_err(|e| SourceFile::unreadable("approvals.toml", &e))?;
+        if !approval::approved(&path, root, config).map_err(|e| approval_error(&path, &e))? {
+            return Err(denied(format!(
+                "Run `velme allow` to let this project use: {}.",
+                needs.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn allow(cli: &Cli) -> u8 {
+    let analyzed = no_file();
+    let root = if cli.file.is_empty() {
+        std::env::current_dir().and_then(std::fs::canonicalize).map(|cwd| {
+            cwd.ancestors()
+                .find(|dir| dir.join(project::CONFIG_FILE).is_file())
+                .unwrap_or(&cwd)
+                .to_path_buf()
+        })
+    } else {
+        Project::of(Path::new(&cli.file)).map(|project| project.root)
+    };
+    let mut outcome = Outcome::default();
+    let result = (|| -> Result<(), Diagnostic> {
+        let root = root.map_err(|e| SourceFile::unreadable(&cli.file, &e))?;
+        if root.to_str().is_none() {
+            return Err(SourceFile::unreadable(
+                &root.to_string_lossy(),
+                &std::io::Error::new(std::io::ErrorKind::InvalidInput, "project root is not UTF-8"),
+            ));
+        }
+        let settings = config::load(&root, cli.config.as_deref()).map_err(|mut errors| errors.remove(0))?;
+        outcome.shown = approval::display(&settings.project.effects, &root);
+        let consent = if cli.yes {
+            true
+        } else if std::io::stdin().is_terminal() {
+            print_err(&render::escape(&outcome.shown));
+            outcome.shown.clear();
+            print_err(&render::escape(&format!(
+                "Allow these effects for {}? [y/N] ",
+                root.display()
+            )));
+            let mut answer = String::new();
+            std::io::stdin()
+                .read_line(&mut answer)
+                .map_err(|e| SourceFile::unreadable("stdin", &e))?;
+            approval::consent(&answer)
+        } else {
+            return Err(Diagnostic::new(
+                Code::InvalidInput,
+                Span::default(),
+                "`velme allow` needs `--yes` outside a terminal.",
+            ));
+        };
+        if consent {
+            let path = approval_path().map_err(|e| SourceFile::unreadable("approvals.toml", &e))?;
+            approval::save(&path, &root, &settings.project.effects).map_err(|e| approval_error(&path, &e))?;
+            if !cli.yes {
+                print_err(&render::escape(&format!("Approved effects for {}.\n", root.display())));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(diagnostic) = result {
+        outcome.diagnostics.push(diagnostic);
+    }
+    finish(&analyzed, &outcome, cli)
+}
+
+/// `velme gc`: deletes the artifact files the project's lock doesn't name and the temporary files left in `.velme/tmp`.
 fn gc(cli: &Cli) -> u8 {
     let analyzed = no_file();
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -1410,7 +1552,7 @@ fn code_exit(code: Code) -> u8 {
         | VerificationFailed => EXIT_BUILD_FAILED,
         CheckFailed | ExampleFailed | OutputOutsideDomain | BudgetExceeded | ArithmeticError | Timeout
         | MemoryLimitExceeded | CallLimitExceeded | SizeLimitExceeded | NestingTooDeep | RunLimitExceeded
-        | CapabilityDenied => EXIT_EXECUTION_FAILED,
+        | CapabilityDenied | EffectNotAllowed => EXIT_EXECUTION_FAILED,
         InternalError => EXIT_INTERNAL,
         ArtifactUnavailable | LockStale | ArtifactCorrupt => EXIT_ARTIFACT,
         FileError | InvalidInput | GoalNotFound => EXIT_USAGE,
@@ -1420,6 +1562,28 @@ fn code_exit(code: Code) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p4l_review_6_offline_walks_child_effects() {
+        let source = "language: velme/0.3\n\ngoal Fetch() -> Text:\n    effects fetch\n    plan: \"Fetch.\"\n\ngoal Main() -> Text:\n    effects fetch\n    call:\n        result = Fetch()\n    plan: \"Return result.\"\n";
+        let mut program = velme_test_support::program(source);
+        let id = velme_test_support::goal_id(&program, "Main");
+        program.goals[id.0].effects.clear();
+        let args = ["run", "x.velme", "--goal", "Main", "--offline"].map(str::to_owned);
+        let parsed = args::parse(&args).expect("valid args");
+        let args::Parsed::Run(cli) = parsed else {
+            panic!("command")
+        };
+        let error = effect_preflight(
+            &program,
+            id,
+            &velme_runtime::EffectConfig::default(),
+            Path::new("."),
+            &cli,
+        )
+        .expect_err("offline");
+        assert!(error.message.contains("can't be used with `--offline`"));
+    }
 
     #[test]
     fn version_line_is_snapshotted() {

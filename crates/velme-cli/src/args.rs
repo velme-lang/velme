@@ -38,6 +38,7 @@ pub enum Cmd {
     Artifact,
     Gc,
     CacheClean,
+    Allow,
 }
 
 impl Cmd {
@@ -53,6 +54,7 @@ impl Cmd {
             Cmd::Artifact => "artifact",
             Cmd::Gc => "gc",
             Cmd::CacheClean => "cache clean",
+            Cmd::Allow => "allow",
         }
     }
 
@@ -83,6 +85,8 @@ pub struct Cli {
     pub ollama_url: Option<String>,
     pub locked: bool,
     pub offline: bool,
+    pub allow_effects: bool,
+    pub yes: bool,
     pub build: bool,
     pub jobs: Option<usize>,
     pub backend: Option<Backend>,
@@ -171,6 +175,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         "trace" => Cmd::Trace,
         "artifact" => Cmd::Artifact,
         "gc" => Cmd::Gc,
+        "allow" => Cmd::Allow,
         "cache" => match rest.next() {
             Some("clean") => Cmd::CacheClean,
             _ => {
@@ -195,6 +200,8 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         ollama_url: None,
         locked: false,
         offline: false,
+        allow_effects: false,
+        yes: false,
         build: false,
         jobs: None,
         backend: None,
@@ -243,7 +250,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
                 cli.config = Some(value(arg, &file)?);
             }
             "--provider" | "--model" | "--external-url" | "--ollama-url" => {
-                only(arg, cmd.takes_file(), &run_only, &file)?;
+                only(arg, cmd.takes_file() && cmd != Cmd::Allow, &run_only, &file)?;
                 let slot = match arg {
                     "--provider" => &mut cli.provider,
                     "--model" => &mut cli.model,
@@ -260,12 +267,25 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
                 provider_flag.get_or_insert(arg);
             }
             "--locked" => {
-                only(arg, cmd.takes_file(), &run_only, &file)?;
+                only(arg, cmd.takes_file() && cmd != Cmd::Allow, &run_only, &file)?;
                 cli.locked = true;
             }
             "--offline" => {
-                only(arg, cmd.takes_file(), &run_only, &file)?;
+                only(arg, cmd.takes_file() && cmd != Cmd::Allow, &run_only, &file)?;
                 cli.offline = true;
+            }
+            "--allow-effects" => {
+                only(
+                    arg,
+                    matches!(cmd, Cmd::Run | Cmd::Trace),
+                    "only `velme run` and `velme trace` take it",
+                    &file,
+                )?;
+                cli.allow_effects = true;
+            }
+            "--yes" => {
+                only(arg, cmd == Cmd::Allow, "only `velme allow` takes it", &file)?;
+                cli.yes = true;
             }
             "--build" => {
                 only(
@@ -307,7 +327,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
             "--goal" => {
                 only(
                     arg,
-                    cmd.takes_file() && cmd != Cmd::Check && cmd != Cmd::Build,
+                    cmd.takes_file() && cmd != Cmd::Check && cmd != Cmd::Build && cmd != Cmd::Allow,
                     &run_only,
                     &file,
                 )?;
@@ -345,10 +365,12 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         }
     }
     if cmd.takes_file() {
-        let Some(file) = file else {
-            return Err(bad(None, expected("FILE", "a source file", "nothing")));
+        let file = match file {
+            Some(file) => file,
+            None if cmd == Cmd::Allow => String::new(),
+            None => return Err(bad(None, expected("FILE", "a source file", "nothing"))),
         };
-        if cmd != Cmd::Check && cmd != Cmd::Build && cmd != Cmd::Test && cli.goal.is_none() {
+        if cmd != Cmd::Check && cmd != Cmd::Build && cmd != Cmd::Test && cmd != Cmd::Allow && cli.goal.is_none() {
             return Err(bad(Some(&file), expected("--goal", "the name of a goal", "nothing")));
         }
         cli.file = file;
@@ -486,5 +508,52 @@ mod tests {
         assert!(parsed("gc a.velme").is_err());
         assert!(parsed("cache").is_err());
         assert!(parsed("gc --provider replay").is_err());
+    }
+
+    #[test]
+    fn p4l_review_3_allow_rejects_unrelated_flags() {
+        for command in [
+            "allow --goal G",
+            "allow --locked",
+            "allow --offline",
+            "allow --provider replay",
+            "allow --build",
+            "allow --jobs 1",
+            "allow --backend interp",
+        ] {
+            assert!(parsed(command).is_err(), "{command}");
+        }
+    }
+
+    #[test]
+    fn effect_approval_flags_are_confined_to_their_commands() {
+        for command in [
+            "run a.velme --goal G --allow-effects",
+            "trace a.velme --goal G --allow-effects",
+            "allow --yes",
+        ] {
+            assert!(parsed(command).is_ok(), "{command}");
+        }
+        for command in [
+            "check a.velme --allow-effects",
+            "build a.velme --allow-effects",
+            "test a.velme --allow-effects",
+            "explain a.velme --allow-effects",
+            "artifact a.velme --allow-effects",
+            "gc --allow-effects",
+            "cache clean --allow-effects",
+            "allow --allow-effects",
+            "run a.velme --yes",
+        ] {
+            let error = parsed(command).expect_err(command);
+            assert!(
+                error.diagnostic.message.contains(if command.ends_with("--yes") {
+                    "--yes"
+                } else {
+                    "--allow-effects"
+                }),
+                "{command}"
+            );
+        }
     }
 }

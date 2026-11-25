@@ -1236,3 +1236,425 @@ fn ac_rel_06_version_and_json_report_0_3() {
     assert_eq!(manifest["ir_version"], "0.3");
     assert_eq!(manifest["compiler_version"], "0.3.0-alpha.1");
 }
+
+fn effect_project(test: &str, capability: &str, grant: &str) -> PathBuf {
+    let dir = copy("add", test);
+    let source = format!(
+        "language: velme/0.3\n\ngoal Effects() -> Text:\n    effects {capability}\n    plan: \"Do an effect.\"\n"
+    );
+    fs::write(dir.join("effects.velme"), &source).expect("source");
+    fs::write(dir.join("velme.toml"), grant).expect("config");
+    let types = if capability == "fetch" {
+        serde_json::json!({
+            "HttpHeader": {"fields": [["name", {"t":"Text"}], ["value", {"t":"Text"}]]},
+            "HttpResponse": {"fields": [["status", {"t":"Number"}], ["headers", {"t":"List", "of":{"t":"Record", "name":"HttpHeader"}}], ["body", {"t":"Text"}]]}
+        })
+    } else {
+        serde_json::json!({})
+    };
+    let ir = serde_json::json!({
+        "ir_version":"0.3", "builtins_version":"0.3", "goal":"Effects", "effects":[capability],
+        "types":types, "domains":{}, "inputs":[], "output":{"t":"Text"},
+        "body":{"kind":"literal", "type":{"t":"Text"}, "value":"done"}
+    });
+    install(&dir, "effects.velme", &program(&source), &ir.to_string());
+    dir
+}
+
+#[test]
+fn p4l_review_1_arch_f2_build_and_test_deny_effects() {
+    let dir = effect_project("p4l_review_1", "clock", "[effects]\nclock = true\n");
+    let source = "language: velme/0.3\n\ngoal Effects() -> Number:\n    effects clock\n    plan: \"Read time.\"\n";
+    fs::write(dir.join("effects.velme"), source).expect("source");
+    let ir = serde_json::json!({"ir_version":"0.3", "builtins_version":"0.3", "goal":"Effects", "effects":["clock"], "types":{}, "domains":{}, "inputs":[], "output":{"t":"Number"}, "body":{"kind":"effect", "op":"now_ms", "args":[]}});
+    install(&dir, "effects.velme", &program(source), &ir.to_string());
+    let test = velme(&dir, &["test", "effects.velme", "--goal", "Effects"]);
+    assert_ne!(test.code, 0, "{}", test.stdout);
+    assert!(test.stderr.contains("now_ms"), "{}", test.stderr);
+    let build = velme(&dir, &["build", "effects.velme", "--offline"]);
+    assert_ne!(build.code, 0, "{}", build.stdout);
+    assert!(build.stderr.contains("now_ms"), "{}", build.stderr);
+}
+
+#[test]
+fn ac_cli_34_approval_hash_and_one_run_override() {
+    let dir = effect_project(
+        "effects_approval",
+        "fetch",
+        "[effects]\nfetch = [\"*.example.com\"]\n[effects.limits]\nfetch_max_bytes = \"2 MiB\"\n[effects.options]\nfetch_proxy = \"env\"\n",
+    );
+    let args = ["run", "effects.velme", "--goal", "Effects"];
+    let run = velme(&dir, &args);
+    assert_eq!(run.code, 3, "{}", run.stderr);
+    assert!(run.stderr.contains("VL0802") && run.stderr.contains("velme allow"));
+    let approval = dir.join("no-home/velme/approvals.toml");
+    let once = velme(&dir, &["run", "effects.velme", "--goal", "Effects", "--allow-effects"]);
+    assert_eq!(once.code, 0, "{}", once.stderr);
+    assert!(!approval.exists());
+    assert_eq!(velme(&dir, &args).code, 3);
+    let allow = velme(&dir, &["allow", "--yes"]);
+    assert_eq!(allow.code, 0, "{}", allow.stderr);
+    assert!(
+        allow.stdout.contains("wildcard") && allow.stdout.contains("2 MiB") && allow.stdout.contains("fetch_proxy")
+    );
+    let saved = fs::read(&approval).expect("approval saved");
+    let stale = approval.parent().expect("directory").join(".approvals.tmp");
+    fs::write(&stale, "interrupted write").expect("stale temporary file");
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    assert!(!stale.exists());
+    assert_eq!(saved, fs::read(&approval).expect("approval unchanged"));
+    assert_eq!(velme(&dir, &args).code, 0);
+    fs::write(dir.join("velme.toml"), "[effects]\nfetch = [\"*.example.com\"]\n[effects.limits]\nfetch_max_bytes = 2097152\n[effects.options]\nfetch_proxy = \"env\"\n[effects.record]\nfetch = \"none\"\n").expect("config");
+    assert_eq!(velme(&dir, &args).code, 0);
+    fs::write(
+        dir.join("velme.toml"),
+        "[effects]\nfetch = [\"*.example.com\"]\n[effects.limits]\nfetch_max_bytes = \"3 MiB\"\n",
+    )
+    .expect("config");
+    assert_eq!(velme(&dir, &args).code, 3);
+    assert_eq!(
+        velme(&dir, &["run", "effects.velme", "--goal", "Effects", "--allow-effects"]).code,
+        0
+    );
+    assert_eq!(saved, fs::read(&approval).expect("one-run override did not save"));
+    assert_eq!(velme(&dir, &args).code, 3);
+    for config in [
+        "[effects]\nfetch = [\"another.example.com\"]\n[effects.limits]\nfetch_max_bytes = 2097152\n",
+        "[effects]\nfetch = [\"*.example.com\"]\n[effects.limits]\nfetch_max_bytes = 2097152\n[effects.options]\nfetch_proxy = \"none\"\n",
+    ] {
+        fs::write(dir.join("velme.toml"), config).expect("config");
+        let run = velme(&dir, &args);
+        assert_eq!(run.code, 3);
+        assert!(run.stderr.contains("velme allow"));
+    }
+}
+
+#[test]
+fn ac_cli_35_allow_effects_approves_one_run_and_saves_nothing() {
+    let dir = effect_project("effects_one_run", "fetch", "[effects]\nfetch = [\"example.com\"]\n");
+    let args = ["run", "effects.velme", "--goal", "Effects"];
+    let root = fs::canonicalize(&dir).expect("canonical root");
+    let redact = |text: &str| {
+        text.replace(root.to_str().expect("utf-8"), "[ROOT]")
+            .replace(dir.to_str().expect("utf-8"), "[ROOT]")
+    };
+    let human = velme(&dir, &args);
+    assert_eq!(human.code, 3, "{}", human.stderr);
+    assert!(human.stderr.contains("  [VL0802]"), "{}", human.stderr);
+    let json = velme(&dir, &[&args[..], &["--json"]].concat());
+    assert_eq!(json.code, 3, "{}", json.stdout);
+    let envelope: serde_json::Value = serde_json::from_str(&json.stdout).expect("--json prints one JSON document");
+    let pretty = serde_json::to_string_pretty(&envelope).expect("JSON value serializes");
+    insta::assert_snapshot!("vl0802_human", redact(&human.stderr));
+    insta::assert_snapshot!("vl0802_json", redact(&pretty));
+    let approval = dir.join("no-home/velme/approvals.toml");
+    let once = velme(&dir, &[&args[..], &["--allow-effects"]].concat());
+    assert_eq!(once.code, 0, "{}", once.stderr);
+    assert!(!approval.exists(), "--allow-effects saves nothing");
+    let again = velme(&dir, &args);
+    assert_eq!(again.code, 3, "{}", again.stderr);
+    assert!(again.stderr.contains("VL0802"));
+}
+
+#[test]
+fn ac_cli_36_offline_rejects_fetch_before_running() {
+    let dir = effect_project("effects_offline", "fetch", "[effects]\nfetch = [\"example.com\"]\n");
+    let run = velme(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--goal",
+            "Effects",
+            "--offline",
+            "--allow-effects",
+        ],
+    );
+    assert_eq!(run.code, 3);
+    assert!(run.stderr.contains("`fetch` can't be used with `--offline`") && !run.stdout.contains("done"));
+    for (cap, grant) in [
+        ("clock", "clock = true"),
+        ("random", "random = true"),
+        ("read", "read = [\"data\"]"),
+    ] {
+        let dir = effect_project(&format!("effects_offline_{cap}"), cap, &format!("[effects]\n{grant}\n"));
+        assert_eq!(
+            velme(&dir, &["run", "effects.velme", "--goal", "Effects", "--offline"]).code,
+            0
+        );
+    }
+    let source = "language: velme/0.3\n\ngoal Fetch() -> Text:\n    effects fetch\n    plan: \"Fetch.\"\n\ngoal Main() -> Text:\n    effects fetch\n    call:\n        result = Fetch()\n    plan: \"Return result.\"\n";
+    fs::write(dir.join("subtree.velme"), source).expect("subtree source");
+    let run = velme(&dir, &["run", "subtree.velme", "--goal", "Main", "--offline"]);
+    assert_eq!(run.code, 3, "{}", run.stderr);
+    assert!(run.stderr.contains("`fetch` can't be used with `--offline`"));
+}
+
+#[test]
+fn ac_cli_43_allow_requires_consent_and_saves_for_canonical_project() {
+    let dir = effect_project("effects_allow", "write", "[effects]\nwrite = [\"out\", \"/tmp/out\"]\n");
+    let approval = dir.join("no-home/velme/approvals.toml");
+    let run = velme(&dir, &["allow"]);
+    assert_eq!(run.code, 64);
+    assert!(run.stderr.contains("needs `--yes` outside a terminal"));
+    assert!(!approval.exists());
+    assert_eq!(
+        velme(&dir, &["run", "effects.velme", "--goal", "Effects", "--yes"]).code,
+        64
+    );
+    let run = velme(&dir, &["allow", "effects.velme", "--yes"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("outside project"));
+    let outside = Command::new(env!("CARGO_BIN_EXE_velme"))
+        .current_dir(dir.parent().expect("parent"))
+        .args(["allow", dir.join("effects.velme").to_str().expect("path"), "--yes"])
+        .env("XDG_CONFIG_HOME", dir.join("no-home"))
+        .env("APPDATA", dir.join("no-home"))
+        .env_remove("VELME_API_KEY")
+        .env_remove("ANTHROPIC_API_KEY")
+        .output()
+        .expect("allow from outside");
+    assert!(outside.status.success(), "{}", String::from_utf8_lossy(&outside.stderr));
+    assert!(
+        fs::read_to_string(&approval)
+            .expect("approval")
+            .contains(&*dir.canonicalize().expect("root").to_string_lossy())
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(approval).expect("metadata").permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn ac_cli_43_terminal_prompt_records_only_yes() {
+    let dir = effect_project("effects_allow_terminal", "write", "[effects]\nwrite = [\"out\"]\n");
+    let home = dir.join("no-home");
+    let approval = home.join("velme/approvals.toml");
+    for (answer, saved) in [("n\n", false), ("\n", false), ("y\n", true)] {
+        let mut command = Command::new("script");
+        #[cfg(target_os = "macos")]
+        command.args(["-q", "/dev/null", env!("CARGO_BIN_EXE_velme"), "allow"]);
+        #[cfg(target_os = "linux")]
+        command.args([
+            "-qec",
+            &format!("'{}' allow", env!("CARGO_BIN_EXE_velme").replace('\'', "'\\''")),
+            "/dev/null",
+        ]);
+        let mut child = command
+            .current_dir(&dir)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &home)
+            .env_remove("VELME_API_KEY")
+            .env_remove("ANTHROPIC_API_KEY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("terminal process");
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(answer.as_bytes()).expect("answer");
+        let output = child.wait_with_output().expect("terminal exits");
+        drop(stdin);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("write: out") && stdout.contains("Allow these effects for") && stdout.contains("[y/N]")
+        );
+        assert_eq!(approval.exists(), saved, "terminal output: {stdout}");
+        assert_eq!(stdout.contains("Approved effects for"), saved);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn p4l_review_7_arch_f1_terminal_json_stays_json() {
+    let dir = effect_project("p4l_review_7_json", "write", "[effects]\nwrite = [\"out\"]\n");
+    let output_file = dir.join("result.json");
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let command = format!(
+        "{} allow --json > {}",
+        quote(env!("CARGO_BIN_EXE_velme")),
+        quote(output_file.to_str().expect("path"))
+    );
+    let mut script = Command::new("script");
+    #[cfg(target_os = "macos")]
+    script.args(["-q", "/dev/null", "sh", "-c", &command]);
+    #[cfg(target_os = "linux")]
+    script.args(["-qec", &command, "/dev/null"]);
+    let home = dir.join("no-home");
+    let mut child = script
+        .current_dir(&dir)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("terminal");
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin.write_all(b"y\n").expect("answer");
+    let output = child.wait_with_output().expect("terminal exits");
+    drop(stdin);
+    assert!(output.status.success());
+    let document: Value =
+        serde_json::from_slice(&fs::read(output_file).expect("json file")).expect("one JSON document");
+    assert_cli_envelope(&document);
+    let terminal = String::from_utf8(output.stdout).expect("terminal text");
+    assert!(
+        terminal.contains("Allow these effects") && terminal.contains("Approved effects"),
+        "terminal: {terminal:?}"
+    );
+}
+
+#[test]
+fn concurrent_approvals_keep_both_projects() {
+    let first = effect_project("effects_allow_race_a", "write", "[effects]\nwrite = [\"out\"]\n");
+    let second = effect_project("effects_allow_race_b", "write", "[effects]\nwrite = [\"out\"]\n");
+    let home = first.join("no-home");
+    let mut children = Vec::new();
+    for dir in [&first, &second] {
+        for _ in 0..4 {
+            children.push(
+                Command::new(env!("CARGO_BIN_EXE_velme"))
+                    .args(["allow", "--yes"])
+                    .current_dir(dir)
+                    .env("HOME", &home)
+                    .env("XDG_CONFIG_HOME", &home)
+                    .env("APPDATA", &home)
+                    .env_remove("VELME_API_KEY")
+                    .env_remove("ANTHROPIC_API_KEY")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .expect("allow"),
+            );
+        }
+    }
+    for child in children {
+        let output = child.wait_with_output().expect("allow exits");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    let approvals = fs::read_to_string(home.join("velme/approvals.toml")).expect("approvals");
+    for dir in [&first, &second] {
+        assert!(approvals.contains(&*dir.canonicalize().expect("root").to_string_lossy()));
+    }
+}
+
+#[test]
+fn ac_sec_14_project_grants_and_approval_gate() {
+    for (name, cap, grant, allowed) in [
+        ("clock", "clock", "clock = true", true),
+        ("random", "random", "random = true", true),
+        ("read", "read", "read = [\"data\"]", true),
+        ("absolute", "read", "read = [\"/tmp/data\"]", false),
+        ("write", "write", "write = [\"out\"]", false),
+        ("fetch", "fetch", "fetch = [\"example.com\"]", false),
+    ] {
+        let dir = effect_project(&format!("effects_grant_{name}"), cap, &format!("[effects]\n{grant}\n"));
+        let run = velme(&dir, &["run", "effects.velme", "--goal", "Effects"]);
+        assert_eq!(run.code, if allowed { 0 } else { 3 }, "{name}: {}", run.stderr);
+        if !allowed {
+            assert!(run.stderr.contains("VL0802"));
+        }
+    }
+    let dir = effect_project("effects_no_grant", "clock", "[effects]\nclock = false\n");
+    let run = velme(&dir, &["run", "effects.velme", "--goal", "Effects", "--allow-effects"]);
+    assert_eq!(run.code, 3);
+    assert!(run.stderr.contains("VL0802"));
+}
+
+#[test]
+fn ac_cli_31_bad_effect_limits_exit_64_with_unit_help() {
+    let dir = effect_project("effects_bad_limits", "clock", "[effects]\nclock = true\n");
+    for setting in [
+        "read_max_bytes = \"65 MiB\"",
+        "fetch_timeout = \"0ms\"",
+        "fetch_retries = 6",
+        "unknown = 1",
+        "read_max_bytes = \"16MB\"",
+        "read_max_bytes = \"16\"",
+    ] {
+        fs::write(dir.join("velme.toml"), format!("[effects.limits]\n{setting}\n")).expect("config");
+        let run = velme(&dir, &["check", "effects.velme"]);
+        assert_eq!(run.code, 64, "{setting}: {}", run.stderr);
+        assert!(run.stderr.contains("VL0902") && run.stderr.contains("should be") && run.stderr.contains("but got"));
+        if setting.contains("16MB") || setting.ends_with("\"16\"") {
+            assert!(run.stderr.contains("KiB"));
+        }
+    }
+}
+
+#[test]
+fn real_effect_operation_reports_unavailable() {
+    let dir = effect_project("effect_operation", "clock", "[effects]\nclock = true\n");
+    let source = "language: velme/0.3\n\ngoal Now() -> Number:\n    effects clock\n    plan: \"Read the clock.\"\n";
+    fs::write(dir.join("now.velme"), source).expect("source");
+    let ir = serde_json::json!({"ir_version":"0.3", "builtins_version":"0.3", "goal":"Now", "effects":["clock"],
+        "types":{}, "domains":{}, "inputs":[], "output":{"t":"Number"},
+        "body":{"kind":"effect", "op":"now_ms", "args":[]}});
+    install(&dir, "now.velme", &program(source), &ir.to_string());
+    let run = velme(&dir, &["run", "now.velme", "--goal", "Now"]);
+    assert_eq!(run.code, 70, "{}", run.stderr);
+    assert!(run.stderr.contains("now_ms") && run.stderr.contains("not available until a later slice"));
+}
+
+#[cfg(unix)]
+#[test]
+fn p4l_arch_f4_f9_untrusted_and_broken_approvals_fail_closed() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = effect_project("p4l_arch_f4_f9", "fetch", "[effects]\nfetch = [\"example.com\"]\n");
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    let path = dir.join("no-home/velme/approvals.toml");
+    let parent = path.parent().expect("parent");
+    assert_eq!(
+        fs::metadata(parent).expect("metadata").permissions().mode() & 0o777,
+        0o700
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).expect("mode");
+    let run = velme(&dir, &["run", "effects.velme", "--goal", "Effects"]);
+    assert_eq!(run.code, 64, "{}", run.stderr);
+    assert!(run.stderr.contains("VL0901") && run.stderr.contains("approvals.toml"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("mode");
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o777)).expect("mode");
+    assert!(velme(&dir, &["allow", "--yes"]).stderr.contains("VL0901"));
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).expect("mode");
+    fs::write(&path, "not = [toml").expect("broken");
+    let broken = velme(&dir, &["allow", "--yes"]);
+    assert!(
+        broken.stderr.contains("VL0901")
+            && broken.stderr.contains("Fix or delete it")
+            && broken.stderr.contains(&*path.to_string_lossy()),
+        "{}",
+        broken.stderr
+    );
+    fs::remove_file(&path).expect("remove");
+    let other = dir.join("outside");
+    fs::write(&other, "").expect("outside");
+    symlink(&other, &path).expect("link");
+    assert!(velme(&dir, &["allow", "--yes"]).stderr.contains("VL0901"));
+    fs::remove_file(&path).expect("remove link");
+    let moved = parent.with_extension("moved");
+    fs::rename(parent, &moved).expect("move directory");
+    symlink(&moved, parent).expect("directory link");
+    assert!(velme(&dir, &["allow", "--yes"]).stderr.contains("VL0901"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn p4l_arch_f10_non_utf8_current_project_root_is_refused() {
+    use std::os::unix::ffi::OsStringExt;
+    let dir = effect_project("p4l_arch_f10", "read", "[effects]\nread = [\"data\"]\n");
+    let invalid = dir.join(std::ffi::OsString::from_vec(vec![0xff]));
+    fs::create_dir(&invalid).expect("directory");
+    fs::write(invalid.join("velme.toml"), "[effects]\nread = [\"data\"]\n").expect("config");
+    let run = velme(&invalid, &["allow", "--yes"]);
+    assert_eq!(run.code, 64);
+    assert!(run.stderr.contains("not UTF-8"), "{}", run.stderr);
+    assert!(!invalid.join("no-home/velme/approvals.toml").exists());
+}

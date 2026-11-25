@@ -1,0 +1,7 @@
+---
+source: crates/velme-cli/tests/cli.rs
+expression: redact(&human.stderr)
+---
+Error: Run `velme allow` to let this project use: fetch.  [VL0802]
+   ╭─[ effects.velme ]
+───╯
