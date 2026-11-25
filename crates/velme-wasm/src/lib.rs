@@ -74,10 +74,6 @@ impl Module {
     }
 }
 
-/// What the emitter declines for `decode_json`, `encode_json`, `split`, `to_number` and `header`, until P4j emits them
-/// (`runtime/31` §4): `auto` runs the goal on the interpreter.
-pub(crate) const JSON_TEXT_NODES: &str = "decode_json, encode_json, split, to_number or header";
-
 /// Why there is no module for a goal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmitError {

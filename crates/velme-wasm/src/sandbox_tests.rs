@@ -12,7 +12,7 @@ use velme_builtins::{BUILTINS_VERSION, Number, TEXT_BLOCK_BYTES, Value};
 use velme_diagnostics::{Code, Span};
 use velme_ir::limits::{MAX_COLLECTION_NESTING, MAX_DEPTH};
 use velme_ir::{Goal, IR_VERSION, decode_str, encode_value, from_json_str};
-use velme_test_support::{calls, differential};
+use velme_test_support::calls;
 use velme_test_support::{example_cases, goal_id, interpret, program, read, repo, valid_ir};
 use wasm_encoder::BlockType::Empty;
 use wasm_encoder::{EntityType, ImportSection, Instruction as I, TypeSection};
@@ -173,7 +173,7 @@ fn r_sbx_15_golden_and_example_leaves_give_their_outputs_on_wasm() {
         let name = path.file_name().and_then(|n| n.to_str()).expect("a file name");
         let parsed: Goal = from_json_str(&text).expect("an IR document");
         let id = goal_id(&golden, &parsed.goal);
-        if !calls(&golden, id).expect("a checked goal").is_empty() || differential::needs_json_text_nodes(&parsed) {
+        if !calls(&golden, id).expect("a checked goal").is_empty() {
             continue;
         }
         leaves += 1;
@@ -1105,9 +1105,9 @@ fn r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607() {
             }),
         ),
         (
-            "a reason outside 0..6",
+            "a reason outside 0..8",
             hostile(|f| {
-                claim(f, 7, 0);
+                claim(f, 9, 0);
                 f.op(I::Unreachable);
             }),
         ),
@@ -1297,7 +1297,7 @@ fn r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607() {
 
 /// AC-SBX-11: the host sets `velme_depth_left` to `max_recursion_depth` before `velme_run`; a trap with reason 5, an
 /// `apply` that found no frame left and so left the global at 0, is the interpreter's `VL0610`, as reason 6 is; a
-/// reason 5 with frames left, or a reason outside 0..6, is `VL0607` (R-SBX-03, R-SBX-11).
+/// reason 5 with frames left, or a reason outside 0..8, is `VL0607` (R-SBX-03, R-SBX-11).
 #[test]
 fn ac_sbx_11_the_host_gives_the_depth_and_reads_reasons_5_and_6_as_vl0610() {
     let like = goal("x: Number -> Number", "", &input("x"));
@@ -1341,7 +1341,7 @@ fn ac_sbx_11_the_host_gives_the_depth_and_reads_reasons_5_and_6_as_vl0610() {
         .result
         .expect_err("too deep");
     assert_eq!(failure.code(), Code::NestingTooDeep);
-    for unknown in [-1, 7, 8] {
+    for unknown in [-1, 9, i32::MAX] {
         let bytes = hostile(|f| {
             claim(f, unknown, 0);
             f.op(I::Unreachable);
@@ -1351,6 +1351,62 @@ fn ac_sbx_11_the_host_gives_the_depth_and_reads_reasons_5_and_6_as_vl0610() {
             internal(),
             "{unknown}"
         );
+    }
+}
+
+/// D-198: reason 7 is `split` by an empty separator, `VL0602` with the interpreter's message; reason 8 is a list past
+/// `max_list_size`, `VL0606` naming the item count the module wrote into the top frame's marshalling bytes. A count
+/// not above the limit is `VL0607`: the module claimed a failure that didn't happen (R-SBX-11).
+#[test]
+fn ac_sbx_11_the_host_reads_reasons_7_and_8_as_the_interpreter_words_them() {
+    let like = goal("x: Number -> Number", "", &input("x"));
+    let limits = Limits {
+        fuel: 100,
+        memory: 1 << 16,
+    };
+    let separator = hostile(|f| {
+        f.ops([
+            I::I32Const(Reason::EmptySeparator.code()),
+            I::Call(Rt::Fail.index()),
+            I::I32Const(0),
+        ]);
+    });
+    let failure = run_hostile(&separator, &like, &[num(1)], limits)
+        .result
+        .expect_err("an empty separator");
+    assert_eq!(
+        Err::<Value, _>(failure.clone()),
+        Err(velme_builtins::Error::empty_separator().into())
+    );
+    assert_eq!(failure.code(), Code::ArithmeticError);
+    let too_long = |count: i64| {
+        hostile(move |f| {
+            // No frame is open, so the top frame is the base frame at 0 (BASE_TOP holds 0).
+            f.ops([
+                I::I32Const(0),
+                I::I64Const(count),
+                I::I64Store(mem(abi::FRAME_MARSHAL, 3)),
+            ]);
+            f.ops([
+                I::I32Const(Reason::ListTooLong.code()),
+                I::Call(Rt::Fail.index()),
+                I::I32Const(0),
+            ]);
+        })
+    };
+    let past = i64::try_from(MAX_LIST_SIZE).expect("fits") + 1;
+    let failure = run_hostile(&too_long(past), &like, &[num(1)], limits)
+        .result
+        .expect_err("past the limit");
+    assert_eq!(failure.code(), Code::SizeLimitExceeded);
+    let length = Number::from(MAX_LIST_SIZE + 1);
+    assert_eq!(
+        Err::<Value, _>(failure),
+        Err(velme_builtins::Error::ListTooLong { length }.into())
+    );
+    for count in [past - 1, 0, -1] {
+        let done = run_hostile(&too_long(count), &like, &[num(1)], limits);
+        assert_eq!((done.result, done.backstop), (internal(), None), "{count}");
     }
 }
 
@@ -1707,9 +1763,36 @@ fn the_fuel_backstop_covers_every_runtime_function() {
             | Rt::Pow
             | Rt::Push
             | Rt::Pop
+            | Rt::Grow
+            | Rt::Shrink
+            | Rt::TooLong
+            | Rt::Word
             | Rt::Alloc => {}
+            // Loops whose turns a body's length doesn't bound: measured below, a byte at a time.
+            Rt::ToNumber
+            | Rt::Escape
+            | Rt::Split
+            | Rt::Space
+            | Rt::JsonString
+            | Rt::JsonNumber
+            | Rt::Skip
+            | Rt::Extent
+            | Rt::Reverse => {}
         }
     }
+    // `decode`, `encode_json`, `split` and `to_number` run in each byte's unit what their worst texts make them: a
+    // few tight loops a byte, an escape's longer path, the hash and the comparison of a member name in each pass of
+    // `decode`. Their figures, measured, are within `BYTE_INSTRUCTIONS` a byte (review finding P4j r1 F2: they were
+    // bounded by body lengths, `Extent` once for each list around a byte and a name compared with every field).
+    let measured: Vec<(&str, u64)> = decode_costs()
+        .into_iter()
+        .chain(split_costs())
+        .chain(encode_costs())
+        .collect();
+    let worst = measured.iter().map(|(_, cost)| *cost).max().unwrap_or(0);
+    assert!(worst <= BYTE_INSTRUCTIONS, "{measured:?}");
+    // Tight: the worst within 16 instructions a byte of the constant.
+    assert!(worst + 16 > BYTE_INSTRUCTIONS, "{measured:?}");
     // Every one of them together, once, is within one unit's instructions: what a node's own unit covers.
     assert!(total <= UNIT_INSTRUCTIONS, "{total}");
     assert_eq!(UNIT_INSTRUCTIONS, TEXT_BLOCK_BYTES * BYTE_INSTRUCTIONS);
@@ -2422,4 +2505,208 @@ fn d_133_a_host_panic_goes_on_in_the_caller_and_its_thread_is_not_kept() {
     assert_eq!(sandbox.idle_threads(), 0, "the thread that panicked is not kept");
     assert_eq!(loaded.run(&[num(100)], Limits::SYSTEM, &unwatched()), fresh);
     assert_eq!(sandbox.idle_threads(), 1);
+}
+
+// ---- what `decode` and `split` run, per paid unit ----
+
+/// A goal `G(raw: Text) -> T?` whose body is `decode(raw, T)`, with `types` declared in the source as `source` and
+/// in the IR as `ir`.
+fn decoding(source: &str, ir: &str, ty: &str) -> Module {
+    let program = program(&format!(
+        "language: velme/0.3\n\n{source}\ngoal G(raw: Text) -> {ty}?:\n    plan: \"x\"\n"
+    ));
+    let document = format!(
+        r#"{{"ir_version": "{IR_VERSION}", "builtins_version": "{BUILTINS_VERSION}", "goal": "G", "types": {{{ir}}},
+            "domains": {{}}, "inputs": [["raw", {{"t": "Text"}}]], "output": {{"t": "Optional", "of": {as_ir}}},
+            "body": {{"kind": "decode", "text": {{"kind": "input", "name": "raw"}}, "as": {as_ir}}}}}"#,
+        as_ir = ty_ir(ty)
+    );
+    emit(&valid_ir(&program, &document)).expect("a module")
+}
+
+/// The Wasmtime fuel `module` used on `raw` for each byte of what its Velme fuel paid, 64 bytes a unit.
+fn per_byte(module: &Module, raw: &str, present: bool) -> u64 {
+    let limits = Limits {
+        fuel: MAX_FUEL,
+        memory: MAX_MEMORY,
+    };
+    let done = run(module, &[Value::text(raw)], limits);
+    let result = done.result.as_ref().expect("runs");
+    assert_eq!(*result != Value::Nothing, present, "{}", &raw[..raw.len().min(200)]);
+    done.wasmtime_fuel.used.div_ceil(done.spent.fuel * TEXT_BLOCK_BYTES)
+}
+
+/// The Wasmtime fuel `decode` uses for each byte paid, on the texts that cost it the most: long strings, plain,
+/// escaped or both; space; numbers; unknown members, deep, escaped or many; 31 levels of lists, the most a source
+/// line declares; and a 400-field record whose names share a 60-byte prefix, with repeated unknown members of that
+/// prefix, its names escaped, and lists of it.
+fn decode_costs() -> Vec<(&'static str, u64)> {
+    const DEEP: usize = 31;
+    let mut costs = Vec::new();
+    let n = 1 << 20;
+    let text = decoding("", "", "Text");
+    let plain = format!("\"{}\"", "a".repeat(n));
+    costs.push(("plain text", per_byte(&text, &plain, true)));
+    let escaped = format!("\"{}\"", "\\u00e9".repeat(n / 6));
+    costs.push(("escaped text", per_byte(&text, &escaped, true)));
+    let pairs = format!("\"{}\"", "\\ud83d\\ude00".repeat(n / 12));
+    costs.push(("surrogates", per_byte(&text, &pairs, true)));
+    let short = format!("\"{}\"", "\\n".repeat(n / 2));
+    costs.push(("short escapes", per_byte(&text, &short, true)));
+    let mixed = format!("\"{}\"", "a\\n".repeat(n / 3));
+    costs.push(("mixed", per_byte(&text, &mixed, true)));
+    let quoted = format!("\"{}\"", "\\\"".repeat(n / 2));
+    costs.push(("quoted", per_byte(&text, &quoted, true)));
+    let spaced = format!("{}\"a\"{}", " ".repeat(n / 2), " ".repeat(n / 2));
+    costs.push(("space", per_byte(&text, &spaced, true)));
+    let numbers = decoding("", "", "List<Number>");
+    let list = format!("[{}1]", "1,".repeat(9_999));
+    costs.push(("numbers", per_byte(&numbers, &list, true)));
+    let digits = format!("[1{}]", "0".repeat(n));
+    costs.push(("digits", per_byte(&numbers, &digits, false)));
+    let record = decoding(
+        "type T:\n    n: Number\n",
+        r#""T": {"fields": [["n", {"t": "Number"}]]}"#,
+        "T",
+    );
+    let unknown = format!(
+        r#"{{"x": [{}"{}"{}], "n": 1}}"#,
+        "[{\"y\":".repeat(500),
+        "s".repeat(n),
+        "}]".repeat(500)
+    );
+    costs.push(("unknown", per_byte(&record, &unknown, true)));
+    let unknown_escapes = format!(r#"{{"x": "{}", "n": 1}}"#, "\\n".repeat(n / 2));
+    costs.push(("unknown escapes", per_byte(&record, &unknown_escapes, true)));
+    let unknown_words = format!(r#"{{"x": [{}null], "n": 1}}"#, "true, ".repeat(n / 6));
+    costs.push(("unknown words", per_byte(&record, &unknown_words, true)));
+    let unknown_numbers = format!(r#"{{"x": [{}1], "n": 1}}"#, "-1.5e-3,".repeat(n / 8));
+    costs.push(("unknown numbers", per_byte(&record, &unknown_numbers, true)));
+    let unknown_keys_escaped = format!(r#"{{{}"n": 1}}"#, r#""\u0078": 1, "#.repeat(n / 14));
+    costs.push(("unknown escaped keys", per_byte(&record, &unknown_keys_escaped, true)));
+    let mut deep_ty = "Number".to_owned();
+    for _ in 0..DEEP {
+        deep_ty = format!("List<{deep_ty}>");
+    }
+    let deep = decoding("", "", &deep_ty);
+    let nested = format!("{}{}1{}", "[".repeat(DEEP), "1,".repeat(9_999), "]".repeat(DEEP));
+    costs.push(("deep numbers", per_byte(&deep, &nested, true)));
+    let nested_text = format!("{}\"{}\"{}", "[".repeat(DEEP - 1), "a".repeat(n), "]".repeat(DEEP - 1));
+    let deep_text = decoding(
+        "",
+        "",
+        &deep_ty
+            .replace("Number", "Text")
+            .replacen("List<", "", 1)
+            .replacen('>', "", 1),
+    );
+    costs.push(("deep text", per_byte(&deep_text, &nested_text, true)));
+    let prefix = "f".repeat(60);
+    let names: Vec<String> = (0..400).map(|i| format!("{prefix}_{i:03}")).collect();
+    let source: String = names.iter().map(|name| format!("    {name}: Number\n")).collect();
+    let ir: Vec<String> = names
+        .iter()
+        .map(|name| format!(r#"["{name}", {{"t": "Number"}}]"#))
+        .collect();
+    let wide = decoding(
+        &format!("type W:\n{source}"),
+        &format!(r#""W": {{"fields": [{}]}}"#, ir.join(", ")),
+        "W",
+    );
+    let members: Vec<String> = names.iter().map(|name| format!(r#""{name}": 1"#)).collect();
+    let unknown_keys = format!(r#""{prefix}_zzz": 1, "#).repeat(n / 70);
+    let wide_text = format!("{{{unknown_keys}{}}}", members.join(", "));
+    costs.push(("wide", per_byte(&wide, &wide_text, true)));
+    let last = format!(
+        "{{{}{}}}",
+        format!(r#""{}": 1, "#, names[399]).repeat(0),
+        members.join(", ")
+    );
+    costs.push(("wide known", per_byte(&wide, &last, true)));
+    let escaped_members: Vec<String> = names
+        .iter()
+        .map(|name| format!(r#""\u0066{}": 1"#, &name[1..]))
+        .collect();
+    let escaped_known = format!("{{{}}}", escaped_members.join(", "));
+    costs.push(("wide escaped known", per_byte(&wide, &escaped_known, true)));
+    let spelled = |name: &str| name.bytes().map(|b| format!("\\u{b:04x}")).collect::<String>();
+    let all_escaped: Vec<String> = names.iter().map(|name| format!(r#""{}": 1"#, spelled(name))).collect();
+    let all_escaped = format!("{{{}}}", all_escaped.join(", "));
+    costs.push(("wide all escaped", per_byte(&wide, &all_escaped, true)));
+    let colliding = format!(r#""{}": 1, "#, spelled(&format!("{prefix}_zzz"))).repeat(n / 400);
+    let colliding = format!("{{{colliding}{}}}", members.join(", "));
+    costs.push(("wide escaped unknown", per_byte(&wide, &colliding, true)));
+    let mixed_u = format!("\"{}\"", "a\\u00e9".repeat(n / 7));
+    costs.push(("mixed u", per_byte(&text, &mixed_u, true)));
+    let rows = decoding(
+        &format!("type W:\n{source}"),
+        &format!(r#""W": {{"fields": [{}]}}"#, ir.join(", ")),
+        "List<W>",
+    );
+    let rows_text = format!("[{}]", vec![format!("{{{}}}", members.join(", ")); 50].join(", "));
+    costs.push(("wide rows", per_byte(&rows, &rows_text, true)));
+    costs
+}
+
+/// The same for `split`: one-byte separators found often or never, and separators with long partial matches.
+fn split_costs() -> Vec<(&'static str, u64)> {
+    let mut costs = Vec::new();
+    let split = goal(
+        "s: Text, t: Text -> List<Text>",
+        "",
+        &builtin("split", &[&input("s"), &input("t")]),
+    );
+    let limits = Limits {
+        fuel: MAX_FUEL,
+        memory: MAX_MEMORY,
+    };
+    for (what, text, sep) in [
+        (
+            "split often",
+            format!("{},", "a".repeat(100)).repeat(9_000),
+            ",".to_owned(),
+        ),
+        ("split never", "a".repeat(1 << 20), ",".to_owned()),
+        ("split two", "a".repeat(1 << 20), "ab".to_owned()),
+        ("split periodic", "ab".repeat(1 << 19), "aab".to_owned()),
+        ("split long", "a".repeat(1 << 20), format!("{}b", "a".repeat(99))),
+    ] {
+        let done = run(&split, &[Value::text(&text), Value::text(&sep)], limits);
+        assert!(done.result.is_ok());
+        costs.push((
+            what,
+            done.wasmtime_fuel.used.div_ceil(done.spent.fuel * TEXT_BLOCK_BYTES),
+        ));
+    }
+    costs
+}
+
+/// The same for `encode_json` and `to_number`: text plain or escaped, numbers, and long numbers' texts.
+fn encode_costs() -> Vec<(&'static str, u64)> {
+    let mut costs = Vec::new();
+    let limits = Limits {
+        fuel: MAX_FUEL,
+        memory: MAX_MEMORY,
+    };
+    let per = |module: &Module, input: Value| {
+        let done = run(module, &[input], limits);
+        assert!(done.result.is_ok(), "{:?}", done.result);
+        done.wasmtime_fuel.used.div_ceil(done.spent.fuel * TEXT_BLOCK_BYTES)
+    };
+    let text = goal("s: Text -> Text", "", &builtin("encode_json", &[&input("s")]));
+    let n = 1 << 20;
+    costs.push(("encode plain", per(&text, Value::text(&"a".repeat(n)))));
+    costs.push(("encode newlines", per(&text, Value::text(&"\n".repeat(n)))));
+    costs.push(("encode controls", per(&text, Value::text(&"\u{1}".repeat(n)))));
+    costs.push(("encode quotes", per(&text, Value::text(&"\"".repeat(n)))));
+    let numbers = goal("xs: List<Number> -> Text", "", &builtin("encode_json", &[&input("xs")]));
+    let xs = Value::list((0..10_000).map(|i| Value::Number(Number::from(i * 7919_u64))).collect());
+    costs.push(("encode numbers", per(&numbers, xs)));
+    let to_number = goal("s: Text -> Number?", "", &builtin("to_number", &[&input("s")]));
+    costs.push(("to_number digits", per(&to_number, Value::text(&"1".repeat(n)))));
+    costs.push((
+        "to_number zeros",
+        per(&to_number, Value::text(&format!("1.{}", "0".repeat(n)))),
+    ));
+    costs
 }

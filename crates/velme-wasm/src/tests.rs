@@ -129,6 +129,20 @@ fn call_graph(bytes: &[u8]) -> Vec<BTreeSet<u32>> {
     graph
 }
 
+/// The bodies of the functions the module `bytes` defines, by index after the imports.
+fn bodies(bytes: &[u8]) -> Vec<&[u8]> {
+    Parser::new(0)
+        .parse_all(bytes)
+        .filter_map(|payload| match payload.expect("a module") {
+            Payload::CodeSectionEntry(body) => {
+                let range = body.range();
+                bytes.get(usize::try_from(range.start).ok()?..usize::try_from(range.end).ok()?)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Whether some function of `graph` calls itself, through others or directly.
 fn recurses(graph: &[BTreeSet<u32>]) -> bool {
     // 0 unseen, 1 on the path being walked, 2 done: a call to a function on the path is a cycle.
@@ -409,6 +423,23 @@ pub(super) fn everything() -> String {
             ),
         ),
         (
+            "l",
+            builtin(
+                "split",
+                &[
+                    &input("s"),
+                    r#"{"kind": "literal", "type": {"t": "Text"}, "value": ","}"#,
+                ],
+            ),
+        ),
+        (
+            "m",
+            format!(
+                r#"{{"kind": "decode", "text": {}, "as": {{"t": "List", "of": {{"t": "Text"}}}}}}"#,
+                builtin("encode_json", &[&local("l")])
+            ),
+        ),
+        (
             "j",
             binary(
                 "add",
@@ -435,7 +466,15 @@ pub(super) fn everything() -> String {
                             )],
                         )],
                     ),
-                    &builtin("random", &[&number("1"), &number("2")]),
+                    &binary(
+                        "add",
+                        &builtin("random", &[&number("1"), &number("2")]),
+                        &binary(
+                            "add",
+                            &builtin("length", &[&unwrap_or(&local("m"), &local("l"))]),
+                            &unwrap_or(&builtin("to_number", &[&input("s")]), &zero),
+                        ),
+                    ),
                 ),
             ),
         ),
@@ -473,7 +512,7 @@ fn ac_sbx_06_every_node_kind_and_builtin_validates() {
     // Every kind of `compiler/21` §3 but `call`, which no body may hold (R-IR-02), and `letfn` and `apply`, which
     // only a body's root may hold: the golden `count_ways` and `name_parity` have them
     // (`ac_sbx_06_every_golden_and_example_leaf_validates`).
-    assert_eq!(kinds.len(), 19);
+    assert_eq!(kinds.len(), 20);
     let operators: BTreeSet<String> = nodes
         .iter()
         .filter_map(|node| match node {
@@ -493,8 +532,9 @@ fn ac_sbx_06_every_node_kind_and_builtin_validates() {
     let catalog: BTreeSet<&str> = CATALOG
         .iter()
         .filter(|b| b.function.is_some())
-        // The WASM backend declines these until P4j emits them (`wasm_declines_the_json_and_text_nodes_until_p4j`).
-        .filter(|b| !["encode_json", "split", "to_number", "header"].contains(&b.name))
+        // `header` takes an `HttpResponse`, a prelude record `EVERYTHING`'s signature doesn't reach (R-IR-01); it is
+        // emitted in `r_sbx_08_the_json_and_text_nodes_are_emitted`.
+        .filter(|b| b.name != "header")
         .map(|b| b.name)
         .collect();
     assert_eq!(called, catalog);
@@ -775,10 +815,10 @@ fn a_list_of_nothing_is_a_module_however_it_is_made() {
     );
 }
 
-/// Until P4j emits them, the WASM backend declines `decode` and the builtins `encode_json`, `split`, `to_number` and
-/// `header`, so `auto` runs such a goal on the interpreter and an explicit `wasm` says why it can't.
+/// R-SBX-08, D-184: `decode` and the builtins `encode_json`, `split`, `to_number` and `header` are emitted, never
+/// declined, so `auto` runs such a goal on WASM.
 #[test]
-fn wasm_declines_the_json_and_text_nodes_until_p4j() {
+fn r_sbx_08_the_json_and_text_nodes_are_emitted() {
     let text = r#"{"kind": "input", "name": "raw"}"#;
     let source = "language: velme/0.3\n\ntype T:\n    n: Number\n\n\
                   goal D(raw: Text) -> T?:\n    plan: \"Decode.\"\n\n\
@@ -807,35 +847,34 @@ fn wasm_declines_the_json_and_text_nodes_until_p4j() {
     };
     let raw = r#"[["raw", {"t": "Text"}]]"#;
     let optional = |of: &str| format!(r#"{{"t": "Optional", "of": {of}}}"#);
-    let declined = Err(EmitError::Declined(
-        "decode_json, encode_json, split, to_number or header",
-    ));
     let decode = format!(r#"{{"kind": "decode", "text": {text}, "as": {{"t": "Record", "name": "T"}}}}"#);
-    assert_eq!(
-        emit(&document(
-            "D",
-            raw,
-            &optional(r#"{"t": "Record", "name": "T"}"#),
-            &decode
-        )),
-        declined
+    assert_module(
+        "D",
+        &document("D", raw, &optional(r#"{"t": "Record", "name": "T"}"#), &decode),
     );
     let split = builtin(
         "split",
         &[text, r#"{"kind": "literal", "type": {"t": "Text"}, "value": ","}"#],
     );
-    assert_eq!(
-        emit(&document("S", raw, r#"{"t": "List", "of": {"t": "Text"}}"#, &split)),
-        declined
+    let splits = assert_module(
+        "S",
+        &document("S", raw, r#"{"t": "List", "of": {"t": "Text"}}"#, &split),
     );
     let number = builtin("to_number", &[text]);
+    let numbers = assert_module("N", &document("N", raw, &optional(r#"{"t": "Number"}"#), &number));
+    // A runtime function no exported one reaches keeps its index, with `unreachable` for its body: the JSON runtime
+    // is in a module that calls it and nowhere else (D-133's kept bytes).
+    let split = Rt::Split.index() as usize - Import::ALL.len();
     assert_eq!(
-        emit(&document("N", raw, &optional(r#"{"t": "Number"}"#), &number)),
-        declined
+        bodies(&numbers)[split],
+        [0x00, 0x00, 0x0b],
+        "no locals, unreachable, end"
     );
+    assert!(bodies(&splits)[split].len() > 3);
+    assert!(numbers.len() < splits.len());
     let record = r#"[["t", {"t": "Record", "name": "T"}]]"#;
     let encode = builtin("encode_json", &[text.replace("raw", "t").as_str()]);
-    assert_eq!(emit(&document("E", record, r#"{"t": "Text"}"#, &encode)), declined);
+    assert_module("E", &document("E", record, r#"{"t": "Text"}"#, &encode));
     let response = r#"[["r", {"t": "Record", "name": "HttpResponse"}]]"#;
     let header = builtin(
         "header",
@@ -844,10 +883,7 @@ fn wasm_declines_the_json_and_text_nodes_until_p4j() {
             r#"{"kind": "literal", "type": {"t": "Text"}, "value": "x"}"#,
         ],
     );
-    assert_eq!(
-        emit(&document("H", response, &optional(r#"{"t": "Text"}"#), &header)),
-        declined
-    );
+    assert_module("H", &document("H", response, &optional(r#"{"t": "Text"}"#), &header));
 }
 
 /// R-SBX-19 (a): a value takes no more linear memory than it is charged. A `T?` is one pointer, so a list of
@@ -894,13 +930,14 @@ fn a_module_says_what_its_data_segment_takes() {
 #[test]
 fn reasons_and_imports_keep_their_numbers() {
     // The host reads a reason by its code and links an import by its index's name (R-SBX-11, `runtime/31` §5).
-    // 5 is an `apply` past `max_recursion_depth` and 6 a full scratch stack (D-184).
+    // 5 is an `apply` past `max_recursion_depth` and 6 a full scratch stack (D-184); 7 `split` by an empty separator
+    // and 8 a list past `max_list_size` (D-198).
     let codes: Vec<i32> = Reason::ALL.iter().map(|reason| reason.code()).collect();
-    assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
     for reason in Reason::ALL {
         assert_eq!(Reason::from_code(reason.code()), Some(reason));
     }
-    for unknown in [-1, 7, i32::MAX] {
+    for unknown in [-1, 9, i32::MAX] {
         assert_eq!(Reason::from_code(unknown), None);
     }
     for (index, import) in Import::ALL.into_iter().enumerate() {

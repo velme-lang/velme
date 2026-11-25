@@ -49,11 +49,15 @@ fn entropy(seed: u64, len: usize) -> Vec<u8> {
 #[test]
 fn r_sbx_15_generated_goals_validate_and_cover_every_node_kind_operator_and_builtin() {
     let (mut kinds, mut operators, mut called) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let mut decoded = Vec::new();
     for seed in 0..400 {
         let leaf = generate(&mut Unstructured::new(&entropy(seed, 1024))).leaf();
         for node in leaf.ir.goal().body.preorder() {
             let json = serde_json::to_value(node).expect("a node serializes");
             kinds.insert(json["kind"].as_str().expect("a kind").to_owned());
+            if let Some(text) = json["text"]["value"].as_str() {
+                decoded.push(text.to_owned());
+            }
             match node {
                 Node::BinaryOp { op, .. } => operators.insert(to_canonical_string(op).expect("an operator")),
                 Node::UnaryOp { op, .. } => operators.insert(to_canonical_string(op).expect("an operator")),
@@ -63,16 +67,55 @@ fn r_sbx_15_generated_goals_validate_and_cover_every_node_kind_operator_and_buil
         }
     }
     // Every kind of `compiler/21` §3 but `call`, which no body may hold (R-IR-02).
-    assert_eq!(kinds.len(), 19, "{kinds:?}");
+    assert_eq!(kinds.len(), 20, "{kinds:?}");
     assert_eq!(operators.len(), 15, "{operators:?}");
     let catalog: BTreeSet<String> = CATALOG
         .iter()
         .filter(|b| b.function.is_some())
-        // Not generated until P4j emits them: the WASM backend declines these (`runtime/31` §4).
-        .filter(|b| !["encode_json", "split", "to_number", "header"].contains(&b.name))
+        // `header` takes an `HttpResponse`, a prelude record no generated signature reaches (R-IR-01); its parity is
+        // `ac_blt_32_header_costs_and_results_match_on_wasm` in `tests/json_text.rs`.
+        .filter(|b| b.name != "header")
         .map(|b| b.name.to_owned())
         .collect();
     assert_eq!(called, catalog);
+    // Review finding P4j r1 F5: the texts `decode` reads take the paths of its reader that plain JSON doesn't, an
+    // unknown member's walk, mismatched brackets in one, escapes, space and exponents among them.
+    let spelled = |what: &str, found: fn(&str) -> bool| {
+        let count = decoded.iter().filter(|text| found(text)).count();
+        assert!(count > 0, "no decoded text of {} has {what}", decoded.len());
+    };
+    // The generator names fields `f0`, `f1`, …; a member named otherwise is one no type declares.
+    fn nests_unknown(json: &Json) -> bool {
+        match json {
+            Json::Object(members) => members.iter().any(|(name, value)| {
+                (!name.starts_with('f') && (value.is_array() || value.is_object())) || nests_unknown(value)
+            }),
+            Json::Array(items) => items.iter().any(nests_unknown),
+            _ => false,
+        }
+    }
+    spelled("an unknown member holding a list or an object", |t| {
+        serde_json::from_str::<Json>(t).is_ok_and(|json| nests_unknown(&json))
+    });
+    spelled("a mismatched bracket", |t| {
+        let (mut open, mut quoted, mut escaped) = (Vec::new(), false, false);
+        for c in t.chars() {
+            match (quoted, escaped, c) {
+                (true, true, _) => escaped = false,
+                (true, false, '\\') => escaped = true,
+                (_, false, '"') => quoted = !quoted,
+                (false, _, '[' | '{') => open.push(c),
+                (false, _, ']') if open.pop() != Some('[') => return true,
+                (false, _, '}') if open.pop() != Some('{') => return true,
+                _ => {}
+            }
+        }
+        false
+    });
+    spelled("a \\u escape", |t| t.contains("\\u"));
+    spelled("a surrogate pair", |t| t.contains("\\ud8") || t.contains("\\ud83"));
+    spelled("space between tokens", |t| t.contains("\r\n") || t.contains('\t'));
+    spelled("an exponent", |t| t.contains("e+") || t.contains('E'));
 }
 
 proptest::proptest! {
@@ -95,7 +138,7 @@ proptest::proptest! {
 /// A longer run of the same, for a gate or a change to either backend: `cargo test --release -p velme-runtime --test
 /// differential -- --ignored many_generated`.
 #[test]
-#[ignore = "a soak run, some three minutes in release"]
+#[ignore = "a soak run, some twelve minutes in release"]
 fn r_sbx_15_many_generated_leaves_are_the_same_on_both_backends() {
     for seed in 0..20_000 {
         let generated = generate(&mut Unstructured::new(&entropy(seed, 1024)));

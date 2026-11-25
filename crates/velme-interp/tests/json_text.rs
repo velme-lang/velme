@@ -35,6 +35,9 @@ type Aged:
 goal ReadPlayer(raw: Text) -> Player?:
     plan: "Read a player."
 
+goal ReadPlayers(raw: Text) -> List<Player>?:
+    plan: "Read players."
+
 goal ReadNumber(raw: Text) -> Number?:
     plan: "Read a number."
 
@@ -92,6 +95,11 @@ fn optional(of: &str) -> String {
 fn document(goal: &str, body: &str) -> String {
     let (types, inputs, output) = match goal {
         "ReadPlayer" => (PLAYER, text_in().to_owned(), optional(&record("Player"))),
+        "ReadPlayers" => (
+            PLAYER,
+            text_in().to_owned(),
+            optional(r#"{"t": "List", "of": {"t": "Record", "name": "Player"}}"#),
+        ),
         "ReadNumber" => ("", text_in().to_owned(), optional(r#"{"t": "Number"}"#)),
         "ReadWrap" => (WRAP, text_in().to_owned(), optional(&record("Wrap"))),
         "ReadMatrix" => (MATRIX, text_in().to_owned(), optional(&record("Matrix"))),
@@ -390,7 +398,8 @@ fn ac_blt_32_text_builtins_cost_what_the_table_says() {
 }
 
 /// The interpreter's half of AC-BLT-25: `1 + ⌈bytes/64⌉ + 1 per JSON value`, for the decode and the encode of 65 bytes
-/// holding 3 values, with the one node that reads the text. The figures on WASM are P4j's.
+/// holding 3 values, with the one node that reads the text. WASM's half is
+/// `ac_blt_25_decode_and_encode_cost_the_same_on_both_backends` in `velme-runtime`.
 #[test]
 fn decode_and_encode_cost_one_plus_blocks_plus_values() {
     let text = format!("{{\"rows\":[[]]}}{}", " ".repeat(65 - 13));
@@ -473,18 +482,74 @@ fn decode_pushes_scratch_frames_for_its_lists_and_pops_them() {
             .code(),
         Code::NestingTooDeep
     );
-    // Skipped lists push nothing.
+    // A skipped list needs its own frame and one word of nesting bits.
     let player = valid_ir(
         &program,
         &document("ReadPlayer", &decode(&input("raw"), &record("Player"))),
     );
     let mut evaluator = Evaluator::new(LIMITS);
-    evaluator.push_scratch(SCRATCH_STACK_BYTES).expect("room");
+    evaluator.push_scratch(SCRATCH_STACK_BYTES - 72).expect("room");
     evaluator.bind_input(
         player.goal().inputs[0].0.as_str(),
         Value::text(r#"{"name": "A", "score": 1, "x": [[1]]}"#),
     );
     assert!(evaluator.eval(player.body()).is_ok());
+}
+
+#[test]
+fn d_197_skipped_nesting_checks_words_and_releases_them_on_failure() {
+    let program = program(GOALS);
+    let player = valid_ir(
+        &program,
+        &document("ReadPlayer", &decode(&input("raw"), &record("Player"))),
+    );
+    let raw = |depth: usize| {
+        Value::text(&format!(
+            r#"{{"name":"A","score":1,"x":{}0{}}}"#,
+            "[".repeat(depth),
+            "]".repeat(depth)
+        ))
+    };
+    let mut evaluator = Evaluator::new(LIMITS);
+    evaluator.push_scratch(SCRATCH_STACK_BYTES - 72).expect("room");
+    attempt(&player, &mut evaluator, raw(64)).expect("one word fits");
+    assert_eq!(
+        attempt(&player, &mut evaluator, raw(65))
+            .expect_err("second word")
+            .code(),
+        Code::NestingTooDeep
+    );
+    attempt(&player, &mut evaluator, raw(1)).expect("failed skip released its frame");
+    assert_eq!(
+        read_player(r#"{"name":"A","score":1,"x":[{}]}"#),
+        r#"{"name":"A","score":1}"#
+    );
+    assert_eq!(read_player(r#"{"name":"A","score":1,"x":[{]}"#), "null");
+}
+
+#[test]
+fn d_197_skip_uses_the_open_list_frame() {
+    let program = program(GOALS);
+    let list = r#"{"t": "List", "of": {"t": "Record", "name": "Player"}}"#;
+    let players = valid_ir(&program, &document("ReadPlayers", &decode(&input("raw"), list)));
+    let raw = |depth: usize| {
+        Value::text(&format!(
+            r#"[{{"name":"A","score":1,"x":{}0{}}}]"#,
+            "[".repeat(depth),
+            "]".repeat(depth)
+        ))
+    };
+    let mut evaluator = Evaluator::new(LIMITS);
+    evaluator.push_scratch(SCRATCH_STACK_BYTES - 96).expect("room");
+    attempt(&players, &mut evaluator, raw(64)).expect("the skip uses the list frame");
+    let mut evaluator = Evaluator::new(LIMITS);
+    evaluator.push_scratch(SCRATCH_STACK_BYTES - 79).expect("room");
+    assert_eq!(
+        attempt(&players, &mut evaluator, raw(65))
+            .expect_err("second word")
+            .code(),
+        Code::NestingTooDeep
+    );
 }
 
 #[test]

@@ -73,18 +73,6 @@ pub fn documents(path: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Whether `goal` holds a node the WASM backend declines until P4j emits it: `decode`, and the builtins `encode_json`,
-/// `split`, `to_number` and `header` (`runtime/31` §4). P4j removes this and the filters that call it.
-pub fn needs_json_text_nodes(goal: &Goal) -> bool {
-    goal.body.preorder().into_iter().any(|node| match node {
-        velme_ir::Node::Decode { .. } => true,
-        velme_ir::Node::Builtin { name, .. } => {
-            ["encode_json", "split", "to_number", "header"].contains(&name.as_str())
-        }
-        _ => false,
-    })
-}
-
 /// Every leaf of the golden IR, on the cases of `tests/golden/ir/run/`, and every leaf of the examples, on its
 /// `examples:`. A composite goal's tail is the interpreter's (R-SBX-17), so only leaves are here.
 pub fn corpus() -> Vec<Leaf> {
@@ -95,7 +83,7 @@ pub fn corpus() -> Vec<Leaf> {
         let document = read(&path);
         let parsed: Goal = from_json_str(&document).expect("an IR document");
         let id = goal_id(&golden, &parsed.goal);
-        if !calls(&golden, id).expect("a checked goal").is_empty() || needs_json_text_nodes(&parsed) {
+        if !calls(&golden, id).expect("a checked goal").is_empty() {
             continue;
         }
         let file = path.file_name().and_then(|n| n.to_str()).expect("a file name");

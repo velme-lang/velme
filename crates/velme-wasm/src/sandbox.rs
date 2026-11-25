@@ -33,9 +33,10 @@ use crate::ty::Signature;
 use crate::validate::{FEATURES, validate};
 use crate::{Literals, Module, abi::SCRATCH_BYTES};
 
-/// Instructions one byte of a text costs at most in the two functions that walk one, `text_eq` and `text_chars`:
-/// the length of the longer body.
-pub(crate) const BYTE_INSTRUCTIONS: u64 = 48;
+/// Instructions one paid byte of text costs at most. The most, 130 as measured, is a member name of `decode` written
+/// all in `\u` escapes: each read, hashed, then compared with its field's in both passes. Plain text costs about 47
+/// in `decode` and 57 in `encode_json`, `split` 40 (`the_fuel_backstop_covers_every_runtime_function`).
+pub(crate) const BYTE_INSTRUCTIONS: u64 = 144;
 
 /// The most instructions of a module that one paid Velme fuel unit covers (R-SBX-05, D-119): a block of
 /// [`TEXT_BLOCK_BYTES`] bytes of a text, walked a byte at a time. Every other unit pays for one node, one element or
@@ -1019,7 +1020,7 @@ impl Program {
             Ok(_) => {}
             Err(error) => {
                 let left = (fuel_left, memory_left, depth_left);
-                if let Some((error, backstop)) = classify(&error, reason, left, limits)
+                if let Some((error, backstop)) = classify(&error, reason, left, limits, memory)
                     && let Some(elements) = visiting(memory)
                 {
                     run.result = Err(Failure { error, elements });
@@ -1059,6 +1060,7 @@ fn classify(
     reason: i32,
     (fuel_left, memory_left, depth_left): (u64, u64, i32),
     limits: Limits,
+    memory: &[u8],
 ) -> Option<(Error, Option<Backstop>)> {
     let out_of_fuel = Error::OutOfFuel { max_fuel: limits.fuel };
     let out_of_memory = Error::OutOfMemory {
@@ -1089,10 +1091,31 @@ fn classify(
                 },
                 None,
             )),
+            // `split`'s own failure, worded as the interpreter's (D-198).
+            Reason::EmptySeparator => Some((Error::Builtin(velme_builtins::Error::empty_separator()), None)),
+            // The item count the module wrote before it trapped, which must be past the limit (D-198).
+            Reason::ListTooLong => {
+                let length = marshalled_count(memory).filter(|n| *n > MAX_LIST_SIZE)?;
+                Some((
+                    Error::Builtin(velme_builtins::Error::ListTooLong {
+                        length: Number::from(length),
+                    }),
+                    None,
+                ))
+            }
             Reason::None | Reason::OutOfFuel | Reason::OutOfMemory | Reason::Internal | Reason::TooDeep => None,
         },
         _ => None,
     }
+}
+
+/// The `i64` in the marshalling bytes of the top frame, the base frame's when none is open: where a module leaves
+/// the item count of a list past `max_list_size` before it traps with reason 8 (D-198).
+fn marshalled_count(memory: &[u8]) -> Option<u64> {
+    let top = memory.get(BASE_TOP as usize..)?.first_chunk::<4>()?;
+    let at = (u32::from_le_bytes(*top) as usize).checked_add(FRAME_MARSHAL as usize)?;
+    // An `i64` the module wrote: a negative one is no count.
+    u64::try_from(i64::from_le_bytes(*memory.get(at..)?.first_chunk::<8>()?)).ok()
 }
 
 /// The index of the element each collection node was visiting when the module stopped, innermost first

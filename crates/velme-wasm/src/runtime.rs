@@ -14,6 +14,8 @@ use crate::abi::{
 };
 use crate::code::{Assembly, Func, G_FUEL, G_HEAP, G_MEMORY, G_REASON, PAGE_BYTES, V, mem};
 
+pub(crate) mod json;
+
 /// A runtime function, in function-index order after the imports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Rt {
@@ -49,6 +51,8 @@ pub(crate) enum Rt {
     Concat,
     /// `(lo, hi, marshal: i32) -> (ptr, len)`: `to_text`.
     ToText,
+    /// `(ptr, len) -> (tag, lo, hi)`: `to_number`, with exact decimal parsing.
+    ToNumber,
     /// `(lo, hi, lo, hi) -> (lo, hi)`: `pow`.
     Pow,
     /// `(lo, hi) -> (ptr, len)`: `range`.
@@ -63,12 +67,36 @@ pub(crate) enum Rt {
     Push,
     /// `(frame: i32)`: pops the top frame, at `frame`.
     Pop,
+    /// `(p, end) -> p`: past JSON whitespace.
+    Space,
+    /// `(p, end, word: i64, len) -> i32`: whether the word `true`, `false` or `null` is next.
+    Word,
+    /// `(p, end, out, compare) -> (p, len, ok)`: a JSON string, measured, written or compared.
+    JsonString,
+    /// `(p, end) -> (p, status, lo, hi)`: a JSON number, read exactly.
+    JsonNumber,
+    /// `(p, end) -> (p, ok)`: a skipped JSON value, validated and charged (D-197).
+    Skip,
+    /// `(p, end) -> (p, items)`: where a validated JSON value ends, and the items of a list.
+    Extent,
+    /// `(bytes: i32)`: grows the top frame, within the scratch stack's budget.
+    Grow,
+    /// `(bytes: i32)`: shrinks the top frame.
+    Shrink,
+    /// `(count: i64)`: traps with a list past `max_list_size` (D-198).
+    TooLong,
+    /// `(ptr, len, out) -> i64`: a text escaped as JSON, measured or written.
+    Escape,
+    /// `(ptr, len, ptr, len) -> (ptr, len)`: `split`.
+    Split,
+    /// `(at, n, slot)`: a list's items, read onto `decode`'s stack, put in order.
+    Reverse,
     /// `(size: i32) -> i32`: the export `velme_alloc`.
     Alloc,
 }
 
 impl Rt {
-    pub(crate) const ALL: [Rt; 24] = [
+    pub(crate) const ALL: [Rt; 37] = [
         Rt::Fail,
         Rt::Tick,
         Rt::ChargeFuel,
@@ -85,6 +113,7 @@ impl Rt {
         Rt::TextChars,
         Rt::Concat,
         Rt::ToText,
+        Rt::ToNumber,
         Rt::Pow,
         Rt::Range,
         Rt::Sum,
@@ -92,6 +121,18 @@ impl Rt {
         Rt::Sort,
         Rt::Push,
         Rt::Pop,
+        Rt::Space,
+        Rt::Word,
+        Rt::JsonString,
+        Rt::JsonNumber,
+        Rt::Skip,
+        Rt::Extent,
+        Rt::Grow,
+        Rt::Shrink,
+        Rt::TooLong,
+        Rt::Escape,
+        Rt::Split,
+        Rt::Reverse,
         Rt::Alloc,
     ];
 
@@ -124,6 +165,7 @@ impl Rt {
             Rt::TextChars => text_chars(),
             Rt::Concat => concat(),
             Rt::ToText => to_text(),
+            Rt::ToNumber => to_number(),
             Rt::Pow => pow(),
             Rt::Range => range(),
             Rt::Sum => sum(),
@@ -131,6 +173,18 @@ impl Rt {
             Rt::Sort => sort(),
             Rt::Push => push(),
             Rt::Pop => pop(),
+            Rt::Space => json::space(),
+            Rt::Word => json::word(),
+            Rt::JsonString => json::string(),
+            Rt::JsonNumber => json::number(),
+            Rt::Skip => json::skip(),
+            Rt::Extent => json::extent(),
+            Rt::Grow => json::grow(),
+            Rt::Shrink => json::shrink(),
+            Rt::TooLong => json::too_long(),
+            Rt::Escape => json::escape(),
+            Rt::Split => json::split(),
+            Rt::Reverse => json::reverse(),
             Rt::Alloc => alloc(),
         }
     }
@@ -527,6 +581,264 @@ fn concat() -> Func {
 
 /// `memory.copy` within the one memory (bulk memory, R-SBX-07).
 pub(crate) const COPY: I<'static> = I::MemoryCopy { src_mem: 0, dst_mem: 0 };
+
+/// `Function::ToNumber`: validate the text, trim fractional zeros, then accumulate three 32-bit limbs exactly.
+fn to_number() -> Func {
+    let mut f = Func::new(&[I32, I32], &[I32, I64, I64]);
+    let (i, start, frac, end, dot, negative, c) = (
+        f.local(I32),
+        f.local(I32),
+        f.local(I32),
+        f.local(I32),
+        f.local(I32),
+        f.local(I32),
+        f.local(I32),
+    );
+    let (a, b, high, carry, lo, hi) = (
+        f.local(I64),
+        f.local(I64),
+        f.local(I64),
+        f.local(I64),
+        f.local(I64),
+        f.local(I64),
+    );
+    f.ops([
+        I::LocalGet(1),
+        I::I64ExtendI32U,
+        I::Call(Rt::Blocks.index()),
+        I::Call(Rt::ChargeFuel.index()),
+    ]);
+    f.ops([I::LocalGet(1), I::I32Eqz, I::If(Empty)]);
+    invalid_number(&mut f);
+    f.op(I::End);
+    f.ops([
+        I::LocalGet(0),
+        I::I32Load8U(mem(0, 0)),
+        I::I32Const(45),
+        I::I32Eq,
+        I::LocalTee(negative),
+        I::LocalSet(start),
+    ]);
+    f.ops([I::LocalGet(start), I::LocalSet(i), I::LocalGet(1), I::LocalSet(frac)]);
+    f.ops([I::LocalGet(start), I::LocalGet(1), I::I32Eq, I::If(Empty)]);
+    invalid_number(&mut f);
+    f.op(I::End);
+    f.ops([
+        I::Block(Empty),
+        I::Loop(Empty),
+        I::LocalGet(i),
+        I::LocalGet(1),
+        I::I32GeU,
+        I::BrIf(1),
+    ]);
+    f.ops([
+        I::LocalGet(0),
+        I::LocalGet(i),
+        I::I32Add,
+        I::I32Load8U(mem(0, 0)),
+        I::LocalTee(c),
+        I::I32Const(46),
+        I::I32Eq,
+        I::If(Empty),
+    ]);
+    f.ops([
+        I::LocalGet(dot),
+        I::LocalGet(i),
+        I::LocalGet(start),
+        I::I32Eq,
+        I::I32Or,
+        I::LocalGet(i),
+        I::I32Const(1),
+        I::I32Add,
+        I::LocalGet(1),
+        I::I32Eq,
+        I::I32Or,
+        I::If(Empty),
+    ]);
+    invalid_number(&mut f);
+    f.ops([
+        I::End,
+        I::I32Const(1),
+        I::LocalSet(dot),
+        I::LocalGet(i),
+        I::I32Const(1),
+        I::I32Add,
+        I::LocalSet(frac),
+        I::Else,
+    ]);
+    f.ops([
+        I::LocalGet(c),
+        I::I32Const(48),
+        I::I32Sub,
+        I::I32Const(9),
+        I::I32GtU,
+        I::If(Empty),
+    ]);
+    invalid_number(&mut f);
+    f.ops([
+        I::End,
+        I::End,
+        I::LocalGet(i),
+        I::I32Const(1),
+        I::I32Add,
+        I::LocalSet(i),
+        I::Br(0),
+        I::End,
+        I::End,
+    ]);
+    f.ops([
+        I::LocalGet(1),
+        I::LocalGet(frac),
+        I::I32Sub,
+        I::I32Const(28),
+        I::I32GtU,
+        I::If(Empty),
+    ]);
+    invalid_number(&mut f);
+    f.ops([I::End, I::LocalGet(1), I::LocalSet(end)]);
+    f.ops([
+        I::Block(Empty),
+        I::Loop(Empty),
+        I::LocalGet(end),
+        I::LocalGet(frac),
+        I::I32LeU,
+        I::BrIf(1),
+    ]);
+    f.ops([
+        I::LocalGet(0),
+        I::LocalGet(end),
+        I::I32Add,
+        I::I32Const(1),
+        I::I32Sub,
+        I::I32Load8U(mem(0, 0)),
+        I::I32Const(48),
+        I::I32Ne,
+        I::BrIf(1),
+    ]);
+    f.ops([
+        I::LocalGet(end),
+        I::I32Const(1),
+        I::I32Sub,
+        I::LocalSet(end),
+        I::Br(0),
+        I::End,
+        I::End,
+    ]);
+    f.ops([
+        I::LocalGet(start),
+        I::LocalSet(i),
+        I::Block(Empty),
+        I::Loop(Empty),
+        I::LocalGet(i),
+        I::LocalGet(end),
+        I::I32GeU,
+        I::BrIf(1),
+    ]);
+    f.ops([
+        I::LocalGet(0),
+        I::LocalGet(i),
+        I::I32Add,
+        I::I32Load8U(mem(0, 0)),
+        I::LocalTee(c),
+        I::I32Const(46),
+        I::I32Ne,
+        I::If(Empty),
+    ]);
+    f.ops([
+        I::LocalGet(a),
+        I::I64Const(10),
+        I::I64Mul,
+        I::LocalGet(c),
+        I::I32Const(48),
+        I::I32Sub,
+        I::I64ExtendI32U,
+        I::I64Add,
+        I::LocalTee(carry),
+        I::I64Const(0xffff_ffff),
+        I::I64And,
+        I::LocalSet(a),
+    ]);
+    f.ops([
+        I::LocalGet(b),
+        I::I64Const(10),
+        I::I64Mul,
+        I::LocalGet(carry),
+        I::I64Const(32),
+        I::I64ShrU,
+        I::I64Add,
+        I::LocalTee(carry),
+        I::I64Const(0xffff_ffff),
+        I::I64And,
+        I::LocalSet(b),
+    ]);
+    f.ops([
+        I::LocalGet(high),
+        I::I64Const(10),
+        I::I64Mul,
+        I::LocalGet(carry),
+        I::I64Const(32),
+        I::I64ShrU,
+        I::I64Add,
+        I::LocalTee(high),
+        I::I64Const(32),
+        I::I64ShrU,
+        I::I64Eqz,
+        I::I32Eqz,
+        I::If(Empty),
+    ]);
+    invalid_number(&mut f);
+    f.ops([
+        I::End,
+        I::End,
+        I::LocalGet(i),
+        I::I32Const(1),
+        I::I32Add,
+        I::LocalSet(i),
+        I::Br(0),
+        I::End,
+        I::End,
+    ]);
+    f.ops([
+        I::LocalGet(a),
+        I::LocalGet(b),
+        I::I64Const(32),
+        I::I64Shl,
+        I::I64Or,
+        I::LocalSet(lo),
+    ]);
+    f.ops([
+        I::LocalGet(high),
+        I::LocalGet(end),
+        I::LocalGet(frac),
+        I::I32Sub,
+        I::I64ExtendI32U,
+        I::I64Const(32),
+        I::I64Shl,
+        I::I64Or,
+        I::LocalSet(hi),
+    ]);
+    f.ops([
+        I::LocalGet(negative),
+        I::LocalGet(lo),
+        I::LocalGet(high),
+        I::I64Or,
+        I::I64Eqz,
+        I::I32Eqz,
+        I::I32And,
+        I::If(Empty),
+        I::LocalGet(hi),
+        I::I64Const(i64::MIN),
+        I::I64Or,
+        I::LocalSet(hi),
+        I::End,
+    ]);
+    f.ops([I::I32Const(1), I::LocalGet(lo), I::LocalGet(hi)]);
+    f
+}
+
+fn invalid_number(f: &mut Func) {
+    f.ops([I::I32Const(0), I::I64Const(0), I::I64Const(0), I::Return]);
+}
 
 /// `Function::ToText`: the host writes the text; its memory is charged, then its fuel, as `Evaluator::settle` does.
 fn to_text() -> Func {

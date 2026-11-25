@@ -431,7 +431,7 @@ the caller's is still open, so each needs its own frame.
 - **Frames:** a collection node pushes a frame of **64 + 24 × n** bytes, n being the length of the list it visits,
   when it starts, and pops it when it ends, failing or not. A list being decoded (`decode`) pushes 64 bytes at its `[`
   and grows its frame by 24 bytes per item appended, with the same budget check at each growth; a list inside an item
-  pushes above it and pops before the outer list appends again.
+  pushes above it and pops before the outer list appends again. A skipped member records open list and object levels in one bit each on the current decode frame, or a new 64-byte frame when none is open; it grows by 8 bytes on entering each group of 64 levels, checks the budget at each growth, and shrinks as those levels close (D-197).
 - **Budget:** the frames open at once may total at most **`SCRATCH_STACK_BYTES` = 16 MiB** per invocation, a shared
   constant (D-54). One counter covers all evaluation in `velme-interp`: goal bodies, call arguments and conditions,
   checks and example expressions. The stack is **not charged as memory**: it has its own budget, so `max_memory` and

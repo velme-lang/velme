@@ -10,16 +10,18 @@ use velme_ir::{BinaryOperator, Goal, Lambda, LocalFn, Node, ReduceLambda, UnaryO
 use wasm_encoder::BlockType::{self, Empty};
 use wasm_encoder::{Instruction as I, ValType};
 
+use crate::EmitError;
 use crate::abi::{
     AREA_ITEM_BYTES, BASE_TOP, FRAME_AREA, FRAME_MARSHAL, FRAME_VISITING, Import, LIST_ITEMS, LIST_PREFIX, RESULT,
     Reason, sort_order,
 };
-use crate::code::{Assembly, Func, G_DEPTH, G_INPUTS, V, mem};
+use crate::code::{Assembly, Func, G_DEPTH, G_FUEL, G_INPUTS, V, mem};
 use crate::data::{Const, Data};
 use crate::runtime::{self, COPY, Rt};
 use crate::ty::{Signature, Ty, Types, Typing, assignable, join};
-use crate::{EmitError, JSON_TEXT_NODES};
 use crate::{Literals, codec};
+
+mod json;
 
 /// The parameter of `velme_run`: the address of the inputs, each in its slot, in declared order.
 const INPUTS: u32 = 0;
@@ -84,6 +86,9 @@ pub(crate) fn module(goal: &Goal, body: &Node) -> Result<(Vec<u8>, u32, Signatur
         functions: Vec::new(),
         list_equals: BTreeMap::new(),
         record_equals: BTreeMap::new(),
+        decoders: BTreeMap::new(),
+        encoders: BTreeMap::new(),
+        placed: BTreeMap::new(),
         literals: Literals::default(),
     };
     emitter.expr(body)?;
@@ -135,6 +140,12 @@ struct Emitter<'ir> {
     list_equals: BTreeMap<Ty, u32>,
     /// The helper comparing two records, by record.
     record_equals: BTreeMap<usize, u32>,
+    /// The routines of `decode`, by type and pass.
+    decoders: BTreeMap<(Ty, json::Pass), u32>,
+    /// The routines of `encode_json`, by type and kind.
+    encoders: BTreeMap<(Ty, json::Encode), u32>,
+    /// Texts the JSON routines placed in the data segment: field names and record keys.
+    placed: BTreeMap<String, (i32, i32)>,
     /// What the literal nodes hold, each counted once however it is laid out (R-SBX-11).
     literals: Literals,
 }
@@ -524,7 +535,7 @@ impl<'ir> Emitter<'ir> {
             Node::Literal { ty, value } => self.literal(ty, value),
             Node::Input { name } => self.input(name),
             Node::Local { name } => self.local(name),
-            Node::Decode { .. } => Err(EmitError::Declined(JSON_TEXT_NODES)),
+            Node::Decode { text, ty } => self.decode(text, ty),
             Node::Record { ty, fields } => self.record(ty, fields),
             Node::List { items, .. } => self.list(node, items),
             Node::FieldGet { of, field } => self.field(of, field),
@@ -1316,11 +1327,206 @@ impl<'ir> Emitter<'ir> {
             }
             Function::Pow => self.call(Rt::Pow),
             Function::Range => self.call(Rt::Range),
+            Function::Header => self.header(&first.ok_or_else(internal)?)?,
+            Function::ToNumber => self.call(Rt::ToNumber),
+            Function::Split => self.call(Rt::Split),
+            Function::EncodeJson => self.encode_json(&first.ok_or_else(internal)?)?,
             Function::Contains => return Err(internal()),
-            Function::Split | Function::ToNumber | Function::Header | Function::EncodeJson => {
-                return Err(EmitError::Declined(JSON_TEXT_NODES));
-            }
         }
+        Ok(())
+    }
+
+    /// `header`: compare each stored lowercase name against the ASCII-lowercased argument (R-BLT-17).
+    fn header(&mut self, response: &Ty) -> Result<(), EmitError> {
+        let Ty::Record(response) = response else {
+            return Err(internal());
+        };
+        let headers = self
+            .types
+            .record(*response)?
+            .fields
+            .iter()
+            .find(|f| f.name == "headers")
+            .ok_or_else(internal)?
+            .clone();
+        let Ty::List(item) = &headers.ty else {
+            return Err(internal());
+        };
+        let Ty::Record(item) = **item else {
+            return Err(internal());
+        };
+        let record = self.types.record(item)?;
+        let name = record
+            .fields
+            .iter()
+            .find(|f| f.name == "name")
+            .ok_or_else(internal)?
+            .offset;
+        let value = record
+            .fields
+            .iter()
+            .find(|f| f.name == "value")
+            .ok_or_else(internal)?
+            .offset;
+        let slot = record.slot;
+        let cost = self.f.local(V::I64);
+        let (response, wanted, len, list, count, i, item, have, j, c, equal, tag, out, out_len) = (
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+            self.f.local(V::I32),
+        );
+        self.f.set(&[response, wanted, len]);
+        self.load(&headers.ty, response, headers.offset, true)?;
+        self.f.set(&[list, count]);
+        self.f.ops([I::LocalGet(len), I::I64ExtendI32U]);
+        self.call(Rt::Blocks);
+        self.f.op(I::LocalSet(cost));
+        self.f.ops([
+            I::I32Const(0),
+            I::LocalSet(i),
+            I::I32Const(0),
+            I::LocalSet(tag),
+            I::I32Const(0),
+            I::LocalSet(out),
+            I::I32Const(0),
+            I::LocalSet(out_len),
+        ]);
+        self.f.ops([
+            I::Block(Empty),
+            I::Loop(Empty),
+            I::LocalGet(i),
+            I::LocalGet(count),
+            I::I32GeU,
+            I::BrIf(1),
+        ]);
+        self.f
+            .ops([I::LocalGet(cost), I::I64Const(1), I::I64Add, I::LocalSet(cost)]);
+        self.f.ops([
+            I::LocalGet(list),
+            I::LocalGet(i),
+            int(slot),
+            I::I32Mul,
+            I::I32Add,
+            I::LocalTee(item),
+            I::I32Load(mem(name, 2)),
+            I::LocalSet(have),
+        ]);
+        self.f.ops([
+            I::LocalGet(item),
+            I::I32Load(mem(name + 4, 2)),
+            I::LocalGet(len),
+            I::I32Eq,
+            I::If(Empty),
+        ]);
+        self.f.ops([I::LocalGet(cost), I::LocalGet(len), I::I64ExtendI32U]);
+        self.call(Rt::Blocks);
+        self.f.ops([I::I64Add, I::LocalSet(cost)]);
+        self.f
+            .ops([I::I32Const(0), I::LocalSet(j), I::I32Const(1), I::LocalSet(equal)]);
+        self.f.ops([
+            I::Block(Empty),
+            I::Loop(Empty),
+            I::LocalGet(j),
+            I::LocalGet(len),
+            I::I32GeU,
+            I::BrIf(1),
+        ]);
+        self.f.ops([
+            I::LocalGet(wanted),
+            I::LocalGet(j),
+            I::I32Add,
+            I::I32Load8U(mem(0, 0)),
+            I::LocalTee(c),
+            I::I32Const(65),
+            I::I32GeU,
+            I::LocalGet(c),
+            I::I32Const(90),
+            I::I32LeU,
+            I::I32And,
+            I::If(Empty),
+            I::LocalGet(c),
+            I::I32Const(32),
+            I::I32Add,
+            I::LocalSet(c),
+            I::End,
+        ]);
+        self.f.ops([
+            I::LocalGet(have),
+            I::LocalGet(j),
+            I::I32Add,
+            I::I32Load8U(mem(0, 0)),
+            I::LocalGet(c),
+            I::I32Ne,
+            I::If(Empty),
+            I::I32Const(0),
+            I::LocalSet(equal),
+            I::Br(2),
+            I::End,
+        ]);
+        self.f.ops([
+            I::LocalGet(j),
+            I::I32Const(1),
+            I::I32Add,
+            I::LocalSet(j),
+            I::Br(0),
+            I::End,
+            I::End,
+        ]);
+        self.f.ops([
+            I::LocalGet(equal),
+            I::If(Empty),
+            I::I32Const(1),
+            I::LocalSet(tag),
+            I::LocalGet(item),
+            I::I32Load(mem(value, 2)),
+            I::LocalSet(out),
+            I::LocalGet(item),
+            I::I32Load(mem(value + 4, 2)),
+            I::LocalSet(out_len),
+            I::Br(3),
+            I::End,
+            I::End,
+        ]);
+        self.f.ops([
+            I::LocalGet(i),
+            I::I32Const(1),
+            I::I32Add,
+            I::LocalSet(i),
+            I::Br(0),
+            I::End,
+            I::End,
+        ]);
+        self.f.ops([
+            I::LocalGet(cost),
+            I::GlobalGet(G_FUEL),
+            I::I64GtU,
+            I::If(Empty),
+            I::LocalGet(cost),
+        ]);
+        self.call(Rt::ChargeFuel);
+        self.f.op(I::End);
+        self.f
+            .ops([I::LocalGet(tag), I::If(Empty), I::LocalGet(out_len), I::I64ExtendI32U]);
+        self.call(Rt::TextBytes);
+        self.call(Rt::ChargeMemory);
+        self.f.op(I::End);
+        self.f.op(I::LocalGet(cost));
+        self.call(Rt::ChargeFuel);
+        self.f.get(&[tag, out, out_len]);
+        self.f.release(&[
+            cost, response, wanted, len, list, count, i, item, have, j, c, equal, tag, out, out_len,
+        ]);
         Ok(())
     }
 

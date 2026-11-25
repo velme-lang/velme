@@ -190,9 +190,10 @@ impl Assembly {
     /// The module's bytes: `data` is placed at [`abi::SCRATCH_BYTES`] and the heap starts after it. `alloc` and `run`
     /// are the indexes of the two exported functions. `None` if a reserved function was never defined.
     pub(crate) fn finish(mut self, data: &[u8], alloc: u32, run: u32) -> Option<Vec<u8>> {
-        let funcs = std::mem::take(&mut self.funcs)
+        let mut funcs = std::mem::take(&mut self.funcs)
             .into_iter()
             .collect::<Option<Vec<Func>>>()?;
+        unused_to_stubs(&mut funcs, &[alloc, run]);
         let imports: Vec<u32> = Import::ALL
             .iter()
             .map(|import| {
@@ -282,6 +283,34 @@ impl Assembly {
             module.section(&section);
         }
         Some(module.finish())
+    }
+}
+
+/// Replaces the body of each function no exported one reaches with `unreachable`, keeping its index and type: every
+/// module defines the whole runtime at fixed indexes, and most use a few of its functions, so a module's bytes, and
+/// the code the sandbox compiles and keeps from them (D-133), grow only with what it calls.
+fn unused_to_stubs(funcs: &mut [Func], exported: &[u32]) {
+    let first = Import::ALL.len();
+    let mut reached = vec![false; funcs.len()];
+    let mut next: Vec<usize> = exported
+        .iter()
+        .filter_map(|i| (*i as usize).checked_sub(first))
+        .collect();
+    while let Some(at) = next.pop() {
+        if let (Some(seen @ false), Some(func)) = (reached.get_mut(at), funcs.get(at)) {
+            *seen = true;
+            for instruction in &func.code {
+                if let Instruction::Call(callee) = instruction {
+                    next.extend((*callee as usize).checked_sub(first));
+                }
+            }
+        }
+    }
+    for (func, reached) in funcs.iter_mut().zip(reached) {
+        if !reached {
+            func.locals.clear();
+            func.code = vec![Instruction::Unreachable];
+        }
     }
 }
 
