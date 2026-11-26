@@ -581,7 +581,7 @@ impl Grants {
                 "read",
                 target,
                 &format!("it's bigger than `read_max_bytes` ({})", size(max)),
-                Some("Raise `read_max_bytes` in `[effects.limits]`, up to 64 MiB.".into()),
+                crate::config::effect_limit_help("read_max_bytes"),
             ));
         }
         let text = String::from_utf8(bytes).map_err(|_| failed("it isn't UTF-8 text"))?;
@@ -623,7 +623,7 @@ impl Grants {
                         "its file names together are bigger than `read_max_bytes` ({})",
                         size(max_bytes)
                     ),
-                    Some("Raise `read_max_bytes` in `[effects.limits]`, up to 64 MiB.".into()),
+                    crate::config::effect_limit_help("read_max_bytes"),
                 ));
             }
             let Some(name) = name.to_str() else {

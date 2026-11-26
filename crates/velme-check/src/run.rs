@@ -241,6 +241,7 @@ impl<'p> GoalChecks<'p> {
                     | Error::ScratchFull { .. }
                     | Error::EffectUnavailable { .. }
                     | Error::EffectFailed(_)
+                    | Error::EffectLimitExceeded { .. }
                     | Error::EffectOutOfScope(_)
                     | Error::RunStopped
                     | Error::Builtin(velme_builtins::Error::ListTooLong { .. }) => {
@@ -687,6 +688,7 @@ fn cause_text(cause: &Failure) -> String {
         Error::Builtin(_)
         | Error::EffectUnavailable { .. }
         | Error::EffectFailed(_)
+        | Error::EffectLimitExceeded { .. }
         | Error::EffectOutOfScope(_)
         | Error::RunStopped
         | Error::OutOfFuel { .. }

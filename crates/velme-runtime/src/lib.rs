@@ -28,6 +28,8 @@ pub use config::{
     BudgetConfig, EffectConfig, PROJECT_FILE, ProjectConfig, UserConfig, inside_project, project_relative_grant,
 };
 pub use effects::{EffectCall, EffectLimits, RealEffectHandler, StubEffectHandler, fresh_seed};
+#[cfg(feature = "fetch")]
+pub use effects::{FetchClock, FetchResolver};
 pub use explain::explain;
 pub use input::{MAX_INPUT_BYTES, decode_inputs, find_goal, read_input};
 pub use leaf::{Tested, test_goal};

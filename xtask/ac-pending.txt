@@ -11,11 +11,6 @@
 # P4m
 
 # P4n
-AC-RUN-29 P4n
-AC-RUN-30 P4n
-AC-SEC-12 P4n
-AC-SEC-13 P4n
-AC-SEC-16 P4n
 
 # P4o
 AC-ART-20 P4o
@@ -41,6 +36,9 @@ AC-SBX-20 P4p
 AC-SBX-23 P4p
 
 # P4q
+# Fetch behavior is tested; effect-event emission and recording remain for P4q.
+AC-RUN-29 P4q
+AC-RUN-30 P4q
 AC-ART-19 P4q
 AC-CLI-32 P4q
 AC-CLI-33 P4q

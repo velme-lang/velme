@@ -1,0 +1,13 @@
+---
+source: crates/velme-runtime/tests/fetch.rs
+expression: human
+---
+Error: This run spent more than 2 min fetching (depends on network speed).  [VL0609]
+   ╭─[ fetch.velme:1:1 ]
+   │
+ 1 │ fetch
+   │ ──┬──  
+   │   ╰──── here
+   │ 
+   │ Help: Raise `fetch_max_wait` in `[effects.limits]`, up to 60 min.
+───╯

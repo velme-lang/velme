@@ -20,7 +20,7 @@ velme-check.workspace = true
 velme-diagnostics.workspace = true
 velme-interp.workspace = true
 velme-ir.workspace = true
-velme-runtime.workspace = true
+velme-runtime = { workspace = true, features = ["fetch"] }
 velme-sema.workspace = true
 velme-synth = { workspace = true, features = ["test-endpoint", "provider-ollama", "provider-external"] }
 velme-wasm.workspace = true

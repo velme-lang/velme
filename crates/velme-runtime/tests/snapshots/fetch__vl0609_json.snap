@@ -1,0 +1,19 @@
+---
+source: crates/velme-runtime/tests/fetch.rs
+expression: json
+---
+{
+  "code": "VL0609",
+  "severity": "error",
+  "message": "This run spent more than 2 min fetching (depends on network speed).",
+  "file": "fetch.velme",
+  "span": {
+    "start": 0,
+    "end": 5,
+    "line": 1,
+    "column": 1
+  },
+  "labels": [],
+  "notes": [],
+  "help": "Raise `fetch_max_wait` in `[effects.limits]`, up to 60 min."
+}

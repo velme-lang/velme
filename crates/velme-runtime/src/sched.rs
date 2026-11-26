@@ -843,19 +843,31 @@ impl std::fmt::Debug for Metered {
 }
 
 impl velme_builtins::effect::EffectHandler for Metered {
-    fn perform(
+    /// The caller's stop is ignored: the run's own stop is the one that counts here.
+    fn perform_with_stop(
         &self,
         path: &[velme_builtins::effect::InvocationStep],
         ordinal: u64,
         operation: &str,
         args: &[Value],
-    ) -> Result<Value, Failure> {
+        _stopped: &velme_builtins::effect::StopCheck<'_>,
+    ) -> velme_builtins::effect::EffectOutcome {
         let shared = &self.0;
         if !shared.meter.lock().unwrap_or_else(|e| e.into_inner()).effect(operation) {
-            return Err(Error::RunStopped.into());
+            return velme_builtins::effect::EffectOutcome {
+                result: Err(Error::RunStopped.into()),
+                retries: 0,
+            };
         }
         let _waiting = shared.watchdog.waiting();
-        shared.effects.perform(path, ordinal, operation, args)
+        shared.effects.perform_with_stop(path, ordinal, operation, args, &|| {
+            shared
+                .meter
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stopped_by
+                .is_some()
+        })
     }
 }
 

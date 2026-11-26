@@ -61,11 +61,12 @@ fn ac_rel_02_layering_allows_test_support_only_as_dev_dependency() {
 }
 
 #[test]
-fn ac_rel_02_layering_rejects_http_client_outside_synth() {
+fn ac_rel_02_layering_rejects_http_client_outside_synth_and_runtime() {
     let json = r#"{"packages":[
         {"name":"velme-sema","dependencies":[{"name":"reqwest","kind":null}]},
         {"name":"xtask","dependencies":[{"name":"ureq","kind":null}]},
-        {"name":"velme-synth","dependencies":[{"name":"reqwest","kind":null}]}]}"#;
+        {"name":"velme-synth","dependencies":[{"name":"reqwest","kind":null}]},
+        {"name":"velme-runtime","dependencies":[{"name":"ureq","kind":null}]}]}"#;
     let violations = layering::check(&layering::packages_from_metadata(json).expect("valid metadata"));
     assert_eq!(violations.len(), 2, "{violations:?}");
     assert!(

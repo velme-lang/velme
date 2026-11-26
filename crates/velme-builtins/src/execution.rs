@@ -119,6 +119,13 @@ pub enum Error {
     /// `VL0608`: an effect failed for a reason outside the program (`reference/90`, `runtime/30` R-RUN-32). Boxed, like
     /// [`Error::EffectOutOfScope`], so a failure stays small on the interpreter's stack.
     EffectFailed(Box<EffectFailure>),
+    /// `VL0609`: the fetch wall-time limit ran out.
+    EffectLimitExceeded {
+        /// The configured cap, in milliseconds.
+        cap_ms: u64,
+        /// The formatted configured ceiling.
+        ceiling: String,
+    },
     /// `VL0803`: an operation's path or host is outside the grant or refused by the fixed floor (`tooling/41` R-SEC-14);
     /// nothing was read or written. The reason says which rule refused it.
     EffectOutOfScope(Box<EffectFailure>),
@@ -234,6 +241,7 @@ impl Failure {
         match &self.error {
             Error::EffectUnavailable { .. } => Code::InternalError,
             Error::EffectFailed(_) => Code::EffectFailed,
+            Error::EffectLimitExceeded { .. } => Code::EffectLimitExceeded,
             Error::EffectOutOfScope(_) => Code::EffectOutOfScope,
             Error::RunStopped => Code::RunLimitExceeded,
             Error::Builtin(error) => error.code(),
@@ -278,6 +286,23 @@ impl Failure {
                     Some(help) => diag.with_help(help.clone()),
                     None => diag,
                 }
+            }
+            Error::EffectLimitExceeded { cap_ms, ceiling } => {
+                let cap = if cap_ms % 60_000 == 0 {
+                    format!("{} min", cap_ms / 60_000)
+                } else if cap_ms % 1_000 == 0 {
+                    format!("{} s", cap_ms / 1_000)
+                } else {
+                    format!("{cap_ms} ms")
+                };
+                Diagnostic::new(
+                    Code::EffectLimitExceeded,
+                    span,
+                    format!("This run spent more than {cap} fetching (depends on network speed)."),
+                )
+                .with_help(format!(
+                    "Raise `fetch_max_wait` in `[effects.limits]`, up to {ceiling}."
+                ))
             }
             Error::RunStopped => Diagnostic::new(
                 Code::RunLimitExceeded,

@@ -1,9 +1,13 @@
 //! Effect handlers supplied to the execution backends (R-RUN-05).
 
+/// The `fetch` capability's HTTP client, built only with the `fetch` feature (`tooling/41` R-SEC-14, R-REL-03).
+#[cfg(feature = "fetch")]
+mod fetch;
+
 use std::sync::{Arc, Mutex};
 
 use velme_builtins::Value;
-use velme_builtins::effect::{EffectHandler, InvocationStep};
+use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
 use velme_builtins::execution::Failure;
 
 use crate::scope::Grants;
@@ -47,13 +51,14 @@ impl StubEffectHandler {
 }
 
 impl EffectHandler for StubEffectHandler {
-    fn perform(
+    fn perform_with_stop(
         &self,
         path: &[InvocationStep],
         ordinal: u64,
         operation: &str,
         args: &[Value],
-    ) -> Result<Value, Failure> {
+        _stopped: &StopCheck<'_>,
+    ) -> EffectOutcome {
         self.calls
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -63,17 +68,24 @@ impl EffectHandler for StubEffectHandler {
                 operation: operation.to_owned(),
                 args: args.to_vec(),
             });
-        self.answer.clone()
+        EffectOutcome {
+            result: self.answer.clone(),
+            retries: 0,
+        }
     }
 }
 
 /// The production handler (`runtime/30` R-RUN-05, `language/14` §6): the run's one clock reading and seed, and the
-/// project's grant for `read`. `fetch` is not performed yet.
+/// project's grants for host operations.
 #[derive(Debug)]
 pub struct RealEffectHandler {
     grants: Arc<Grants>,
     run_seed: u64,
     now_ms: u64,
+    #[cfg(feature = "fetch")]
+    fetch_wait: fetch::Wait,
+    #[cfg(feature = "fetch")]
+    fetch_resolver: Arc<dyn fetch::FetchResolver>,
 }
 
 impl RealEffectHandler {
@@ -84,9 +96,30 @@ impl RealEffectHandler {
             grants,
             run_seed,
             now_ms,
+            #[cfg(feature = "fetch")]
+            fetch_wait: fetch::Wait::default(),
+            #[cfg(feature = "fetch")]
+            fetch_resolver: Arc::new(fetch::SystemResolver),
         }
     }
+
+    /// Use a supplied resolver for fetch targets.
+    #[cfg(feature = "fetch")]
+    pub fn with_fetch_resolver(mut self, resolver: Arc<dyn fetch::FetchResolver>) -> Self {
+        self.fetch_resolver = resolver;
+        self
+    }
+
+    /// Use a supplied clock for fetch wait accounting and retry backoff.
+    #[cfg(feature = "fetch")]
+    pub fn with_fetch_clock(mut self, clock: Arc<dyn fetch::FetchClock>) -> Self {
+        self.fetch_wait = fetch::Wait::new(clock);
+        self
+    }
 }
+
+#[cfg(feature = "fetch")]
+pub use fetch::{FetchClock, FetchResolver};
 
 /// `fresh_seed()` at `path` and `ordinal` in a run seeded with `run_seed` (`runtime/30` R-RUN-05, `language/14` §6): the
 /// first 8 bytes of the BLAKE3 of the canonical `{"n": k, "path": P, "run_seed": S}`, read as a little-endian `u64` and
@@ -145,43 +178,90 @@ impl Default for EffectLimits {
 pub(crate) struct DenyEffectHandler;
 
 impl EffectHandler for DenyEffectHandler {
-    fn perform(
+    fn perform_with_stop(
         &self,
         _path: &[InvocationStep],
         _ordinal: u64,
         operation: &str,
         _args: &[Value],
-    ) -> Result<Value, Failure> {
-        Err(velme_builtins::execution::Error::EffectUnavailable {
-            operation: operation.to_owned(),
+        _stopped: &StopCheck<'_>,
+    ) -> EffectOutcome {
+        EffectOutcome {
+            result: Err(velme_builtins::execution::Error::EffectUnavailable {
+                operation: operation.to_owned(),
+            }
+            .into()),
+            retries: 0,
         }
-        .into())
     }
 }
 
 impl EffectHandler for RealEffectHandler {
-    fn perform(
+    fn perform_with_stop(
         &self,
         path: &[InvocationStep],
         ordinal: u64,
         operation: &str,
         args: &[Value],
-    ) -> Result<Value, Failure> {
-        let text = || match args.first() {
-            Some(Value::Text(text)) => Ok(text.clone()),
-            _ => Err(Failure::from(velme_builtins::Error::Internal)),
-        };
-        match operation {
-            "now_ms" => Ok(Value::Number(self.now_ms.into())),
-            "fresh_seed" => fresh_seed(self.run_seed, path, ordinal)
-                .map(|seed| Value::Number(seed.into()))
-                .ok_or_else(|| Failure::from(velme_builtins::Error::Internal)),
-            "read_text" => self.grants.read_text(&text()?),
-            "list_files" => self.grants.list_files(&text()?),
-            _ => Err(velme_builtins::execution::Error::EffectUnavailable {
-                operation: operation.to_owned(),
+        stopped: &StopCheck<'_>,
+    ) -> EffectOutcome {
+        // Only a fetch waits between requests or retries.
+        #[cfg(not(feature = "fetch"))]
+        let _ = stopped;
+        #[cfg_attr(not(feature = "fetch"), allow(unused_mut))]
+        let mut retries = 0;
+        let result = (|| -> Result<Value, Failure> {
+            let text = || match args.first() {
+                Some(Value::Text(text)) => Ok(text.clone()),
+                _ => Err(Failure::from(velme_builtins::Error::Internal)),
+            };
+            match operation {
+                "now_ms" => Ok(Value::Number(self.now_ms.into())),
+                "fresh_seed" => fresh_seed(self.run_seed, path, ordinal)
+                    .map(|seed| Value::Number(seed.into()))
+                    .ok_or_else(|| Failure::from(velme_builtins::Error::Internal)),
+                "read_text" => self.grants.read_text(&text()?),
+                "list_files" => self.grants.list_files(&text()?),
+                // Without the `fetch` feature these fall through to `EffectUnavailable` below.
+                #[cfg(feature = "fetch")]
+                "fetch" | "fetch_text" => {
+                    let url = text()?;
+                    fetch::check_fetch_target(&self.grants, &url)?;
+                    {
+                        let wait = self.fetch_wait.enter(self.grants.limit("fetch_max_wait"));
+                        let result = fetch::text(
+                            &self.grants,
+                            &url,
+                            operation,
+                            &wait,
+                            &self.fetch_resolver,
+                            &mut retries,
+                            stopped,
+                        );
+                        if stopped() {
+                            return Err(velme_builtins::execution::Error::RunStopped.into());
+                        }
+                        // Only an unfinished attempt fails with VL0609: a completed response and a VL0803 keep
+                        // their outcome (D-202 (8)).
+                        let unfinished = result.as_ref().is_err_and(|failure| {
+                            !matches!(failure.error, velme_builtins::execution::Error::EffectOutOfScope(_))
+                        });
+                        if unfinished && wait.expired() {
+                            return Err(velme_builtins::execution::Error::EffectLimitExceeded {
+                                cap_ms: self.grants.limit("fetch_max_wait"),
+                                ceiling: crate::config::fetch_wait_ceiling(),
+                            }
+                            .into());
+                        }
+                        result
+                    }
+                }
+                _ => Err(velme_builtins::execution::Error::EffectUnavailable {
+                    operation: operation.to_owned(),
+                }
+                .into()),
             }
-            .into()),
-        }
+        })();
+        EffectOutcome { result, retries }
     }
 }

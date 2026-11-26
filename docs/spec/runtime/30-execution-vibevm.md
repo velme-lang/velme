@@ -235,7 +235,8 @@ A goal's effects, their operations and results are `language/12` R-GOAL-24–26 
 the fixed floor and approval are `tooling/41` R-SEC-14–15. This section is what the runtime does with them. A path or
 host outside the grant, or refused by the floor, is `VL0803`. A refusal from the path's text alone depends only on the
 arguments; one found while walking (a link, a file identity) depends on the file system and is recorded as the
-operation's failure (R-RUN-37, D-201).
+operation's failure (R-RUN-37, D-201). Likewise a fetch refusal found after the DNS lookup or on a redirect hop depends
+on the network and is recorded as the operation's failure (D-202).
 
 **R-RUN-32** Fetch retries and fetch time (D-176). A request is retried at most `fetch_retries` times (R-RUN-31), and
 only after a timeout, a connection reset, a DNS failure, or a final status of 429, 502, 503 or 504; no other 4xx
@@ -246,7 +247,8 @@ and every wait counts toward `fetch_max_wait`; the request counts once toward `f
 traced and recorded, with the retry count (R-RUN-37). The watchdog's (`VL0603`) clock stops while at least one effect
 is waiting, and `fetch_max_wait` bounds the wall time during which at least one fetch is in flight (the union of those
 intervals, not their sum), so the paused time is what `fetch_max_wait` bounds: when it runs out, the current attempts
-stop and the requests fail with `VL0609` naming `fetch_max_wait`. That failure depends on timing, so it is recorded
+stop and the requests fail with `VL0609` naming `fetch_max_wait`. Only unfinished attempts fail so: a request whose
+response has completed, or that the floor or grant refused with `VL0803`, keeps that outcome (D-202). That failure depends on timing, so it is recorded
 like an effect failure and is not a monotone verdict (R-RUN-31). Reads open regular files only, so their wait is
 bounded by `read_max_ops` × `read_max_bytes`; a FIFO, device or socket is `VL0608`. A file past `read_max_bytes` is
 `VL0608` too, its reason naming `read_max_bytes` with help to raise it, like a body past `fetch_max_bytes` (D-177); it
@@ -513,7 +515,7 @@ does.
 | Capability | Policy |
 |---|---|
 | `clock`, `random` | Always recorded in full: one `now_ms` and one `run_seed` per run. |
-| `read`, `fetch` | Default `digest`: arguments in full, plus `{"digest":"b3:…","bytes":n}`. A `fetch` digest covers the headers and the body; the status is kept in full. `full` keeps the payload. `none` keeps only digests of the arguments and of the result. |
+| `read`, `fetch` | Default `digest`: arguments in full, plus `{"digest":"b3:…","bytes":n}`: BLAKE3 of the result value's canonical JSON (D-21), and `bytes` that JSON's length, the same on both backends and whatever the response's content encoding. A `fetch` digest covers the whole `HttpResponse` value, and the status is also kept in full; a `fetch_text` digest covers the body (D-202). `full` keeps the payload. `none` keeps only digests of the arguments and of the result. |
 | `write` | Saved files are results, which the trace already holds. |
 
 The trace holds inputs and call values in full (up to R-RUN-20's trace value budget), so the policy controls only raw

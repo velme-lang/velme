@@ -11,9 +11,91 @@ pub enum InvocationStep {
     Index(usize),
 }
 
+/// The final result of an effect and the number of retry attempts it needed.
+///
+/// A result of `RunStopped` is not an effect result: the run stopped before or while the operation waited, so the
+/// outcome is never recorded or replayed as the operation's answer.
+#[derive(Debug)]
+pub struct EffectOutcome {
+    /// The final effect value or failure, including timing failures.
+    pub result: Result<Value, Failure>,
+    /// Retries after the initial attempt.
+    pub retries: u32,
+}
+
+/// Whether the whole run has stopped; an operation that waits polls it between network requests.
+pub type StopCheck<'a> = dyn Fn() -> bool + Send + Sync + 'a;
+
 /// Performs an effect on behalf of one invocation. Implementations must be safe to share across workers.
+///
+/// `perform_with_stop` is the one required method; `perform` and `perform_with_outcome` call it with a run that never
+/// stops.
 pub trait EffectHandler: std::fmt::Debug + Send + Sync {
-    /// Perform an operation at `path` and `ordinal` with its evaluated arguments.
-    fn perform(&self, path: &[InvocationStep], ordinal: u64, operation: &str, args: &[Value])
-    -> Result<Value, Failure>;
+    /// Perform an operation at `path` and `ordinal` with its evaluated arguments, observing a whole-run stop between
+    /// network requests.
+    fn perform_with_stop(
+        &self,
+        path: &[InvocationStep],
+        ordinal: u64,
+        operation: &str,
+        args: &[Value],
+        stopped: &StopCheck<'_>,
+    ) -> EffectOutcome;
+
+    /// Perform an operation, retaining its retry count with the final result for effect tracing.
+    fn perform_with_outcome(
+        &self,
+        path: &[InvocationStep],
+        ordinal: u64,
+        operation: &str,
+        args: &[Value],
+    ) -> EffectOutcome {
+        self.perform_with_stop(path, ordinal, operation, args, &|| false)
+    }
+
+    /// Perform an operation and return only its result.
+    fn perform(
+        &self,
+        path: &[InvocationStep],
+        ordinal: u64,
+        operation: &str,
+        args: &[Value],
+    ) -> Result<Value, Failure> {
+        self.perform_with_stop(path, ordinal, operation, args, &|| false).result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers with whether the run had stopped when it was asked.
+    #[derive(Debug)]
+    struct Probe;
+    impl EffectHandler for Probe {
+        fn perform_with_stop(
+            &self,
+            _: &[InvocationStep],
+            _: u64,
+            _: &str,
+            _: &[Value],
+            stopped: &StopCheck<'_>,
+        ) -> EffectOutcome {
+            EffectOutcome {
+                result: Ok(Value::Boolean(stopped())),
+                retries: 1,
+            }
+        }
+    }
+
+    /// Architect review M1: one required method backs every entry point, and the defaults pass "never stopped".
+    #[test]
+    fn arch_m1_one_required_method_backs_every_entry_point() {
+        assert_eq!(Probe.perform(&[], 0, "now_ms", &[]).unwrap(), Value::Boolean(false));
+        let outcome = Probe.perform_with_outcome(&[], 0, "now_ms", &[]);
+        assert_eq!(outcome.result.unwrap(), Value::Boolean(false));
+        assert_eq!(outcome.retries, 1);
+        let outcome = Probe.perform_with_stop(&[], 0, "now_ms", &[], &|| true);
+        assert_eq!(outcome.result.unwrap(), Value::Boolean(true));
+    }
 }

@@ -23,7 +23,7 @@ velme-check = { path = "crates/velme-check", version = "0.3.0-alpha.1" }
 # (AC-REL-03).
 velme-synth = { path = "crates/velme-synth", version = "0.3.0-alpha.1", default-features = false }
 velme-wasm = { path = "crates/velme-wasm", version = "0.3.0-alpha.1" }
-velme-runtime = { path = "crates/velme-runtime", version = "0.3.0-alpha.1" }
+velme-runtime = { path = "crates/velme-runtime", version = "0.3.0-alpha.1", default-features = false }
 # Never published (`publish = false`) and only ever a dev-dependency: no `version`, so `cargo publish` drops the edge.
 velme-test-support = { path = "crates/velme-test-support" }
 
@@ -45,6 +45,7 @@ caseless = "0.2"
 chumsky = { version = "0.12", default-features = false, features = ["std"] }
 # Benchmarks in each crate's `benches/`, report-only and never in PR CI (`delivery/51` §2, D-130); no plotting or rayon.
 criterion = { version = "0.8", default-features = false }
+flate2 = "1"
 insta = { version = "1", features = ["glob", "json"] }
 num-bigint = "0.4"
 # `O_NOFOLLOW` and `O_NONBLOCK` for reading the artifact store and lock (`runtime/32` R-ART-09); Unix only.
@@ -61,6 +62,7 @@ tokio = { version = "1", default-features = false, features = ["rt"] }
 # Reads and writes `velme.lock` (`runtime/32` §5) and, later, `velme.toml` (`tooling/40` §5).
 # The `anthropic` provider's HTTPS client (`compiler/22` R-SYNTH-04): blocking, rustls, no OpenSSL.
 # Exact: the localhost resolver uses ureq's unversioned API (D-102).
+url = "2.5.9"
 ureq = { version = "=3.4.2", default-features = false, features = ["rustls"] }
 # The bundled CA roots as certificates, so `external_ca_file` can be added to them (D-105); the same list ureq trusts.
 webpki-root-certs = "1.0.9"

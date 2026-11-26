@@ -119,10 +119,20 @@ mod effect_tests {
         #[derive(Debug)]
         struct Clock;
         impl EffectHandler for Clock {
-            fn perform(&self, _: &[InvocationStep], _: u64, op: &str, args: &[Value]) -> Eval {
+            fn perform_with_stop(
+                &self,
+                _: &[InvocationStep],
+                _: u64,
+                op: &str,
+                args: &[Value],
+                _: &velme_builtins::effect::StopCheck<'_>,
+            ) -> velme_builtins::effect::EffectOutcome {
                 assert_eq!(op, "now_ms");
                 assert!(args.is_empty());
-                Ok(Value::Number(123_i64.into()))
+                velme_builtins::effect::EffectOutcome {
+                    result: Ok(Value::Number(123_i64.into())),
+                    retries: 0,
+                }
             }
         }
         evaluator = evaluator.with_effect_handler(&Clock, &[]);
