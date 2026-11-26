@@ -424,7 +424,7 @@ stderr when it is a TTY, and `NO_COLOR` set to any value disables both. `always`
 | `VELME_SYNTH_SCRIPT` | path of the `scripted` provider's script file: a JSON array of entries, each a reply document or `{"error": "<variant>"}`, consumed in order across the build. Read, and `--provider scripted` accepted, only by a `velme-cli` built with the `test-provider` Cargo feature, which release builds leave off; elsewhere `scripted` is an unknown provider (`VL0902`) (D-94) |
 | `VELME_OLLAMA_URL` | the Ollama server's base URL (R-CLI-13) |
 | `NO_COLOR` | disables colour on both streams (R-CLI-28) |
-| `HTTPS_PROXY`, `NO_PROXY` | read for `fetch` effects only under `[effects.options] fetch_proxy = "env"` (R-CLI-30, `tooling/41` R-SEC-14) |
+| `HTTPS_PROXY`, `NO_PROXY` | read for `fetch` effects only under `[effects.options] fetch_proxy = "env"`; lowercase `https_proxy`, `no_proxy` also accepted, uppercase wins (R-CLI-30, D-202, `tooling/41` R-SEC-14) |
 
 **R-CLI-12** API keys are accepted only from the environment — never from `velme.toml`, flags or files in the project
 (`tooling/41` R-SEC-05). A missing key when synthesis is needed is `VL0405 ProviderNotConfigured` with the variable
@@ -453,9 +453,15 @@ limit must be at least 1 of its base unit after conversion, 1 byte or 1 ms), or 
   |---|---|---|
   | `read_follow_symlinks` | `false` | `true` follows a link whose target resolves inside a `read` grant |
   | `write_follow_symlinks` | `false` | `true` follows a link whose target resolves inside a `write` grant |
-  | `fetch_redirects` | `"same-host"` | `"none"`, `"same-host"`, `"granted-hosts"`; every hop is checked against the grant and the floor |
+  | `fetch_redirects` | `"same-host"` | `"none"`, `"same-host"`, `"granted-hosts"`; a hop the mode won't follow (any under `none`, another host under `same-host`, a host the grant doesn't admit under `granted-hosts`) is returned as the 3xx response with no request to it; a followed hop is checked against the floor (D-202) |
   | `fetch_max_redirects` | 5 | at most 10 |
-  | `fetch_proxy` | `"none"` | `"none"`, `"env"` (honour `HTTPS_PROXY`/`NO_PROXY`) |
+  | `fetch_proxy` | `"none"` | `"none"`, `"env"` (honour `HTTPS_PROXY`/`NO_PROXY`; D-202) |
+
+  `NO_PROXY` entries are comma-separated, trimmed and case-insensitive. An entry matches a host exactly or as a domain
+  suffix, with an optional leading dot; `*` alone bypasses every host. IP literals match exactly, CIDR is not supported,
+  and entry ports are ignored. Uppercase environment variables take precedence over lowercase ones (D-202).
+  `HTTPS_PROXY` must be an `http` or `https` proxy URL: another scheme or a value that doesn't parse is `VL0608` at each
+  fetch, and an empty value counts as unset (D-202).
 
 - `[effects.record]`: `read` and `fetch`, each `"full"`, `"digest"` (the default) or `"none"` (R-CLI-32, `runtime/30`
   R-RUN-37).

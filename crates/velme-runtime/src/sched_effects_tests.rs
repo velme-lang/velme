@@ -151,3 +151,106 @@ fn f4_duplicates_and_conflicts_are_found_before_the_commit() {
     let many: Vec<(String, Arc<str>)> = (0..20_000).map(|i| (format!("out/{i}"), Arc::from("x"))).collect();
     assert_eq!(deduplicate(many, Span::default()).expect("distinct").len(), 20_000);
 }
+
+#[cfg(feature = "fetch")]
+#[derive(Debug)]
+struct ReviewF1Clock;
+#[cfg(feature = "fetch")]
+impl crate::FetchClock for ReviewF1Clock {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn sleep(&self, _: Duration) {
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+}
+
+#[cfg(feature = "fetch")]
+#[test]
+fn review_f1_parallel_for_stop_prevents_an_inflight_fetch_retry() {
+    use crate::{EffectConfig, Grants, RealEffectHandler};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicBool;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("address").port();
+    let done = Arc::new(AtomicBool::new(false));
+    let server_done = done.clone();
+    let server = std::thread::spawn(move || {
+        let mut count = 0;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !server_done.load(Ordering::SeqCst) && Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("blocking");
+                    stream.set_read_timeout(Some(Duration::from_secs(1))).expect("timeout");
+                    let mut request = [0; 1024];
+                    assert!(stream.read(&mut request).expect("request") > 0);
+                    count += 1;
+                    let _ = stream.write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
+                Err(e) => panic!("accept: {e}"),
+            }
+        }
+        count
+    });
+    let source = "language: velme/0.3\n\ngoal Mid(n: Number) -> Text?:\n    effects fetch\n    plan: \"Fetch.\"\n\ngoal Main(xs: List<Number>) -> List<Text?>:\n    effects fetch\n    call:\n        ys = for x in xs: Mid(x)\n    plan: \"Return ys.\"\n";
+    let program = program(source);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/run-limits/review-f1");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("directory");
+    let text = json!({"t":"Text"});
+    let optional = json!({"t":"Optional", "of":text});
+    let url = format!("http://127.0.0.1:{port}/");
+    for (name, inputs, output, body) in [
+        (
+            "Mid",
+            json!([["n", number()]]),
+            optional.clone(),
+            json!({"kind":"effect", "op":"fetch_text", "args":[{"kind":"literal", "type":text, "value":url}]}),
+        ),
+        (
+            "Main",
+            json!([["xs", numbers()]]),
+            json!({"t":"List", "of":optional}),
+            local("ys"),
+        ),
+    ] {
+        let calls = calls(&program, goal_id(&program, name)).expect("calls");
+        let ir = json!({"effects":["fetch"], "ir_version":IR_VERSION, "builtins_version":BUILTINS_VERSION, "goal":name,
+            "types":{"HttpHeader":{"fields":[["name",text],["value",text]]}, "HttpResponse":{"fields":[["status",number()],["headers",{"t":"List", "of":{"t":"Record", "name":"HttpHeader"}}],["body",text]]}},
+            "domains":{}, "inputs":inputs, "output":output, "calls":calls, "body":body});
+        install(&dir, "review-f1.velme", &program, &ir.to_string());
+    }
+    let goal = goal_id(&program, "Main");
+    let lock = Lock::require(&dir).expect("lock");
+    let registry = Registry::load(&program, goal, "review-f1.velme", &lock, &Store::new(&dir)).expect("registry");
+    let mut config = EffectConfig::default();
+    config.fetch.push(format!("127.0.0.1:{port}"));
+    let handler =
+        RealEffectHandler::new(Arc::new(Grants::new(config, dir)), 0, 0).with_fetch_clock(Arc::new(ReviewF1Clock));
+    let mut options = Options {
+        effects: Arc::new(handler),
+        test_delay_mid: 500,
+        ..Options::default()
+    }
+    .with_jobs(2);
+    options.effect_limits.fetch_max_ops = 1;
+    let run = run_goal(
+        &program,
+        goal,
+        source,
+        &registry,
+        vec![Value::list(vec![
+            Value::from(Number::from(1_i64)),
+            Value::from(Number::from(2_i64)),
+        ])],
+        options,
+    );
+    done.store(true, Ordering::SeqCst);
+    assert_eq!(run.result().expect_err("fetch_max_ops")[0].code.as_str(), "VL0611");
+    assert_eq!(server.join().expect("server"), 1, "stopped fetch sent another request");
+}

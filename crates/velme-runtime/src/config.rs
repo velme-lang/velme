@@ -105,13 +105,15 @@ pub struct EffectConfig {
     pub record: std::collections::BTreeMap<String, String>,
 }
 
+const FETCH_MAX_WAIT_CEILING: u64 = 3_600_000;
+
 const EFFECT_LIMITS: &[(&str, u64, u64, &str)] = &[
     ("read_max_bytes", 1 << 20, 64 << 20, "size"),
     ("read_max_ops", 256, 10_000, "count"),
     ("fetch_max_bytes", 1 << 20, 64 << 20, "size"),
     ("fetch_max_ops", 256, 10_000, "count"),
     ("fetch_timeout", 10_000, 120_000, "time"),
-    ("fetch_max_wait", 120_000, 3_600_000, "time"),
+    ("fetch_max_wait", 120_000, FETCH_MAX_WAIT_CEILING, "time"),
     ("fetch_retries", 2, 5, "retries"),
     ("write_max_files", 1_000, 100_000, "count"),
     ("write_max_bytes", 16 << 20, 1 << 30, "size"),
@@ -674,6 +676,19 @@ impl<'a> Reader<'a> {
             Some(other) => Err(self.bad(&path, &expected, &describe(&other))),
         }
     }
+}
+
+pub(crate) fn effect_limit_help(key: &str) -> Option<String> {
+    let (_, _, ceiling, kind) = EFFECT_LIMITS.iter().find(|(name, _, _, _)| *name == key)?;
+    Some(format!(
+        "Raise `{key}` in `[effects.limits]`, up to {}.",
+        effect_unit(*ceiling, kind)
+    ))
+}
+
+#[cfg(feature = "fetch")]
+pub(crate) fn fetch_wait_ceiling() -> String {
+    effect_unit(FETCH_MAX_WAIT_CEILING, "time")
 }
 
 fn effect_unit(value: u64, kind: &str) -> String {

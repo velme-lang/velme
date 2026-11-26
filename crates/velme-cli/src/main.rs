@@ -1609,9 +1609,8 @@ fn code_exit(code: Code) -> u8 {
         | VerificationFailed => EXIT_BUILD_FAILED,
         CheckFailed | ExampleFailed | OutputOutsideDomain | BudgetExceeded | ArithmeticError | Timeout
         | MemoryLimitExceeded | CallLimitExceeded | SizeLimitExceeded | NestingTooDeep | RunLimitExceeded
-        | CapabilityDenied | EffectNotAllowed | EffectFailed | WriteConflict | EffectOutOfScope => {
-            EXIT_EXECUTION_FAILED
-        }
+        | CapabilityDenied | EffectNotAllowed | EffectFailed | EffectLimitExceeded | WriteConflict
+        | EffectOutOfScope => EXIT_EXECUTION_FAILED,
         InternalError => EXIT_INTERNAL,
         ArtifactUnavailable | LockStale | ArtifactCorrupt => EXIT_ARTIFACT,
         FileError | InvalidInput | GoalNotFound => EXIT_USAGE,
@@ -1654,6 +1653,21 @@ mod tests {
         for &code in Code::ALL {
             let exit = code_exit(code);
             assert!(EXIT_PRECEDENCE.contains(&exit), "{code:?} maps to {exit}");
+        }
+    }
+
+    /// `VL0608`–`VL0612` and `VL0803` exit 3 (part of AC-CLI-41, which stays pending until VL0505 and VL0904 exist); `VL0609` arrived with `fetch_max_wait` (P4n).
+    #[test]
+    fn effect_failures_exit_3() {
+        for code in [
+            Code::EffectFailed,
+            Code::EffectLimitExceeded,
+            Code::NestingTooDeep,
+            Code::RunLimitExceeded,
+            Code::WriteConflict,
+            Code::EffectOutOfScope,
+        ] {
+            assert_eq!(code_exit(code), EXIT_EXECUTION_FAILED, "{code:?}");
         }
     }
 

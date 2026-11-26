@@ -77,9 +77,11 @@ pub fn allowed_deps(name: &str) -> Option<&'static [&'static str]> {
 pub const TEST_SUPPORT: &str = "velme-test-support";
 /// The automation crate: in the workspace, but not one of the D-15 crates.
 pub const XTASK: &str = "xtask";
-/// The one crate allowed an HTTP client (R-REL-03).
+/// Provider synthesis may use an HTTP client (R-REL-03).
 pub const SYNTH: &str = "velme-synth";
-/// HTTP client crates that may only appear under `SYNTH` (R-REL-03, INV-7).
+/// Effect execution may use an HTTP client for `fetch` (R-REL-03, R-SEC-14).
+pub const RUNTIME: &str = "velme-runtime";
+/// HTTP client crates restricted to synthesis and effect execution (R-REL-03, INV-7).
 pub const HTTP_CLIENTS: &[&str] = &["reqwest", "hyper", "ureq", "isahc", "surf", "attohttpc", "curl"];
 
 /// A workspace member and what it declares it depends on.
@@ -142,10 +144,12 @@ pub fn check(packages: &[Package]) -> Vec<String> {
     let is_workspace = |name: &str| name == XTASK || allowed_deps(name).is_some();
     let mut violations = Vec::new();
     for package in packages {
-        let http = |dep: &Dependency| package.name != SYNTH && HTTP_CLIENTS.contains(&dep.name.as_str());
+        let http = |dep: &Dependency| {
+            package.name != SYNTH && package.name != RUNTIME && HTTP_CLIENTS.contains(&dep.name.as_str())
+        };
         violations.extend(package.deps.iter().filter(|d| http(d)).map(|d| {
             format!(
-                "`{}` depends on HTTP client `{}`; only `{SYNTH}` may (R-REL-03)",
+                "`{}` depends on HTTP client `{}`; only `{SYNTH}` and `{RUNTIME}` may (R-REL-03)",
                 package.name, d.name
             )
         }));

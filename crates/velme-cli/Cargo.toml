@@ -27,7 +27,7 @@ velme-builtins.workspace = true
 velme-check.workspace = true
 velme-diagnostics.workspace = true
 velme-ir.workspace = true
-velme-runtime.workspace = true
+velme-runtime = { workspace = true, features = ["fetch"] }
 velme-sema.workspace = true
 velme-syntax.workspace = true
 velme-synth = { workspace = true, features = ["provider-anthropic", "provider-ollama", "provider-external"] }

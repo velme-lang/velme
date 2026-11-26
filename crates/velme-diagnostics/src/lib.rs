@@ -94,6 +94,7 @@ codes! {
     SizeLimitExceeded = "VL0606", Error;
     InternalError = "VL0607", Error;
     EffectFailed = "VL0608", Error;
+    EffectLimitExceeded = "VL0609", Error;
     NestingTooDeep = "VL0610", Error;
     RunLimitExceeded = "VL0611", Error;
     WriteConflict = "VL0612", Error;

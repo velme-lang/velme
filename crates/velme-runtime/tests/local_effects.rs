@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value as Json, json};
-use velme_builtins::effect::{EffectHandler, InvocationStep};
+use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
 use velme_builtins::execution::{Error, Failure};
 use velme_builtins::{BUILTINS_VERSION, Number, Value};
 use velme_diagnostics::Code;
@@ -551,9 +551,19 @@ impl Clock for FakeClock {
 struct Slow(Arc<FakeClock>);
 
 impl EffectHandler for Slow {
-    fn perform(&self, _: &[InvocationStep], _: u64, _: &str, _: &[Value]) -> Result<Value, Failure> {
+    fn perform_with_stop(
+        &self,
+        _: &[InvocationStep],
+        _: u64,
+        _: &str,
+        _: &[Value],
+        _: &StopCheck<'_>,
+    ) -> EffectOutcome {
         self.0.0.fetch_add(400, Ordering::SeqCst);
-        Ok(n(1))
+        EffectOutcome {
+            result: Ok(n(1)),
+            retries: 0,
+        }
     }
 }
 
@@ -731,12 +741,12 @@ fn language_14_read_text_and_list_files_semantics() {
         Code::EffectFailed
     );
     assert_eq!(failed(perform(&reader, "list_files", "data/a.txt")), Code::EffectFailed);
-    // `fetch` waits for its own slice.
+    // `fetch` exists since P4n; this grant has no hosts, so it is refused before any lookup.
     assert!(matches!(
         perform(&reader, "fetch", "https://example.com")
-            .expect_err("not yet")
+            .expect_err("no fetch grant")
             .error,
-        Error::EffectUnavailable { .. }
+        Error::EffectOutOfScope(_)
     ));
 }
 

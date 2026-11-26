@@ -198,8 +198,10 @@ operation from 0. The whole document is hashed as canonical JSON (D-21), so a na
 (INV-3).
 
 An `HttpResponse`'s headers are capped at 64 and 16 KiB in total, `set-cookie` is dropped, and a response past either
-cap is `VL0608`. `fetch` returns the final response whatever its status; a 3xx that the redirect options don't follow
-is returned as it is. Paths, hosts, limits, retries and failures are `runtime/30` R-RUN-31–32 and `tooling/41`
+cap is `VL0608`; a header value that isn't UTF-8 is read byte for byte as Latin-1 (D-202). `fetch` returns the final
+response whatever its status. A 3xx whose hop the redirect options won't follow (any hop under `none`, another host
+under `same-host`, a host the grant doesn't admit under `granted-hosts`) is returned as it is, with no request to that
+hop; a hop they would follow and the floor refuses is `VL0803` (D-202). Paths, hosts, limits, retries and failures are `runtime/30` R-RUN-31–32 and `tooling/41`
 R-SEC-14–15; fuel and memory for a result are `compiler/21` R-IR-28.
 
 ## 7. Acceptance criteria
