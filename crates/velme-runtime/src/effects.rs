@@ -155,6 +155,11 @@ pub struct EffectLimits {
 }
 
 impl EffectLimits {
+    /// Counters for one verification case (D-178).
+    pub fn ceilings() -> Self {
+        Self::of(&crate::EffectConfig::ceilings())
+    }
+
     /// The limits `config` resolves to.
     pub fn of(config: &crate::EffectConfig) -> EffectLimits {
         let get = |key: &str| config.limits.get(key).copied().unwrap_or(u64::MAX);

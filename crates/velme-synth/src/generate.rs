@@ -30,7 +30,7 @@ const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 /// One input to check a candidate on: one value per parameter.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TestInput {
-    /// The canonical JSON of the object mapping each parameter name to its value: the input's identity (§7).
+    /// The canonical input identity: parameter object, or `{given, inputs}` for a stubbed example (R-ART-28).
     pub json: String,
     /// One value per parameter, in declaration order.
     pub args: Vec<Value>,
@@ -706,19 +706,19 @@ pub(crate) fn output(seed: u64, j: u64) -> u64 {
 }
 
 /// One random attempt's stream.
-pub(crate) struct Stream {
+pub struct Stream {
     seed: u64,
     drawn: u64,
 }
 
 impl Stream {
     /// The stream seeded with `seed`, nothing drawn yet.
-    pub(crate) fn new(seed: u64) -> Self {
+    pub fn new(seed: u64) -> Self {
         Stream { seed, drawn: 0 }
     }
 
     /// `⌊x · n / 2⁶⁴⌋` for the stream's next output `x` (§7.3).
-    pub(crate) fn below(&mut self, n: u64) -> u64 {
+    pub fn below(&mut self, n: u64) -> u64 {
         u64::try_from(self.points(u128::from(n))).unwrap_or(0)
     }
 
@@ -923,4 +923,12 @@ fn hundredths_text(hundredths: i64) -> String {
     } else {
         format!("{sign}{whole}.{cents:02}")
     }
+}
+
+/// Draw an operation result with the frozen R-SYNTH-48 generator, without membership constraints.
+pub fn draw_value(program: &Program, ty: &Type, stream: &mut Stream) -> Result<Json, Diagnostic> {
+    let mut room = MAX_INPUT_BYTES;
+    Generator::new(program, None, Scope::Goal, Limits::SYSTEM.fuel)
+        .draw(ty, stream, &mut room)?
+        .ok_or_else(Diagnostic::internal_error)
 }

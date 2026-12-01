@@ -1,0 +1,27 @@
+---
+source: crates/velme-cli/tests/check.rs
+expression: "serde_json::to_string_pretty(&json).expect(\"JSON value serializes\")"
+input_file: tests/golden/parser/reject/given.velme
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0101",
+      "file": "given.velme",
+      "labels": [],
+      "message": "I didn't expect `)` here — I was looking for `(`.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 28,
+        "end": 216,
+        "line": 7,
+        "start": 215
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}

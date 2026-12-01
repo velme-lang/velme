@@ -1607,8 +1607,8 @@ fn code_exit(code: Code) -> u8 {
         | SynthesisPending
         | SynthesisBlocked
         | VerificationFailed => EXIT_BUILD_FAILED,
-        CheckFailed | ExampleFailed | OutputOutsideDomain | BudgetExceeded | ArithmeticError | Timeout
-        | MemoryLimitExceeded | CallLimitExceeded | SizeLimitExceeded | NestingTooDeep | RunLimitExceeded
+        CheckFailed | ExampleFailed | EffectNotGiven | OutputOutsideDomain | BudgetExceeded | ArithmeticError
+        | Timeout | MemoryLimitExceeded | CallLimitExceeded | SizeLimitExceeded | NestingTooDeep | RunLimitExceeded
         | CapabilityDenied | EffectNotAllowed | EffectFailed | EffectLimitExceeded | WriteConflict
         | EffectOutOfScope => EXIT_EXECUTION_FAILED,
         InternalError => EXIT_INTERNAL,
@@ -1656,7 +1656,7 @@ mod tests {
         }
     }
 
-    /// `VL0608`–`VL0612` and `VL0803` exit 3 (part of AC-CLI-41, which stays pending until VL0505 and VL0904 exist); `VL0609` arrived with `fetch_max_wait` (P4n).
+    /// `VL0608`–`VL0612` and `VL0803` exit 3 (part of AC-CLI-41, which stays pending until VL0904 exists); `VL0609` arrived with `fetch_max_wait` (P4n).
     #[test]
     fn effect_failures_exit_3() {
         for code in [
@@ -1669,6 +1669,20 @@ mod tests {
         ] {
             assert_eq!(code_exit(code), EXIT_EXECUTION_FAILED, "{code:?}");
         }
+    }
+
+    /// The missing-given half of the effect exit rule; VL0904 remains for P4q.
+    #[test]
+    fn missing_given_exits_3() {
+        assert_eq!(code_exit(Code::EffectNotGiven), EXIT_EXECUTION_FAILED);
+        assert_eq!(
+            exit_code(&[Diagnostic::new(
+                Code::EffectNotGiven,
+                Default::default(),
+                "missing stub"
+            )]),
+            EXIT_EXECUTION_FAILED
+        );
     }
 
     /// A static call limit fails the call graph line, not the ones before it (AC-RUN-06).

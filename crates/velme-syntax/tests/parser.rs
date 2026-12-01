@@ -144,7 +144,7 @@ fn golden_reject() {
 
 /// Productions `language/10` §4 already has for a slice of the phase in progress that doesn't parse them yet, with that
 /// slice (D-139's spec-first exception). The slice that adds golden files covering one removes its entry here.
-const PENDING_PRODUCTIONS: &[(&str, &str)] = &[("given_block", "P4o"), ("given_stub", "P4o")];
+const PENDING_PRODUCTIONS: &[(&str, &str)] = &[];
 
 /// R-SYN-20: every EBNF production in `language/10` §4 is named by a `# covers:` line in an accepting and a
 /// rejecting golden file.
@@ -887,4 +887,20 @@ fn ac_syn_22_effect_keywords_and_contextual_names() {
         let (_, diags) = parse_str(&format!("goal G({word}: Text) -> Text:\n    plan: \"p\"\n"));
         assert!(diags.is_empty(), "{word}: {diags:?}");
     }
+}
+
+/// The R-SYN-28 example accepts literal stubs, and rejects a path argument.
+#[test]
+fn ac_syn_26_given_is_contextual_and_arguments_are_literals() {
+    let text = include_str!("../../../tests/golden/parser/accept/given.velme");
+    let (ast, diagnostics) = parse_str(text);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let Decl::Goal(goal) = &ast.decls[0] else {
+        panic!("goal")
+    };
+    assert_eq!(goal.examples.as_ref().expect("examples").items[0].given.len(), 1);
+    let (_, diagnostics) = parse_str(include_str!("../../../tests/golden/parser/reject/given.velme"));
+    assert!(diagnostics.iter().any(|d| d.code == Code::UnexpectedToken));
+    let (_, diagnostics) = parse_str("goal Echo(given: Text) -> Text:\n    plan: \"Return given.\"\n");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }

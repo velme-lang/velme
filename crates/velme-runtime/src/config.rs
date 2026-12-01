@@ -119,6 +119,19 @@ const EFFECT_LIMITS: &[(&str, u64, u64, &str)] = &[
     ("write_max_bytes", 16 << 20, 1 << 30, "size"),
 ];
 
+impl EffectConfig {
+    /// Every verification case uses the effect ceilings, independently of project grants (D-178).
+    pub fn ceilings() -> Self {
+        Self {
+            limits: EFFECT_LIMITS
+                .iter()
+                .map(|(key, _, ceiling, _)| ((*key).to_owned(), *ceiling))
+                .collect(),
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for EffectConfig {
     fn default() -> Self {
         Self {

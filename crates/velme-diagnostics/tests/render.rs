@@ -201,3 +201,19 @@ fn human_output_skips_a_bom() {
     assert!(out.contains("a.velme:1:6"), "{out}");
     assert!(!out.contains('\u{feff}'), "{out}");
 }
+
+#[test]
+fn p4o_r1_f1_structured_call_keeps_diagnostics_small_and_rendering_unchanged() {
+    assert!(std::mem::size_of::<Diagnostic>() < 128);
+    let diagnostic = diag(Code::EffectNotGiven, 0, 1, "missing").with_label(Span::new(1, 2), "child");
+    let lines = LineIndex::new("ab");
+    let original = serde_json::to_value(JsonDiagnostic::new(&diagnostic, "test.velme", &lines)).unwrap();
+    let mut structured = diagnostic.clone();
+    structured.effect_call = Some(Box::new("read_text(\"x\")".into()));
+    let rendered = serde_json::to_value(JsonDiagnostic::new(&structured, "test.velme", &lines)).unwrap();
+    assert_eq!(original, rendered);
+    assert_eq!(
+        structured.clone().effect_call.as_deref().map(String::as_str),
+        Some("read_text(\"x\")")
+    );
+}

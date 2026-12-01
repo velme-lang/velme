@@ -335,6 +335,7 @@ impl Rejection {
             Code::CapabilityDenied => {
                 "add the capability to the goal's `effects` line, or take the need out of the plan"
             }
+            Code::EffectNotGiven => "add the missing operation and its answer in the example’s `given:` block",
             Code::ArithmeticError => "say in the plan what should happen in that case",
             _ => "make the plan do less work per input, or split the goal",
         }

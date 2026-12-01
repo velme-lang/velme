@@ -451,7 +451,23 @@ pub struct Example {
     pub args: Vec<Expr>,
     /// The expected output, assignable to the goal's output.
     pub expected: Expr,
+    /// Typed effect stubs, in source order (R-GOAL-31).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<GivenStub>,
     /// The whole line after `-`.
+    pub span: Span,
+}
+
+/// A typed effect result supplied by one example (R-GOAL-31).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GivenStub {
+    /// Operation name.
+    pub op: String,
+    /// Literal arguments typed against the catalog.
+    pub args: Vec<Expr>,
+    /// Literal result typed against the catalog.
+    pub result: Expr,
+    /// The stub line.
     pub span: Span,
 }
 

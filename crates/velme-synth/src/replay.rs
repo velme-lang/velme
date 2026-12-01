@@ -59,6 +59,9 @@ pub struct ReplayIdentity {
     /// absent, it is `false` for `external` and `true` for any other provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_forms: Option<bool>,
+    /// Whether the recorded provider accepts effects; older fixtures use the provider default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<bool>,
 }
 
 impl ReplayIdentity {
@@ -72,6 +75,11 @@ impl ReplayIdentity {
     /// Whether the recorded provider took call forms: as recorded, else only a provider other than `external`.
     pub fn call_forms(&self) -> bool {
         self.call_forms.unwrap_or(self.provider != "external")
+    }
+
+    /// Whether this provider accepts goals with effects.
+    pub fn effects(&self) -> bool {
+        self.effects.unwrap_or(self.provider != "external")
     }
 }
 
@@ -192,6 +200,7 @@ pub struct Replay {
     /// [`ReplayIdentity::call_forms`] of the last `identify`, for the providers it then opens. `open` always follows
     /// `identify`; before it, the flag is `false`, which only refuses goals with call forms.
     call_forms: Arc<AtomicBool>,
+    effects: Arc<AtomicBool>,
 }
 
 impl Replay {
@@ -200,12 +209,17 @@ impl Replay {
         Replay {
             dir: dir.into(),
             call_forms: Arc::default(),
+            effects: Arc::default(),
         }
     }
 }
 
 #[async_trait]
 impl SynthBackend for Replay {
+    fn effects(&self) -> bool {
+        self.effects.load(Ordering::Relaxed)
+    }
+
     /// Reads `replay.json` (R-SYNTH-25). Contacts nothing else.
     async fn identify(&self) -> Result<Identity, ProviderError> {
         let identity = read_replay_identity(&self.dir)?.ok_or_else(|| {
@@ -223,6 +237,7 @@ impl SynthBackend for Replay {
             )));
         }
         self.call_forms.store(identity.call_forms(), Ordering::Relaxed);
+        self.effects.store(identity.effects(), Ordering::Relaxed);
         Ok(Identity {
             provider: identity.provider,
             model: identity.model_version,
@@ -237,6 +252,7 @@ impl SynthBackend for Replay {
             identity: identity.clone(),
             used: Arc::default(),
             call_forms: self.call_forms.load(Ordering::Relaxed),
+            effects: self.effects.load(Ordering::Relaxed),
         }))
     }
 }
@@ -250,6 +266,7 @@ struct ReplayProvider {
     used: Arc<Mutex<BTreeMap<Fingerprint, usize>>>,
     /// Whether the recorded provider took call forms.
     call_forms: bool,
+    effects: bool,
 }
 
 #[async_trait]
@@ -272,6 +289,11 @@ impl SynthProvider for ReplayProvider {
 
     fn call_forms(&self) -> bool {
         self.call_forms
+    }
+
+    /// Whether this provider accepts goals with effects.
+    fn effects(&self) -> bool {
+        self.effects
     }
 
     async fn complete(&self, request: &SynthRequest, limits: &SynthLimits) -> Result<SynthReply, ProviderError> {

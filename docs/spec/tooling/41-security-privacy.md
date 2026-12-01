@@ -181,7 +181,7 @@ a service that echoes it in a message text gets it replaced by `***` before anyt
 synthesis, and only the prompt contents defined in `compiler/22` (signature, schemas, plan, checks, examples). The one
 carve-out, from 0.3, is at run time: a goal's own `fetch` effects send their requests to the hosts the project grants
 and the user approved (R-SEC-14, R-SEC-15). Inputs passed to `run` are never sent to a provider, and values produced by
-effects are never sent to a provider: build and test perform no effect, and `given` stubs are author text (D-178).
+real effects are never sent to a provider: build and test perform no effect, and `given` stubs are author text (D-178).
 Coach (Future) must treat run records as untrusted. With `ollama` that place is the server at the URL the user configured, by flag,
 environment or user-level config only, never the project's (the local machine by default); with `external` it is the user's own service at the URL they configured.
 **R-SEC-09** No telemetry, analytics or crash report leaves the machine in the open-source distribution. Local
@@ -232,5 +232,5 @@ would contact no provider prints nothing (D-92).
 | AC-SEC-12 | A fetch of a literal link-local or metadata address, of `metadata.google.internal`, of a host resolving to such an address, or through a redirect hop to one that the redirect mode would follow, is `VL0803` and no request reaches it; under each mode a hop it won't follow is returned as the 3xx response with no request to it; so is a fetch under `fetch_proxy = "env"` whose host resolves to one, before the proxy is contacted (R-SEC-14). |
 | AC-SEC-13 | Plain `http` to a non-loopback host, or to a loopback port the grant doesn't name, is `VL0803`; `*.example.com` admits `a.example.com` and refuses `example.com`; a request carries no header besides `Host` and the fixed `User-Agent` (R-SEC-14). |
 | AC-SEC-14 | A cloned project whose `velme.toml` grants `fetch` or `write`, or `read` with an absolute entry, fails with `VL0802` before any goal runs until approved, and fails again after any change to `[effects]`, `[effects.limits]` or `[effects.options]`; a project granting only `clock`, `random` and project `read` runs without approval (R-SEC-15). |
-| AC-SEC-15 | A `velme build` and `velme test` of goals that declare `read` and `fetch` perform no effect and need no grant, and no provider request contains an effect result (R-SEC-08). |
+| AC-SEC-15 | A `velme build` and `velme test` of goals that declare `read` and `fetch` perform no effect and need no grant, and no provider request contains a value from a real effect (R-SEC-08). |
 | AC-SEC-16 | A response whose body passes `fetch_max_bytes` after decompression, with 65 headers, or with more than 16 KiB of headers is `VL0608`; a `set-cookie` header never appears in an `HttpResponse`; a body holding ESC renders escaped in human output (R-SEC-18). |

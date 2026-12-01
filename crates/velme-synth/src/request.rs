@@ -160,6 +160,9 @@ pub struct Example {
     pub args: Vec<Value>,
     /// The expected output, as JSON.
     pub expected: Value,
+    /// Whole literal effect answers, in source order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<crate::Given>,
 }
 
 /// The effective budget of the goal's own invocation and the static caps (`runtime/30` §7).
@@ -409,6 +412,7 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
                 source: text(source, case.span)?.to_owned(),
                 args: case.args.iter().map(json).collect::<Result<_, _>>()?,
                 expected: json(&case.expected)?,
+                given: crate::given::answers(&case.stubs)?,
             })
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;

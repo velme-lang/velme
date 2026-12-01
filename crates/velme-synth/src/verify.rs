@@ -2,7 +2,10 @@
 //! the [`ChildRunner`], and its examples and checks are judged. Only a candidate that passes all of it is eligible for
 //! the store (R-SYNTH-16).
 
+use std::sync::{Arc, Mutex};
+
 use velme_builtins::Value;
+use velme_builtins::effect::EffectStub;
 use velme_check::{GoalChecks, Invocation};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::{Fingerprint, ValidIr, display_value};
@@ -12,12 +15,81 @@ use crate::attempt::{Cause, LogCause, Rejection};
 use crate::generate::{TestInput, TestInputs, test_inputs};
 use crate::request::AttemptDiagnostic;
 
+/// The effect source belongs to one verification case and its whole invocation tree (INV-9).
+#[derive(Debug, Clone)]
+pub enum VerificationEffects {
+    /// Literal answers for one authored example, including an empty `given:`.
+    Given(Vec<EffectStub>),
+    /// Deterministic synthetic answers, with a shared record for counterexample feedback.
+    Generated {
+        /// The goal's contract key.
+        contract_key: Fingerprint,
+        /// Zero-based position among accepted generated inputs, excluding examples.
+        case: usize,
+        /// Drawn answers, never values from real effects.
+        results: Arc<Mutex<Vec<EffectStub>>>,
+    },
+}
+
+impl VerificationEffects {
+    fn annotate(&self, verdict: Verdict) -> Verdict {
+        let Verdict::Rejected(mut rejection) = verdict else {
+            return verdict;
+        };
+        let (label, answers) = match self {
+            Self::Given(stubs) => ("given", crate::given::answers(stubs)),
+            Self::Generated { results, .. } => {
+                if !matches!(
+                    rejection.cause.code,
+                    Code::CheckFailed | Code::ExampleFailed | Code::OutputOutsideDomain
+                ) {
+                    return Verdict::Rejected(rejection);
+                }
+                let Ok(mut results) = results.lock() else {
+                    return Verdict::Internal(Diagnostic::internal_error());
+                };
+                results.sort_by_cached_key(|s| {
+                    (
+                        s.op.clone(),
+                        velme_builtins::effect::effect_call(&s.op, &s.args),
+                        display_value(&s.result),
+                    )
+                });
+                results.dedup();
+                ("generated", crate::given::answers(&results))
+            }
+        };
+        let Ok(rendered) = answers.and_then(|s| crate::given::render(&s)) else {
+            return Verdict::Internal(Diagnostic::internal_error());
+        };
+        if !rendered.is_empty() {
+            let help = if label == "generated" {
+                "\nAdd an example with `given:` or guard the check with `if`."
+            } else {
+                ""
+            };
+            let note = format!("{label}:\n{rendered}{help}");
+            rejection.line.push_str(&format!("\n{note}"));
+            rejection.verbose.push_str(&format!("\n{note}"));
+            for diagnostic in &mut rejection.diagnostics {
+                diagnostic.detail.get_or_insert_default().push_str(&format!("\n{note}"));
+            }
+        }
+        Verdict::Rejected(rejection)
+    }
+}
+
 /// Runs a whole candidate goal on one input, its already-accepted children included, through the scheduler that runs
 /// every goal (`compiler/22` R-SYNTH-14, D-98): `velme-runtime` implements it, so `velme-synth` never reaches the
 /// artifact store. The invocation it returns has not had its checks run.
 pub trait ChildRunner: Send + Sync {
     /// The invocation of `candidate` on `inputs`, or why it failed: a `VL06xx`, `VL0603` from the watchdog being one.
-    fn run(&self, candidate: &ValidIr, inputs: Vec<Value>) -> Result<Invocation, Vec<Diagnostic>>;
+    fn run(
+        &self,
+        candidate: &ValidIr,
+        inputs: Vec<Value>,
+        effects: &VerificationEffects,
+    ) -> Result<Invocation, Vec<Diagnostic>>;
 
     /// Walks each of the goal's `inputs` for membership on the goal's own budget, before its first provider request: a
     /// stop ends the goal with its own code and no billed call (`compiler/22` R-SYNTH-63, D-167). A non-member is no stop;
@@ -64,13 +136,18 @@ pub fn goal_inputs(
 ) -> Result<TestInputs, Diagnostic> {
     let checks = GoalChecks::new(program, goal, source)?;
     let examples: Vec<Vec<Value>> = checks.examples().iter().map(|e| e.args.clone()).collect();
-    test_inputs(program, goal, source, contract_key, &examples).map_err(|d| match program.goals.get(goal.0) {
-        Some(target) if d.code != Code::InternalError => d.with_note(format!(
-            "this happened while generating the inputs to check `{}` on",
-            target.name
-        )),
-        _ => d,
-    })
+    let mut generated =
+        test_inputs(program, goal, source, contract_key, &examples).map_err(|d| match program.goals.get(goal.0) {
+            Some(target) if d.code != Code::InternalError => d.with_note(format!(
+                "this happened while generating the inputs to check `{}` on",
+                target.name
+            )),
+            _ => d,
+        })?;
+    for (input, example) in generated.inputs.iter_mut().zip(checks.examples()) {
+        input.json = crate::given::identity(&input.json, &example.stubs)?;
+    }
+    Ok(generated)
 }
 
 /// Verifies `candidate` for `goal` of `program`, whose source is `source`, on `generated`, made by [`goal_inputs`]
@@ -90,23 +167,55 @@ pub fn verify(
         return Verdict::Internal(Diagnostic::internal_error());
     };
     let names: Vec<&str> = target.params.iter().map(|p| p.name.as_str()).collect();
+    let mut identities = Vec::new();
+    let Ok(key) = velme_ir::contract_key(program, goal) else {
+        return Verdict::Internal(Diagnostic::internal_error());
+    };
     let mut max_fuel = 0;
     for (i, input) in generated.inputs.iter().enumerate() {
-        let invocation = match runner.run(candidate, input.args.clone()) {
+        let effects = if let Some(example) = checks.examples().get(i) {
+            VerificationEffects::Given(example.stubs.clone())
+        } else {
+            VerificationEffects::Generated {
+                contract_key: key,
+                case: i - generated.examples,
+                results: Arc::default(),
+            }
+        };
+        identities.push(input.json.clone());
+        // Artifact identities include whole stubs; feedback carries them only through the bounded renderer.
+        let plain;
+        let input = if matches!(&effects, VerificationEffects::Given(stubs) if !stubs.is_empty()) {
+            let json = serde_json::from_str::<serde_json::Value>(&input.json)
+                .ok()
+                .and_then(|v| v.get("inputs").cloned())
+                .and_then(|v| velme_ir::to_canonical_string(&v).ok());
+            let Some(json) = json else {
+                return Verdict::Internal(Diagnostic::internal_error());
+            };
+            plain = TestInput {
+                json,
+                args: input.args.clone(),
+            };
+            &plain
+        } else {
+            input
+        };
+        let invocation = match runner.run(candidate, input.args.clone(), &effects) {
             Ok(invocation) => invocation,
-            Err(found) => return stopped(found, input, &names),
+            Err(found) => return effects.annotate(stopped(found, input, &names)),
         };
         if let Some(example) = checks.examples().get(i)
             && let Some(diagnostic) = checks.judge_example(example, &invocation)
         {
-            return Verdict::Rejected(wrap(
+            return effects.annotate(Verdict::Rejected(wrap(
                 Code::ExampleFailed,
                 example.given.clone(),
                 LogCause::Example(i + 1),
                 &diagnostic,
                 input,
                 &names,
-            ));
+            )));
         }
         let (checked, spent) = checks.run_measured(&invocation);
         max_fuel = max_fuel.max(spent.fuel);
@@ -121,13 +230,20 @@ pub fn verify(
                 {
                     let name = text(source, &failure);
                     let id = LogCause::Check(n + 1);
-                    return Verdict::Rejected(wrap(Code::CheckFailed, name, id, &failure, input, &names));
+                    return effects.annotate(Verdict::Rejected(wrap(
+                        Code::CheckFailed,
+                        name,
+                        id,
+                        &failure,
+                        input,
+                        &names,
+                    )));
                 }
             }
-            Err(stop) => return stopped(vec![stop.diagnostic], input, &names),
+            Err(stop) => return effects.annotate(stopped(vec![stop.diagnostic], input, &names)),
         }
     }
-    let Ok(input_set) = Fingerprint::of(&generated.inputs.iter().map(|i| i.json.as_str()).collect::<Vec<_>>()) else {
+    let Ok(input_set) = Fingerprint::of(&identities) else {
         return Verdict::Internal(Diagnostic::internal_error());
     };
     Verdict::Accepted(Verified {
@@ -158,7 +274,18 @@ fn stopped(found: Vec<Diagnostic>, input: &TestInput, names: &[&str]) -> Verdict
         return Verdict::Internal(first.clone());
     }
     let id = LogCause::Runtime(first.code);
-    Verdict::Rejected(wrap(first.code, String::new(), id, first, input, names))
+    let name = if first.code == Code::EffectNotGiven {
+        first.effect_call.as_deref().cloned().unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let mut rejection = wrap(first.code, name, id, first, input, names);
+    if first.code == Code::EffectNotGiven
+        && let (Some(help), Some(diagnostic)) = (&first.help, rejection.diagnostics.first_mut())
+    {
+        diagnostic.detail.get_or_insert_default().push_str(&format!("; {help}"));
+    }
+    Verdict::Rejected(rejection)
 }
 
 /// `name is value, …` for `input`, with what Velme computed (R-SYNTH-19).
@@ -180,6 +307,7 @@ fn given(input: &TestInput, names: &[&str]) -> String {
 fn wrap(code: Code, name: String, id: LogCause, inner: &Diagnostic, input: &TestInput, names: &[&str]) -> Rejection {
     let line = match code {
         Code::ExampleFailed => inner.message.clone(),
+        Code::EffectNotGiven => format!("{}: {}", code.as_str(), inner.message),
         Code::CheckFailed => format!("your check `{name}` fails when {}", given(input, names)),
         _ => format!("running it when {} failed: {}", given(input, names), inner.message),
     };
@@ -204,5 +332,133 @@ fn wrap(code: Code, name: String, id: LogCause, inner: &Diagnostic, input: &Test
             at: None,
             quote: Vec::new(),
         }],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p4o_r1_f1_missing_effect_causes_preserve_structured_calls() {
+        let cause = |call: &str, input: &str| {
+            let mut diagnostic = Diagnostic::new(
+                Code::EffectNotGiven,
+                Default::default(),
+                format!("`Parent` failed because `Read` failed: This example doesn't say what `{call}` gives."),
+            );
+            diagnostic.effect_call = Some(Box::new(call.to_owned()));
+            let input = TestInput {
+                json: input.to_owned(),
+                args: Vec::new(),
+            };
+            let Verdict::Rejected(rejection) = stopped(vec![diagnostic], &input, &[]) else {
+                panic!("a missing effect rejects the candidate");
+            };
+            rejection.cause
+        };
+        let call = "read_text(\"a`b\")";
+        let first = cause(call, "{\"n\":1}");
+        assert_eq!(first.name, call);
+        assert_eq!(first, cause(call, "{\"n\":2}"));
+        assert_ne!(first, cause("read_text(\"a`c\")", "{\"n\":1}"));
+    }
+
+    #[test]
+    fn p4o_r1_f2_only_missing_effect_feedback_includes_help() {
+        let input = TestInput {
+            json: "{}".into(),
+            args: vec![],
+        };
+        for code in [
+            Code::RunLimitExceeded,
+            Code::BudgetExceeded,
+            Code::EffectFailed,
+            Code::EffectNotGiven,
+        ] {
+            let diagnostic = Diagnostic::new(code, Default::default(), "stopped").with_help("unique help");
+            let Verdict::Rejected(rejection) = stopped(vec![diagnostic], &input, &[]) else {
+                panic!("rejected")
+            };
+            assert_eq!(
+                rejection.diagnostics[0].detail.as_deref(),
+                Some(if code == Code::EffectNotGiven {
+                    "input: {}; unique help"
+                } else {
+                    "input: {}"
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn p4o_r1_f3_generated_draws_only_annotate_value_rejections() {
+        let source = VerificationEffects::Generated {
+            contract_key: Fingerprint::of_bytes(b"test"),
+            case: 0,
+            results: Arc::new(Mutex::new(vec![EffectStub {
+                op: "now_ms".into(),
+                args: vec![],
+                result: Value::from(velme_builtins::Number::from(7_i64)),
+            }])),
+        };
+        let input = TestInput {
+            json: "{}".into(),
+            args: vec![],
+        };
+        for code in [
+            Code::CheckFailed,
+            Code::ExampleFailed,
+            Code::OutputOutsideDomain,
+            Code::RunLimitExceeded,
+            Code::BudgetExceeded,
+            Code::MemoryLimitExceeded,
+            Code::Timeout,
+        ] {
+            let diagnostic = Diagnostic::new(code, Default::default(), "stopped");
+            let annotated = source.annotate(stopped(vec![diagnostic.clone()], &input, &[]));
+            match annotated {
+                Verdict::Rejected(rejection) => {
+                    let value_rejection = matches!(
+                        code,
+                        Code::CheckFailed | Code::ExampleFailed | Code::OutputOutsideDomain
+                    );
+                    assert_eq!(rejection.line.contains("generated:"), value_rejection);
+                    assert_eq!(rejection.verbose.contains("generated:"), value_rejection);
+                    assert_eq!(
+                        rejection.diagnostics[0].detail.as_ref().unwrap().contains("generated:"),
+                        value_rejection
+                    );
+                }
+                Verdict::Watchdog(found) => assert_eq!(found, diagnostic),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn p4o_r1_f4_draws_are_sorted_and_deduplicated_when_reported() {
+        let answer = |name: &str| EffectStub {
+            op: "read_text".into(),
+            args: vec![Value::text(name)],
+            result: Value::Nothing,
+        };
+        let results = Arc::new(Mutex::new(vec![answer("b"), answer("a"), answer("b")]));
+        let source = VerificationEffects::Generated {
+            contract_key: Fingerprint::of_bytes(b"test"),
+            case: 0,
+            results: Arc::clone(&results),
+        };
+        let input = TestInput {
+            json: "{}".into(),
+            args: vec![],
+        };
+        let diagnostic = Diagnostic::new(Code::CheckFailed, Default::default(), "failed");
+        let Verdict::Rejected(rejection) = source.annotate(stopped(vec![diagnostic], &input, &[])) else {
+            panic!("rejected")
+        };
+        assert_eq!(*results.lock().unwrap(), vec![answer("a"), answer("b")]);
+        assert_eq!(rejection.line.matches("read_text(\"b\")").count(), 1);
+        assert!(rejection.line.find("read_text(\"a\")") < rejection.line.find("read_text(\"b\")"));
     }
 }

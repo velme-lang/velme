@@ -186,7 +186,7 @@ pub fn test_goal(
     let target = program.goals.get(goal.0).ok_or_else(internal)?;
     let locked = registry.get(goal).ok_or_else(internal)?;
     let runner = RegistryRunner {
-        program,
+        program: Arc::new(program.clone()),
         goal,
         source,
         registry,
@@ -198,7 +198,11 @@ pub fn test_goal(
     for example in &examples {
         // Each example is its own run, with its own wall-clock allowance (D-51).
         checks.watch(Some(Arc::new(Watchdog::start(options)).interrupt()));
-        let invocation = match runner.run(&locked.ir, example.args.clone()) {
+        let invocation = match runner.run(
+            &locked.ir,
+            example.args.clone(),
+            &velme_synth::VerificationEffects::Given(example.stubs.clone()),
+        ) {
             Ok(invocation) => invocation,
             Err(found) => {
                 failures.extend(found);
@@ -247,7 +251,7 @@ pub fn test_goal(
 /// Runs a goal from the artifacts of a registry, as verification needs it (`compiler/22` R-SYNTH-14): the candidate it is
 /// asked to run is the goal's own locked one.
 struct RegistryRunner<'a> {
-    program: &'a Program,
+    program: Arc<Program>,
     goal: GoalId,
     source: &'a str,
     registry: &'a Registry,
@@ -255,15 +259,14 @@ struct RegistryRunner<'a> {
 }
 
 impl ChildRunner for RegistryRunner<'_> {
-    fn run(&self, _candidate: &ValidIr, inputs: Vec<Value>) -> Result<Invocation, Vec<Diagnostic>> {
-        invoke_registry(
-            self.program,
-            self.goal,
-            self.source,
-            self.registry,
-            self.options,
-            inputs,
-        )
+    fn run(
+        &self,
+        _candidate: &ValidIr,
+        inputs: Vec<Value>,
+        effects: &velme_synth::VerificationEffects,
+    ) -> Result<Invocation, Vec<Diagnostic>> {
+        let options = crate::verification::options(&self.program, self.options, effects);
+        invoke_registry(&self.program, self.goal, self.source, self.registry, &options, inputs)
     }
 
     /// `velme test` bills nothing, so it has nothing to stop early for: a walk that stops in a run is reported with its

@@ -39,6 +39,11 @@ pub trait SynthBackend: Send + Sync {
         true
     }
 
+    /// Whether this provider accepts goals with effects.
+    fn effects(&self) -> bool {
+        true
+    }
+
     /// The provider that answers requests, for a backend whose identity is `identity`.
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError>;
 }
@@ -64,6 +69,11 @@ pub trait SynthProvider: Send + Sync {
     /// Whether a request may carry a composite's call forms, its `gates` (`compiler/22` R-SYNTH-61, D-190): an
     /// `external` backend only when its `describe` says `"call_forms": true`; every other provider takes them.
     fn call_forms(&self) -> bool {
+        true
+    }
+
+    /// Whether this provider accepts goals with effects.
+    fn effects(&self) -> bool {
         true
     }
 

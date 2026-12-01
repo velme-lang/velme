@@ -1,0 +1,7 @@
+# covers: given_block, given_stub
+goal FetchWeather(city: Text) -> Text?:
+    effects fetch
+    plan: "Read weather."
+    examples:
+        - FetchWeather("Paris") == "{\"t\": 21}" given:
+            fetch_text(city) == "{\"t\": 21}"

@@ -524,6 +524,7 @@ fn ac_synth_84_a_replay_refuses_call_forms_as_the_recording_did() {
         retry_history: None,
         reply_format: None,
         call_forms: None,
+        effects: None,
     };
     assert!(!legacy("external").call_forms());
     assert!(legacy("anthropic").call_forms());

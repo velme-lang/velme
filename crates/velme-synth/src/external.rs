@@ -156,6 +156,7 @@ pub struct External {
     /// `open` always follows `identify` (R-SYNTH-25); before it, the flag is `false`, which fails safe: a goal with
     /// call forms is refused, and nothing is sent that the backend may not take.
     call_forms: Arc<AtomicBool>,
+    effects: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for External {
@@ -174,6 +175,17 @@ fn failed(reason: &str, body: &str) -> ProviderError {
     }
 }
 
+fn describe_effects(offered: Option<&Value>, tail: &str) -> Result<bool, ProviderError> {
+    match offered {
+        None => Ok(false),
+        Some(Value::Bool(offered)) => Ok(*offered),
+        Some(_) => Err(failed(
+            "its `describe` reply's `effects` wasn't `true` or `false`",
+            tail,
+        )),
+    }
+}
+
 impl External {
     /// The backend for `config`.
     pub fn new(config: ExternalConfig) -> Self {
@@ -181,6 +193,7 @@ impl External {
             config,
             sleeper: Arc::new(StdSleeper),
             call_forms: Arc::default(),
+            effects: Arc::default(),
         }
     }
 
@@ -390,7 +403,10 @@ impl SynthBackend for External {
             }
         };
         // Read by `open`, which always follows this step; see the field.
+        let effects = describe_effects(doc.get("effects"), &tail)?;
+        // Read by `open`, which always follows this step; see the field.
         self.call_forms.store(call_forms, Ordering::Relaxed);
+        self.effects.store(effects, Ordering::Relaxed);
         let asked = self.config.reply_format;
         // A format the backend doesn't list is never sent: the format would then depend on the backend (D-156).
         if asked != ReplyFormat::IrJson && !offered.contains(&asked) {
@@ -413,11 +429,17 @@ impl SynthBackend for External {
         self.call_forms.load(Ordering::Relaxed)
     }
 
+    /// Whether this provider accepts goals with effects.
+    fn effects(&self) -> bool {
+        self.effects.load(Ordering::Relaxed)
+    }
+
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
         Ok(Box::new(ExternalProvider {
             backend: self.clone(),
             identity: identity.clone(),
             call_forms: self.call_forms.load(Ordering::Relaxed),
+            effects: self.effects.load(Ordering::Relaxed),
         }))
     }
 }
@@ -428,6 +450,7 @@ struct ExternalProvider {
     identity: Identity,
     /// Whether its `describe` said `"call_forms": true`.
     call_forms: bool,
+    effects: bool,
 }
 
 #[async_trait]
@@ -450,6 +473,11 @@ impl SynthProvider for ExternalProvider {
 
     fn call_forms(&self) -> bool {
         self.call_forms
+    }
+
+    /// Whether this provider accepts goals with effects.
+    fn effects(&self) -> bool {
+        self.effects
     }
 
     /// One `synthesize` request (R-SYNTH-26): one provider call; the transport tries inside it wait as every provider's do
@@ -523,6 +551,20 @@ mod tests {
     use super::{ExternalToken, TokenMalformed};
     use crate::url::localhost_addrs;
     use crate::url::{ExternalUrl, UrlError};
+
+    #[test]
+    fn describe_effects_requires_a_boolean_including_null() {
+        use serde_json::json;
+        assert!(!super::describe_effects(None, "").expect("absent"));
+        for flag in [true, false] {
+            assert_eq!(super::describe_effects(Some(&json!(flag)), "").expect("boolean"), flag);
+        }
+        for flag in [json!(null), json!(1), json!("true"), json!([]), json!({})] {
+            assert!(
+                matches!(super::describe_effects(Some(&flag), "tail"), Err(crate::ProviderError::BackendFailed {reason,body}) if reason.contains("effects") && body == "tail")
+            );
+        }
+    }
 
     /// Plain `http` only for this machine; every other host needs `https`; userinfo, other schemes, queries and junk are
     /// refused before any contact (R-SYNTH-29, D-101).

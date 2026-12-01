@@ -200,6 +200,7 @@ pub fn build(input: &BuildInput<'_>, first_contact: &mut dyn FnMut()) -> BuildRe
 /// The state of one build.
 struct Build<'a> {
     input: &'a BuildInput<'a>,
+    verification_program: Arc<Program>,
     /// The input's run options on the interpreter: verification, the `--locked` one too, never runs on WASM
     /// (`runtime/31` R-SBX-17).
     verification: Options,
@@ -225,6 +226,7 @@ impl<'a> Build<'a> {
     fn new(input: &'a BuildInput<'a>, lock: Lock) -> Self {
         Build {
             input,
+            verification_program: Arc::new(input.program.clone()),
             verification: Options {
                 backend: Backend::Interp,
                 ..input.run.clone()
@@ -897,7 +899,12 @@ struct Runner<'b, 'a> {
 }
 
 impl ChildRunner for Runner<'_, '_> {
-    fn run(&self, candidate: &ValidIr, inputs: Vec<Value>) -> Result<Invocation, Vec<Diagnostic>> {
+    fn run(
+        &self,
+        candidate: &ValidIr,
+        inputs: Vec<Value>,
+        effects: &velme_synth::VerificationEffects,
+    ) -> Result<Invocation, Vec<Diagnostic>> {
         let input = self.build.input;
         let stand_in =
             manifest(input.program, self.goal, candidate, Fingerprint::of_bytes(b"candidate")).map_err(|d| vec![d])?;
@@ -911,8 +918,8 @@ impl ChildRunner for Runner<'_, '_> {
             },
         );
         let registry = Registry::of(goals);
-        let options = &self.build.verification;
-        invoke_registry(input.program, self.goal, input.source, &registry, options, inputs)
+        let options = crate::verification::options(&self.build.verification_program, &self.build.verification, effects);
+        invoke_registry(input.program, self.goal, input.source, &registry, &options, inputs)
     }
 
     fn admit(&self, inputs: &[TestInput]) -> Result<(), Diagnostic> {
@@ -933,7 +940,21 @@ impl ChildRunner for Runner<'_, '_> {
                 Err((param, refused)) => refused.input_diagnostic(target, param),
                 Ok(_) => continue,
             };
-            return Err(refusal.with_note(format!("input: {}", test.json)));
+            let plain = target
+                .params
+                .iter()
+                .zip(&test.args)
+                .map(|(param, value)| {
+                    let value = velme_ir::encode_value(value)
+                        .ok()
+                        .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+                        .ok_or_else(Diagnostic::internal_error)?;
+                    Ok((param.name.clone(), value))
+                })
+                .collect::<Result<serde_json::Map<_, _>, Diagnostic>>()?;
+            let plain = velme_ir::to_canonical_string(&serde_json::Value::Object(plain))
+                .map_err(|_| Diagnostic::internal_error())?;
+            return Err(refusal.with_note(format!("input: {plain}")));
         }
         Ok(())
     }
@@ -1036,5 +1057,34 @@ mod tests {
         assert_eq!(d.code, Code::InternalError, "{d:?}");
         assert!(d.notes.iter().any(|n| n.contains("is outside `Age`")), "{d:?}");
         assert!(d.notes.contains(&"input: {\"n\":5}".to_owned()), "{d:?}");
+    }
+
+    #[test]
+    fn p4o_r1_f6_admit_refusal_only_prints_plain_inputs() {
+        let source = "type Age = Number where value >= 18\n\ngoal Keep(n: Age) -> Number:\n    effects read\n    plan: \"Keep n.\"\n";
+        let program = program(source);
+        let goal = goal_id(&program, "Keep");
+        let input = BuildInput {
+            program: &program,
+            source,
+            project: Path::new("unused"),
+            file: "keep.velme",
+            mode: Mode::Build,
+            backend: None,
+            options: SynthOptions::default(),
+            run: Options::default(),
+        };
+        let build = Build::new(&input, Lock::new("velme/0.3"));
+        let runner = Runner { build: &build, goal };
+        let stubs = (0..300)
+            .map(|i| serde_json::json!({"op":"read_text","args":[i.to_string()],"result":"private stub ".repeat(1024)}))
+            .collect::<Vec<_>>();
+        let test = TestInput {
+            json: serde_json::json!({"given":stubs,"inputs":{"n":5}}).to_string(),
+            args: vec![Value::Number(Number::from(5_i64))],
+        };
+        let diagnostic = runner.admit(&[test]).expect_err("non-member");
+        assert!(diagnostic.notes.contains(&"input: {\"n\":5}".to_owned()));
+        assert!(!format!("{diagnostic:?}").contains("private stub"));
     }
 }

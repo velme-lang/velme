@@ -47,6 +47,46 @@ fn key() -> Fingerprint {
     Fingerprint::of_bytes(b"Rank")
 }
 
+struct EffectBackend(bool);
+
+#[async_trait::async_trait]
+impl SynthBackend for EffectBackend {
+    async fn identify(&self) -> Result<velme_synth::Identity, ProviderError> {
+        let mut identity = Scripted::replies([] as [&str; 0]).identify().await?;
+        identity.provider = "external".to_owned();
+        identity.input_version = velme_synth::REQUEST_VERSION.to_owned();
+        Ok(identity)
+    }
+
+    fn effects(&self) -> bool {
+        self.0
+    }
+
+    fn open(&self, identity: &velme_synth::Identity) -> Result<Box<dyn velme_synth::SynthProvider>, ProviderError> {
+        Scripted::replies([] as [&str; 0]).open(identity)
+    }
+}
+
+#[test]
+fn recording_preserves_both_external_effects_flags() {
+    for effects in [false, true] {
+        let dir = dir(&format!("effects-{effects}"));
+        let options = SynthOptions {
+            reply_format: ReplyFormat::IrJson,
+            ..SynthOptions::default()
+        };
+        let recorder = Recorder::new(Box::new(EffectBackend(effects)), &dir).with_options(&options);
+        block_on(recorder.identify()).expect("record identity");
+        let recorded = read_replay_identity(&dir).expect("read identity").expect("an identity");
+        assert_eq!(recorded.effects, Some(effects));
+        assert_eq!(recorded.call_forms, Some(true));
+        let replay = Replay::new(&dir);
+        let identity = block_on(replay.identify()).expect("replay identity");
+        assert_eq!(replay.effects(), effects);
+        assert_eq!(replay.open(&identity).expect("replay provider").effects(), effects);
+    }
+}
+
 fn exchanges(dir: &Path) -> Vec<Exchange> {
     from_json_str(&fs::read_to_string(fixture_path(dir, key())).expect("a fixture")).expect("exchanges")
 }

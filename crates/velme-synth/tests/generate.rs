@@ -160,3 +160,18 @@ fn ac_synth_06_generated_inputs_are_byte_identical_across_runs() {
     );
     assert_eq!(a.inputs.len(), 64);
 }
+
+/// E1 pins D-203's seed bytes and the shared frozen SplitMix64 stream next to V1-V3.
+#[test]
+fn verification_effect_seed_golden_vector() {
+    use serde_json::json;
+    use velme_synth::{Stream, verification_seed};
+    let key = "b3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262";
+    let op = verification_seed(&json!({"args":["x"],"case":0,"contract_key":key,"op":"read_text"})).expect("seed");
+    let run = verification_seed(&json!({"case":0,"contract_key":key})).expect("seed") & ((1 << 53) - 1);
+    let mut stream = Stream::new(op);
+    assert_eq!(
+        (op, run, stream.below(4_102_444_800_001), stream.below(16)),
+        (14647412506361276524, 1375361261932710, 3897956077843, 11)
+    );
+}

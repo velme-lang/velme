@@ -19,6 +19,7 @@ mod scope;
 mod store;
 mod synth_log;
 mod trace;
+mod verification;
 
 pub use artifact::{ARTIFACT_FORMAT, Artifact, ArtifactFormat, Child, Kind, Manifest, Verification};
 pub use backend::{Backend, MAX_WASM_RUNS, Unrun, Wasm, eval_leaf, eval_leaf_after};

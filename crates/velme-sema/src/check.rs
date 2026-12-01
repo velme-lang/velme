@@ -1064,8 +1064,94 @@ impl<'f, 'a> Body<'f, 'a> {
         Some(Example {
             args,
             expected,
+            given: self.given(&example.given),
             span: example.span,
         })
+    }
+
+    fn given(&mut self, stubs: &'a [ast::GivenStub]) -> Vec<crate::hir::GivenStub> {
+        let mut out: Vec<crate::hir::GivenStub> = Vec::new();
+        for stub in stubs {
+            let name = &stub.op.name;
+            let Some(op) = velme_builtins::EFFECT_OPERATIONS.iter().find(|op| op.name == name) else {
+                let operations = velme_builtins::EFFECT_OPERATIONS
+                    .iter()
+                    .map(|op| op.name)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.diags.push(Diagnostic::new(
+                    Code::InvalidEffects,
+                    stub.op.span,
+                    format!("`{name}` isn't an effect operation. Operations are: {operations}."),
+                ));
+                continue;
+            };
+            if stub.args.len() != op.signature.params.len() {
+                self.diags
+                    .push(arity(name, op.signature.params.len(), stub.args.len(), stub.span));
+                continue;
+            }
+            if !self.goal.effects.iter().any(|e| e == op.capability) {
+                self.diags.push(Diagnostic::new(
+                    Code::InvalidEffects,
+                    stub.op.span,
+                    format!(
+                        "This example gives `{name}`, but `{}` doesn't use `{}`.",
+                        self.goal.name, op.capability
+                    ),
+                ));
+                continue;
+            }
+            let before = self.diags.len();
+            let args: Vec<_> = stub
+                .args
+                .iter()
+                .zip(op.signature.params)
+                .map(|(arg, ty)| self.assigned(arg, &Vars::default().instantiate(ty).unwrap_or(Type::Error)))
+                .collect();
+            let ty = match op.signature.output {
+                velme_builtins::Shape::Record(name) => self
+                    .file
+                    .types
+                    .iter()
+                    .position(|r| r.name == name)
+                    .map(|i| Type::Record(TypeId(i)))
+                    .unwrap_or(Type::Error),
+                ref ty => Vars::default().instantiate(ty).unwrap_or(Type::Error),
+            };
+            let result = self.assigned(&stub.result, &ty);
+            if self.diags.len() != before {
+                continue;
+            }
+            // Catalog arguments are Text (or absent), so equality is their decoded literal text (R-GOAL-31).
+            let key = |args: &[Expr]| {
+                args.iter()
+                    .filter_map(|e| match &e.kind {
+                        ExprKind::Text { value } => Some(value.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\0")
+            };
+            if let Some(first) = out.iter().find(|s| s.op == *name && key(&s.args) == key(&args)) {
+                let line = velme_diagnostics::render::LineIndex::new(self.file.text)
+                    .locate(first.span)
+                    .line;
+                self.diags.push(Diagnostic::new(
+                    Code::DuplicateDeclaration,
+                    stub.span,
+                    format!("`{name}` is already given on line {line}."),
+                ));
+                continue;
+            }
+            out.push(crate::hir::GivenStub {
+                op: name.clone(),
+                args,
+                result,
+                span: stub.span,
+            });
+        }
+        out
     }
 
     /// `value` checked against `ty`, which it must be assignable to (R-TYP-20).

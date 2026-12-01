@@ -420,7 +420,23 @@ pub struct Example {
     pub args: Vec<Literal>,
     /// The expected output.
     pub expected: Literal,
+    /// Effect results supplied for this example (R-SYN-28).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<GivenStub>,
     /// The whole line after `-`.
+    pub span: Span,
+}
+
+/// One `given_stub`: an operation applied to literals and its result (R-SYN-28).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GivenStub {
+    /// The effect operation.
+    pub op: Ident,
+    /// Literal arguments.
+    pub args: Vec<Literal>,
+    /// Literal result.
+    pub result: Literal,
+    /// The stub line.
     pub span: Span,
 }
 

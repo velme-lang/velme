@@ -206,7 +206,9 @@ example input.
 **R-GOAL-31** An example's effect results are stated by its `given:` stubs (`language/10` R-SYN-28, D-178); build and
 test never perform an effect ([22-spellbook-synthesis](../compiler/22-spellbook-synthesis.md) R-SYNTH-72–74). Each
 stub `op(literals) == literal` is typed against the operation catalog (`language/14` §6, `VL0204`); a `fetch` stub's
-literal is an `HttpResponse` record. A stub naming an effect outside the goal's subtree is `VL0310`. Stubs answer by
+literal is an `HttpResponse` record. Stubs are taken verbatim (D-203). A name not in the operation catalog is
+VL0310, wrong arity VL0302; check name, arity, capability (VL0310), types (VL0204), then duplicates (VL0203).
+A stub naming an effect outside the goal's subtree is `VL0310`. Stubs answer by
 (operation, arguments) for the whole run tree of that example; a second stub for the same operation and arguments is
 `VL0203` ("already given on line N"). An effect the example performs with no stub is
 `VL0505 EffectNotGiven`, quoting the exact call so it can be copied; the rule is strict for `now_ms` and `fresh_seed`

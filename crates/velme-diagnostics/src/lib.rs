@@ -86,6 +86,7 @@ codes! {
     ExampleFailed = "VL0502", Error;
     VerificationFailed = "VL0503", Error;
     OutputOutsideDomain = "VL0504", Error;
+    EffectNotGiven = "VL0505", Error;
     BudgetExceeded = "VL0601", Error;
     ArithmeticError = "VL0602", Error;
     Timeout = "VL0603", Error;
@@ -175,12 +176,14 @@ pub struct Diagnostic {
     pub message: String,
     /// The primary span.
     pub span: Span,
-    /// Secondary spans.
-    pub labels: Vec<Label>,
+    /// Secondary spans, boxed to keep diagnostics small enough to return in a `Result`.
+    pub labels: Box<[Label]>,
     /// Extra detail; jargon goes here, not in `message` (R-CMP-14).
     pub notes: Vec<String>,
     /// A suggested fix.
     pub help: Option<Box<str>>,
+    /// Structured missing-effect call, preserved when invocation messages are chained.
+    pub effect_call: Option<Box<String>>,
     /// The file this diagnostic is about when it has no place in the source file being compiled, such as `velme.toml` or
     /// `velme.lock` (D-111); `None` when it is about that source file. Boxed so a `Diagnostic` stays small enough to return
     /// in a `Result`.
@@ -195,9 +198,10 @@ impl Diagnostic {
             severity: code.severity(),
             message: message.into(),
             span,
-            labels: Vec::new(),
+            labels: Box::default(),
             notes: Vec::new(),
             help: None,
+            effect_call: None,
             file: None,
         }
     }
@@ -227,10 +231,12 @@ impl Diagnostic {
 
     /// Adds a secondary label.
     pub fn with_label(mut self, span: Span, text: impl Into<String>) -> Self {
-        self.labels.push(Label {
+        let mut labels = self.labels.into_vec();
+        labels.push(Label {
             span,
             text: text.into(),
         });
+        self.labels = labels.into_boxed_slice();
         self
     }
 
