@@ -1,0 +1,56 @@
+# A crate-local config replaces the workspace config; keep its test allowances.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+
+# AC-CMP-10: only EffectHandler performs effects; cache.rs owns the checked disk-cache exception.
+disallowed-types = [
+    { path = "std::net::TcpListener", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::net::TcpStream", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::net::UdpSocket", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::net::Incoming", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::process::Command", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::process::Child", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::File", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::OpenOptions", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::DirBuilder", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::ReadDir", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+]
+disallowed-methods = [
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::var", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::var_os", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::vars", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::vars_os", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::args", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::args_os", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::current_dir", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::current_exe", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::temp_dir", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::home_dir", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::set_var", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::remove_var", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::env::set_current_dir", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::process::id", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::process::exit", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::process::abort", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::read", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::read_to_string", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::write", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::read_dir", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::create_dir", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::create_dir_all", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::remove_file", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::remove_dir", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::remove_dir_all", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::rename", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::copy", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::hard_link", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::soft_link", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::read_link", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::canonicalize", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::metadata", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::symlink_metadata", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+    { path = "std::fs::set_permissions", reason = "AC-CMP-10: effects go through EffectHandler; disk I/O belongs in cache.rs" },
+]

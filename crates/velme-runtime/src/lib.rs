@@ -6,6 +6,8 @@ mod backend;
 mod build;
 mod clock;
 mod config;
+#[cfg(all(test, feature = "fetch"))]
+mod effect_stack_tests;
 mod effects;
 mod explain;
 mod input;

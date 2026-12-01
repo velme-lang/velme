@@ -4,7 +4,10 @@
 //! or at the figures it spent. The corpus is the golden IR, the examples and the goals of [`crate::generate`].
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
+use velme_builtins::execution::{Error, Failure};
 
 use velme_builtins::Value;
 use velme_builtins::execution::{Interrupt, Limits, Spent};
@@ -83,8 +86,7 @@ pub fn corpus() -> Vec<Leaf> {
         let document = read(&path);
         let parsed: Goal = from_json_str(&document).expect("an IR document");
         let id = goal_id(&golden, &parsed.goal);
-        // Effects run on neither backend yet (P4l–P4p): the `effect` golden runs in the interpreter's unit test.
-        if !calls(&golden, id).expect("a checked goal").is_empty() || !parsed.effects.is_empty() {
+        if !calls(&golden, id).expect("a checked goal").is_empty() {
             continue;
         }
         let file = path.file_name().and_then(|n| n.to_str()).expect("a file name");
@@ -151,9 +153,44 @@ pub fn compare(
     limits: Limits,
 ) -> Result<Outcome, String> {
     let target = &program.goals[goal.0];
-    let on = |backend: &Backend| eval_leaf(backend, target, ir, inputs.to_vec(), limits, None);
-    let interpreted = on(&Backend::Interp);
-    let compiled = on(&Backend::Wasm(Arc::clone(wasm)));
+    let interpreted_handler = Arc::new(RecordingEffects::default());
+    let compiled_handler = Arc::new(RecordingEffects::default());
+    let path = vec![InvocationStep::Binding("leaf".into()), InvocationStep::Index(3)];
+    let (interpreted, compiled) = if ir.goal().effects.is_empty() {
+        let on = |backend: &Backend| eval_leaf(backend, target, ir, inputs.to_vec(), limits, None);
+        (on(&Backend::Interp), on(&Backend::Wasm(Arc::clone(wasm))))
+    } else {
+        let (value, spent) = velme_interp::run_measured_with_effects(
+            ir,
+            inputs.to_vec(),
+            Vec::new(),
+            velme_interp::Budget::new(limits),
+            Some(&*interpreted_handler),
+            &path,
+        );
+        let interpreted = (value.map_err(|f| f.diagnostic(&target.name, target.span)), spent);
+        let run = wasm
+            .run_with_effects(
+                ir,
+                inputs,
+                limits,
+                &Interrupt::new(|| false),
+                (Some(compiled_handler.clone()), path.clone()),
+            )
+            .map_err(|e| format!("wasm didn't run it: {e:?}"))?;
+        let compiled = (
+            run.result.map_err(|f| f.diagnostic(&target.name, target.span)),
+            run.spent,
+        );
+        (interpreted, compiled)
+    };
+    if interpreted_handler.log() != compiled_handler.log() {
+        return Err(format!(
+            "effect logs differ: {:?} vs {:?}",
+            interpreted_handler.log(),
+            compiled_handler.log()
+        ));
+    }
     let shown = |(result, spent): &Outcome| {
         let result = match result {
             Ok(value) => encode_value(value).unwrap_or_else(|_| format!("{value:?}")),
@@ -165,7 +202,13 @@ pub fn compare(
         return Err(format!("interp: {}\n  wasm: {}", shown(&interpreted), shown(&compiled)));
     }
     let run = wasm
-        .run(ir, inputs, limits, &Interrupt::new(|| false))
+        .run_with_effects(
+            ir,
+            inputs,
+            limits,
+            &Interrupt::new(|| false),
+            (Some(Arc::new(RecordingEffects::default())), path),
+        )
         .map_err(|unrun| format!("wasm didn't run it: {unrun:?}"))?;
     if run.backstop.is_some() || !run.wasmtime_fuel.within_a_quarter() {
         return Err(format!("the backstops: {:?}, {:?}", run.backstop, run.wasmtime_fuel));
@@ -247,4 +290,121 @@ pub fn validated<'a>(
                 velme_ir::validate(text, &request).ok()
             })
     })
+}
+
+/// A deterministic effect call, including the outcome before backend result charging.
+pub type EffectCall = (Vec<InvocationStep>, u64, String, Vec<Value>, Result<Value, Failure>);
+
+/// Offline differential source keyed on ordinal, operation and canonical arguments (D-204).
+#[derive(Debug, Default)]
+pub struct RecordingEffects {
+    calls: Mutex<Vec<EffectCall>>,
+}
+
+impl RecordingEffects {
+    /// The calls in evaluation order, including failures.
+    pub fn log(&self) -> Vec<EffectCall> {
+        self.calls.lock().expect("effect log").clone()
+    }
+}
+
+impl EffectHandler for RecordingEffects {
+    fn perform_with_stop(
+        &self,
+        path: &[InvocationStep],
+        ordinal: u64,
+        op: &str,
+        args: &[Value],
+        _: &StopCheck<'_>,
+    ) -> EffectOutcome {
+        let key = format!("{ordinal}:{op}:{args:?}");
+        let selector = args
+            .first()
+            .and_then(|v| {
+                if let Value::Text(s) = v {
+                    s.strip_prefix("case:")?.parse::<u8>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        let text = || Value::text(if selector == 5 { "" } else { &key });
+        let result = match selector {
+            1 => Err(Error::effect_failed(op, &key, "injected transport failure", None).into()),
+            2 => Err(Error::out_of_scope(op, &key, "injected floor refusal", None).into()),
+            3 => Err(Error::RunStopped.into()),
+            6 => Err(Error::EffectLimitExceeded {
+                cap_ms: 1,
+                ceiling: "1ms".into(),
+            }
+            .into()),
+            7 => Err(Error::EffectUnavailable { operation: op.into() }.into()),
+            4 if matches!(op, "read_text" | "fetch_text") => Ok(Value::Nothing),
+            _ => Ok(match op {
+                "now_ms" | "fresh_seed" => Value::Number(ordinal.saturating_add(7).into()),
+                "list_files" if selector == 5 => Value::list(vec![Value::text("x"); 8192]),
+                "list_files" => Value::list(vec![text(), Value::text("héllo")]),
+                "fetch" => Value::record(
+                    "HttpResponse",
+                    vec![
+                        ("status".into(), Value::Number(200_i64.into())),
+                        (
+                            "headers".into(),
+                            Value::list(vec![Value::record(
+                                "HttpHeader",
+                                vec![("name".into(), Value::text("x-test")), ("value".into(), text())],
+                            )]),
+                        ),
+                        (
+                            "body".into(),
+                            if selector == 5 {
+                                Value::text(&"x".repeat(65536))
+                            } else {
+                                text()
+                            },
+                        ),
+                    ],
+                ),
+                _ if selector == 5 => Value::text(&"x".repeat(65536)),
+                _ => text(),
+            }),
+        };
+        self.calls
+            .lock()
+            .expect("effect log")
+            .push((path.to_vec(), ordinal, op.into(), args.to_vec(), result.clone()));
+        EffectOutcome { result, retries: 0 }
+    }
+}
+
+/// A shared WASM backend for differential tests in crates below the runtime.
+pub fn effect_backend() -> Arc<Wasm> {
+    Arc::new(Wasm::new(None))
+}
+
+/// Production floor checks without giving a backend crate a dependency on the runtime.
+pub fn real_effect_handler() -> Arc<dyn velme_builtins::effect::EffectHandler> {
+    Arc::new(velme_runtime::RealEffectHandler::new(
+        Arc::new(velme_runtime::Grants::new(
+            velme_runtime::EffectConfig::default(),
+            ".".into(),
+        )),
+        0,
+        0,
+    ))
+}
+
+/// Interpreter-side effect metering for ABI boundary tests in the WASM crate.
+pub fn interpreted_effects(
+    ir: &ValidIr,
+    handler: &dyn velme_builtins::effect::EffectHandler,
+) -> (Result<Value, velme_builtins::execution::Failure>, Spent) {
+    velme_interp::run_measured_with_effects(
+        ir,
+        Vec::new(),
+        Vec::new(),
+        velme_interp::Budget::new(Limits::SYSTEM),
+        Some(handler),
+        &[],
+    )
 }

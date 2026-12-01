@@ -474,10 +474,23 @@ impl<'a> Typer<'a> {
                 let function = self.functions.iter().find(|(name, ..)| name == func);
                 function.map(|(_, _, output)| output.clone()).ok_or_else(untyped)?
             }
-            Node::Effect { .. } => {
-                return Err(EmitError::Declined(
-                    "effect operations are not yet supported by the WASM backend",
-                ));
+            Node::Effect { op, args } => {
+                for arg in args {
+                    self.node(arg)?;
+                }
+                let import = crate::abi::Import::ALL
+                    .into_iter()
+                    .find(|import| import.operation().is_some_and(|operation| operation.name == op))
+                    .ok_or_else(untyped)?;
+                match import {
+                    crate::abi::Import::EffectNowMs | crate::abi::Import::EffectFreshSeed => Ty::Number,
+                    crate::abi::Import::EffectReadText | crate::abi::Import::EffectFetchText => Ty::Text.optional(),
+                    crate::abi::Import::EffectListFiles => Ty::List(Box::new(Ty::Text)),
+                    crate::abi::Import::EffectFetch => self.types.resolve(&Type::Record {
+                        name: velme_builtins::HTTP_RESPONSE.to_owned(),
+                    })?,
+                    _ => return Err(untyped()),
+                }
             }
             Node::Call(_) => return Err(untyped()),
         })

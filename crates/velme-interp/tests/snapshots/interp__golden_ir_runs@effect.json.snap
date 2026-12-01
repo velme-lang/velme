@@ -1,0 +1,6 @@
+---
+source: crates/velme-interp/tests/interp.rs
+expression: out
+input_file: tests/golden/ir/accept/effect.json
+---
+{} -> 7 (fuel 1, memory 0)

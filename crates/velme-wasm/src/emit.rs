@@ -554,11 +554,70 @@ impl<'ir> Emitter<'ir> {
             Node::Builtin { name, args } => self.builtin(name, args),
             Node::LetFn { fns, body } => self.letfn(fns, body),
             Node::Apply { func, args } => self.apply(func, args),
-            Node::Effect { .. } => Err(EmitError::Declined(
-                "effect operations are not yet supported by the WASM backend",
-            )),
+            Node::Effect { op, args } => self.effect(node, op, args),
             Node::Call(_) => Err(internal()),
         }
+    }
+
+    /// Effect arguments use the active frame's marshalling slot; results have already paid their logical charge.
+    fn effect(&mut self, node: &Node, op: &str, args: &'ir [Node]) -> Result<(), EmitError> {
+        let import = Import::ALL
+            .into_iter()
+            .find(|i| i.operation().is_some_and(|o| o.name == op))
+            .ok_or_else(internal)?;
+        for arg in args {
+            self.expr(arg)?;
+            let vals = self.pop(&Ty::Text);
+            let slot = self.f.local(V::I32);
+            self.f.ops([
+                I::I32Const(0),
+                I::I32Load(mem(BASE_TOP, 2)),
+                int(FRAME_MARSHAL),
+                I::I32Add,
+                I::LocalSet(slot),
+            ]);
+            self.store(&Ty::Text, slot, 0, &vals, true)?;
+            self.f.op(I::LocalGet(slot));
+            self.f.release(&vals);
+            self.f.release(&[slot]);
+        }
+        self.import(import);
+        let ty = self.typing.of(node)?.clone();
+        if ty == Ty::Number {
+            return Ok(());
+        }
+        let size = self.f.local(V::I32);
+        let dst = self.f.local(V::I32);
+        self.f.op(I::LocalSet(size));
+        let optional = matches!(ty, Ty::Optional(_));
+        let inner = if let Ty::Optional(of) = &ty { &**of } else { &ty };
+        let result: Vec<_> = self.types.flat(&ty).iter().map(|v| self.f.local(*v)).collect();
+        if optional {
+            self.zeros(&ty);
+            for local in result.iter().rev() {
+                self.f.op(I::LocalSet(*local));
+            }
+            self.f.ops([I::LocalGet(size), I::I32Const(-1), I::I32Ne, I::If(Empty)]);
+        }
+        self.f.ops([I::LocalGet(size), I::I64ExtendI32U]);
+        self.call(Rt::Bump);
+        self.f.ops([I::LocalTee(dst), I::LocalGet(size)]);
+        self.import(Import::EffectTake);
+        self.f.op(I::Drop);
+        if optional {
+            self.f.op(I::I32Const(1));
+        }
+        self.load(inner, dst, 0, true)?;
+        for local in result.iter().rev() {
+            self.f.op(I::LocalSet(*local));
+        }
+        if optional {
+            self.f.op(I::End);
+        }
+        self.f.get(&result);
+        self.f.release(&result);
+        self.f.release(&[size, dst]);
+        Ok(())
     }
 
     /// `Node::Literal`: decoded once, by the validator (D-83), and placed in the data segment; evaluating it

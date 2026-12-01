@@ -231,7 +231,7 @@ fn review_f1_parallel_for_stop_prevents_an_inflight_fetch_retry() {
     let mut config = EffectConfig::default();
     config.fetch.push(format!("127.0.0.1:{port}"));
     let handler =
-        RealEffectHandler::new(Arc::new(Grants::new(config, dir)), 0, 0).with_fetch_clock(Arc::new(ReviewF1Clock));
+        RealEffectHandler::for_run(Arc::new(Grants::new(config, dir)), 0, 0).with_fetch_clock(Arc::new(ReviewF1Clock));
     let mut options = Options {
         effects: Arc::new(handler),
         test_delay_mid: 500,
@@ -253,4 +253,66 @@ fn review_f1_parallel_for_stop_prevents_an_inflight_fetch_retry() {
     done.store(true, Ordering::SeqCst);
     assert_eq!(run.result().expect_err("fetch_max_ops")[0].code.as_str(), "VL0611");
     assert_eq!(server.join().expect("server"), 1, "stopped fetch sent another request");
+}
+
+/// AC-SBX-20: the WASM import reaches Metered, whose pause excludes an advancing effect clock.
+#[test]
+fn ac_sbx_20_wasm_wait_pauses_the_watchdog_through_metered() {
+    use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
+    #[derive(Debug)]
+    struct Advancing(Arc<AtomicU64>);
+    impl crate::Clock for Advancing {
+        fn now(&self) -> Duration {
+            Duration::from_millis(self.0.load(Ordering::SeqCst))
+        }
+    }
+    impl EffectHandler for Advancing {
+        fn perform_with_stop(
+            &self,
+            _: &[InvocationStep],
+            _: u64,
+            _: &str,
+            _: &[Value],
+            stopped: &StopCheck<'_>,
+        ) -> EffectOutcome {
+            self.0.fetch_add(60_000, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(25));
+            assert!(!stopped());
+            EffectOutcome {
+                result: Ok(Value::text("answer")),
+                retries: 0,
+            }
+        }
+    }
+    // P4p R1 finding 4: concurrent tests must not share scratch files; TempDir also cleans up on failure.
+    let parent = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+    std::fs::create_dir_all(&parent).expect("scratch parent");
+    let scratch = tempfile::Builder::new()
+        .prefix("p4p-watchdog-")
+        .tempdir_in(parent)
+        .expect("scratch directory");
+    let dir = scratch.path().to_path_buf();
+    let p = program(SOURCE);
+    let id = goal_id(&p, "Read");
+    let calls = calls(&p, id).expect("calls");
+    let ir = json!({"effects":["read"],"ir_version":IR_VERSION,"builtins_version":BUILTINS_VERSION,
+        "goal":"Read","types":{},"domains":{},"inputs":[["n",number()]],"output":{"t":"Optional","of":{"t":"Text"}},"calls":calls,
+        "body":{"kind":"effect","op":"read_text","args":[{"kind":"literal","type":{"t":"Text"},"value":"a"}]}});
+    install(&dir, FILE, &p, &ir.to_string());
+    let lock = Lock::read(&dir).expect("lock").expect("lock");
+    let registry = Registry::load(&p, id, FILE, &lock, &Store::new(&dir)).expect("registry");
+    let wasm = Arc::new(crate::Wasm::new(None));
+    for backend in [Backend::Interp, Backend::Wasm(wasm.clone())] {
+        let time = Arc::new(AtomicU64::new(0));
+        let options = Options {
+            backend,
+            effects: Arc::new(Advancing(time.clone())),
+            clock: Arc::new(Advancing(time)),
+            max_wall_clock: Duration::from_millis(1),
+            ..Options::default()
+        };
+        let run = run_goal(&p, id, SOURCE, &registry, vec![Value::Number(1_i64.into())], options);
+        assert_eq!(run.result().expect("waiting is excluded"), Value::text("answer"));
+    }
+    assert!(wasm.cache_counts().1 > 0);
 }

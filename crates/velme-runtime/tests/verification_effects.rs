@@ -295,20 +295,18 @@ fn missing_given_obeys_stop_on_repeat_false_and_fetch_help_is_typed() {
 }
 
 #[test]
-fn effectful_test_declines_wasm_and_auto_falls_back() {
+fn effectful_test_runs_stubs_on_each_backend() {
     use velme_runtime::{Backend, Wasm};
     let source = "goal Stamp() -> Number:\n    effects clock\n    plan: \"Clock.\"\n    examples:\n        - Stamp() == 7 given:\n            now_ms() == 7\n";
     let dir = directory().expect("directory");
     let provider = script(vec![effect("now_ms", vec![])]);
     passed(&build_at(dir.path(), source, Some(&provider), options()));
     let wasm = Arc::new(Wasm::new(None));
-    let mut run = options();
-    run.backend = Backend::Wasm(Arc::clone(&wasm));
-    let errors = test_at(dir.path(), source, "Stamp", &run).expect_err("WASM declines effects until P4p");
-    assert!(
-        errors.iter().any(|error| error.code == Code::InternalError),
-        "{errors:#?}"
-    );
-    run.backend = Backend::Auto(wasm);
-    assert!(test_at(dir.path(), source, "Stamp", &run).is_ok());
+    for backend in [Backend::Interp, Backend::Wasm(Arc::clone(&wasm)), Backend::Auto(wasm)] {
+        let mut run = options();
+        run.backend = backend;
+        let tested = test_at(dir.path(), source, "Stamp", &run).expect("stub runs on the selected backend");
+        assert_eq!(tested.examples, 1);
+        assert_eq!(tested.generated_inputs, 0);
+    }
 }

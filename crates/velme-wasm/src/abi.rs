@@ -12,6 +12,9 @@ pub const MEMORY: &str = "memory";
 /// The export `velme_alloc(size: i32) -> i32`: uncharged room for the host to write the inputs in (R-SBX-03).
 pub const ALLOC: &str = "velme_alloc";
 
+/// The allocator's next free address: mutable by the module, read-only to the host (R-SBX-08).
+pub const HEAP: &str = "velme_heap";
+
 /// The export `velme_run(input_ptr: i32) -> i32`: the goal body, returning the address of the output's slot, which
 /// is a record's own and [`RESULT`] for any other type (R-SBX-03).
 pub const RUN: &str = "velme_run";
@@ -133,6 +136,20 @@ pub enum Import {
     ToText,
     /// `range_len: (n) -> i32`: the length of `range(n)`.
     RangeLen,
+    /// The frozen clock: `() -> n`.
+    EffectNowMs,
+    /// A derived seed: `() -> n`.
+    EffectFreshSeed,
+    /// Stage an optional Text: `(slot: i32) -> i32`.
+    EffectReadText,
+    /// Stage a list of Text: `(slot: i32) -> i32`.
+    EffectListFiles,
+    /// Stage an optional Text: `(slot: i32) -> i32`.
+    EffectFetchText,
+    /// Stage an HttpResponse: `(slot: i32) -> i32`.
+    EffectFetch,
+    /// Write the staged result: `(dst: i32, size: i32) -> i32` (D-204).
+    EffectTake,
 }
 
 const N: [V; 2] = [V::I64; 2];
@@ -140,8 +157,8 @@ const NN: [V; 4] = [V::I64; 4];
 const NNN: [V; 6] = [V::I64; 6];
 
 impl Import {
-    /// Every import, in function-index order: a module imports them all, so an index is the same in every module.
-    pub const ALL: [Import; 15] = [
+    /// Every import in emitter index order. Unused effect imports are removed when the module is encoded.
+    pub const ALL: [Import; 22] = [
         Import::NumAdd,
         Import::NumSub,
         Import::NumMul,
@@ -157,6 +174,13 @@ impl Import {
         Import::Random,
         Import::ToText,
         Import::RangeLen,
+        Import::EffectNowMs,
+        Import::EffectFreshSeed,
+        Import::EffectReadText,
+        Import::EffectListFiles,
+        Import::EffectFetchText,
+        Import::EffectFetch,
+        Import::EffectTake,
     ];
 
     /// The import's name under [`IMPORT_MODULE`].
@@ -177,6 +201,29 @@ impl Import {
             Import::Random => "random",
             Import::ToText => "to_text",
             Import::RangeLen => "range_len",
+            Import::EffectNowMs => "effect_now_ms",
+            Import::EffectFreshSeed => "effect_fresh_seed",
+            Import::EffectReadText => "effect_read_text",
+            Import::EffectListFiles => "effect_list_files",
+            Import::EffectFetchText => "effect_fetch_text",
+            Import::EffectFetch => "effect_fetch",
+            Import::EffectTake => "effect_take",
+        }
+    }
+
+    /// The effect operation catalog entry, if this import performs an operation (R-SBX-09).
+    pub(crate) fn operation(self) -> Option<&'static velme_builtins::EffectOperation> {
+        let name = self.name().strip_prefix("effect_")?;
+        velme_builtins::EFFECT_OPERATIONS.iter().find(|op| op.name == name)
+    }
+
+    /// Whether the validated goal authorizes this import (D-204).
+    pub(crate) fn allowed(self, effects: &[String]) -> bool {
+        if self == Import::EffectTake {
+            effects.iter().any(|e| e == "read" || e == "fetch")
+        } else {
+            self.operation()
+                .is_none_or(|op| effects.iter().any(|e| e == op.capability))
         }
     }
 
@@ -191,6 +238,11 @@ impl Import {
             Import::Clamp => (&NNN, &N),
             Import::ToText => (&[V::I64, V::I64, V::I32], &[V::I32]),
             Import::RangeLen => (&N, &[V::I32]),
+            Import::EffectNowMs | Import::EffectFreshSeed => (&[], &N),
+            Import::EffectReadText | Import::EffectListFiles | Import::EffectFetchText | Import::EffectFetch => {
+                (&[V::I32], &[V::I32])
+            }
+            Import::EffectTake => (&[V::I32, V::I32], &[V::I32]),
         }
     }
 

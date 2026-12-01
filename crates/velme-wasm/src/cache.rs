@@ -313,6 +313,7 @@ pub(crate) fn verdict(
 /// The directory on Unix, reached by path once and then only through its handle.
 #[cfg(unix)]
 mod disk {
+    #[expect(clippy::disallowed_types, reason = "R-SBX-20: checked disk-cache I/O")]
     use std::fs::File;
     use std::io::{Read as _, Write as _};
     use std::os::fd::{AsFd, OwnedFd};
@@ -347,6 +348,7 @@ mod disk {
             // Made by path, and resolved again on either side; whatever is there is checked below on the handle, so a
             // swap in between is refused.
             dir.unmade()?;
+            #[expect(clippy::disallowed_types, reason = "R-SBX-20: checked disk-cache I/O")]
             let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path);
             dir.made()?;
             let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -366,6 +368,7 @@ mod disk {
             };
             owned(&fd, false, Unusable::File)?;
             let mut bytes = Vec::new();
+            #[expect(clippy::disallowed_types, reason = "R-SBX-20: checked disk-cache I/O")]
             File::from(fd).read_to_end(&mut bytes).map_err(|_| Unusable::File)?;
             Ok(Some(bytes))
         }
@@ -374,11 +377,13 @@ mod disk {
         /// place; on a failure the temporary file is removed.
         pub(super) fn write(&self, name: &str, bytes: &[u8]) {
             let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            #[expect(clippy::disallowed_methods, reason = "R-SBX-20: unique disk-cache temporary names")]
             let temp = format!(".{name}.{}-{n}.tmp", std::process::id());
             let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
             let Ok(fd) = openat(&self.0, temp.as_str(), flags, Mode::RUSR | Mode::WUSR) else {
                 return;
             };
+            #[expect(clippy::disallowed_types, reason = "R-SBX-20: checked disk-cache I/O")]
             let written = File::from(fd).write_all(bytes).is_ok();
             if !written || renameat(&self.0, temp.as_str(), &self.0, name).is_err() {
                 let _ = unlinkat(&self.0, temp.as_str(), AtFlags::empty());

@@ -177,3 +177,43 @@ fn p4l_arch_f3_scheduler_passes_owned_binding_and_iteration_path_to_handler() {
     }
     assert_eq!(calls.len(), 2);
 }
+
+#[test]
+fn clock_and_random_check_the_grant_on_every_handler_call() {
+    use std::sync::Arc;
+    use velme_builtins::effect::EffectHandler;
+    use velme_runtime::{EffectConfig, Grants, RealEffectHandler};
+    for granted in [false, true] {
+        let config = EffectConfig {
+            clock: granted,
+            random: granted,
+            ..EffectConfig::default()
+        };
+        let handler = RealEffectHandler::new(Arc::new(Grants::new(config, std::path::PathBuf::from("."))), 7, 11);
+        for ordinal in 0..2 {
+            for op in ["now_ms", "fresh_seed"] {
+                let result = handler.perform(&[], ordinal, op, &[]);
+                if granted {
+                    assert!(matches!(result, Ok(Value::Number(_))));
+                } else {
+                    // P4p architect finding 4: scalar grant refusals use the closed VL0803 reason and help.
+                    let diagnostic = result
+                        .expect_err("no grant")
+                        .diagnostic("G", velme_diagnostics::Span::default());
+                    let capability = if op == "now_ms" { "clock" } else { "random" };
+                    assert_eq!(diagnostic.code.as_str(), "VL0803");
+                    assert_eq!(
+                        diagnostic.help.as_deref(),
+                        Some(format!("Set `{capability} = true` under `[effects]`").as_str())
+                    );
+                    assert_eq!(
+                        diagnostic.message,
+                        format!(
+                            "`G` tried to use `{capability}`, which this project doesn't allow: `{capability}` isn't granted in `velme.toml`."
+                        )
+                    );
+                }
+            }
+        }
+    }
+}

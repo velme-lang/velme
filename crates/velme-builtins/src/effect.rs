@@ -141,3 +141,22 @@ pub fn effect_call(operation: &str, args: &[Value]) -> String {
         .join(", ");
     format!("{operation}({args})")
 }
+
+/// Result Text bytes and list items, headers included, for effect fuel (R-IR-28, D-204).
+pub fn effect_size(value: &Value) -> (u64, u64) {
+    match value {
+        Value::Text(text) => (u64::try_from(text.len()).unwrap_or(u64::MAX), 0),
+        Value::List(items) => items.iter().fold(
+            (0, u64::try_from(items.len()).unwrap_or(u64::MAX)),
+            |(bytes, count), item| {
+                let (more_bytes, more_items) = effect_size(item);
+                (bytes.saturating_add(more_bytes), count.saturating_add(more_items))
+            },
+        ),
+        Value::Record(record) => record.fields.iter().fold((0_u64, 0_u64), |(bytes, count), (_, value)| {
+            let (more_bytes, more_items) = effect_size(value);
+            (bytes.saturating_add(more_bytes), count.saturating_add(more_items))
+        }),
+        _ => (0, 0),
+    }
+}

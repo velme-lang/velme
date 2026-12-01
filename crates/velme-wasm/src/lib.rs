@@ -20,10 +20,31 @@ mod validate;
 
 // `clippy.toml` allows these in `#[test]` bodies only; the helpers of the tests are test code too.
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
+mod effect_tests;
+#[cfg(test)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
 mod sandbox_tests;
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
 mod tests;
 
 use std::sync::Arc;
@@ -48,6 +69,7 @@ pub struct Module {
     /// The layouts the module reads its inputs and leaves its output in.
     signature: Arc<ty::Signature>,
     literals: Literals,
+    effects: Vec<String>,
 }
 
 /// What the literals of a module hold, which no run is charged for (D-83): with the inputs and `max_memory`, the
@@ -92,17 +114,6 @@ pub enum EmitError {
 /// The module of the leaf goal `ir` (R-SBX-01): only validated IR is emitted (INV-1), and the module is validated
 /// under the R-SBX-07 feature set before anyone sees it.
 pub fn emit(ir: &ValidIr) -> Result<Module, EmitError> {
-    if ir
-        .body()
-        .node()
-        .preorder()
-        .iter()
-        .any(|node| matches!(node, velme_ir::Node::Effect { .. }))
-    {
-        return Err(EmitError::Declined(
-            "effect operations are not yet supported by the WASM backend",
-        ));
-    }
     let (bytes, data_bytes, signature, literals) = emit::module(ir.goal(), ir.body().node())?;
     validate::validate(&bytes).map_err(EmitError::Internal)?;
     Ok(Module {
@@ -111,5 +122,6 @@ pub fn emit(ir: &ValidIr) -> Result<Module, EmitError> {
         data_bytes,
         signature: Arc::new(signature),
         literals,
+        effects: ir.goal().effects.clone(),
     })
 }

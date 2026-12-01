@@ -1,0 +1,391 @@
+//! Effect ABI boundaries and offline differential cases (D-204).
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value as Json, json};
+use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
+use velme_builtins::execution::{Error, Failure, Interrupt, Limits};
+use velme_builtins::{BUILTINS_VERSION, EFFECT_OPERATIONS, Value};
+use velme_ir::{IR_VERSION, ValidIr};
+use velme_test_support::differential::{
+    RecordingEffects, compare, differential, effect_backend, interpreted_effects, real_effect_handler,
+};
+use velme_test_support::{goal_id, program, valid_ir};
+use wasm_encoder::Instruction as I;
+
+use crate::abi::{FRAME_MARSHAL, Import, RESULT};
+use crate::code::{Assembly, Func, V, mem};
+use crate::runtime::{self, Rt};
+use crate::{LoadError, Module, Sandbox, emit};
+
+fn leaf(op: &str, arg: &str) -> (velme_test_support::Program, ValidIr) {
+    let operation = EFFECT_OPERATIONS.iter().find(|o| o.name == op).expect("catalog");
+    let output = match op {
+        "now_ms" | "fresh_seed" => ("Number", json!({"t":"Number"})),
+        "list_files" => ("List<Text>", json!({"t":"List","of":{"t":"Text"}})),
+        "fetch" => ("HttpResponse", json!({"t":"Record","name":"HttpResponse"})),
+        _ => ("Text?", json!({"t":"Optional","of":{"t":"Text"}})),
+    };
+    let p = program(&format!(
+        "goal G() -> {}:\n    effects {}\n    plan: \"Effect.\"\n",
+        output.0, operation.capability
+    ));
+    let id = goal_id(&p, "G");
+    let (types, domains) = velme_ir::goal_tables(&p, id).expect("tables");
+    let args: Vec<Json> = if operation.signature.params.is_empty() {
+        Vec::new()
+    } else {
+        vec![json!({"kind":"literal","type":{"t":"Text"},"value":arg})]
+    };
+    let document = json!({"effects":[operation.capability],"ir_version":IR_VERSION,"builtins_version":BUILTINS_VERSION,"goal":"G","types":types,"domains":domains,"inputs":[],"output":output.1,"body":{"kind":"effect","op":op,"args":args}});
+    let ir = valid_ir(&p, &document.to_string());
+    (p, ir)
+}
+
+fn hostile(body: impl FnOnce(&mut Func)) -> Vec<u8> {
+    let mut assembly = Assembly::default();
+    runtime::define(&mut assembly);
+    let mut f = Func::new(&[V::I32], &[V::I32]);
+    body(&mut f);
+    let run = assembly.push(f);
+    assembly.finish(&[], Rt::Alloc.index(), run).expect("module")
+}
+
+fn stage(f: &mut Func) {
+    f.ops([
+        I::I32Const(FRAME_MARSHAL as i32),
+        I::I32Const(RESULT as i32 + 64),
+        I::I32Store(mem(0, 2)),
+        I::I32Const(FRAME_MARSHAL as i32 + 4),
+        I::I32Const(0),
+        I::I32Store(mem(0, 2)),
+        I::I32Const(FRAME_MARSHAL as i32),
+    ]);
+    f.call(Import::EffectReadText.index());
+}
+
+fn run(bytes: &[u8], like: &Module, handler: Arc<RecordingEffects>) -> crate::Run {
+    Sandbox::new(None)
+        .expect("sandbox")
+        .load_bytes(bytes, like)
+        .expect("load")
+        .run_with_effects(
+            &[],
+            Limits::SYSTEM,
+            &Interrupt::new(|| false),
+            (Some(handler), Vec::new()),
+        )
+}
+
+#[test]
+fn backends_use_only_the_supplied_handler() {
+    let wasm = effect_backend();
+    for op in ["now_ms", "fresh_seed", "read_text", "list_files", "fetch_text", "fetch"] {
+        let (p, ir) = leaf(op, "case:0");
+        let _ = differential(&wasm, &p, goal_id(&p, "G"), &ir, &[]).expect(op);
+    }
+}
+
+#[test]
+fn effect_results_failures_charges_paths_and_ordinals_match() {
+    let wasm = effect_backend();
+    for op in ["read_text", "list_files", "fetch_text", "fetch"] {
+        for selector in 0..=7 {
+            let (p, ir) = leaf(op, &format!("case:{selector}"));
+            let _ = differential(&wasm, &p, goal_id(&p, "G"), &ir, &[]).expect(op);
+            let _ = compare(
+                &wasm,
+                &p,
+                goal_id(&p, "G"),
+                &ir,
+                &[],
+                Limits {
+                    fuel: 0,
+                    ..Limits::SYSTEM
+                },
+            )
+            .expect("entry failure");
+        }
+    }
+}
+
+#[test]
+fn effect_take_requires_one_staged_result_and_exact_heap_destination() {
+    let (_, ir) = leaf("read_text", "");
+    let like = emit(&ir).expect("emit");
+    // P4p architect finding 2: an aligned live value at heap_start is not the just-allocated result.
+    for kind in 0..9 {
+        let bytes = hostile(|f| {
+            let size = f.local(V::I32);
+            let dst = f.local(V::I32);
+            let live = f.local(V::I32);
+            if kind == 8 {
+                f.op(I::I64Const(16));
+                f.call(Rt::Bump.index());
+                f.ops([I::LocalTee(live), I::I64Const(42), I::I64Store(mem(0, 3))]);
+            }
+            if kind != 0 {
+                stage(f);
+                f.op(I::LocalSet(size));
+            }
+            match kind {
+                1 => {
+                    stage(f);
+                    f.op(I::Drop);
+                }
+                2 => {} // A normal return with a result staged is corrupt.
+                _ => {
+                    f.ops([I::LocalGet(size), I::I64ExtendI32U]);
+                    f.call(Rt::Bump.index());
+                    f.op(I::LocalSet(dst));
+                    match kind {
+                        3 => f.ops([I::LocalGet(dst), I::I32Const(1), I::I32Add]),
+                        4 => f.op(I::I32Const(0)),
+                        5 => f.op(I::I32Const(i32::MAX - 7)),
+                        8 => f.op(I::LocalGet(live)),
+                        _ => f.op(I::LocalGet(dst)),
+                    }
+                    f.op(I::LocalGet(size));
+                    if kind == 6 {
+                        f.ops([I::I32Const(8), I::I32Add]);
+                    }
+                    f.call(Import::EffectTake.index());
+                    f.op(I::Drop);
+                    if kind == 7 {
+                        f.ops([I::LocalGet(dst), I::LocalGet(size)]);
+                        f.call(Import::EffectTake.index());
+                        f.op(I::Drop);
+                    }
+                }
+            }
+            f.op(I::I32Const(RESULT as i32));
+        });
+        let handler = Arc::new(RecordingEffects::default());
+        let outcome = run(&bytes, &like, handler.clone());
+        assert_eq!(
+            outcome.result,
+            Err(velme_builtins::Error::Internal.into()),
+            "kind {kind}"
+        );
+        assert_eq!(handler.log().len(), usize::from(kind != 0), "kind {kind}");
+        assert_eq!(outcome.backstop, None);
+    }
+}
+
+#[test]
+fn malformed_argument_slots_never_call_the_handler() {
+    let (_, ir) = leaf("read_text", "");
+    let like = emit(&ir).expect("emit");
+    for kind in 0..5 {
+        let bytes = hostile(|f| {
+            let slot = FRAME_MARSHAL as i32;
+            f.ops([
+                I::I32Const(slot),
+                I::I32Const(if kind == 2 { -1 } else { RESULT as i32 + 64 }),
+                I::I32Store(mem(0, 2)),
+                I::I32Const(slot + 4),
+                I::I32Const(if kind == 3 { -1 } else { 1 }),
+                I::I32Store(mem(0, 2)),
+            ]);
+            f.ops([
+                I::I32Const(RESULT as i32 + 64),
+                I::I32Const(255),
+                I::I32Store8(mem(0, 0)),
+            ]);
+            f.op(I::I32Const(match kind {
+                0 => -1,
+                1 => slot + 1,
+                _ => slot,
+            }));
+            f.call(Import::EffectReadText.index());
+            f.op(I::Drop);
+            f.op(I::I32Const(RESULT as i32));
+        });
+        let handler = Arc::new(RecordingEffects::default());
+        assert_eq!(
+            run(&bytes, &like, handler.clone()).result,
+            Err(velme_builtins::Error::Internal.into())
+        );
+        assert!(handler.log().is_empty());
+    }
+}
+
+#[test]
+fn p4p_arch_finding_1_cache_hits_do_not_validate_again() {
+    let sandbox = Sandbox::new(None).expect("sandbox");
+    let (_, ir) = leaf("read_text", "case:0");
+    let module = emit(&ir).expect("emit");
+    sandbox.load(&module).expect("first load");
+    assert_eq!(sandbox.validation_count(), 1);
+    let counts = sandbox.cache_counts();
+    sandbox.load(&module).expect("cache hit");
+    assert_eq!(sandbox.cache_counts(), counts);
+    assert_eq!(sandbox.validation_count(), 1, "cached bytes were already validated");
+}
+
+#[test]
+fn ac_sbx_16_import_capabilities_are_scanned_before_the_bytes_cache() {
+    let sandbox = Sandbox::new(None).expect("sandbox");
+    for op in ["now_ms", "fresh_seed", "read_text", "list_files", "fetch_text", "fetch"] {
+        let (_, ir) = leaf(op, "case:0");
+        let mut module = emit(&ir).expect("emit");
+        let mut denied = module.clone();
+        denied.effects.clear();
+        let counts = sandbox.cache_counts();
+        assert!(matches!(sandbox.load(&denied), Err(LoadError::Denied { .. })));
+        assert_eq!(sandbox.cache_counts(), counts, "refused before compilation");
+        sandbox.load(&module).expect("permitted");
+        module.effects.clear();
+        assert!(
+            matches!(sandbox.load(&module), Err(LoadError::Denied { import }) if import == format!("velme.effect_{op}")),
+            "{op}"
+        );
+    }
+    let (_, ir) = leaf("read_text", "");
+    let mut module = emit(&ir).expect("emit");
+    module.effects = vec!["clock".into()];
+    let bytes = hostile(|f| {
+        f.ops([I::I32Const(0), I::I32Const(0)]);
+        f.call(Import::EffectTake.index());
+    });
+    assert!(
+        matches!(sandbox.load_bytes(&bytes, &module), Err(LoadError::Denied { import }) if import == "velme.effect_take")
+    );
+}
+
+#[derive(Debug)]
+struct Failing(Mutex<Option<Failure>>);
+impl EffectHandler for Failing {
+    fn perform_with_stop(
+        &self,
+        _: &[InvocationStep],
+        _: u64,
+        _: &str,
+        _: &[Value],
+        _: &StopCheck<'_>,
+    ) -> EffectOutcome {
+        EffectOutcome {
+            result: Err(self.0.lock().expect("failure").clone().expect("failure")),
+            retries: 0,
+        }
+    }
+}
+
+#[test]
+fn handler_failures_cross_unchanged_with_item_notes() {
+    let (_, ir) = leaf("now_ms", "");
+    let loaded = Sandbox::new(None)
+        .expect("sandbox")
+        .load(&emit(&ir).expect("emit"))
+        .expect("load");
+    for error in [
+        Error::EffectNotGiven {
+            call: "now_ms()".into(),
+        },
+        Error::EffectUnavailable {
+            operation: "now_ms".into(),
+        },
+        Error::effect_failed("fetch", "a", "failure", None),
+        Error::EffectLimitExceeded {
+            cap_ms: 1,
+            ceiling: "1ms".into(),
+        },
+        Error::out_of_scope("read", "a", "floor", None),
+        Error::RunStopped,
+    ] {
+        let failure = Failure {
+            error,
+            elements: vec![2, 1],
+        };
+        let handler = Arc::new(Failing(Mutex::new(Some(failure.clone()))));
+        let outcome = loaded.run_with_effects(
+            &[],
+            Limits::SYSTEM,
+            &Interrupt::new(|| false),
+            (Some(handler), Vec::new()),
+        );
+        assert_eq!(outcome.result, Err(failure));
+        assert_eq!(outcome.spent.fuel, 1);
+        assert_eq!(outcome.backstop, None);
+    }
+}
+
+#[test]
+fn ac_sbx_19_argument_floor_caps_and_the_complete_staged_result_protocol() {
+    malformed_argument_slots_never_call_the_handler();
+    effect_take_requires_one_staged_result_and_exact_heap_destination();
+    for (op, cap) in [
+        ("read_text", 1024),
+        ("list_files", 1024),
+        ("fetch", 2048),
+        ("fetch_text", 2048),
+    ] {
+        let (p, ir) = leaf(op, &"x".repeat(cap + 1));
+        let handler = real_effect_handler();
+        let (interpreted, spent) = interpreted_effects(&ir, handler.as_ref());
+        let result = Sandbox::new(None)
+            .expect("sandbox")
+            .load(&emit(&ir).expect("emit"))
+            .expect("load")
+            .run_with_effects(
+                &[],
+                Limits::SYSTEM,
+                &Interrupt::new(|| false),
+                (Some(handler), Vec::new()),
+            );
+        assert_eq!(result.result, interpreted, "{op}");
+        assert_eq!(result.spent, spent);
+        let failure = result.result.expect_err("floor cap");
+        assert_eq!(
+            failure.diagnostic(&p.goals[0].name, Default::default()).code.as_str(),
+            "VL0803"
+        );
+        assert!(failure.diagnostic("G", Default::default()).message.contains("at most"));
+    }
+}
+
+#[test]
+fn nested_effects_keep_ordinals_and_frame_notes_on_mid_body_failures() {
+    let p = program("goal G() -> List<List<Text?>>:\n    effects read\n    plan: \"Read in order.\"\n");
+    let id = goal_id(&p, "G");
+    let wasm = effect_backend();
+    let text = json!({"t":"Text"});
+    let optional = json!({"t":"Optional", "of":text});
+    for selector in 0..=7 {
+        let items: Vec<_> = [0, selector, 0]
+            .into_iter()
+            .map(|n| json!({"kind":"literal", "type":text, "value":format!("case:{n}")}))
+            .collect();
+        let inner = json!({"kind":"map", "list":{"kind":"list", "of":text, "items":items},
+            "fn":{"param":"arg", "body":{"kind":"effect", "op":"read_text", "args":[{"kind":"local", "name":"arg"}]}}});
+        let body = json!({"kind":"map", "list":{"kind":"list", "of":text, "items":[{"kind":"literal", "type":text, "value":"outer"}]}, "fn":{"param":"outer", "body":inner}});
+        let ir = valid_ir(&p, &json!({"ir_version":IR_VERSION, "builtins_version":BUILTINS_VERSION, "goal":"G", "effects":["read"], "types":{}, "domains":{}, "inputs":[],
+            "output":{"t":"List", "of":{"t":"List", "of":optional}}, "body":body}).to_string());
+        let _ = differential(&wasm, &p, id, &ir, &[]).expect("nested differential");
+        let handler = Arc::new(RecordingEffects::default());
+        let run = Sandbox::new(None)
+            .expect("sandbox")
+            .load(&emit(&ir).expect("emit"))
+            .expect("load")
+            .run_with_effects(
+                &[],
+                Limits::SYSTEM,
+                &Interrupt::new(|| false),
+                (Some(handler.clone()), vec![InvocationStep::Binding("nested".into())]),
+            );
+        let log = handler.log();
+        assert_eq!(log[0].1, 0);
+        assert_eq!(log[1].1, 1);
+        assert!(
+            log.iter()
+                .all(|call| call.0 == [InvocationStep::Binding("nested".into())])
+        );
+        if matches!(selector, 1 | 2 | 3 | 6 | 7) {
+            assert_eq!(log.len(), 2, "a failed handler call is the last operation");
+            assert_eq!(run.result.expect_err("failure").elements, [1, 0]);
+        } else {
+            assert_eq!(log.len(), 3, "effect_take does not consume an ordinal");
+            assert_eq!(log[2].1, 2);
+            assert!(run.result.is_ok());
+        }
+    }
+}

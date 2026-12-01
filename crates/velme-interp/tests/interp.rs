@@ -182,7 +182,7 @@ fn builtin(name: &str, args: &[&str]) -> String {
 
 // ---- golden corpus ----
 
-/// Pure golden IR files run on the cases of `tests/golden/ir/run/`; the effect golden runs with a stub in the unit test,
+/// Golden IR files run on the cases of `tests/golden/ir/run/`, effects supplied by deterministic offline stubs,
 /// so every node kind has an interpreter test
 /// (`compiler/21` R-IR-23): each case gives JSON `inputs` by parameter name and, for a composite goal, `bindings`
 /// standing in for its children. The snapshot is each case's output, fuel and memory.
@@ -190,9 +190,6 @@ fn builtin(name: &str, args: &[&str]) -> String {
 fn golden_ir_runs() {
     let program = program(&read(&repo("tests/golden/ir/goals.velme")));
     insta::glob!("../../../tests/golden/ir/accept", "*.json", |path| {
-        if path.file_name().and_then(|n| n.to_str()) == Some("effect.json") {
-            return;
-        }
         let ir = valid_ir(&program, &read(path));
         let goal = &program.goals[goal_id(&program, &ir.goal().goal).0];
         let name = path.file_name().and_then(|n| n.to_str()).expect("file name");
@@ -210,7 +207,17 @@ fn golden_ir_runs() {
                 .names()
                 .map(|(i, b)| decode(&case["bindings"][&b.name], goal.name_type(i).expect("a name")))
                 .collect();
-            let Output { value, fuel, memory } = run(&ir, inputs, bindings, FUEL_ONLY).expect("runs");
+            let handler = velme_test_support::differential::RecordingEffects::default();
+            let (value, spent) = velme_interp::run_measured_with_effects(
+                &ir,
+                inputs,
+                bindings,
+                velme_interp::Budget::new(FUEL_ONLY),
+                Some(&handler),
+                &[],
+            );
+            let value = value.expect("runs");
+            let (fuel, memory) = (spent.fuel, spent.memory);
             out.push_str(&format!(
                 "{} -> {} (fuel {fuel}, memory {memory})\n",
                 case["inputs"],

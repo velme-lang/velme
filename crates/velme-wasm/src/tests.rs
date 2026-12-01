@@ -64,6 +64,9 @@ fn assert_module(name: &str, ir: &ValidIr) -> Vec<u8> {
     let (imports, exports) = interface(module.bytes());
     let whitelist: Vec<String> = Import::ALL
         .iter()
+        .filter(|i| {
+            !i.name().starts_with("effect_") || imports.contains(&format!("{}.{}", abi::IMPORT_MODULE, i.name()))
+        })
         .map(|i| format!("{}.{}", abi::IMPORT_MODULE, i.name()))
         .collect();
     assert_eq!(imports, whitelist, "{name}");
@@ -75,6 +78,7 @@ fn assert_module(name: &str, ir: &ValidIr) -> Vec<u8> {
         abi::MEMORY_LEFT,
         abi::REASON,
         abi::DEPTH_LEFT,
+        abi::HEAP,
     ];
     assert_eq!(exports, expected, "{name}");
     module.bytes().to_vec()
@@ -172,13 +176,14 @@ fn emitted_code_recurses_only_through_apply() {
     for (name, ir) in &corpus {
         let module = emit(ir).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let mut graph = call_graph(module.bytes());
-        assert!(graph.len() > Import::ALL.len(), "{name}");
+        let imports = interface(module.bytes()).0.len();
+        assert!(graph.len() > imports, "{name}");
         // A group's functions are reserved right after `velme_run`; with the calls to them gone, nothing recurses.
         let functions = match &ir.goal().body {
             Node::LetFn { fns, .. } => fns.len(),
             _ => 0,
         };
-        let first = Import::ALL.len() + Rt::ALL.len() + 1;
+        let first = imports + Rt::ALL.len() + 1;
         let local = u32::try_from(first).expect("fits")..u32::try_from(first + functions).expect("fits");
         if functions > 0 {
             assert!(recurses(&graph), "{name}");
@@ -815,17 +820,26 @@ fn a_list_of_nothing_is_a_module_however_it_is_made() {
     );
 }
 
-/// An `effect` node is declined, not emitted, until P4p adds the effect imports: the module stays import-free.
+/// Only the used effect operation is imported, alongside the pure whitelist (D-204).
 #[test]
-fn effect_nodes_are_declined_until_their_imports_exist() {
+fn effect_nodes_import_only_used_operations() {
     let golden = program(&read(&repo("tests/golden/ir/goals.velme")));
     let ir = valid_ir(&golden, &read(&repo("tests/golden/ir/accept/effect.json")));
-    assert_eq!(
-        emit(&ir),
-        Err(EmitError::Declined(
-            "effect operations are not yet supported by the WASM backend"
-        ))
-    );
+    let module = emit(&ir).expect("an effect module");
+    let imports: Vec<_> = wasmparser::Parser::new(0)
+        .parse_all(module.bytes())
+        .filter_map(|p| match p.expect("valid") {
+            wasmparser::Payload::ImportSection(s) => Some(
+                s.into_imports()
+                    .map(|i| i.expect("import").name.to_owned())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .filter(|n| n.starts_with("effect_"))
+        .collect();
+    assert_eq!(imports, ["effect_now_ms"]);
 }
 
 /// R-SBX-08, D-184: `decode` and the builtins `encode_json`, `split`, `to_number` and `header` are emitted, never

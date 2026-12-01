@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use velme_builtins::effect::{EffectHandler, InvocationStep};
+use velme_builtins::effect::{EffectHandler, InvocationStep, effect_size};
 use velme_builtins::execution::Scratch;
 use velme_builtins::limits::{MAX_RECURSION_DEPTH, SCRATCH_STACK_BYTES};
 use velme_builtins::memory::charged_bytes;
@@ -146,24 +146,6 @@ mod effect_tests {
 type Eval = Result<Value, Failure>;
 
 // Only result text and list/header counts enter the effect's extra fuel (R-IR-28).
-fn effect_size(value: &Value) -> (u64, u64) {
-    match value {
-        Value::Text(text) => (u64::try_from(text.len()).unwrap_or(u64::MAX), 0),
-        Value::List(items) => items.iter().fold(
-            (0, u64::try_from(items.len()).unwrap_or(u64::MAX)),
-            |(bytes, count), item| {
-                let (more_bytes, more_items) = effect_size(item);
-                (bytes.saturating_add(more_bytes), count.saturating_add(more_items))
-            },
-        ),
-        Value::Record(record) => record.fields.iter().fold((0_u64, 0_u64), |(bytes, count), (_, value)| {
-            let (more_bytes, more_items) = effect_size(value);
-            (bytes.saturating_add(more_bytes), count.saturating_add(more_items))
-        }),
-        _ => (0, 0),
-    }
-}
-
 impl<'ir> Evaluator<'ir> {
     /// An evaluator with no names in scope that may spend `limits`.
     pub fn new(limits: Limits) -> Self {

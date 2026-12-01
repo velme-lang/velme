@@ -91,7 +91,12 @@ pub struct RealEffectHandler {
 impl RealEffectHandler {
     /// The handler of one run: `grants` the approved grant, `run_seed` the run seed (`--seed N` or the operating
     /// system's RNG) and `now_ms` the clock, read once for the whole run.
+    #[cfg(feature = "test-hooks")]
     pub fn new(grants: Arc<Grants>, run_seed: u64, now_ms: u64) -> Self {
+        Self::for_run(grants, run_seed, now_ms)
+    }
+
+    pub(crate) fn for_run(grants: Arc<Grants>, run_seed: u64, now_ms: u64) -> Self {
         Self {
             grants,
             run_seed,
@@ -220,6 +225,22 @@ impl EffectHandler for RealEffectHandler {
                 Some(Value::Text(text)) => Ok(text.clone()),
                 _ => Err(Failure::from(velme_builtins::Error::Internal)),
             };
+            if matches!(operation, "now_ms" | "fresh_seed") {
+                let (capability, granted) = if operation == "now_ms" {
+                    ("clock", self.grants.config.clock)
+                } else {
+                    ("random", self.grants.config.random)
+                };
+                if !granted {
+                    return Err(velme_builtins::execution::Error::out_of_scope(
+                        "use",
+                        capability,
+                        &format!("`{capability}` isn't granted in `velme.toml`"),
+                        Some(format!("Set `{capability} = true` under `[effects]`")),
+                    )
+                    .into());
+                }
+            }
             match operation {
                 "now_ms" => Ok(Value::Number(self.now_ms.into())),
                 "fresh_seed" => fresh_seed(self.run_seed, path, ordinal)

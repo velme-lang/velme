@@ -12,16 +12,10 @@
 
 # P4n
 
-# P4p
-AC-CMP-10 P4p
-AC-SBX-16 P4p
-AC-SBX-17 P4p
-AC-SBX-18 P4p
-AC-SBX-19 P4p
-AC-SBX-20 P4p
-AC-SBX-23 P4p
-
 # P4q
+# trace-event half → P4q
+AC-SBX-17 P4q
+AC-SBX-18 P4q
 # VL0505 exit-3 is tested; VL0904 remains for P4q.
 AC-CLI-41 P4q
 # Fetch behavior is tested; effect-event emission and recording remain for P4q.
