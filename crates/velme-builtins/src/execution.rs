@@ -111,6 +111,8 @@ impl std::fmt::Debug for Interrupt {
 /// Why evaluation stopped without a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    /// An internal failure with diagnostic context supplied by the runtime.
+    Internal(Box<Diagnostic>),
     /// An effect operation is not implemented by this runtime yet.
     EffectUnavailable {
         /// The requested operation.
@@ -119,6 +121,11 @@ pub enum Error {
     /// `VL0608`: an effect failed for a reason outside the program (`reference/90`, `runtime/30` R-RUN-32). Boxed, like
     /// [`Error::EffectOutOfScope`], so a failure stays small on the interpreter's stack.
     EffectFailed(Box<EffectFailure>),
+    /// `VL0505`: the running example has no answer for this call.
+    EffectNotGiven {
+        /// The call in pasteable Velme source syntax.
+        call: String,
+    },
     /// `VL0609`: the fetch wall-time limit ran out.
     EffectLimitExceeded {
         /// The configured cap, in milliseconds.
@@ -239,8 +246,9 @@ impl Failure {
     /// The diagnostic code.
     pub fn code(&self) -> Code {
         match &self.error {
-            Error::EffectUnavailable { .. } => Code::InternalError,
+            Error::Internal(_) | Error::EffectUnavailable { .. } => Code::InternalError,
             Error::EffectFailed(_) => Code::EffectFailed,
+            Error::EffectNotGiven { .. } => Code::EffectNotGiven,
             Error::EffectLimitExceeded { .. } => Code::EffectLimitExceeded,
             Error::EffectOutOfScope(_) => Code::EffectOutOfScope,
             Error::RunStopped => Code::RunLimitExceeded,
@@ -255,10 +263,26 @@ impl Failure {
     /// The failure of the goal `goal` declared at `span`, worded as in `reference/90`.
     pub fn diagnostic(&self, goal: &str, span: Span) -> Diagnostic {
         let diag = match &self.error {
+            Error::Internal(diagnostic) => return diagnostic.as_ref().clone(),
             Error::EffectUnavailable { operation } => {
                 return Diagnostic::internal_error().with_note(format!(
                     "effect operation `{operation}` is not available until a later slice"
                 ));
+            }
+            Error::EffectNotGiven { call } => {
+                let result = if call.starts_with("fetch(") {
+                    "HttpResponse(status: 200, headers: [], body: \"…\")"
+                } else {
+                    "…"
+                };
+                let mut diagnostic = Diagnostic::new(
+                    Code::EffectNotGiven,
+                    span,
+                    format!("This example doesn't say what `{call}` gives."),
+                )
+                .with_help(format!("Add `given:` with `{call} == {result}`."));
+                diagnostic.effect_call = Some(Box::new(call.clone()));
+                diagnostic
             }
             Error::EffectFailed(failure) => {
                 let EffectFailure { at, reason, help } = failure.as_ref();

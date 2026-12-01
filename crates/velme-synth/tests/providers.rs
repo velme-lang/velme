@@ -51,6 +51,7 @@ fn identity() -> ReplayIdentity {
         retry_history: None,
         reply_format: None,
         call_forms: None,
+        effects: None,
     }
 }
 
@@ -340,4 +341,26 @@ fn ac_synth_43_a_stale_external_recording_asks_for_a_re_record() {
         ),
         other => panic!("expected Unavailable, got {other:?}"),
     }
+}
+
+#[test]
+fn replay_effects_has_provider_defaults_and_preserves_explicit_flags() {
+    for provider in ["external", "anthropic", "scripted", "ollama"] {
+        for flag in [None, Some(false), Some(true)] {
+            let dir = dir(&format!("effects-{provider}-{flag:?}"));
+            let mut identity = identity();
+            identity.provider = provider.into();
+            identity.input_version = velme_synth::REQUEST_VERSION.into();
+            identity.effects = flag;
+            write(&dir, "replay.json", &identity);
+            let backend = Replay::new(&dir);
+            let found = block_on(backend.identify()).expect("identify");
+            let expected = flag.unwrap_or(provider != "external");
+            assert_eq!(backend.effects(), expected);
+            assert_eq!(backend.open(&found).expect("provider").effects(), expected);
+        }
+    }
+    let mut malformed = serde_json::to_value(identity()).expect("json");
+    malformed["effects"] = serde_json::json!("true");
+    assert!(serde_json::from_value::<ReplayIdentity>(malformed).is_err());
 }

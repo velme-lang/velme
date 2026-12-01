@@ -230,6 +230,13 @@
         "expected": {
           "description": "The expected output, as JSON."
         },
+        "given": {
+          "description": "Whole literal effect answers, in source order.",
+          "items": {
+            "$ref": "#/$defs/Given"
+          },
+          "type": "array"
+        },
         "source": {
           "description": "The item's source text, `Double(2) == 4`.",
           "type": "string"
@@ -333,6 +340,30 @@
           "type": "string"
         }
       ]
+    },
+    "Given": {
+      "additionalProperties": false,
+      "description": "One whole effect answer sent to a synthesis provider.",
+      "properties": {
+        "args": {
+          "description": "Literal arguments in declaration order.",
+          "items": true,
+          "type": "array"
+        },
+        "op": {
+          "description": "The operation's catalog name.",
+          "type": "string"
+        },
+        "result": {
+          "description": "Its literal answer, never cut in the request."
+        }
+      },
+      "required": [
+        "op",
+        "args",
+        "result"
+      ],
+      "type": "object"
     },
     "Length": {
       "additionalProperties": false,

@@ -265,6 +265,9 @@ and `write_max_bytes` per run (`VL0611`, R-RUN-31); each text is already capped 
 order** is canonical, never completion order: invocations in invocation-path order (source order of bindings, `for`
 index ascending, depth-first), then each output's type-order walk.
 
+Build, test and lock re-verification never stage writes: `OutputFile`s are compared as values, write limits are
+inert, and neither lexical floor VL0803 nor duplicate-path VL0612 is checked there (D-203, R-SYNTH-74).
+
 **R-RUN-34** Committing writes. Staged files are committed only after the whole top-level run succeeds, in staging
 order and in two phases. First, every file is written to a temporary file in its target directory, creating missing
 directories inside the grant, with each path checked again against the grant and the floor, no link followed unless

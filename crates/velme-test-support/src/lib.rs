@@ -301,6 +301,7 @@ impl ChildRunner for LeafRunner {
         &self,
         candidate: &ValidIr,
         inputs: Vec<velme_builtins::Value>,
+        _: &velme_synth::VerificationEffects,
     ) -> Result<velme_check::Invocation, Vec<velme_diagnostics::Diagnostic>> {
         let n = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         if self.stop_at == Some(n) {

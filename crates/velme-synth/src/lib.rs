@@ -11,6 +11,7 @@ mod domain;
 mod external;
 pub mod fsio;
 mod generate;
+mod given;
 #[cfg(any(
     feature = "provider-anthropic",
     feature = "provider-ollama",
@@ -40,7 +41,8 @@ pub use anthropic::{Anthropic, AnthropicConfig, ApiKey, KeyError};
 pub use attempt::{Cause, LogCause, Rejection};
 #[cfg(feature = "provider-external")]
 pub use external::{External, ExternalConfig, ExternalToken, TOKEN_VARIABLE, TokenMalformed, has_certificate};
-pub use generate::{TestInput, TestInputs, test_inputs, test_inputs_within, value_sets};
+pub use generate::{Stream, TestInput, TestInputs, draw_value, test_inputs, test_inputs_within, value_sets};
+pub use given::{Given, verification_seed};
 #[cfg(feature = "provider-ollama")]
 pub use ollama::{
     DEFAULT_MAX_OUTPUT_TOKENS as OLLAMA_DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_URL as OLLAMA_URL, Ollama, OllamaConfig,
@@ -71,4 +73,4 @@ pub use synthesize::{
 pub use transport::{Sleeper, StdSleeper, with_generation_retries, with_transport_retries};
 #[cfg(any(feature = "provider-ollama", feature = "provider-external"))]
 pub use url::{ExternalUrl, UrlError};
-pub use verify::{ChildRunner, Verdict, Verified, goal_inputs, verify};
+pub use verify::{ChildRunner, Verdict, VerificationEffects, Verified, goal_inputs, verify};

@@ -327,8 +327,14 @@ fn fields(request: &SynthRequest, options: &PromptOptions) -> Result<BTreeMap<&'
                 .zip(&e.args)
                 .map(|(p, v)| (p.name.clone(), v.clone()))
                 .collect();
+            let given = crate::given::render(&e.given)?;
+            let given = if given.is_empty() {
+                String::new()
+            } else {
+                format!("\n  given:\n{given}")
+            };
             Ok(format!(
-                "{}\n  input: {}  expected: {}",
+                "{}\n  input: {}  expected: {}{given}",
                 e.source,
                 canonical(&Value::Object(input))?,
                 canonical(&e.expected)?

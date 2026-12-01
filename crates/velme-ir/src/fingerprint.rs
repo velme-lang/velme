@@ -554,7 +554,22 @@ impl<'p> Contract<'p> {
         let examples = goal
             .examples
             .iter()
-            .map(|e| Some(json!({"args": self.exprs(&e.args)?, "expected": self.expr(&e.expected)?})))
+            .map(|e| {
+                let mut document = json!({"args": self.exprs(&e.args)?, "expected": self.expr(&e.expected)?});
+                if !e.given.is_empty() {
+                    let stubs = e
+                        .given
+                        .iter()
+                        .map(|s| {
+                            Some(json!({"args": self.exprs(&s.args)?, "op": s.op, "result": self.expr(&s.result)?}))
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    document
+                        .as_object_mut()?
+                        .insert("given".into(), serde_json::Value::Array(stubs));
+                }
+                Some(document)
+            })
             .collect::<Option<Vec<_>>>()?;
         Some(json!({
             "signature": signature_of(self.program, goal)?,

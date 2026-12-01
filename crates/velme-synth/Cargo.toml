@@ -20,6 +20,7 @@ provider-external = ["dep:ureq", "dep:webpki-root-certs"]
 test-endpoint = ["provider-anthropic"]
 
 [dependencies]
+blake3.workspace = true
 async-trait.workspace = true
 schemars.workspace = true
 serde.workspace = true

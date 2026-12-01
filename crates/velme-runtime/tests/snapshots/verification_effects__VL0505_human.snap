@@ -1,0 +1,15 @@
+---
+source: crates/velme-runtime/tests/verification_effects.rs
+expression: "velme_diagnostics::render::render_human(&errors, \"given.velme\", Some(source),\nfalse)"
+---
+Error: This example doesn't say what `now_ms()` gives.  [VL0505]
+   ╭─[ given.velme:1:1 ]
+   │
+ 1 │ ╭─▶ goal Stamp() -> Number:
+   ┆ ┆   
+ 5 │ ├─▶         - Stamp() == 7
+   │ │                            
+   │ ╰──────────────────────────── here
+   │     
+   │     Help: Add `given:` with `now_ms() == …`.
+───╯

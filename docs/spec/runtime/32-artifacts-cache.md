@@ -49,7 +49,7 @@ MAJOR.MINOR while MAJOR is 0 (D-85). Source enters as span-free structure, so la
 quantifier variable is its nesting depth, a number literal its R-TYP-08 value, an operator or quantifier its surface
 spelling, a record by its type and field names; `calls` hold each binding, callee name, callee `signature` and
 arguments; a gate block holds its `form`, its arms in source order and its `otherwise` arm, each condition normalized as
-checks are; a `for` binding holds its list path as written, not its item name (an argument reads the item as `item`; D-194); `examples` include each example's `given` stubs (R-ART-30);
+checks are; a `for` binding holds its list path as written, not its item name (an argument reads the item as `item`; D-194); `examples` include each example's `given` stubs as source-ordered `{args, op, result}` normalized like literals, with `given` omitted when empty (R-ART-30, D-203);
 `budget` is the effective limits, system caps included: `max_fuel`, `max_memory`, `max_goal_calls`,
 `max_call_depth`, `max_list_size`, `max_output_bytes`, `max_run_fuel`, `max_run_output_bytes`, `max_recursion_depth` and `scratch_stack_bytes`
 (`SCRATCH_STACK_BYTES`, which decides where `VL0610` fires) (0.3, D-181, D-182, D-185, D-188). The document is built field by field, never from a Rust
@@ -112,7 +112,8 @@ BLAKE3 of the canonical JSON array of strings, each string one input's canonical
 checked (`compiler/22` R-SYNTH-15, R-SYNTH-18). An example with `given` stubs contributes instead the canonical JSON
 text of `{"given": […], "inputs": …}`, its stubs and its input (`compiler/22` R-SYNTH-72), each `given` element
 `{"args": […], "op": "…", "result": …}` in source order (canonical JSON, D-21); an example without stubs
-and a generated input keep the plain input text.
+and a generated input keep the plain input text. `inputs` is a JSON object value, not a nested string; values use
+language/11 §10's JSON mapping (records without type names, `nothing` as `null`, canonical numbers; D-203).
 
 **R-ART-29** Every artifact manifest gains `effects`, the goal's sorted declared capabilities as in its IR
 (`compiler/21` R-IR-27), omitted when empty, and keeps `"format": "velme-artifact/1"` (R-ART-24, D-173). A pure goal's
@@ -273,7 +274,7 @@ traffic sampling, automatic promotion and rollback belong to hosted services, la
 | AC-ART-17 | A goal declaring `read` gets a manifest with `"effects": ["read"]` and `"format": "velme-artifact/1"`; a pure goal's manifest has no `effects` member (R-ART-29). |
 | AC-ART-18 | Adding `effects fetch` to a child changes its signature, its `contract_key` and its parent's `contract_key`; a golden signature JSON pins `effects` between `domains` and `goal`, and a pure goal's signature has no `effects` member (R-ART-30, R-ART-26). |
 | AC-ART-19 | Changing any value in `[effects]`, `[effects.limits]`, `[effects.options]` or `[effects.record]` changes no signature, `contract_key`, `synthesis_key` or lock entry, and a rebuild makes no provider call (R-ART-30). |
-| AC-ART-20 | Editing an example's `given` stub value changes the goal's `contract_key`; `verification.input_set` hashes that example as `{"given": […], "inputs": …}` and every stub-free example and generated input as its plain input text (R-ART-30, R-ART-28). |
+| AC-ART-20 | Editing an example's `given` stub value changes the goal's `contract_key`; `verification.input_set` hashes that example as `{"given": […], "inputs": …}` (for example the literal string `{"given":[{"args":["x"],"op":"read_text","result":null}],"inputs":{"p":"x"}}`) and every stub-free example and generated input as its plain input text (R-ART-30, R-ART-28). |
 | AC-ART-21 | The hard-coded golden `contract_key` covers `max_run_fuel`, `max_run_output_bytes`, `max_recursion_depth` and `scratch_stack_bytes` in the budget document; changing any of these constants changes it (R-ART-23). |
 | AC-ART-22 | A `0.2` lock is stale under `0.3` and is never silently upgraded by run; after the coordinated fixture re-bless two unchanged builds reuse the same keys and pins without provider calls (R-ART-27). |
 | AC-ART-23 | Rebuilding a locked project whose goals declare `fetch` and `write`, with no grant and a handler that fails the test on any real I/O, re-verifies every goal from stubs and generated results, writes no file and makes no network call (R-ART-22). |

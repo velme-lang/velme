@@ -1268,12 +1268,13 @@ fn p4l_review_1_arch_f2_build_and_test_deny_effects() {
     fs::write(dir.join("effects.velme"), source).expect("source");
     let ir = serde_json::json!({"ir_version":"0.3", "builtins_version":"0.3", "goal":"Effects", "effects":["clock"], "types":{}, "domains":{}, "inputs":[], "output":{"t":"Number"}, "body":{"kind":"effect", "op":"now_ms", "args":[]}});
     install(&dir, "effects.velme", &program(source), &ir.to_string());
+    // Since P4o, build and test answer effect operations from stubs and generated draws (R-SYNTH-73), never the real
+    // handler: a goal with no examples verifies on generated clock values even with the grant present.
     let test = velme(&dir, &["test", "effects.velme", "--goal", "Effects"]);
-    assert_ne!(test.code, 0, "{}", test.stdout);
-    assert!(test.stderr.contains("now_ms"), "{}", test.stderr);
+    assert_eq!(test.code, 0, "{}{}", test.stdout, test.stderr);
+    assert!(test.stdout.contains("generated"), "{}", test.stdout);
     let build = velme(&dir, &["build", "effects.velme", "--offline"]);
-    assert_ne!(build.code, 0, "{}", build.stdout);
-    assert!(build.stderr.contains("now_ms"), "{}", build.stderr);
+    assert_eq!(build.code, 0, "{}{}", build.stdout, build.stderr);
 }
 
 #[test]

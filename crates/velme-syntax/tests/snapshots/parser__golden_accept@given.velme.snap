@@ -1,0 +1,166 @@
+---
+source: crates/velme-syntax/tests/parser.rs
+expression: program
+input_file: tests/golden/parser/accept/given.velme
+---
+{
+  "header": null,
+  "decls": [
+    {
+      "kind": "goal",
+      "name": {
+        "name": "FetchWeather",
+        "span": [
+          39,
+          51
+        ]
+      },
+      "params": [
+        {
+          "name": {
+            "name": "city",
+            "span": [
+              52,
+              56
+            ]
+          },
+          "ty": {
+            "kind": "named",
+            "name": {
+              "name": "Text",
+              "span": [
+                58,
+                62
+              ]
+            },
+            "optional": false,
+            "span": [
+              58,
+              62
+            ]
+          },
+          "span": [
+            52,
+            62
+          ]
+        }
+      ],
+      "output": {
+        "kind": "named",
+        "name": {
+          "name": "Text",
+          "span": [
+            67,
+            71
+          ]
+        },
+        "optional": true,
+        "span": [
+          67,
+          72
+        ]
+      },
+      "effects": [
+        {
+          "name": "fetch",
+          "span": [
+            86,
+            91
+          ]
+        }
+      ],
+      "budget": null,
+      "call": null,
+      "plan": {
+        "text": "Read weather.",
+        "form": "inline",
+        "span": [
+          102,
+          117
+        ]
+      },
+      "check": null,
+      "examples": {
+        "items": [
+          {
+            "goal": {
+              "name": "FetchWeather",
+              "span": [
+                142,
+                154
+              ]
+            },
+            "args": [
+              {
+                "kind": "text",
+                "value": "Paris",
+                "span": [
+                  155,
+                  162
+                ]
+              }
+            ],
+            "expected": {
+              "kind": "text",
+              "value": "{\"t\": 21}",
+              "span": [
+                167,
+                180
+              ]
+            },
+            "given": [
+              {
+                "op": {
+                  "name": "fetch_text",
+                  "span": [
+                    200,
+                    210
+                  ]
+                },
+                "args": [
+                  {
+                    "kind": "text",
+                    "value": "https://api.example.com/v1/weather?city=Paris",
+                    "span": [
+                      211,
+                      258
+                    ]
+                  }
+                ],
+                "result": {
+                  "kind": "text",
+                  "value": "{\"t\": 21}",
+                  "span": [
+                    263,
+                    276
+                  ]
+                },
+                "span": [
+                  200,
+                  276
+                ]
+              }
+            ],
+            "span": [
+              142,
+              180
+            ]
+          }
+        ],
+        "span": [
+          122,
+          276
+        ]
+      },
+      "span": [
+        34,
+        276
+      ]
+    }
+  ],
+  "failed": [],
+  "span": [
+    0,
+    277
+  ]
+}

@@ -88,6 +88,8 @@ pub struct ExampleCase {
     pub span: Span,
     /// The call as written: `Double(2)`.
     pub given: String,
+    /// The answers visible throughout this example's invocation tree.
+    pub stubs: Vec<velme_builtins::effect::EffectStub>,
 }
 
 /// A goal's checks and examples, lowered once (R-CHK-11), to evaluate on any number of its invocations.
@@ -138,6 +140,21 @@ impl<'p> GoalChecks<'p> {
                 expected: literal(&expected.node)?,
                 span: example.span,
                 given: given.to_owned(),
+                stubs: example
+                    .given
+                    .iter()
+                    .map(|stub| {
+                        let lower = |expr: &velme_sema::hir::Expr| {
+                            let lowered = crate::lower::lower_literal(program, goal, &scope, expr, &expr.ty)?;
+                            literal(&lowered.node)
+                        };
+                        Ok(velme_builtins::effect::EffectStub {
+                            op: stub.op.clone(),
+                            args: stub.args.iter().map(lower).collect::<Result<_, Diagnostic>>()?,
+                            result: lower(&stub.result)?,
+                        })
+                    })
+                    .collect::<Result<_, Diagnostic>>()?,
             });
         }
         Ok(GoalChecks {
@@ -239,7 +256,9 @@ impl<'p> GoalChecks<'p> {
                     | Error::Interrupted
                     | Error::TooDeep { .. }
                     | Error::ScratchFull { .. }
+                    | Error::Internal(_)
                     | Error::EffectUnavailable { .. }
+                    | Error::EffectNotGiven { .. }
                     | Error::EffectFailed(_)
                     | Error::EffectLimitExceeded { .. }
                     | Error::EffectOutOfScope(_)
@@ -686,7 +705,9 @@ fn cause_text(cause: &Failure) -> String {
     match &cause.error {
         Error::Builtin(velme_builtins::Error::Arithmetic { op }) => format!("it tried to {op}, which has no answer"),
         Error::Builtin(_)
+        | Error::Internal(_)
         | Error::EffectUnavailable { .. }
+        | Error::EffectNotGiven { .. }
         | Error::EffectFailed(_)
         | Error::EffectLimitExceeded { .. }
         | Error::EffectOutOfScope(_)

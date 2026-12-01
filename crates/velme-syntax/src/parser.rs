@@ -15,8 +15,8 @@ use crate::BuiltinType;
 use crate::ast::{
     Arg, BaseType, BinaryOp, Binding, Budget, BudgetItem, CallArg, CallBlock, CallItem, CheckBlock, Decl, DomainDecl,
     DomainRule, Example, ExamplesBlock, Expr, ExprKind, FailedDecl, Field, FieldValue, ForClause, GateArm, GateBlock,
-    GateForm, GoalDecl, Header, Ident, Literal, LiteralKind, Number, Param, Path, Plan, PlanForm, Program, Quantifier,
-    TypeDecl, TypeExpr, UnaryOp, UnitLit, Version, WhenArm,
+    GateForm, GivenStub, GoalDecl, Header, Ident, Literal, LiteralKind, Number, Param, Path, Plan, PlanForm, Program,
+    Quantifier, TypeDecl, TypeExpr, UnaryOp, UnitLit, Version, WhenArm,
 };
 use crate::token::{Punct, Token, TokenKind as Tok};
 use crate::{Keyword, LANGUAGE_VERSION, SourceFile, lex};
@@ -1249,6 +1249,21 @@ fn check_block<'t, I: TokenInput<'t>>() -> impl Parser<'t, I, CheckBlock, Extra<
 }
 
 fn examples_block<'t, I: TokenInput<'t>>() -> impl Parser<'t, I, ExamplesBlock, Extra<'t>> + Clone {
+    let stub = name()
+        .then(list_of(literal(), Punct::LParen, Punct::RParen))
+        .then_ignore(punct(Punct::EqEq))
+        .then(literal())
+        .map_with(|((op, args), result), e| GivenStub {
+            op,
+            args,
+            result,
+            span: sp(e.span()),
+        })
+        .then_ignore(newline());
+    let given = select! { Tok::Name(n) if n == "given" => () }
+        .ignore_then(punct(Punct::Colon))
+        .ignore_then(newline())
+        .ignore_then(indented(stub));
     let item = punct(Punct::Minus)
         .ignore_then(
             name()
@@ -1259,10 +1274,15 @@ fn examples_block<'t, I: TokenInput<'t>>() -> impl Parser<'t, I, ExamplesBlock, 
                     goal,
                     args,
                     expected,
+                    given: Vec::new(),
                     span: sp(e.span()),
                 }),
         )
-        .then_ignore(newline());
+        .then(given.or(newline().to(Vec::new())))
+        .map(|(mut example, given)| {
+            example.given = given;
+            example
+        });
     keyword_block(Keyword::Examples, item).map_with(|items, e| ExamplesBlock {
         items,
         span: sp(e.span()),

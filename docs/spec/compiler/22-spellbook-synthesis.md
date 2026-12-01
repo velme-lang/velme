@@ -93,7 +93,7 @@ signature; each provider is a module in `velme-synth` behind a Cargo feature (`p
 **R-SYNTH-06** Live-provider runs are never part of the default gate (D-13). In v0.1 they are a manual CLI run at the
 MVP gate (`delivery/51` §2, D-148); `VELME_LIVE_LLM=1` is reserved for live-provider tests after v0.1.
 **R-SYNTH-43** Replay fixtures (D-94). `<replay_dir>/replay.json` holds `provider`, `model_version` and
-`input_version` of the recorded build, and for `external` its `backend` name (`runtime/32` R-ART-21), its `reply_format`
+`input_version` of the recorded build, its `call_forms` and `effects` Boolean support flags (when absent each is true unless `provider` is `external`, D-203), and for `external` its `backend` name (`runtime/32` R-ART-21), its `reply_format`
 (which `record` always records, every format including `notation`; an absent one written before `0.2.0-alpha.1` means `ir-json`, D-169),
 and, when it isn't the default, its `retry_history` (R-SYNTH-36, R-SYNTH-37), which change the bytes of the requests the fixtures are
 keyed on and how the recorded replies are read; `replay` reports them from the identity step (R-SYNTH-25), and a build
@@ -275,8 +275,8 @@ sends the same fields as structured JSON.
 | Budget | effective budget (runtime/30 §7) | HIR + system caps |
 
 **R-SYNTH-08** The prompt contains nothing outside this table: no file paths, no other goals' plans, no environment,
-no user identity, and no value produced by an effect (tooling/41 R-SEC-08): build and test perform none (R-SYNTH-74),
-and `given` stubs are author text. The one fixed text beside it is `anthropic`'s system prompt asking for one tool call
+no user identity, and no value from a real effect (tooling/41 R-SEC-08): build and test perform none (R-SYNTH-74),
+and `given` stubs are author text; generated draws are synthetic (D-203). The one fixed text beside it is `anthropic`'s system prompt asking for one tool call
 (R-SYNTH-44), which holds nothing from the request and, like the tool descriptions, is not hashed (§4, D-150).
 **R-SYNTH-09** Output is constrained to the reply schema (a `{"body"}` object over the IR expression schema, or in `notation` a `{"body"}` object whose `body` is a string, §4.2; or a question object, R-SYNTH-10) where
 the provider supports it; Velme still runs its own full validator on every reply — a provider's schema
@@ -383,7 +383,9 @@ every earlier reply, as R-SYNTH-11 describes. With `stop_on_repeat = true` (defa
 in a row share a cause (R-SYNTH-31), and the goal fails with `VL0403` at once.
 **R-SYNTH-38** `max_prompt_examples` (default 8, 0..=64) bounds the examples sent. Every example still runs locally
 (§6); a candidate that fails one left out gets it, with its values, in the next retry turn. An example's `given`
-values are shown up to 1 KiB each, then `…` (R-SYNTH-74).
+results are shown up to 1024 bytes on a UTF-8 character boundary, then `…`. Each example shows at most 16 stub
+lines or 4096 rendered bytes, whichever comes first, then `… and N more given`; arguments are never cut
+(R-SYNTH-74, D-203).
 **R-SYNTH-39** `retry_model` (optional) is the model used for retries; attempt 0 uses `model`. When set, `model()` is
 `<model>+<retry_model>` (Ollama: each with its digest), so the pair enters `synthesis_key` (runtime/32 §2).
 **R-SYNTH-40** For LLM providers, `input_version` is `prompt_version` + BLAKE3 of `schema_in_prompt`,
@@ -907,31 +909,41 @@ are not an error. A stub naming an effect outside the goal's subtree is `VL0310`
 a `VL0505` is a failed attempt, like `VL0502`: wrapped in `VL0503` and retried, its feedback quoting the call and the
 stubs given (the candidate may have built a URL the author didn't stub). R-SYNTH-31's same-cause rule ends the goal
 with `VL0403` at once when two attempts in a row miss the same call, since that is likely the author's omission,
-naming `VL0505` and the call. Under `velme test` against a lock it is `VL0505`, exit 3.
+naming `VL0505` and the call. Its same-cause key is VL0505 plus operation and canonical arguments across
+examples; it obeys `stop_on_repeat` (R-SYNTH-37). Calls use pasteable Velme source escapes. Help supplies `…`, or
+`HttpResponse(status: 200, headers: [], body: "…")` for `fetch`; only the first missing call in D-9 order is quoted.
+Under `velme test` against a lock it is `VL0505`, exit 3.
 **R-SYNTH-73** Generated effect results. In a generated case (§7 stages 2–4), each `read_text`, `list_files`,
 `fetch_text` and `fetch` is answered by a draw from a stream seeded by the goal's `contract_key`, the case index, the
 operation and its canonical arguments only (R-SYNTH-17), never the invocation path or ordinal. The same operation with
 the same arguments therefore answers alike in that case whichever invocation asks first, so memoization holds by
 construction and doesn't depend on scheduling (INV-3). Only `fresh_seed()` keeps the invocation path and ordinal
 (`runtime/30` R-RUN-05): it has no arguments, and its real values differ per call. `now_ms` is drawn once per case.
-Each value is drawn of the operation's result type exactly as R-SYNTH-48's generator draws that type. The draws, part
+Each value is drawn of the operation's result type as R-SYNTH-48's generator draws that type, except the listed ranges. Stream seeding, accepted generated case indexing and draw order are frozen by D-203. The draws, part
 of the generator R-SYNTH-48 freezes:
 
 - `now_ms`: a whole number in [0, 4 102 444 800 000];
 - `fresh_seed`: a whole number in [0, 2⁶³);
 - `read_text`, `fetch_text`: a `Text?`, so `nothing` or a Text;
-- `list_files`: a `List<Text>`;
+- `list_files`: a `List<Text>`, then sorted in byte order and de-duplicated (stubs remain verbatim);
 - `fetch`: an `HttpResponse` (its headers with lowercase names), its status then overridden by one drawn uniformly
   from 200, 201, 204, 301, 302, 304, 400, 401, 403, 404, 410, 429, 500, 502, 503 and 504.
 
-The `OutputFile`s a verified goal returns are never committed.
+The `OutputFile`s a verified goal returns are never staged or committed (R-RUN-33, D-203).
 **R-SYNTH-74** Build, test and lock re-verification (runtime/32 R-ART-22) **never perform an effect**: they use only
 the stub and generated handlers, need no grant, and keep INV-7. An example's stubs enter `contract_key` as part of
 `examples` (runtime/32 R-ART-30), and R-ART-28's input string for an example with stubs is
-`{"given": […], "inputs": …}`. The prompt shows each `given` value up to 1 KiB, then `…` (R-SYNTH-38).
+`{"given": […], "inputs": …}`. The prompt shows stubs separately from `Example.source`, which remains only `Goal(args) == expected`.
+Each line is `op(args) == result`, the result canonical JSON cut only when over 1024 bytes, at the last UTF-8
+character boundary at or below 1024 bytes, with `…` appended; arguments are never cut. Show at most 16 lines or
+4096 rendered bytes per example, whichever comes first, then `… and N more given`. External `given` values are
+sent whole. Missing-call feedback uses these same caps (R-SYNTH-38, D-203).
 Verification applies every `[effects.limits]` key at its fixed ceiling (`runtime/30` R-RUN-31), never the project's
 value, so a verdict depends only on `contract_key` (D-175, D-178); a `velme run` applies the project's values.
 Ceilings rather than defaults, so a goal that legitimately needs more than the default can still be built.
+Counters reset per case; size keys (`read_max_bytes`, `fetch_max_bytes`) also apply to stub and generated values,
+with VL0608 naming the key; effect-result fuel is charged as usual. Time keys and write keys are inert: verification
+stages no files (D-203).
 
 ## 7. Generated test inputs (D-96)
 
@@ -1010,7 +1022,7 @@ A value is drawn depth first: parameters and record fields in declaration order,
 `G = max(0, 64 − E)` generated slots are filled in stage order: boundary candidates until `min(G, 16)` generated inputs
 are accepted, then pairwise rows until `min(G, 40)` are, then random attempts until `G` are or 256 attempts have been
 made. A stage's unused slots pass to the next. A candidate is accepted unless its canonical JSON equals an earlier
-input's (examples included), is over 256 KiB (262 144 bytes), or would be refused by input decoding (language/11
+input's (examples included, comparing their plain inputs regardless of stubs; D-203), is over 256 KiB (262 144 bytes), or would be refused by input decoding (language/11
 R-TYP-24, `MAX_DEPTH`); a refused candidate takes no slot but still uses its random attempt. The accepted order is the
 generation order of R-SYNTH-15. Since each random attempt has its own stream, an implementation may stop building a
 candidate once it is known to be over 256 KiB.
@@ -1050,7 +1062,21 @@ V3  type Item: name: Text, price: Number
 
 **R-SYNTH-19** A check failure on a generated input is shown to the learner as a counterexample ("your check fails
 when `players` is `[]`"), so they can refine the check; the message suggests the `if … then …` rewrite
-(`if price >= 0 then result >= 0`, D-6). An `assume:` precondition block is Future; the word is reserved (D-39).
+(`if price >= 0 then result >= 0`, D-6). Generated counterexamples and retry feedback also list their drawn
+effect results labelled `generated`, with R-SYNTH-74's caps, suggesting an example with `given:` or a guarded check
+(D-203). An `assume:` precondition block is Future; the word is reserved (D-39).
+
+Effect seed golden E1 (D-203), next to V1–V3: with V1's key, `case: 0`, `op: "read_text"`,
+`args: ["x"]`, the operation seed is `14647412506361276524` and the masked run seed from `{case, contract_key}`
+is `1375361261932710`. From that operation stream the first `below(4_102_444_800_001)` is `3897956077843`,
+then `below(16)` is `11`. These use the same frozen stream as §7.3.
+With that same key, case and arguments, the `fetch` operation's own stream draws this `HttpResponse`
+(including the status override after drawing the record), and `list_files` draws this sorted, de-duplicated `List<Text>`:
+
+```json
+{"status":201,"headers":[{"name":"ohwajjq","value":"rmée"}],"body":"étysjg🙂 qbuxrb"}
+["mgf rkibAqcog🙂wp","nnqobs🙂pfs","o0sdzegAqjski","tk"]
+```
 
 ### 7.5 Domain values (D-151, D-161, D-162, D-164, D-167)
 
@@ -1371,8 +1397,8 @@ leaves the machine (tooling/41).
 | AC-SYNTH-79 | `notation.txt`'s first part holds the `def` form line, one `def` example and "prefer comprehensions, `def` only for recursion", and AC-SYNTH-55's bounds hold for it (R-SYNTH-71). |
 | AC-SYNTH-80 | An example whose run performs `fetch_text` with no matching stub fails with `VL0505` quoting the exact call; one performing `now_ms` with no stub fails likewise; a stub on the parent's example answers a child's operation; an unused stub is no error; in a build, a candidate missing a stub is a failed attempt retried with feedback quoting the call and the stubs, and two attempts in a row missing the same call end the goal with `VL0403` naming `VL0505` and the call (R-SYNTH-72). |
 | AC-SYNTH-81 | Generated cases draw effect results as R-SYNTH-73 lists, the same on every build and machine; within one case the same operation and arguments answer alike, whichever invocation asks first, across 100 runs with random scheduling delays; `fetch` statuses come only from the listed set; with a real handler that panics on use, building and testing a project whose goals declare every capability perform no effect and write no file (R-SYNTH-73, R-SYNTH-74). |
-| AC-SYNTH-82 | An example's 2 KiB `given` value appears in the prompt as its first 1 KiB then `…`; no request body of a build holds a value produced by an effect (R-SYNTH-74, R-SYNTH-08). |
+| AC-SYNTH-82 | An example's 2 KiB `given` value appears in the prompt as its first 1 KiB then `…`; no request body of a build holds a value from a real effect (R-SYNTH-74, R-SYNTH-08). |
 | AC-SYNTH-83 | The external request of a pure goal has no `effects` or `effect_operations` member and no example `given`, and is otherwise byte-identical to the same build's request before effects (fully byte-identical to 0.2's under `notation`; under `ir-json` its `output_schema` is the reply schema, which gained the `effect` node, D-199); one of a goal declaring `fetch` carries `effects` and each example's `given`, and is sent only to a backend whose `describe` has `"effects": true`; against a backend without it the goal ends with `VL0406` before any `synthesize` request (R-SYNTH-61). |
 | AC-SYNTH-84 | A composite with a `when`/`otherwise` block gets a prompt whose Locals section renders the condition lines with each arm's bindings beneath, typed by their join, where the block stands among the other bindings in source order, and an external request carrying `gates` with each block's `after` (its place among `locals`, two blocks in a row sharing it in source order) and the arms' `cond` (one line, comments stripped) and `locals`, its bindings absent from `locals`; it is sent only to a backend whose `describe` has `"call_forms": true`, else ends with `VL0406` before any `synthesize` request, a replay of that build likewise; a `describe` whose `call_forms` is not `true` or `false` is `VL0406`; a composite without the form keeps 0.2's request bytes (R-SYNTH-26, R-SYNTH-61, D-190, D-193). |
 | AC-SYNTH-85 | A composite with `reports = for c in cities: CityReport(c)` gets the Locals line `reports: List<Report> = for c in cities: CityReport(c)` and an external request whose `LocalBinding` carries `for: {item, list}` and type `List<Report>`; without `"call_forms": true` the goal ends with `VL0406` before any request (R-SYNTH-61, D-190). |
-| AC-SYNTH-86 | A goal whose examples perform 300 `read_text` operations with stubs verifies under a project's default `read_max_ops` (256), since verification applies the ceiling; changing the project's `read_max_ops` leaves its `contract_key` and its re-verification verdict unchanged (R-SYNTH-74, D-178). |
+| AC-SYNTH-86 | A goal whose one example performs 300 `read_text` operations with stubs verifies under a project's default `read_max_ops` (256), since verification applies the ceiling; changing the project's `read_max_ops` leaves its `contract_key` and its re-verification verdict unchanged (R-SYNTH-74, D-178). |

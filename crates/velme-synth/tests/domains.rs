@@ -863,7 +863,12 @@ fn identity(program: &Program) -> ValidIr {
 struct Refuses(Option<Diagnostic>);
 
 impl ChildRunner for Refuses {
-    fn run(&self, _: &ValidIr, _: Vec<Value>) -> Result<Invocation, Vec<Diagnostic>> {
+    fn run(
+        &self,
+        _: &ValidIr,
+        _: Vec<Value>,
+        _: &velme_synth::VerificationEffects,
+    ) -> Result<Invocation, Vec<Diagnostic>> {
         Err(vec![self.0.clone().expect("never run")])
     }
 
@@ -904,7 +909,12 @@ fn an_internal_error_keeps_the_entry_walks_note() {
 struct Counts(std::sync::atomic::AtomicUsize);
 
 impl ChildRunner for Counts {
-    fn run(&self, _: &ValidIr, inputs: Vec<Value>) -> Result<Invocation, Vec<Diagnostic>> {
+    fn run(
+        &self,
+        _: &ValidIr,
+        inputs: Vec<Value>,
+        _: &velme_synth::VerificationEffects,
+    ) -> Result<Invocation, Vec<Diagnostic>> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(Invocation {
             result: inputs[0].clone(),

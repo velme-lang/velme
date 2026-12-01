@@ -99,3 +99,45 @@ mod tests {
         assert_eq!(outcome.result.unwrap(), Value::Boolean(true));
     }
 }
+
+/// One literal answer to an effect operation in an example (R-GOAL-31).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectStub {
+    /// The operation's catalog name.
+    pub op: String,
+    /// Its literal arguments, matched by value.
+    pub args: Vec<Value>,
+    /// The answer, kept exactly as authored.
+    pub result: Value,
+}
+
+/// A whole Text literal in pasteable Velme syntax, without human-display truncation.
+pub fn text_literal(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The exact call in a missing-answer diagnostic; catalog arguments are Text or absent.
+pub fn effect_call(operation: &str, args: &[Value]) -> String {
+    let args = args
+        .iter()
+        .map(|v| match v {
+            Value::Text(text) => text_literal(text),
+            _ => String::from("…"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{operation}({args})")
+}

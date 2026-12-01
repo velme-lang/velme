@@ -2072,6 +2072,7 @@ name = "velme-synth"
 version = "0.3.0-alpha.1"
 dependencies = [
  "async-trait",
+ "blake3",
  "insta",
  "libc",
  "schemars",

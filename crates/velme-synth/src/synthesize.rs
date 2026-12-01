@@ -357,6 +357,15 @@ async fn run(
         );
         return Err(Failure::of(d));
     }
+    if !base.effects.is_empty() && !provider.effects() {
+        return Err(Failure::of(lacks(
+            provider.backend(),
+            name,
+            span,
+            "goals with effects",
+            "effects",
+        )));
+    }
     for attempt in 0..=options.max_retries {
         if let Some(error) = &session.stopped {
             return Err(Failure::of(stopped_diagnostic(error, name, span)));
