@@ -232,12 +232,36 @@ impl Wasm {
     /// module ran any of the goal (D-121). `limits` are within [`Limits::SYSTEM`], as a goal's always are: more is
     /// refused as a bug (D-120).
     pub fn run(&self, ir: &ValidIr, inputs: &[Value], limits: Limits, interrupt: &Interrupt) -> Result<Run, Unrun> {
+        self.run_effects(ir, inputs, limits, interrupt, (None, Vec::new()))
+    }
+
+    /// Runs a test leaf with a supplied effect handler and invocation path (D-204).
+    #[cfg(feature = "test-hooks")]
+    pub fn run_with_effects(
+        &self,
+        ir: &ValidIr,
+        inputs: &[Value],
+        limits: Limits,
+        interrupt: &Interrupt,
+        effects: Effects,
+    ) -> Result<Run, Unrun> {
+        self.run_effects(ir, inputs, limits, interrupt, effects)
+    }
+
+    pub(crate) fn run_effects(
+        &self,
+        ir: &ValidIr,
+        inputs: &[Value],
+        limits: Limits,
+        interrupt: &Interrupt,
+        effects: Effects,
+    ) -> Result<Run, Unrun> {
         if limits.fuel > Limits::SYSTEM.fuel || limits.memory > Limits::SYSTEM.memory {
             return Err(Unrun::Internal("its limits are above the system cap".to_owned()));
         }
         let program = self.program(ir)?;
         let _slot = self.slot();
-        let run = program.run(inputs, limits, interrupt);
+        let run = program.run_with_effects(inputs, limits, interrupt, effects);
         #[cfg(test)]
         let run = self.backstopped(run);
         if !self.started(&run) {
@@ -381,7 +405,7 @@ pub(crate) fn eval_leaf_after_effects(
         memory: limits.memory.saturating_sub(spent.memory),
     };
     match wasm
-        .run(ir, &inputs, left, &watchdog)
+        .run_effects(ir, &inputs, left, &watchdog, effects.clone())
         .map(|run| resumed(run, limits, spent))
     {
         Ok(run) => {

@@ -6,10 +6,16 @@ allow-panic-in-tests = true
 
 # R-RUN-05, INV-4: no clocks, environment or I/O in a crate whose results must be deterministic.
 disallowed-types = [
+    { path = "std::net::TcpListener", reason = "AC-CMP-10: effects go through EffectHandler" },
+    { path = "std::net::TcpStream", reason = "AC-CMP-10: effects go through EffectHandler" },
+    { path = "std::net::UdpSocket", reason = "AC-CMP-10: effects go through EffectHandler" },
+    { path = "std::net::Incoming", reason = "AC-CMP-10: effects go through EffectHandler" },
+    { path = "std::process::Command", reason = "AC-CMP-10: effects go through EffectHandler" },
     { path = "std::time::Instant", reason = "R-RUN-05: no clocks in the pure crates (INV-4)" },
     { path = "std::time::SystemTime", reason = "R-RUN-05: no clocks in the pure crates (INV-4)" },
 ]
 disallowed-methods = [
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "AC-CMP-10: DNS goes through EffectHandler" },
     { path = "std::time::Instant::now", reason = "R-RUN-05: no clocks in the pure crates (INV-4)" },
     { path = "std::time::SystemTime::now", reason = "R-RUN-05: no clocks in the pure crates (INV-4)" },
     { path = "std::thread::sleep", reason = "R-RUN-05: no waiting in the pure crates (INV-4)" },

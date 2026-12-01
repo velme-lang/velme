@@ -294,8 +294,18 @@ fn request(
         .timeout_global(Some(timeout))
         .user_agent(concat!("velme/", env!("CARGO_PKG_VERSION")))
         .accept("")
-        .accept_encoding("")
-        .build();
+        .accept_encoding("");
+    #[cfg(test)]
+    let config = if grants.test_fetch_roots.is_empty() {
+        config
+    } else {
+        config.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::new_with_certs(&grants.test_fetch_roots))
+                .build(),
+        )
+    };
+    let config = config.build();
     let captured = Arc::new(Mutex::new(Vec::new()));
     let agent = ureq::Agent::with_parts(
         config,

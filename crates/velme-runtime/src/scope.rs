@@ -144,6 +144,8 @@ pub struct Grants {
     read_follow: bool,
     write_follow: bool,
     pub(crate) config: EffectConfig,
+    #[cfg(all(test, feature = "fetch"))]
+    pub(crate) test_fetch_roots: Vec<ureq::tls::Certificate<'static>>,
 }
 
 /// An operation path that passed the checks on its text: the path in the grant's form (no `.` or empty components),
@@ -310,6 +312,8 @@ impl Grants {
             read_follow: flag("read_follow_symlinks"),
             write_follow: flag("write_follow_symlinks"),
             config,
+            #[cfg(all(test, feature = "fetch"))]
+            test_fetch_roots: Vec::new(),
         }
     }
 

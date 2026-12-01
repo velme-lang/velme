@@ -30,7 +30,7 @@ pub(crate) const G_FUEL: u32 = 0;
 pub(crate) const G_MEMORY: u32 = 1;
 /// The exported reason global.
 pub(crate) const G_REASON: u32 = 2;
-/// The bump allocator's next free address; not exported.
+/// The bump allocator's next free address; the host only reads it.
 pub(crate) const G_HEAP: u32 = 3;
 /// The exported depth global: frames of local recursion left (R-SBX-03, D-184).
 pub(crate) const G_DEPTH: u32 = 4;
@@ -194,7 +194,35 @@ impl Assembly {
             .into_iter()
             .collect::<Option<Vec<Func>>>()?;
         unused_to_stubs(&mut funcs, &[alloc, run]);
-        let imports: Vec<u32> = Import::ALL
+        // Internal indexes stay fixed during emission. After reachability pruning, remove unused effect imports
+        // and remap direct calls and exports together; there are no indirect calls or tables (R-SBX-07).
+        let used: Vec<Import> = Import::ALL
+            .into_iter()
+            .filter(|import| {
+                import.index() < Import::EffectNowMs.index()
+                    || funcs.iter().any(|f| {
+                        f.code
+                            .iter()
+                            .any(|i| matches!(i, Instruction::Call(at) if *at == import.index()))
+                    })
+            })
+            .collect();
+        let remap = |index: u32| -> Option<u32> {
+            if (index as usize) < Import::ALL.len() {
+                used.iter().position(|i| i.index() == index).map(|i| i as u32)
+            } else {
+                Some(index - Import::ALL.len() as u32 + used.len() as u32)
+            }
+        };
+        for f in &mut funcs {
+            for instruction in &mut f.code {
+                if let Instruction::Call(index) = instruction {
+                    *index = remap(*index)?;
+                }
+            }
+        }
+        let (alloc, run) = (remap(alloc)?, remap(run)?);
+        let imports: Vec<u32> = used
             .iter()
             .map(|import| {
                 let (params, results) = import.signature();
@@ -213,7 +241,7 @@ impl Assembly {
         module.section(&types);
 
         let mut section = ImportSection::new();
-        for (import, ty) in Import::ALL.iter().zip(imports) {
+        for (import, ty) in used.iter().zip(imports) {
             section.import(abi::IMPORT_MODULE, import.name(), EntityType::Function(ty));
         }
         module.section(&section);
@@ -259,6 +287,7 @@ impl Assembly {
         exports.export(abi::MEMORY_LEFT, ExportKind::Global, G_MEMORY);
         exports.export(abi::REASON, ExportKind::Global, G_REASON);
         exports.export(abi::DEPTH_LEFT, ExportKind::Global, G_DEPTH);
+        exports.export(abi::HEAP, ExportKind::Global, G_HEAP);
         module.section(&exports);
 
         let mut code = CodeSection::new();

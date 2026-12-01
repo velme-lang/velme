@@ -11,8 +11,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use velme_builtins::effect::{EffectHandler, InvocationStep, effect_size};
 use velme_builtins::execution::{Error, Failure, Interrupt, Limits, Spent};
 use velme_builtins::limits::{MAX_LIST_SIZE, MAX_MEMORY, MAX_RECURSION_DEPTH, MIB, SCRATCH_STACK_BYTES};
+use velme_builtins::memory::charged_bytes;
 use velme_builtins::{Function, Number, TEXT_BLOCK_BYTES, Value, range_length};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use wasmparser::{Parser, Payload};
@@ -29,7 +31,7 @@ use crate::cache::{Cache, CacheDir};
 use crate::code::PAGE_BYTES;
 use crate::codec::{Image, Reader};
 use crate::kept::Lru;
-use crate::ty::Signature;
+use crate::ty::{Signature, Ty};
 use crate::validate::{FEATURES, validate};
 use crate::{Literals, Module, abi::SCRATCH_BYTES};
 
@@ -224,6 +226,13 @@ impl Run {
 /// What a store holds for one invocation.
 struct Host {
     guard: Guard,
+    effects: Option<Arc<dyn EffectHandler>>,
+    path: Vec<InvocationStep>,
+    ordinal: u64,
+    staged: Option<Image>,
+    signature: Arc<Signature>,
+    limits: Limits,
+    heap_start: u32,
     /// The run's watchdog, asked at each epoch deadline from the call of `velme_run` on (D-115).
     interrupt: Interrupt,
     /// Whether `velme_run` has been called. Until then a deadline only moves on: the watchdog stopping the host's own
@@ -325,14 +334,7 @@ fn to_text(mut caller: Caller<'_, Host>, lo: i64, hi: i64, ptr: i32) -> wasmtime
         return refused();
     };
     // The marshalling bytes of the base frame, or of a frame on the chain from the top frame (R-SBX-19).
-    let marshal = ptr == FRAME_MARSHAL || {
-        let mut on_chain = false;
-        let walked = walk(memory.data(&caller), |frame, _| {
-            on_chain = frame + FRAME_MARSHAL == ptr;
-            on_chain
-        });
-        walked.is_some() && on_chain
-    };
+    let marshal = marshal(memory.data(&caller), ptr);
     let (true, Some(len)) = (marshal, len) else {
         return refused();
     };
@@ -342,9 +344,148 @@ fn to_text(mut caller: Caller<'_, Host>, lo: i64, hi: i64, ptr: i32) -> wasmtime
     }
 }
 
-/// The linker of the whitelist (`runtime/31` §5, R-SBX-09): these fifteen functions and nothing else, no WASI
-/// (R-SBX-10). Each does a constant amount of work (D-112), except `pow`, bounded (D-168), with the `velme-builtins` code
-/// the interpreter calls.
+/// A handler's failure crosses the boundary unchanged, including its item notes (D-204).
+#[derive(Debug)]
+struct EffectFailure(Failure);
+
+impl std::fmt::Display for EffectFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "effect failed: {:?}", self.0)
+    }
+}
+impl std::error::Error for EffectFailure {}
+
+fn refused<T>() -> wasmtime::Result<T> {
+    kept(Err(velme_builtins::Error::Internal))
+}
+
+fn marshal(memory: &[u8], ptr: u32) -> bool {
+    ptr == FRAME_MARSHAL || {
+        let mut found = false;
+        walk(memory, |frame, _| {
+            found = frame + FRAME_MARSHAL == ptr;
+            found
+        })
+        .is_some()
+            && found
+    }
+}
+
+fn charge_effect(caller: &mut Caller<'_, Host>, name: &str, amount: u64) -> wasmtime::Result<()> {
+    let Some(global) = caller.get_export(name).and_then(Extern::into_global) else {
+        return refused();
+    };
+    let Some(left) = global.get(&mut *caller).i64().map(i64::cast_unsigned) else {
+        return refused();
+    };
+    let limits = caller.data().limits;
+    let max = if name == abi::FUEL_LEFT {
+        limits.fuel
+    } else {
+        limits.memory
+    };
+    if left > max {
+        return refused();
+    }
+    global.set(&mut *caller, Val::I64(left.saturating_sub(amount).cast_signed()))?;
+    if amount > left {
+        let error = if name == abi::FUEL_LEFT {
+            Error::OutOfFuel { max_fuel: max }
+        } else {
+            Error::OutOfMemory { max_memory: max }
+        };
+        return Err(wasmtime::Error::new(EffectFailure(error.into())));
+    }
+    Ok(())
+}
+
+fn effect(caller: &mut Caller<'_, Host>, import: Import, slot: Option<i32>) -> wasmtime::Result<Value> {
+    if caller.data().staged.is_some() {
+        return refused();
+    }
+    let mut args = Vec::new();
+    if let Some(slot) = slot {
+        let Some(memory) = caller.get_export(abi::MEMORY).and_then(Extern::into_memory) else {
+            return refused();
+        };
+        let bytes = memory.data(&*caller);
+        let ptr = slot.cast_unsigned();
+        if !marshal(bytes, ptr) {
+            return refused();
+        }
+        let read = |at: usize| bytes.get(at..)?.first_chunk::<4>().map(|b| u32::from_le_bytes(*b));
+        let Some(start) = read(ptr as usize) else {
+            return refused();
+        };
+        let Some(len) = read(ptr as usize + 4) else {
+            return refused();
+        };
+        let Some(text) = bytes
+            .get(start as usize..)
+            .and_then(|b| b.get(..len as usize))
+            .and_then(|b| std::str::from_utf8(b).ok())
+        else {
+            return refused();
+        };
+        args.push(Value::text(text));
+    }
+    let Some(operation) = import.operation() else {
+        return refused();
+    };
+    let Some(handler) = caller.data().effects.clone() else {
+        return refused();
+    };
+    let host = caller.data_mut();
+    let ordinal = host.ordinal;
+    host.ordinal = ordinal.saturating_add(1);
+    let outcome = handler.perform_with_stop(&host.path, ordinal, operation.name, &args, &|| host.interrupt.stopped());
+    let value = outcome.result.map_err(|f| wasmtime::Error::new(EffectFailure(f)))?;
+    let (bytes, items) = effect_size(&value);
+    charge_effect(caller, abi::FUEL_LEFT, bytes.div_ceil(64).saturating_add(items))?;
+    charge_effect(caller, abi::MEMORY_LEFT, charged_bytes(&value))?;
+    Ok(value)
+}
+
+fn effect_take(caller: &mut Caller<'_, Host>, dst: i32, size: i32) -> wasmtime::Result<i32> {
+    let Some(image) = &caller.data().staged else {
+        return refused();
+    };
+    let dst = dst.cast_unsigned();
+    if size < 0 || size.cast_unsigned() != image.len() || !dst.is_multiple_of(8) || dst < caller.data().heap_start {
+        return refused();
+    }
+    let Some(heap) = caller.get_export(abi::HEAP).and_then(Extern::into_global) else {
+        return refused();
+    };
+    let Some(heap) = heap.get(&mut *caller).i32() else {
+        return refused();
+    };
+    if u64::from(dst) + u64::from(size.cast_unsigned()).next_multiple_of(8) != u64::from(heap.cast_unsigned()) {
+        return refused();
+    }
+    let Some(memory) = caller.get_export(abi::MEMORY).and_then(Extern::into_memory) else {
+        return refused();
+    };
+    if (dst as usize)
+        .checked_add(size as usize)
+        .is_none_or(|end| end > memory.data_size(&*caller))
+    {
+        return refused();
+    }
+    let Some(image) = caller.data_mut().staged.take() else {
+        return refused();
+    };
+    let bytes = image
+        .placed(dst)
+        .map_err(|_| wasmtime::Error::new(ImportFailure(velme_builtins::Error::Internal)))?;
+    memory
+        .write(&mut *caller, dst as usize, &bytes)
+        .map_err(|_| wasmtime::Error::new(ImportFailure(velme_builtins::Error::Internal)))?;
+    Ok(dst.cast_signed())
+}
+
+/// The linker of the whitelist (`runtime/31` §5, R-SBX-09): scalar and effect imports, no WASI (R-SBX-10).
+/// Scalar work is constant (D-112), except bounded `pow` (D-168); effects follow §5.1 through the supplied handler.
 fn linker(engine: &Engine) -> wasmtime::Result<Linker<Host>> {
     let mut linker = Linker::new(engine);
     for import in Import::ALL {
@@ -405,6 +546,50 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<Host>> {
                 move |mut caller: Caller<'_, Host>, lo: i64, hi: i64, ptr: i32| {
                     called(&mut caller, import);
                     to_text(caller, lo, hi, ptr)
+                },
+            ),
+            Import::EffectNowMs | Import::EffectFreshSeed => {
+                linker.func_wrap(module, name, move |mut caller: Caller<'_, Host>| {
+                    called(&mut caller, import);
+                    match effect(&mut caller, import, None)? {
+                        Value::Number(n) => Ok(bits(n)),
+                        _ => refused(),
+                    }
+                })
+            }
+            Import::EffectReadText | Import::EffectListFiles | Import::EffectFetchText | Import::EffectFetch => linker
+                .func_wrap(module, name, move |mut caller: Caller<'_, Host>, slot: i32| {
+                    called(&mut caller, import);
+                    let value = effect(&mut caller, import, Some(slot))?;
+                    if value == Value::Nothing && matches!(import, Import::EffectReadText | Import::EffectFetchText) {
+                        return Ok(-1);
+                    }
+                    let ty = match import {
+                        Import::EffectReadText | Import::EffectFetchText => Ty::Text,
+                        Import::EffectListFiles => Ty::List(Box::new(Ty::Text)),
+                        Import::EffectFetch => caller
+                            .data()
+                            .signature
+                            .types
+                            .resolve(&velme_ir::Type::Record {
+                                name: velme_builtins::HTTP_RESPONSE.to_owned(),
+                            })
+                            .map_err(|_| wasmtime::Error::msg("invalid effect result type"))?,
+                        _ => return refused(),
+                    };
+                    let image = Image::effect(&caller.data().signature.types, &ty, &value)
+                        .map_err(|_| wasmtime::Error::new(ImportFailure(velme_builtins::Error::Internal)))?;
+                    let size = i32::try_from(image.len())
+                        .map_err(|_| wasmtime::Error::new(ImportFailure(velme_builtins::Error::Internal)))?;
+                    caller.data_mut().staged = Some(image);
+                    Ok(size)
+                }),
+            Import::EffectTake => linker.func_wrap(
+                module,
+                name,
+                move |mut caller: Caller<'_, Host>, dst: i32, size: i32| {
+                    called(&mut caller, import);
+                    effect_take(&mut caller, dst, size)
                 },
             ),
             Import::RangeLen => linker.func_wrap(module, name, move |mut caller: Caller<'_, Host>, a: i64, b: i64| {
@@ -491,6 +676,8 @@ pub struct Sandbox {
     /// How many modules were read from the disk cache, and how many were compiled, for `-v` (D-137).
     hits: AtomicUsize,
     misses: AtomicUsize,
+    #[cfg(test)]
+    validations: AtomicUsize,
     /// The threads its modules run on.
     threads: Arc<Threads>,
 }
@@ -532,6 +719,8 @@ impl Sandbox {
             linked: Mutex::new(Lru::default()),
             hits: AtomicUsize::new(0),
             misses: AtomicUsize::new(0),
+            #[cfg(test)]
+            validations: AtomicUsize::new(0),
             threads: Arc::new(Threads::default()),
         })
     }
@@ -577,10 +766,21 @@ impl Sandbox {
         Some(crate::cache::cache_off_note(dir, why))
     }
 
+    /// The stack available to an effect handler below the largest WASM stack, less 256 KiB for the runtime.
+    #[cfg(feature = "test-hooks")]
+    pub const fn effect_handler_stack_bytes() -> usize {
+        THREAD_STACK_BYTES - WASM_STACK_BYTES - 256 * 1024
+    }
+
     /// How many modules this sandbox read from its disk cache, and how many it compiled, with no disk cache too: the
     /// module cache's hits and misses that `-v` shows (`tooling/40` §2, D-137). A module kept in memory is neither.
     pub fn cache_counts(&self) -> (usize, usize) {
         (self.hits.load(Ordering::Relaxed), self.misses.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn validation_count(&self) -> usize {
+        self.validations.load(Ordering::Relaxed)
     }
 
     /// The emitted `module`, compiled and linked, ready to run any number of times. Only what Cranelift made of the
@@ -591,22 +791,24 @@ impl Sandbox {
     }
 
     /// The module `bytes`, with the signature and data segment of `like`. It takes any bytes, so it stays private to
-    /// the crate (R-SBX-09): they are validated (R-SBX-07), then their imports are held against the whitelist, and
-    /// only then compiled.
+    /// the crate (R-SBX-09): imports are held against the whitelist on every load; validation (R-SBX-07) precedes
+    /// compilation on a cache miss.
     #[cfg(test)]
     pub(crate) fn load_bytes(&self, bytes: &[u8], like: &Module) -> Result<Program, LoadError> {
         self.load_keyed(*blake3::hash(bytes).as_bytes(), bytes, like)
     }
 
-    /// The module `bytes`, whose BLAKE3 is `key`: validated, held against the whitelist, and only then compiled, the
-    /// first time this sandbox sees it.
+    /// The module `bytes`, whose BLAKE3 is `key`: imports checked on every load, validated and compiled the first
+    /// time this sandbox sees it.
     fn load_keyed(&self, key: [u8; 32], bytes: &[u8], like: &Module) -> Result<Program, LoadError> {
+        whitelisted(bytes, &like.effects)?;
         let known = self.linked.lock().unwrap_or_else(PoisonError::into_inner).get(&key);
         let pre = match known {
             Some(pre) => pre,
             None => {
+                #[cfg(test)]
+                self.validations.fetch_add(1, Ordering::Relaxed);
                 validate(bytes).map_err(LoadError::Internal)?;
-                whitelisted(bytes)?;
                 let compiled = self.compiled(bytes)?;
                 let pre = self.linker.instantiate_pre(&compiled).map_err(internal)?;
                 let mut linked = self.linked.lock().unwrap_or_else(PoisonError::into_inner);
@@ -679,14 +881,17 @@ impl Sandbox {
 }
 
 /// `VL0801` for the first import of the module `bytes` that the whitelist does not have (R-SBX-09, INV-4).
-fn whitelisted(bytes: &[u8]) -> Result<(), LoadError> {
+fn whitelisted(bytes: &[u8], effects: &[String]) -> Result<(), LoadError> {
     for payload in Parser::new(0).parse_all(bytes) {
         let Payload::ImportSection(section) = payload.map_err(internal)? else {
             continue;
         };
         for import in section.into_imports() {
             let import = import.map_err(internal)?;
-            let allowed = import.module == abi::IMPORT_MODULE && Import::ALL.iter().any(|i| i.name() == import.name);
+            let allowed = import.module == abi::IMPORT_MODULE
+                && Import::ALL
+                    .iter()
+                    .any(|i| i.name() == import.name && i.allowed(effects));
             if !allowed {
                 return Err(LoadError::Denied {
                     import: format!("{}.{}", import.module, import.name),
@@ -886,13 +1091,26 @@ impl Program {
     ///
     /// Only if the host panics on the run's thread: that panic goes on in the caller's thread.
     pub fn run(&self, inputs: &[Value], limits: Limits, interrupt: &Interrupt) -> Run {
+        self.run_with_effects(inputs, limits, interrupt, (None, Vec::new()))
+    }
+
+    /// Runs with the runtime's handler and invocation path; the store owns them until the run ends (D-204).
+    pub fn run_with_effects(
+        &self,
+        inputs: &[Value],
+        limits: Limits,
+        interrupt: &Interrupt,
+        effects: (Option<Arc<dyn EffectHandler>>, Vec<InvocationStep>),
+    ) -> Run {
         // A thread of its own, so the module has the whole of its stack whatever thread asks (D-113, D-120).
         let (send, outcome): (_, Receiver<Outcome>) = mpsc::channel();
         let (program, inputs, interrupt) = (self.clone(), inputs.to_vec(), interrupt.clone());
         let job: Job = Box::new(move || {
             // The run's store and instance are `invoke`'s own, dropped when it returns: before the outcome is sent,
             // so nothing of this run is left on the thread when the next one is handed to it (`runtime/31` §6).
-            let run = panic::catch_unwind(AssertUnwindSafe(|| program.invoke(&inputs, limits, &interrupt)));
+            let run = panic::catch_unwind(AssertUnwindSafe(|| {
+                program.invoke(&inputs, limits, &interrupt, effects)
+            }));
             let survived = run.is_ok();
             let _ = send.send(run);
             survived
@@ -911,7 +1129,13 @@ impl Program {
         }
     }
 
-    fn invoke(&self, inputs: &[Value], limits: Limits, interrupt: &Interrupt) -> Run {
+    fn invoke(
+        &self,
+        inputs: &[Value],
+        limits: Limits,
+        interrupt: &Interrupt,
+        effects: (Option<Arc<dyn EffectHandler>>, Vec<InvocationStep>),
+    ) -> Run {
         let mut run = Run::internal();
         let Ok(image) = Image::new(&self.signature, inputs) else {
             return run;
@@ -919,6 +1143,13 @@ impl Program {
         let memory = memory_limit(limits.memory, image.len(), self.data_bytes);
         run.wasmtime_fuel.given = backstop_fuel(limits.fuel, memory);
         let host = Host {
+            effects: effects.0,
+            path: effects.1,
+            ordinal: 0,
+            staged: None,
+            signature: Arc::clone(&self.signature),
+            limits,
+            heap_start: SCRATCH_BYTES.saturating_add(self.data_bytes).next_multiple_of(8),
             guard: Guard {
                 memory: usize::try_from(memory).unwrap_or(usize::MAX),
             },
@@ -1010,7 +1241,7 @@ impl Program {
         let memory = exports.memory.data(&store);
         match called {
             // A module that raised something does not return, and every `apply` gave its frame back (R-SBX-11).
-            Ok(at) if reason == Reason::None.code() && depth_left == depth => {
+            Ok(at) if reason == Reason::None.code() && depth_left == depth && store.data().staged.is_none() => {
                 let items = sizeless.saturating_add(run.spent.fuel);
                 let mut reader = Reader::new(memory, &self.signature.types, bytes, items);
                 if let Ok(value) = reader.output(&self.signature.output, at.cast_unsigned()) {
@@ -1020,7 +1251,13 @@ impl Program {
             Ok(_) => {}
             Err(error) => {
                 let left = (fuel_left, memory_left, depth_left);
-                if let Some((error, backstop)) = classify(&error, reason, left, limits, memory)
+                if let Some(kept) = error.downcast_ref::<EffectFailure>() {
+                    if let Some(elements) = visiting(memory) {
+                        let mut failure = kept.0.clone();
+                        failure.elements.extend(elements);
+                        run.result = Err(failure);
+                    }
+                } else if let Some((error, backstop)) = classify(&error, reason, left, limits, memory)
                     && let Some(elements) = visiting(memory)
                 {
                     run.result = Err(Failure { error, elements });

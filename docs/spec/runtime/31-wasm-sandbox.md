@@ -76,14 +76,15 @@ Why: the types are statically known on both sides, so tags and a decoder inside 
 typed loads/stores is simpler than emitting a parser, and the encoding is canonical by construction (deterministic).
 
 **R-SBX-03** Module exports exactly: `memory`, `velme_alloc(size: i32) -> i32`, `velme_run(input_ptr: i32) -> i32`
-(pointer to the output's slot: a record's own address, and the result slot of R-SBX-19 for any other type), and four
-mutable globals, `velme_fuel_left`, `velme_memory_left`, `velme_reason` and, from 0.3, `velme_depth_left` (D-113, D-119,
-D-184). The first two are `i64`, read as unsigned; `velme_reason` and `velme_depth_left` are `i32`. The host sets the
+(pointer to the output's slot: a record's own address, and the result slot of R-SBX-19 for any other type), and five
+mutable globals, `velme_fuel_left`, `velme_memory_left`, `velme_reason` and, from 0.3, `velme_depth_left` and
+`velme_heap` (D-113, D-119, D-184, D-204). The first two are `i64`, read as unsigned; `velme_reason` and `velme_depth_left` are `i32`. The host sets the
 first two from the run's limits and `velme_depth_left` to `max_recursion_depth` before it calls `velme_run`, and reads
-all four afterwards,
+those four afterwards,
 also after a trap: fuel used, memory used and the trap reason come from the first three, and `velme_depth_left` is
 back at `max_recursion_depth` after a normal return, and at 0 after reason 5. Limits are never baked into a module, so
-a module is a pure function of its IR. Allocation is a bump allocator; nothing is freed — each invocation gets a fresh
+a module is a pure function of its IR. The `i32` global `velme_heap` holds the allocator's next free address; the
+host treats it as read-only, to check `effect_take`. Allocation is a bump allocator; nothing is freed — each invocation gets a fresh
 instance. `input_ptr` is the address of the inputs, each in its slot in declared order, in memory the host got from
 `velme_alloc`, which charges nothing. The host writes the size prefix of every list and record among them (§3, D-119). The memory declares no maximum and grows as the allocator needs.
 **R-SBX-19** Linear memory holds only (a) the values 30 §7.1 charges, each in no more than its charged size,
@@ -180,7 +181,8 @@ one charge, rendering numbers through `velme.to_text` into its frame's marshalli
 bump-allocated and charged their 30 §7.1 size, the interpreter's figure. Emitted code charges
 fuel and memory from the shared cost constants (R-SBX-05), and the differential suite (§8) holds it equal to the
 interpreter. **Effect imports** (§5.1) are the one exception to constant host work: their work before I/O is bounded by
-the fixed argument caps (1 024 bytes for a path, 2 048 for a URL), and their work after it is proportional to the
+the argument's in-bounds length (D-204), with copying outside the watchdog pause; the handler applies the fixed
+path/URL floor before I/O. Their work after I/O is proportional to the
 result's bytes, which are charged fuel. Their I/O wait is bounded by `fetch_timeout` and `fetch_max_wait`, and a read's
 by regular files of at most `read_max_bytes` (D-184).
 
@@ -217,7 +219,7 @@ The seven `effect_*` imports of 0.3 call the run's effect handler (§5.1).
 | `velme.effect_list_files` | `(text: i32) -> i32` | 0.3 | stages a `List<Text>`; returns its ABI size (`read`) |
 | `velme.effect_fetch_text` | `(text: i32) -> i32` | 0.3 | as `effect_read_text` (`fetch`) |
 | `velme.effect_fetch` | `(text: i32) -> i32` | 0.3 | stages an `HttpResponse`; returns its ABI size (`fetch`) |
-| `velme.effect_take` | `(dst: i32) -> i32` | 0.3 | writes the staged result at `dst` in the §3 layout, size prefixes included; returns the result's slot address |
+| `velme.effect_take` | `(dst: i32, size: i32) -> i32` | 0.3 | directly after its allocation, writes the staged result at `dst` in the §3 layout, size prefixes included; requires `dst + round8(size) == velme_heap`; returns the result's slot address |
 | `velme.log` | — | Future | would be an effect |
 | `velme.call` | — | Future | composite goals stay host-scheduled |
 
@@ -226,27 +228,39 @@ The seven `effect_*` imports of 0.3 call the run's effect handler (§5.1).
 Wasmtime compiles a module, the host scans the module's imports against the whitelist: an import outside it is `VL0801`
 naming the import, and so is an effect import whose capability isn't in the goal's IR `effects`, so a module can't
 import more than its validated IR declares; the module is neither compiled nor run (INV-4, D-116, D-184). The effect
-handler checks the grant again at each call. The entry point that takes raw module bytes is private to
+handler checks the grant again at each call, including `clock` and `random` (R-SEC-16). The mapping is
+`effect_now_ms` → `clock`, `effect_fresh_seed` → `random`, `effect_read_text`/`effect_list_files` → `read`,
+`effect_fetch`/`effect_fetch_text` → `fetch`; `effect_take` requires `read` or `fetch`. The scan runs on every load,
+before even a linked-cache lookup (the cache key is bytes alone); emitted modules import only the operations they
+use (D-204). The entry point that takes raw module bytes is private to
 `velme-wasm` and tested inside it; no public API runs bytes the emitter did not produce.
 **R-SBX-10** No WASI is linked: no filesystem, network, environment, clock or process (INV-4).
 
 ### 5.1 Effect imports (0.3, D-184)
 
 An effect operation (`compiler/21` `effect` node) is a call of its import. A Text argument crosses as the `i32` address
-of its slot. One call runs in the interpreter's order (D-173):
+of its `(ptr, len)` slot in the top scratch frame's marshalling bytes, checked like `to_text`'s pointer
+(R-SBX-11). One call runs in the interpreter's order (D-173):
 
 1. Emitted code takes the node's entry fuel (1). Out of fuel is `VL0601`, and nothing is performed.
-2. Emitted code calls the operation's import. The host reads the argument's slot, checks it against memory bounds
-   (R-SBX-04), checks its length against the fixed cap (1 024 bytes for a path, 2 048 for a URL) before reading the
-   bytes, and checks UTF-8; a malformed slot is `VL0607`.
-3. The host increments the invocation's ordinal and calls the handler with the invocation path, the ordinal, the
+2. Emitted code calls the operation's import. The host checks the argument slot's pointer, its in-bounds byte
+   range (R-SBX-04) and UTF-8; a malformed slot is `VL0607`. The whole Text goes to the handler, which applies
+   the 1 024-byte path / 2 048-byte URL floor before any I/O: `VL0803` on both backends, or `VL0505` under
+   verification (D-203, D-204).
+3. The host uses the number of earlier operation imports as the ordinal (from zero), increments it, and calls
+   the handler with the invocation path, the ordinal, the
    operation and the argument. The handler checks the grant and the limits, performs or stubs the operation, and
    records the event.
 4. The host charges the result's fuel (⌈bytes/64⌉ + 1 per list item or header) off `velme_fuel_left`, then its 30 §7.1
-   size off `velme_memory_left`. Either one short traps with the kept `VL0601` or `VL0604`.
-5. Emitted code bump-allocates the returned size and calls `velme.effect_take`, which writes the result in the §3
-   layout, size prefixes included, and returns its slot address. A `dst` out of bounds, a size that doesn't match, or
-   no staged result is `VL0607`.
+   size off `velme_memory_left`, using the same `velme-builtins` sizing function as the interpreter. Either
+   shortfall sets that global to zero and traps with the kept `VL0601` or `VL0604`, reason 0. Size arithmetic
+   saturates in `u64`; narrowing to `i32` happens only after these charges (D-204).
+5. Emitted code bump-allocates the returned size without another charge and, directly after its allocation, calls
+   `velme.effect_take(dst, size)`,
+   which writes the result in the §3 layout, size prefixes included, and returns its slot address. A size different
+   from the staged size, a `dst` not 8-aligned, below the heap start or out of bounds, a destination whose
+   `dst + round8(size)` differs from `velme_heap`, or nothing staged (including a second take) is `VL0607`. Another operation import while a result is staged, or a normal return from
+   `velme_run` with one staged, is also `VL0607`. `nothing` and scalar operations stage nothing (D-204).
 
 **Memory.** An effect result is produced during the invocation and is charged like a value, not like an input: WASM
 charges the interpreter's figure, so the result is a charged value in D-90's sense (a). Its ABI bytes never exceed its
@@ -254,20 +268,23 @@ charged size (D-53), so `max_memory` already covers it; `StoreLimits` gains no t
 64 MiB ceiling of `read_max_bytes` needs no frame of that size. The two-step `effect_take` keeps allocation in emitted
 code: the host never re-enters the module.
 
-**Failures.** `VL0608`, `VL0609` (`fetch_max_wait`), `VL0611` (a run counter of `[effects.limits]`, D-187), `VL0803`, `VL0601` and `VL0604` from an effect import are kept errors raised by the
-host's trap, with `velme_reason` 0 (R-SBX-06, R-SBX-11 (1)). The handler has already recorded the failure event, so the
-trace matches the interpreter's.
+**Failures.** Any handler `Failure` crosses unchanged, including its code, message and help (`VL0505`,
+`VL0607 EffectUnavailable`, `VL0608`, `VL0609`, `VL0611`, `VL0803` and `RunStopped` included), with the frame walk's
+"at item" notes. The host adds only its own `VL0601`/`VL0604` result-charge failures, with `velme_reason` 0
+(R-SBX-11 (1), D-204). Recording the operation and its outcome belongs to the shared handler.
 
 **The handler.** `velme-wasm` takes an `Arc<dyn EffectHandler>` in its run call and keeps it in the `Store`'s data; the run owns its invocation path (D-200). The trait
 and its value types live in `velme-builtins` (D-114), so `velme-wasm` doesn't depend on `velme-runtime`, and the runtime
-passes the same real, stub, generated or replay handler it would give the interpreter. No crate edge is added (INV-9).
+passes the same `Metered` wrapper as for the interpreter. Imports call `EffectHandler::perform_with_stop`,
+never the underlying runtime handler directly, so watchdog pauses and whole-run stops apply on both backends. No crate edge is added (INV-9).
 
 **Path and ordinal.** The runtime passes the leaf's invocation path. The host keeps one ordinal per instance, which is
-fresh per invocation, and increments it once per operation import before calling the handler, a failing call included.
+fresh per invocation, starting at zero: the number of earlier operation imports. A failing handler call counts;
+`effect_take`, entry-fuel failure and malformed-slot failure do not (D-204).
 Emitted code evaluates in IR order (30 R-RUN-02), so (path, ordinal) equal the interpreter's. Seeds, stubs, generated
 draws of `fresh_seed`, records and replay all key on them, so traces match.
 
-**Watchdog.** Time inside an effect import is excluded from the watchdog, as on the interpreter: the shared
+**Watchdog.** Time inside the supplied effect handler is excluded from the watchdog, as on the interpreter: the shared
 watchdog's clock stops while at least one effect is waiting (30 R-RUN-32), and the epoch callback asks it (§6).
 
 ## 6. Wasmtime configuration
@@ -279,13 +296,13 @@ watchdog's clock stops while at least one effect is waiting (30 R-RUN-32), and t
 | Wasm features | every feature off, then exactly the R-SBX-07 set on: threads, SIMD, floats, sign extension and saturating conversions are off in Wasmtime too | determinism (R-SBX-07, D-120) |
 | `StoreLimits` | memory ≤ `max_memory` + the ABI bytes of the invocation's inputs + the data-segment bytes + S (88 + `SCRATCH_STACK_BYTES`, R-SBX-19) + a fixed overhead of 1 MiB, rounded up to 64 KiB pages, and under 4 GiB; 1 memory, no table, 1 instance. Effect results are charged values and add no term (§5.1) | host-side backstop behind the deterministic memory counter → `VL0604` (D-53, D-90, D-113, D-120, D-184) |
 | Memory reservation | the `StoreLimits` memory figure at the system cap `max_memory`, one figure for the engine, not Wasmtime's 4 GiB default; memory may move, so a run whose inputs or literals take it past that grows by moving. The runtime's limits are always within the system caps. From 0.3 it grows with S, by about 15 MiB | no address space beyond what a run may use (D-113, D-120, D-184) |
-| WASM stack | 4 MiB. Emitted code recurses only through `apply`, at most `max_recursion_depth` frames deep: each function of a `letfn` group is one WASM function of the module, the emitter bounds each to at most `MAX_FN_LOCALS` WASM locals (a named constant of `velme-wasm`, 1 024, its parameters included) and declines a function past it (R-SBX-02), and with the 64-level body bound 256 frames fit the stack; a test runs the deepest case on WASM, and a stack overflow stays `VL0607`, a bug (30 R-RUN-25's WASM figure). P4h measured that case, 256 frames of a function holding about 1 000 values live across its `apply` under a 64-level body, at about 2.7 MiB, so 1.3 MiB is left for `velme_run` and the runtime functions above it. A module runs on a thread of its own with a 6 MiB stack, room for that and the host's calls: one of its run threads, of which the sandbox keeps at most `MAX_WASM_RUNS` idle; a thread holds nothing of a run once it ends. A panic of the host on that thread goes on in the caller's, never as `VL0607`, and the thread is not kept | fixed, so deep emitted code fails the same way on every host (D-113, D-120, D-133, D-184) |
+| WASM stack | 4 MiB. Emitted code recurses only through `apply`, at most `max_recursion_depth` frames deep: each function of a `letfn` group is one WASM function of the module, the emitter bounds each to at most `MAX_FN_LOCALS` WASM locals (a named constant of `velme-wasm`, 1 024, its parameters included) and declines a function past it (R-SBX-02), and with the 64-level body bound 256 frames fit the stack; a test runs the deepest case on WASM, and a stack overflow stays `VL0607`, a bug (30 R-RUN-25's WASM figure). P4h measured that case, 256 frames of a function holding about 1 000 values live across its `apply` under a 64-level body, at about 2.7 MiB, so 1.3 MiB is left for `velme_run` and the runtime functions above it. A module runs on a thread of its own with a 6 MiB stack; effect handlers run below the module's frames, within the 2 MiB the thread has beyond `max_wasm_stack`: one of its run threads, of which the sandbox keeps at most `MAX_WASM_RUNS` idle (4). A run waiting inside an effect import retains its `MAX_WASM_RUNS` place, bounding module memory even during I/O waits (D-204); a thread holds nothing of a run once it ends. A panic of the host on that thread goes on in the caller's, never as `VL0607`, and the thread is not kept | fixed, so deep emitted code fails the same way on every host (D-113, D-120, D-133, D-184) |
 | `wasmtime` crate | default features off; only `runtime`, `cranelift` and `std`; always built in, with no cargo feature to turn it off | small dependency surface; one build of `velme` (D-116) |
 | Instantiation | `InstancePre` per module, fresh `Store` + instance per invocation | no state shared between calls |
 
 **R-SBX-11** A Wasmtime trap is classified in this order, the first that applies (D-119): (1) a failure an import kept
-(R-SBX-06), carried as the trap's own error payload → its `VL0602`/`VL0606`, or, from an effect import (§5.1), its
-`VL0608`, `VL0609`, `VL0611`, `VL0803`, `VL0601` or `VL0604`; (2) the watchdog's interrupt (the epoch
+(R-SBX-06), carried as the trap's own error payload → its `VL0602`/`VL0606`, or, from an effect import (§5.1), any handler `Failure` unchanged (plus the
+frame walk's item notes) or the host's result-charge `VL0601`/`VL0604`; (2) the watchdog's interrupt (the epoch
 deadline) → `VL0603`; (3) Wasmtime out of fuel → the backstop `VL0601`; (4) `unreachable` with `velme_reason` 1 →
 `VL0601`, 2 → `VL0604`, 3 → `VL0607`, 4 (`ResourceLimiter` denial) → the backstop `VL0604`, 5 or 6 → `VL0610` (§6,
 R-SBX-19), 7 → `VL0602` and 8 → `VL0606`, each with the interpreter's message, 8's naming the count the module wrote
@@ -388,7 +405,7 @@ then, effects reach the host only through the effect imports of §5.1, a Velme-s
 | AC-SBX-16 | A module importing an `effect_*` import whose capability isn't in its goal's IR `effects` is refused with `VL0801` naming the import, and is never compiled or run (R-SBX-09). |
 | AC-SBX-17 | An effectful leaf run with a stub handler gives, for every operation and for `nothing` results, the identical value, figures and trace `effect` events, with equal invocation paths and ordinals, on `interp` and `wasm` (§5.1). |
 | AC-SBX-18 | `VL0608`, `VL0609`, `VL0611` and `VL0803` raised mid-body by an effect import, and fuel or memory running out on a large effect result, give the identical diagnostic, figures and recorded failure event on both backends (§5.1). |
-| AC-SBX-19 | An effect import whose argument slot is out of bounds, past its 1 024- or 2 048-byte cap, or not UTF-8 is `VL0607` and the handler is never called; `effect_take` with a `dst` out of bounds, a mismatched size or no staged result is `VL0607` (§5.1). |
+| AC-SBX-19 | An effect import whose argument slot or byte range is out of bounds, whose slot pointer is off the scratch-frame marshalling chain, or whose bytes are not UTF-8 is `VL0607` and the handler is never called. An over-cap path or URL gives identical `VL0803` on both backends (the handler floor). `effect_take(dst, size)` with a destination not 8-aligned, below the heap start or out of bounds, a mismatched size or no staged result (including a second take) is `VL0607`; so are an operation import or normal return with a result still staged (§5.1, D-204). |
 | AC-SBX-20 | With the injected clock advancing while a stub handler waits inside an effect import, a WASM run doesn't end with `VL0603`, as on the interpreter (§5.1). |
 | AC-SBX-21 | `for`, `when`/`otherwise` and `choose` programs give byte-identical output and trace under `interp`, `wasm` and `auto` (R-SBX-02, R-SBX-18). |
 | AC-SBX-22 | A local function past `MAX_FN_LOCALS` is declined: `auto` runs its leaf on the interpreter, and `wasm` gives `VL0607` with D-123's decline message; the deepest accepted case, 256 frames of a function at `MAX_FN_LOCALS` with a 64-level body, runs on WASM without a stack overflow (R-SBX-02, §6). |

@@ -366,7 +366,7 @@ mod tests {
         );
     }
 
-    fn registry(program: &Program, bodies: &[(&str, Option<serde_json::Value>)]) -> crate::Registry {
+    pub(super) fn registry(program: &Program, bodies: &[(&str, Option<serde_json::Value>)]) -> crate::Registry {
         use velme_test_support::{fixture_manifest, goal_id, valid_ir, wired_goal};
         let goals = bodies
             .iter()
@@ -678,5 +678,71 @@ mod tests {
                 }
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod wasm_tests {
+    #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
+    use super::*;
+    use crate::{Backend, Wasm, test_goal};
+    use serde_json::json;
+    use velme_test_support::{goal_id, program};
+
+    #[test]
+    fn ac_sbx_23_examples_generated_cases_and_missing_stubs_match_on_wasm() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
+
+        #[derive(Debug)]
+        struct UnexpectedEffects(Arc<AtomicUsize>);
+        impl EffectHandler for UnexpectedEffects {
+            fn perform_with_stop(
+                &self,
+                _: &[InvocationStep],
+                _: u64,
+                _: &str,
+                _: &[Value],
+                _: &StopCheck<'_>,
+            ) -> EffectOutcome {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                EffectOutcome {
+                    result: Ok(Value::Number(0_i64.into())),
+                    retries: 0,
+                }
+            }
+        }
+
+        let source = "goal Draw(n: Number) -> Number:\n    effects random\n    plan: \"Draw.\"\n    check:\n        - result >= 0\n    examples:\n        - Draw(1) == 7 given:\n            fresh_seed() == 7\n";
+        let p = program(source);
+        let id = goal_id(&p, "Draw");
+        let registry = super::tests::registry(
+            &p,
+            &[("Draw", Some(json!({"kind":"effect","op":"fresh_seed","args":[]})))],
+        );
+        let wasm = Arc::new(Wasm::new(None));
+        let performed = Arc::new(AtomicUsize::new(0));
+        let mut results = Vec::new();
+        for backend in [Backend::Interp, Backend::Wasm(wasm.clone())] {
+            let options = Options {
+                backend,
+                effects: Arc::new(UnexpectedEffects(performed.clone())),
+                ..Options::default()
+            };
+            let tested = test_goal(&p, id, source, &registry, &options).expect("synthetic verification");
+            assert_eq!(tested.examples, 1);
+            assert!(tested.generated_inputs > 0);
+            results.push(tested);
+            let missing = VerificationEffects::Given(Vec::new());
+            let options = super::options(&Arc::new(p.clone()), &options, &missing);
+            let failed =
+                crate::build::invoke_registry(&p, id, source, &registry, &options, vec![Value::Number(1_i64.into())])
+                    .expect_err("missing stub");
+            assert_eq!(failed[0].code, velme_diagnostics::Code::EffectNotGiven);
+            // P4p R1 finding 6: examples, generated draws and missing stubs never reach the supplied real handler.
+            assert_eq!(performed.load(Ordering::SeqCst), 0);
+        }
+        assert_eq!(results[0], results[1]);
+        assert!(wasm.cache_counts().1 > 0, "verification really compiled WASM");
     }
 }

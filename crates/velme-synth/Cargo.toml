@@ -39,6 +39,7 @@ webpki-root-certs = { workspace = true, optional = true }
 libc.workspace = true
 
 [dev-dependencies]
+tempfile = "=3.27.0"
 insta.workspace = true
 tokio.workspace = true
 velme-test-support.workspace = true

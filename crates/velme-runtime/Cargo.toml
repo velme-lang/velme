@@ -31,12 +31,19 @@ velme-synth.workspace = true
 velme-wasm.workspace = true
 
 [features]
+# Supplied handlers for differential tests only; production effects go through the scheduler.
+test-hooks = []
 default = ["fetch"]
 # The `fetch` capability's HTTP client (`tooling/41` R-SEC-14). Off, the core builds with no HTTP client in its tree
 # (R-REL-03) and `fetch`/`fetch_text` are unavailable effects; the binary turns it on.
 fetch = ["dep:flate2", "dep:ureq", "dep:url"]
 
 [dev-dependencies]
+# The local TLS server in the P4p stack-headroom test; already used transitively by ureq.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# Self-signed localhost certificate for that server, generated per test run (no key committed).
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
+tempfile = "=3.27.0"
 arbitrary.workspace = true
 async-trait.workspace = true
 criterion.workspace = true

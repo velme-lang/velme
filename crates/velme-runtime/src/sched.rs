@@ -102,7 +102,7 @@ impl Options {
     /// clock as `now_ms` (`runtime/30` R-RUN-05): the real handler, the project's run counters and its `write` grant.
     pub fn with_effects(mut self, grants: Arc<Grants>, run_seed: u64, now_ms: u64) -> Options {
         self.effect_limits = EffectLimits::of(&grants.config);
-        self.effects = Arc::new(crate::effects::RealEffectHandler::new(
+        self.effects = Arc::new(crate::effects::RealEffectHandler::for_run(
             Arc::clone(&grants),
             run_seed,
             now_ms,

@@ -50,7 +50,8 @@ fn entropy(seed: u64, len: usize) -> Vec<u8> {
 fn r_sbx_15_generated_goals_validate_and_cover_every_node_kind_operator_and_builtin() {
     let (mut kinds, mut operators, mut called) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut decoded = Vec::new();
-    for seed in 0..400 {
+    // Effect moves enlarge the choice space; retain every existing decode/operator coverage assertion.
+    for seed in 0..800 {
         let leaf = generate(&mut Unstructured::new(&entropy(seed, 1024))).leaf();
         for node in leaf.ir.goal().body.preorder() {
             let json = serde_json::to_value(node).expect("a node serializes");
@@ -67,7 +68,7 @@ fn r_sbx_15_generated_goals_validate_and_cover_every_node_kind_operator_and_buil
         }
     }
     // Every kind of `compiler/21` §3 but `call`, which no body may hold (R-IR-02).
-    assert_eq!(kinds.len(), 20, "{kinds:?}");
+    assert_eq!(kinds.len(), 21, "{kinds:?}");
     assert_eq!(operators.len(), 15, "{operators:?}");
     let catalog: BTreeSet<String> = CATALOG
         .iter()
@@ -336,5 +337,79 @@ fn fuel_per_second_keeps_the_largest_run_under_the_wall_clock() {
         let largest = took * u32::try_from(MAX_RUN_FUEL / MAX_FUEL).expect("fits");
         println!("{name}: {per_second:.3e} fuel/s; max_run_fuel takes {largest:.2?}");
         assert!(largest <= limit, "{name}: {largest:?} is over {limit:?}");
+    }
+}
+
+// P4p R1 finding 3: a fetch_text-only goal never marshals an HttpResponse.
+#[test]
+fn p4p_generated_fetch_preserves_prelude_field_order() {
+    use velme_test_support::ir_json::{apply, condition, function, letfn, literal, local, number};
+
+    let p = program("goal G() -> Number:\n    effects fetch\n    plan: \"Exercise generated fetch.\"\n");
+    let goal = goal_id(&p, "G");
+    let (types, domains) = velme_ir::goal_tables(&p, goal).expect("tables");
+    for (seed, field) in [(1, "status"), (8, "body"), (33, "headers")] {
+        let generated = generate(&mut Unstructured::new(&entropy(seed, 1024))).leaf();
+        let fields: Vec<_> = generated.ir.goal().types["HttpResponse"]
+            .fields
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(fields, ["status", "headers", "body"]);
+        let projection = generated
+            .ir
+            .goal()
+            .body
+            .preorder()
+            .into_iter()
+            .find(|node| {
+                matches!(node, Node::FieldGet { of, field: name }
+                if name == field && matches!(&**of, Node::Effect { op, args }
+                    if op == "fetch" && serde_json::to_string(args).expect("args").contains("case:0")))
+            })
+            .expect("the generator must emit a successful fetch and project this field");
+        let projection = serde_json::to_value(projection).expect("projection");
+        let value = if field == "status" {
+            projection
+        } else {
+            builtin("length", &[projection])
+        };
+        let list = json!({"kind":"list", "of":number(), "items":[literal(0), literal(1)]});
+        let mapped = builtin(
+            "sum",
+            &[json!({"kind":"map", "list":list,
+            "fn":{"param":"item", "body":value}})],
+        );
+        let filtered = builtin(
+            "length",
+            &[json!({"kind":"filter", "list":list,
+            "fn":{"param":"item", "body":binary("ge", value.clone(), literal(0))}})],
+        );
+        let recursive = letfn(
+            &[function(
+                "walk",
+                &[("n", number())],
+                number(),
+                condition(
+                    binary("le", local("n"), literal(0)),
+                    literal(0),
+                    binary("add", value, apply("walk", &[binary("sub", local("n"), literal(1))])),
+                ),
+            )],
+            apply("walk", &[literal(3)]),
+        );
+        for (context, body) in [("map", mapped), ("filter", filtered), ("recursion", recursive)] {
+            let ir = valid_ir(
+                &p,
+                &json!({
+                    "effects":["fetch"], "ir_version":IR_VERSION, "builtins_version":BUILTINS_VERSION,
+                    "goal":"G", "types":types, "domains":domains, "inputs":[], "output":number(), "body":body,
+                })
+                .to_string(),
+            );
+            let (result, _) =
+                differential(&WASM, &p, goal, &ir, &[]).unwrap_or_else(|e| panic!("{field} in {context}: {e}"));
+            assert!(result.is_ok(), "{field} in {context}: {result:?}");
+        }
     }
 }

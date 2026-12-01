@@ -173,8 +173,7 @@ fn r_sbx_15_golden_and_example_leaves_give_their_outputs_on_wasm() {
         let name = path.file_name().and_then(|n| n.to_str()).expect("a file name");
         let parsed: Goal = from_json_str(&text).expect("an IR document");
         let id = goal_id(&golden, &parsed.goal);
-        // The WASM backend declines `effect` nodes until P4p.
-        if !calls(&golden, id).expect("a checked goal").is_empty() || !parsed.effects.is_empty() {
+        if !calls(&golden, id).expect("a checked goal").is_empty() {
             continue;
         }
         leaves += 1;
@@ -189,7 +188,15 @@ fn r_sbx_15_golden_and_example_leaves_give_their_outputs_on_wasm() {
             let inputs: Vec<Value> = params
                 .map(|p| decode_str(&case["inputs"][&p.name].to_string(), &p.ty, &golden).expect("decodes"))
                 .collect();
-            let run = loaded.run(&inputs, limits, &unwatched());
+            let run = loaded.run_with_effects(
+                &inputs,
+                limits,
+                &unwatched(),
+                (
+                    Some(Arc::new(velme_test_support::differential::RecordingEffects::default())),
+                    Vec::new(),
+                ),
+            );
             quarter(name, &run);
             let value = encode_value(run.result.as_ref().expect("runs")).expect("encodes");
             let (fuel, memory) = (run.spent.fuel, run.spent.memory);
@@ -578,7 +585,7 @@ fn ac_sec_01_only_the_whitelist_is_linked() {
         sandbox.load_bytes(b"\0asm", &like),
         Err(LoadError::Internal(_))
     ));
-    assert_eq!(Import::ALL.len(), 15);
+    assert_eq!(Import::ALL.len(), 22, "fifteen scalar imports and seven effect imports");
 }
 
 #[test]

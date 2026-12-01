@@ -174,6 +174,7 @@ pub fn generate(u: &mut Unstructured<'_>) -> Generated {
         depth: 0,
         nesting: 0,
         budget: BUDGET,
+        effects: Vec::new(),
     };
     for index in 0..g.pick(4) {
         let earlier: Vec<usize> = (0..index).collect();
@@ -275,6 +276,8 @@ enum Move {
     OrNothing,
     Deep,
     Decode,
+    Effect(&'static str),
+    FetchField(&'static str),
 }
 
 struct Generator<'u, 'd> {
@@ -291,6 +294,7 @@ struct Generator<'u, 'd> {
     /// Collection nodes around the current expression's lambda (R-IR-17, D-79).
     nesting: usize,
     budget: usize,
+    effects: Vec<String>,
 }
 
 impl Generator<'_, '_> {
@@ -643,6 +647,20 @@ impl Generator<'_, '_> {
 
     fn moves(&mut self, ty: &Ty) -> Vec<Move> {
         let mut moves = vec![Move::Leaf, Move::If, Move::Let];
+        match ty {
+            Ty::Number => moves.extend([
+                Move::Effect("now_ms"),
+                Move::Effect("fresh_seed"),
+                Move::FetchField("status"),
+                Move::FetchField("headers"),
+            ]),
+            Ty::Text => moves.push(Move::FetchField("body")),
+            Ty::Optional(of) if **of == Ty::Text => {
+                moves.extend([Move::Effect("read_text"), Move::Effect("fetch_text")])
+            }
+            Ty::List(of) if **of == Ty::Text => moves.push(Move::Effect("list_files")),
+            _ => {}
+        }
         let collections = self.nesting < MAX_COLLECTION_NESTING;
         if collections {
             moves.push(Move::Reduce);
@@ -705,10 +723,52 @@ impl Generator<'_, '_> {
         moves
     }
 
+    fn effect(&mut self, op: &str) -> Node {
+        let capability = velme_builtins::EFFECT_OPERATIONS
+            .iter()
+            .find(|o| o.name == op)
+            .expect("catalog")
+            .capability
+            .to_owned();
+        if !self.effects.contains(&capability) {
+            self.effects.push(capability);
+            self.effects.sort();
+        }
+        let args = if matches!(op, "now_ms" | "fresh_seed") {
+            Vec::new()
+        } else {
+            let selector = self.pick(8);
+            vec![Node::Literal {
+                ty: Type::Text {},
+                value: LiteralValue::from(Json::from(format!("case:{selector}"))),
+            }]
+        };
+        Node::Effect {
+            op: op.to_owned(),
+            args,
+        }
+    }
+
     fn grow(&mut self, ty: &Ty) -> Node {
         let mut moves = self.moves(ty);
         let at = self.pick(moves.len());
         match moves.swap_remove(at) {
+            Move::Effect(op) => self.effect(op),
+            Move::FetchField(field) => {
+                // P4p R1 finding 3: exercise HttpResponse marshalling wherever a number or text can grow.
+                let value = Node::FieldGet {
+                    of: Box::new(self.effect("fetch")),
+                    field: field.to_owned(),
+                };
+                if field == "headers" {
+                    Node::Builtin {
+                        name: "length".to_owned(),
+                        args: vec![value],
+                    }
+                } else {
+                    value
+                }
+            }
             Move::Leaf => self.leaf(ty),
             Move::If => Node::Condition {
                 cond: Box::new(self.expr(&Ty::Boolean)),
@@ -1012,9 +1072,14 @@ impl Generator<'_, '_> {
             .map(|(n, ty)| format!("{n}: {}", ty.spelled()))
             .collect();
         source.push_str(&format!(
-            "goal {GOAL}({}) -> {}:\n    plan: \"Generated.\"\n",
+            "goal {GOAL}({}) -> {}:\n{}    plan: \"Generated.\"\n",
             params.join(", "),
-            output.spelled()
+            output.spelled(),
+            if self.effects.is_empty() {
+                String::new()
+            } else {
+                format!("    effects {}\n", self.effects.join(", "))
+            }
         ));
         source
     }
@@ -1029,12 +1094,39 @@ impl Generator<'_, '_> {
                 },
             )
         });
+        let mut types: BTreeMap<_, _> = types.collect();
+        if self.effects.iter().any(|e| e == "fetch") {
+            types.insert(
+                "HttpHeader".into(),
+                RecordType {
+                    fields: [("name".into(), Type::Text {}), ("value".into(), Type::Text {})].into(),
+                },
+            );
+            types.insert(
+                "HttpResponse".into(),
+                RecordType {
+                    fields: [
+                        ("status".into(), Type::Number {}),
+                        (
+                            "headers".into(),
+                            Type::List {
+                                of: Box::new(Type::Record {
+                                    name: "HttpHeader".into(),
+                                }),
+                            },
+                        ),
+                        ("body".into(), Type::Text {}),
+                    ]
+                    .into(),
+                },
+            );
+        }
         let goal = Goal {
             ir_version: IR_VERSION.to_owned(),
             builtins_version: BUILTINS_VERSION.to_owned(),
             goal: GOAL.to_owned(),
-            effects: Vec::new(),
-            types: types.collect(),
+            effects: self.effects.clone(),
+            types,
             domains: BTreeMap::new(),
             inputs: self.inputs.iter().map(|(n, ty)| (n.clone(), ty.ir())).collect(),
             output: output.ir(),

@@ -53,6 +53,25 @@ impl Image {
         Ok(writer.image)
     }
 
+    /// A staged effect result: its slot followed by its owned data (D-204).
+    pub(crate) fn effect(types: &Types, ty: &Ty, value: &Value) -> Result<Self, Corrupt> {
+        let size = effect_image_size(types, ty, value)?;
+        i32::try_from(size).map_err(|_| Corrupt)?;
+        let slot = types.slot(ty).map_err(|_| Corrupt)? as usize;
+        let mut writer = Writer {
+            types,
+            image: Image {
+                bytes: vec![0; slot.next_multiple_of(8)],
+                addresses: Vec::new(),
+                logical: 0,
+                sizeless: 0,
+            },
+        };
+        writer.slot(0, value, ty)?;
+        i32::try_from(writer.image.bytes.len()).map_err(|_| Corrupt)?;
+        Ok(writer.image)
+    }
+
     /// The bytes `velme_alloc` is asked for.
     pub(crate) fn len(&self) -> u32 {
         // `new` has checked that it fits.
@@ -84,6 +103,48 @@ impl Image {
 struct Writer<'a> {
     types: &'a Types,
     image: Image,
+}
+
+// Compute with saturating u64 arithmetic before narrowing or allocating (D-204). The caller has already
+// charged the complete value; this is the uncharged ABI image, including alignment and indirect slots.
+fn effect_image_size(types: &Types, ty: &Ty, value: &Value) -> Result<u64, Corrupt> {
+    fn aligned(n: u64) -> u64 {
+        n.checked_add(7).map_or(u64::MAX, |aligned| aligned & !7)
+    }
+    fn append(types: &Types, ty: &Ty, value: &Value, end: &mut u64) -> Result<(), Corrupt> {
+        let mut room = |size: u64| {
+            *end = aligned(end.saturating_add(size));
+        };
+        match (ty, value) {
+            (Ty::Text, Value::Text(text)) => room(text.len() as u64),
+            (Ty::List(of), Value::List(items)) => {
+                let slot = u64::from(types.slot(of).map_err(|_| Corrupt)?);
+                room(
+                    slot.saturating_mul(items.len() as u64)
+                        .saturating_add(u64::from(LIST_PREFIX)),
+                );
+                for item in items.iter() {
+                    append(types, of, item, end)?;
+                }
+            }
+            (Ty::Optional(_), Value::Nothing) => {}
+            (Ty::Optional(of), value) => {
+                room(u64::from(types.slot(of).map_err(|_| Corrupt)?));
+                append(types, of, value, end)?;
+            }
+            (Ty::Record(index), Value::Record(record)) => {
+                let layout = types.record(*index).map_err(|_| Corrupt)?;
+                for (field, (_, value)) in layout.fields.iter().zip(&record.fields) {
+                    append(types, &field.ty, value, end)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut end = aligned(u64::from(types.slot(ty).map_err(|_| Corrupt)?));
+    append(types, ty, value, &mut end)?;
+    Ok(end)
 }
 
 impl Writer<'_> {

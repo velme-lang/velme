@@ -24,7 +24,9 @@ use velme_ir::{
     validate,
 };
 use velme_runtime::{ArtifactFormat, Child, Entry, Lock, Manifest, Store, Verification};
-use velme_sema::hir::{GoalId, Program};
+use velme_sema::hir::GoalId;
+/// The analyzed program returned by [`program`], for test helpers in lower crates.
+pub use velme_sema::hir::Program;
 use velme_sema::{SourceFile, analyze};
 use velme_synth::{
     ChildRunner, Identity, ProviderError, Sleeper, SynthBackend, SynthLimits, SynthProvider, SynthReply, SynthRequest,
