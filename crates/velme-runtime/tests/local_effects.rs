@@ -56,6 +56,10 @@ goal Read(n: Number) -> Text?:
     effects read
     plan: \"Read data/a.\"
 
+goal Get(n: Number) -> Text?:
+    effects fetch
+    plan: \"Fetch the page.\"
+
 goal Reads(xs: List<Number>) -> List<Text?>:
     effects read
     call:
@@ -135,6 +139,10 @@ fn fixture(test: &str) -> (PathBuf, Program) {
     let program = program(SOURCE);
     let files = json!({"OutputFile": {"fields": [["path", text_type()], ["text", text_type()]]}});
     let none = json!({});
+    let fetched = json!({
+        "HttpHeader": {"fields": [["name", text_type()], ["value", text_type()]]},
+        "HttpResponse": {"fields": [["status", number()], ["headers", {"t": "List", "of": {"t": "Record", "name": "HttpHeader"}}], ["body", text_type()]]}
+    });
     let texts = json!({"t": "List", "of": text_type()});
     let optional_text = json!({"t": "Optional", "of": text_type()});
     let goals = [
@@ -192,6 +200,14 @@ fn fixture(test: &str) -> (PathBuf, Program) {
             json!([["n", number()]]),
             optional_text.clone(),
             effect("read_text", &[text("data/a")]),
+        ),
+        (
+            "Get",
+            json!(["fetch"]),
+            &fetched,
+            json!([["n", number()]]),
+            optional_text.clone(),
+            effect("fetch_text", &[text("https://example.test/a")]),
         ),
         (
             "Reads",
@@ -563,6 +579,7 @@ impl EffectHandler for Slow {
         EffectOutcome {
             result: Ok(n(1)),
             retries: 0,
+            proxied: false,
         }
     }
 }
@@ -1145,4 +1162,700 @@ fn ac_sec_10_an_absolute_grant_takes_absolute_paths_inside_it() {
         failed(perform(&reader, "read_text", &format!("{root}x/s.txt"))),
         Code::EffectOutOfScope
     );
+}
+
+// ---- P4q1: effect events and the record (`runtime/30` R-RUN-37, R-RUN-38, D-205) ----
+
+use velme_runtime::{Policy, RecordMeta, RecordPolicy, execution_id_of, record_text};
+
+/// A handler answering every call with `answer`, after `retries` retries, through a proxy or not.
+#[derive(Debug)]
+struct Canned {
+    answer: Result<Value, Failure>,
+    retries: u32,
+    proxied: bool,
+}
+
+impl EffectHandler for Canned {
+    fn perform_with_stop(
+        &self,
+        _: &[InvocationStep],
+        _: u64,
+        _: &str,
+        _: &[Value],
+        _: &StopCheck<'_>,
+    ) -> EffectOutcome {
+        EffectOutcome {
+            result: self.answer.clone(),
+            retries: self.retries,
+            proxied: self.proxied,
+        }
+    }
+}
+
+/// `options` answering with `handler` and keeping `toml`'s `[effects.record]`.
+fn answering(handler: impl EffectHandler + 'static, toml: &str) -> Options {
+    Options {
+        effects: Arc::new(handler),
+        record_policy: RecordPolicy::of(&config(toml)),
+        ..Options::default()
+    }
+}
+
+fn stub(text: &str) -> Canned {
+    Canned {
+        answer: Ok(Value::text(text)),
+        retries: 0,
+        proxied: false,
+    }
+}
+
+/// The run and its record of `goal`, written as `toml`'s config says.
+fn recorded(
+    dir: &Path,
+    program: &Program,
+    goal: &str,
+    inputs: Vec<Value>,
+    options: Options,
+    toml: &str,
+) -> (GoalRun, Json) {
+    let id = goal_id(program, goal);
+    let lock = Lock::require(dir).expect("lock");
+    let registry = Registry::load(program, id, FILE, &lock, &Store::new(dir)).expect("registry");
+    let done = run_goal(program, id, SOURCE, &registry, inputs, options);
+    let config = config(toml);
+    let meta = RecordMeta {
+        goal,
+        execution_id: execution_id_of(program, &registry, id).expect("an execution id"),
+        config: &config,
+        policy: RecordPolicy::of(&config),
+    };
+    let text = record_text(&done, &meta).expect("a record");
+    assert!(
+        text.ends_with("}\n") && !text[..text.len() - 1].contains('\n'),
+        "one canonical line"
+    );
+    let document: Json = serde_json::from_str(&text).expect("JSON");
+    velme_test_support::schema::assert_run_record(&document);
+    (done, document)
+}
+
+/// The `effects` of the goal event `event` of a trace, empty when it has none.
+fn effects_of(event: &Json) -> Vec<Json> {
+    event["effects"].as_array().cloned().unwrap_or_default()
+}
+
+/// The invocation `Reads` makes for item `k`, in a trace of `Reads`.
+fn iteration(trace: &Json, k: usize) -> Json {
+    trace["goal"]["calls"][k]["run"].clone()
+}
+
+#[test]
+fn r_run_37_read_events_are_digests_by_default_in_ordinal_order_on_any_jobs() {
+    let (dir, program) = fixture("events_digest");
+    let mut seen: Option<Json> = None;
+    for jobs in [1, 8] {
+        let options = answering(stub("xyz"), "").with_jobs(jobs);
+        let done = run(&dir, &program, "Reads", vec![Value::list(vec![n(0), n(1)])], options);
+        let trace = stable(&done.trace(FILE).to_json());
+        assert!(effects_of(&trace["goal"]).is_empty(), "the root performed none");
+        let first = effects_of(&iteration(&trace, 0));
+        assert_eq!(first.len(), 1);
+        let digest = format!("b3:{}", blake3::hash(b"\"xyz\"").to_hex());
+        assert_eq!(
+            first[0],
+            json!({"path": ["ys", 0], "ordinal": 0, "op": "read_text", "args": [{"value": "data/a"}],
+                   "digest": {"digest": digest, "bytes": 5}})
+        );
+        assert_eq!(effects_of(&iteration(&trace, 1))[0]["path"], json!(["ys", 1]));
+        match &seen {
+            Some(seen) => assert_eq!(&trace, seen, "jobs {jobs}"),
+            None => seen = Some(trace),
+        }
+    }
+}
+
+#[test]
+fn r_run_37_full_keeps_the_result_and_none_keeps_only_digests() {
+    let (dir, program) = fixture("events_policies");
+    let inputs = || vec![Value::list(vec![n(0)])];
+    let full = run(
+        &dir,
+        &program,
+        "Reads",
+        inputs(),
+        answering(stub("xyz"), "[effects.record]\nread = \"full\"\n"),
+    );
+    let event = effects_of(&iteration(&full.trace(FILE).to_json(), 0)).remove(0);
+    assert_eq!(event["result"], "xyz");
+    assert!(event.get("digest").is_none());
+    let none = run(
+        &dir,
+        &program,
+        "Reads",
+        inputs(),
+        answering(stub("xyz"), "[effects.record]\nread = \"none\"\n"),
+    );
+    let event = effects_of(&iteration(&none.trace(FILE).to_json(), 0)).remove(0);
+    let args = format!("b3:{}", blake3::hash(b"[\"data/a\"]").to_hex());
+    assert_eq!(event["args_digest"], json!(args));
+    assert!(event.get("args").is_none() && event.get("result").is_none());
+    assert_eq!(event["digest"]["bytes"], 5);
+}
+
+#[test]
+fn r_run_37_a_failure_is_kept_in_full_under_every_policy_and_the_target_survives_none() {
+    let (dir, program) = fixture("events_failure");
+    let failure = Failure::from(Error::effect_failed(
+        "read",
+        "data/a",
+        "it is gone",
+        Some("Create it.".into()),
+    ));
+    for policy in ["full", "digest", "none"] {
+        let handler = Canned {
+            answer: Err(failure.clone()),
+            retries: 0,
+            proxied: false,
+        };
+        let toml = format!("[effects.record]\nread = \"{policy}\"\n");
+        let done = run(
+            &dir,
+            &program,
+            "Reads",
+            vec![Value::list(vec![n(0)])],
+            answering(handler, &toml),
+        );
+        let event = effects_of(&iteration(&done.trace(FILE).to_json(), 0)).remove(0);
+        assert_eq!(
+            event["failure"],
+            json!({"code": "VL0608", "action": "read", "target": "data/a", "reason": "it is gone", "help": "Create it."}),
+            "{policy}"
+        );
+        assert!(
+            event.get("result").is_none() && event.get("digest").is_none(),
+            "{policy}"
+        );
+    }
+}
+
+#[test]
+fn r_run_37_a_fetch_event_has_retries_and_proxy_and_only_a_fetch_does() {
+    let (dir, program) = fixture("events_fetch");
+    for (retries, proxied) in [(0, false), (2, true)] {
+        let handler = Canned {
+            answer: Ok(Value::text("page")),
+            retries,
+            proxied,
+        };
+        let done = run(&dir, &program, "Get", vec![n(0)], answering(handler, ""));
+        let event = effects_of(&done.trace(FILE).to_json()["goal"]).remove(0);
+        assert_eq!(event["op"], "fetch_text");
+        assert_eq!(event["retries"], retries);
+        assert_eq!(event.get("proxy"), proxied.then_some(json!(true)).as_ref());
+        assert!(!event.to_string().contains("example.test:") && event.get("status").is_none());
+    }
+    // A read has no `retries`, even when the handler reports some.
+    let handler = Canned {
+        answer: Ok(Value::text("page")),
+        retries: 3,
+        proxied: true,
+    };
+    let done = run(
+        &dir,
+        &program,
+        "Reads",
+        vec![Value::list(vec![n(0)])],
+        answering(handler, ""),
+    );
+    let event = effects_of(&iteration(&done.trace(FILE).to_json(), 0)).remove(0);
+    assert!(event.get("retries").is_none() && event.get("proxy").is_none());
+    // A `VL0609` failure keeps its cap as data, and the retry count.
+    let limit = Failure::from(Error::EffectLimitExceeded {
+        cap_ms: 120_000,
+        ceiling: "1 h".into(),
+    });
+    let handler = Canned {
+        answer: Err(limit),
+        retries: 1,
+        proxied: false,
+    };
+    let done = run(&dir, &program, "Get", vec![n(0)], answering(handler, ""));
+    let event = effects_of(&done.trace(FILE).to_json()["goal"]).remove(0);
+    assert_eq!(event["failure"], json!({"code": "VL0609", "cap_ms": 120_000}));
+    assert_eq!(event["retries"], 1);
+}
+
+#[test]
+fn r_run_37_clock_and_random_leave_no_events_and_the_trace_holds_now_ms_and_the_seed() {
+    let (dir, program) = fixture("events_clock");
+    let both = run(
+        &dir,
+        &program,
+        "Weather",
+        vec![Value::text("x")],
+        effects(&dir, "[effects]\nclock = true\nrandom = true\n"),
+    );
+    assert!(both.effects.is_empty() && both.record_events.is_empty());
+    let trace = both.trace(FILE).to_json();
+    assert_eq!(
+        (trace["run_seed"].clone(), trace["now_ms"].clone()),
+        (json!(7), json!(1234))
+    );
+    assert!(trace["goal"].get("effects").is_none());
+    // Each only when the goal declares it, and a pure goal neither.
+    let stamp = run(
+        &dir,
+        &program,
+        "Stamp",
+        vec![],
+        effects(&dir, "[effects]\nclock = true\n"),
+    );
+    let trace = stamp.trace(FILE).to_json();
+    assert_eq!(trace["now_ms"], json!(1234));
+    assert!(trace.get("run_seed").is_none());
+    let pure = run(&dir, &program, "Add", vec![n(1)], effects(&dir, ""));
+    let trace = pure.trace(FILE).to_json();
+    assert!(trace.get("now_ms").is_none() && trace.get("run_seed").is_none());
+}
+
+#[test]
+fn r_run_37_a_run_stopped_answer_has_no_event() {
+    let (dir, program) = fixture("events_stopped");
+    let handler = Arc::new(StubEffectHandler::new(Ok(Value::text("x"))));
+    let stopped = reads(&dir, &program, &handler, 300, 256, 8);
+    assert_eq!(stopped.record_events.len(), 256, "the 257th was never performed");
+    assert!(effects_of(&stopped.trace(FILE).to_json()["goal"]).is_empty());
+    // A root that performs the effect itself has it in `effects`.
+    let done = run(&dir, &program, "Read", vec![n(0)], answering(stub("x"), ""));
+    assert_eq!(done.effects.len(), 1);
+}
+
+#[test]
+fn r_run_37_the_human_trace_shows_one_line_per_event() {
+    let (dir, program) = fixture("events_human");
+    let done = run(&dir, &program, "Read", vec![n(0)], answering(stub("xyz"), ""));
+    let text = done.trace_text();
+    let line = text
+        .lines()
+        .find(|l| l.contains("effect read_text"))
+        .expect("an effect line");
+    assert!(
+        line.contains("read_text(\"data/a\") → b3:") && line.ends_with("… (5 bytes)"),
+        "{line}"
+    );
+    let handler = Canned {
+        answer: Err(Failure::from(Error::effect_failed(
+            "read",
+            "data/a",
+            "it is gone",
+            None,
+        ))),
+        retries: 0,
+        proxied: false,
+    };
+    let failed = run(&dir, &program, "Read", vec![n(0)], answering(handler, ""));
+    assert!(
+        failed
+            .trace_text()
+            .contains("read_text(\"data/a\") → ✗ VL0608 it is gone")
+    );
+}
+
+#[test]
+fn r_run_38_the_record_is_canonical_sorted_and_the_same_on_any_jobs() {
+    let (dir, program) = fixture("record_sorted");
+    let items = || vec![Value::list((0..11).map(n).collect())];
+    let mut texts = Vec::new();
+    for jobs in [1, 8] {
+        let (_, document) = recorded(
+            &dir,
+            &program,
+            "Reads",
+            items(),
+            answering(stub("x"), "").with_jobs(jobs),
+            "",
+        );
+        let events = document["events"].as_array().expect("events");
+        let order: Vec<Json> = events.iter().map(|e| e["path"][1].clone()).collect();
+        assert_eq!(
+            order,
+            (0..11).map(|k| json!(k)).collect::<Vec<_>>(),
+            "indices numerically, 2 before 10"
+        );
+        texts.push(document.to_string());
+    }
+    assert_eq!(texts[0], texts[1]);
+}
+
+#[test]
+fn r_run_38_the_record_holds_the_members_policy_inputs_and_outcome() {
+    let (dir, program) = fixture("record_members");
+    let toml = "[effects]\nread = [\"data\"]\n[effects.record]\nread = \"full\"\n";
+    let (done, document) = recorded(
+        &dir,
+        &program,
+        "Reads",
+        vec![Value::list(vec![n(0)])],
+        answering(stub("xyz"), toml),
+        toml,
+    );
+    assert_eq!(document["format"], "velme-run/1");
+    assert_eq!(document["goal"], "Reads");
+    assert!(
+        document["execution_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("b3:"))
+    );
+    assert_eq!(
+        document["versions"],
+        json!({"velme": env!("CARGO_PKG_VERSION"), "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION})
+    );
+    assert_eq!(document["inputs"], json!({"xs": [0]}));
+    assert_eq!(document["record_policy"], json!({"read": "full", "fetch": "digest"}));
+    assert_eq!(document["effect_config"]["read"], json!(["data"]));
+    assert!(
+        document["effect_config"].get("record").is_none(),
+        "approval leaves the policy out"
+    );
+    assert_eq!(document["events"][0]["result"], "xyz");
+    let value = Value::list(vec![Value::text("xyz")]);
+    let encoded = velme_ir::encode_canonical(&value, usize::MAX).expect("canonical").text;
+    assert_eq!(
+        document["outcome"],
+        json!({"code": "ok", "result": {"digest": format!("b3:{}", blake3::hash(encoded.as_bytes()).to_hex()), "bytes": encoded.len()}})
+    );
+    // `run_seed` and `now_ms` only for a root that declares the capability.
+    assert!(document.get("run_seed").is_none() && document.get("now_ms").is_none());
+    assert_eq!(done.result().expect("ok"), value);
+    let (_, clocked) = recorded(
+        &dir,
+        &program,
+        "Weather",
+        vec![Value::text("x")],
+        effects(&dir, "[effects]\nclock = true\nrandom = true\n"),
+        "[effects]\nclock = true\nrandom = true\n",
+    );
+    assert_eq!(
+        (clocked["run_seed"].clone(), clocked["now_ms"].clone()),
+        (json!(7), json!(1234))
+    );
+    assert_eq!(clocked["events"], json!([]));
+    let (_, stamp) = recorded(
+        &dir,
+        &program,
+        "Stamp",
+        vec![],
+        effects(&dir, "[effects]\nclock = true\n"),
+        "[effects]\nclock = true\n",
+    );
+    assert!(stamp.get("run_seed").is_none());
+    assert_eq!(stamp["now_ms"], json!(1234));
+}
+
+#[test]
+fn r_run_38_a_failed_run_records_its_failure_and_a_stopped_run_keeps_every_event() {
+    let (dir, program) = fixture("record_failed");
+    let (_, document) = recorded(&dir, &program, "Fail", vec![n(0)], answering(stub("x"), ""), "");
+    assert_eq!(document["outcome"]["code"], "VL0602");
+    assert_eq!(document["outcome"]["failure"]["code"], "VL0602");
+    assert!(document["outcome"]["failure"]["message"].is_string());
+    assert!(document["outcome"].get("commit").is_none());
+    let handler = Arc::new(StubEffectHandler::new(Ok(Value::text("x"))));
+    let mut options = Options {
+        effects: handler,
+        ..Options::default()
+    };
+    options.effect_limits.read_max_ops = 3;
+    let (stopped, document) = recorded(
+        &dir,
+        &program,
+        "Reads",
+        vec![Value::list((0..10).map(n).collect())],
+        options,
+        "",
+    );
+    assert_eq!(document["outcome"]["code"], "VL0611");
+    assert_eq!(
+        document["events"].as_array().map(Vec::len),
+        Some(3),
+        "the events below the root are in the record only"
+    );
+    assert!(stopped.calls.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn r_run_38_a_failed_commit_is_marked_and_a_failed_run_is_not() {
+    use std::os::unix::fs::symlink;
+    let (dir, program) = fixture("record_commit");
+    let outside = tree("record_commit_outside", &[("target.txt", b"keep")]);
+    std::fs::create_dir_all(dir.join("out")).expect("out");
+    symlink(outside.join("target.txt"), dir.join("out/a.txt")).expect("link");
+    let (done, document) = recorded(
+        &dir,
+        &program,
+        "SaveTwo",
+        vec![Value::text("new")],
+        effects(&dir, WRITE),
+        WRITE,
+    );
+    assert!(done.commit_failed);
+    assert_eq!(document["outcome"]["code"], "VL0803");
+    assert_eq!(document["outcome"]["commit"], json!(true));
+    assert_eq!(document["outcome"]["failure"]["code"], "VL0803");
+    assert_eq!(content(&outside, "target.txt").as_deref(), Some("keep"));
+}
+
+#[test]
+fn r_run_37_effects_default_policy_is_digest_and_unknown_operations_have_no_event() {
+    assert_eq!(RecordPolicy::default().read, Policy::Digest);
+    assert_eq!(RecordPolicy::default().of_op("now_ms"), None);
+    assert_eq!(RecordPolicy::default().of_op("fresh_seed"), None);
+    assert_eq!(config("[effects.record]\nfetch = \"none\"\n").record["fetch"], "none");
+    assert_eq!(
+        RecordPolicy::of(&config("[effects.record]\nfetch = \"none\"\n")).fetch,
+        Policy::None
+    );
+}
+
+#[test]
+fn r_run_38_the_record_schema_is_read_strictly() {
+    let (dir, program) = fixture("record_strict");
+    let (_, document) = recorded(
+        &dir,
+        &program,
+        "Reads",
+        vec![Value::list(vec![n(0)])],
+        answering(stub("x"), ""),
+        "",
+    );
+    let schema: Json = serde_json::from_str(
+        &std::fs::read_to_string(velme_test_support::repo("docs/schemas/velme-run-1.schema.json")).expect("schema"),
+    )
+    .expect("JSON");
+    for (path, member) in [
+        ("", "extra"),
+        ("/events/0", "extra"),
+        ("/outcome", "extra"),
+        ("/versions", "extra"),
+    ] {
+        let mut changed = document.clone();
+        changed
+            .pointer_mut(if path.is_empty() { "" } else { path })
+            .expect("a place")
+            .as_object_mut()
+            .expect("an object")
+            .insert(member.into(), json!(1));
+        let found = velme_test_support::schema::violations(&schema, &changed);
+        assert!(found.iter().any(|f| f.contains("is not a member")), "{path}: {found:?}");
+    }
+    let mut missing = document.clone();
+    missing.as_object_mut().expect("object").remove("outcome");
+    assert!(!velme_test_support::schema::violations(&schema, &missing).is_empty());
+}
+
+// ---- P4q1 fix round 1 ----
+
+/// The streamed record of a run, and the same document through the canonical writer, which must be the same bytes.
+fn streamed_and_canonical(
+    dir: &Path,
+    program: &Program,
+    goal: &str,
+    inputs: Vec<Value>,
+    options: Options,
+    toml: &str,
+) -> (String, String) {
+    let id = goal_id(program, goal);
+    let lock = Lock::require(dir).expect("lock");
+    let registry = Registry::load(program, id, FILE, &lock, &Store::new(dir)).expect("registry");
+    let done = run_goal(program, id, SOURCE, &registry, inputs, options);
+    let config = config(toml);
+    let meta = RecordMeta {
+        goal,
+        execution_id: execution_id_of(program, &registry, id).expect("an id"),
+        config: &config,
+        policy: RecordPolicy::of(&config),
+    };
+    let text = record_text(&done, &meta).expect("a record");
+    let document: Json = serde_json::from_str(&text).expect("JSON");
+    let canonical = velme_ir::to_canonical_string(&document).expect("canonical") + "\n";
+    (text, canonical)
+}
+
+#[test]
+fn f1_the_streamed_record_is_byte_identical_to_the_canonical_form() {
+    let (dir, program) = fixture("record_streamed");
+    for policy in ["full", "digest", "none"] {
+        let toml =
+            format!("[effects]\nread = [\"data\"]\n[effects.record]\nread = \"{policy}\"\nfetch = \"{policy}\"\n");
+        let items = || vec![Value::list((0..12).map(n).collect())];
+        let (streamed, canonical) = streamed_and_canonical(
+            &dir,
+            &program,
+            "Reads",
+            items(),
+            answering(stub("é\"x\n"), &toml),
+            &toml,
+        );
+        assert_eq!(streamed, canonical, "{policy}");
+        let failing = Canned {
+            answer: Err(Failure::from(Error::effect_failed(
+                "read",
+                "data/a",
+                "gone",
+                Some("Make it.".into()),
+            ))),
+            retries: 0,
+            proxied: false,
+        };
+        let (streamed, canonical) =
+            streamed_and_canonical(&dir, &program, "Reads", items(), answering(failing, &toml), &toml);
+        assert_eq!(streamed, canonical, "{policy} failures");
+        let fetched = Canned {
+            answer: Ok(Value::text("page")),
+            retries: 2,
+            proxied: true,
+        };
+        let (streamed, canonical) =
+            streamed_and_canonical(&dir, &program, "Get", vec![n(0)], answering(fetched, &toml), &toml);
+        assert_eq!(streamed, canonical, "{policy} fetch");
+    }
+    let toml = "[effects]\nclock = true\nrandom = true\n";
+    let (streamed, canonical) = streamed_and_canonical(
+        &dir,
+        &program,
+        "Weather",
+        vec![Value::text("x")],
+        effects(&dir, toml),
+        toml,
+    );
+    assert_eq!(streamed, canonical, "seed and clock");
+}
+
+/// Item 11 (P3): under `none` a fetch event has no `status`; under `digest` it keeps it.
+#[test]
+fn p3_none_keeps_no_status_on_a_fetch_event() {
+    let (dir, program) = fixture("events_status");
+    let response = Value::record(
+        "HttpResponse",
+        vec![
+            ("status".into(), n(200)),
+            ("headers".into(), Value::list(vec![])),
+            ("body".into(), Value::text("b")),
+        ],
+    );
+    for (policy, status) in [("digest", true), ("none", false), ("full", false)] {
+        let toml = format!("[effects.record]\nfetch = \"{policy}\"\n");
+        let handler = Canned {
+            answer: Ok(response.clone()),
+            retries: 0,
+            proxied: false,
+        };
+        let mut options = answering(handler, &toml);
+        options.record_policy = RecordPolicy::of(&config(&toml));
+        let mut events = Vec::new();
+        // `Get` runs `fetch_text`, so call the collecting path through a `fetch` goal's event directly.
+        let done = run(&dir, &program, "Get", vec![n(0)], options);
+        events.extend(effects_of(&done.trace(FILE).to_json()["goal"]));
+        assert!(events[0].get("status").is_none(), "fetch_text has no status ({policy})");
+        let answer = velme_builtins::effect::EffectOutcome {
+            result: Ok(response.clone()),
+            retries: 0,
+            proxied: false,
+        };
+        let kept = RecordPolicy {
+            read: Policy::Digest,
+            fetch: match policy {
+                "digest" => Policy::Digest,
+                "none" => Policy::None,
+                _ => Policy::Full,
+            },
+        };
+        let event = velme_runtime::EffectEvent::from_answer(&[], 0, "fetch", &[Value::text("u")], &answer, kept)
+            .expect("encodes")
+            .expect("event")
+            .to_json()
+            .expect("json");
+        assert_eq!(event.get("status").is_some(), status, "{policy}");
+    }
+}
+
+/// Item 4: malformed records fail the published schema.
+#[test]
+fn schema_rejects_malformed_records() {
+    let (dir, program) = fixture("record_malformed");
+    let (_, document) = recorded(
+        &dir,
+        &program,
+        "Reads",
+        vec![Value::list(vec![n(0)])],
+        answering(stub("x"), ""),
+        "",
+    );
+    let schema: Json = serde_json::from_str(
+        &std::fs::read_to_string(velme_test_support::repo("docs/schemas/velme-run-1.schema.json")).expect("schema"),
+    )
+    .expect("JSON");
+    let broken = |edit: &dyn Fn(&mut Json)| {
+        let mut changed = document.clone();
+        edit(&mut changed);
+        assert!(
+            !velme_test_support::schema::violations(&schema, &changed).is_empty(),
+            "{changed}"
+        );
+    };
+    broken(&|d| {
+        d["effect_config"]["limits"]["no_such_limit"] = json!(1);
+    });
+    broken(&|d| {
+        d["effect_config"]["options"]["no_such_option"] = json!(true);
+    });
+    broken(&|d| {
+        d["effect_config"]["limits"]["read_max_ops"] = json!("many");
+    });
+    broken(&|d| {
+        d["events"][0]["result"] = json!("x");
+    });
+    broken(&|d| {
+        d["events"][0].as_object_mut().expect("o").remove("digest");
+    });
+    broken(&|d| {
+        d["events"][0]["args_digest"] = json!(format!("b3:{}", "0".repeat(64)));
+    });
+    broken(&|d| {
+        d["events"][0]["args"][0] = json!({});
+    });
+    broken(&|d| {
+        d["outcome"] = json!({"code": "VL0601"});
+    });
+    broken(&|d| {
+        d["outcome"] = json!({"code": "ok"});
+    });
+}
+
+/// Item 5: a failed outcome always has a `failure`, so the `oneOf` of the schema holds for every record.
+#[test]
+fn s3_a_failed_record_always_carries_its_failure() {
+    let (dir, program) = fixture("record_failure_always");
+    let (_, document) = recorded(&dir, &program, "Fail", vec![n(0)], answering(stub("x"), ""), "");
+    assert!(document["outcome"]["failure"]["message"].is_string());
+}
+
+/// Item 3 (F2): a plain run (no trace, no record) keeps no events at all.
+#[test]
+fn f2_a_run_that_shows_no_trace_and_writes_no_record_keeps_no_events() {
+    let (dir, program) = fixture("events_not_kept");
+    let mut options = answering(stub("x"), "");
+    options.keep_events = false;
+    options.record_events = false;
+    let done = run(&dir, &program, "Reads", vec![Value::list(vec![n(0), n(1)])], options);
+    assert!(
+        done.record_events.is_empty()
+            && done
+                .calls
+                .iter()
+                .all(|c| c.run.as_ref().is_some_and(|r| r.effects.is_empty()))
+    );
+    assert!(done.result().is_ok());
 }

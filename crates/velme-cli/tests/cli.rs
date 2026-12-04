@@ -2005,3 +2005,404 @@ fn vl0803_a_read_outside_the_grant() {
     insta::assert_snapshot!("vl0803_human", human);
     insta::assert_snapshot!("vl0803_json", json);
 }
+
+/// A project whose goal `Effects` reads `data/a.txt` (`hello`), granted `read = ["data"]` and recording as `record`.
+fn read_project(test: &str, record: &str) -> PathBuf {
+    let dir = copy("add", test);
+    let source = "language: velme/0.3\n\ngoal Effects() -> Text?:\n    effects read\n    plan: \"Read data/a.txt.\"\n";
+    fs::write(dir.join("effects.velme"), source).expect("source");
+    fs::write(
+        dir.join("velme.toml"),
+        format!("[effects]\nread = [\"data\"]\n{record}"),
+    )
+    .expect("config");
+    fs::create_dir_all(dir.join("data")).expect("data");
+    fs::write(dir.join("data/a.txt"), "hello").expect("data file");
+    let ir = serde_json::json!({
+        "ir_version":"0.3", "builtins_version":"0.3", "goal":"Effects", "effects":["read"],
+        "types":{}, "domains":{}, "inputs":[], "output":{"t":"Optional","of":{"t":"Text"}},
+        "body":{"kind":"effect", "op":"read_text", "args":[{"kind":"literal","type":{"t":"Text"},"value":"data/a.txt"}]}
+    });
+    install(&dir, "effects.velme", &program(source), &ir.to_string());
+    dir
+}
+
+#[test]
+fn r_cli_32_record_writes_the_run_after_it_and_says_so_even_under_quiet() {
+    let dir = read_project("record_writes", "");
+    let args = ["run", "effects.velme", "--goal", "Effects", "--allow-effects"];
+    let plain = velme(&dir, &[&args[..], &["--record", "run.json"]].concat());
+    assert_eq!(plain.code, 0, "{}{}", plain.stdout, plain.stderr);
+    assert!(plain.stderr.contains("Recorded run.json"), "{}", plain.stderr);
+    let first = fs::read_to_string(dir.join("run.json")).expect("a record");
+    let record: Value = serde_json::from_str(&first).expect("JSON");
+    velme_test_support::schema::assert_run_record(&record);
+    assert_eq!(record["goal"], "Effects");
+    assert_eq!(record["events"][0]["op"], "read_text");
+    assert_eq!(record["events"][0]["args"][0]["value"], "data/a.txt");
+    assert_eq!(record["events"][0]["digest"]["bytes"], 7);
+    assert_eq!(record["outcome"]["code"], "ok");
+    assert!(record.get("run_seed").is_none() && record.get("now_ms").is_none());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            fs::metadata(dir.join("run.json")).expect("meta").permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    // The same run makes the same bytes, and `-q` keeps the line like the `Saved` lines.
+    let quiet = velme(&dir, &[&args[..], &["--record", "again.json", "-q"]].concat());
+    assert_eq!(quiet.code, 0, "{}", quiet.stderr);
+    assert!(quiet.stderr.contains("Recorded again.json"), "{}", quiet.stderr);
+    assert_eq!(
+        first,
+        fs::read_to_string(dir.join("again.json")).expect("a second record")
+    );
+    // `trace` takes it too, and its `--json` trace holds the event and passes the published schema.
+    let traced = velme(
+        &dir,
+        &[
+            "trace",
+            "effects.velme",
+            "--goal",
+            "Effects",
+            "--allow-effects",
+            "--json",
+            "--record",
+            "t.json",
+        ],
+    );
+    assert_eq!(traced.code, 0, "{}{}", traced.stdout, traced.stderr);
+    let envelope = parsed(&traced);
+    let event = &envelope["results"][0]["trace"]["goal"]["effects"][0];
+    assert_eq!(event["digest"]["bytes"], 7);
+    assert_eq!(event["path"], serde_json::json!([]));
+    assert_eq!(first, fs::read_to_string(dir.join("t.json")).expect("a third record"));
+    let human = velme(
+        &dir,
+        &["trace", "effects.velme", "--goal", "Effects", "--allow-effects"],
+    );
+    assert!(
+        human.stdout.contains("effect read_text(\"data/a.txt\") → b3:"),
+        "{}",
+        human.stdout
+    );
+}
+
+#[test]
+fn r_cli_32_the_policy_decides_what_the_record_keeps_and_the_proxy_is_never_in_it() {
+    for (policy, key) in [("full", "result"), ("none", "args_digest"), ("digest", "digest")] {
+        let dir = read_project(
+            &format!("record_policy_{policy}"),
+            &format!("[effects.record]\nread = \"{policy}\"\n"),
+        );
+        let run = velme_env(
+            &dir,
+            &[
+                "run",
+                "effects.velme",
+                "--goal",
+                "Effects",
+                "--allow-effects",
+                "--record",
+                "r.json",
+            ],
+            &[("HTTPS_PROXY", "http://user:proxysecret@proxy.example.test:3128")],
+            b"",
+        );
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let text = fs::read_to_string(dir.join("r.json")).expect("a record");
+        assert!(!text.contains("proxysecret") && !text.contains("proxy.example.test"));
+        let record: Value = serde_json::from_str(&text).expect("JSON");
+        assert_eq!(record["record_policy"]["read"], policy);
+        let event = &record["events"][0];
+        assert!(event.get(key).is_some(), "{policy}: {event}");
+        assert_eq!(event.get("args").is_some(), policy != "none");
+        assert_eq!(
+            event.get("result"),
+            (policy == "full").then(|| serde_json::json!("hello")).as_ref()
+        );
+    }
+}
+
+#[test]
+fn r_cli_32_a_record_path_the_run_reads_or_keeps_is_refused_before_the_run() {
+    let dir = read_project("record_refused", "");
+    let toml = fs::read(dir.join("velme.toml")).expect("config");
+    let source = fs::read(dir.join("effects.velme")).expect("source");
+    for path in [
+        "velme.toml",
+        "velme.lock",
+        "effects.velme",
+        ".velme/run.json",
+        "data/../velme.toml",
+    ] {
+        let run = velme(
+            &dir,
+            &[
+                "run",
+                "effects.velme",
+                "--goal",
+                "Effects",
+                "--allow-effects",
+                "--record",
+                path,
+            ],
+        );
+        assert_eq!(run.code, 64, "{path}: {}{}", run.stdout, run.stderr);
+        assert!(run.stderr.contains("VL0902"), "{path}: {}", run.stderr);
+        assert!(!run.stdout.contains("hello"), "{path}: refused before anything ran");
+    }
+    assert_eq!(toml, fs::read(dir.join("velme.toml")).expect("unchanged"));
+    assert_eq!(source, fs::read(dir.join("effects.velme")).expect("unchanged"));
+    // Only `run` and `trace` take the flag.
+    let check = velme(&dir, &["check", "effects.velme", "--record", "r.json"]);
+    assert_eq!(check.code, 64);
+    assert!(check.stderr.contains("VL0902") && !dir.join("r.json").exists());
+}
+
+#[test]
+fn r_cli_32_a_failed_record_write_is_vl0901_after_the_results_with_the_runs_own_exit() {
+    let dir = read_project("record_write_fails", "");
+    // The folder isn't there, so the record can't be made, but the run succeeded: exit 64 and its result printed.
+    let run = velme(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--goal",
+            "Effects",
+            "--allow-effects",
+            "--record",
+            "missing/r.json",
+        ],
+    );
+    assert_eq!(run.code, 64, "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("hello"), "{}", run.stdout);
+    assert!(
+        run.stderr.contains("VL0901") && !run.stderr.contains("Recorded"),
+        "{}",
+        run.stderr
+    );
+    let json = velme(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--goal",
+            "Effects",
+            "--allow-effects",
+            "--json",
+            "--record",
+            "missing/r.json",
+        ],
+    );
+    assert_eq!(json.code, 64);
+    let envelope = parsed(&json);
+    assert_eq!(envelope["results"][0]["result"], "hello");
+    assert_eq!(envelope["diagnostics"][0]["code"], "VL0901");
+    // A run that fails on its own keeps its exit when the record fails too.
+    fs::remove_file(dir.join("data/a.txt")).expect("remove the file");
+    fs::write(dir.join("velme.toml"), "[effects]\nread = [\"nowhere\"]\n").expect("config");
+    let failed = velme(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--goal",
+            "Effects",
+            "--allow-effects",
+            "--record",
+            "missing/r.json",
+        ],
+    );
+    assert_eq!(failed.code, 3, "{}{}", failed.stdout, failed.stderr);
+    assert!(failed.stderr.contains("VL0901"), "{}", failed.stderr);
+    // A failed run is recorded with its failure when the write works.
+    let kept = velme(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--goal",
+            "Effects",
+            "--allow-effects",
+            "--record",
+            "failed.json",
+        ],
+    );
+    assert_eq!(kept.code, 3);
+    let record: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("failed.json")).expect("a record")).expect("JSON");
+    velme_test_support::schema::assert_run_record(&record);
+    assert_eq!(record["outcome"]["code"], "VL0803");
+    assert_eq!(record["events"][0]["failure"]["code"], "VL0803");
+    assert_eq!(record["events"][0]["failure"]["target"], "data/a.txt");
+}
+
+#[test]
+fn ac_cli_32_a_bad_effects_config_is_vl0902_with_exit_64() {
+    let dir = read_project("effects_config_bad", "");
+    for config in [
+        "[effects]\nunknown = true\n",
+        "[effects.options]\nfetch_redirects = \"anywhere\"\n",
+        "[effects.options]\nunknown_option = true\n",
+        "[effects.record]\nread = \"everything\"\n",
+        "[effects.record]\nfetch = \"loud\"\n",
+        "[effects.record]\nwrite = \"full\"\n",
+        "[effects]\nread = [\"a/../b\"]\n",
+        "[effects]\nread = [\".velme/data\"]\n",
+        "[effects]\nwrite = [\"x/.VELME\"]\n",
+    ] {
+        fs::write(dir.join("velme.toml"), config).expect("config");
+        for args in [
+            ["run", "effects.velme", "--goal", "Effects"],
+            ["check", "effects.velme", "--goal", "Effects"],
+        ] {
+            let run = velme(&dir, &args);
+            assert_eq!(run.code, 64, "{config}: {}{}", run.stdout, run.stderr);
+            assert!(run.stderr.contains("VL0902"), "{config}: {}", run.stderr);
+        }
+    }
+}
+
+/// The variants of the effects tables that AC-CLI-33 and AC-ART-19 change one at a time.
+const EFFECT_CHANGES: [&str; 5] = [
+    "[effects]\nread = [\"data\", \"more\"]\nclock = true\n",
+    "[effects]\nread = [\"data\"]\n[effects.limits]\nread_max_ops = 300\n",
+    "[effects]\nread = [\"data\"]\n[effects.options]\nread_follow_symlinks = true\n",
+    "[effects]\nread = [\"data\"]\n[effects.record]\nread = \"full\"\n",
+    "[effects]\nread = [\"data\"]\n[effects.record]\nfetch = \"none\"\nread = \"none\"\n",
+];
+
+#[test]
+fn ac_cli_33_changing_the_effects_config_leaves_every_lock_entry_fresh() {
+    let dir = read_project("effects_config_fresh", "");
+    let lock = fs::read(dir.join("velme.lock")).expect("lock");
+    for config in EFFECT_CHANGES {
+        fs::write(dir.join("velme.toml"), config).expect("config");
+        let run = velme(
+            &dir,
+            &[
+                "run",
+                "effects.velme",
+                "--goal",
+                "Effects",
+                "--locked",
+                "--allow-effects",
+            ],
+        );
+        assert_eq!(run.code, 0, "{config}: {}{}", run.stdout, run.stderr);
+        assert!(run.stdout.contains("hello"), "{config}: {}", run.stdout);
+        assert_eq!(lock, fs::read(dir.join("velme.lock")).expect("lock"), "{config}");
+    }
+}
+
+#[test]
+fn ac_art_19_changing_the_effects_config_changes_no_key_and_a_rebuild_calls_no_provider() {
+    let dir = read_project("effects_config_keys", "");
+    let artifacts = |dir: &Path| -> BTreeMap<String, Vec<u8>> {
+        tree(dir)
+            .into_iter()
+            .filter(|(name, _)| name.starts_with(".velme/") || name == "velme.lock")
+            .collect()
+    };
+    let before = artifacts(&dir);
+    assert!(before.len() > 1, "a lock and an artifact");
+    for config in EFFECT_CHANGES {
+        fs::write(dir.join("velme.toml"), config).expect("config");
+        let build = velme(&dir, &["build", "effects.velme", "--offline", "--json"]);
+        assert_eq!(build.code, 0, "{config}: {}{}", build.stdout, build.stderr);
+        let envelope = parsed(&build);
+        assert_eq!(envelope["summary"]["calls"], 0, "{config}");
+        assert_eq!(envelope["summary"]["lock_hits"], 1, "{config}");
+        assert_eq!(
+            before,
+            artifacts(&dir),
+            "{config}: no signature, key, entry or artifact changed"
+        );
+    }
+}
+
+#[test]
+fn ac_run_41_record_has_every_member_and_the_policy_decides_the_payload() {
+    for (policy, args, result) in [("digest", true, false), ("full", true, true), ("none", false, false)] {
+        let dir = read_project(
+            &format!("ac_run_41_{policy}"),
+            &format!("[effects.record]\nread = \"{policy}\"\n"),
+        );
+        let run = velme(
+            &dir,
+            &[
+                "run",
+                "effects.velme",
+                "--goal",
+                "Effects",
+                "--allow-effects",
+                "--record",
+                "r.json",
+            ],
+        );
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let record: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("r.json")).expect("a record")).expect("JSON");
+        velme_test_support::schema::assert_run_record(&record);
+        for member in [
+            "format",
+            "goal",
+            "execution_id",
+            "versions",
+            "inputs",
+            "effect_config",
+            "record_policy",
+            "events",
+            "outcome",
+        ] {
+            assert!(record.get(member).is_some(), "{member}");
+        }
+        assert_eq!(record["versions"]["ir_version"], "0.3");
+        assert_eq!(record["effect_config"]["read"], serde_json::json!(["data"]));
+        assert_eq!(record["record_policy"]["read"], policy);
+        let event = &record["events"][0];
+        assert_eq!(event.get("args").is_some(), args, "{policy}");
+        assert_eq!(event.get("args_digest").is_some(), !args, "{policy}");
+        assert_eq!(
+            event.get("result"),
+            result.then(|| serde_json::json!("hello")).as_ref(),
+            "{policy}"
+        );
+        assert_eq!(event.get("digest").is_some(), !result, "{policy}");
+    }
+    // `now_ms` for a root that declares `clock`, `run_seed` for one that declares `random`, and only those.
+    for (capability, member, other) in [("clock", "now_ms", "run_seed"), ("random", "run_seed", "now_ms")] {
+        let grant = format!("[effects]\n{capability} = true\n");
+        let dir = effect_project(&format!("ac_run_41_{capability}"), capability, &grant);
+        let run = velme(
+            &dir,
+            &[
+                "run",
+                "effects.velme",
+                "--goal",
+                "Effects",
+                "--seed",
+                "5",
+                "--allow-effects",
+                "--record",
+                "r.json",
+            ],
+        );
+        assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+        let record: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("r.json")).expect("a record")).expect("JSON");
+        velme_test_support::schema::assert_run_record(&record);
+        assert!(
+            record.get(member).is_some() && record.get(other).is_none(),
+            "{capability}: {record}"
+        );
+        assert_eq!(record["events"], serde_json::json!([]));
+        if member == "run_seed" {
+            assert_eq!(record["run_seed"], 5);
+        }
+    }
+}

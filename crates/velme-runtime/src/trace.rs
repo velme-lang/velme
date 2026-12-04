@@ -10,9 +10,11 @@ use serde::Serialize;
 use serde::ser::{Error as _, SerializeMap, SerializeSeq as _, Serializer};
 use serde_json::Value as Json;
 use velme_builtins::Value;
+use velme_builtins::effect::InvocationStep;
 use velme_builtins::limits::MAX_TRACE_VALUE_BYTES;
 use velme_ir::{display_value, encode_value};
 
+use crate::events::{EffectEvent, EventArgs, EventFailure, EventResult};
 use crate::sched::{CallRun, CallStatus, CheckRun, GateRun, GoalRun};
 
 /// The version of the trace JSON, which changes only by adding fields (R-RUN-19).
@@ -111,6 +113,9 @@ impl Serialize for Trace<'_> {
         if let Some(seed) = self.run.run_seed {
             map.serialize_entry("run_seed", &seed)?;
         }
+        if let Some(now) = self.run.now_ms {
+            map.serialize_entry("now_ms", &now)?;
+        }
         let budget = ValueBudget::new(MAX_TRACE_VALUE_BYTES);
         map.serialize_entry("goal", &GoalEvent(self.run, &budget))?;
         map.end()
@@ -155,8 +160,13 @@ impl ValueBudget {
 }
 
 fn entry<M: SerializeMap>(map: &mut M, value: &Value, budget: &ValueBudget) -> Result<(), M::Error> {
+    entry_as(map, "value", value, budget)
+}
+
+/// [`entry`] under the member name `key`: an effect event's `result` is cut like a goal's `value`.
+fn entry_as<M: SerializeMap>(map: &mut M, key: &str, value: &Value, budget: &ValueBudget) -> Result<(), M::Error> {
     if budget.keep(value) {
-        map.serialize_entry("value", &OrderedValue(value))
+        map.serialize_entry(key, &OrderedValue(value))
     } else {
         map.serialize_entry("truncated", &true)
     }
@@ -209,6 +219,11 @@ impl Serialize for GoalEvent<'_> {
             .map(|(name, value)| Event::Slot(Slot(Some(name), value, budget)))
             .collect();
         map.serialize_entry("inputs", &inputs)?;
+        // 0.3's optional `effects[]`, in ordinal order, before the goal's value (R-RUN-37, D-191).
+        if !run.effects.is_empty() {
+            let effects: Vec<EffectView<'_>> = run.effects.iter().map(|e| EffectView(e, Some(budget))).collect();
+            map.serialize_entry("effects", &effects)?;
+        }
         match &run.outcome {
             Ok(value) => {
                 map.serialize_entry("outcome", "ok")?;
@@ -244,6 +259,115 @@ impl Serialize for GoalEvent<'_> {
         map.serialize_entry("checks", &checks)?;
         map.end()
     }
+}
+
+/// An `effect` entry of a goal's `effects[]` (`runtime/30` R-RUN-37, D-205): `path`, `ordinal`, `op`, `args` (or
+/// `args_digest` under `none`), then `result`, `digest` or `failure`, `status` for a fetch's digest, `retries` and
+/// `proxy`. Without a budget nothing is cut, as in a record (D-191).
+struct EffectView<'a>(&'a EffectEvent, Option<&'a ValueBudget>);
+
+impl Serialize for EffectView<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (event, budget) = (self.0, self.1);
+        let mut map = serializer.serialize_map(None)?;
+        let path: Vec<PathStep<'_>> = event.path.iter().map(PathStep).collect();
+        map.serialize_entry("path", &path)?;
+        map.serialize_entry("ordinal", &event.ordinal)?;
+        map.serialize_entry("op", &event.op)?;
+        match &event.args {
+            EventArgs::Digest(digest) => map.serialize_entry("args_digest", digest)?,
+            EventArgs::Values(values) => {
+                let args: Vec<Cut<'_>> = values.iter().map(|arg| Cut(arg, budget)).collect();
+                map.serialize_entry("args", &args)?;
+            }
+        }
+        match &event.outcome {
+            Err(failure) => map.serialize_entry("failure", &FailureView(failure))?,
+            Ok(EventResult::Value(value)) => match budget {
+                Some(budget) => entry_as(&mut map, "result", value, budget)?,
+                None => map.serialize_entry("result", &OrderedValue(value))?,
+            },
+            Ok(EventResult::Digest { digest, bytes, status }) => {
+                map.serialize_entry("digest", &serde_json::json!({"digest": digest, "bytes": bytes}))?;
+                if let Some(status) = status {
+                    map.serialize_entry("status", &OrderedValue(status))?;
+                }
+            }
+        }
+        if let Some(retries) = event.retries {
+            map.serialize_entry("retries", &retries)?;
+        }
+        if event.proxy {
+            map.serialize_entry("proxy", &true)?;
+        }
+        map.end()
+    }
+}
+
+/// One step of an invocation path: a binding name, or a `for` iteration's index (`language/14` §6).
+struct PathStep<'a>(&'a InvocationStep);
+
+impl Serialize for PathStep<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            InvocationStep::Binding(name) => serializer.serialize_str(name),
+            InvocationStep::Index(index) => serializer.serialize_u64(u64::try_from(*index).unwrap_or(u64::MAX)),
+        }
+    }
+}
+
+/// An argument as a value slot: `{"value": …}`, or `{"truncated": true}` past the budget.
+struct Cut<'a>(&'a Value, Option<&'a ValueBudget>);
+
+impl Serialize for Cut<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match self.1 {
+            Some(budget) => entry(&mut map, self.0, budget)?,
+            None => map.serialize_entry("value", &OrderedValue(self.0))?,
+        }
+        map.end()
+    }
+}
+
+/// An effect's structured failure (D-205 (3)): kept in full under every policy.
+struct FailureView<'a>(&'a EventFailure);
+
+impl Serialize for FailureView<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("code", self.0.code())?;
+        match self.0 {
+            EventFailure::Effect {
+                action,
+                target,
+                reason,
+                help,
+                ..
+            } => {
+                map.serialize_entry("action", action)?;
+                map.serialize_entry("target", target)?;
+                map.serialize_entry("reason", reason)?;
+                if let Some(help) = help {
+                    map.serialize_entry("help", help)?;
+                }
+            }
+            EventFailure::Limit { cap_ms } => map.serialize_entry("cap_ms", cap_ms)?,
+            EventFailure::Other { .. } => {}
+        }
+        map.end()
+    }
+}
+
+/// A structured effect failure as JSON (D-205 (3)).
+pub(crate) fn failure_json(failure: &EventFailure) -> Json {
+    serde_json::to_value(FailureView(failure)).unwrap_or(Json::Null)
+}
+
+/// `event` as JSON with nothing cut, for a record (`runtime/30` R-RUN-38): its keys are sorted when the document is
+/// written canonically.
+pub(crate) fn effect_json(event: &EffectEvent) -> Result<Json, crate::events::EncodeError> {
+    serde_json::to_value(EffectView(event, None)).map_err(|_| crate::events::EncodeError)
 }
 
 /// A `gate` entry (`runtime/30` §8): `form`, `conds` as `{text, value}` (no `value` on a failing one), `taken` unless
@@ -394,6 +518,9 @@ fn goal_text(run: &GoalRun, depth: usize, out: &mut String) {
     for (name, value) in &run.inputs {
         let _ = writeln!(out, "{pad}  input {name} = {}", display_value(value));
     }
+    for effect in &run.effects {
+        let _ = writeln!(out, "{pad}  effect {}", effect.line());
+    }
     for call in &run.calls {
         let shown = match (&call.run, call.status()) {
             (Some(GoalRun { outcome: Ok(value), .. }), _) => format!("{}  {}", mark(true), display_value(value)),
@@ -505,6 +632,10 @@ mod tests {
             staged: vec![],
             saved: vec![],
             run_seed: None,
+            now_ms: None,
+            effects: vec![],
+            record_events: vec![],
+            commit_failed: false,
         };
         let mut root = child.clone();
         root.inputs.clear();
@@ -548,6 +679,10 @@ mod tests {
             staged: vec![],
             saved: vec![],
             run_seed: None,
+            now_ms: None,
+            effects: vec![],
+            record_events: vec![],
+            commit_failed: false,
         };
         let mut root = child.clone();
         root.inputs.clear();
@@ -584,5 +719,52 @@ mod tests {
                 .all(|slot| slot["truncated"] == true && slot.get("value").is_none())
         );
         assert_eq!(root.outcome, Ok(Value::Nothing));
+    }
+    /// D-191 as amended by D-205 (6): a leaf's effect args and results come after its inputs and before its value, each a
+    /// value slot that is cut once the budget is spent, and a digest is never cut.
+    #[test]
+    fn effects_consume_the_value_budget_between_inputs_and_value() {
+        use crate::events::{EffectEvent, EventArgs, EventResult};
+        let event = |full: bool, ordinal| {
+            std::sync::Arc::new(EffectEvent {
+                path: vec![],
+                ordinal,
+                op: "read_text".into(),
+                args: EventArgs::Values(vec![Value::text("aaaaaaaa")]),
+                outcome: Ok(if full {
+                    EventResult::Value(Value::text("bbbbbbbb"))
+                } else {
+                    EventResult::Digest {
+                        digest: format!("b3:{}", "0".repeat(64)),
+                        bytes: 10,
+                        status: None,
+                    }
+                }),
+                retries: None,
+                proxy: false,
+            })
+        };
+        let mut run = GoalRun::unstarted("Leaf", GoalKind::Leaf);
+        run.inputs = vec![("x".into(), Value::text("x"))];
+        run.outcome = Ok(Value::text("v"));
+        // Each text is 3 bytes plus 8 for the effect's: the input takes 3, the first arg 10 leaves 7 of 14.
+        run.effects = vec![event(true, 0), event(false, 1)];
+        let trace = run.trace("f.velme").goal_json_with_limit(14);
+        assert_eq!(trace["inputs"][0]["value"], "x");
+        assert_eq!(trace["effects"][0]["args"][0]["value"], "aaaaaaaa");
+        assert_eq!(
+            trace["effects"][0]["truncated"], true,
+            "the 10-byte result passes the budget"
+        );
+        assert_eq!(
+            trace["effects"][1]["args"][0]["truncated"], true,
+            "and every slot after it is cut"
+        );
+        assert!(
+            trace["effects"][1]["digest"]["digest"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("b3:"))
+        );
+        assert_eq!(trace["truncated"], true, "the goal's own value comes after the effects");
     }
 }

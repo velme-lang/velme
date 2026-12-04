@@ -91,6 +91,8 @@ pub struct Cli {
     pub allow_effects: bool,
     /// The run seed `fresh_seed()` derives from (`--seed N`, `run`/`trace` only; `tooling/40` §2.1).
     pub seed: Option<u64>,
+    /// Where to write the run's `velme-run/1` record (`--record RUN.json`, `run`/`trace` only; R-CLI-32).
+    pub record: Option<String>,
     pub yes: bool,
     pub build: bool,
     pub jobs: Option<usize>,
@@ -207,6 +209,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         offline: false,
         allow_effects: false,
         seed: None,
+        record: None,
         yes: false,
         build: false,
         jobs: None,
@@ -306,6 +309,20 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
                         expected(arg, "a whole number from 0 to 9007199254740991", &format!("`{v}`")),
                     )
                 })?);
+            }
+            "--record" => {
+                only(
+                    arg,
+                    matches!(cmd, Cmd::Run | Cmd::Trace),
+                    "only `velme run` and `velme trace` take it",
+                    &file,
+                )?;
+                once(arg, cli.record.is_some(), &file)?;
+                let v = value(arg, &file)?;
+                if v.is_empty() {
+                    return Err(fail(&file, expected(arg, "a file path", "nothing")));
+                }
+                cli.record = Some(v);
             }
             "--yes" => {
                 only(arg, cmd == Cmd::Allow, "only `velme allow` takes it", &file)?;
@@ -580,6 +597,39 @@ mod tests {
                 }),
                 "{command}"
             );
+        }
+    }
+
+    /// `tooling/40` R-CLI-21, R-CLI-32: `--record` takes one path, once, and only `run` and `trace` take it.
+    #[test]
+    fn record_takes_one_path_for_run_and_trace_only() {
+        for command in [
+            "check a.velme --record r.json",
+            "build a.velme --record r.json",
+            "test a.velme --record r.json",
+            "explain a.velme --record r.json",
+            "artifact a.velme --record r.json",
+            "gc --record r.json",
+            "allow --record r.json",
+            "run a.velme --goal G --record",
+            "run a.velme --goal G --record ''",
+            "run a.velme --goal G --record a.json --record b.json",
+        ] {
+            let mut words: Vec<String> = command.split(' ').map(str::to_owned).collect();
+            if let Some(empty) = words.iter_mut().find(|w| w.as_str() == "''") {
+                *empty = String::new();
+            }
+            let bad = parse(&words).expect_err(command);
+            assert_eq!(bad.diagnostic.code, Code::InvalidInput, "{command}");
+        }
+        for command in ["run", "trace"] {
+            let words: Vec<String> = [command, "a.velme", "--goal", "G", "--record", "r.json"]
+                .map(str::to_owned)
+                .into();
+            let Ok(Parsed::Run(cli)) = parse(&words) else {
+                panic!("{command} takes --record");
+            };
+            assert_eq!(cli.record.as_deref(), Some("r.json"));
         }
     }
 

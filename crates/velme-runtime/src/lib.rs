@@ -9,12 +9,14 @@ mod config;
 #[cfg(all(test, feature = "fetch"))]
 mod effect_stack_tests;
 mod effects;
+mod events;
 mod explain;
 mod input;
 mod leaf;
 mod lock;
 mod locked;
 mod plan;
+mod record;
 mod registry;
 mod sched;
 mod scope;
@@ -30,14 +32,16 @@ pub use clock::{Clock, SystemClock};
 pub use config::{
     BudgetConfig, EffectConfig, PROJECT_FILE, ProjectConfig, UserConfig, inside_project, project_relative_grant,
 };
-pub use effects::{EffectCall, EffectLimits, RealEffectHandler, StubEffectHandler, fresh_seed};
+pub use effects::{EffectCall, EffectLimits, ProxyEnvironment, RealEffectHandler, StubEffectHandler, fresh_seed};
 #[cfg(feature = "fetch")]
 pub use effects::{FetchClock, FetchResolver};
+pub use events::{Collecting, EffectEvent, EncodeError, EventArgs, EventFailure, EventResult, Policy, RecordPolicy};
 pub use explain::explain;
 pub use input::{MAX_INPUT_BYTES, decode_inputs, find_goal, read_input};
 pub use leaf::{Tested, test_goal};
 pub use lock::{Entry, LOCK_FILE, LOCK_VERSION, Lock, LockError, MAX_LOCK_BYTES};
 pub use locked::{Cause, EntryError, LockedGoal, RecordChange, Versioned, load};
+pub use record::{RUN_FORMAT, RecordMeta, execution_id_of, record_text, write_record};
 pub use registry::Registry;
 pub use sched::{
     CallRun, CallStatus, CheckRun, Failed, GateRun, GoalRun, NotTaken, Options, Timing, run_goal, run_goal_peak,

@@ -165,17 +165,6 @@ impl FetchResolver for SystemResolver {
     }
 }
 
-fn env_value(upper: &str, lower: &str) -> Option<String> {
-    std::env::var(upper).ok().or_else(|| std::env::var(lower).ok())
-}
-
-fn no_proxy(host: &str) -> bool {
-    let Some(value) = env_value("NO_PROXY", "no_proxy") else {
-        return false;
-    };
-    no_proxy_matches(host, &value)
-}
-
 fn no_proxy_matches(host: &str, value: &str) -> bool {
     let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
     let ip = host.parse::<std::net::IpAddr>().ok();
@@ -207,13 +196,22 @@ type RequestError = (Failure, bool);
 /// The `VL0608` reason for a response past R-SEC-18's header caps, whichever layer finds it.
 const HEADERS_OVER_LIMIT: &str = "response headers exceed the limit";
 
+/// What one fetch reaches the network through: the resolver, the run's proxy settings, and whether any request of the
+/// fetch went through a proxy (the event's `proxy`, `runtime/30` R-RUN-37).
+pub(super) struct Net<'a> {
+    pub(super) resolver: &'a Arc<dyn FetchResolver>,
+    pub(super) proxy: &'a super::ProxyEnvironment,
+    pub(super) proxied: &'a std::sync::atomic::AtomicBool,
+}
+
 fn request(
     grants: &Grants,
     url: &str,
     wait: &WaitGuard<'_>,
-    resolver: &Arc<dyn FetchResolver>,
+    net: &Net<'_>,
     deadline: Instant,
 ) -> Result<(ureq::http::Response<ureq::Body>, Vec<u8>), RequestError> {
+    let (resolver, proxy_env) = (net.resolver, net.proxy);
     let target = safe_fetch_target(url);
     let failed = |reason: &str, retryable: bool| {
         (
@@ -266,11 +264,16 @@ fn request(
         .and_then(serde_json::Value::as_str)
         == Some("env")
         && uri.scheme_str() == Some("https")
-        && !no_proxy(&host)
+        && !proxy_env
+            .no_proxy
+            .as_deref()
+            .is_some_and(|value| no_proxy_matches(&host, value))
     {
-        env_value("HTTPS_PROXY", "https_proxy")
+        proxy_env
+            .https_proxy
+            .as_deref()
             .filter(|value| !value.is_empty())
-            .map(|value| ureq::Proxy::new(&value).map_err(|_| failed("invalid proxy URL", false)))
+            .map(|value| ureq::Proxy::new(value).map_err(|_| failed("invalid proxy URL", false)))
             .transpose()?
     } else {
         None
@@ -280,6 +283,9 @@ fn request(
         .is_some_and(|proxy| !matches!(proxy.protocol(), ureq::ProxyProtocol::Http | ureq::ProxyProtocol::Https))
     {
         return Err(failed("unsupported proxy protocol", false));
+    }
+    if proxy.is_some() {
+        net.proxied.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     let proxy_uri = proxy.as_ref().map(|proxy| proxy.uri().clone());
     let proxy_target = match (&proxy_uri, addresses.first()) {
@@ -338,7 +344,7 @@ fn follow(
     grants: &Grants,
     url: &str,
     wait: &WaitGuard<'_>,
-    resolver: &Arc<dyn FetchResolver>,
+    net: &Net<'_>,
     deadline: Instant,
     stopped: &StopCheck<'_>,
 ) -> Result<(ureq::http::Response<ureq::Body>, Vec<u8>), RequestError> {
@@ -361,7 +367,7 @@ fn follow(
             return Err((Error::RunStopped.into(), false));
         }
         check_fetch_target(grants, &current).map_err(|failure| (failure, false))?;
-        let (response, headers) = request(grants, &current, wait, resolver, deadline)?;
+        let (response, headers) = request(grants, &current, wait, net, deadline)?;
         if redirects == "none" || max == 0 || !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok((response, headers));
         }
@@ -411,7 +417,7 @@ pub(super) fn text(
     url: &str,
     operation: &str,
     wait: &WaitGuard<'_>,
-    resolver: &Arc<dyn FetchResolver>,
+    net: &Net<'_>,
     retries: &mut u32,
     stopped: &StopCheck<'_>,
 ) -> Result<Value, Failure> {
@@ -420,7 +426,7 @@ pub(super) fn text(
             return Err(Error::RunStopped.into());
         }
         let deadline = Instant::now() + Duration::from_millis(grants.limit("fetch_timeout"));
-        let response = follow(grants, url, wait, resolver, deadline, stopped);
+        let response = follow(grants, url, wait, net, deadline, stopped);
         let (retry_after, attempt) = match response {
             Ok((response, wire)) => {
                 let retry_status = matches!(response.status().as_u16(), 429 | 502 | 503 | 504);
@@ -448,7 +454,7 @@ pub(super) fn text(
                     return Err(failure);
                 }
                 let backoff = retry_after.unwrap_or_else(|| Duration::from_millis(500 * (1u64 << *retries)));
-                wait.wait.clock.sleep(backoff.min(wait.remaining()));
+                sleep_until_stopped(wait.wait.clock.as_ref(), backoff.min(wait.remaining()), stopped);
                 if stopped() {
                     return Err(Error::RunStopped.into());
                 }
@@ -611,6 +617,15 @@ fn decode_response(
             ("body".to_owned(), Value::text(&body)),
         ],
     ))
+}
+
+fn sleep_until_stopped(clock: &dyn FetchClock, duration: Duration, stopped: &StopCheck<'_>) {
+    let mut remaining = duration;
+    while !remaining.is_zero() && !stopped() {
+        let slice = remaining.min(Duration::from_millis(50));
+        clock.sleep(slice);
+        remaining -= slice;
+    }
 }
 
 /// A monotonic clock for fetch time accounting and retry waits.
@@ -830,6 +845,15 @@ mod tests {
         fn sleep(&self, duration: Duration) {
             self.0.fetch_add(duration.as_millis() as u64, Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn retry_backoff_stops_between_sleep_slices() {
+        let clock = Clock::default();
+        sleep_until_stopped(&clock, Duration::from_secs(10), &|| {
+            clock.now() >= Duration::from_millis(100)
+        });
+        assert_eq!(clock.now(), Duration::from_millis(100));
     }
 
     #[test]

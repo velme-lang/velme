@@ -23,6 +23,7 @@ use velme_synth::{SystemWallClock, WallClock};
 use crate::backend::Backend;
 use crate::clock::{Clock, SystemClock, Watchdog};
 use crate::effects::EffectLimits;
+use crate::events::EffectEvent;
 use crate::leaf::{Body, Progress, limits, run_body};
 use crate::plan::{Unit, lines, steps, waves};
 use crate::registry::Registry;
@@ -60,6 +61,15 @@ pub struct Options {
     /// The run seed `fresh_seed()` derives from, recorded in the trace of a run whose goals declare `random`
     /// (R-RUN-05).
     pub run_seed: Option<u64>,
+    /// The run's one clock reading, recorded in the trace of a run whose root declares `clock` (R-RUN-37).
+    pub now_ms: Option<u64>,
+    /// What `[effects.record]` keeps of each read and fetch event (R-RUN-37).
+    pub record_policy: crate::events::RecordPolicy,
+    /// Whether each invocation keeps its read and fetch events for the trace (`true` unless the caller shows no trace and
+    /// writes no record, so a plain run holds none).
+    pub keep_events: bool,
+    /// Whether the run keeps every invocation's events for a record (`--record`).
+    pub record_events: bool,
     #[cfg(test)]
     pub(crate) test_limits: (u64, u64),
     #[cfg(test)]
@@ -81,6 +91,10 @@ impl Default for Options {
             effect_limits: EffectLimits::default(),
             writes: None,
             run_seed: None,
+            now_ms: None,
+            record_policy: crate::events::RecordPolicy::default(),
+            keep_events: true,
+            record_events: true,
             #[cfg(test)]
             test_limits: (MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES),
             #[cfg(test)]
@@ -100,15 +114,29 @@ impl Options {
 
     /// The same options for a run whose effects reach what `grants` allow, seeded with `run_seed` and reading the
     /// clock as `now_ms` (`runtime/30` R-RUN-05): the real handler, the project's run counters and its `write` grant.
-    pub fn with_effects(mut self, grants: Arc<Grants>, run_seed: u64, now_ms: u64) -> Options {
+    pub fn with_effects(self, grants: Arc<Grants>, run_seed: u64, now_ms: u64) -> Options {
+        self.with_effects_and_proxy(grants, run_seed, now_ms, crate::effects::ProxyEnvironment::default())
+    }
+
+    /// Configure effects with proxy settings captured by the caller for this run.
+    pub fn with_effects_and_proxy(
+        mut self,
+        grants: Arc<Grants>,
+        run_seed: u64,
+        now_ms: u64,
+        proxy: crate::effects::ProxyEnvironment,
+    ) -> Options {
         self.effect_limits = EffectLimits::of(&grants.config);
-        self.effects = Arc::new(crate::effects::RealEffectHandler::for_run(
-            Arc::clone(&grants),
-            run_seed,
-            now_ms,
-        ));
+        self.record_policy = crate::events::RecordPolicy::of(&grants.config);
+        let handler = crate::effects::RealEffectHandler::for_run(Arc::clone(&grants), run_seed, now_ms);
+        #[cfg(feature = "fetch")]
+        let handler = handler.with_proxy_environment(proxy);
+        #[cfg(not(feature = "fetch"))]
+        let _ = proxy;
+        self.effects = Arc::new(handler);
         self.writes = Some(grants);
         self.run_seed = Some(run_seed);
+        self.now_ms = Some(now_ms);
         self
     }
 }
@@ -387,6 +415,15 @@ pub struct GoalRun {
     pub saved: Vec<String>,
     /// The top-level run only: the run seed, when a goal of the run declares `random` (R-RUN-05, `tooling/40` §2.1).
     pub run_seed: Option<u64>,
+    /// The top-level run only: the run's clock reading, when its goal declares `clock` (R-RUN-37).
+    pub now_ms: Option<u64>,
+    /// This invocation's read and fetch events in ordinal order (R-RUN-37); the top-level run keeps its own after a
+    /// stop, which clears the invocations below it.
+    pub effects: Vec<Arc<EffectEvent>>,
+    /// The top-level run only: every invocation's events in record order (R-RUN-38), whether or not the run stopped.
+    pub record_events: Vec<Arc<EffectEvent>>,
+    /// The top-level run only: whether its outcome is a failed commit (`VL0803`, `VL0608`), which a record marks.
+    pub commit_failed: bool,
 }
 
 /// A timing-dependent stop key, excluded from comparisons.
@@ -402,7 +439,7 @@ impl Eq for StoppedBy {}
 
 impl GoalRun {
     /// A run of `goal` that has not got anywhere: an internal error until something else is known.
-    fn unstarted(goal: &str, kind: GoalKind) -> GoalRun {
+    pub(crate) fn unstarted(goal: &str, kind: GoalKind) -> GoalRun {
         GoalRun {
             goal: goal.to_owned(),
             artifact: None,
@@ -420,6 +457,10 @@ impl GoalRun {
             staged: Vec::new(),
             saved: Vec::new(),
             run_seed: None,
+            now_ms: None,
+            effects: Vec::new(),
+            record_events: Vec::new(),
+            commit_failed: false,
         }
     }
 
@@ -467,6 +508,11 @@ struct Shared {
     /// The program's domains, for the requested goal's input walk and every output walk (`runtime/30` R-RUN-26–28).
     membership: Arc<Membership>,
     meter: Mutex<RunMeter>,
+    /// Every read and fetch event of the run, in arrival order (sorted when the run ends).
+    events: Mutex<Vec<Arc<EffectEvent>>>,
+    record_policy: crate::events::RecordPolicy,
+    keep_events: bool,
+    record_events: bool,
     #[cfg(test)]
     test_delay_mid: u64,
 }
@@ -678,6 +724,10 @@ fn run_goal_with(
         writes: options.writes.clone(),
         membership: Arc::new(membership),
         meter: Mutex::new(meter),
+        events: Mutex::new(Vec::new()),
+        record_policy: options.record_policy,
+        keep_events: options.keep_events,
+        record_events: options.record_events,
         #[cfg(test)]
         test_delay_mid: options.test_delay_mid,
     });
@@ -731,6 +781,7 @@ fn run_goal_with(
             Ok(Err(error)) => {
                 let (diagnostic, saved) = commit_failure(&run.goal, span, error);
                 run.saved = saved;
+                run.commit_failed = true;
                 run.outcome = Err(Failed::new(&run.goal, vec![diagnostic]));
             }
             Err(diagnostic) => run.outcome = Err(Failed::new(&run.goal, vec![*diagnostic])),
@@ -743,6 +794,16 @@ fn run_goal_with(
     {
         run.run_seed = options.run_seed;
     }
+    if program
+        .goals
+        .get(goal.0)
+        .is_some_and(|target| target.effects.iter().any(|e| e == "clock"))
+    {
+        run.now_ms = options.now_ms;
+    }
+    let mut events = std::mem::take(&mut *shared.events.lock().unwrap_or_else(|e| e.into_inner()));
+    events.sort_by(|a, b| crate::events::event_order(a, b));
+    run.record_events = events;
     (run, shared.peak.load(Ordering::SeqCst))
 }
 
@@ -834,7 +895,11 @@ fn commit_failure(goal: &str, span: Span, error: CommitError) -> (Diagnostic, Ve
 
 /// The handler an invocation's body calls: the run's, behind the run counters and the stop (R-RUN-31), with the
 /// watchdog's clock paused while the operation waits (R-RUN-32).
-struct Metered(Arc<Shared>);
+struct Metered {
+    shared: Arc<Shared>,
+    /// This invocation's events, taken when its body ends.
+    sink: Arc<Mutex<Vec<Arc<EffectEvent>>>>,
+}
 
 impl std::fmt::Debug for Metered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -852,22 +917,45 @@ impl velme_builtins::effect::EffectHandler for Metered {
         args: &[Value],
         _stopped: &velme_builtins::effect::StopCheck<'_>,
     ) -> velme_builtins::effect::EffectOutcome {
-        let shared = &self.0;
+        let shared = &self.shared;
         if !shared.meter.lock().unwrap_or_else(|e| e.into_inner()).effect(operation) {
             return velme_builtins::effect::EffectOutcome {
                 result: Err(Error::RunStopped.into()),
                 retries: 0,
+                proxied: false,
             };
         }
         let _waiting = shared.watchdog.waiting();
-        shared.effects.perform_with_stop(path, ordinal, operation, args, &|| {
+        let answer = shared.effects.perform_with_stop(path, ordinal, operation, args, &|| {
             shared
                 .meter
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .stopped_by
                 .is_some()
-        })
+        });
+        // A `RunStopped` answer is not the operation's: the run stopped, so there is nothing to show or replay.
+        let stopped = matches!(&answer.result, Err(failure) if matches!(failure.error, Error::RunStopped));
+        if !stopped && (shared.keep_events || shared.record_events) {
+            match EffectEvent::from_answer(path, ordinal, operation, args, &answer, shared.record_policy) {
+                Ok(Some(event)) => {
+                    let event = Arc::new(event);
+                    if shared.keep_events {
+                        self.sink
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(Arc::clone(&event));
+                    }
+                    if shared.record_events {
+                        shared.events.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+                    }
+                }
+                Ok(None) => {}
+                // An event that can't be made is a bug of ours, not an answer to show or replay (VL0607).
+                Err(_) => return crate::events::internal(),
+            }
+        }
+        answer
     }
 }
 
@@ -1277,13 +1365,17 @@ async fn invoke(
     if shared.timed_out() {
         return stop_timed_out(&shared, run, target.span, started);
     }
+    let sink = Arc::new(Mutex::new(Vec::new()));
     let body = {
         let progress = Progress {
             spent,
             interrupt: Some(watchdog(&shared)),
             backend: shared.backend.clone(),
             membership: Some(Arc::clone(&shared.membership)),
-            effects: Some(Arc::new(Metered(Arc::clone(&shared)))),
+            effects: Some(Arc::new(Metered {
+                shared: Arc::clone(&shared),
+                sink: Arc::clone(&sink),
+            })),
             path,
         };
         let checked = shared.unchecked != Some(goal);
@@ -1311,6 +1403,8 @@ async fn invoke(
         })
         .await
     };
+    run.effects = std::mem::take(&mut *sink.lock().unwrap_or_else(|e| e.into_inner()));
+    run.effects.sort_by_key(|event| event.ordinal);
     match body {
         Ok((body, start, end)) => {
             run.fuel = body.fuel;

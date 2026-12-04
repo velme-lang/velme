@@ -5,6 +5,7 @@ mod approval;
 mod args;
 mod config;
 mod project;
+mod record;
 mod synth;
 
 use std::io::{IsTerminal, Write};
@@ -594,6 +595,14 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     if let Err(diagnostic) = effect_preflight(program, id, &settings.project.effects, &project.root, cli) {
         return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
     }
+    // A record path the run reads or keeps is refused before anything runs (R-CLI-32).
+    if let Some(diagnostic) = cli
+        .record
+        .as_deref()
+        .and_then(|path| record::refused(path, &project.root, &project.file))
+    {
+        return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
+    }
     let input = match cli.input.as_deref().map(read_input).transpose() {
         Ok(input) => input,
         Err(diag) => return finish(&analyzed, &Outcome::with(vec![diag]), cli),
@@ -613,9 +622,24 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     }
     // The seed and the clock are read when execution starts, after any `--build` (`runtime/30` R-RUN-05).
     let grants = velme_runtime::Grants::new(settings.project.effects.clone(), project.root.clone());
-    let options = options.with_effects(Arc::new(grants), run_seed(cli), now_ms());
+    let proxy = velme_runtime::ProxyEnvironment {
+        https_proxy: std::env::var("HTTPS_PROXY")
+            .ok()
+            .or_else(|| std::env::var("https_proxy").ok()),
+        no_proxy: std::env::var("NO_PROXY")
+            .ok()
+            .or_else(|| std::env::var("no_proxy").ok()),
+    };
+    let mut options = options.with_effects_and_proxy(Arc::new(grants), run_seed(cli), now_ms(), proxy);
+    // A plain run shows no trace and writes no record, so it holds no events (INV-5).
+    options.keep_events = traced || cli.record.is_some();
+    options.record_events = cli.record.is_some();
     // Input and lock problems are both reported, so the exit code follows R-CLI-16's precedence.
     let registry = registry(project, program, id);
+    let execution_id = registry
+        .as_ref()
+        .ok()
+        .and_then(|registry| velme_runtime::execution_id_of(program, registry, id));
     let (executed, result) = match (inputs, registry) {
         (Ok(inputs), Ok(registry)) => {
             let executed = timed("run", || run_goal(program, id, text, &registry, inputs, options));
@@ -672,6 +696,35 @@ fn run(cli: &Cli, traced: bool) -> u8 {
             .map(|path| SavedJson { path: path.clone() })
             .collect();
     }
+    // The record is written after commit, which is part of the run (R-RUN-38); a failed write is reported with the
+    // results (R-CLI-32).
+    let mut recorded = String::new();
+    let mut record_problem = None;
+    if let (Some(path), Some(executed)) = (cli.record.as_deref(), &executed) {
+        let config = &settings.project.effects;
+        let written = match execution_id {
+            Some(execution_id) => {
+                let meta = velme_runtime::RecordMeta {
+                    goal,
+                    execution_id,
+                    config,
+                    policy: velme_runtime::RecordPolicy::of(config),
+                };
+                record::write(Path::new(path), |out| velme_runtime::write_record(executed, &meta, out))
+            }
+            None => Err(std::io::Error::other("the goal has no locked artifact")),
+        };
+        match written {
+            Ok(()) => recorded = format!("Recorded {path}\n"),
+            Err(error) => {
+                record_problem = Some(
+                    Diagnostic::new(Code::FileError, Span::default(), format!("I couldn't write `{path}`."))
+                        .with_note(error.to_string())
+                        .with_file(path),
+                );
+            }
+        }
+    }
     if traced {
         goal_result.trace = executed.map(|executed| (executed, analyzed.path.clone()));
     }
@@ -686,7 +739,25 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     if let Some(built) = built {
         outcome.merge_built(built);
     }
-    finish(&analyzed, &outcome, cli)
+    let run_exit = record_problem.as_ref().map(|_| {
+        let own: Vec<Diagnostic> = analyzed
+            .diagnostics
+            .iter()
+            .chain(&outcome.diagnostics)
+            .chain(outcome.results.iter().flat_map(|r| &r.diagnostics))
+            .cloned()
+            .collect();
+        exit_code(&own)
+    });
+    outcome.diagnostics.extend(record_problem);
+    let exit = finish(&analyzed, &outcome, cli);
+    // Kept under `-q`, like the `Saved` lines (D-205 (16)).
+    print_err(&recorded);
+    match run_exit {
+        // The run's own nonzero exit stands; a failed record alone is 64 (R-CLI-32).
+        Some(run_exit) if run_exit != EXIT_OK => run_exit,
+        _ => exit,
+    }
 }
 
 /// The call-by-call view of a run (`tooling/40` §3.3): each call of the goal in source order with ✓ or ✗, then the

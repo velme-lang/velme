@@ -12,20 +12,9 @@
 
 # P4n
 
-# P4q
-# trace-event half → P4q
-AC-SBX-17 P4q
-AC-SBX-18 P4q
-# VL0505 exit-3 is tested; VL0904 remains for P4q.
-AC-CLI-41 P4q
-# Fetch behavior is tested; effect-event emission and recording remain for P4q.
-AC-RUN-29 P4q
-AC-RUN-30 P4q
-AC-ART-19 P4q
-AC-CLI-32 P4q
-AC-CLI-33 P4q
-AC-CLI-38 P4q
-AC-CLI-39 P4q
-AC-CLI-42 P4q
-AC-RUN-41 P4q
-AC-RUN-42 P4q
+# P4q2: replay (R-CLI-33, R-CLI-34, VL0904, AC-RUN-42); P4q1 built the events and the record.
+AC-CLI-38 P4q2
+AC-CLI-39 P4q2
+AC-CLI-41 P4q2
+AC-CLI-42 P4q2
+AC-RUN-42 P4q2

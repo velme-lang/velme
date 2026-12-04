@@ -71,7 +71,23 @@ impl EffectHandler for StubEffectHandler {
         EffectOutcome {
             result: self.answer.clone(),
             retries: 0,
+            proxied: false,
         }
+    }
+}
+
+/// Proxy settings captured by the caller for one run. Proxy URLs are never included in debug output.
+#[derive(Clone, Default)]
+pub struct ProxyEnvironment {
+    /// HTTPS proxy URL, if configured.
+    pub https_proxy: Option<String>,
+    /// Hosts excluded from the proxy.
+    pub no_proxy: Option<String>,
+}
+
+impl std::fmt::Debug for ProxyEnvironment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProxyEnvironment { redacted }")
     }
 }
 
@@ -80,6 +96,8 @@ impl EffectHandler for StubEffectHandler {
 #[derive(Debug)]
 pub struct RealEffectHandler {
     grants: Arc<Grants>,
+    #[cfg(feature = "fetch")]
+    proxy: ProxyEnvironment,
     run_seed: u64,
     now_ms: u64,
     #[cfg(feature = "fetch")]
@@ -99,6 +117,8 @@ impl RealEffectHandler {
     pub(crate) fn for_run(grants: Arc<Grants>, run_seed: u64, now_ms: u64) -> Self {
         Self {
             grants,
+            #[cfg(feature = "fetch")]
+            proxy: ProxyEnvironment::default(),
             run_seed,
             now_ms,
             #[cfg(feature = "fetch")]
@@ -106,6 +126,13 @@ impl RealEffectHandler {
             #[cfg(feature = "fetch")]
             fetch_resolver: Arc::new(fetch::SystemResolver),
         }
+    }
+
+    /// Use proxy settings captured once by the caller for this run.
+    #[cfg(feature = "fetch")]
+    pub fn with_proxy_environment(mut self, proxy: ProxyEnvironment) -> Self {
+        self.proxy = proxy;
+        self
     }
 
     /// Use a supplied resolver for fetch targets.
@@ -202,6 +229,7 @@ impl EffectHandler for DenyEffectHandler {
             }
             .into()),
             retries: 0,
+            proxied: false,
         }
     }
 }
@@ -220,6 +248,7 @@ impl EffectHandler for RealEffectHandler {
         let _ = stopped;
         #[cfg_attr(not(feature = "fetch"), allow(unused_mut))]
         let mut retries = 0;
+        let proxied = std::sync::atomic::AtomicBool::new(false);
         let result = (|| -> Result<Value, Failure> {
             let text = || match args.first() {
                 Some(Value::Text(text)) => Ok(text.clone()),
@@ -260,7 +289,11 @@ impl EffectHandler for RealEffectHandler {
                             &url,
                             operation,
                             &wait,
-                            &self.fetch_resolver,
+                            &fetch::Net {
+                                resolver: &self.fetch_resolver,
+                                proxy: &self.proxy,
+                                proxied: &proxied,
+                            },
                             &mut retries,
                             stopped,
                         );
@@ -288,6 +321,27 @@ impl EffectHandler for RealEffectHandler {
                 .into()),
             }
         })();
-        EffectOutcome { result, retries }
+        EffectOutcome {
+            result,
+            retries,
+            proxied: proxied.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+}
+
+#[cfg(test)]
+mod proxy_environment_tests {
+    use super::ProxyEnvironment;
+
+    #[test]
+    fn proxy_environment_debug_does_not_disclose_credentials() {
+        let environment = ProxyEnvironment {
+            https_proxy: Some("http://secret:password@example.test".into()),
+            no_proxy: Some("private.example.test".into()),
+        };
+        let debug = format!("{environment:?}");
+        assert!(!debug.contains("secret"));
+        assert!(!debug.contains("password"));
+        assert!(!debug.contains("private.example.test"));
     }
 }

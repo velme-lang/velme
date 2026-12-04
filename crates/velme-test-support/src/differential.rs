@@ -14,7 +14,7 @@ use velme_builtins::execution::{Interrupt, Limits, Spent};
 use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::{CallNode, Goal, Origin, Request, ValidIr, decode_str, encode_value, from_json_str};
-use velme_runtime::{Backend, Wasm, eval_leaf};
+use velme_runtime::{Backend, Collecting, Policy, RecordPolicy, Wasm, eval_leaf};
 use velme_sema::hir::{GoalId, Program};
 use velme_wasm::backstop_fuel;
 
@@ -153,8 +153,11 @@ pub fn compare(
     limits: Limits,
 ) -> Result<Outcome, String> {
     let target = &program.goals[goal.0];
-    let interpreted_handler = Arc::new(RecordingEffects::default());
-    let compiled_handler = Arc::new(RecordingEffects::default());
+    let interpreted_log = Arc::new(RecordingEffects::default());
+    let compiled_log = Arc::new(RecordingEffects::default());
+    // What each run collects, as the scheduler collects it, under every policy (AC-SBX-17, AC-SBX-18).
+    let interpreted_handler = collecting(&interpreted_log);
+    let compiled_handler = collecting(&compiled_log);
     let path = vec![InvocationStep::Binding("leaf".into()), InvocationStep::Index(3)];
     let (interpreted, compiled) = if ir.goal().effects.is_empty() {
         let on = |backend: &Backend| eval_leaf(backend, target, ir, inputs.to_vec(), limits, None);
@@ -184,11 +187,19 @@ pub fn compare(
         );
         (interpreted, compiled)
     };
-    if interpreted_handler.log() != compiled_handler.log() {
+    if interpreted_log.log() != compiled_log.log() {
         return Err(format!(
             "effect logs differ: {:?} vs {:?}",
-            interpreted_handler.log(),
-            compiled_handler.log()
+            interpreted_log.log(),
+            compiled_log.log()
+        ));
+    }
+    // The `effects[]` each run collected, rendered under each policy: failure events and the calls that made no event
+    // included (D-205 (29)).
+    let (interpreted_events, compiled_events) = (rendered(&interpreted_handler), rendered(&compiled_handler));
+    if interpreted_events != compiled_events {
+        return Err(format!(
+            "effects[] differ: {interpreted_events:?} vs {compiled_events:?}"
         ));
     }
     let shown = |(result, spent): &Outcome| {
@@ -295,6 +306,23 @@ pub fn validated<'a>(
 /// A deterministic effect call, including the outcome before backend result charging.
 pub type EffectCall = (Vec<InvocationStep>, u64, String, Vec<Value>, Result<Value, Failure>);
 
+/// A collecting wrapper round `log` that keeps events under `full`, `digest` and `none`.
+pub fn collecting(log: &Arc<RecordingEffects>) -> Arc<Collecting> {
+    let policies = [Policy::Full, Policy::Digest, Policy::None]
+        .map(|p| RecordPolicy { read: p, fetch: p })
+        .to_vec();
+    Arc::new(Collecting::new(log.clone(), policies))
+}
+
+/// The `effects[]` JSON `handler` collected, under each policy in the order of [`collecting`].
+pub fn rendered(handler: &Collecting) -> Vec<Vec<serde_json::Value>> {
+    handler
+        .events()
+        .iter()
+        .map(|events| events.iter().map(|e| e.to_json().expect("an event encodes")).collect())
+        .collect()
+}
+
 /// Offline differential source keyed on ordinal, operation and canonical arguments (D-204).
 #[derive(Debug, Default)]
 pub struct RecordingEffects {
@@ -373,7 +401,11 @@ impl EffectHandler for RecordingEffects {
             .lock()
             .expect("effect log")
             .push((path.to_vec(), ordinal, op.into(), args.to_vec(), result.clone()));
-        EffectOutcome { result, retries: 0 }
+        EffectOutcome {
+            result,
+            retries: 0,
+            proxied: false,
+        }
     }
 }
 
@@ -408,3 +440,22 @@ pub fn interpreted_effects(
         &[],
     )
 }
+
+/// [`interpreted_effects`] within `limits` and at the invocation `path`.
+pub fn interpreted_within(
+    ir: &ValidIr,
+    handler: &dyn velme_builtins::effect::EffectHandler,
+    limits: Limits,
+    path: &[InvocationStep],
+) -> (Result<Value, velme_builtins::execution::Failure>, Spent) {
+    velme_interp::run_measured_with_effects(
+        ir,
+        Vec::new(),
+        Vec::new(),
+        velme_interp::Budget::new(limits),
+        Some(handler),
+        path,
+    )
+}
+
+pub use velme_runtime::Policy as EventPolicy;

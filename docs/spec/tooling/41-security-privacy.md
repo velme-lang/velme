@@ -95,6 +95,8 @@ environment variables and authenticated requests (Q-36), and other HTTP methods,
   failure (`runtime/30` R-RUN-37, D-201). Likewise a fetch refusal found after the DNS lookup or on a redirect hop
   depends on the network and is recorded as the operation's failure (D-202).
 
+A `velme-run/1` record is created with mode `0600` on Unix; effect events never include a proxy URL, which may contain credentials, and a failure's URL is recorded without userinfo, query and fragment (D-205). The record policy governs only effect payloads: inputs, failure messages and failure targets are kept in clear, and a digest of low-entropy content is no privacy guarantee.
+
 **R-SEC-15** Approval (D-173, D-175). Before the entry goal runs, the runtime compares its transitive effect set with the
 effective grant: the project grant, narrowed by the user's approval. A missing capability is `VL0802`, and no goal runs.
 `fetch` and `write` always need the user's approval, and `read` does when its grant has an absolute entry, for D-50's
