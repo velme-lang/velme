@@ -195,7 +195,51 @@
         "duration_us": { "type": "integer", "minimum": 0 },
         "calls": { "type": "array", "items": { "$ref": "#/$defs/callEvent" } },
         "checks": { "type": "array", "items": { "$ref": "#/$defs/checkEvent" } },
-        "gates": { "type": "array", "items": { "$ref": "#/$defs/gateEvent" } }
+        "gates": { "type": "array", "items": { "$ref": "#/$defs/gateEvent" } },
+        "effects": {
+          "type": "array",
+          "description": "The goal invocation's read and fetch events in ordinal order; absent when it made none (0.3, runtime/30 R-RUN-37, D-205). Clock and random have no events.",
+          "items": { "$ref": "#/$defs/effectEvent" }
+        }
+      }
+    },
+    "effectEvent": {
+      "type": "object",
+      "description": "One handler call (runtime/30 R-RUN-37, D-205). `args` is replaced by `args_digest` under the `none` policy; a result is `result` under `full` (or `truncated` past a size cap) and `digest` otherwise; a failure is always kept in full. `op` and a failure's `code` are open strings, so a later operation is an addition.",
+      "required": ["path", "ordinal", "op"],
+      "properties": {
+        "path": {
+          "type": "array",
+          "description": "The invocation path from the root: a binding name, then a `for` iteration's index (language/14 §6).",
+          "items": { "anyOf": [{ "type": "string" }, { "type": "integer", "minimum": 0 }] }
+        },
+        "ordinal": { "type": "integer", "minimum": 0 },
+        "op": { "type": "string" },
+        "args": { "type": "array", "items": { "$ref": "#/$defs/slot" } },
+        "args_digest": { "$ref": "#/$defs/fingerprint" },
+        "result": { "$ref": "#/$defs/value" },
+        "truncated": { "const": true },
+        "digest": {
+          "type": "object",
+          "required": ["digest", "bytes"],
+          "properties": { "digest": { "$ref": "#/$defs/fingerprint" }, "bytes": { "type": "integer", "minimum": 0 } }
+        },
+        "status": { "type": "integer", "description": "A `fetch` result's HTTP status, kept beside its digest." },
+        "failure": { "$ref": "#/$defs/effectFailure" },
+        "retries": { "type": "integer", "minimum": 0, "description": "Retries after the first attempt, on every `fetch` and `fetch_text` event and no other." },
+        "proxy": { "const": true, "description": "A request of this fetch went through a proxy; the proxy's URL is never recorded." }
+      }
+    },
+    "effectFailure": {
+      "type": "object",
+      "required": ["code"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^VL[0-9]{4}$" },
+        "action": { "type": "string" },
+        "target": { "type": "string", "description": "The path or URL, quoted even under the `none` policy." },
+        "reason": { "type": "string" },
+        "help": { "type": "string" },
+        "cap_ms": { "type": "integer", "minimum": 0, "description": "`VL0609`: the configured `fetch_max_wait`." }
       }
     },
     "gateEvent": {
@@ -272,6 +316,7 @@
         "stopped": { "const": true },
         "stopped_by": { "type": "string" },
         "run_seed": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "The run seed `fresh_seed()` derives from, below 2^53, present when the run's goal declares `random` (0.3, tooling/40 §2.1, runtime/30 R-RUN-05, D-201)." },
+        "now_ms": { "type": "integer", "minimum": 0, "description": "The run's one clock reading in milliseconds since the Unix epoch, present when the run's goal declares `clock` (0.3, runtime/30 R-RUN-37, D-205)." },
         "goal": { "$ref": "#/$defs/goalEvent" }
       }
     }

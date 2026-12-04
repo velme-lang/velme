@@ -396,7 +396,7 @@ diagnostic. `stopped_by` is a string, the key (`max_run_fuel`, `read_max_ops`, �
 object is marked `"stopped": true`, since which calls happened to run depends on timing (§8). After a stop,
 `results[].calls[]` is omitted, the `VL0611` diagnostic carries no notes from other failures (R-RUN-09's notes don't
 apply), and the human view lists no calls. The root event keeps its own `inputs`, `fuel` and `memory` and its
-`gates[]`: they are deterministic, because the first wave of the root in which a cap is crossed is the first whose
+`gates[]` and `effects[]`: they are deterministic, because the first wave of the root in which a cap is crossed is the first whose
 complete total passes it.
 
 `[effects.limits]` (`tooling/40` R-CLI-30 owns its syntax and units; a bad value is `VL0902`). Each key has a default and a
@@ -483,7 +483,7 @@ A trace is a tree of events, ordered by **source order**, never by completion ti
 | `goal` | goal, artifact hash, kind, inputs, outcome, fuel used, memory used (cumulative bytes allocated, §7.1), duration (non-deterministic, excluded from comparisons); optional `gates[]` and `effects[]` (below); after a run-wide cap, the root's has `calls: []`, `checks: []` and outcome `failed`, and the `trace` object gains `"stopped": true` and `stopped_by`, the key reached first as an open string (the key, or `calls:<Goal>`; a timing field, excluded from comparisons, R-RUN-31) |
 | `call` | binding, child goal, wave, `index` (optional) for a `for` iteration (R-RUN-30), args, outcome (`ok` / `failed` / `skipped`), value, nested `goal`; a binding of an arm not taken is not a call and has none (R-RUN-29); a `for` binding has one per item at its source position in index order, none over `[]`, and one `skipped` without `index` when its wave never starts (R-RUN-30, D-194) |
 | `gate` | an entry of its goal's `gates[]`, in source order: `form` (`"when"` / `"choose"`), `conds` (each condition evaluated, in source order, as `{text, value}`; the failing one, on a value error, last and without `value`), `taken` (0-based arm index in source order, `otherwise` last; absent when no arm is taken or a condition failed), and `not_taken`, the lines of the arms not taken as `{arm, binding, goal}`, `arm` counted as `taken` is (`[]` after a condition's value error; R-RUN-29, D-192) |
-| `effect` | an entry of its invocation's `goal` `effects[]`, in ordinal order: `path`, `ordinal`, `op`, `args`, and `result` or `failure`, plus `retries` for a fetch; payloads as `[effects.record]` says (R-RUN-37) |
+| `effect` | a read or fetch handler event in its invocation’s `effects[]`, in ordinal order; fields and policy are in R-RUN-37. Clock and random have no per-call events. |
 | `check` | source text, span, passed, values of every sub-expression referenced in a failure |
 | `failure` | code, message, root-cause path (`BuildPlayerSummary › FindBadge`) |
 
@@ -492,7 +492,7 @@ view on failure (layout: each call with ✓/✗ and value, then the failed check
 event's `gates[]` and `effects[]`, a call's `index` and the `trace` object's `stopped`, `stopped_by` and `run_seed` are 0.3's additions, all
 optional, so the `velme-cli/1` envelope and trace `version` 1 still hold (D-111, D-189). `docs/schemas/velme-cli-1.schema.json`
 documents each as an optional member (`stopped` as `{"const": true}`, like `truncated`), added by the slice that
-emits it: P4c `gates[]`, P4d `index`, `stopped` and `stopped_by`, P4m `results[].saved` and the `trace` object's `run_seed` (when a goal of the run declares `random`, §2.1 of `tooling/40`), and P4q `effects[]`. After a
+emits it: P4c `gates[]`, P4d `index`, `stopped` and `stopped_by`, P4m `results[].saved` and the `trace` object's `run_seed` (when a goal of the run declares `random`, §2.1 of `tooling/40`), and P4q `effects[]` and the `trace` object's `now_ms` (when the root declares `clock`). After a
 run-wide cap (R-RUN-31) the trace holds only the root event, and the `trace` object is marked `"stopped": true`;
 `truncated` keeps its meaning, a value slot whose value is left out because it passed a size cap (R-RUN-20), never a
 stopped run.
@@ -501,7 +501,7 @@ elided, and a whole value is cut after 1 000 bytes of its rendering, ending in `
 time; the JSON form is complete up to `max_output_bytes`, and encoding stops once it passes that. A whole trace's
 rendered values are bounded too (INV-5, D-191): the value slots (each goal event's `inputs` and `value`, each call
 event's `args` and `value`, each check's values and each `effect` event's `args` and `result`) are rendered in the
-trace's source order, and once their JSON reaches `MAX_TRACE_VALUE_BYTES` = 256 MiB in total, the slot that would
+trace's source order (for a leaf: inputs, effects in ordinal order, value, checks), and once their JSON reaches `MAX_TRACE_VALUE_BYTES` = 256 MiB in total, the slot that would
 pass it and every later one keeps `"truncated": true` and drops its value. The cut depends only on values and source
 order, so it is identical for every `--jobs` and backend (INV-3). The cap is fixed, not configurable, and never
 enters `contract_key`, since no verdict reads a trace. A `--record` document is not cut: replay needs its payloads.
@@ -510,37 +510,15 @@ anywhere in v0.1 (tooling/41).
 
 ### 8.1 Recording and replay (v0.3)
 
-**R-RUN-37** Effect events and the record policy (D-179). Each effect operation, a failing one included, adds an
-`effect` event to the trace (§8). Its payloads are kept as `[effects.record]` says per capability, by the table below
-(the key's syntax is `tooling/40` R-CLI-30's, the flags R-CLI-32–34's), and the human view truncates them as R-RUN-20
-does.
+**R-RUN-37** Effect events and the record policy (D-179, D-205). A call to the `read_text`, `list_files`, `fetch` or `fetch_text` handler adds an event, including on failure, except a `RunStopped` answer. Slot and entry-fuel failures have no event; a later fuel or memory failure keeps the handler's outcome. Clock and random have no per-call events: the trace holds `now_ms` and `run_seed` when the root declares the corresponding capability.
 
-| Capability | Policy |
-|---|---|
-| `clock`, `random` | Always recorded in full: one `now_ms` and one `run_seed` per run. |
-| `read`, `fetch` | Default `digest`: arguments in full, plus `{"digest":"b3:…","bytes":n}`: BLAKE3 of the result value's canonical JSON (D-21), and `bytes` that JSON's length, the same on both backends and whatever the response's content encoding. A `fetch` digest covers the whole `HttpResponse` value, and the status is also kept in full; a `fetch_text` digest covers the body (D-202). `full` keeps the payload. `none` keeps only digests of the arguments and of the result. |
-| `write` | Saved files are results, which the trace already holds. |
+Each event has `path`, `ordinal`, `op`, and either `result`, `digest` or `failure`. A fetch also has `retries` even when zero or failed, and `proxy: true` when it used a proxy; never include the proxy URL. `op` and failure `code` are open strings. The default `digest` policy keeps `args` and replaces a result with `digest: {digest, bytes}`, BLAKE3 of its canonical JSON (D-202). Fetch also keeps its status. `full` keeps the result; `none` replaces `args` with `args_digest` over their canonical JSON and keeps the result digest. A failure is always full: `{code, action, target, reason, help?}` for `VL0608`/`VL0803`, `{code, cap_ms}` for `VL0609`; `target` quotes the path or URL even under `none`; a URL is quoted without userinfo, query and fragment, though its path segments and a redirect hop's host stay visible. Any other handler failure is recorded by its code alone and replays as an internal error (`VL0607`). Ordinals count every effect operation of the invocation, clock and random included, so read and fetch ordinals may skip numbers, and replay keys events by (path, ordinal). `retries` and `proxy` count as part of the effect's result for INV-3 and replay: two runs whose results are equal but whose retry counts differ have different traces. Under `none`, `status` is not kept (the result digest covers it). The policy governs only effect payloads: `inputs`, `outcome.failure.message` (which can quote values derived from payloads) and failure targets are kept in full, and a digest of low-entropy content is no privacy guarantee. A golden that compares record bytes pins the clock (a test hook) or uses goals without `clock`, since `now_ms` is the wall clock. In the D-191 value walk, leaf inputs precede effects in ordinal order, then value and checks; args and result are value slots but digest objects are not. Human output shows `op(args) → value` or `✗ VLxxxx reason`; a digest shows `b3:` plus 12 hex digits and its byte count, truncated as R-RUN-20.
 
-The trace holds inputs and call values in full (up to R-RUN-20's trace value budget), so the policy controls only raw
-effect payloads; a digest is not a privacy guarantee.
-**R-RUN-38** `velme run|trace --record RUN.json` writes a `velme-run/1` document: the format, goal, `execution_id`,
-versions, inputs, the effective effect config (the resolved grant, limits and options that `tooling/40` R-CLI-31's
-approval hashes), `run_seed`, `now_ms`, the effect events, and the outcome code with a digest of the result. It is
-written, atomically, whenever the entry goal started (after §4 step 0), a failed run included with its failure
-outcome; nothing is written when step 0 or a flag fails. It isn't an `OutputFile`, so R-RUN-34 doesn't apply.
-`velme run --replay RUN.json` re-executes with the recorded results, through the replay handler (R-RUN-05), applying
-the recorded effect scope and limits (no I/O happens), and never writes a file. It refuses with `VL0904` a record of
-another `execution_id` or format, or, without `--live`, one where any read or fetch payload isn't `full`. With
-`--live`, `full` payloads are taken from the record and not re-read; a `digest` or `none` payload is performed again,
-its argument digest checked and its result digest compared, and `VL0904` names the first that changed. Live reads and
-fetches need the current grant and approval like any run (INV-4), `--offline` with a live fetch is `VL0802`, and the
-current effective effect config must equal the recorded one, else `VL0904` ("the project's effect settings changed
-since this record"). A run that diverges from its record under an equal `execution_id` and an equal effect config is
-`VL0607`, a Velme bug. Two outcomes are not divergence, since the record can't pin them. In a record whose outcome is
-`VL0611`, which holds only the effect events performed before the stop (a timing-dependent set), an operation with no
-recorded event stops the replay as a crossed cap (`VL0611`). Replay stops before commit (R-RUN-34): a record whose
-outcome came from commit (`VL0803` or `VL0608` there) replays to the outcome of the run before commit and reports it
-with a note naming the recorded commit failure. `VL0612` is detected as in a run, before commit.
+**R-RUN-38** `velme run|trace --record RUN.json` writes `velme-run/1` as canonical JSON plus newline, after commit, atomically, whenever the entry goal started. It contains `format`, `goal`, `execution_id`, `versions` (`velme`, `ir_version`, `builtins_version`), canonical `inputs`, `effect_config` (R-CLI-31's approval document), `record_policy` (`read`, `fetch`), `events` and `outcome`; `run_seed` and `now_ms` appear only when the root declares `random` and `clock` respectively. Events are sorted by path step (names by code point, indices numerically, prefix first), then ordinal. Outcome is `{code, result?, failure?, commit?}`: result is `{digest, bytes}`, failure is `{code, message}`, and `commit: true` marks a commit failure. The strict schema is `docs/schemas/velme-run-1.schema.json`. A record has no separate cap and is not charged to D-188: operation and byte limits bound it, including at most sixfold JSON escaping and the argument floors. The bound also counts a fetch's headers (up to 16 KiB per response, D-202) and failure text (a `target` of up to 2 048 bytes), which `*_max_bytes` don't. The writer streams canonical JSON into the file without building the document. `full` payloads stay in host memory until after commit, since events are sorted and written last, so host memory under `--record` with `full` is the raw payload bound of the limits above (INV-5's per-capability bytes up to a fixed ceiling); under `digest` and `none` an event is dropped to its digest when it is made, and a run with no trace and no `--record` keeps none. A reader keeps reading `velme-run/1`; a new member ships as `velme-run/2`. A replay reader also checks, as `VL0904`, what the schema can't express: an event's shape against `record_policy` for its operation, `status` only on a `fetch`, and `retries` exactly on `fetch` and `fetch_text`. A record is not an `OutputFile`.
+
+Replay checks flags (`VL0902`), file access (`VL0901`), format and schema (`VL0904`), lock and artifacts (`VL07xx`), identity and goal (`VL0904`), then payloads. Plain replay needs full payloads, no I/O, current grant or approval, and applies recorded limits. Live replay compares the canonical approval config (excluding record policy), then approval, then refuses offline non-full fetches before execution. IR and builtins version mismatches are `VL0904`; a different Velme version may replay but divergence is `VL0904` naming that version. Otherwise missing or unused events, changed operations or arguments, or a changed final code or result digest are `VL0607`, including under live. All recorded failures are answered from the record. For `VL0611`, unused events are allowed, a missing event stops with `VL0611`, and completing is divergence. For `VL0603`, a missing event stops with `VL0603` and `reproducible: false`; finishing first reports its own outcome with a timeout note. A commit failure replays to its pre-commit outcome with a note, no `Saved` lines or `results[].saved`.
+
+Live replay never repeats full events or failures. For other events it retains recorded event fields, verifies the live result digest, and reports a live failure as `VL0904` with a note. The first mismatch stops new operations while running ones finish; `VL0904` names the lowest path and ordinal found, which may vary with `--jobs`. The trace uses the recorded policy.
 
 ## 9. Explain mode
 
@@ -596,7 +574,7 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-38 | A collection node whose push takes the open scratch frames past 16 MiB fails with `VL0610` ("nested too deeply") after its entry fuel and operands and before any element is visited: with fuel for only the entry it is `VL0601`, with memory for all but its `list` it is `VL0604`, a `reduce` whose `init` fails reports that failure, and an element that would fail `VL0602`, `VL0606` or `VL0604` is never reached (R-RUN-39, D-195). |
 | AC-RUN-39 | Every 0.2 golden program's fuel and memory figures are unchanged by the scratch stack, and a check line nested 32 levels deep over 10 000-item lists stays within `SCRATCH_STACK_BYTES` (R-RUN-39). |
 | AC-RUN-40 | Two runs with `--seed 7` give the same `fresh_seed()` values, which equal the BLAKE3 derivation of R-RUN-05 over their path and ordinal; two concurrent goals' first `fresh_seed()` differ; every `now_ms()` in one run returns one value (R-RUN-05). |
-| AC-RUN-41 | `--record` writes a `velme-run/1` document with the format, goal, `execution_id`, versions, inputs, the effective effect config, `run_seed`, `now_ms`, effect events and outcome; with `digest` a `read` event keeps its arguments and `{"digest","bytes"}`, with `full` the payload, with `none` only digests (R-RUN-37, R-RUN-38). |
+| AC-RUN-41 | `--record` writes a `velme-run/1` document with the format, goal, `execution_id`, versions, inputs, the effective effect config, record policy, `run_seed` and `now_ms` when their capabilities are declared, effect events and outcome; with `digest` a `read` event keeps its arguments and `{"digest","bytes"}`, with `full` the payload, with `none` only digests (R-RUN-37, R-RUN-38). |
 | AC-RUN-42 | Replaying a `full` record gives the same result and trace (durations excluded) with no file read, fetch or write; a record with a `digest` payload, or of another `execution_id`, is refused with `VL0904`; with `--live`, a file changed since the record is `VL0904` naming it; plain replay applies the recorded limits, not the project's; `--live` after the project's effect config changed is `VL0904`; a failed run writes its record with the failure outcome; a `VL0611` record whose replay reaches an operation it lacks replays to `VL0611`, and a record whose outcome is a commit-time `VL0803` replays to the pre-commit outcome with a note naming it, neither being `VL0607` (R-RUN-38). |
 | AC-RUN-43 | A goal with no `effects` in its subtree gives the same result and trace with any `--seed` and on any day (R-RUN-13). |
 | AC-RUN-44 | A `for` whose 300 iterations each return a 1 MiB output stops with `VL0611` once the outputs retained pass `max_run_output_bytes` (256 MiB), `stopped_by` naming it, with code and trace identical for `--jobs 1` and `8`; every 0.2 golden program stays far below it (R-RUN-31, D-188). |

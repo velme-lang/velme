@@ -271,7 +271,7 @@ fn t20_retry_retry_after_is_capped_at_fetch_timeout() {
     let outcome = handler.perform_with_outcome(&[], 0, "fetch_text", &[Value::text(&url)]);
     assert_eq!(outcome.result.expect_err("final 503").code().as_str(), "VL0608");
     assert_eq!(outcome.retries, 2);
-    assert_eq!(*clock.sleeps.lock().unwrap(), vec![Duration::from_secs(1); 2]);
+    assert_eq!(*clock.sleeps.lock().unwrap(), vec![Duration::from_millis(50); 40]);
     assert_eq!(worker.join().unwrap(), 3);
 }
 
@@ -355,7 +355,7 @@ fn t20_retry_retries_503_with_injected_backoff() {
     assert_eq!(outcome.result.expect("retry succeeds"), Value::text("ok"));
     assert_eq!(
         *clock.sleeps.lock().expect("clock lock"),
-        vec![Duration::from_millis(500), Duration::from_secs(1)]
+        vec![Duration::from_millis(50); 30]
     );
     assert_eq!(worker.join().expect("server completes"), 3);
 }
@@ -523,7 +523,7 @@ fn t20_retry_retry_after_delta_seconds_replaces_backoff() {
     assert_eq!(outcome.retries, 2);
     assert_eq!(
         *clock.sleeps.lock().expect("clock lock"),
-        vec![Duration::from_secs(1), Duration::from_secs(1)]
+        vec![Duration::from_millis(50); 40]
     );
     assert_eq!(worker.join().expect("server completes"), 3);
 }
@@ -545,7 +545,7 @@ fn t20_retry_retries_the_other_retryable_statuses() {
         assert_eq!(outcome.retries, 2);
         assert_eq!(
             *clock.sleeps.lock().expect("clock lock"),
-            vec![Duration::from_millis(500), Duration::from_secs(1)]
+            vec![Duration::from_millis(50); 30]
         );
         assert_eq!(worker.join().expect("server completes"), 3);
     }
@@ -566,7 +566,7 @@ fn t20_retry_http_date_uses_exponential_backoff() {
     assert_eq!(outcome.retries, 2);
     assert_eq!(
         *clock.sleeps.lock().expect("clock lock"),
-        vec![Duration::from_millis(500), Duration::from_secs(1)]
+        vec![Duration::from_millis(50); 30]
     );
     assert_eq!(worker.join().expect("server completes"), 3);
 }
@@ -628,10 +628,19 @@ fn ac_sec_12_proxy_checks_floor_pins_target_and_honours_environment() {
             calls: std::sync::atomic::AtomicUsize::new(0),
         });
         let handler = RealEffectHandler::new(Arc::new(Grants::new(config, PathBuf::from("."))), 0, 0)
-            .with_fetch_resolver(resolver.clone());
-        let failure = handler
-            .perform(&[], 0, "fetch_text", &[Value::text("https://sub.example.test/")])
-            .expect_err("fixture fails after checking the target");
+            .with_fetch_resolver(resolver.clone())
+            .with_proxy_environment(velme_runtime::ProxyEnvironment {
+                https_proxy: std::env::var("HTTPS_PROXY")
+                    .ok()
+                    .or_else(|| std::env::var("https_proxy").ok()),
+                no_proxy: std::env::var("NO_PROXY")
+                    .ok()
+                    .or_else(|| std::env::var("no_proxy").ok()),
+            });
+        let outcome = handler.perform_with_outcome(&[], 0, "fetch_text", &[Value::text("https://sub.example.test/")]);
+        // R-RUN-37: only a request that went through a proxy is marked, and never with its URL.
+        assert_eq!(outcome.proxied, matches!(mode.as_str(), "proxy" | "lower"), "{mode}");
+        let failure = outcome.result.expect_err("fixture fails after checking the target");
         assert_eq!(
             failure.code().as_str(),
             if mode == "floor" { "VL0803" } else { "VL0608" }
@@ -829,10 +838,7 @@ fn r_run_29_dns_failure_retries_and_maps_to_effect_failure() {
     assert_eq!(result.retries, 2);
     assert_eq!(result.result.expect_err("DNS failure").code().as_str(), "VL0608");
     assert_eq!(resolver.0.load(std::sync::atomic::Ordering::SeqCst), 3);
-    assert_eq!(
-        *clock.sleeps.lock().unwrap(),
-        vec![Duration::from_millis(500), Duration::from_secs(1)]
-    );
+    assert_eq!(*clock.sleeps.lock().unwrap(), vec![Duration::from_millis(50); 30]);
 }
 
 #[test]
@@ -867,10 +873,7 @@ fn r_run_29_fetch_timeout_retries_and_maps_to_effect_failure() {
     );
     assert_eq!(result.retries, 2);
     assert_eq!(result.result.expect_err("timeout").code().as_str(), "VL0608");
-    assert_eq!(
-        *clock.sleeps.lock().unwrap(),
-        vec![Duration::from_millis(500), Duration::from_secs(1)]
-    );
+    assert_eq!(*clock.sleeps.lock().unwrap(), vec![Duration::from_millis(50); 30]);
     worker.join().unwrap();
 }
 
@@ -911,10 +914,7 @@ fn r_run_29_connection_reset_retries_and_maps_to_effect_failure() {
     );
     assert_eq!(result.retries, 2);
     assert_eq!(result.result.expect_err("connection reset").code().as_str(), "VL0608");
-    assert_eq!(
-        *clock.sleeps.lock().unwrap(),
-        vec![Duration::from_millis(500), Duration::from_secs(1)]
-    );
+    assert_eq!(*clock.sleeps.lock().unwrap(), vec![Duration::from_millis(50); 30]);
     assert_eq!(worker.join().unwrap(), 3);
 }
 
@@ -968,7 +968,7 @@ goal GetAll(urls: List<Text>) -> List<Text?>:
 fn fetch_run(
     name: &str,
     urls: Vec<Value>,
-    handler: Arc<RealEffectHandler>,
+    handler: Arc<dyn EffectHandler>,
     max_ops: u64,
     watchdog: Option<Arc<dyn velme_runtime::Clock>>,
 ) -> velme_runtime::GoalRun {
@@ -1643,4 +1643,142 @@ fn arch_c9_empty_content_encoding_is_shown_quoted() {
         "{failure:?}"
     );
     assert_eq!(worker.join().unwrap(), 1);
+}
+
+/// Serves `responses` in order, one connection each, and returns the URL and the number of requests answered.
+fn sequence(responses: Vec<&'static str>) -> (String, u16, std::thread::JoinHandle<usize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local listener");
+    listener.set_nonblocking(true).expect("nonblocking listener");
+    let port = listener.local_addr().expect("port").port();
+    let worker = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(3);
+        let mut count = 0;
+        while count < responses.len() && Instant::now() < until {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("blocking stream");
+                    stream.set_read_timeout(Some(Duration::from_secs(1))).expect("timeout");
+                    let mut request = [0; 4096];
+                    let _ = stream.read(&mut request);
+                    stream.write_all(responses[count].as_bytes()).expect("response");
+                    count += 1;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
+                Err(e) => panic!("accept: {e}"),
+            }
+        }
+        count
+    });
+    (format!("http://127.0.0.1:{port}/"), port, worker)
+}
+
+/// The scheduler's run of one `Get` of `url` against `responses`, on an injected fetch clock; the run, the total of the
+/// waits the clock was asked for, and how many requests were served.
+fn served(name: &str, responses: Vec<&'static str>) -> (velme_runtime::GoalRun, Duration, usize) {
+    let (url, port, worker) = sequence(responses);
+    let mut config = EffectConfig::default();
+    config.fetch.push(format!("127.0.0.1:{port}"));
+    let clock = Arc::new(TestClock::default());
+    let handler =
+        RealEffectHandler::new(Arc::new(Grants::new(config, PathBuf::from("."))), 0, 0).with_fetch_clock(clock.clone());
+    // One counts toward `fetch_max_ops` however many attempts it took.
+    let done = fetch_run(name, vec![Value::text(&url)], Arc::new(handler), 1, None);
+    let waited = clock.sleeps.lock().expect("clock lock").iter().sum();
+    (done, waited, worker.join().expect("server completes"))
+}
+
+const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+const UNAVAILABLE: &str = "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// The `effects[]` of the one `Get` iteration of a run of `GetAll`.
+fn event_of(done: &velme_runtime::GoalRun) -> serde_json::Value {
+    assert_eq!(
+        done.record_events.len(),
+        1,
+        "one event for one request, however many attempts"
+    );
+    let trace = done.trace("fetch.velme").to_json();
+    let events = trace["goal"]["calls"][0]["run"]["effects"]
+        .as_array()
+        .expect("effects")
+        .clone();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0],
+        done.record_events[0].to_json().unwrap(),
+        "the trace and the record show the same event"
+    );
+    events[0].clone()
+}
+
+#[test]
+fn ac_run_29_a_retried_fetch_leaves_one_event_with_its_retry_count() {
+    // 503, 503, 200: the 200 after waits of 0.5 s and 1 s, one request counted, one event with 2 retries.
+    let (done, waited, answered) = served("ac_run_29_retry", vec![UNAVAILABLE, UNAVAILABLE, OK]);
+    assert_eq!(done.result().expect("the 200"), Value::list(vec![Value::text("ok")]));
+    assert_eq!((waited, answered), (Duration::from_millis(1500), 3));
+    let event = event_of(&done);
+    assert_eq!(event["op"], "fetch_text");
+    assert_eq!(event["retries"], 2);
+    assert_eq!(event["path"], serde_json::json!(["results", 0]));
+    assert!(event.get("failure").is_none() && event["digest"]["bytes"] == 4);
+    // A 404 or a 400 is never retried: its event has no retries to count.
+    for (name, status) in [("ac_run_29_404", "404 Not Found"), ("ac_run_29_400", "400 Bad Request")] {
+        let response: &'static str =
+            Box::leak(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_boxed_str());
+        let (done, waited, answered) = served(name, vec![response]);
+        assert_eq!((waited, answered), (Duration::ZERO, 1), "{status}");
+        assert_eq!(event_of(&done)["retries"], 0, "{status}");
+    }
+    // `Retry-After: 1` waits 1 s, then the retry shows once.
+    let after = "HTTP/1.1 503 Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let (done, waited, _) = served("ac_run_29_retry_after", vec![after, OK]);
+    assert_eq!(waited, Duration::from_secs(1));
+    assert_eq!(event_of(&done)["retries"], 1);
+}
+
+#[test]
+fn ac_run_30_a_fetch_past_fetch_max_wait_is_vl0609_traced_and_recorded_and_not_watched() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local listener");
+    let port = listener.local_addr().expect("port").port();
+    let watchdog = Arc::new(WatchClock::default());
+    let server_watchdog = watchdog.clone();
+    let worker = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut input = [0; 1024];
+        let _ = stream.read(&mut input);
+        // 400 s of the watchdog's clock pass while the fetch waits, more than the watchdog's 300 s.
+        server_watchdog.0.store(400, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(150));
+    });
+    let mut config = EffectConfig::default();
+    config.fetch.push(format!("127.0.0.1:{port}"));
+    config.limits.insert("fetch_max_wait".into(), 30);
+    config.limits.insert("fetch_timeout".into(), 1_000);
+    config.limits.insert("fetch_retries".into(), 0);
+    let handler = Arc::new(RealEffectHandler::new(
+        Arc::new(Grants::new(config, PathBuf::from("."))),
+        0,
+        0,
+    ));
+    let url = Value::text(&format!("http://127.0.0.1:{port}/"));
+    let done = fetch_run("ac_run_30", vec![url], handler, 256, Some(watchdog));
+    let errors = done.result().expect_err("past fetch_max_wait");
+    // VL0609 naming the limit, and not the watchdog's VL0603.
+    assert_eq!(errors[0].code.as_str(), "VL0609");
+    assert!(
+        errors[0]
+            .help
+            .as_deref()
+            .is_some_and(|help| help.contains("fetch_max_wait")),
+        "{errors:?}"
+    );
+    assert!(done.reproducible());
+    // The failure is an event in the trace and the record, with the cap as data.
+    let trace = done.trace("fetch.velme").to_json();
+    let event = &trace["goal"]["calls"][0]["run"]["effects"][0];
+    assert_eq!(event["failure"], serde_json::json!({"code": "VL0609", "cap_ms": 30}));
+    assert_eq!(event["retries"], 0);
+    assert_eq!(done.record_events[0].to_json().unwrap(), *event);
+    worker.join().expect("server completes");
 }

@@ -21,6 +21,9 @@ pub struct EffectOutcome {
     pub result: Result<Value, Failure>,
     /// Retries after the initial attempt.
     pub retries: u32,
+    /// Whether a request of a fetch went through a proxy; the trace marks it, and never records the proxy's URL
+    /// (`runtime/30` R-RUN-37).
+    pub proxied: bool,
 }
 
 /// Whether the whole run has stopped; an operation that waits polls it between network requests.
@@ -84,6 +87,7 @@ mod tests {
             EffectOutcome {
                 result: Ok(Value::Boolean(stopped())),
                 retries: 1,
+                proxied: false,
             }
         }
     }

@@ -132,6 +132,7 @@ mod effect_tests {
                 velme_builtins::effect::EffectOutcome {
                     result: Ok(Value::Number(123_i64.into())),
                     retries: 0,
+                    proxied: false,
                 }
             }
         }

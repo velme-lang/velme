@@ -36,7 +36,11 @@ impl EffectHandler for GivenHandler {
                 .ok_or_else(|| Failure::from(Error::EffectNotGiven { call: call(op, args) }))
                 .and_then(|v| sized(op, args, v))
         };
-        EffectOutcome { result, retries: 0 }
+        EffectOutcome {
+            result,
+            retries: 0,
+            proxied: false,
+        }
     }
 }
 
@@ -160,7 +164,11 @@ impl EffectHandler for GeneratedHandler {
             };
             results.push(answer);
         }
-        EffectOutcome { result, retries: 0 }
+        EffectOutcome {
+            result,
+            retries: 0,
+            proxied: false,
+        }
     }
 }
 
@@ -709,6 +717,7 @@ mod wasm_tests {
                 EffectOutcome {
                     result: Ok(Value::Number(0_i64.into())),
                     retries: 0,
+                    proxied: false,
                 }
             }
         }

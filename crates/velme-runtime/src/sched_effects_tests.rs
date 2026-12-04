@@ -281,6 +281,7 @@ fn ac_sbx_20_wasm_wait_pauses_the_watchdog_through_metered() {
             EffectOutcome {
                 result: Ok(Value::text("answer")),
                 retries: 0,
+                proxied: false,
             }
         }
     }

@@ -11,6 +11,20 @@ const ANNOTATIONS: [&str; 5] = ["$schema", "$id", "title", "description", "$defs
 /// Where the published schema is, from the repository root.
 const CLI_SCHEMA: &str = "docs/schemas/velme-cli-1.schema.json";
 
+/// Where the run record's schema is, from the repository root.
+const RUN_SCHEMA: &str = "docs/schemas/velme-run-1.schema.json";
+
+/// Fails the calling test unless `record` is valid against `docs/schemas/velme-run-1.schema.json` (AC-RUN-41).
+pub fn assert_run_record(record: &Value) {
+    let schema: Value = serde_json::from_str(&crate::read(&crate::repo(RUN_SCHEMA))).expect("the schema is JSON");
+    let found = violations(&schema, record);
+    assert!(
+        found.is_empty(),
+        "the record breaks {RUN_SCHEMA}:\n{}",
+        found.join("\n")
+    );
+}
+
 /// Fails the calling test unless `envelope` is valid against `docs/schemas/velme-cli-1.schema.json` (AC-CLI-12).
 pub fn assert_cli_envelope(envelope: &Value) {
     let schema: Value = serde_json::from_str(&crate::read(&crate::repo(CLI_SCHEMA))).expect("the schema is JSON");
@@ -55,6 +69,7 @@ fn check(root: &Value, schema: &Value, instance: &Value, path: &str, out: &mut V
                     "boolean" => instance.is_boolean(),
                     "null" => instance.is_null(),
                     "integer" => instance.as_i64().is_some() || instance.as_u64().is_some(),
+                    "number" => instance.is_number(),
                     other => panic!("unknown type {other}"),
                 };
                 if !ok {
@@ -105,6 +120,16 @@ fn check(root: &Value, schema: &Value, instance: &Value, path: &str, out: &mut V
                     }
                 }
             }
+            "additionalProperties" => {
+                // Only `false` is used: the run record is read strictly (D-205 (10)).
+                assert_eq!(rule, &Value::Bool(false), "only `additionalProperties: false` is known");
+                let known = schema.get("properties").and_then(Value::as_object);
+                for name in instance.as_object().into_iter().flat_map(|o| o.keys()) {
+                    if !known.is_some_and(|known| known.contains_key(name)) {
+                        out.push(format!("{path}: `{name}` is not a member of this object"));
+                    }
+                }
+            }
             "items" => {
                 for (i, item) in instance.as_array().into_iter().flatten().enumerate() {
                     check(root, rule, item, &format!("{path}[{i}]"), out);
@@ -125,6 +150,11 @@ fn check(root: &Value, schema: &Value, instance: &Value, path: &str, out: &mut V
                     out.push(format!(
                         "{path}: should match exactly one alternative, but matches {passing}"
                     ));
+                }
+            }
+            "allOf" => {
+                for option in rule.as_array().into_iter().flatten() {
+                    check(root, option, instance, path, out);
                 }
             }
             "anyOf" => {

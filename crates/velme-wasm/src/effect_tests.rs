@@ -7,7 +7,8 @@ use velme_builtins::execution::{Error, Failure, Interrupt, Limits};
 use velme_builtins::{BUILTINS_VERSION, EFFECT_OPERATIONS, Value};
 use velme_ir::{IR_VERSION, ValidIr};
 use velme_test_support::differential::{
-    RecordingEffects, compare, differential, effect_backend, interpreted_effects, real_effect_handler,
+    EventPolicy as Policy, RecordingEffects, collecting, compare, differential, effect_backend, interpreted_effects,
+    interpreted_within, real_effect_handler, rendered,
 };
 use velme_test_support::{goal_id, program, valid_ir};
 use wasm_encoder::Instruction as I;
@@ -266,6 +267,7 @@ impl EffectHandler for Failing {
         EffectOutcome {
             result: Err(self.0.lock().expect("failure").clone().expect("failure")),
             retries: 0,
+            proxied: false,
         }
     }
 }
@@ -386,6 +388,129 @@ fn nested_effects_keep_ordinals_and_frame_notes_on_mid_body_failures() {
             assert_eq!(log.len(), 3, "effect_take does not consume an ordinal");
             assert_eq!(log[2].1, 2);
             assert!(run.result.is_ok());
+        }
+    }
+}
+
+/// What one backend gave for the leaf `ir` with the handler `selector` picks: its value or diagnostic code, and the
+/// `effects[]` it would show under `policy`.
+fn traced(
+    backend_is_wasm: bool,
+    op: &str,
+    selector: u8,
+    limits: Limits,
+    policy: Policy,
+) -> (Result<Value, velme_diagnostics::Code>, Vec<Json>) {
+    let (p, ir) = leaf(op, &format!("case:{selector}"));
+    let target = &p.goals[goal_id(&p, "G").0];
+    let log = Arc::new(RecordingEffects::default());
+    let handler = collecting(&log);
+    let path = vec![InvocationStep::Binding("leaf".into()), InvocationStep::Index(3)];
+    let result = if backend_is_wasm {
+        effect_backend()
+            .run_with_effects(
+                &ir,
+                &[],
+                limits,
+                &Interrupt::new(|| false),
+                (Some(handler.clone()), path),
+            )
+            .expect("wasm ran it")
+            .result
+    } else {
+        interpreted_within(&ir, &*handler, limits, &path).0
+    };
+    let result = result.map_err(|f| f.diagnostic(&target.name, target.span).code);
+    let index = match policy {
+        Policy::Full => 0,
+        Policy::Digest => 1,
+        Policy::None => 2,
+    };
+    (result, rendered(&handler).swap_remove(index))
+}
+
+#[test]
+fn ac_sbx_17_read_and_fetch_events_are_identical_on_both_backends_for_every_operation() {
+    for policy in [Policy::Full, Policy::Digest, Policy::None] {
+        for op in ["now_ms", "fresh_seed", "read_text", "list_files", "fetch_text", "fetch"] {
+            // Selector 0 answers with a value, 4 with `nothing` for the operations that can.
+            for selector in [0, 4] {
+                let interpreted = traced(false, op, selector, Limits::SYSTEM, policy);
+                let compiled = traced(true, op, selector, Limits::SYSTEM, policy);
+                assert_eq!(interpreted, compiled, "{op} case {selector} under {policy:?}");
+                // Clock and random have no events; every read and fetch has exactly one, at the leaf's path.
+                let events = &interpreted.1;
+                if matches!(op, "now_ms" | "fresh_seed") {
+                    assert!(events.is_empty(), "{op}");
+                } else {
+                    assert_eq!(events.len(), 1, "{op}");
+                    assert_eq!(events[0]["path"], json!(["leaf", 3]));
+                    assert_eq!(events[0]["ordinal"], 0);
+                    assert_eq!(events[0]["op"], op);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ac_sbx_18_failures_mid_body_and_after_the_call_give_identical_events_on_both_backends() {
+    for policy in [Policy::Full, Policy::Digest, Policy::None] {
+        for op in ["read_text", "list_files", "fetch_text", "fetch"] {
+            // VL0608, VL0803, a `RunStopped` answer (VL0611, which has no event) and VL0609: the handler's own failures
+            // cross unchanged, and are in the events in full under every policy.
+            for (selector, code, event) in [
+                (1, velme_diagnostics::Code::EffectFailed, true),
+                (2, velme_diagnostics::Code::EffectOutOfScope, true),
+                (3, velme_diagnostics::Code::RunLimitExceeded, false),
+                (6, velme_diagnostics::Code::EffectLimitExceeded, true),
+            ] {
+                let interpreted = traced(false, op, selector, Limits::SYSTEM, policy);
+                let compiled = traced(true, op, selector, Limits::SYSTEM, policy);
+                assert_eq!(interpreted, compiled, "{op} case {selector} under {policy:?}");
+                assert_eq!(interpreted.0, Err(code), "{op} case {selector}");
+                assert_eq!(interpreted.1.len(), usize::from(event), "{op} case {selector}");
+                if event {
+                    assert_eq!(interpreted.1[0]["failure"]["code"], code.as_str());
+                    assert!(interpreted.1[0].get("result").is_none() && interpreted.1[0].get("digest").is_none());
+                }
+            }
+            // Fuel or memory running out on a large result, after the handler answered: the goal's own failure, and the
+            // event keeps the handler's result (D-205 (4)).
+            for (limits, code) in [
+                (
+                    Limits {
+                        fuel: 20,
+                        ..Limits::SYSTEM
+                    },
+                    velme_diagnostics::Code::BudgetExceeded,
+                ),
+                (
+                    Limits {
+                        memory: 64,
+                        ..Limits::SYSTEM
+                    },
+                    velme_diagnostics::Code::MemoryLimitExceeded,
+                ),
+            ] {
+                let interpreted = traced(false, op, 5, limits, policy);
+                let compiled = traced(true, op, 5, limits, policy);
+                assert_eq!(
+                    interpreted, compiled,
+                    "{op} large result within {limits:?} under {policy:?}"
+                );
+                assert_eq!(interpreted.0, Err(code), "{op} {limits:?}");
+                assert_eq!(interpreted.1.len(), 1, "{op} {limits:?}: the handler was called");
+                assert!(interpreted.1[0].get("failure").is_none());
+            }
+            // Entry fuel too small for the call: the handler is never reached, so there is no event.
+            let entry = Limits {
+                fuel: 0,
+                ..Limits::SYSTEM
+            };
+            let (interpreted, compiled) = (traced(false, op, 0, entry, policy), traced(true, op, 0, entry, policy));
+            assert_eq!(interpreted, compiled);
+            assert!(interpreted.1.is_empty() && interpreted.0.is_err(), "{op}");
         }
     }
 }
