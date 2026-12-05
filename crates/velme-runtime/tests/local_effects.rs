@@ -1329,7 +1329,9 @@ fn without_a_write_grant_nothing_is_staged() {
 fn ac_sec_10_an_absolute_grant_takes_absolute_paths_inside_it() {
     let outside = tree("absolute_outside", &[("s.txt", b"s")]);
     let dir = tree("absolute", &[("s.txt", b"project")]);
-    let root = outside.to_str().expect("UTF-8");
+    // Effect paths use `/` on every platform (D-201 refuses `\`): a Windows root is written `D:/…`.
+    let root = outside.to_str().expect("UTF-8").replace('\\', "/");
+    let root = root.as_str();
     let reader = handler(&dir, &format!("[effects]\nread = [{root:?}]\n"));
     assert_eq!(
         perform(&reader, "read_text", &format!("{root}/s.txt")).expect("read"),
