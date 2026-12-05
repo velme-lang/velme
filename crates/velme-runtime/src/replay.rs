@@ -121,7 +121,7 @@ impl RunRecord {
     pub fn parse(text: &str) -> Result<Self, Diagnostic> {
         let document: Json = from_json_str(text).map_err(unavailable)?;
         let schema: Json =
-            serde_json::from_str(include_str!("../../../docs/schemas/velme-run-1.schema.json")).map_err(unavailable)?;
+            serde_json::from_str(include_str!("../schemas/velme-run-1.schema.json")).map_err(unavailable)?;
         if !conforms(&schema, &schema, &document) {
             return Err(unavailable("the format or schema doesn't match velme-run/1"));
         }
