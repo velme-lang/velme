@@ -140,7 +140,7 @@ def candidate(name, i, rng, boundary):
     if boundary and name == "bom_rollup" and i == 0:
         files = {}
     if i % 4 == 0:
-        files.update({f"out/{OUTPUTS[name]}.txt": "old output\n", "out/keep.txt": "keep\n", "out/empty/": ""})
+        files.update({f"out/{OUTPUTS[name]}.txt": "old output\n"})
     if name == "gradebook" and i % 7 == 0:
         files["out/reports/s0.txt"] = "old student\n"
         files["out/reports/stale.txt"] = "stale student\n"
