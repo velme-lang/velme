@@ -1,0 +1,163 @@
+{
+  "effects": [
+    "fetch"
+  ],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "FetchQuote",
+  "types": {
+    "HttpHeader": {
+      "fields": [
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "value",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "HttpResponse": {
+      "fields": [
+        [
+          "status",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "headers",
+          {
+            "t": "List",
+            "of": {
+              "t": "Record",
+              "name": "HttpHeader"
+            }
+          }
+        ],
+        [
+          "body",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Quote": {
+      "fields": [
+        [
+          "base",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "date",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "rates",
+          {
+            "t": "Record",
+            "name": "Rates"
+          }
+        ]
+      ]
+    },
+    "Rates": {
+      "fields": [
+        [
+          "USD",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "url",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Optional",
+    "of": {
+      "t": "Record",
+      "name": "Quote"
+    }
+  },
+  "body": {
+    "kind": "let",
+    "bind": [
+      [
+        "r",
+        {
+          "kind": "effect",
+          "op": "fetch",
+          "args": [
+            {
+              "kind": "input",
+              "name": "url"
+            }
+          ]
+        }
+      ]
+    ],
+    "body": {
+      "kind": "if",
+      "cond": {
+        "kind": "binary",
+        "op": "eq",
+        "left": {
+          "kind": "field",
+          "of": {
+            "kind": "local",
+            "name": "r"
+          },
+          "field": "status"
+        },
+        "right": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 200
+        }
+      },
+      "then": {
+        "kind": "decode",
+        "text": {
+          "kind": "field",
+          "of": {
+            "kind": "local",
+            "name": "r"
+          },
+          "field": "body"
+        },
+        "as": {
+          "t": "Record",
+          "name": "Quote"
+        }
+      },
+      "else": {
+        "kind": "literal",
+        "type": {
+          "t": "Nothing"
+        },
+        "value": null
+      }
+    }
+  }
+}

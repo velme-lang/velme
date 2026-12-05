@@ -1,0 +1,90 @@
+language: velme/0.3
+
+type Invoice:
+    id: Text
+    customer: Text
+    amount: Number
+    days: Number
+
+type Batch:
+    files: List<OutputFile>
+    summary: OutputFile
+
+goal InvoicePaths() -> List<Text>:
+    effects read
+    plan: "List the files in the invoices directory."
+    examples:
+        - InvoicePaths() == ["invoices/a.json", "invoices/b.json"] given:
+            list_files("invoices") == ["invoices/a.json", "invoices/b.json"]
+
+goal ReadInvoice(path: Text) -> Invoice?:
+    effects read
+    plan: "Read the file and decode it as an invoice; nothing if it is missing or malformed."
+    examples:
+        - ReadInvoice("invoices/a.json") == Invoice(id: "A", customer: "Acme", amount: 10, days: 30) given:
+            read_text("invoices/a.json") == "{\"id\": \"A\", \"customer\": \"Acme\", \"amount\": 10, \"days\": 30, \"note\": \"x\"}"
+        - ReadInvoice("invoices/b.json") == nothing given:
+            read_text("invoices/b.json") == "{\"id\": \"B\""
+
+goal Accept() -> Text:
+    plan: "The verdict of an accepted invoice: the line OK."
+    examples:
+        - Accept() == "OK\n"
+
+goal Reject(invoice: Invoice?) -> Text:
+    plan: |
+        The verdict of a rejected invoice, one line per broken rule: "ERROR: amount must be positive" when the
+        amount is not above zero, "ERROR: days must be between 1 and 60" when the days are outside 1 to 60, and
+        "ERROR: unreadable invoice" alone when there is no invoice. Every line ends in a newline.
+    examples:
+        - Reject(Invoice(id: "A", customer: "Acme", amount: 0, days: 30)) == "ERROR: amount must be positive\n"
+        - Reject(Invoice(id: "A", customer: "Acme", amount: 5, days: 61)) == "ERROR: days must be between 1 and 60\n"
+        - Reject(Invoice(id: "A", customer: "Acme", amount: -1, days: 0)) == "ERROR: amount must be positive\nERROR: days must be between 1 and 60\n"
+        - Reject(nothing) == "ERROR: unreadable invoice\n"
+
+goal InvoiceFile(path: Text, invoice: Invoice?, verdict: Text) -> OutputFile:
+    plan: |
+        The result file for one invoice: its path is "out/" then the input path then ".txt", and its text is the
+        invoice id (UNKNOWN when there is no invoice), a newline, then the verdict.
+    examples:
+        - InvoiceFile("invoices/a.json", Invoice(id: "A", customer: "Acme", amount: 10, days: 30), "OK\n") == OutputFile(path: "out/invoices/a.json.txt", text: "A\nOK\n")
+        - InvoiceFile("invoices/b.json", nothing, "ERROR: unreadable invoice\n") == OutputFile(path: "out/invoices/b.json.txt", text: "UNKNOWN\nERROR: unreadable invoice\n")
+
+goal ReviewInvoice(path: Text) -> OutputFile:
+    effects read
+    call:
+        invoice = ReadInvoice(path)
+        choose:
+            when invoice is not empty and invoice.amount > 0 and invoice.days >= 1 and invoice.days <= 60:
+                verdict = Accept()
+            otherwise:
+                verdict = Reject(invoice)
+        result = InvoiceFile(path, invoice, verdict)
+    plan: "Read one invoice, check its two rules and build its result file."
+    examples:
+        - ReviewInvoice("invoices/a.json") == OutputFile(path: "out/invoices/a.json.txt", text: "A\nOK\n") given:
+            read_text("invoices/a.json") == "{\"id\": \"A\", \"customer\": \"Acme\", \"amount\": 10, \"days\": 30}"
+        - ReviewInvoice("invoices/c.json") == OutputFile(path: "out/invoices/c.json.txt", text: "C\nERROR: amount must be positive\nERROR: days must be between 1 and 60\n") given:
+            read_text("invoices/c.json") == "{\"id\": \"C\", \"customer\": \"Cedar\", \"amount\": 0, \"days\": 90}"
+        - ReviewInvoice("invoices/d.json") == OutputFile(path: "out/invoices/d.json.txt", text: "UNKNOWN\nERROR: unreadable invoice\n") given:
+            read_text("invoices/d.json") == "not json"
+
+goal Summarize(files: List<OutputFile>) -> OutputFile:
+    plan: |
+        The file "out/summary.txt" with three lines, Total, Accepted and Rejected: the number of result files, the
+        number whose text has a line that is exactly OK, and the difference.
+    examples:
+        - Summarize([]) == OutputFile(path: "out/summary.txt", text: "Total: 0\nAccepted: 0\nRejected: 0\n")
+        - Summarize([OutputFile(path: "a", text: "A\nOK\n"), OutputFile(path: "b", text: "B\nERROR: unreadable invoice\n")]) == OutputFile(path: "out/summary.txt", text: "Total: 2\nAccepted: 1\nRejected: 1\n")
+
+goal InvoiceBatch() -> Batch:
+    effects read, write
+    call:
+        paths = InvoicePaths()
+        files = for path in paths: ReviewInvoice(path)
+        summary = Summarize(files)
+    plan: "Review every invoice in the directory and save one result file each plus the summary."
+    examples:
+        - InvoiceBatch() == Batch(files: [OutputFile(path: "out/invoices/a.json.txt", text: "A\nOK\n")], summary: OutputFile(path: "out/summary.txt", text: "Total: 1\nAccepted: 1\nRejected: 0\n")) given:
+            list_files("invoices") == ["invoices/a.json"]
+            read_text("invoices/a.json") == "{\"id\": \"A\", \"customer\": \"Acme\", \"amount\": 10, \"days\": 30}"

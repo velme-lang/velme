@@ -1,0 +1,55 @@
+language: velme/0.3
+
+# The parts arrive as one flat list (a record type can't hold a list of itself, R-TYP-11), so the tree is walked by id.
+type Part:
+    id: Text
+    parent: Text
+    name: Text
+    unit_cost: Number
+    quantity: Number
+
+type Assembly:
+    id: Text
+    name: Text
+    cost: Number
+    count: Number
+
+goal ReadParts() -> List<Part>:
+    effects read
+    plan: "Read bom/parts.json and decode it as a list of parts; an empty list if it is missing or malformed."
+    examples:
+        - ReadParts() == [Part(id: "A", parent: "", name: "Box", unit_cost: 1, quantity: 1)] given:
+            read_text("bom/parts.json") == "[{\"id\": \"A\", \"parent\": \"\", \"name\": \"Box\", \"unit_cost\": 1, \"quantity\": 1}]"
+        - ReadParts() == [] given:
+            read_text("bom/parts.json") == nothing
+
+goal RollUpParts(parts: List<Part>) -> List<Assembly>:
+    plan: |
+        An assembly is a part that some other part names as its parent. For each assembly, in list order, give its
+        id, its name, its cost and its count. The cost of one unit of a part is its unit_cost plus, for each part
+        whose parent is it (a part that names itself as its parent is not its own child), that part's quantity times that part's cost. The count of one unit is 1 for a part with
+        no children, else the sum over its children of quantity times count. Walk the tree by recursion on the id, with a depth counter that stops the walk at 100 levels so that a part
+        that is its own ancestor can't recurse forever.
+    examples:
+        - RollUpParts([]) == []
+        - RollUpParts([Part(id: "A", parent: "", name: "Box", unit_cost: 2, quantity: 1), Part(id: "B", parent: "A", name: "Nut", unit_cost: 0.5, quantity: 4)]) == [Assembly(id: "A", name: "Box", cost: 4, count: 4)]
+        - RollUpParts([Part(id: "A", parent: "", name: "Box", unit_cost: 2, quantity: 1), Part(id: "B", parent: "A", name: "Lid", unit_cost: 1, quantity: 1), Part(id: "C", parent: "B", name: "Nut", unit_cost: 3, quantity: 2)]) == [Assembly(id: "A", name: "Box", cost: 9, count: 2), Assembly(id: "B", name: "Lid", cost: 7, count: 2)]
+
+goal RenderRollup(assemblies: List<Assembly>) -> OutputFile:
+    plan: |
+        The file "out/rollup.txt" with one line per assembly: id, a space, name, ": cost ", the cost, ", parts ", the
+        count, and a newline.
+    examples:
+        - RenderRollup([]) == OutputFile(path: "out/rollup.txt", text: "")
+        - RenderRollup([Assembly(id: "A", name: "Box", cost: 4, count: 4)]) == OutputFile(path: "out/rollup.txt", text: "A Box: cost 4, parts 4\n")
+
+goal BomRollup() -> OutputFile:
+    effects read, write
+    call:
+        parts = ReadParts()
+        assemblies = RollUpParts(parts)
+        result = RenderRollup(assemblies)
+    plan: "Read the parts, roll up every assembly and save the report."
+    examples:
+        - BomRollup() == OutputFile(path: "out/rollup.txt", text: "A Box: cost 4, parts 4\n") given:
+            read_text("bom/parts.json") == "[{\"id\": \"A\", \"parent\": \"\", \"name\": \"Box\", \"unit_cost\": 2, \"quantity\": 1}, {\"id\": \"B\", \"parent\": \"A\", \"name\": \"Nut\", \"unit_cost\": 0.5, \"quantity\": 4}]"

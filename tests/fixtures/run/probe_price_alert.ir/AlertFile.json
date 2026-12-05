@@ -1,0 +1,54 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "AlertFile",
+  "types": {
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "message",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "record",
+    "type": "OutputFile",
+    "fields": {
+      "path": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "out/alert.txt"
+      },
+      "text": {
+        "kind": "input",
+        "name": "message"
+      }
+    }
+  }
+}

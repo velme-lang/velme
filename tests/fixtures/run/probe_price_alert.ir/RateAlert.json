@@ -1,0 +1,92 @@
+{
+  "effects": [
+    "fetch",
+    "write"
+  ],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "RateAlert",
+  "types": {
+    "HttpHeader": {
+      "fields": [
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "value",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "HttpResponse": {
+      "fields": [
+        [
+          "status",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "headers",
+          {
+            "t": "List",
+            "of": {
+              "t": "Record",
+              "name": "HttpHeader"
+            }
+          }
+        ],
+        [
+          "body",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "url",
+      {
+        "t": "Text"
+      }
+    ],
+    [
+      "threshold",
+      {
+        "t": "Number"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "local",
+    "name": "result"
+  }
+}

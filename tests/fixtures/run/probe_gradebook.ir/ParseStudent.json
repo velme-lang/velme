@@ -1,0 +1,376 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "ParseStudent",
+  "types": {
+    "Student": {
+      "fields": [
+        [
+          "column",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "quiz",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "homework",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "exam",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "line",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "Student"
+  },
+  "body": {
+    "kind": "reduce",
+    "list": {
+      "kind": "builtin",
+      "name": "split",
+      "args": [
+        {
+          "kind": "input",
+          "name": "line"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ","
+        }
+      ]
+    },
+    "init": {
+      "kind": "record",
+      "type": "Student",
+      "fields": {
+        "column": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        },
+        "id": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        },
+        "name": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        },
+        "quiz": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        },
+        "homework": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        },
+        "exam": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        }
+      }
+    },
+    "fn": {
+      "acc": "a",
+      "param": "p",
+      "body": {
+        "kind": "record",
+        "type": "Student",
+        "fields": {
+          "column": {
+            "kind": "binary",
+            "op": "add",
+            "left": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "column"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            }
+          },
+          "id": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "eq",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "then": {
+              "kind": "local",
+              "name": "p"
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "id"
+            }
+          },
+          "name": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "eq",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              }
+            },
+            "then": {
+              "kind": "local",
+              "name": "p"
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "name"
+            }
+          },
+          "quiz": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "eq",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 2
+              }
+            },
+            "then": {
+              "kind": "unwrap_or",
+              "of": {
+                "kind": "builtin",
+                "name": "to_number",
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "p"
+                  }
+                ]
+              },
+              "default": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "quiz"
+            }
+          },
+          "homework": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "eq",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 3
+              }
+            },
+            "then": {
+              "kind": "unwrap_or",
+              "of": {
+                "kind": "builtin",
+                "name": "to_number",
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "p"
+                  }
+                ]
+              },
+              "default": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "homework"
+            }
+          },
+          "exam": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "eq",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 4
+              }
+            },
+            "then": {
+              "kind": "unwrap_or",
+              "of": {
+                "kind": "builtin",
+                "name": "to_number",
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "p"
+                  }
+                ]
+              },
+              "default": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "exam"
+            }
+          }
+        }
+      }
+    }
+  }
+}

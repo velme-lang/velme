@@ -1,0 +1,1 @@
+ALERT: EUR/USD is 1.0521 on 2026-03-20, below the threshold 1.06

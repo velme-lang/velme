@@ -1,0 +1,19 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "Accept",
+  "types": {},
+  "domains": {},
+  "inputs": [],
+  "output": {
+    "t": "Text"
+  },
+  "body": {
+    "kind": "literal",
+    "type": {
+      "t": "Text"
+    },
+    "value": "OK\n"
+  }
+}

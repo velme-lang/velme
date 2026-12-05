@@ -1,1 +1,1 @@
-{"backend":"velme-test-support","call_forms":false,"effects":false,"input_version":"0.2","model_version":"velme-test-support@hand-written","provider":"external","reply_format":"ir-json"}
+{"backend":"velme-test-support","call_forms":true,"effects":true,"input_version":"0.2","model_version":"velme-test-support@hand-written","provider":"external","reply_format":"ir-json"}

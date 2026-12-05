@@ -1,0 +1,397 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "DaysOf",
+  "types": {
+    "Civil": {
+      "fields": [
+        [
+          "column",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "year",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "month",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "day",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "civil",
+      {
+        "t": "Record",
+        "name": "Civil"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Number"
+  },
+  "body": {
+    "kind": "let",
+    "bind": [
+      [
+        "y",
+        {
+          "kind": "binary",
+          "op": "sub",
+          "left": {
+            "kind": "field",
+            "of": {
+              "kind": "input",
+              "name": "civil"
+            },
+            "field": "year"
+          },
+          "right": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "le",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "input",
+                  "name": "civil"
+                },
+                "field": "month"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 2
+              }
+            },
+            "then": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            },
+            "else": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            }
+          }
+        }
+      ],
+      [
+        "era",
+        {
+          "kind": "builtin",
+          "name": "floor",
+          "args": [
+            {
+              "kind": "binary",
+              "op": "div",
+              "left": {
+                "kind": "local",
+                "name": "y"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 400
+              }
+            }
+          ]
+        }
+      ],
+      [
+        "yoe",
+        {
+          "kind": "binary",
+          "op": "sub",
+          "left": {
+            "kind": "local",
+            "name": "y"
+          },
+          "right": {
+            "kind": "binary",
+            "op": "mul",
+            "left": {
+              "kind": "local",
+              "name": "era"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 400
+            }
+          }
+        }
+      ],
+      [
+        "mp",
+        {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "op": "gt",
+            "left": {
+              "kind": "field",
+              "of": {
+                "kind": "input",
+                "name": "civil"
+              },
+              "field": "month"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 2
+            }
+          },
+          "then": {
+            "kind": "binary",
+            "op": "sub",
+            "left": {
+              "kind": "field",
+              "of": {
+                "kind": "input",
+                "name": "civil"
+              },
+              "field": "month"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 3
+            }
+          },
+          "else": {
+            "kind": "binary",
+            "op": "add",
+            "left": {
+              "kind": "field",
+              "of": {
+                "kind": "input",
+                "name": "civil"
+              },
+              "field": "month"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 9
+            }
+          }
+        }
+      ],
+      [
+        "doy",
+        {
+          "kind": "binary",
+          "op": "add",
+          "left": {
+            "kind": "builtin",
+            "name": "floor",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "div",
+                "left": {
+                  "kind": "binary",
+                  "op": "add",
+                  "left": {
+                    "kind": "binary",
+                    "op": "mul",
+                    "left": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 153
+                    },
+                    "right": {
+                      "kind": "local",
+                      "name": "mp"
+                    }
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 2
+                  }
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 5
+                }
+              }
+            ]
+          },
+          "right": {
+            "kind": "binary",
+            "op": "sub",
+            "left": {
+              "kind": "field",
+              "of": {
+                "kind": "input",
+                "name": "civil"
+              },
+              "field": "day"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            }
+          }
+        }
+      ],
+      [
+        "doe",
+        {
+          "kind": "binary",
+          "op": "sub",
+          "left": {
+            "kind": "binary",
+            "op": "add",
+            "left": {
+              "kind": "binary",
+              "op": "add",
+              "left": {
+                "kind": "binary",
+                "op": "mul",
+                "left": {
+                  "kind": "local",
+                  "name": "yoe"
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 365
+                }
+              },
+              "right": {
+                "kind": "builtin",
+                "name": "floor",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "div",
+                    "left": {
+                      "kind": "local",
+                      "name": "yoe"
+                    },
+                    "right": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 4
+                    }
+                  }
+                ]
+              }
+            },
+            "right": {
+              "kind": "local",
+              "name": "doy"
+            }
+          },
+          "right": {
+            "kind": "builtin",
+            "name": "floor",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "div",
+                "left": {
+                  "kind": "local",
+                  "name": "yoe"
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 100
+                }
+              }
+            ]
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "binary",
+      "op": "sub",
+      "left": {
+        "kind": "binary",
+        "op": "add",
+        "left": {
+          "kind": "binary",
+          "op": "mul",
+          "left": {
+            "kind": "local",
+            "name": "era"
+          },
+          "right": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 146097
+          }
+        },
+        "right": {
+          "kind": "local",
+          "name": "doe"
+        }
+      },
+      "right": {
+        "kind": "literal",
+        "type": {
+          "t": "Number"
+        },
+        "value": 719468
+      }
+    }
+  }
+}

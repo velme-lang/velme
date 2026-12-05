@@ -1,0 +1,81 @@
+{
+  "effects": [
+    "read"
+  ],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "ReadInvoice",
+  "types": {
+    "Invoice": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "customer",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "days",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "path",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Optional",
+    "of": {
+      "t": "Record",
+      "name": "Invoice"
+    }
+  },
+  "body": {
+    "kind": "decode",
+    "text": {
+      "kind": "unwrap_or",
+      "of": {
+        "kind": "effect",
+        "op": "read_text",
+        "args": [
+          {
+            "kind": "input",
+            "name": "path"
+          }
+        ]
+      },
+      "default": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": ""
+      }
+    },
+    "as": {
+      "t": "Record",
+      "name": "Invoice"
+    }
+  }
+}

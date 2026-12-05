@@ -1,0 +1,30 @@
+{
+  "effects": [
+    "read"
+  ],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "InvoicePaths",
+  "types": {},
+  "domains": {},
+  "inputs": [],
+  "output": {
+    "t": "List",
+    "of": {
+      "t": "Text"
+    }
+  },
+  "body": {
+    "kind": "effect",
+    "op": "list_files",
+    "args": [
+      {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "invoices"
+      }
+    ]
+  }
+}

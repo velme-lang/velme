@@ -11,6 +11,17 @@ Small programs you can read without the spec, grouped by who they're for:
 | `games/` | `level_summary.velme` | six goals building a level summary |
 | `professional/` | `order_total.velme` | a pricing rule as subtotal, discount and shipping |
 | `professional/` | `loan_payment.velme` | monthly installment with input domains and pow |
+| `probe/` | `invoices/invoices.velme` | `list_files`, `for`, `choose` and `write`: one result file per invoice JSON, plus a summary |
+| `probe/` | `bom_rollup/bom_rollup.velme` | a recursive local function (`letfn`) rolling a flat parts list up by assembly |
+| `probe/` | `expenses/expenses.velme` | `read`, `for` and `split`: a bank CSV (with quoted fields) totalled per category |
+| `probe/` | `gradebook/gradebook.velme` | `for`, `sort_by`, `round` and `write`: grades, a ranking and one report per student |
+| `probe/` | `renewals/renewals.velme` | `clock`, `read` and `when`: subscriptions due in the next 14 days, dates as day numbers |
+| `probe/` | `price_alert/price_alert.velme` | `fetch` and `choose`: a rate from a JSON API against a threshold |
+
+The `probe/` programs use effects: they read and write files (and `price_alert` fetches), so they have a `velme.toml`
+with the grant and run with `--allow-effects`, e.g. `velme run examples/probe/invoices/invoices.velme --goal InvoiceBatch
+--allow-effects`, which writes `out/` beside the program. `price_alert`'s committed grant names a local port; to run it against a real rates API, change the `fetch` grant to that API's host (the program and its stubs use `api.example.com`). Their `examples:` carry `given:` stubs for the effects, so `velme test
+--locked` needs no files or network.
 
 Each folder commits its `velme.lock` and its built goals in `.velme/artifacts`, so every example runs and tests with no
 API key and no network. From the repository root:

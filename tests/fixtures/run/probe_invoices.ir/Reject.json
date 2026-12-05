@@ -1,0 +1,220 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "Reject",
+  "types": {
+    "Invoice": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "customer",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "days",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "invoice",
+      {
+        "t": "Optional",
+        "of": {
+          "t": "Record",
+          "name": "Invoice"
+        }
+      }
+    ]
+  ],
+  "output": {
+    "t": "Text"
+  },
+  "body": {
+    "kind": "if",
+    "cond": {
+      "kind": "unary",
+      "op": "is_empty",
+      "arg": {
+        "kind": "input",
+        "name": "invoice"
+      }
+    },
+    "then": {
+      "kind": "literal",
+      "type": {
+        "t": "Text"
+      },
+      "value": "ERROR: unreadable invoice\n"
+    },
+    "else": {
+      "kind": "let",
+      "bind": [
+        [
+          "inv",
+          {
+            "kind": "unwrap_or",
+            "of": {
+              "kind": "input",
+              "name": "invoice"
+            },
+            "default": {
+              "kind": "record",
+              "type": "Invoice",
+              "fields": {
+                "id": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                },
+                "customer": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                },
+                "amount": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 0
+                },
+                "days": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 0
+                }
+              }
+            }
+          }
+        ]
+      ],
+      "body": {
+        "kind": "builtin",
+        "name": "concat",
+        "args": [
+          {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "le",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "inv"
+                },
+                "field": "amount"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "then": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "ERROR: amount must be positive\n"
+            },
+            "else": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": ""
+            }
+          },
+          {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "or",
+              "left": {
+                "kind": "binary",
+                "op": "lt",
+                "left": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "inv"
+                  },
+                  "field": "days"
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 1
+                }
+              },
+              "right": {
+                "kind": "binary",
+                "op": "gt",
+                "left": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "inv"
+                  },
+                  "field": "days"
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 60
+                }
+              }
+            },
+            "then": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "ERROR: days must be between 1 and 60\n"
+            },
+            "else": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": ""
+            }
+          }
+        ]
+      }
+    }
+  }
+}

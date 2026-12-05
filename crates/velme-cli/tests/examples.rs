@@ -11,11 +11,16 @@ use std::path::{Path, PathBuf};
 use velme_test_support::velme_command;
 
 use velme_test_support::backend::{Config, Server};
-use velme_test_support::differential::EXAMPLES;
+use velme_test_support::differential::{EXAMPLES, PROBES};
 use velme_test_support::repo;
 
 /// Set to rewrite the committed fixtures, then review the diff.
 const BLESS: &str = "VELME_BLESS_FIXTURES";
+
+/// The pure examples and the probe programs: every `.velme` file under `examples/`.
+fn every_example() -> impl Iterator<Item = (&'static str, &'static str)> {
+    EXAMPLES.into_iter().chain(PROBES)
+}
 
 const FIXTURES: &str = "tests/fixtures/synth";
 
@@ -148,11 +153,15 @@ fn record() -> &'static Recorded {
 fn record_all() -> Recorded {
     let mut fixtures: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut stores = BTreeMap::new();
-    for (example, ir) in EXAMPLES {
+    for (example, ir) in every_example() {
         let name = format!("{}-record", stem(example));
         let (dir, file) = project(example, &name);
         fs::write(dir.join("velme.toml"), "[synthesis]\nreply_format = \"ir-json\"\n").expect("velme.toml");
-        let server = Server::start(Config::replying(replies(ir, &name)));
+        let server = Server::start(
+            Config::replying(replies(ir, &name))
+                .with_effects()
+                .calling_forms(serde_json::json!(true)),
+        );
         let out = velme_command(env!("CARGO_BIN_EXE_velme"), env!("CARGO_TARGET_TMPDIR"))
             .args(["build", &file, "--provider", "external", "--external-url", server.url()])
             .current_dir(&dir)
@@ -197,7 +206,7 @@ fn lock_and_store(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 fn build_example_dirs() -> BTreeMap<String, BTreeMap<String, Vec<u8>>> {
     let (fixtures, _) = record();
     let mut dirs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (example, _) in EXAMPLES {
+    for (example, _) in every_example() {
         let (dir, _) = example.rsplit_once('/').expect("an example in a directory");
         dirs.entry(dir).or_default().push(example);
     }
@@ -271,7 +280,7 @@ fn the_committed_example_locks_and_artifacts_are_what_replay_builds() {
 fn every_committed_example_passes_velme_test_locked() {
     blessed();
     let root = repo("");
-    for (example, _) in EXAMPLES {
+    for (example, _) in every_example() {
         let dir = repo(example);
         let dir = dir.parent().expect("an example directory");
         let before = tree(dir);
@@ -324,10 +333,10 @@ fn every_example_has_its_ir_and_no_example_is_missing() {
     let mut found = Vec::new();
     find(&repo("examples"), &mut found);
     found.sort();
-    let mut listed: Vec<String> = EXAMPLES.iter().map(|(example, _)| (*example).to_owned()).collect();
+    let mut listed: Vec<String> = every_example().map(|(example, _)| example.to_owned()).collect();
     listed.sort();
-    assert_eq!(found, listed, "add the new example, with its IR, to EXAMPLES");
-    for (_, ir) in EXAMPLES {
+    assert_eq!(found, listed, "add the new example, with its IR, to EXAMPLES or PROBES");
+    for (_, ir) in every_example() {
         assert!(repo(ir).exists(), "{ir}");
     }
 }
@@ -360,7 +369,7 @@ fn the_committed_replay_fixtures_are_what_the_test_backend_records() {
 #[test]
 fn ac_rdm_01_every_example_builds_from_its_plan_on_replay() {
     let (_, stores) = record();
-    for (example, _) in EXAMPLES {
+    for (example, _) in every_example() {
         let (dir, file) = project(example, &format!("{}-replay", stem(example)));
         let fixtures = dir.join(FIXTURES);
         fs::create_dir_all(&fixtures).expect("fixture directory");
@@ -382,7 +391,7 @@ fn ac_rdm_01_every_example_builds_from_its_plan_on_replay() {
 #[test]
 fn ac_rdm_08_a_second_build_of_every_example_makes_no_provider_call() {
     blessed();
-    for (example, _) in EXAMPLES {
+    for (example, _) in every_example() {
         let (dir, file) = project(example, &format!("{}-twice", stem(example)));
         let fixtures = dir.join(FIXTURES);
         fs::create_dir_all(&fixtures).expect("fixture directory");

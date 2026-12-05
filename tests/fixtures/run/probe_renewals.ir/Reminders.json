@@ -1,0 +1,45 @@
+{
+  "effects": [
+    "clock",
+    "read",
+    "write"
+  ],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "Reminders",
+  "types": {
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "today",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "local",
+    "name": "result"
+  }
+}

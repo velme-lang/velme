@@ -1,0 +1,756 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "RenderSummary",
+  "types": {
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Total": {
+      "fields": [
+        [
+          "category",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "totals",
+      {
+        "t": "List",
+        "of": {
+          "t": "Record",
+          "name": "Total"
+        }
+      }
+    ],
+    [
+      "biggest",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "record",
+    "type": "OutputFile",
+    "fields": {
+      "path": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "out/summary.txt"
+      },
+      "text": {
+        "kind": "builtin",
+        "name": "concat",
+        "args": [
+          {
+            "kind": "builtin",
+            "name": "concat",
+            "args": [
+              {
+                "kind": "builtin",
+                "name": "concat",
+                "args": [
+                  {
+                    "kind": "builtin",
+                    "name": "concat",
+                    "args": [
+                      {
+                        "kind": "reduce",
+                        "list": {
+                          "kind": "input",
+                          "name": "totals"
+                        },
+                        "init": {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": ""
+                        },
+                        "fn": {
+                          "acc": "acc",
+                          "param": "t",
+                          "body": {
+                            "kind": "builtin",
+                            "name": "concat",
+                            "args": [
+                              {
+                                "kind": "builtin",
+                                "name": "concat",
+                                "args": [
+                                  {
+                                    "kind": "builtin",
+                                    "name": "concat",
+                                    "args": [
+                                      {
+                                        "kind": "builtin",
+                                        "name": "concat",
+                                        "args": [
+                                          {
+                                            "kind": "local",
+                                            "name": "acc"
+                                          },
+                                          {
+                                            "kind": "field",
+                                            "of": {
+                                              "kind": "local",
+                                              "name": "t"
+                                            },
+                                            "field": "category"
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "kind": "literal",
+                                        "type": {
+                                          "t": "Text"
+                                        },
+                                        "value": ": "
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "kind": "builtin",
+                                    "name": "concat",
+                                    "args": [
+                                      {
+                                        "kind": "builtin",
+                                        "name": "concat",
+                                        "args": [
+                                          {
+                                            "kind": "builtin",
+                                            "name": "concat",
+                                            "args": [
+                                              {
+                                                "kind": "builtin",
+                                                "name": "concat",
+                                                "args": [
+                                                  {
+                                                    "kind": "if",
+                                                    "cond": {
+                                                      "kind": "binary",
+                                                      "op": "lt",
+                                                      "left": {
+                                                        "kind": "field",
+                                                        "of": {
+                                                          "kind": "local",
+                                                          "name": "t"
+                                                        },
+                                                        "field": "amount"
+                                                      },
+                                                      "right": {
+                                                        "kind": "literal",
+                                                        "type": {
+                                                          "t": "Number"
+                                                        },
+                                                        "value": 0
+                                                      }
+                                                    },
+                                                    "then": {
+                                                      "kind": "literal",
+                                                      "type": {
+                                                        "t": "Text"
+                                                      },
+                                                      "value": "-"
+                                                    },
+                                                    "else": {
+                                                      "kind": "literal",
+                                                      "type": {
+                                                        "t": "Text"
+                                                      },
+                                                      "value": ""
+                                                    }
+                                                  },
+                                                  {
+                                                    "kind": "builtin",
+                                                    "name": "to_text",
+                                                    "args": [
+                                                      {
+                                                        "kind": "builtin",
+                                                        "name": "floor",
+                                                        "args": [
+                                                          {
+                                                            "kind": "builtin",
+                                                            "name": "abs",
+                                                            "args": [
+                                                              {
+                                                                "kind": "field",
+                                                                "of": {
+                                                                  "kind": "local",
+                                                                  "name": "t"
+                                                                },
+                                                                "field": "amount"
+                                                              }
+                                                            ]
+                                                          }
+                                                        ]
+                                                      }
+                                                    ]
+                                                  }
+                                                ]
+                                              },
+                                              {
+                                                "kind": "literal",
+                                                "type": {
+                                                  "t": "Text"
+                                                },
+                                                "value": "."
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "kind": "if",
+                                            "cond": {
+                                              "kind": "binary",
+                                              "op": "lt",
+                                              "left": {
+                                                "kind": "builtin",
+                                                "name": "round",
+                                                "args": [
+                                                  {
+                                                    "kind": "binary",
+                                                    "op": "mul",
+                                                    "left": {
+                                                      "kind": "binary",
+                                                      "op": "sub",
+                                                      "left": {
+                                                        "kind": "builtin",
+                                                        "name": "abs",
+                                                        "args": [
+                                                          {
+                                                            "kind": "field",
+                                                            "of": {
+                                                              "kind": "local",
+                                                              "name": "t"
+                                                            },
+                                                            "field": "amount"
+                                                          }
+                                                        ]
+                                                      },
+                                                      "right": {
+                                                        "kind": "builtin",
+                                                        "name": "floor",
+                                                        "args": [
+                                                          {
+                                                            "kind": "builtin",
+                                                            "name": "abs",
+                                                            "args": [
+                                                              {
+                                                                "kind": "field",
+                                                                "of": {
+                                                                  "kind": "local",
+                                                                  "name": "t"
+                                                                },
+                                                                "field": "amount"
+                                                              }
+                                                            ]
+                                                          }
+                                                        ]
+                                                      }
+                                                    },
+                                                    "right": {
+                                                      "kind": "literal",
+                                                      "type": {
+                                                        "t": "Number"
+                                                      },
+                                                      "value": 100
+                                                    }
+                                                  }
+                                                ]
+                                              },
+                                              "right": {
+                                                "kind": "literal",
+                                                "type": {
+                                                  "t": "Number"
+                                                },
+                                                "value": 10
+                                              }
+                                            },
+                                            "then": {
+                                              "kind": "literal",
+                                              "type": {
+                                                "t": "Text"
+                                              },
+                                              "value": "0"
+                                            },
+                                            "else": {
+                                              "kind": "literal",
+                                              "type": {
+                                                "t": "Text"
+                                              },
+                                              "value": ""
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "kind": "builtin",
+                                        "name": "to_text",
+                                        "args": [
+                                          {
+                                            "kind": "builtin",
+                                            "name": "round",
+                                            "args": [
+                                              {
+                                                "kind": "binary",
+                                                "op": "mul",
+                                                "left": {
+                                                  "kind": "binary",
+                                                  "op": "sub",
+                                                  "left": {
+                                                    "kind": "builtin",
+                                                    "name": "abs",
+                                                    "args": [
+                                                      {
+                                                        "kind": "field",
+                                                        "of": {
+                                                          "kind": "local",
+                                                          "name": "t"
+                                                        },
+                                                        "field": "amount"
+                                                      }
+                                                    ]
+                                                  },
+                                                  "right": {
+                                                    "kind": "builtin",
+                                                    "name": "floor",
+                                                    "args": [
+                                                      {
+                                                        "kind": "builtin",
+                                                        "name": "abs",
+                                                        "args": [
+                                                          {
+                                                            "kind": "field",
+                                                            "of": {
+                                                              "kind": "local",
+                                                              "name": "t"
+                                                            },
+                                                            "field": "amount"
+                                                          }
+                                                        ]
+                                                      }
+                                                    ]
+                                                  }
+                                                },
+                                                "right": {
+                                                  "kind": "literal",
+                                                  "type": {
+                                                    "t": "Number"
+                                                  },
+                                                  "value": 100
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "\n"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": "Net: "
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "builtin",
+                    "name": "concat",
+                    "args": [
+                      {
+                        "kind": "builtin",
+                        "name": "concat",
+                        "args": [
+                          {
+                            "kind": "builtin",
+                            "name": "concat",
+                            "args": [
+                              {
+                                "kind": "builtin",
+                                "name": "concat",
+                                "args": [
+                                  {
+                                    "kind": "if",
+                                    "cond": {
+                                      "kind": "binary",
+                                      "op": "lt",
+                                      "left": {
+                                        "kind": "builtin",
+                                        "name": "sum",
+                                        "args": [
+                                          {
+                                            "kind": "map",
+                                            "list": {
+                                              "kind": "input",
+                                              "name": "totals"
+                                            },
+                                            "fn": {
+                                              "param": "t",
+                                              "body": {
+                                                "kind": "field",
+                                                "of": {
+                                                  "kind": "local",
+                                                  "name": "t"
+                                                },
+                                                "field": "amount"
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      "right": {
+                                        "kind": "literal",
+                                        "type": {
+                                          "t": "Number"
+                                        },
+                                        "value": 0
+                                      }
+                                    },
+                                    "then": {
+                                      "kind": "literal",
+                                      "type": {
+                                        "t": "Text"
+                                      },
+                                      "value": "-"
+                                    },
+                                    "else": {
+                                      "kind": "literal",
+                                      "type": {
+                                        "t": "Text"
+                                      },
+                                      "value": ""
+                                    }
+                                  },
+                                  {
+                                    "kind": "builtin",
+                                    "name": "to_text",
+                                    "args": [
+                                      {
+                                        "kind": "builtin",
+                                        "name": "floor",
+                                        "args": [
+                                          {
+                                            "kind": "builtin",
+                                            "name": "abs",
+                                            "args": [
+                                              {
+                                                "kind": "builtin",
+                                                "name": "sum",
+                                                "args": [
+                                                  {
+                                                    "kind": "map",
+                                                    "list": {
+                                                      "kind": "input",
+                                                      "name": "totals"
+                                                    },
+                                                    "fn": {
+                                                      "param": "t",
+                                                      "body": {
+                                                        "kind": "field",
+                                                        "of": {
+                                                          "kind": "local",
+                                                          "name": "t"
+                                                        },
+                                                        "field": "amount"
+                                                      }
+                                                    }
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "."
+                              }
+                            ]
+                          },
+                          {
+                            "kind": "if",
+                            "cond": {
+                              "kind": "binary",
+                              "op": "lt",
+                              "left": {
+                                "kind": "builtin",
+                                "name": "round",
+                                "args": [
+                                  {
+                                    "kind": "binary",
+                                    "op": "mul",
+                                    "left": {
+                                      "kind": "binary",
+                                      "op": "sub",
+                                      "left": {
+                                        "kind": "builtin",
+                                        "name": "abs",
+                                        "args": [
+                                          {
+                                            "kind": "builtin",
+                                            "name": "sum",
+                                            "args": [
+                                              {
+                                                "kind": "map",
+                                                "list": {
+                                                  "kind": "input",
+                                                  "name": "totals"
+                                                },
+                                                "fn": {
+                                                  "param": "t",
+                                                  "body": {
+                                                    "kind": "field",
+                                                    "of": {
+                                                      "kind": "local",
+                                                      "name": "t"
+                                                    },
+                                                    "field": "amount"
+                                                  }
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      },
+                                      "right": {
+                                        "kind": "builtin",
+                                        "name": "floor",
+                                        "args": [
+                                          {
+                                            "kind": "builtin",
+                                            "name": "abs",
+                                            "args": [
+                                              {
+                                                "kind": "builtin",
+                                                "name": "sum",
+                                                "args": [
+                                                  {
+                                                    "kind": "map",
+                                                    "list": {
+                                                      "kind": "input",
+                                                      "name": "totals"
+                                                    },
+                                                    "fn": {
+                                                      "param": "t",
+                                                      "body": {
+                                                        "kind": "field",
+                                                        "of": {
+                                                          "kind": "local",
+                                                          "name": "t"
+                                                        },
+                                                        "field": "amount"
+                                                      }
+                                                    }
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "right": {
+                                      "kind": "literal",
+                                      "type": {
+                                        "t": "Number"
+                                      },
+                                      "value": 100
+                                    }
+                                  }
+                                ]
+                              },
+                              "right": {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Number"
+                                },
+                                "value": 10
+                              }
+                            },
+                            "then": {
+                              "kind": "literal",
+                              "type": {
+                                "t": "Text"
+                              },
+                              "value": "0"
+                            },
+                            "else": {
+                              "kind": "literal",
+                              "type": {
+                                "t": "Text"
+                              },
+                              "value": ""
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "builtin",
+                        "name": "to_text",
+                        "args": [
+                          {
+                            "kind": "builtin",
+                            "name": "round",
+                            "args": [
+                              {
+                                "kind": "binary",
+                                "op": "mul",
+                                "left": {
+                                  "kind": "binary",
+                                  "op": "sub",
+                                  "left": {
+                                    "kind": "builtin",
+                                    "name": "abs",
+                                    "args": [
+                                      {
+                                        "kind": "builtin",
+                                        "name": "sum",
+                                        "args": [
+                                          {
+                                            "kind": "map",
+                                            "list": {
+                                              "kind": "input",
+                                              "name": "totals"
+                                            },
+                                            "fn": {
+                                              "param": "t",
+                                              "body": {
+                                                "kind": "field",
+                                                "of": {
+                                                  "kind": "local",
+                                                  "name": "t"
+                                                },
+                                                "field": "amount"
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  },
+                                  "right": {
+                                    "kind": "builtin",
+                                    "name": "floor",
+                                    "args": [
+                                      {
+                                        "kind": "builtin",
+                                        "name": "abs",
+                                        "args": [
+                                          {
+                                            "kind": "builtin",
+                                            "name": "sum",
+                                            "args": [
+                                              {
+                                                "kind": "map",
+                                                "list": {
+                                                  "kind": "input",
+                                                  "name": "totals"
+                                                },
+                                                "fn": {
+                                                  "param": "t",
+                                                  "body": {
+                                                    "kind": "field",
+                                                    "of": {
+                                                      "kind": "local",
+                                                      "name": "t"
+                                                    },
+                                                    "field": "amount"
+                                                  }
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                },
+                                "right": {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Number"
+                                  },
+                                  "value": 100
+                                }
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "\n"
+              }
+            ]
+          },
+          {
+            "kind": "input",
+            "name": "biggest"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,3 @@
+INV-004
+ERROR: amount must be positive
+ERROR: days must be between 1 and 60

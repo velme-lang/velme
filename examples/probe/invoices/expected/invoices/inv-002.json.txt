@@ -1,0 +1,2 @@
+INV-002
+ERROR: amount must be positive

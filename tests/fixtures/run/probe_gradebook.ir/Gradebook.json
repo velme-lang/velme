@@ -1,0 +1,68 @@
+{
+  "effects": [
+    "read",
+    "write"
+  ],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "Gradebook",
+  "types": {
+    "Book": {
+      "fields": [
+        [
+          "ranking",
+          {
+            "t": "Record",
+            "name": "OutputFile"
+          }
+        ],
+        [
+          "reports",
+          {
+            "t": "List",
+            "of": {
+              "t": "Record",
+              "name": "OutputFile"
+            }
+          }
+        ]
+      ]
+    },
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [],
+  "output": {
+    "t": "Record",
+    "name": "Book"
+  },
+  "body": {
+    "kind": "record",
+    "type": "Book",
+    "fields": {
+      "ranking": {
+        "kind": "local",
+        "name": "ranking"
+      },
+      "reports": {
+        "kind": "local",
+        "name": "reports"
+      }
+    }
+  }
+}
