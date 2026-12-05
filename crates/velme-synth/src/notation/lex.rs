@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use super::{Rejected, Rule, Span};
+use super::{Rejected, Rule, Span, hints};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -163,8 +163,14 @@ impl<'t> Lexer<'t> {
                 return self.string(start, c);
             }
             if !c.is_ascii() || c.is_control() || !"+-*/=!<>()[],:.;%@&|^~{}".contains(c) {
+                let literal_newline = self.rest().starts_with("\\n");
                 self.pos += c.len_utf8();
-                return Err(Rule::Character.reject(self.span(start)));
+                let rejected = Rule::Character.reject(self.span(start));
+                return Err(if literal_newline {
+                    rejected.hint(hints::LITERAL_NEWLINE_HINT)
+                } else {
+                    rejected
+                });
             }
             const OPS: [&str; 17] = [
                 "//=", "**=", "+=", "-=", "*=", "/=", "%=", "==", "!=", "<=", ">=", "**", "//", "<<", ">>", ":=", "->",

@@ -1065,7 +1065,11 @@ fn check_shape(name: &str, args: &[Argument], span: Span) -> Result<(), Rejected
             if positional && count == 2 && valid {
                 return Ok(());
             }
-            hints::NEXT_HINT
+            if matches!(at(0), Some(ExprKind::Generator { predicate: None, .. })) {
+                hints::NEXT_NO_IF_HINT
+            } else {
+                hints::NEXT_HINT
+            }
         }
         "reduce" => {
             if positional && count == 3 && matches!(at(0), Some(ExprKind::Lambda(p, _)) if p.len() == 2) {
