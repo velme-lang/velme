@@ -118,7 +118,7 @@ impl<'t> Lexer<'t> {
                             break;
                         }
                         if c.is_control() {
-                            return Err(Rule::Character.reject(Span {
+                            return Err(self.reject_character(Span {
                                 start: self.pos,
                                 end: self.pos + c.len_utf8(),
                             }));
@@ -163,14 +163,8 @@ impl<'t> Lexer<'t> {
                 return self.string(start, c);
             }
             if !c.is_ascii() || c.is_control() || !"+-*/=!<>()[],:.;%@&|^~{}".contains(c) {
-                let literal_newline = self.rest().starts_with("\\n");
                 self.pos += c.len_utf8();
-                let rejected = Rule::Character.reject(self.span(start));
-                return Err(if literal_newline {
-                    rejected.hint(hints::LITERAL_NEWLINE_HINT)
-                } else {
-                    rejected
-                });
+                return Err(self.reject_character(self.span(start)));
             }
             const OPS: [&str; 17] = [
                 "//=", "**=", "+=", "-=", "*=", "/=", "%=", "==", "!=", "<=", ">=", "**", "//", "<<", ">>", ":=", "->",
@@ -192,6 +186,17 @@ impl<'t> Lexer<'t> {
         }
     }
 
+    fn reject_character(&self, span: Span) -> Rejected {
+        let literal_newline = self.text.get(span.start..).is_some_and(|rest| rest.starts_with("\\n"))
+            || (!self.text.contains(['\n', '\r']) && self.text.contains("\\n"));
+        let rejected = Rule::Character.reject(span);
+        if literal_newline {
+            rejected.hint(hints::LITERAL_NEWLINE_HINT)
+        } else {
+            rejected
+        }
+    }
+
     fn indentation(&mut self) -> Result<(), Rejected> {
         let start = self.pos;
         while self.char() == Some(' ') {
@@ -202,7 +207,7 @@ impl<'t> Lexer<'t> {
             return Ok(());
         }
         if self.char() == Some('\t') {
-            return Err(Rule::Character.reject(Span {
+            return Err(self.reject_character(Span {
                 start: self.pos,
                 end: self.pos + 1,
             }));
@@ -284,7 +289,7 @@ impl<'t> Lexer<'t> {
                 return Ok(self.token(start, Kind::Text(value)));
             }
             if c.is_control() {
-                return Err(Rule::Character.reject(Span {
+                return Err(self.reject_character(Span {
                     start: at,
                     end: self.pos,
                 }));

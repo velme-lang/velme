@@ -1227,6 +1227,49 @@ fn ac_synth_93_literal_backslash_n_hint_live_gate() {
 }
 
 #[test]
+fn ac_synth_93_double_escaped_body_hint_p6q3_rerun_live_gate() {
+    for text in [
+        r#"def clean(t: Text) -> Text:\n    return split(t, \"x\")\nreturn clean(line)"#,
+        r#"parts = split(line, \"x\")\nreturn parts"#,
+        r#"return \"x\n\""#,
+        r#"return $ + "\n""#,
+        "\treturn \"\\n\"",
+        "#\t\\n",
+        "return \"\t\\n\"",
+    ] {
+        assert_retry_hint(
+            text,
+            "notation-1",
+            "the body holds literal `\\n` sequences; send real line breaks in the JSON string.",
+        );
+        let rejected = lowered(text, "N").expect_err(text);
+        let start = text.find(['\\', '$', '\t']).expect("bad character");
+        assert_eq!(rejected.span.start, start, "{text}");
+        assert_eq!(rejected.span.end, start + 1, "{text}");
+    }
+}
+
+#[test]
+fn ac_synth_93_real_line_break_keeps_generic_character_hint() {
+    for text in [
+        "x = 0\nreturn \\x + \"\\n\"",
+        "return \\x + \"\\n\"\r",
+        r#"return \"x\""#,
+    ] {
+        assert_retry_hint(
+            text,
+            "notation-1",
+            "names are ASCII letters, digits and `_`; indent with spaces; no Markdown fences",
+        );
+    }
+    assert_retry_hint(
+        "x = 0\nreturn 0\\n",
+        "notation-1",
+        "the body holds literal `\\n` sequences; send real line breaks in the JSON string.",
+    );
+}
+
+#[test]
 fn ac_synth_92_sum_shape_hint_suggests_counting_brackets_and_binding_parts() {
     assert_retry_hint(
         "return sum(x for x in xs, 0)",
@@ -1245,6 +1288,8 @@ fn ac_synth_92_targeted_notation_hints_are_carried_only_on_retry_turns() {
         "return next((x for x in xs if c))",
         "return next((y for y in parts), None)",
         r"parts = split(text, ',')\nreturn 0",
+        r#"def clean(t: Text) -> Text:\n    return split(t, \"x\")\nreturn clean(line)"#,
+        r#"parts = split(line, \"x\")\nreturn parts"#,
         "return sum(x for x in xs, 0)",
     ] {
         let expected = lowered(text, "N").expect_err(text).hint.expect("hint");
