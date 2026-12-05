@@ -26,6 +26,16 @@ pub const IDENTITY_FILE: &str = "replay.json";
 /// A longer file is no fixture and is not read past this (R-ART-10's bound, applied to R-SYNTH-43).
 const MAX_FIXTURE_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Grammar of unmarked LLM notation recordings from 0.3.0-alpha.1 (frozen; never change).
+const UNMARKED_NOTATION_GRAMMAR: &str = "2";
+
+fn notation_grammar_matches(input_version: &str, current_grammar: &str) -> bool {
+    input_version
+        .rsplit_once("+reply_format=notation@")
+        .map_or(UNMARKED_NOTATION_GRAMMAR, |(_, grammar)| grammar)
+        == current_grammar
+}
+
 /// The hint that ends every replay failure (R-SYNTH-43).
 const RE_RECORD: &str = "re-record the fixture with VELME_SYNTH_RECORD=1";
 
@@ -212,26 +222,23 @@ impl Replay {
             effects: Arc::default(),
         }
     }
-}
 
-#[async_trait]
-impl SynthBackend for Replay {
-    fn effects(&self) -> bool {
-        self.effects.load(Ordering::Relaxed)
-    }
-
-    /// Reads `replay.json` (R-SYNTH-25). Contacts nothing else.
-    async fn identify(&self) -> Result<Identity, ProviderError> {
+    fn identify_with_grammar(&self, current_grammar: &str) -> Result<Identity, ProviderError> {
         let identity = read_replay_identity(&self.dir)?.ok_or_else(|| {
             ProviderError::Unavailable(format!(
                 "there is no {IDENTITY_FILE} in the replay directory; {RE_RECORD}"
             ))
         })?;
-        // An external recording is keyed by its format's version: one recorded under another is stale (R-SYNTH-40, D-156).
-        if identity.provider == "external"
-            && identity.input_version
-                != crate::request::external_input_version(identity.reply_format.unwrap_or(ReplyFormat::IrJson))
-        {
+        // Keep recorded prompt recipes, but never lower notation under a different grammar (D-208).
+        let format = identity.reply_format.unwrap_or(ReplyFormat::IrJson);
+        let incompatible = if identity.provider == "external" {
+            identity.input_version != crate::request::external_input_version(format)
+        } else if format == ReplyFormat::Notation {
+            !notation_grammar_matches(&identity.input_version, current_grammar)
+        } else {
+            false
+        };
+        if incompatible {
             return Err(ProviderError::Unavailable(format!(
                 "the recorded `input_version` in {IDENTITY_FILE} isn't the current one for its reply format; {RE_RECORD}"
             )));
@@ -244,6 +251,18 @@ impl SynthBackend for Replay {
             input_version: identity.input_version,
             backend: identity.backend,
         })
+    }
+}
+
+#[async_trait]
+impl SynthBackend for Replay {
+    fn effects(&self) -> bool {
+        self.effects.load(Ordering::Relaxed)
+    }
+
+    /// Reads `replay.json` (R-SYNTH-25). Contacts nothing else.
+    async fn identify(&self) -> Result<Identity, ProviderError> {
+        self.identify_with_grammar(crate::notation::GRAMMAR_VERSION)
     }
 
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
@@ -339,5 +358,139 @@ impl SynthProvider for ReplayProvider {
             (None, Some(_)) => Err(fail("an exchange names an error a recorder doesn't write")),
             _ => Err(fail("an exchange has both a reply and an error, or neither")),
         }
+    }
+}
+
+#[cfg(test)]
+mod grammar_tests {
+    #![allow(clippy::expect_used, clippy::panic)]
+    use super::*;
+
+    #[test]
+    fn ac_synth_90_replay_grammar_and_recorded_request_compatibility() {
+        let dir = tempfile::tempdir().expect("replay directory");
+        let backend = Replay::new(dir.path());
+        let mut recorded = ReplayIdentity {
+            provider: "anthropic".to_owned(),
+            model_version: "recorded-model".to_owned(),
+            input_version: "old-recipe".to_owned(),
+            backend: None,
+            retry_history: None,
+            reply_format: Some(ReplyFormat::Notation),
+            call_forms: None,
+            effects: None,
+        };
+        let store = |identity: &ReplayIdentity| {
+            std::fs::write(
+                dir.path().join(IDENTITY_FILE),
+                serde_json::to_vec(identity).expect("identity JSON"),
+            )
+            .expect("write identity");
+        };
+        for provider in ["anthropic", "ollama", "future-llm"] {
+            recorded.provider = provider.to_owned();
+            for (version, current, compatible) in [
+                ("old-recipe", "2", true),
+                ("old-recipe", "3", false),
+                ("old+reply_format=notation@2", "2", true),
+                ("old+reply_format=notation@2", "3", false),
+                ("new+reply_format=notation@3", "3", true),
+            ] {
+                recorded.input_version = version.to_owned();
+                recorded.reply_format = Some(ReplyFormat::Notation);
+                store(&recorded);
+                match backend.identify_with_grammar(current) {
+                    Ok(identity) => {
+                        assert!(compatible, "accepted incompatible grammar");
+                        assert_eq!(identity.input_version, version);
+                        assert_eq!(backend.open(&identity).expect("provider").input_version(), version);
+                    }
+                    Err(error) => {
+                        assert!(!compatible, "{error:?}");
+                        assert!(matches!(error, ProviderError::Unavailable(ref text) if text.ends_with(RE_RECORD)));
+                    }
+                }
+            }
+            recorded.reply_format = None;
+            recorded.input_version = "legacy-ir-json".to_owned();
+            store(&recorded);
+            assert_eq!(
+                backend.identify_with_grammar("3").expect("legacy IR").input_version,
+                "legacy-ir-json"
+            );
+        }
+        let source = "language: velme/0.3\n\ngoal Rank(score: Number) -> Number:\n    plan: \"Return the score.\"\n";
+        let program = velme_test_support::program(source);
+        let mut request =
+            crate::build_request(&program, velme_test_support::goal_id(&program, "Rank"), source).expect("request");
+        let mut rejected = crate::Rejection::not_a_reply(
+            "{}",
+            crate::attempt::NotAReply::NoBody,
+            crate::LogCause::Reply("no-body"),
+        );
+        rejected.diagnostics.push(crate::AttemptDiagnostic {
+            code: "VL0401".to_owned(),
+            message: "old feedback".to_owned(),
+            path: None,
+            detail: Some("old hint".to_owned()),
+            at: None,
+            quote: Vec::new(),
+        });
+        request.attempts.push(rejected.feedback());
+        let key = Fingerprint::of_bytes(b"changed-retry-feedback");
+        let exchange = Exchange {
+            request: request.hash().expect("hash"),
+            reply: Some("recorded reply".to_owned()),
+            error: None,
+            text: None,
+            usage: FixtureUsage::default(),
+        };
+        std::fs::write(
+            fixture_path(dir.path(), key),
+            serde_json::to_vec(&[exchange]).expect("fixture JSON"),
+        )
+        .expect("write fixture");
+        let identity = backend.identify_with_grammar("3").expect("recorded identity");
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let limits = SynthLimits::new(key);
+        let provider = backend.open(&identity).expect("provider");
+        assert_eq!(
+            runtime
+                .block_on(provider.complete(&request, &limits))
+                .expect("unchanged retry")
+                .reply_json,
+            "recorded reply"
+        );
+        for edit_hint in [false, true] {
+            let mut edited = request.clone();
+            let diagnostic = edited
+                .attempts
+                .first_mut()
+                .expect("retry")
+                .diagnostics
+                .first_mut()
+                .expect("diagnostic");
+            if edit_hint {
+                diagnostic.detail = Some("new hint".to_owned());
+            } else {
+                diagnostic.message = "new feedback".to_owned();
+            }
+            let provider = backend.open(&identity).expect("provider");
+            let error = runtime
+                .block_on(provider.complete(&edited, &limits))
+                .expect_err("changed retry");
+            assert!(
+                matches!(error, ProviderError::Unavailable(ref text) if text.contains("request differs") && text.ends_with(RE_RECORD))
+            );
+        }
+    }
+
+    #[test]
+    fn replay_llm_notation_recording_rejects_other_grammar() {
+        assert!(notation_grammar_matches("legacy-opaque-recipe", "2"));
+        assert!(!notation_grammar_matches("legacy-opaque-recipe", "3"));
+        assert!(notation_grammar_matches("old+reply_format=notation@2", "2"));
+        assert!(!notation_grammar_matches("old+reply_format=notation@2", "3"));
+        assert!(notation_grammar_matches("new+reply_format=notation@3", "3"));
     }
 }

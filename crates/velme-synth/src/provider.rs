@@ -170,7 +170,8 @@ pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
 pub struct SynthLimits {
     /// The most time one request may take (`timeout_secs`).
     pub timeout: Duration,
-    /// The most tokens a reply may hold; LLM providers only (`max_output_tokens`).
+    /// The loop's resolved token limit (`max_output_tokens`). LLM providers send their configured, keyed limit
+    /// so a library caller cannot change the envelope without changing its identity (D-209).
     pub max_output_tokens: u32,
     /// The goal's `synthesis_key`, which names its replay fixture and its synth-log lines (R-SYNTH-23, R-SYNTH-43).
     pub synthesis_key: Fingerprint,
@@ -321,6 +322,19 @@ pub enum MalformedReason {
 }
 
 impl MalformedReason {
+    /// Every malformed-response clause covered by the recipe.
+    #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+    pub(crate) const ALL: [Self; 8] = [
+        Self::TooLarge,
+        Self::ResponseNotJson,
+        Self::CutOff,
+        Self::NotOneTool,
+        Self::UnknownTool,
+        Self::NoMessage,
+        Self::ReplyNotJson,
+        Self::ReplyNotObject,
+    ];
+
     /// The reason's id, as the learner's cause and the synth log spell it (R-SYNTH-07, R-SYNTH-23).
     pub fn id(self) -> &'static str {
         match self {

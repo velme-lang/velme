@@ -25,6 +25,8 @@ mod options;
 mod probe;
 mod prompt;
 mod provider;
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+mod recipe;
 mod record;
 mod replay;
 mod request;

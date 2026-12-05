@@ -6,6 +6,8 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+- synthesis recipe: provider envelope, retry turns and hints now key `input_version`; re-keys `synthesis_key` once (store misses once); invalidates locks: no. Validator, checker and interpreter diagnostic wording remains outside the recipe key (D-209).
+
 ## [0.3.0-alpha.1] - 2026-12-05
 
 Coordinated language break to `velme/0.3`, IR `0.3`, builtins `0.3`, notation grammar `2` (R-REL-14, D-185). Invalidates locks: yes.

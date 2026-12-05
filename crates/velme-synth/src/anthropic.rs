@@ -15,10 +15,10 @@ use velme_ir::{MAX_JSON_DEPTH, from_json_str_within, to_canonical_string};
 
 use crate::http::{agent, read_body, rejected, transport_error};
 use crate::options::{ReplyFormat, SynthOptions};
-use crate::prompt::{Role, prompt_version, render_with};
+use crate::prompt::{Role, render_with};
 use crate::provider::{
-    Called, Identity, MalformedReason, ProviderError, ReplyMeta, SynthBackend, SynthLimits, SynthProvider, SynthReply,
-    Unread, Usage, unread,
+    Called, DEFAULT_MAX_OUTPUT_TOKENS, Identity, MalformedReason, ProviderError, ReplyMeta, SynthBackend, SynthLimits,
+    SynthProvider, SynthReply, Unread, Usage, unread,
 };
 use crate::request::SynthRequest;
 use crate::schema::reply_schema_for;
@@ -182,7 +182,7 @@ impl Anthropic {
             Some(retry) => format!("{}+{retry}", config.model),
             None => config.model.clone(),
         };
-        let input_version = config.options.input_version(&prompt_version());
+        let input_version = config.options.input_version_with_recipe(&envelope(&config.options));
         Anthropic {
             config,
             model,
@@ -274,11 +274,11 @@ impl Anthropic {
         }
         let body = json!({
             "model": self.model_for(limits.attempt),
-            "max_tokens": limits.max_output_tokens,
+            "max_tokens": self.config.options.max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
             "system": SYSTEM,
             "messages": messages,
             "tools": tools(request, self.config.options.reply_format)?,
-            "tool_choice": {"type": "auto"},
+            "tool_choice": tool_choice(),
         });
         to_canonical_string(&body).map_err(|_| ProviderError::Internal("the request could not be written".to_owned()))
     }
@@ -318,14 +318,33 @@ impl Anthropic {
     }
 }
 
+fn tool_choice() -> Value {
+    json!({"type": "auto"})
+}
+
+#[allow(clippy::expect_used)] // The built-in reply schema always defines both tools.
+pub(crate) fn envelope(options: &SynthOptions) -> Value {
+    json!({
+        "api_version": API_VERSION,
+        "system": SYSTEM,
+        "tools": tools_from_schema(&reply_schema_for(options.reply_format), options.reply_format)
+            .expect("the built-in reply schema defines both tools"),
+        "tool_choice": tool_choice(),
+        "max_tokens": options.max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+    })
+}
+
 /// The two tools of R-SYNTH-44. `write_goal` takes the body object (D-103), `ask_question` the question object; the reply
 /// schema's shared definitions move under the goal's, where its `$ref`s resolve.
 fn tools(request: &SynthRequest, format: ReplyFormat) -> Result<Value, ProviderError> {
+    tools_from_schema(&request.output_schema, format)
+}
+
+fn tools_from_schema(schema: &Value, format: ReplyFormat) -> Result<Value, ProviderError> {
     let bad = || ProviderError::Internal("the reply schema has no goal or question".to_owned());
     let (goal, question) = match format {
         ReplyFormat::IrJson => {
-            let mut defs: Map<String, Value> = request
-                .output_schema
+            let mut defs: Map<String, Value> = schema
                 .get("$defs")
                 .and_then(Value::as_object)
                 .cloned()
@@ -475,6 +494,68 @@ impl SynthProvider for Anthropic {
 #[cfg(test)]
 mod tests {
     use super::{ApiKey, KeyError};
+
+    #[test]
+    fn ac_synth_87_anthropic_envelope_keys_and_golden() {
+        use super::*;
+        for format in [ReplyFormat::IrJson, ReplyFormat::Notation] {
+            let options = SynthOptions {
+                reply_format: format,
+                ..SynthOptions::default()
+            };
+            let base = envelope(&options);
+            let mut variants = Vec::new();
+            for path in ["system", "max_tokens", "tool_choice", "api_version"] {
+                let mut changed = base.clone();
+                changed[path] = match path {
+                    "max_tokens" => 1234.into(),
+                    "tool_choice" => json!({"type": "any"}),
+                    _ => "Changed policy".into(),
+                };
+                variants.push(changed);
+            }
+            for field in ["name", "description", "input_schema"] {
+                let mut changed = base.clone();
+                changed["tools"][0][field] = "Changed tool value".into();
+                variants.push(changed);
+            }
+            crate::recipe::assert_rekeys(&options, &base, variants);
+            crate::recipe::assert_construction_rekeys(&options, &base);
+            assert_eq!(
+                base,
+                envelope(&SynthOptions {
+                    max_output_tokens: Some(DEFAULT_MAX_OUTPUT_TOKENS),
+                    ..options.clone()
+                })
+            );
+            let changed_options = SynthOptions {
+                max_output_tokens: Some(1234),
+                ..options.clone()
+            };
+            let backend = |options| {
+                let mut config = AnthropicConfig::new("test");
+                config.options = options;
+                Anthropic::new(config)
+            };
+            assert_ne!(
+                backend(options.clone()).input_version,
+                backend(changed_options).input_version
+            );
+            assert_eq!(
+                backend(options.clone()).input_version,
+                backend(SynthOptions {
+                    timeout_secs: 1,
+                    max_retries: 1,
+                    ..options
+                })
+                .input_version
+            );
+        }
+        insta::assert_snapshot!(
+            "anthropic_input_version",
+            Anthropic::new(AnthropicConfig::new("test")).input_version
+        );
+    }
 
     fn pick(velme: Option<&str>, anthropic: Option<&str>) -> Result<ApiKey, KeyError> {
         ApiKey::pick([

@@ -855,12 +855,29 @@ goal Both(n: Number) -> Number:
 /// `runtime/32` R-ART-04, R-ART-25).
 #[test]
 fn ac_rel_05_a_manifest_records_every_version() {
-    let project = scratch("versions");
+    assert_manifest_versions("versions-rel");
+}
+
+#[test]
+fn ac_art_24_a_manifest_records_the_resolved_recipe_and_every_version() {
+    assert_manifest_versions("versions-art");
+}
+
+fn assert_manifest_versions(name: &str) {
+    let project = scratch(name);
     let server = MockServer::start([
+        MockResponse::ollama_tags(&[("llama3:latest", DIGEST_A)]),
         MockResponse::ollama_tags(&[("llama3:latest", DIGEST_A)]),
         chat(&double()),
     ]);
-    let built = build_with(&project, ONE, &ollama(&server, "llama3"), SynthOptions::default());
+    let backend = ollama(&server, "llama3");
+    let identity = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(backend.identify())
+        .expect("identity");
+    let built = build_with(&project, ONE, &backend, SynthOptions::default());
     assert_eq!(status(&built, "Double"), Status::Built(Source::Synthesized));
     let lock = Lock::read(&project).expect("lock").expect("a lock");
     let manifest = Store::new(&project)
@@ -872,6 +889,20 @@ fn ac_rel_05_a_manifest_records_every_version() {
     assert_eq!(manifest.ir_version, IR_VERSION);
     assert_eq!(manifest.builtins_version, BUILTINS_VERSION);
     let prompt = manifest.prompt_version.expect("a prompt version");
+    assert_eq!(prompt, identity.input_version);
     assert!(prompt.starts_with(&velme_synth::prompt_version()), "{prompt}");
+    assert_eq!(
+        manifest.synthesis_key,
+        synthesis_key(
+            manifest.contract_key,
+            &Synthesis {
+                input_version: &prompt,
+                compiler_version: &manifest.compiler_version,
+                provider: &manifest.provider,
+                model: manifest.model_version.as_deref().expect("a model version"),
+            }
+        )
+        .expect("key recomputed from manifest")
+    );
     assert_eq!(manifest.model_version, Some(format!("llama3:latest@{DIGEST_A}")));
 }

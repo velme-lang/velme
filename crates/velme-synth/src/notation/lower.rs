@@ -5,6 +5,7 @@ use velme_ir::{
     BinaryOperator as Bin, ItemShape, Lambda, LocalFn, Node, ReduceLambda, Type, UnaryOperator as Un, limits,
 };
 
+use super::hints;
 use super::lex::{Kind, Token};
 use super::parse::{Annotation, AnnotationKind, Argument, Block, Body, Expr, ExprKind, Function, Statement};
 use super::{Form, Lowered, Rejected, Rule, Span, Spans};
@@ -753,7 +754,7 @@ impl Lower<'_> {
             if let Some(keyword) = &arg.name {
                 return Err(Rule::Expression
                     .reject(keyword.span)
-                    .hint("a function's arguments are positional"));
+                    .hint(hints::FUNCTION_ARGUMENTS_HINT));
             }
             let built = self.expr(&arg.value)?;
             nodes.push(built.node);
@@ -793,9 +794,7 @@ impl Lower<'_> {
         let mut built = Vec::new();
         for arg in args {
             if let Some(name) = &arg.name {
-                return Err(Rule::Expression
-                    .reject(name.span)
-                    .hint("a builtin's arguments are positional"));
+                return Err(Rule::Expression.reject(name.span).hint(hints::BUILTIN_ARGUMENTS_HINT));
             }
             built.push(self.expr(&arg.value)?);
         }
@@ -808,9 +807,7 @@ impl Lower<'_> {
             .iter()
             .any(|a| a.name.as_ref().is_none_or(|n| !seen.insert(word(n))))
         {
-            return Err(Rule::Shape
-                .reject(span)
-                .hint("Type(field=value, …) with each field once"));
+            return Err(Rule::Shape.reject(span).hint(hints::RECORD_HINT));
         }
         let mut fields = BTreeMap::new();
         let mut places = BTreeMap::new();
@@ -980,12 +977,12 @@ pub(super) fn python_builtin(name: &str, span: Span) -> Option<Rejected> {
     }
     let rejection = Rule::PythonBuiltin.reject(span);
     Some(match name {
-        "max" | "min" => rejection.hint("`max(a, b)` is `a if a >= b else b`, and `maximum(xs)` is `None` for `[]`"),
-        "int" => rejection.hint("floor(x)"),
-        "str" => rejection.hint("to_text(x)"),
-        "pow" => rejection.hint("pow(a, b)"),
+        "max" | "min" => rejection.hint(hints::MIN_MAX_HINT),
+        "int" => rejection.hint(hints::INT_HINT),
+        "str" => rejection.hint(hints::STR_HINT),
+        "pow" => rejection.hint(hints::POW_HINT),
         "divmod" => rejection.hint(Rule::Operator.reject(span).hint.as_deref().unwrap_or_default()),
-        "map" | "filter" | "enumerate" | "zip" => rejection.hint("write a comprehension"),
+        "map" | "filter" | "enumerate" | "zip" => rejection.hint(hints::COMPREHENSION_HINT),
         _ => rejection,
     })
 }

@@ -1,5 +1,4 @@
-const TUPLE_HINT: &str = "write a list `[a, b]` (a record is `Type(field=value, …)`)";
-
+use super::hints;
 use super::lex::{Kind, Lexer, Token};
 use super::{Rejected, Rule, Span};
 
@@ -285,7 +284,7 @@ impl Parser<'_> {
         {
             Rule::Operator.reject(token.span)
         } else if token.is("{") || token.is("}") {
-            Rule::Expression.reject(token.span).hint(TUPLE_HINT)
+            Rule::Expression.reject(token.span).hint(hints::TUPLE_HINT)
         } else if token.kind == Kind::Indent {
             Rule::Indentation.reject(token.span)
         } else {
@@ -449,11 +448,11 @@ impl Parser<'_> {
                     let next = self.peek(1)?;
                     if matches!(&t.kind, Kind::Word(s) if reserved(s)) && !next.is("=") && !next.is(".") {
                         let hint = if t.is("def") {
-                            "put every `def` first, at the top of the body, before any other line, and only for recursion"
+                            hints::DEF_HINT
                         } else if t.is("class") {
-                            "write only the body, and inputs are read by their names"
+                            hints::CLASS_HINT
                         } else if t.is("import") || t.is("from") {
-                            "builtins need no import, write `floor(x)`, `reduce(…)`"
+                            hints::IMPORT_HINT
                         } else {
                             return Err(Rule::Statement.reject(t.span));
                         };
@@ -494,7 +493,7 @@ impl Parser<'_> {
         } else if t.is("for") {
             Err(Rule::Expression.reject(t.span))
         } else if t.is(",") {
-            Err(Rule::Expression.reject(t.span).hint(TUPLE_HINT))
+            Err(Rule::Expression.reject(t.span).hint(hints::TUPLE_HINT))
         } else if matches!(t.kind, Kind::Text(_)) {
             Err(Rule::Literal.reject(t.span))
         } else {
@@ -512,7 +511,7 @@ impl Parser<'_> {
                 return Err(Rule::Statement.reject(self.token()?.span));
             }
             if self.is(",")? {
-                return Err(Rule::Expression.reject(self.token()?.span).hint(TUPLE_HINT));
+                return Err(Rule::Expression.reject(self.token()?.span).hint(hints::TUPLE_HINT));
             }
             self.want(":")?;
             branches.push((condition, self.branch(header)?));
@@ -716,7 +715,7 @@ impl Parser<'_> {
                 && let Some((_, tuple)) = rest.last()
                 && matches!(tuple.kind.as_ref(), ExprKind::Tuple(_))
             {
-                return Err(Rule::Expression.reject(tuple.span).hint(TUPLE_HINT));
+                return Err(Rule::Expression.reject(tuple.span).hint(hints::TUPLE_HINT));
             }
             if matches!(left.kind.as_ref(), ExprKind::Tuple(_))
                 || (matches!(right.kind.as_ref(), ExprKind::Tuple(_)) && op != "in" && op != "not in")
@@ -727,7 +726,7 @@ impl Parser<'_> {
                     } else {
                         right.span
                     })
-                    .hint(TUPLE_HINT));
+                    .hint(hints::TUPLE_HINT));
             }
             let span = left.span.through(right.span);
             if !left.grouped {
@@ -802,7 +801,7 @@ impl Parser<'_> {
                 return Err(self.unexpected(&field));
             };
             if matches!(value.kind.as_ref(), ExprKind::Tuple(_)) {
-                return Err(Rule::Expression.reject(value.span).hint(TUPLE_HINT));
+                return Err(Rule::Expression.reject(value.span).hint(hints::TUPLE_HINT));
             }
             let span = value.span.through(field.span);
             if let ExprKind::Field(_, fields) = value.kind.as_mut() {
@@ -816,12 +815,12 @@ impl Parser<'_> {
             let mut rejected = Rule::Expression.reject(self.token()?.span);
             if matches!(value.kind.as_ref(), ExprKind::Field(base, _) if matches!(base.kind.as_ref(), ExprKind::Name(s) if s == "math" || s == "functools"))
             {
-                rejected = rejected.hint("builtins need no import, write `floor(x)`, `reduce(…)`");
+                rejected = rejected.hint(hints::IMPORT_HINT);
             }
             return Err(rejected);
         }
         if matches!(value.kind.as_ref(), ExprKind::Tuple(_)) && !tuple {
-            return Err(Rule::Expression.reject(value.span).hint(TUPLE_HINT));
+            return Err(Rule::Expression.reject(value.span).hint(hints::TUPLE_HINT));
         }
         Ok(value)
     }
@@ -876,7 +875,7 @@ impl Parser<'_> {
             items.push(first);
             while self.eat(",")? {
                 if !list && !tuple_allowed {
-                    return Err(Rule::Expression.reject(open.span).hint(TUPLE_HINT));
+                    return Err(Rule::Expression.reject(open.span).hint(hints::TUPLE_HINT));
                 }
                 comma = true;
                 if self.is(close)? {
@@ -892,7 +891,7 @@ impl Parser<'_> {
             Ok(Expr::new(ExprKind::List(items), span))
         } else if comma || items.is_empty() {
             if !tuple_allowed {
-                return Err(Rule::Expression.reject(open.span).hint(TUPLE_HINT));
+                return Err(Rule::Expression.reject(open.span).hint(hints::TUPLE_HINT));
             }
             Ok(Expr::new(ExprKind::Tuple(items), span))
         } else {
@@ -908,7 +907,7 @@ impl Parser<'_> {
         self.want("for")?;
         let var = self.name()?;
         if self.is(",")? {
-            return Err(Rule::Expression.reject(self.token()?.span).hint(TUPLE_HINT));
+            return Err(Rule::Expression.reject(self.token()?.span).hint(hints::TUPLE_HINT));
         }
         self.want("in")?;
         let list = self.disjunction(false)?;
@@ -937,7 +936,7 @@ impl Parser<'_> {
     fn decode_call(&mut self, start: Span) -> Result<Expr, Rejected> {
         self.want("(")?;
         self.enter(start)?;
-        let shape = |at: Span| Rule::Shape.reject(at).hint("decode_json(text, Type)");
+        let shape = |at: Span| Rule::Shape.reject(at).hint(hints::DECODE_HINT);
         // A shape error spans the call through its `)`.
         if self.is(")")? {
             let close = self.take()?;
@@ -1044,29 +1043,29 @@ fn check_shape(name: &str, args: &[Argument], span: Span) -> Result<(), Rejected
     let count = args.len();
     let at = |i: usize| args.get(i).map(|a| a.value.kind.as_ref());
     let hint = match name {
-        "len" if !positional || count != 1 => "len(x)",
-        "unwrap_or" if !positional || count != 2 => "unwrap_or(x, default)",
-        "all" | "any" if !positional || count != 1 => "all(c for x in xs)",
+        "len" if !positional || count != 1 => hints::LEN_HINT,
+        "unwrap_or" if !positional || count != 2 => hints::UNWRAP_HINT,
+        "all" | "any" if !positional || count != 1 => hints::QUANTIFIER_HINT,
         "sum"
             if args
                 .iter()
                 .any(|a| matches!(a.value.kind.as_ref(), ExprKind::Generator { .. }))
                 && (!positional || count != 1) =>
         {
-            "sum(e for x in xs)"
+            hints::SUM_HINT
         }
         "next" => {
             let valid = matches!(at(0), Some(ExprKind::Generator { item, var, predicate: Some(_), parenthesized: true, .. }) if matches!(item.kind.as_ref(), ExprKind::Name(s) if var.is(s)));
             if positional && count == 2 && valid {
                 return Ok(());
             }
-            "next((x for x in xs if c), None)"
+            hints::NEXT_HINT
         }
         "reduce" => {
             if positional && count == 3 && matches!(at(0), Some(ExprKind::Lambda(p, _)) if p.len() == 2) {
                 return Ok(());
             }
-            "reduce(lambda acc, x: e, xs, init)"
+            hints::REDUCE_HINT
         }
         "sorted" => {
             let mut key = false;
@@ -1086,7 +1085,7 @@ fn check_shape(name: &str, args: &[Argument], span: Span) -> Result<(), Rejected
             if valid {
                 return Ok(());
             }
-            "sorted(xs, key=lambda x: k, reverse=True)"
+            hints::SORTED_HINT
         }
         _ => return Ok(()),
     };

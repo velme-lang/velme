@@ -1,0 +1,147 @@
+use super::{Rejected, Rule, Span};
+
+macro_rules! hints {
+    ($($name:ident = $value:literal;)*) => {
+        $(pub(super) const $name: &str = $value;)*
+        #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+        const EXTRA_HINTS: &[&str] = &[$($name),*];
+    };
+}
+
+hints! {
+TUPLE_HINT = "write a list `[a, b]` (a record is `Type(field=value, …)`)";
+DEF_HINT =
+    "put every `def` first, at the top of the body, before any other line, and only for recursion";
+CLASS_HINT = "write only the body, and inputs are read by their names";
+IMPORT_HINT = "builtins need no import, write `floor(x)`, `reduce(…)`";
+DECODE_HINT = "decode_json(text, Type)";
+LEN_HINT = "len(x)";
+UNWRAP_HINT = "unwrap_or(x, default)";
+QUANTIFIER_HINT = "all(c for x in xs)";
+SUM_HINT = "sum(e for x in xs)";
+NEXT_HINT = "next((x for x in xs if c), None)";
+REDUCE_HINT = "reduce(lambda acc, x: e, xs, init)";
+SORTED_HINT = "sorted(xs, key=lambda x: k, reverse=True)";
+FUNCTION_ARGUMENTS_HINT = "a function's arguments are positional";
+BUILTIN_ARGUMENTS_HINT = "a builtin's arguments are positional";
+RECORD_HINT = "Type(field=value, …) with each field once";
+MIN_MAX_HINT = "`max(a, b)` is `a if a >= b else b`, and `maximum(xs)` is `None` for `[]`";
+INT_HINT = "floor(x)";
+STR_HINT = "to_text(x)";
+POW_HINT = "pow(a, b)";
+COMPREHENSION_HINT = "write a comprehension";
+}
+
+impl Rule {
+    /// The stable rule id.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Character => "notation-1",
+            Self::Indentation => "notation-2",
+            Self::Literal => "notation-3",
+            Self::Statement => "notation-4",
+            Self::Return => "notation-5",
+            Self::Binding => "notation-6",
+            Self::Operator => "notation-7",
+            Self::Expression => "notation-8",
+            Self::Shape => "notation-9",
+            Self::PythonBuiltin => "notation-10",
+            Self::ListType => "notation-11",
+            Self::Limit => "notation-12",
+            Self::Syntax => "notation-13",
+            Self::Annotation => "notation-15",
+        }
+    }
+
+    /// The words completing "the body …".
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Character => "held a character the notation doesn't allow",
+            Self::Indentation => "was indented to no open block",
+            Self::Literal => "wrote a number or Text in a form the notation doesn't have",
+            Self::Statement => "had a statement the notation doesn't have",
+            Self::Return => "had a block that doesn't end in `return`",
+            Self::Binding => "bound a name that was already bound",
+            Self::Operator => "used an operator the notation doesn't have",
+            Self::Expression => "used an expression form the notation doesn't have",
+            Self::Shape => "wrote a form in the wrong shape",
+            Self::PythonBuiltin => "called a Python built-in that isn't one of Velme's",
+            Self::ListType => "had a list whose item type Velme couldn't tell",
+            Self::Limit => "was too large or nested too deeply",
+            Self::Syntax => "had a syntax error",
+            Self::Annotation => "wrote a `def` without types",
+        }
+    }
+
+    pub(super) fn reject(self, span: Span) -> Rejected {
+        let hint = match self {
+            Self::Character => "names are ASCII letters, digits and `_`; indent with spaces; no Markdown fences",
+            Self::Indentation => "indent a block's lines alike, deeper than its `if`, `elif` or `else` line",
+            Self::Literal => {
+                "numbers are plain decimals such as `0.05`; Text is joined with `concat`, a Number made Text with `to_text`"
+            }
+            Self::Statement => {
+                "a loop is a comprehension, `sum`, `all`, `any`, `next`, `sorted` or `reduce`, and a name is assigned once with `=`"
+            }
+            Self::Return => "end each block with `return <expression>`",
+            Self::Binding => "use a new name",
+            Self::Operator => "`a % b` is `a - b * floor(a / b)`; `a // b` is `floor(a / b)`; `**` is `pow(a, b)`",
+            Self::Expression => "items are found with `next(…)` and picked with comprehensions",
+            Self::Shape | Self::PythonBuiltin | Self::Syntax => "",
+            Self::ListType => "return the list, put it in a record field, or compare it with a typed value",
+            Self::Limit => "simplify it, or the plan may be too big for one goal",
+            Self::Annotation => {
+                "annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name"
+            }
+        };
+        Rejected {
+            rule: self,
+            span: if self == Self::Limit { Span::default() } else { span },
+            hint: (!hint.is_empty()).then(|| hint.to_owned()),
+        }
+    }
+}
+
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+pub(crate) fn recipe() -> serde_json::Value {
+    serde_json::json!({
+        "rules": Rule::ALL.iter().map(|r| (r.id(), r.words(), r.reject(Span::default()).hint)).collect::<Vec<_>>(),
+        "extra_hints": EXTRA_HINTS,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recipe_enumerates_every_rule_and_extra_hint() {
+        // No wildcard: adding a rule must update this match. ALL is generated with the enum.
+        for rule in Rule::ALL {
+            let id = match rule {
+                Rule::Character => "notation-1",
+                Rule::Indentation => "notation-2",
+                Rule::Literal => "notation-3",
+                Rule::Statement => "notation-4",
+                Rule::Return => "notation-5",
+                Rule::Binding => "notation-6",
+                Rule::Operator => "notation-7",
+                Rule::Expression => "notation-8",
+                Rule::Shape => "notation-9",
+                Rule::PythonBuiltin => "notation-10",
+                Rule::ListType => "notation-11",
+                Rule::Limit => "notation-12",
+                Rule::Syntax => "notation-13",
+                Rule::Annotation => "notation-15",
+            };
+            assert_eq!(rule.id(), id);
+        }
+        let recipe = recipe();
+        assert_eq!(recipe["rules"].as_array().expect("rules").len(), Rule::ALL.len());
+        assert_eq!(
+            recipe["extra_hints"].as_array().expect("hints").len(),
+            EXTRA_HINTS.len()
+        );
+        assert!(!EXTRA_HINTS.is_empty());
+    }
+}

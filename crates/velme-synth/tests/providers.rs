@@ -364,3 +364,42 @@ fn replay_effects_has_provider_defaults_and_preserves_explicit_flags() {
     malformed["effects"] = serde_json::json!("true");
     assert!(serde_json::from_value::<ReplayIdentity>(malformed).is_err());
 }
+
+#[test]
+fn replay_llm_notation_recording_rejects_other_grammar() {
+    for provider in ["anthropic", "ollama", "future-llm"] {
+        let dir = dir(&format!("notation-grammar-{provider}"));
+        let mut recorded = identity();
+        recorded.provider = provider.to_owned();
+        recorded.reply_format = Some(velme_synth::ReplyFormat::Notation);
+        recorded.input_version = "recorded-prompt+reply_format=notation@other-grammar".to_owned();
+        write(&dir, "replay.json", &recorded);
+        let error = block_on(Replay::new(&dir).identify()).expect_err("must reject before lowering any reply");
+        assert!(
+            matches!(error, ProviderError::Unavailable(ref text)
+            if text.ends_with("re-record the fixture with VELME_SYNTH_RECORD=1")),
+            "{error:?}"
+        );
+        recorded.input_version = "legacy-opaque-recipe".to_owned();
+        write(&dir, "replay.json", &recorded);
+        let replayed = block_on(Replay::new(&dir).identify()).expect("unmarked recordings use grammar 2");
+        assert_eq!(replayed.input_version, recorded.input_version);
+        // Compatible recordings retain their identity; changed retry requests still require re-recording.
+        recorded.input_version = format!(
+            "old-prompt+old-envelope+reply_format=notation@{}",
+            velme_synth::notation::GRAMMAR_VERSION
+        );
+        write(&dir, "replay.json", &recorded);
+        let replayed = block_on(Replay::new(&dir).identify()).expect("same grammar remains replayable");
+        assert_eq!(replayed.input_version, recorded.input_version);
+        recorded.reply_format = None;
+        recorded.input_version = "legacy-ir-json-recipe".to_owned();
+        write(&dir, "replay.json", &recorded);
+        assert_eq!(
+            block_on(Replay::new(&dir).identify())
+                .expect("legacy IR JSON")
+                .input_version,
+            recorded.input_version
+        );
+    }
+}

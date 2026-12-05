@@ -98,7 +98,12 @@ MVP gate (`delivery/51` §2, D-148); `VELME_LIVE_LLM=1` is reserved for live-pro
 and, when it isn't the default, its `retry_history` (R-SYNTH-36, R-SYNTH-37), which change the bytes of the requests the fixtures are
 keyed on and how the recorded replies are read; `replay` reports them from the identity step (R-SYNTH-25), and a build
 replaying uses the recorded `retry_history` and `reply_format` over its own, so the replayed
-build computes the same keys and writes byte-identical manifests. A replay reproduces the artifacts, lock, manifests
+build computes the same keys and writes byte-identical manifests. An LLM notation recording whose grammar marker
+differs from the current grammar is refused before lowering with the existing re-record help; an absent marker
+means grammar `2`, the only grammar recorded without one (D-209). Every provider except `external` follows this
+notation guard. A compatible recording keeps its recorded prompt, envelope and retry recipe identity (D-208).
+The canonical request hash must still match: a hint or feedback edit requires re-recording fixtures with changed
+retry requests; a reply-schema edit can require re-recording from the first attempt. A replay reproduces the artifacts, lock, manifests
 and diagnostic codes of the recorded build; the detail and notes of a provider failure may be less specific than the
 recorded run's, since fixtures keep only the error variant and no provider prose. `replay.json` and the fixtures are read
 bounded and never through a link (`runtime/32` R-ART-10), and written whole through a temporary file, refusing a link
@@ -123,7 +128,9 @@ object goes back as the `tool_use` block it was (`ask_question` for a question o
 turn after it starts with the matching `tool_result` block holding the feedback; a carried reply that isn't one stays a
 text turn, and so does its feedback (R-SYNTH-11, D-150). Tests reach a
 mock server through a base URL set only by the test-only constructor in `velme-test-support`, never by a config key
-or environment variable (D-98).
+or environment variable (D-98). The system text, request-independent tool definitions and schemas,
+`tool_choice` and resolved `max_tokens` are part of `input_version`, never `contract_key` (R-SYNTH-40, D-208).
+`prompt_cache` may send `cache_control`, which affects caching, not the model-visible recipe, and is not keyed (D-209).
 **R-SYNTH-07** `ProviderError` mapping: `NotConfigured` → `VL0405`; `KeyRejected` (the API answered 401 or 403 to a key
 that is set) → `VL0405` worded "the API key was rejected" (`reference/90`); `TokenRejected` (an `external` service
 answered 401 or 403) → `VL0405` worded "the external backend rejected the token", with a hint naming `VELME_EXTERNAL_TOKEN`; `File` (a replay file that is a link, is
@@ -250,14 +257,17 @@ because `{child}` {reason}.", with the child's failure code as a note. `VL04xx` 
 
 ## 4. Prompt contract
 
-The prompt is rendered from `SynthRequest` (§3) with a versioned template in `crates/velme-synth/prompts/`, one file
-per task kind (`leaf`, `composite`), each holding its retry-turn text too. `prompt_version` is one value covering every template: their
-ids + BLAKE3 of all the template bytes (an edit to one re-keys every goal; the notation's `notation.txt` is not a template here but an option member, so an edit to it re-keys only `notation` builds, §4.2, D-157), and the schema summary lines (R-SYNTH-35), so
-an edit to any of them, or to an option that shapes the prompt (R-SYNTH-40), changes synthesis keys (D-11, D-97). It does
-not cover the code that renders a template or the providers' tool descriptions and request settings (the `anthropic`
-system prompt, `tool_choice`, `temperature`, the shape of retry turns): like any compiler code change, an edit
-there re-keys nothing (`runtime/32` R-ART-04). Both LLM providers share the templates. The table below is also the content of `SynthRequest`; the external protocol (§3.2)
-sends the same fields as structured JSON.
+The prompt is rendered from `SynthRequest` (§3) with versioned templates in `crates/velme-synth/prompts/`, one file
+per task kind (`leaf`, `composite`), each holding its retry-turn text too. `prompt_version` covers shared rendering
+code and text: template ids and bytes, schema summary lines (R-SYNTH-35), examples, operators and domain and effect
+rules. First-turn rendering logic (fields, locals, types and the notation splice) uses a bumpable `prompt-N` id;
+retry assembly, provider turn-to-message mapping, quoting and rule selection use `RECIPE_ID`. A coupled offline
+golden requires an identity change when its rendered probe requests change (D-209).
+The notation's `notation.txt` is an option member, so an edit to it re-keys only `notation` builds (§4.2, D-157).
+`input_version` resolves that shared identity with the provider's own envelope and generation settings, retry-turn
+construction and hints (R-SYNTH-40, D-208). Editing any of these changes `synthesis_key` and never `contract_key`,
+so a recipe correction never makes a current lock stale (D-26). Both LLM providers share the templates. The table
+below is also the content of `SynthRequest`; the external protocol (§3.2) sends the same fields as structured JSON.
 
 | Section | Contents | From |
 |---|---|---|
@@ -277,7 +287,8 @@ sends the same fields as structured JSON.
 **R-SYNTH-08** The prompt contains nothing outside this table: no file paths, no other goals' plans, no environment,
 no user identity, and no value from a real effect (tooling/41 R-SEC-08): build and test perform none (R-SYNTH-74),
 and `given` stubs are author text; generated draws are synthetic (D-203). The one fixed text beside it is `anthropic`'s system prompt asking for one tool call
-(R-SYNTH-44), which holds nothing from the request and, like the tool descriptions, is not hashed (§4, D-150).
+(R-SYNTH-44), which holds nothing from the request and, like the tool descriptions, enters the provider envelope
+identity (R-SYNTH-40, D-208; revises D-150).
 **R-SYNTH-09** Output is constrained to the reply schema (a `{"body"}` object over the IR expression schema, or in `notation` a `{"body"}` object whose `body` is a string, §4.2; or a question object, R-SYNTH-10) where
 the provider supports it; Velme still runs its own full validator on every reply — a provider's schema
 guarantee is never trusted.
@@ -388,13 +399,23 @@ lines or 4096 rendered bytes, whichever comes first, then `… and N more given`
 (R-SYNTH-74, D-203).
 **R-SYNTH-39** `retry_model` (optional) is the model used for retries; attempt 0 uses `model`. When set, `model()` is
 `<model>+<retry_model>` (Ollama: each with its digest), so the pair enters `synthesis_key` (runtime/32 §2).
-**R-SYNTH-40** For LLM providers, `input_version` is `prompt_version` + BLAKE3 of `schema_in_prompt`,
-`reply_format`, `retry_history` and `max_prompt_examples`, because they change what is sent, and with `reply_format =
-"notation"` the notation's grammar version and the hash of `notation.txt` too (R-SYNTH-55), because they change the IR
-a reply gives and the prompt sent. Changing an option only
-changes `synthesis_key`; lock staleness uses `contract_key` (D-26), so it never re-synthesizes a locked goal. For `external`,
-`input_version` is `request_version`, followed by `+reply_format=<name>@<format version>` when the format is not `ir-json` (D-156). The
-format version of `notation` is the notation's grammar version (R-SYNTH-55). A change to it re-keys every build that asks for the format.
+**R-SYNTH-40** For LLM providers, `input_version` resolves `prompt_version` with BLAKE3 identities of
+`schema_in_prompt`, `reply_format`, `retry_history`, `max_prompt_examples`, and the provider's own envelope: system
+text if sent, tool definitions as sent (their request-independent descriptions and schema templates), reply schema,
+resolved `max_output_tokens`, `tool_choice` and any sampling, thinking or effort setting sent. It also covers fixed
+retry-turn text and construction, including synthesis-owned feedback format strings, enumerated reply-problem
+clauses and hint tables. These are hashed as values, never as Rust source; `RECIPE_ID` covers construction logic
+(D-209). IR JSON-specific hints enter only `ir-json` recipes; notation rejection and validator hints, including the builtin
+map, enter only `notation` recipes. Record-field hints used by both formats enter both recipes. With `reply_format = "notation"` it includes the notation grammar version and the hash of
+`notation.txt` too (R-SYNTH-55); the resolved LLM identity ends with `+reply_format=notation@<grammar version>` so
+replay can check the grammar without replacing the recorded recipe (R-SYNTH-43). Only the policy that provider
+sends enters its envelope identity. A recipe change changes `synthesis_key` and never `contract_key`, so it never
+re-synthesizes a locked goal (D-26, D-208). Validator, checker and interpreter diagnostic wording enters feedback
+verbatim and is versioned by compiler MAJOR.MINOR, outside `input_version`; a patch editing it is noted in
+`CHANGELOG.md` (D-209). For `external`, `input_version` remains `request_version`, followed by
+`+reply_format=<name>@<format version>` when the format is not `ir-json` (D-156). The format version of `notation`
+is its grammar version (R-SYNTH-55); changing it re-keys every build that asks for the format. External feedback
+content remains outside that provider's identity (D-209).
 
 ### 4.2 Reply notation (D-152, D-169)
 
@@ -1402,3 +1423,8 @@ leaves the machine (tooling/41).
 | AC-SYNTH-84 | A composite with a `when`/`otherwise` block gets a prompt whose Locals section renders the condition lines with each arm's bindings beneath, typed by their join, where the block stands among the other bindings in source order, and an external request carrying `gates` with each block's `after` (its place among `locals`, two blocks in a row sharing it in source order) and the arms' `cond` (one line, comments stripped) and `locals`, its bindings absent from `locals`; it is sent only to a backend whose `describe` has `"call_forms": true`, else ends with `VL0406` before any `synthesize` request, a replay of that build likewise; a `describe` whose `call_forms` is not `true` or `false` is `VL0406`; a composite without the form keeps 0.2's request bytes (R-SYNTH-26, R-SYNTH-61, D-190, D-193). |
 | AC-SYNTH-85 | A composite with `reports = for c in cities: CityReport(c)` gets the Locals line `reports: List<Report> = for c in cities: CityReport(c)` and an external request whose `LocalBinding` carries `for: {item, list}` and type `List<Report>`; without `"call_forms": true` the goal ends with `VL0406` before any request (R-SYNTH-61, D-190). |
 | AC-SYNTH-86 | A goal whose one example performs 300 `read_text` operations with stubs verifies under a project's default `read_max_ops` (256), since verification applies the ceiling; changing the project's `read_max_ops` leaves its `contract_key` and its re-verification verdict unchanged (R-SYNTH-74, D-178). |
+| AC-SYNTH-87 | Offline `anthropic` tests show that changing system text, a tool name, description or schema template, resolved output-token limit, `tool_choice` or retry message construction changes `input_version` and `synthesis_key`, never `contract_key`; an explicit default limit equals the implicit one, loop and timeout bounds do not re-key, and the current default identity has an insta golden (R-SYNTH-40, R-SYNTH-44, D-208). |
+| AC-SYNTH-88 | Offline `ollama` tests show that changing the reply schema, temperature, resolved output-token limit or retry message construction changes `input_version` and `synthesis_key`, never `contract_key`; its envelope has no system text or tools, an explicit default limit equals the implicit one, loop and timeout bounds do not re-key, and the current default identity has an insta golden (R-SYNTH-40, D-208). |
+| AC-SYNTH-89 | Offline edits to a retry feedback format string, either task's retry text, an IR hint, a notation validator hint or a notation rejection hint change `input_version` and `synthesis_key`, never `contract_key`; editing notation rejection hints leaves an `ir-json` recipe unchanged (R-SYNTH-40, D-208). |
+| AC-SYNTH-90 | Replay refuses any non-external provider's notation recording with another grammar marker, or none while the current grammar is not `2`, with the existing re-record error before lowering; compatible recordings retain their recorded recipe identities, including unmarked grammar-2 and legacy `ir-json` identities. Changed retry requests still require re-recording (R-SYNTH-43, D-209). |
+| AC-SYNTH-91 | Coupled offline goldens cover leaf and composite requests, both LLM providers and reply formats, latest and all retry history, object body and question replies, non-object text, middle and trailing empty replies, and diagnostics with places, quotes, paths and detail. Each provider × reply format golden records the current `input_version`: changing only the identity or changing both identity and probe-render digest requires explicit blessing; changing only the digest fails with a recipe-id or prompt-id bump instruction even when blessing. Unchanged identity and digest pass, and an insta snapshot shows the rendered probes (R-SYNTH-40, D-209). |

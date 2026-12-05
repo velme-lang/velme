@@ -1,6 +1,7 @@
 //! The prompt (`compiler/22` §4, D-97): a `SynthRequest` rendered through the versioned template of its task kind. Both
 //! LLM providers share the templates; `external` sends the request as JSON instead.
 
+use crate::attempt::fill_text;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -14,6 +15,25 @@ use crate::schema::{operators, reply_schema_for, schema_summary};
 
 /// A template's id: the task kind and the template's own version. Editing a template's text keeps its id and changes
 /// its bytes, which `prompt_version` hashes.
+const EARLIER_ATTEMPT: &str = "Attempt {}, whose reply is not repeated:\n{}";
+const DIAGNOSTIC_CODE: &str = "- {}";
+const DIAGNOSTIC_AT: &str = " at line {}, column {}";
+const DIAGNOSTIC_PATH: &str = " at {}";
+const DIAGNOSTIC_MESSAGE: &str = ": {}";
+const DIAGNOSTIC_QUOTE: &str = "\n  | {}";
+const DIAGNOSTIC_DETAIL: &str = "\n  {}";
+
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+pub(crate) const RETRY_TEXTS: &[&str] = &[
+    EARLIER_ATTEMPT,
+    DIAGNOSTIC_CODE,
+    DIAGNOSTIC_AT,
+    DIAGNOSTIC_PATH,
+    DIAGNOSTIC_MESSAGE,
+    DIAGNOSTIC_QUOTE,
+    DIAGNOSTIC_DETAIL,
+];
+
 const LEAF_ID: &str = "leaf-3";
 const COMPOSITE_ID: &str = "composite-3";
 
@@ -109,16 +129,23 @@ const EFFECT_RULES: &str = "tests give made-up results of these types: handle `n
                             save a file by returning `OutputFile`";
 
 fn compute_version() -> String {
+    version_with_templates(LEAF, COMPOSITE)
+}
+
+#[allow(clippy::expect_used)] // Fixed template and schema values are canonical JSON.
+pub(crate) fn version_with_templates(leaf: &str, composite: &str) -> String {
     let doc = json!({
-        "leaf": {"id": LEAF_ID, "template": LEAF},
-        "composite": {"id": COMPOSITE_ID, "template": COMPOSITE},
+        "leaf": {"id": LEAF_ID, "template": leaf},
+        "composite": {"id": COMPOSITE_ID, "template": composite},
         "schema_summary": schema_summary(),
         "examples": EXAMPLES,
         "operators": operators(),
         "domain_rule": DOMAIN_RULE,
         "effect_rules": EFFECT_RULES,
     });
-    let hash = Fingerprint::of(&doc).map(|f| f.hex()).unwrap_or_default();
+    let hash = Fingerprint::of(&doc)
+        .expect("fixed prompt values are canonical JSON")
+        .hex();
     format!("prompt-3:{hash}")
 }
 
@@ -187,10 +214,9 @@ pub fn render_with(request: &SynthRequest, options: &PromptOptions) -> Result<Pr
                 .diagnostics
                 .first()
                 .map(|d| diagnostics(std::slice::from_ref(d)));
-            earlier.push(format!(
-                "Attempt {}, whose reply is not repeated:\n{}",
-                n + 1,
-                primary.unwrap_or_default()
+            earlier.push(fill_text(
+                EARLIER_ATTEMPT,
+                &[&(n + 1).to_string(), &primary.unwrap_or_default()],
             ));
             continue;
         }
@@ -363,18 +389,21 @@ fn diagnostics(found: &[AttemptDiagnostic]) -> String {
     found
         .iter()
         .map(|d| {
-            let mut line = format!("- {}", d.code);
+            let mut line = fill_text(DIAGNOSTIC_CODE, &[&d.code]);
             if let Some(at) = &d.at {
-                line.push_str(&format!(" at line {}, column {}", at.line, at.column));
+                line.push_str(&fill_text(
+                    DIAGNOSTIC_AT,
+                    &[&at.line.to_string(), &at.column.to_string()],
+                ));
             } else if let Some(path) = &d.path {
-                line.push_str(&format!(" at {path}"));
+                line.push_str(&fill_text(DIAGNOSTIC_PATH, &[path]));
             }
-            line.push_str(&format!(": {}", d.message));
+            line.push_str(&fill_text(DIAGNOSTIC_MESSAGE, &[&d.message]));
             for quote in &d.quote {
-                line.push_str(&format!("\n  | {quote}"));
+                line.push_str(&fill_text(DIAGNOSTIC_QUOTE, &[quote]));
             }
             if let Some(detail) = &d.detail {
-                line.push_str(&format!("\n  {detail}"));
+                line.push_str(&fill_text(DIAGNOSTIC_DETAIL, &[detail]));
             }
             line
         })

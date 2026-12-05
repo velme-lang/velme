@@ -1,6 +1,7 @@
 //! The retry loop (`compiler/22` §5): ask the provider for a candidate, validate it, verify it, and on failure ask again
 //! with what Velme found, up to `max_retries` times. One goal at a time (R-SYNTH-01, D-93).
 
+use crate::attempt::NotAReply;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -582,7 +583,7 @@ fn next(
 
 /// The attempts a request carries (R-SYNTH-37): with `latest`, only the latest reply, and the primary diagnostic of each
 /// earlier attempt; `external` always gets everything.
-fn carried(
+pub(crate) fn carried(
     earlier: &[AttemptFeedback],
     full: bool,
     history: RetryHistory,
@@ -622,7 +623,7 @@ fn failed_call(
     match error {
         ProviderError::Refused(_) => Ok(Rejection::not_a_reply(
             "",
-            "was refused by the provider",
+            NotAReply::Refused,
             LogCause::Provider("refused"),
         )),
         ProviderError::Malformed(reason) => Ok(Rejection::malformed(reason)),
@@ -835,7 +836,7 @@ fn read(reply: &str, format: ReplyFormat, request: &SynthRequest, ir: &Request<'
         if body.is_some() {
             return Reply::Bad(Rejection::not_a_reply(
                 reply,
-                "held both a body and a question",
+                NotAReply::BodyAndQuestion,
                 LogCause::Reply("body-and-question"),
             ));
         }
@@ -846,7 +847,7 @@ fn read(reply: &str, format: ReplyFormat, request: &SynthRequest, ir: &Request<'
             (1, Some(question)) => Reply::Question(question),
             _ => Reply::Bad(Rejection::not_a_reply(
                 reply,
-                "had a question that was empty, too long or not text",
+                NotAReply::BadQuestion,
                 LogCause::Reply("bad-question"),
             )),
         };
@@ -854,7 +855,7 @@ fn read(reply: &str, format: ReplyFormat, request: &SynthRequest, ir: &Request<'
     let Some(body) = body else {
         return Reply::Bad(Rejection::not_a_reply(
             reply,
-            "had no `body`",
+            NotAReply::NoBody,
             LogCause::Reply("no-body"),
         ));
     };
@@ -865,7 +866,7 @@ fn read(reply: &str, format: ReplyFormat, request: &SynthRequest, ir: &Request<'
             let Some(text) = body.as_str() else {
                 return Reply::Bad(Rejection::not_a_reply(
                     reply,
-                    "had a body that isn't a string",
+                    NotAReply::BodyNotString,
                     LogCause::Reply("body-not-string"),
                 ));
             };
@@ -885,7 +886,7 @@ fn read(reply: &str, format: ReplyFormat, request: &SynthRequest, ir: &Request<'
     if velme_ir::to_canonical_string(&body).is_err() {
         return Reply::Bad(Rejection::not_a_reply(
             reply,
-            "holds a number Velme can't read",
+            NotAReply::BadNumber,
             LogCause::Reply("bad-number"),
         ));
     }

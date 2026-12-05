@@ -140,8 +140,9 @@ goal resolves through the lock the same way.
 `<backend>@<backend_version>` and `prompt_version` = the external `input_version` (`compiler/22` R-SYNTH-40); an `ollama` artifact records `model_version` =
 `<model>@<digest>` (D-41, D-42).
 **R-ART-25** The manifest's `prompt_version` records the provider's whole `input_version` — for an LLM provider the
-`prompt_version` plus the options hash (`compiler/22` R-SYNTH-40), not the prompt version alone — so `synthesis_key`
-can be recomputed from the manifest (D-97).
+`prompt_version` plus the options and provider recipe identities (`compiler/22` R-SYNTH-40), including the provider
+envelope, resolved generation settings, retry-turn construction and hints, not the prompt version alone — so
+`synthesis_key` can be recomputed from the manifest (D-97, D-208).
 **R-ART-08** `children` lists `{binding, goal, signature}` in source order, mirroring the IR `calls`.
 
 ## 4. Local store layout
@@ -278,3 +279,4 @@ traffic sampling, automatic promotion and rollback belong to hosted services, la
 | AC-ART-21 | The hard-coded golden `contract_key` covers `max_run_fuel`, `max_run_output_bytes`, `max_recursion_depth` and `scratch_stack_bytes` in the budget document; changing any of these constants changes it (R-ART-23). |
 | AC-ART-22 | A `0.2` lock is stale under `0.3` and is never silently upgraded by run; after the coordinated fixture re-bless two unchanged builds reuse the same keys and pins without provider calls (R-ART-27). |
 | AC-ART-23 | Rebuilding a locked project whose goals declare `fetch` and `write`, with no grant and a handler that fails the test on any real I/O, re-verifies every goal from stubs and generated results, writes no file and makes no network call (R-ART-22). |
+| AC-ART-24 | An LLM artifact manifest records exactly the provider's resolved `input_version`, including its envelope and retry recipe identity, and recomputing `synthesis_key` from that manifest reproduces the stored key (R-ART-25, D-208). |
