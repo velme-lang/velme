@@ -373,7 +373,9 @@ replacing 0.2's static product of `max_goal_calls` × `max_fuel` (D-181 revises 
 Velme bug or an overloaded host, never a verification verdict (D-51); it excludes time waiting on `fetch`, which
 `fetch_max_wait` bounds instead (R-RUN-32), and counts every other operation's time, a read's or a clock's included.
 Once it has fired, the run performs no further effect operation: each fails at once with `VL0603`, unperformed,
-unrecorded and uncounted, so no run counter can stop the run after its timeout. Its clock is injectable, so tests drive it with
+unrecorded and uncounted. Once the watchdog has fired no run counter counts (invocation starts, fuel, output bytes,
+effect operations, staged files), so a cap crossed before it still reports `VL0611` and the run reports `VL0603`
+otherwise (D-207). Its clock is injectable, so tests drive it with
 a fake clock instead of real time (R-QA-02).
 
 **R-RUN-31** Run limits (D-181, D-175, D-187, D-188). Four kinds of run-wide counter only grow during a run: the goal
@@ -392,7 +394,8 @@ would exceed two caps crosses whichever comes first in wall-clock order. So ever
 (D-187). When a cap is crossed, the run starts no more invocations and lets the running ones finish. The effect
 operation that would pass an effect counter is not performed, and after any cap is crossed every further effect
 operation fails at once with `VL0611`, unperformed, so a stopped run sends no more network traffic; the watchdog's
-stop (`VL0603`, R-RUN-24) keeps that guarantee too. It then reports
+stop (`VL0603`, R-RUN-24) keeps that guarantee too. Once the watchdog has fired no run counter counts, so a cap
+crossed before it still reports `VL0611` and none is crossed after it (D-207). It then reports
 `VL0611 RunLimitExceeded`, whose help lists these limits and says which can be raised in `[effects.limits]`, and which
 outranks every other failure. The key reached first is a timing field: it goes only in the `trace` object's
 `stopped_by` (excluded from comparisons, like durations) and in `-v` output, never in the code, message or `--json`
@@ -526,7 +529,8 @@ Each event has `path`, `ordinal`, `op`, and either `result`, `digest` or `failur
 
 Replay checks flags (`VL0902`), file access (`VL0901`), format and schema (`VL0904`), lock and artifacts (`VL07xx`), identity and goal (`VL0904`), then payloads. Plain replay needs full payloads, performs no effect I/O, needs no current grant or approval, and applies recorded limits. Live replay compares the canonical approval config (excluding record policy), then approval, then refuses offline non-full fetches before execution. IR and builtins version mismatches are `VL0904`; a different Velme version may replay but divergence is `VL0904` naming that version. Otherwise missing or unused events, changed operations or arguments, or a changed final code or result digest are `VL0607`, including under live. All recorded failures are answered from the record. For `VL0611`, unused events are allowed, a missing event stops with `VL0611`, and completing is divergence. For `VL0603`, a missing event stops with `VL0603` and `reproducible: false`; finishing first reports its own outcome with a timeout note. A commit failure replays to its pre-commit outcome with a note naming the recorded failure, no `Saved` lines or `results[].saved`. Since a commit-failure record holds no pre-commit result digest, replay checks that execution succeeded before commit; it cannot compare that result against an absent digest.
 
-Live replay never repeats full events or failures. For other events it retains recorded event fields, verifies the live result digest, and reports a live failure as `VL0904` with a note. The first mismatch stops new operations while running ones finish; `VL0904` names the lowest path and ordinal found, which may vary with `--jobs`. Plain replay performs no I/O, so it keeps answering after a divergence or a missing event's stop, and of every divergence found it reports the one at the lowest path and ordinal, a missing event ranked at its own path and ordinal: the reported divergence does not depend on `--jobs` (P4 gate F3). The trace uses the recorded policy.
+Live replay never repeats full events or failures. For other events it retains recorded event fields, verifies the live result digest, and reports a live failure as `VL0904` with a note. The first mismatch stops new operations while running ones finish; `VL0904` names the lowest path and ordinal found, which may vary with `--jobs`. Plain replay performs no I/O, so it keeps answering after a divergence or a missing event's stop, and of every divergence found it reports the one at the lowest path and ordinal, a missing event ranked at its own path and ordinal: the reported divergence does not depend on `--jobs` (P4 gate F3).
+So a plain replay's trace may show recorded operations past the recorded stop point; the outcome is the recorded stop. The trace uses the recorded policy.
 
 ## 9. Explain mode
 

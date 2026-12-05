@@ -547,10 +547,10 @@ fn reads(
     max: u64,
     jobs: usize,
 ) -> GoalRun {
-    let mut options = Options {
+    let mut options = kept(Options {
         effects: handler.clone(),
         ..Options::default()
-    }
+    })
     .with_jobs(jobs);
     options.effect_limits.read_max_ops = max;
     run(
@@ -1380,12 +1380,21 @@ impl EffectHandler for Canned {
 }
 
 /// `options` answering with `handler` and keeping `toml`'s `[effects.record]`.
+/// Options answered by `handler` under `toml`'s record policy, keeping events for the trace and a record as `velme trace
+/// --record` does.
 fn answering(handler: impl EffectHandler + 'static, toml: &str) -> Options {
-    Options {
+    kept(Options {
         effects: Arc::new(handler),
         record_policy: RecordPolicy::of(&config(toml)),
         ..Options::default()
-    }
+    })
+}
+
+/// `options` keeping every event, for the trace and for a record (`velme trace --record`); a run keeps none by default.
+fn kept(mut options: Options) -> Options {
+    options.keep_events = true;
+    options.record_events = true;
+    options
 }
 
 fn stub(text: &str) -> Canned {
@@ -1748,10 +1757,10 @@ fn r_run_38_a_failed_run_records_its_failure_and_a_stopped_run_keeps_every_event
     assert!(document["outcome"]["failure"]["message"].is_string());
     assert!(document["outcome"].get("commit").is_none());
     let handler = Arc::new(StubEffectHandler::new(Ok(Value::text("x"))));
-    let mut options = Options {
+    let mut options = kept(Options {
         effects: handler,
         ..Options::default()
-    };
+    });
     options.effect_limits.read_max_ops = 3;
     let (stopped, document) = recorded(
         &dir,
@@ -2060,6 +2069,28 @@ fn replay_untimed(value: Json) -> Json {
     }
 }
 
+/// P4 gate R1: a library caller's default options keep no events (R-RUN-38): `velme test`, build verification and
+/// any embedder run without them, and only `velme trace` and `--record` opt in.
+#[test]
+fn p4_gate_r1_a_run_with_default_options_keeps_no_events() {
+    let (dir, program) = fixture("events_default");
+    let plain = || Options {
+        effects: Arc::new(stub("x")),
+        ..Options::default()
+    };
+    let done = run(&dir, &program, "Read", vec![n(0)], plain());
+    assert!(done.result().is_ok());
+    assert!(done.effects.is_empty() && done.record_events.is_empty());
+    let done = run(&dir, &program, "Reads", vec![Value::list(vec![n(0), n(1)])], plain());
+    assert!(done.result().is_ok());
+    assert!(done.record_events.is_empty());
+    assert!(
+        done.calls
+            .iter()
+            .all(|c| c.run.as_ref().is_some_and(|r| r.effects.is_empty()))
+    );
+}
+
 /// Replay a checked record with staging checks, but no filesystem handler, commit or clock.
 fn replayed(
     dir: &Path,
@@ -2073,10 +2104,10 @@ fn replayed(
     record.payloads(false).expect("full payloads");
     let handler = Arc::new(record.handler(program, None));
     let options = handler
-        .options(Options {
+        .options(kept(Options {
             backend,
             ..Options::default()
-        })
+        }))
         .expect("options");
     let mut done = run(dir, program, goal, inputs, options);
     let checked = handler.finish(&mut done);
@@ -2232,7 +2263,7 @@ fn replay_fetch_policies_keep_recorded_metadata_and_never_repeat_failures() {
                     proxied: false,
                 })),
             ));
-            let options = handler.options(Options::default()).expect("options");
+            let options = handler.options(kept(Options::default())).expect("options");
             let mut done = run(&dir, &program, "Get", vec![n(0)], options);
             handler.finish(&mut done).expect("matches");
             assert_eq!(done.result(), original.result());
@@ -2291,7 +2322,7 @@ fn replay_live_mismatch_uses_lowest_path_and_stops_new_operations() {
         started: std::sync::atomic::AtomicUsize::new(0),
     });
     let handler = Arc::new(record.handler(&program, Some(Arc::clone(&live) as Arc<dyn EffectHandler>)));
-    let options = handler.options(Options::default().with_jobs(2)).expect("options");
+    let options = handler.options(kept(Options::default().with_jobs(2))).expect("options");
     let mut done = run(&dir, &program, "Reads", inputs(), options);
     let diagnostic = handler.finish(&mut done).expect_err("mismatch");
     assert_eq!(diagnostic.code, Code::ReplayUnavailable);
@@ -2311,7 +2342,9 @@ fn replayed_on(
 ) -> (GoalRun, Result<Vec<String>, velme_diagnostics::Diagnostic>) {
     let record = Arc::new(velme_runtime::RunRecord::parse(&document.to_string()).expect("record"));
     let handler = Arc::new(record.handler(program, None));
-    let options = handler.options(Options::default().with_jobs(jobs)).expect("options");
+    let options = handler
+        .options(kept(Options::default().with_jobs(jobs)))
+        .expect("options");
     let mut done = run(dir, program, "Reads", inputs, options);
     let checked = handler.finish(&mut done);
     (done, checked)

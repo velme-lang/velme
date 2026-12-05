@@ -772,9 +772,10 @@ fn a_memory_failure_in_an_argument_shows_the_memory_spent() {
 fn ac_run_11_a_wall_clock_timeout_is_not_reproducible_and_writes_nothing() {
     let (project, program) = installed("ac_run_11");
     let before = tree(&project);
-    // Read once at the start, once before the body, then at each look of the fuel meter: 300 001 ms is the second.
+    // Read once at the start, once as `Spin` starts counting (D-207), once before the body, then at each look of the
+    // fuel meter: 300 001 ms is the second.
     let options = Options {
-        clock: Script::new(&[0, 150_000, 300_000, 300_001]),
+        clock: Script::new(&[0, 0, 150_000, 300_000, 300_001]),
         ..Options::default().with_jobs(1)
     };
     let run = run_with(&project, &program, "Spin", &[300], options);
@@ -801,7 +802,7 @@ fn ac_run_11_a_wall_clock_timeout_is_not_reproducible_and_writes_nothing() {
     assert_eq!(tree(&project), before, "a timeout leaves the project as it was");
     // Nothing is left of a goal's siblings either: past the limit before the first wave, `Fan` stops with `VL0603`.
     let options = Options {
-        clock: Script::new(&[0, 301_000]),
+        clock: Script::new(&[0, 0, 301_000]),
         ..Options::default().with_jobs(2)
     };
     let fan = run_with(&project, &program, "Fan", &[300], options);
@@ -810,7 +811,7 @@ fn ac_run_11_a_wall_clock_timeout_is_not_reproducible_and_writes_nothing() {
     assert!(!fan.reproducible());
     // A timeout in a call is the run's too, whichever failure is reported: a child that ran out of time.
     let options = Options {
-        clock: Script::new(&[0, 0, 301_000]),
+        clock: Script::new(&[0, 0, 0, 301_000]),
         ..Options::default().with_jobs(1)
     };
     let fan = run_with(&project, &program, "Fan", &[300], options);
@@ -851,7 +852,7 @@ fn ac_run_12_the_watchdog_stops_a_run_only_once_the_clock_passes_three_hundred_s
 fn vl0603_a_run_stopped_by_the_watchdog() {
     let (project, program) = installed("vl0603");
     let options = Options {
-        clock: Script::new(&[0, 150_000, 300_000, 300_001]),
+        clock: Script::new(&[0, 0, 150_000, 300_000, 300_001]),
         ..Options::default().with_jobs(1)
     };
     let diagnostics = run_with(&project, &program, "Spin", &[300], options)
