@@ -8,6 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from b2_exec import GLUE_EXIT
 from casefs import materialize, snapshot
 from fixture_http import FixtureServer
 from harness import HERE, NAMES, b2, cases, clean_env, metadata, p1, program
@@ -24,6 +25,11 @@ def build_system(name):
             "outcome/output files; notes or excerpts are partial worked examples. Test only the visible examples. "
             "Tests must use temporary working directories and mocked HTTP, never live services. "
             "Do not access credentials.\n\n" + sections + b2.TESTS_INSTRUCTION)
+
+
+def b2_outcome(returncode):
+    """Only an exception inside the solution's call is "error"; glue failures are the harness's."""
+    return "ok" if returncode == 0 else "harness_error" if returncode == GLUE_EXIT else "error"
 
 
 def run_heldout(descriptor, solution, timeout=60, inputs=None):
@@ -48,8 +54,7 @@ def run_heldout(descriptor, solution, timeout=60, inputs=None):
                 result = subprocess.run([sys.executable, str(HERE / "b2_exec.py"), str(code),
                                          str(code / "program.json"), str(code / "args.json")],
                                         cwd=work, env=clean_env(), capture_output=True, text=True, timeout=timeout)
-                rows.append(dict(id=case["id"], output=dict(outcome="ok" if result.returncode == 0 else "error",
-                                                          files=snapshot(work)), error=None,
+                rows.append(dict(id=case["id"], output=dict(outcome=b2_outcome(result.returncode), files=snapshot(work)), error=None,
                                  diagnostic=result.stderr[-12000:] if result.returncode else ""))
             except (subprocess.TimeoutExpired, UnicodeError, ValueError) as error:
                 rows.append(dict(id=case["id"], output=None, error=type(error).__name__))

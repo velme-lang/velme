@@ -1,63 +1,63 @@
 {"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-001"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-002"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-003"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{}"}, "id": "price_alert-004"}
-{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "[]"}, "id": "price_alert-005"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "null"}, "id": "price_alert-006"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-002"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-003"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 201, "body": "{}"}, "id": "price_alert-004"}
+{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 204, "body": "[]"}, "id": "price_alert-005"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 301, "body": "null"}, "id": "price_alert-006"}
 {"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\"}"}, "id": "price_alert-007"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": 1, \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-008"}
-{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "<html>not JSON</html>"}, "id": "price_alert-009"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": false, \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-010"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": 3, \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-011"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": [], \"ignored\": true}"}, "id": "price_alert-012"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": 1, \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-008"}
+{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "<html>not JSON</html>"}, "id": "price_alert-009"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 201, "body": "{\"base\": \"EUR\", \"date\": false, \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-010"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 204, "body": "{\"base\": \"EUR\", \"date\": 3, \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-011"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 301, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": [], \"ignored\": true}"}, "id": "price_alert-012"}
 {"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {}, \"ignored\": true}"}, "id": "price_alert-013"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": \"1.05\"}, \"ignored\": true}"}, "id": "price_alert-014"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": true}, \"ignored\": true}"}, "id": "price_alert-015"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": null}, \"ignored\": true}"}, "id": "price_alert-016"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": \"1.05\"}, \"ignored\": true}"}, "id": "price_alert-014"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": true}, \"ignored\": true}"}, "id": "price_alert-015"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 201, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": null}, \"ignored\": true}"}, "id": "price_alert-016"}
 {"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": null, "id": "price_alert-017"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-018"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 301, "body": "{\"base\": \"EUR\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-018"}
 {"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"ignored\": true}"}, "id": "price_alert-019"}
 {"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "<html>not JSON</html>"}, "id": "price_alert-020"}
-{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-021"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-022"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{}"}, "id": "price_alert-023"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "[]"}, "id": "price_alert-024"}
-{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "null"}, "id": "price_alert-025"}
+{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-021"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 201, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-022"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 204, "body": "{}"}, "id": "price_alert-023"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 301, "body": "[]"}, "id": "price_alert-024"}
+{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "null"}, "id": "price_alert-025"}
 {"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\"}"}, "id": "price_alert-026"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": 1, \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-027"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": null, \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-028"}
-{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"date\": false, \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-029"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"date\": 3, \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-030"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "<html>not JSON</html>"}, "id": "price_alert-031"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": 1, \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-027"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 201, "body": "{\"base\": null, \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-028"}
+{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 204, "body": "{\"base\": \"EUR\", \"date\": false, \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-029"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 301, "body": "{\"base\": \"EUR\", \"date\": 3, \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-030"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "<html>not JSON</html>"}, "id": "price_alert-031"}
 {"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {}, \"ignored\": true}"}, "id": "price_alert-032"}
-{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": \"1.05\"}, \"ignored\": true}"}, "id": "price_alert-033"}
+{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": \"1.05\"}, \"ignored\": true}"}, "id": "price_alert-033"}
 {"files": {}, "args": {"threshold": "1.06"}, "http": null, "id": "price_alert-034"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": null}, \"ignored\": true}"}, "id": "price_alert-035"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-036"}
-{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-037"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 204, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": null}, \"ignored\": true}"}, "id": "price_alert-035"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 301, "body": "{\"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-036"}
+{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-037"}
 {"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"ignored\": true}"}, "id": "price_alert-038"}
 {"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-039"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-040"}
-{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-041"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "<html>not JSON</html>"}, "id": "price_alert-042"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "[]"}, "id": "price_alert-043"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "null"}, "id": "price_alert-044"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 201, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-040"}
+{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 204, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-041"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 301, "body": "<html>not JSON</html>"}, "id": "price_alert-042"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "[]"}, "id": "price_alert-043"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "null"}, "id": "price_alert-044"}
 {"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\"}"}, "id": "price_alert-045"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": 1, \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-046"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": null, \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-047"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": false, \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-048"}
-{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": 3, \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-049"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": [], \"ignored\": true}"}, "id": "price_alert-050"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 201, "body": "{\"base\": 1, \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-046"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 204, "body": "{\"base\": null, \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-047"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 301, "body": "{\"base\": \"EUR\", \"date\": false, \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-048"}
+{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": 3, \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-049"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": [], \"ignored\": true}"}, "id": "price_alert-050"}
 {"files": {}, "args": {"threshold": "1.06"}, "http": null, "id": "price_alert-051"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": \"1.05\"}, \"ignored\": true}"}, "id": "price_alert-052"}
-{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "<html>not JSON</html>"}, "id": "price_alert-053"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": null}, \"ignored\": true}"}, "id": "price_alert-054"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-055"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-056"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 201, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": \"1.05\"}, \"ignored\": true}"}, "id": "price_alert-052"}
+{"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 204, "body": "<html>not JSON</html>"}, "id": "price_alert-053"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 301, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": null}, \"ignored\": true}"}, "id": "price_alert-054"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 200, "body": "{\"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-055"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 404, "body": "{\"base\": \"EUR\", \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-056"}
 {"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "1.06"}, "http": {"status": 500, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"ignored\": true}"}, "id": "price_alert-057"}
 {"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 201, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0599}, \"ignored\": true}"}, "id": "price_alert-058"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 201, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-059"}
-{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 201, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-060"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 204, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.06}, \"ignored\": true}"}, "id": "price_alert-059"}
+{"files": {}, "args": {"threshold": "1.06"}, "http": {"status": 301, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0601}, \"ignored\": true}"}, "id": "price_alert-060"}
 {"files": {"out/alert.txt": "old output\n"}, "args": {"threshold": "-0.32"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": -0.3192}, \"ignored\": true}"}, "id": "price_alert-061"}
 {"files": {}, "args": {"threshold": "-0.68"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": -0.6802}, \"ignored\": true}"}, "id": "price_alert-062"}
 {"files": {}, "args": {"threshold": "-0.4"}, "http": {"status": 200, "body": "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": -0.3995}, \"ignored\": true}"}, "id": "price_alert-063"}
