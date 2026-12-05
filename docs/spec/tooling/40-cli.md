@@ -89,8 +89,8 @@ spelling suggestion.
 ### 2.2 Recording and replay (0.3, D-179)
 
 **R-CLI-32** `velme run|trace --record RUN.json` writes `velme-run/1` as specified by `runtime/30` R-RUN-37–38. Before the run, `VL0902` refuses a path resolving to `velme.toml`, `velme.lock`, the source file or under `.velme`. The record is written after commit, atomically, with mode `0600` on Unix. A failed write reports `VL0901` after results and keeps the run's nonzero exit, else exits 64. On success stderr says `Recorded RUN.json`, even under `-q`.
-**R-CLI-33** `velme run|trace --replay RUN.json` re-executes using recorded results and limits, without I/O or writes. Validation, divergence and stopped, timeout and commit outcomes follow R-RUN-38.
-**R-CLI-34** `--replay RUN.json --live` repeats non-full successful reads and fetches, with approval and the same effective approval config, and compares their result digests. Failure and full events are not repeated; mismatch ordering and offline refusal follow R-RUN-38. A key the recorded approval document lacks (a record from another release) compares at the replaying release's default, and a difference that remains names the recorded Velme version in the `VL0904` note.
+**R-CLI-33** `velme run|trace --replay RUN.json` re-executes using recorded results and limits, without effect I/O or writes; it needs no current effect grant or approval. The entry goal defaults to the recorded goal; an explicit different `--goal` is `VL0904` naming the recorded goal. Validation, divergence and stopped, timeout and commit outcomes follow R-RUN-38.
+**R-CLI-34** `--replay RUN.json --live` repeats only digest-payload successful reads and fetches, with approval and the same effective approval config, and compares their result digests. Failure and full events are not repeated; mismatch ordering and offline refusal follow R-RUN-38. A key the recorded approval document lacks (a record from another release) compares at the replaying release's default, and a difference that remains names the recorded Velme version in the `VL0904` note.
 
 ## 3. Inputs, outputs and learner-facing output
 

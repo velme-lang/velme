@@ -18,6 +18,7 @@ mod locked;
 mod plan;
 mod record;
 mod registry;
+mod replay;
 mod sched;
 mod scope;
 mod store;
@@ -43,6 +44,7 @@ pub use lock::{Entry, LOCK_FILE, LOCK_VERSION, Lock, LockError, MAX_LOCK_BYTES};
 pub use locked::{Cause, EntryError, LockedGoal, RecordChange, Versioned, load};
 pub use record::{RUN_FORMAT, RecordMeta, execution_id_of, record_text, write_record};
 pub use registry::Registry;
+pub use replay::{Replay, RunRecord};
 pub use sched::{
     CallRun, CallStatus, CheckRun, Failed, GateRun, GoalRun, NotTaken, Options, Timing, run_goal, run_goal_peak,
     run_goal_unchecked,

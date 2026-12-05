@@ -1,0 +1,6 @@
+---
+source: crates/velme-cli/tests/cli.rs
+expression: human.stderr
+---
+Error: This record can't be replayed: the format or schema doesn't match velme-run/1.  [VL0904]
+───╯

@@ -93,6 +93,10 @@ pub struct Cli {
     pub seed: Option<u64>,
     /// Where to write the run's `velme-run/1` record (`--record RUN.json`, `run`/`trace` only; R-CLI-32).
     pub record: Option<String>,
+    /// A recorded run to replay (R-CLI-33).
+    pub replay: Option<String>,
+    /// Repeat only digest-payload reads and fetches (R-CLI-34).
+    pub live: bool,
     pub yes: bool,
     pub build: bool,
     pub jobs: Option<usize>,
@@ -210,6 +214,8 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         allow_effects: false,
         seed: None,
         record: None,
+        replay: None,
+        live: false,
         yes: false,
         build: false,
         jobs: None,
@@ -310,19 +316,28 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
                     )
                 })?);
             }
-            "--record" => {
+            "--record" | "--replay" => {
                 only(
                     arg,
                     matches!(cmd, Cmd::Run | Cmd::Trace),
                     "only `velme run` and `velme trace` take it",
                     &file,
                 )?;
-                once(arg, cli.record.is_some(), &file)?;
+                let slot = if arg == "--record" {
+                    &mut cli.record
+                } else {
+                    &mut cli.replay
+                };
+                once(arg, slot.is_some(), &file)?;
                 let v = value(arg, &file)?;
                 if v.is_empty() {
                     return Err(fail(&file, expected(arg, "a file path", "nothing")));
                 }
-                cli.record = Some(v);
+                *slot = Some(v);
+            }
+            "--live" => {
+                only(arg, matches!(cmd, Cmd::Run | Cmd::Trace), &run_only, &file)?;
+                cli.live = true;
             }
             "--yes" => {
                 only(arg, cmd == Cmd::Allow, "only `velme allow` takes it", &file)?;
@@ -411,12 +426,38 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
             None if cmd == Cmd::Allow => String::new(),
             None => return Err(bad(None, expected("FILE", "a source file", "nothing"))),
         };
-        if cmd != Cmd::Check && cmd != Cmd::Build && cmd != Cmd::Test && cmd != Cmd::Allow && cli.goal.is_none() {
+        if cmd != Cmd::Check
+            && cmd != Cmd::Build
+            && cmd != Cmd::Test
+            && cmd != Cmd::Allow
+            && cli.goal.is_none()
+            && cli.replay.is_none()
+        {
             return Err(bad(Some(&file), expected("--goal", "the name of a goal", "nothing")));
         }
         cli.file = file;
     }
     let file = cmd.takes_file().then(|| cli.file.clone());
+    if cli.live && cli.replay.is_none() {
+        return Err(bad(file.as_deref(), misuse("--live", "it needs `--replay`")));
+    }
+    if cli.replay.is_some() {
+        for (flag, present) in [
+            ("--seed", cli.seed.is_some()),
+            ("--record", cli.record.is_some()),
+            ("--input", cli.input.is_some()),
+            ("--arg", !cli.args.is_empty()),
+            ("--build", cli.build),
+            ("--allow-effects", cli.allow_effects && !cli.live),
+        ] {
+            if present {
+                return Err(bad(
+                    file.as_deref(),
+                    misuse(flag, "it can't be combined with `--replay`"),
+                ));
+            }
+        }
+    }
     if cli.build && cli.locked {
         return Err(bad(
             file.as_deref(),

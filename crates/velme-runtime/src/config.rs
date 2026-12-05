@@ -699,7 +699,6 @@ pub(crate) fn effect_limit_help(key: &str) -> Option<String> {
     ))
 }
 
-#[cfg(feature = "fetch")]
 pub(crate) fn fetch_wait_ceiling() -> String {
     effect_unit(FETCH_MAX_WAIT_CEILING, "time")
 }
