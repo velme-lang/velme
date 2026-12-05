@@ -32,6 +32,35 @@ goal Summary(player: Player) -> Text:
         - result != \"\"
 ";
 
+/// One rejected notation body per hint-selection branch of P6 (D-210, D-211): the golden covers the selection
+/// logic, not only the hint texts, so an edit to a branch changes a render digest and asks for a bump (P6 gate F1).
+const NOTATION_PROBES: [(&str, &str); 15] = [
+    (
+        "notation-def-list",
+        "def f(items: List<Number>) -> Number:\n    return 0\nreturn f(player)",
+    ),
+    ("notation-record-colon", "return Player(name: \"a\", score: 1)"),
+    (
+        "notation-function-colon",
+        "def f(n: Number) -> Number:\n    return n\nreturn f(n: 1)",
+    ),
+    ("notation-builtin-colon", "return floor(n: 1)"),
+    ("notation-binding", "a = 1\na = 2\nreturn a"),
+    ("notation-input-binding", "player = 1\nreturn player"),
+    (
+        "notation-long-binding",
+        "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghij = 1\nabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij = 2\nreturn 0",
+    ),
+    ("notation-next-no-if", "return next((y for y in parts), None)"),
+    ("notation-next-shape", "return next((x for x in xs if c))"),
+    ("notation-sum-shape", "return sum(x for x in xs, 0)"),
+    ("notation-reduce-shape", "return reduce(lambda acc, x: acc + x, xs)"),
+    ("notation-literal-newline", "x = 1\\nreturn x"),
+    ("notation-literal-newline-appended", "return $ + \"\\n\""),
+    ("notation-generic-character", "x = 1\nreturn \\x"),
+    ("notation-real-break-escape", "x = \"a\\n\"\nreturn $"),
+];
+
 fn attempts(format: ReplyFormat) -> Vec<AttemptFeedback> {
     let body = match format {
         ReplyFormat::IrJson => json!({"body": {"kind": "input", "name": "missing"}}),
@@ -165,6 +194,10 @@ fn renders() -> (Value, Value) {
                                 "notation-rejection",
                                 Rejection::notation("{}", text, &rejected).feedback(),
                             ));
+                            for (case, text) in NOTATION_PROBES {
+                                let rejected = crate::notation::lower(text, &request, &ir).expect_err(case);
+                                feedback.push((case, Rejection::notation("{}", text, &rejected).feedback()));
+                            }
                         }
                         for (case, attempt) in feedback {
                             request.attempts = vec![attempt];
@@ -196,7 +229,11 @@ fn renders() -> (Value, Value) {
             }
             assert_eq!(
                 bodies.len(),
-                if format == ReplyFormat::Notation { 32 } else { 30 },
+                if format == ReplyFormat::Notation {
+                    32 + 2 * NOTATION_PROBES.len()
+                } else {
+                    30
+                },
                 "every probe must render"
             );
             versions.insert(

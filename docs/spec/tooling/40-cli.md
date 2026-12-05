@@ -280,7 +280,7 @@ language = "velme/0.3"          # default when the file has no header (language/
 provider = "anthropic"          # anthropic | ollama | external | replay (`scripted` is flag-only, D-111)
 model = "…"                     # required for anthropic and ollama; no built-in default constant
 max_retries = 3                 # 0..=3 (compiler/22 R-SYNTH-11); external defaults to 0 (R-SYNTH-30)
-timeout_secs = 180              # per provider request; default 180 for anthropic, 60 for ollama (D-210)
+# timeout_secs = 360            # per provider request; the default is per provider: 360 for anthropic, 60 for ollama (D-210, D-212)
 max_output_tokens = 16000       # LLM providers only; the default is 16000 for anthropic and 2048 for ollama (D-110, D-210)
 max_calls_per_build = 50        # hard stop across the whole build (compiler/22 R-SYNTH-21)
 replay_dir = "tests/fixtures/synth"   # replay provider only; relative, inside the project root (R-CLI-18)
@@ -335,6 +335,8 @@ max_calls_per_build = 20        # ceiling; a project's own value is clamped down
 max_retries = 1                 # ceiling
 max_output_tokens = 4096        # ceiling
 ```
+
+`timeout_secs` is the whole request, and the replies are not streamed: it should exceed `max_output_tokens` ÷ the model's output rate, or the timeout (a terminal `VL0404`) ends a runaway before the token limit can (D-212).
 
 `external_ca_file` that is unreadable, or holds no PEM certificate, is `VL0901`; it does not apply to `ollama` or
 `anthropic`.

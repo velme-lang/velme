@@ -165,10 +165,15 @@ pub fn synth_options(name: &str, project: &Project, settings: &Settings) -> (Syn
         ));
         options.max_retries = ceiling;
     }
-    if let Some(ceiling) = user.max_output_tokens {
+    // The default is the provider's own: a replay's is the recorded one. `external` and `scripted` send no limit and
+    // nothing reads their `max_output_tokens` (not their `input_version` or a replay's identity), so no ceiling cuts it.
+    let provider = recorded.as_ref().map_or(name, |r| r.provider.as_str());
+    if let Some(ceiling) = user.max_output_tokens
+        && !matches!(provider, "external" | "scripted")
+    {
         let asked = options
             .max_output_tokens
-            .unwrap_or_else(|| default_max_output_tokens(name));
+            .unwrap_or_else(|| default_max_output_tokens(provider));
         if asked > ceiling {
             let by = asked_by(options.max_output_tokens.is_some());
             cut.push(format!(
@@ -525,6 +530,45 @@ mod output_limit_tests {
 }
 
 #[cfg(test)]
+mod ceiling_notice_tests {
+    use super::*;
+
+    /// P6 gate F7: the ceiling notice and cut follow the provider that sends the limit: the recorded one for a replay,
+    /// and none for `external` and `scripted`, which send no limit.
+    #[test]
+    fn p6_gate_f7_ceiling_notice_follows_the_provider_that_sends_the_limit() {
+        let dir = std::env::temp_dir().join(format!("velme-f7-notice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let project = Project {
+            root: dir.clone(),
+            file: "game.velme".to_owned(),
+        };
+        let mut settings = Settings::default();
+        settings.user.max_output_tokens = Some(4_000);
+        let replays = dir.join(replay_dir(&settings));
+        std::fs::create_dir_all(&replays).expect("replay dir");
+        for provider in ["external", "scripted", "ollama", "anthropic"] {
+            let (options, notices) = synth_options(provider, &project, &settings);
+            let cut = provider == "anthropic";
+            assert_eq!(options.max_output_tokens, cut.then_some(4_000), "{provider}");
+            assert_eq!(notices.len(), usize::from(cut), "{provider}");
+        }
+        // Replays: the recorded provider's default decides (recordings written by `replay.json`).
+        for (recorded, cut) in [("ollama", false), ("external", false), ("anthropic", true)] {
+            std::fs::write(
+                replays.join(velme_synth::IDENTITY_FILE),
+                format!(r#"{{"provider":"{recorded}","model_version":"m","input_version":"v"}}"#),
+            )
+            .expect("identity");
+            let (options, notices) = synth_options("replay", &project, &settings);
+            assert_eq!(options.max_output_tokens, cut.then_some(4_000), "replay of {recorded}");
+            assert_eq!(notices.len(), usize::from(cut), "replay of {recorded}");
+        }
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+}
+
+#[cfg(test)]
 mod timeout_tests {
     use super::*;
 
@@ -534,7 +578,7 @@ mod timeout_tests {
             root: std::path::PathBuf::new(),
             file: "game.velme".to_owned(),
         };
-        for (provider, default) in [("anthropic", 180), ("ollama", 60)] {
+        for (provider, default) in [("anthropic", 360), ("ollama", 60)] {
             for configured in [None, Some(7)] {
                 let mut settings = Settings::default();
                 settings.project.timeout_secs = configured;

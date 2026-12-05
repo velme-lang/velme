@@ -1228,25 +1228,58 @@ fn ac_synth_93_literal_backslash_n_hint_live_gate() {
 
 #[test]
 fn ac_synth_93_double_escaped_body_hint_p6q3_rerun_live_gate() {
+    for (text, alone) in [
+        // The first rejected character is the `\` of the `\n` after the header's colon: the literal-`\n` hint alone.
+        (
+            r#"def clean(t: Text) -> Text:\n    return split(t, \"x\")\nreturn clean(line)"#,
+            true,
+        ),
+        (r#"parts = split(line, \"x\")\nreturn parts"#, false),
+        (r#"return \"x\n\""#, false),
+    ] {
+        let hint = if alone {
+            "the body holds literal `\\n` sequences; send real line breaks in the JSON string.".to_owned()
+        } else {
+            literal_newline_appended()
+        };
+        assert_retry_hint(text, "notation-1", &hint);
+        let rejected = lowered(text, "N").expect_err(text);
+        let start = text.find('\\').expect("bad character");
+        assert_eq!(rejected.span.start, start, "{text}");
+        assert_eq!(rejected.span.end, start + 1, "{text}");
+    }
+}
+
+const GENERIC_CHARACTER_HINT: &str = "names are ASCII letters, digits and `_`; indent with spaces; no Markdown fences";
+
+fn literal_newline_appended() -> String {
+    format!(
+        "{GENERIC_CHARACTER_HINT}; or, if the body holds literal `\\n` sequences, send real line breaks in the JSON string."
+    )
+}
+
+/// P6 gate F3: with no real line break and a `\n` somewhere, a rejected character that does not itself start `\n`
+/// (a `$`, a tab, a control character beside a legitimate Text escape) keeps its own generic hint and gains the
+/// literal-`\n` one, since the `\n` may be a valid escape.
+#[test]
+fn p6_gate_f3_literal_newline_hint_is_appended_to_the_generic_one() {
     for text in [
-        r#"def clean(t: Text) -> Text:\n    return split(t, \"x\")\nreturn clean(line)"#,
-        r#"parts = split(line, \"x\")\nreturn parts"#,
-        r#"return \"x\n\""#,
         r#"return $ + "\n""#,
         "\treturn \"\\n\"",
         "#\t\\n",
         "return \"\t\\n\"",
+        "return concat(\"a\\n\", text)$",
     ] {
-        assert_retry_hint(
-            text,
-            "notation-1",
-            "the body holds literal `\\n` sequences; send real line breaks in the JSON string.",
-        );
-        let rejected = lowered(text, "N").expect_err(text);
-        let start = text.find(['\\', '$', '\t']).expect("bad character");
-        assert_eq!(rejected.span.start, start, "{text}");
-        assert_eq!(rejected.span.end, start + 1, "{text}");
+        assert_retry_hint(text, "notation-1", &literal_newline_appended());
     }
+    // The rejected character starting `\n` is the literal-`\n` case itself: its hint stays alone.
+    assert_retry_hint(
+        r"parts = split(text, ',')\nreturn 0",
+        "notation-1",
+        "the body holds literal `\\n` sequences; send real line breaks in the JSON string.",
+    );
+    // A real line break anywhere keeps the generic hint alone.
+    assert_retry_hint("x = 0\nreturn $ + \"\\n\"", "notation-1", GENERIC_CHARACTER_HINT);
 }
 
 #[test]
@@ -1327,4 +1360,74 @@ fn ac_synth_92_record_colon_hint_does_not_override_a_keyword_rejection() {
         rejected.hint.as_deref(),
         Some("items are found with `next(…)` and picked with comprehensions")
     );
+}
+
+const RECORD_COLON: &str = "records are `Type(field=value)`, never `Type(field: value)`. Put `=` between each field name and its value, separate fields with commas, and supply every field exactly once; do not copy the source language's record spelling.";
+const FUNCTION_POSITIONAL: &str = "a function's arguments are positional";
+const BUILTIN_POSITIONAL: &str = "a builtin's arguments are positional";
+
+/// P6 gate F4: the `NAME :` hint in a call follows the callee, one case per callee shape.
+#[test]
+fn p6_gate_f4_colon_hint_follows_the_callee() {
+    // A request type, and a capitalized name that is no `def`, read as a record.
+    for text in ["return T(from: x)", "return Bond(rate: 1)", "return Unknown(a: 1)"] {
+        assert_retry_hint(text, "notation-13", RECORD_COLON);
+    }
+    // A `def` read so far: lowercase, capitalized (it is a function, not a record), and its own name in recursion.
+    for text in [
+        "def helper(n: Number) -> Number:\n    return n\nreturn helper(n: 1)",
+        "def Helper(n: Number) -> Number:\n    return n\nreturn Helper(n: 1)",
+        "def loop(n: Number) -> Number:\n    return loop(n: n)\nreturn loop(1)",
+    ] {
+        assert_retry_hint(text, "notation-13", FUNCTION_POSITIONAL);
+    }
+    // A `def` referenced before its own `def` has been read, and a name that is nothing, are not built-ins.
+    for text in [
+        "def a(n: Number) -> Number:\n    return b(n: n)\ndef b(n: Number) -> Number:\n    return n\nreturn a(1)",
+        "return foo(n: 1)",
+        "return max(a: 1)",
+    ] {
+        assert_retry_hint(text, "notation-13", FUNCTION_POSITIONAL);
+    }
+    // A built-in or call form of the notation.
+    for text in [
+        "return floor(x: 1)",
+        "return len(x: xs)",
+        "return unwrap_or(x: opt)",
+        "return sum(x: xs)",
+        "return next(x: xs)",
+        "return all(x: xs)",
+        "return reduce(f: xs)",
+    ] {
+        assert_retry_hint(text, "notation-13", BUILTIN_POSITIONAL);
+    }
+    // `sorted` names its `key` and `reverse`: the rule's own hint, none.
+    let rejected = lowered("return sorted(xs, key: lambda v: v)", "N").expect_err("sorted");
+    assert_eq!(rejected.rule.id(), "notation-13");
+    assert_eq!(rejected.hint, None);
+    // A `def` shadowing a built-in's name is the `def`.
+    assert_retry_hint(
+        "def floor(n: Number) -> Number:\n    return n\nreturn floor(n: 1)",
+        "notation-13",
+        FUNCTION_POSITIONAL,
+    );
+}
+
+/// P6 gate F9: the `next` first-item spelling the hint gives builds and runs: the first item, `None` for `[]`.
+#[test]
+fn p6_gate_f9_hinted_next_first_item_spelling_builds_and_runs() {
+    use velme_builtins::{Number, Value};
+    let (outcome, _, _) = run(
+        "Found",
+        vec![json!({"body": "return next((x for x in xs if True), None)"})],
+    );
+    let Outcome::Built(built) = outcome else {
+        panic!("not built: {outcome:?}");
+    };
+    let list = |items: &[i64]| Value::list(items.iter().map(|n| Value::from(Number::from(*n))).collect());
+    let limits = velme_builtins::execution::Limits::SYSTEM;
+    let (first, _) = velme_test_support::interpret(&built.ir, vec![list(&[7, 8])], limits).expect("run");
+    assert_eq!(first, Value::from(Number::from(7_i64)));
+    let (none, _) = velme_test_support::interpret(&built.ir, vec![list(&[])], limits).expect("run");
+    assert_eq!(none, Value::Nothing);
 }
