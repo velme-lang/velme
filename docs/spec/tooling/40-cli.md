@@ -336,6 +336,8 @@ max_retries = 1                 # ceiling
 max_output_tokens = 4096        # ceiling
 ```
 
+A user `max_output_tokens` ceiling that lowers a project's value changes the resolved request, so it re-keys `synthesis_key` (a store miss once); locks use `contract_key` and are unaffected.
+
 `timeout_secs` is the whole request, and the replies are not streamed: it should exceed `max_output_tokens` ÷ the model's output rate, or the timeout (a terminal `VL0404`) ends a runaway before the token limit can (D-212).
 
 `external_ca_file` that is unreadable, or holds no PEM certificate, is `VL0901`; it does not apply to `ollama` or
