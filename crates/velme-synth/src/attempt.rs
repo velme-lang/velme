@@ -86,11 +86,152 @@ pub struct Rejection {
     pub effect: Option<&'static str>,
 }
 
+// Fixed synthesis-owned feedback values (D-209); learner-only wording is kept out.
+const REPLY_CLAUSE: &str = "the reply {}";
+const NOT_USABLE: &str = "the reply was not a usable reply";
+const REPLY_PROBLEM: &str = "Velme got no goal body or question: {}.";
+const DUPLICATE_KEY: &str = "this key appears twice";
+const RESERVED_KEY: &str = "this key is reserved";
+const TOO_DEEP: &str = "it nests deeper than {} levels";
+const INVALID_SHAPE: &str = "The generated program wasn't in the right shape.";
+const DETAIL_HINT: &str = "{}; {}";
+const IR_NODE: &str = "`{}` node";
+const IR_NONE: &str = "none";
+const IR_INPUTS: &str = "the goal's inputs, each read with an {}, are: {}";
+const IR_LOCALS: &str = ", and the call results, each read with a {}, are: {}";
+const IR_DOTTED: &str = "a name is never dotted: read a field with a {} over the {}; {}{}";
+const IR_LOCAL: &str = "{}{}; a {} reads only a call result or a lambda's parameter";
+const RECORD_FIELDS: &str = "the fields of `{}` are: {}";
+const FIELD_TYPE: &str = "{}: {}";
+const IR_OPERATOR: &str = "`{}` is an operator, not a built-in: write a {} with `op` `{}`";
+const IR_BUILTIN: &str = "a {} names only a built-in of the list: {}";
+const IR_TEXT: &str = "`add`, `sub`, `mul` and `div` are for Numbers only; join Text with the `concat` builtin";
+const NOTATION_PROBLEM: &str = "Velme couldn't read the body: it {} ({}).";
+const NOTATION_NAMES: &str = "an input or call result is read by its name, a field as `x.f`";
+const NOTATION_INPUTS: &str = "; the goal's inputs are: {}";
+const NOTATION_LOCALS: &str = "; call results: {}";
+const NOTATION_NARROW: &str = "Velme doesn't narrow after `x is None`: read it as `unwrap_or(x, d).f`";
+const NOTATION_NONE: &str = "only an optional `T?` can be `None`; test a list or Text with `len(x) == 0`";
+const NOTATION_TEXT: &str = "`+ - * /` are for Numbers only; Text is joined with `concat`";
+const NOTATION_DEFAULT: &str = "a default is `unwrap_or(x, d)`, not `x or d`";
+const NOTATION_ROUND: &str = "to cents, `round(x, 2)` is `round(x * 100) / 100`";
+const NOTATION_CALLED: &str = "that goal is already called: its result is the name `{}`";
+const NOTATION_BUILTIN: &str = "call only a builtin from the allowed list";
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+pub(crate) const COMMON_TEXTS: &[&str] = &[
+    REPLY_CLAUSE,
+    NOT_USABLE,
+    REPLY_PROBLEM,
+    DUPLICATE_KEY,
+    RESERVED_KEY,
+    TOO_DEEP,
+    INVALID_SHAPE,
+    DETAIL_HINT,
+];
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+pub(crate) const IR_HINTS: &[&str] = &[
+    IR_NODE,
+    IR_NONE,
+    IR_INPUTS,
+    IR_LOCALS,
+    IR_DOTTED,
+    IR_LOCAL,
+    RECORD_FIELDS,
+    FIELD_TYPE,
+    IR_OPERATOR,
+    IR_BUILTIN,
+    IR_TEXT,
+];
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+pub(crate) const RECORD_HINTS: &[&str] = &[RECORD_FIELDS, FIELD_TYPE];
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+pub(crate) const NOTATION_VALIDATION_HINTS: &[&str] = &[
+    NOTATION_PROBLEM,
+    NOTATION_NAMES,
+    NOTATION_INPUTS,
+    NOTATION_LOCALS,
+    NOTATION_NARROW,
+    NOTATION_NONE,
+    NOTATION_TEXT,
+    NOTATION_DEFAULT,
+    NOTATION_ROUND,
+    NOTATION_CALLED,
+    NOTATION_BUILTIN,
+];
+pub(crate) const NOTATION_BUILTIN_HINTS: &[(&str, &str)] = &[
+    ("add", "write `a + b`"),
+    ("sub", "write `a - b`"),
+    ("mul", "write `a * b`"),
+    ("div", "write `a / b`"),
+    ("eq", "write `a == b`"),
+    ("ne", "write `a != b`"),
+    ("lt", "write `a < b`"),
+    ("le", "write `a <= b`"),
+    ("gt", "write `a > b`"),
+    ("ge", "write `a >= b`"),
+    ("and", "write `a and b`"),
+    ("or", "write `a or b`"),
+    ("not", "write `not a`"),
+    ("neg", "write `-a`"),
+    (
+        "is_empty",
+        "write `x is None` for an optional and `len(x) == 0` for a list or Text",
+    ),
+];
+
+/// Substitute only template slots, never placeholders within an inserted value.
+pub(crate) fn fill_text(template: &str, values: &[&str]) -> String {
+    debug_assert_eq!(template.matches("{}").count(), values.len());
+    let mut parts = template.split("{}");
+    let mut rendered = parts.next().unwrap_or_default().to_owned();
+    for (value, part) in values.iter().zip(parts) {
+        rendered.push_str(value);
+        rendered.push_str(part);
+    }
+    rendered
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum NotAReply {
+    NotJson,
+    Refused,
+    BodyAndQuestion,
+    BadQuestion,
+    NoBody,
+    BodyNotString,
+    BadNumber,
+}
+
+impl NotAReply {
+    #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+    pub(crate) const ALL: [Self; 7] = [
+        Self::NotJson,
+        Self::Refused,
+        Self::BodyAndQuestion,
+        Self::BadQuestion,
+        Self::NoBody,
+        Self::BodyNotString,
+        Self::BadNumber,
+    ];
+
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Self::NotJson => "wasn't JSON",
+            Self::Refused => "was refused by the provider",
+            Self::BodyAndQuestion => "held both a body and a question",
+            Self::BadQuestion => "had a question that was empty, too long or not text",
+            Self::NoBody => "had no `body`",
+            Self::BodyNotString => "had a body that isn't a string",
+            Self::BadNumber => "holds a number Velme can't read",
+        }
+    }
+}
+
 impl Rejection {
     /// A reply that isn't a goal body or a question, or no reply at all: `VL0401` in Velme's own wording (R-SYNTH-10).
     /// `log` is its synth-log cause.
-    pub(crate) fn not_a_reply(reply: &str, why: &str, log: LogCause) -> Rejection {
-        Self::reply_problem(reply, &format!("the reply {why}"), why, log)
+    pub(crate) fn not_a_reply(reply: &str, why: NotAReply, log: LogCause) -> Rejection {
+        Self::reply_problem(reply, &fill_text(REPLY_CLAUSE, &[why.words()]), why.words(), log)
     }
 
     /// A provider error that is a `Malformed` reply (R-SYNTH-07): the reason's words are the learner's line, and every
@@ -98,7 +239,7 @@ impl Rejection {
     pub(crate) fn malformed(reason: Option<MalformedReason>) -> Rejection {
         Self::reply_problem(
             "",
-            reason.map_or("the reply was not a usable reply", MalformedReason::words),
+            reason.map_or(NOT_USABLE, MalformedReason::words),
             "malformed",
             LogCause::Malformed(reason),
         )
@@ -107,7 +248,7 @@ impl Rejection {
     /// `clause` is a whole sentence part with its own subject ("the reply …", "the response …"): a response-level fault
     /// is not a fault of the reply.
     fn reply_problem(reply: &str, clause: &str, cause: &str, log: LogCause) -> Rejection {
-        let message = format!("Velme got no goal body or question: {clause}.");
+        let message = fill_text(REPLY_PROBLEM, &[clause]);
         Rejection {
             cause: Cause {
                 code: Code::IRSchemaInvalid,
@@ -134,10 +275,12 @@ impl Rejection {
     /// deep): the validator's `schema-1`, at the reply's own JSON path, which is under `/body` (R-SYNTH-10, D-103).
     pub(crate) fn unparsable(reply: &str, error: &ParseError) -> Rejection {
         let (pointer, detail) = match error {
-            ParseError::DuplicateKey { pointer } => (pointer.clone(), "this key appears twice".to_owned()),
-            ParseError::ReservedKey { pointer } => (pointer.clone(), "this key is reserved".to_owned()),
-            ParseError::TooDeep { pointer, limit } => (pointer.clone(), format!("it nests deeper than {limit} levels")),
-            ParseError::Json(_) => return Rejection::not_a_reply(reply, "wasn't JSON", LogCause::Reply("not-json")),
+            ParseError::DuplicateKey { pointer } => (pointer.clone(), DUPLICATE_KEY.to_owned()),
+            ParseError::ReservedKey { pointer } => (pointer.clone(), RESERVED_KEY.to_owned()),
+            ParseError::TooDeep { pointer, limit } => (pointer.clone(), fill_text(TOO_DEEP, &[&limit.to_string()])),
+            ParseError::Json(_) => {
+                return Rejection::not_a_reply(reply, NotAReply::NotJson, LogCause::Reply("not-json"));
+            }
         };
         let code = Code::IRSchemaInvalid;
         let shown = safe_path(&pointer);
@@ -160,7 +303,7 @@ impl Rejection {
             reply: reply.to_owned(),
             diagnostics: vec![AttemptDiagnostic {
                 code: code.as_str().to_owned(),
-                message: "The generated program wasn't in the right shape.".to_owned(),
+                message: INVALID_SHAPE.to_owned(),
                 path: Some(pointer),
                 detail: Some(detail),
                 at: None,
@@ -186,7 +329,7 @@ impl Rejection {
                 {
                     said.push(hint.clone());
                     sent.detail = Some(match sent.detail.take() {
-                        Some(detail) => format!("{detail}; {hint}"),
+                        Some(detail) => fill_text(DETAIL_HINT, &[&detail, &hint]),
                         None => hint,
                     });
                 }
@@ -249,7 +392,7 @@ impl Rejection {
             reply: reply.to_owned(),
             diagnostics: vec![AttemptDiagnostic {
                 code: Code::IRSchemaInvalid.as_str().to_owned(),
-                message: format!("Velme couldn't read the body: it {} ({}).", rule.words(), rule.id()),
+                message: fill_text(NOTATION_PROBLEM, &[rule.words(), rule.id()]),
                 detail: rejected.hint.clone(),
                 path: None,
                 at: Some(AttemptPlace {
@@ -285,7 +428,7 @@ impl Rejection {
             if let Some(hint) = hint.filter(|h| !said.contains(h)) {
                 said.push(hint.clone());
                 diagnostic.detail = Some(match diagnostic.detail.take() {
-                    Some(detail) => format!("{detail}; {hint}"),
+                    Some(detail) => fill_text(DETAIL_HINT, &[&detail, &hint]),
                     None => hint,
                 });
             }
@@ -402,29 +545,21 @@ fn rule_words(rule: &str) -> &'static str {
 /// alone, and which node reads it, named as the reply is asked to spell it. The finding's `subject` only chooses the
 /// words; nothing of the candidate's own text is repeated.
 fn hint(found: &Invalid, request: &SynthRequest) -> Option<String> {
-    let node = |kind: &str| format!("`{kind}` node");
+    let node = |kind: &str| fill_text(IR_NODE, &[kind]);
     let list = |items: Vec<String>| {
         if items.is_empty() {
-            "none".to_owned()
+            IR_NONE.to_owned()
         } else {
             items.join(", ")
         }
     };
     let (input_names, local_names) = typed_names(request);
-    let inputs = format!(
-        "the goal's inputs, each read with an {}, are: {}",
-        node("input"),
-        list(input_names)
-    );
+    let inputs = fill_text(IR_INPUTS, &[&node("input"), &list(input_names)]);
     // A composite's call bindings are names too (`compiler/22` R-SYNTH-49).
     let locals = if request.locals.is_empty() {
         String::new()
     } else {
-        format!(
-            ", and the call results, each read with a {}, are: {}",
-            node("local"),
-            list(local_names)
-        )
+        fill_text(IR_LOCALS, &[&node("local"), &list(local_names)])
     };
     match (found.rule, &found.subject) {
         ("names-7", Subject::Name(_)) => Some(format!("{inputs}{locals}")),
@@ -435,55 +570,44 @@ fn hint(found: &Invalid, request: &SynthRequest) -> Option<String> {
             } else {
                 "input"
             };
-            Some(format!(
-                "a name is never dotted: read a field with a {} over the {}; {inputs}{locals}",
-                node("field"),
-                node(base)
-            ))
+            Some(fill_text(IR_DOTTED, &[&node("field"), &node(base), &inputs, &locals]))
         }
-        ("names-8", Subject::Name(_)) => Some(format!(
-            "{inputs}{locals}; a {} reads only a call result or a lambda's parameter",
-            node("local")
-        )),
+        ("names-8", Subject::Name(_)) => Some(fill_text(IR_LOCAL, &[&inputs, &locals, &node("local")])),
         ("names-9" | "names-10", Subject::Record(name)) => {
             let record = request.types.iter().find(|r| &r.name == name)?;
             let fields = record
                 .fields
                 .iter()
-                .map(|f| format!("{}: {}", f.name, type_name(&f.ty)));
-            Some(format!("the fields of `{name}` are: {}", list(fields.collect())))
+                .map(|f| fill_text(FIELD_TYPE, &[&f.name, &type_name(&f.ty)]));
+            Some(fill_text(RECORD_FIELDS, &[name, &list(fields.collect())]))
         }
         ("names-11", Subject::Builtin(name)) => {
             let (binary, unary) = crate::schema::operators();
             if binary.contains(name) {
-                Some(format!(
-                    "`{name}` is an operator, not a built-in: write a {} with `op` `{name}`",
-                    node("binary")
-                ))
+                Some(fill_text(IR_OPERATOR, &[name, &node("binary"), name]))
             } else if unary.contains(name) {
-                Some(format!(
-                    "`{name}` is an operator, not a built-in: write a {} with `op` `{name}`",
-                    node("unary")
-                ))
+                Some(fill_text(IR_OPERATOR, &[name, &node("unary"), name]))
             } else {
-                Some(format!(
-                    "a {} names only a built-in of the list: {}",
-                    node("builtin"),
-                    list(
-                        request
-                            .builtins
-                            .iter()
-                            // A collection primitive is a node of its own, which a `builtin` node can't call (types-25).
-                            .filter(|b| velme_builtins::Builtin::find(&b.name).is_some_and(|c| c.function.is_some()))
-                            .map(|b| b.name.clone())
-                            .collect()
-                    )
+                Some(fill_text(
+                    IR_BUILTIN,
+                    &[
+                        &node("builtin"),
+                        &list(
+                            request
+                                .builtins
+                                .iter()
+                                // A collection primitive is a node of its own, which a `builtin` node can't call (types-25).
+                                .filter(|b| {
+                                    velme_builtins::Builtin::find(&b.name).is_some_and(|c| c.function.is_some())
+                                })
+                                .map(|b| b.name.clone())
+                                .collect(),
+                        ),
+                    ],
                 ))
             }
         }
-        ("types-15", Subject::TextArithmetic) => {
-            Some("`add`, `sub`, `mul` and `div` are for Numbers only; join Text with the `concat` builtin".to_owned())
-        }
+        ("types-15", Subject::TextArithmetic) => Some(IR_TEXT.to_owned()),
         _ => None,
     }
 }
@@ -494,12 +618,12 @@ fn typed_names(request: &SynthRequest) -> (Vec<String>, Vec<String>) {
         .signature
         .params
         .iter()
-        .map(|p| format!("{}: {}", p.name, type_name(&p.ty)))
+        .map(|p| fill_text(FIELD_TYPE, &[&p.name, &type_name(&p.ty)]))
         .collect();
     let locals = request
         .locals
         .iter()
-        .map(|l| format!("{}: {}", l.name, type_name(&l.ty)))
+        .map(|l| fill_text(FIELD_TYPE, &[&l.name, &type_name(&l.ty)]))
         .collect();
     (inputs, locals)
 }
@@ -507,60 +631,41 @@ fn typed_names(request: &SynthRequest) -> (Vec<String>, Vec<String>) {
 fn notation_hint(found: &Invalid, request: &SynthRequest, spans: &crate::notation::Spans) -> Option<String> {
     use crate::notation::Form;
     let form = spans.entry(&found.path).map(|(_, form)| form);
-    let text = match (found.rule, &found.subject, form) {
+    let hint = match (found.rule, &found.subject, form) {
         ("names-7" | "names-8", _, _) => {
             let (inputs, locals) = typed_names(request);
             let (inputs, locals) = (inputs.join(", "), locals.join(", "));
             // An empty list is left out, as R-SYNTH-49's own hint leaves it.
-            let mut text = "an input or call result is read by its name, a field as `x.f`".to_owned();
+            let mut hint = NOTATION_NAMES.to_owned();
             if !inputs.is_empty() {
-                text.push_str(&format!("; the goal's inputs are: {inputs}"));
+                hint.push_str(&fill_text(NOTATION_INPUTS, &[&inputs]));
             }
             if !locals.is_empty() {
-                text.push_str(&format!("; call results: {locals}"));
+                hint.push_str(&fill_text(NOTATION_LOCALS, &[&locals]));
             }
-            return Some(text);
+            return Some(hint);
         }
-        ("types-12", _, _) => "Velme doesn't narrow after `x is None`: read it as `unwrap_or(x, d).f`",
-        ("types-14", _, Some(Form::NoneTest)) => {
-            "only an optional `T?` can be `None`; test a list or Text with `len(x) == 0`"
-        }
-        ("types-15", Subject::TextArithmetic, _) => "`+ - * /` are for Numbers only; Text is joined with `concat`",
-        ("types-15", _, Some(Form::Or)) => "a default is `unwrap_or(x, d)`, not `x or d`",
-        ("types-26", _, Some(Form::Round(2))) => "to cents, `round(x, 2)` is `round(x * 100) / 100`",
+        ("types-12", _, _) => NOTATION_NARROW,
+        ("types-14", _, Some(Form::NoneTest)) => NOTATION_NONE,
+        ("types-15", Subject::TextArithmetic, _) => NOTATION_TEXT,
+        ("types-15", _, Some(Form::Or)) => NOTATION_DEFAULT,
+        ("types-26", _, Some(Form::Round(2))) => NOTATION_ROUND,
         ("names-11", Subject::Builtin(name), _) => {
             if let Some(binding) = request.locals.iter().find(|b| b.child.name == *name) {
-                return Some(format!(
-                    "that goal is already called: its result is the name `{}`",
-                    binding.name
-                ));
+                return Some(fill_text(NOTATION_CALLED, &[&binding.name]));
             }
             return Some(
-                match name.as_str() {
-                    "add" => "write `a + b`",
-                    "sub" => "write `a - b`",
-                    "mul" => "write `a * b`",
-                    "div" => "write `a / b`",
-                    "eq" => "write `a == b`",
-                    "ne" => "write `a != b`",
-                    "lt" => "write `a < b`",
-                    "le" => "write `a <= b`",
-                    "gt" => "write `a > b`",
-                    "ge" => "write `a >= b`",
-                    "and" => "write `a and b`",
-                    "or" => "write `a or b`",
-                    "not" => "write `not a`",
-                    "neg" => "write `-a`",
-                    "is_empty" => "write `x is None` for an optional and `len(x) == 0` for a list or Text",
-                    _ => "call only a builtin from the allowed list",
-                }
-                .to_owned(),
+                NOTATION_BUILTIN_HINTS
+                    .iter()
+                    .find(|(builtin, _)| *builtin == name)
+                    .map_or(NOTATION_BUILTIN, |(_, hint)| *hint)
+                    .to_owned(),
             );
         }
         ("names-9" | "names-10", _, _) => return hint(found, request),
         _ => return None,
     };
-    Some(text.to_owned())
+    Some(hint.to_owned())
 }
 
 /// A validator diagnostic as the next request carries it, in full: its code and message, the JSON path of its note, and

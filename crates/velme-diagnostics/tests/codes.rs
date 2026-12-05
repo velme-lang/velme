@@ -162,12 +162,18 @@ fn live(file: &Path) -> bool {
         return false;
     };
     let name = uncounted(name);
-    let module = module.rsplit("__").next().unwrap_or(module);
     let dir = file
         .parent()
         .and_then(Path::parent)
         .expect("a snapshots directory has a parent");
-    let Ok(source) = std::fs::read_to_string(dir.join(format!("{module}.rs"))) else {
+    // `crate__module__tests__name` is a `tests.rs` file or an inline `mod tests` in `module.rs`: try both.
+    let mut segments = module.rsplit("__");
+    let last = segments.next().unwrap_or(module);
+    let source = std::fs::read_to_string(dir.join(format!("{last}.rs"))).or_else(|e| match (last, segments.next()) {
+        ("tests", Some(parent)) => std::fs::read_to_string(dir.join(format!("{parent}.rs"))),
+        _ => Err(e),
+    });
+    let Ok(source) = source else {
         return false;
     };
     let named = [format!("fn {name}("), format!("fn test_{name}("), format!("\"{name}\"")]

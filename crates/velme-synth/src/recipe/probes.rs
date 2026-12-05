@@ -1,0 +1,341 @@
+//! Coupled rendering and identity goldens: a forgotten construction-id bump must fail CI (D-209).
+#![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::{Value, json};
+use velme_ir::Fingerprint;
+
+use crate::attempt::NotAReply;
+use crate::{
+    Anthropic, AnthropicConfig, AttemptDiagnostic, AttemptFeedback, AttemptPlace, LogCause, Ollama, OllamaConfig,
+    Rejection, ReplyFormat, RetryHistory, SynthLimits, SynthOptions, build_request,
+};
+
+const SOURCE: &str = "language: velme/0.3
+
+type Player:
+    name: Text
+    score: Number
+
+goal Score(player: Player) -> Number:
+    plan: \"Return the player's score.\"
+    examples:
+        - Score(Player(name: \"Lina\", score: 820)) == 820
+
+goal Summary(player: Player) -> Text:
+    call:
+        score = Score(player)
+    plan: \"Join the name and score.\"
+    check:
+        - result != \"\"
+";
+
+fn attempts(format: ReplyFormat) -> Vec<AttemptFeedback> {
+    let body = match format {
+        ReplyFormat::IrJson => json!({"body": {"kind": "input", "name": "missing"}}),
+        ReplyFormat::Notation => json!({"body": "return player.missing\n"}),
+    };
+    let replies = [
+        body.to_string(),
+        String::new(),
+        json!({"question": "Which name?"}).to_string(),
+        "not an object".to_owned(),
+        String::new(),
+    ];
+    replies
+        .iter()
+        .enumerate()
+        .map(|(n, reply)| {
+            let mut rejected = Rejection::not_a_reply(reply, NotAReply::NoBody, LogCause::Reply("no-body"));
+            rejected.diagnostics = vec![
+                AttemptDiagnostic {
+                    code: "VL0401".to_owned(),
+                    message: format!("Probe diagnostic {}", n + 1),
+                    path: Some("/body/name".to_owned()),
+                    detail: Some("Use an allowed name; preserve {} literally.".to_owned()),
+                    at: Some(AttemptPlace { line: 1, column: 15 }),
+                    quote: vec!["return player.missing".to_owned()],
+                },
+                AttemptDiagnostic {
+                    code: "VL0503".to_owned(),
+                    message: "Probe secondary diagnostic".to_owned(),
+                    path: None,
+                    detail: None,
+                    at: None,
+                    quote: Vec::new(),
+                },
+            ];
+            rejected.feedback()
+        })
+        .collect()
+}
+
+fn renders() -> (Value, Value) {
+    let program = velme_test_support::program(SOURCE);
+    let mut versions = BTreeMap::new();
+    let mut shown = BTreeMap::new();
+    for provider in ["anthropic", "ollama"] {
+        for format in [ReplyFormat::IrJson, ReplyFormat::Notation] {
+            let key = format!("{provider}/{}", format.name());
+            let options = SynthOptions {
+                reply_format: format,
+                ..SynthOptions::default()
+            };
+            let envelope = match provider {
+                "anthropic" => crate::anthropic::envelope(&options),
+                _ => crate::ollama::envelope(&options),
+            };
+            let version = options.input_version_with_recipe(&envelope);
+            let mut bodies = BTreeMap::new();
+            let mut readable = BTreeMap::new();
+            for history in [RetryHistory::Latest, RetryHistory::All] {
+                let options = SynthOptions {
+                    retry_history: history,
+                    ..options.clone()
+                };
+                let mut a = AnthropicConfig::new("probe-model");
+                a.options = options.clone();
+                let anthropic = Anthropic::new(a);
+                let mut o = OllamaConfig::new("probe-model");
+                o.options = options;
+                let ollama = Ollama::new(o);
+                for goal in ["Score", "Summary"] {
+                    let mut request = build_request(&program, velme_test_support::goal_id(&program, goal), SOURCE)
+                        .expect("probe request");
+                    let earlier = attempts(format);
+                    // Prefixes exercise empty-only, object, question, text, and middle/trailing empty replies.
+                    for count in [0, 1, 2, 3, 4, 5] {
+                        request.attempts = crate::synthesize::carried(&earlier[..count], false, history, format);
+                        let limits = SynthLimits::new(Fingerprint::of_bytes(b"recipe-probe"));
+                        let body = match provider {
+                            "anthropic" => anthropic.request_body(&request, &limits),
+                            _ => ollama.request_body(&request, &limits),
+                        }
+                        .expect("probe render");
+                        let mut body: Value = serde_json::from_str(&body).expect("request JSON");
+                        let name = format!("{goal}/{history:?}/{count}");
+                        bodies.insert(name.clone(), body.clone());
+                        let messages = body["messages"].as_array_mut().expect("messages");
+                        let first = messages.remove(0);
+                        // Show repeated envelopes and first turns once; hash every complete request above.
+                        if history == RetryHistory::Latest && count == 0 {
+                            readable.insert(format!("{goal}/first"), first);
+                        }
+                        let retries = Value::Array(std::mem::take(messages));
+                        if count > 0 {
+                            readable.insert(name, retries);
+                        }
+                        if goal == "Score" && history == RetryHistory::Latest && count == 0 {
+                            body.as_object_mut().expect("request").remove("messages");
+                            readable.insert("envelope".to_owned(), body);
+                        }
+                    }
+                    if goal == "Score" {
+                        let ir = velme_ir::Request {
+                            program: &program,
+                            goal: velme_test_support::goal_id(&program, goal),
+                            calls: &[],
+                            origin: velme_ir::Origin::Candidate,
+                        };
+                        let (body, notation) = match format {
+                            ReplyFormat::IrJson => (json!({"kind": "input", "name": "missing"}), None),
+                            ReplyFormat::Notation => {
+                                let text = "return player.missing";
+                                let lowered = crate::notation::lower(text, &request, &ir).expect("lowered probe");
+                                (
+                                    serde_json::to_value(&lowered.body).expect("body"),
+                                    Some((text, lowered.spans)),
+                                )
+                            }
+                        };
+                        let assembled = request.assemble(&body).expect("assembled probe");
+                        let found = velme_ir::validate_detailed(&assembled, &ir).expect_err("invalid name probe");
+                        let mut rejected = Rejection::invalid("{}", &found, &request, format);
+                        if let Some((text, spans)) = notation {
+                            rejected.notation_findings(text, &spans, &found, &request);
+                        }
+                        let mut feedback = vec![("validation", rejected.feedback())];
+                        if format == ReplyFormat::Notation {
+                            let text = "return player[0]";
+                            let rejected =
+                                crate::notation::lower(text, &request, &ir).expect_err("notation rejection probe");
+                            feedback.push((
+                                "notation-rejection",
+                                Rejection::notation("{}", text, &rejected).feedback(),
+                            ));
+                        }
+                        for (case, attempt) in feedback {
+                            request.attempts = vec![attempt];
+                            let limits = SynthLimits::new(Fingerprint::of_bytes(b"recipe-probe"));
+                            let body = match provider {
+                                "anthropic" => anthropic.request_body(&request, &limits),
+                                _ => ollama.request_body(&request, &limits),
+                            }
+                            .expect("feedback render");
+                            let body: Value = serde_json::from_str(&body).expect("request JSON");
+                            let name = format!("{goal}/{history:?}/{case}");
+                            readable.insert(name.clone(), body["messages"].clone());
+                            bodies.insert(name, body);
+                        }
+                    }
+                    // A wholly empty reply list adds feedback to the first turn itself.
+                    request.attempts = crate::synthesize::carried(&earlier[1..2], false, history, format);
+                    let limits = SynthLimits::new(Fingerprint::of_bytes(b"recipe-probe"));
+                    let body = match provider {
+                        "anthropic" => anthropic.request_body(&request, &limits),
+                        _ => ollama.request_body(&request, &limits),
+                    }
+                    .expect("empty-only render");
+                    let body: Value = serde_json::from_str(&body).expect("request JSON");
+                    let name = format!("{goal}/{history:?}/empty-only");
+                    readable.insert(name.clone(), body["messages"].clone());
+                    bodies.insert(name, body);
+                }
+            }
+            assert_eq!(
+                bodies.len(),
+                if format == ReplyFormat::Notation { 32 } else { 30 },
+                "every probe must render"
+            );
+            versions.insert(
+                key.clone(),
+                json!({
+                    "render_digest": Fingerprint::of(&json!(bodies)).expect("render digest").to_string(),
+                    "input_version": version,
+                }),
+            );
+            shown.insert(key, json!(readable));
+        }
+    }
+    assert_eq!(versions.len(), 4, "both providers and formats are required");
+    (json!(versions), json!(shown))
+}
+
+fn needs_bless(expected: &Value, actual: &Value, bless: bool) -> Result<bool, &'static str> {
+    let mut identity_changed = false;
+    let mut render_changed = false;
+    for (key, actual) in actual.as_object().expect("golden entries") {
+        let old = &expected[key];
+        if old["render_digest"] != actual["render_digest"] {
+            if old["input_version"] == actual["input_version"] {
+                return Err("model-visible rendering changed: bump RECIPE_ID or prompt-N");
+            }
+            render_changed = true;
+        }
+        identity_changed |= old["input_version"] != actual["input_version"];
+    }
+    if !bless {
+        if render_changed {
+            return Err("recipe renders and identity changed: bless with VELME_BLESS_FIXTURES=1");
+        }
+        if identity_changed {
+            return Err("identity changed: bless the golden with VELME_BLESS_FIXTURES=1");
+        }
+    }
+    Ok(identity_changed || render_changed)
+}
+
+#[test]
+fn ac_synth_91_probe_renders_require_a_recipe_or_prompt_bump() {
+    assert_golden_comparison();
+    assert_successive_golden_edits();
+    let (actual, shown) = renders();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recipe-golden.json");
+    let expected: Value = std::fs::read(&path)
+        .ok()
+        .map(|bytes| serde_json::from_slice(&bytes).expect("golden JSON"))
+        .unwrap_or(Value::Null);
+    let bless = std::env::var("VELME_BLESS_FIXTURES").as_deref() == Ok("1");
+    if needs_bless(&expected, &actual, bless).unwrap_or_else(|why| panic!("{why}")) {
+        std::fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string_pretty(&actual).expect("golden JSON")),
+        )
+        .expect("write recipe golden");
+    }
+    insta::assert_json_snapshot!("recipe_probe_renders", shown);
+}
+
+#[test]
+fn coupled_golden_rejects_unversioned_render_edits_even_when_blessing() {
+    assert_golden_comparison();
+}
+
+#[test]
+fn coupled_golden_refreshes_identity_before_the_next_render_edit() {
+    assert_successive_golden_edits();
+}
+
+fn assert_successive_golden_edits() {
+    let old = json!({"anthropic/notation": {"render_digest": "old", "input_version": "same"}});
+    let mut identity_edit = old.clone();
+    identity_edit["anthropic/notation"]["input_version"] = "new".into();
+    assert_eq!(
+        needs_bless(&old, &identity_edit, false),
+        Err("identity changed: bless the golden with VELME_BLESS_FIXTURES=1")
+    );
+    assert_eq!(needs_bless(&old, &identity_edit, true), Ok(true));
+
+    let refreshed = identity_edit.clone();
+    let mut render_edit = identity_edit;
+    render_edit["anthropic/notation"]["render_digest"] = "changed".into();
+    for bless in [false, true] {
+        assert_eq!(
+            needs_bless(&refreshed, &render_edit, bless),
+            Err("model-visible rendering changed: bump RECIPE_ID or prompt-N")
+        );
+    }
+}
+
+fn assert_golden_comparison() {
+    let old = json!({"anthropic/notation": {"render_digest": "old", "input_version": "same"}});
+    for bless in [false, true] {
+        assert_eq!(needs_bless(&old, &old, bless), Ok(false));
+    }
+    let mut new = old.clone();
+    new["anthropic/notation"]["render_digest"] = "changed".into();
+    for bless in [false, true] {
+        assert_eq!(
+            needs_bless(&old, &new, bless),
+            Err("model-visible rendering changed: bump RECIPE_ID or prompt-N")
+        );
+    }
+    new["anthropic/notation"]["input_version"] = "new".into();
+    assert_eq!(
+        needs_bless(&old, &new, false),
+        Err("recipe renders and identity changed: bless with VELME_BLESS_FIXTURES=1")
+    );
+    assert_eq!(needs_bless(&old, &new, true), Ok(true));
+    new["anthropic/notation"]["render_digest"] = "old".into();
+    assert_eq!(
+        needs_bless(&old, &new, false),
+        Err("identity changed: bless the golden with VELME_BLESS_FIXTURES=1")
+    );
+    assert_eq!(needs_bless(&old, &new, true), Ok(true));
+}
+
+#[test]
+fn provider_token_limits_match_the_key_when_call_limits_differ() {
+    let program = velme_test_support::program(SOURCE);
+    let request = build_request(&program, velme_test_support::goal_id(&program, "Score"), SOURCE).expect("request");
+    for max_output_tokens in [None, Some(300)] {
+        let options = SynthOptions {
+            max_output_tokens,
+            ..SynthOptions::default()
+        };
+        let mut limits = SynthLimits::new(Fingerprint::of_bytes(b"split-options"));
+        limits.max_output_tokens = 17;
+        let mut config = AnthropicConfig::new("probe-model");
+        config.options = options.clone();
+        let body: Value =
+            serde_json::from_str(&Anthropic::new(config).request_body(&request, &limits).expect("body")).expect("JSON");
+        assert_eq!(body["max_tokens"], crate::anthropic::envelope(&options)["max_tokens"]);
+        let mut config = OllamaConfig::new("probe-model");
+        config.options = options.clone();
+        let body: Value =
+            serde_json::from_str(&Ollama::new(config).request_body(&request, &limits).expect("body")).expect("JSON");
+        assert_eq!(body["options"], crate::ollama::envelope(&options)["options"]);
+    }
+}

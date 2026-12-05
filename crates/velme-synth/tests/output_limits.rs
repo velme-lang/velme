@@ -55,8 +55,16 @@ fn run(provider: &dyn velme_synth::SynthProvider, options: SynthOptions) -> Outc
 }
 
 fn ollama(server: &MockServer) -> (Box<dyn velme_synth::SynthProvider>, RecordingSleeper) {
+    ollama_with_options(server, SynthOptions::default())
+}
+
+fn ollama_with_options(
+    server: &MockServer,
+    options: SynthOptions,
+) -> (Box<dyn velme_synth::SynthProvider>, RecordingSleeper) {
     let sleeper = RecordingSleeper::default();
     let mut config = OllamaConfig::new("m");
+    config.options = options;
     config.url = Some(velme_synth::ExternalUrl::parse(server.url()).expect("a URL"));
     let backend = Ollama::new(config).with_sleeper(Arc::new(sleeper.clone()));
     let identity = block_on(backend.identify()).expect("identity");
@@ -64,8 +72,14 @@ fn ollama(server: &MockServer) -> (Box<dyn velme_synth::SynthProvider>, Recordin
 }
 
 fn anthropic(server: &MockServer) -> (velme_synth::Anthropic, RecordingSleeper) {
+    anthropic_with_options(server, SynthOptions::default())
+}
+
+fn anthropic_with_options(server: &MockServer, options: SynthOptions) -> (velme_synth::Anthropic, RecordingSleeper) {
     let sleeper = RecordingSleeper::default();
-    let provider = mock_anthropic(AnthropicConfig::new("m"), server, KEY, &sleeper);
+    let mut config = AnthropicConfig::new("m");
+    config.options = options;
+    let provider = mock_anthropic(config, server, KEY, &sleeper);
     (provider, sleeper)
 }
 
@@ -95,11 +109,11 @@ fn ac_synth_45_the_request_carries_the_provider_default_or_the_configured_limit(
     assert_eq!(chat_requests(&server)[0]["options"]["num_predict"], 2048);
 
     let server = MockServer::start([tags(), MockResponse::ollama_chat(&double())]);
-    let (provider, _) = ollama(&server);
     let options = SynthOptions {
         max_output_tokens: Some(300),
         ..SynthOptions::default()
     };
+    let (provider, _) = ollama_with_options(&server, options.clone());
     assert!(matches!(run(provider.as_ref(), options), Outcome::Built(_)));
     assert_eq!(chat_requests(&server)[0]["options"]["num_predict"], 300);
 
@@ -109,11 +123,11 @@ fn ac_synth_45_the_request_carries_the_provider_default_or_the_configured_limit(
     assert_eq!(server.requests()[0].json()["max_tokens"], 8192);
 
     let server = MockServer::start([MockResponse::tool_call("write_goal", &double())]);
-    let (provider, _) = anthropic(&server);
     let options = SynthOptions {
         max_output_tokens: Some(4096),
         ..SynthOptions::default()
     };
+    let (provider, _) = anthropic_with_options(&server, options.clone());
     assert!(matches!(run(&provider, options), Outcome::Built(_)));
     assert_eq!(server.requests()[0].json()["max_tokens"], 4096);
 }

@@ -114,7 +114,13 @@ by commit SHA.
 | Prompt | `prompt/3` | prompt template changes (`compiler/22`) |
 
 **R-REL-07** Versions are independent and all recorded in every artifact manifest (INV-8). Any bump that changes a
-fingerprint input is noted in `CHANGELOG.md` with "invalidates locks: yes/no".
+fingerprint input is noted in `CHANGELOG.md` with "invalidates locks: yes/no". A synthesis recipe correction that
+keeps language, IR, builtins and notation acceptance unchanged may ship in a compiler patch release, noted
+"invalidates locks: no", gated by offline request, key, notation and replay regressions and a live evaluation
+invoked by hand before release (D-208); recorded replay fixtures keep their recorded identities. A hint or feedback
+correction requires re-recording retry fixtures whose request hash changes (R-SYNTH-43, D-209). A patch editing
+validator, checker or interpreter diagnostic wording is noted in `CHANGELOG.md`; that wording stays outside the
+synthesis recipe identity (D-209).
 **R-REL-08** Channels: `nightly` (from `main`, unsigned tags), `alpha`/`beta` (pre-release tags), `stable`. Breaking
 changes before 1.0 bump the minor version — `ir_version` and `builtins_version` included, whose compatibility unit is
 therefore MAJOR.MINOR while MAJOR is 0 (D-85); the CLI exit codes (R-CLI-10), diagnostic codes (INV-10) and `--json`
@@ -213,3 +219,4 @@ then filings in the US, EU and target markets.
 | AC-REL-04 | A release dry run produces archives for the five targets, checksums and signatures, and two builds of the same commit give binaries with identical checksums (R-REL-13); `ac_rel_04_*` checks that `release.yml` has these steps and the dry-run guard (D-143, D-149). |
 | AC-REL-05 | Every artifact manifest records language, compiler, IR, builtins, prompt and model versions. |
 | AC-REL-06 | The `language/spec/0.3/` mirror is byte-identical to `docs/spec/language`, and `language/spec/0.2/` is unchanged, as released at `0.2.0-alpha.1` (R-REL-02, D-185). |
+| AC-REL-07 | Offline key regressions show that synthesis recipe corrections change `synthesis_key` without changing `contract_key`, preserving current locks (R-REL-07, D-208). |

@@ -2,6 +2,7 @@
 //! the [`ChildRunner`], and its examples and checks are judged. Only a candidate that passes all of it is eligible for
 //! the store (R-SYNTH-16).
 
+use crate::attempt::fill_text;
 use std::sync::{Arc, Mutex};
 
 use velme_builtins::Value;
@@ -14,6 +15,29 @@ use velme_sema::hir::{GoalId, Program};
 use crate::attempt::{Cause, LogCause, Rejection};
 use crate::generate::{TestInput, TestInputs, test_inputs};
 use crate::request::AttemptDiagnostic;
+
+const GENERATED: &str = "generated";
+const GIVEN: &str = "given";
+const GIVEN_HELP: &str = "\nAdd an example with `given:` or guard the check with `if`.";
+const ANSWER_NOTE: &str = "{}:\n{}{}";
+const VERIFY_INPUT: &str = "input: {}";
+const NOTE_LINE: &str = "\n{}";
+const NOTE_HELP: &str = "; {}";
+const NOTE_SEPARATOR: &str = "; ";
+const VERIFY_FAILURE: &str = "The candidate failed verification: {}";
+
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+pub(crate) const FEEDBACK_TEXTS: &[&str] = &[
+    GENERATED,
+    GIVEN,
+    GIVEN_HELP,
+    ANSWER_NOTE,
+    VERIFY_INPUT,
+    VERIFY_FAILURE,
+    NOTE_LINE,
+    NOTE_HELP,
+    NOTE_SEPARATOR,
+];
 
 /// The effect source belongs to one verification case and its whole invocation tree (INV-9).
 #[derive(Debug, Clone)]
@@ -37,7 +61,7 @@ impl VerificationEffects {
             return verdict;
         };
         let (label, answers) = match self {
-            Self::Given(stubs) => ("given", crate::given::answers(stubs)),
+            Self::Given(stubs) => (GIVEN, crate::given::answers(stubs)),
             Self::Generated { results, .. } => {
                 if !matches!(
                     rejection.cause.code,
@@ -56,23 +80,22 @@ impl VerificationEffects {
                     )
                 });
                 results.dedup();
-                ("generated", crate::given::answers(&results))
+                (GENERATED, crate::given::answers(&results))
             }
         };
         let Ok(rendered) = answers.and_then(|s| crate::given::render(&s)) else {
             return Verdict::Internal(Diagnostic::internal_error());
         };
         if !rendered.is_empty() {
-            let help = if label == "generated" {
-                "\nAdd an example with `given:` or guard the check with `if`."
-            } else {
-                ""
-            };
-            let note = format!("{label}:\n{rendered}{help}");
-            rejection.line.push_str(&format!("\n{note}"));
-            rejection.verbose.push_str(&format!("\n{note}"));
+            let help = if label == GENERATED { GIVEN_HELP } else { "" };
+            let note = fill_text(ANSWER_NOTE, &[label, &rendered, help]);
+            rejection.line.push_str(&fill_text(NOTE_LINE, &[&note]));
+            rejection.verbose.push_str(&fill_text(NOTE_LINE, &[&note]));
             for diagnostic in &mut rejection.diagnostics {
-                diagnostic.detail.get_or_insert_default().push_str(&format!("\n{note}"));
+                diagnostic
+                    .detail
+                    .get_or_insert_default()
+                    .push_str(&fill_text(NOTE_LINE, &[&note]));
             }
         }
         Verdict::Rejected(rejection)
@@ -283,7 +306,10 @@ fn stopped(found: Vec<Diagnostic>, input: &TestInput, names: &[&str]) -> Verdict
     if first.code == Code::EffectNotGiven
         && let (Some(help), Some(diagnostic)) = (&first.help, rejection.diagnostics.first_mut())
     {
-        diagnostic.detail.get_or_insert_default().push_str(&format!("; {help}"));
+        diagnostic
+            .detail
+            .get_or_insert_default()
+            .push_str(&fill_text(NOTE_HELP, &[help]));
     }
     Verdict::Rejected(rejection)
 }
@@ -311,9 +337,9 @@ fn wrap(code: Code, name: String, id: LogCause, inner: &Diagnostic, input: &Test
         Code::CheckFailed => format!("your check `{name}` fails when {}", given(input, names)),
         _ => format!("running it when {} failed: {}", given(input, names), inner.message),
     };
-    let mut detail = format!("input: {}", input.json);
+    let mut detail = fill_text(VERIFY_INPUT, &[&input.json]);
     for note in &inner.notes {
-        detail.push_str("; ");
+        detail.push_str(NOTE_SEPARATOR);
         detail.push_str(note);
     }
     Rejection {
@@ -326,7 +352,7 @@ fn wrap(code: Code, name: String, id: LogCause, inner: &Diagnostic, input: &Test
         reply: String::new(),
         diagnostics: vec![AttemptDiagnostic {
             code: Code::VerificationFailed.as_str().to_owned(),
-            message: format!("The candidate failed verification: {}", inner.message),
+            message: fill_text(VERIFY_FAILURE, &[&inner.message]),
             path: None,
             detail: Some(detail),
             at: None,

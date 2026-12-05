@@ -12,7 +12,7 @@ use velme_ir::{MAX_JSON_DEPTH, from_json_str_within, to_canonical_string};
 
 use crate::http::{agent_config_trusting, read_body, rejected, transport_error};
 use crate::options::{ReplyFormat, SynthOptions};
-use crate::prompt::{Role, prompt_version, render_with};
+use crate::prompt::{Role, render_with};
 use crate::provider::{
     Called, Identity, MalformedReason, ProviderError, ReplyMeta, SynthBackend, SynthLimits, SynthProvider, SynthReply,
     Unread, Usage, unread,
@@ -115,7 +115,7 @@ fn for_attempt<'a>(first: &'a str, retry: Option<&'a str>, attempt: u32) -> &'a 
 impl Ollama {
     /// The backend for `config`.
     pub fn new(config: OllamaConfig) -> Self {
-        let input_version = config.options.input_version(&prompt_version());
+        let input_version = config.options.input_version_with_recipe(&envelope(&config.options));
         Ollama {
             model: normalize_model(config.model.trim()),
             retry_model: config.retry_model.as_deref().map(|m| normalize_model(m.trim())),
@@ -230,10 +230,21 @@ impl Ollama {
             "messages": messages,
             "stream": false,
             "format": format,
-            "options": {"temperature": 0, "num_predict": limits.max_output_tokens},
+            "options": generation_options(self.config.options.max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS)),
         });
         to_canonical_string(&body).map_err(|_| ProviderError::Internal("the request could not be written".to_owned()))
     }
+}
+
+fn generation_options(max_output_tokens: u32) -> Value {
+    json!({"temperature": 0, "num_predict": max_output_tokens})
+}
+
+pub(crate) fn envelope(options: &SynthOptions) -> Value {
+    json!({
+        "format": reply_schema_for(options.reply_format),
+        "options": generation_options(options.max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS)),
+    })
 }
 
 /// The digest of `model` in the body of `/api/tags` (R-SYNTH-24): kept whole. A model the server lacks is
@@ -382,6 +393,64 @@ impl SynthProvider for OllamaProvider {
 mod tests {
     use super::{Ollama, OllamaConfig, ProviderError, normalize_model, transport};
     use crate::url::ExternalUrl;
+
+    #[test]
+    fn ac_synth_88_ollama_envelope_keys_and_golden() {
+        use super::*;
+        for format in [ReplyFormat::IrJson, ReplyFormat::Notation] {
+            let options = SynthOptions {
+                reply_format: format,
+                ..SynthOptions::default()
+            };
+            let base = envelope(&options);
+            assert!(base.get("system").is_none());
+            assert!(base.get("tools").is_none());
+            let mut variants = Vec::new();
+            for field in ["temperature", "num_predict"] {
+                let mut changed = base.clone();
+                changed["options"][field] = 123.into();
+                variants.push(changed);
+            }
+            let mut changed_schema = base.clone();
+            changed_schema["format"]["description"] = "Changed schema template".into();
+            variants.push(changed_schema);
+            crate::recipe::assert_rekeys(&options, &base, variants);
+            crate::recipe::assert_construction_rekeys(&options, &base);
+            assert_eq!(
+                base,
+                envelope(&SynthOptions {
+                    max_output_tokens: Some(DEFAULT_MAX_OUTPUT_TOKENS),
+                    ..options.clone()
+                })
+            );
+            let backend = |options| {
+                let mut config = OllamaConfig::new("test");
+                config.options = options;
+                Ollama::new(config)
+            };
+            assert_ne!(
+                backend(options.clone()).input_version,
+                backend(SynthOptions {
+                    max_output_tokens: Some(1234),
+                    ..options.clone()
+                })
+                .input_version
+            );
+            assert_eq!(
+                backend(options.clone()).input_version,
+                backend(SynthOptions {
+                    timeout_secs: 1,
+                    max_retries: 1,
+                    ..options
+                })
+                .input_version
+            );
+        }
+        insta::assert_snapshot!(
+            "ollama_input_version",
+            Ollama::new(OllamaConfig::new("test")).input_version
+        );
+    }
 
     /// A request that can't be built is `Unavailable` for Ollama, which has no key or provider to be missing.
     #[test]

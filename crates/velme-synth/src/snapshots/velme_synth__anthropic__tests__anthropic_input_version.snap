@@ -1,0 +1,5 @@
+---
+source: crates/velme-synth/src/anthropic.rs
+expression: "Anthropic::new(AnthropicConfig::new(\"test\")).input_version"
+---
+prompt-3:ef2673caf65adfb66770eef8a356c2edd338db711ed2bd9d0913813f45cb4a18+b3:7582053c6167062666220ed1d84fcec135f0b5f03a01492bc7559baa6f5c98f6+b3:2d11d1ca88825ad5357b537715d5846cd7a8f12c106091def1c58f71b76aa340+reply_format=notation@2

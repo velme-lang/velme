@@ -76,7 +76,7 @@ pub struct SynthOptions {
     /// The most time one provider request may take, in seconds (`timeout_secs`); LLM providers only.
     pub timeout_secs: u64,
     /// The most tokens a reply may hold (`max_output_tokens`); `None` is the provider's default (D-110). It changes
-    /// neither what is sent as prompt nor which IR is accepted, so it stays out of `input_version`.
+    /// the reply, so its resolved provider value enters `input_version` (D-208).
     pub max_output_tokens: Option<u32>,
 }
 
@@ -97,9 +97,9 @@ impl Default for SynthOptions {
 }
 
 impl SynthOptions {
-    /// The `input_version` of an LLM provider (R-SYNTH-40): `prompt_version`, then the BLAKE3 of the options that change
-    /// what is sent. Changing one changes `synthesis_key` and never `contract_key`, so it never re-synthesizes a locked
-    /// goal.
+    /// The shared part of an LLM provider's `input_version` (R-SYNTH-40): `prompt_version` and the options that
+    /// change what is sent. Providers add their envelope and retry recipe. These change `synthesis_key`, never
+    /// `contract_key`, so they never re-synthesize a locked goal.
     pub fn input_version(&self, prompt_version: &str) -> String {
         self.input_version_with_notation(
             prompt_version,
@@ -108,6 +108,7 @@ impl SynthOptions {
         )
     }
 
+    #[allow(clippy::expect_used)] // These fixed JSON values contain no invalid numbers.
     fn input_version_with_notation(&self, prompt_version: &str, grammar: &str, prompt: &str) -> String {
         let mut doc = serde_json::json!({
             "schema_in_prompt": match self.schema_in_prompt {
@@ -130,8 +131,31 @@ impl SynthOptions {
                 Fingerprint::of_bytes(prompt.as_bytes()).hex().into(),
             );
         }
-        let hash = Fingerprint::of(&doc).map(|f| f.to_string()).unwrap_or_default();
+        let hash = Fingerprint::of(&doc)
+            .expect("fixed option values are canonical JSON")
+            .to_string();
         format!("{prompt_version}+{hash}")
+    }
+
+    /// Adds only the envelope this provider sends and the shared retry recipe (D-208).
+    #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+    pub(crate) fn input_version_with_recipe(&self, envelope: &serde_json::Value) -> String {
+        self.version_with_recipe(envelope, &crate::recipe::retry(self.reply_format))
+    }
+
+    #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
+    #[allow(clippy::expect_used)] // These fixed JSON values contain no invalid numbers.
+    pub(crate) fn version_with_recipe(&self, envelope: &serde_json::Value, retry: &serde_json::Value) -> String {
+        let base = self.input_version(&crate::prompt_version());
+        let recipe = serde_json::json!({"envelope": envelope, "retry": retry});
+        let hash = Fingerprint::of(&recipe)
+            .expect("fixed recipe values are canonical JSON")
+            .to_string();
+        let mut version = format!("{base}+{hash}");
+        if self.reply_format == ReplyFormat::Notation {
+            version.push_str(&format!("+reply_format=notation@{}", crate::notation::GRAMMAR_VERSION));
+        }
+        version
     }
 
     /// The prompt's settings.
