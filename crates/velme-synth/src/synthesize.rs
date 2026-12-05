@@ -391,7 +391,8 @@ async fn run(
         request.attempts = carried(&earlier, external, options.retry_history, format);
         let mut limits = SynthLimits::new(task.synthesis_key);
         limits.attempt = attempt;
-        limits.timeout = std::time::Duration::from_secs(options.timeout_secs);
+        limits.timeout =
+            std::time::Duration::from_secs(options.timeout_secs.unwrap_or_else(|| provider.default_timeout_secs()));
         limits.max_output_tokens = options
             .max_output_tokens
             .unwrap_or_else(|| provider.default_max_output_tokens());

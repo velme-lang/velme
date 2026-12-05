@@ -9,6 +9,10 @@ macro_rules! hints {
 }
 
 hints! {
+DEF_LIST_HINT = "write `list[T]`, never `List<T>` or `List[T]`, in a `def` header. Types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name; annotate every parameter and the result.";
+RECORD_COLON_HINT = "records are `Type(field=value)`, never `Type(field: value)`. Put `=` between each field name and its value, separate fields with commas, and supply every field exactly once; do not copy the source language's record spelling.";
+BINDING_HINT = "use a new name: `{name}` is already bound or reserved. Rename this binding and its uses; each name may be assigned only once, and function parameters must also have fresh names.";
+INPUT_BINDING_HINT = "use a new name: `{name}` is an input's name. Read the input by that name, but give this binding or function parameter a different name and update its uses; inputs cannot be rebound.";
 TUPLE_HINT = "write a list `[a, b]` (a record is `Type(field=value, …)`)";
 DEF_HINT =
     "put every `def` first, at the top of the body, before any other line, and only for recursion";
@@ -18,9 +22,9 @@ DECODE_HINT = "decode_json(text, Type)";
 LEN_HINT = "len(x)";
 UNWRAP_HINT = "unwrap_or(x, default)";
 QUANTIFIER_HINT = "all(c for x in xs)";
-SUM_HINT = "sum(e for x in xs)";
-NEXT_HINT = "next((x for x in xs if c), None)";
-REDUCE_HINT = "reduce(lambda acc, x: e, xs, init)";
+SUM_HINT = "sum(e for x in xs); count the brackets; bind parts to names first. Keep the generator inside this call and give sum only one argument; put any starting value outside the sum call.";
+NEXT_HINT = "next((x for x in xs if c), None); count the brackets; bind parts to names first. Parenthesize the filtered generator, return its own variable, and pass the default as the second argument outside those parentheses.";
+REDUCE_HINT = "reduce(lambda acc, x: e, xs, init); count the brackets; bind parts to names first. Keep the two-parameter lambda, list and initial value as three separate arguments, and close each nested call before the next argument.";
 SORTED_HINT = "sorted(xs, key=lambda x: k, reverse=True)";
 FUNCTION_ARGUMENTS_HINT = "a function's arguments are positional";
 BUILTIN_ARGUMENTS_HINT = "a builtin's arguments are positional";

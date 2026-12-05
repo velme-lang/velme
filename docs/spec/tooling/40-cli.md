@@ -280,8 +280,8 @@ language = "velme/0.3"          # default when the file has no header (language/
 provider = "anthropic"          # anthropic | ollama | external | replay (`scripted` is flag-only, D-111)
 model = "…"                     # required for anthropic and ollama; no built-in default constant
 max_retries = 3                 # 0..=3 (compiler/22 R-SYNTH-11); external defaults to 0 (R-SYNTH-30)
-timeout_secs = 60               # per provider request
-max_output_tokens = 8192        # LLM providers only; the default is 8192 for anthropic and 2048 for ollama (D-110)
+timeout_secs = 180              # per provider request; default 180 for anthropic, 60 for ollama (D-210)
+max_output_tokens = 16000       # LLM providers only; the default is 16000 for anthropic and 2048 for ollama (D-110, D-210)
 max_calls_per_build = 50        # hard stop across the whole build (compiler/22 R-SYNTH-21)
 replay_dir = "tests/fixtures/synth"   # replay provider only; relative, inside the project root (R-CLI-18)
 # token cost, LLM providers only, except reply_format, which external takes too (compiler/22 §4.1, D-44, D-156)

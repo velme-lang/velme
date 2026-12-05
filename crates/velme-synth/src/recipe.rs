@@ -6,7 +6,7 @@ use crate::{ReplyFormat, attempt, notation, prompt, provider::MalformedReason, v
 
 /// Bump for retry assembly, provider message mapping, quoting and rule-selection logic.
 /// First-turn rendering logic uses the `prompt-N` id instead.
-pub(crate) const RECIPE_ID: &str = "recipe-1";
+pub(crate) const RECIPE_ID: &str = "recipe-2";
 
 pub(crate) fn retry(format: ReplyFormat) -> Value {
     json!({
@@ -45,7 +45,7 @@ pub(crate) fn assert_rekeys(
 pub(crate) fn assert_construction_rekeys(options: &crate::SynthOptions, envelope: &Value) {
     let baseline = retry(options.reply_format);
     let mut changed = baseline.clone();
-    changed["id"] = "recipe-2".into();
+    changed["id"] = format!("{RECIPE_ID}-changed").into();
     assert_versions_rekey(options, envelope, &baseline, [(envelope.clone(), changed)]);
 }
 

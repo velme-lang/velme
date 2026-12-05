@@ -73,8 +73,9 @@ pub struct SynthOptions {
     pub schema_in_prompt: SchemaInPrompt,
     /// How a reply spells the IR.
     pub reply_format: ReplyFormat,
-    /// The most time one provider request may take, in seconds (`timeout_secs`); LLM providers only.
-    pub timeout_secs: u64,
+    /// The most time one provider request may take, in seconds (`timeout_secs`); `None` uses the provider's
+    /// default (D-210). This transport limit is not sent and does not enter `input_version`.
+    pub timeout_secs: Option<u64>,
     /// The most tokens a reply may hold (`max_output_tokens`); `None` is the provider's default (D-110). It changes
     /// the reply, so its resolved provider value enters `input_version` (D-208).
     pub max_output_tokens: Option<u32>,
@@ -90,13 +91,18 @@ impl Default for SynthOptions {
             max_prompt_examples: 8,
             schema_in_prompt: SchemaInPrompt::Summary,
             reply_format: ReplyFormat::Notation,
-            timeout_secs: 60,
+            timeout_secs: None,
             max_output_tokens: None,
         }
     }
 }
 
 impl SynthOptions {
+    /// The request timeout when nothing sets one: 180 seconds for Anthropic, 60 for other providers (D-210).
+    pub fn default_timeout_secs(provider: &str) -> u64 {
+        if provider == "anthropic" { 180 } else { 60 }
+    }
+
     /// The shared part of an LLM provider's `input_version` (R-SYNTH-40): `prompt_version` and the options that
     /// change what is sent. Providers add their envelope and retry recipe. These change `synthesis_key`, never
     /// `contract_key`, so they never re-synthesize a locked goal.
