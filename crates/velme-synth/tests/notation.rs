@@ -1250,6 +1250,43 @@ fn ac_synth_93_double_escaped_body_hint_p6q3_rerun_live_gate() {
     }
 }
 
+/// P6 gate R1: a body with no real line break that notation rejects for any reason, and that holds a literal `\n`
+/// inside a `#` comment, is rejected as notation-1 at that `\` with the literal-`\n` hint alone (D-211).
+#[test]
+fn p6_gate_r1_double_escaped_body_starting_with_comment_gets_newline_hint() {
+    let hint = "the body holds literal `\\n` sequences; send real line breaks in the JSON string.";
+    for text in [
+        r"# total\nreturn 1",
+        r"# only a comment\n",
+        r"x = 1 # a\nb",
+        r"return ) # a\nb",
+        r"def f(n: Number) -> Number: # a\n    return n",
+    ] {
+        assert_retry_hint(text, "notation-1", hint);
+        let rejected = lowered(text, "N").expect_err(text);
+        let start = text.find('\\').expect("backslash");
+        assert_eq!((rejected.span.start, rejected.span.end), (start, start + 1), "{text}");
+    }
+    // The first comment's `\n` wins over a later one.
+    let rejected = lowered(r"# a\n # b\n", "N").expect_err("two");
+    assert_eq!(rejected.span.start, 3);
+}
+
+/// What notation accepted stays accepted: the comment swallows the rest of the line (D-208).
+#[test]
+fn p6_gate_r1_accepted_one_line_comment_body_stays_accepted() {
+    assert!(lowered(r"return 1 # total\nreturn 2", "N").is_ok());
+}
+
+/// A real line break keeps comments' `\n` text harmless, and a rejection there keeps its own rule.
+#[test]
+fn p6_gate_r1_real_line_break_body_keeps_comment_text_and_rule() {
+    assert!(lowered("# total\\n\nreturn 1", "N").is_ok());
+    assert!(lowered("return 1 # a\\nb\n", "N").is_ok());
+    let rejected = lowered("# total\\n\nx = 1", "N").expect_err("no return");
+    assert_ne!(rejected.span.start, 8);
+}
+
 const GENERIC_CHARACTER_HINT: &str = "names are ASCII letters, digits and `_`; indent with spaces; no Markdown fences";
 
 fn literal_newline_appended() -> String {

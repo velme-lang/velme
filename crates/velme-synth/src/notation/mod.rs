@@ -153,7 +153,7 @@ pub fn lower(text: &str, request: &SynthRequest, ir: &Request<'_>) -> Result<Low
         .filter_map(|p| lowered.spans.at(p))
         .min_by_key(|s| s.start)
     {
-        return Err(Rule::ListType.reject(span));
+        return Err(double_escaped(text, Rule::ListType.reject(span)));
     }
     Ok(lowered)
 }
@@ -163,10 +163,20 @@ pub fn lower_untyped(text: &str, request: &SynthRequest) -> Result<Lowered, Reje
     if text.len() > MAX_BYTES {
         return Err(Rule::Limit.reject(Span::default()));
     }
-    lower::body(
-        &parse::body(text, request.types.iter().map(|t| t.name.clone()).collect())?,
-        request,
-    )
+    parse::body(text, request.types.iter().map(|t| t.name.clone()).collect())
+        .and_then(|body| lower::body(&body, request))
+        .map_err(|rejected| double_escaped(text, rejected))
+}
+
+/// A rejected body with no real line break and a literal `\n` in a comment is a double-escaped body: the rejection
+/// moves to that `\` with the literal-`\n` hint. Accepted bodies are never touched (D-208, D-211).
+fn double_escaped(text: &str, rejected: Rejected) -> Rejected {
+    match lex::Lexer::double_escaped_comment(text) {
+        Some(at) => Rule::Character
+            .reject(Span { start: at, end: at + 1 })
+            .hint(hints::LITERAL_NEWLINE_HINT),
+        None => rejected,
+    }
 }
 
 /// A byte offset's 1-based line and scalar-value column (R-SYNTH-59).

@@ -2,4 +2,4 @@
 source: crates/velme-synth/src/ollama.rs
 expression: "Ollama::new(OllamaConfig::new(\"test\")).input_version"
 ---
-prompt-3:ef2673caf65adfb66770eef8a356c2edd338db711ed2bd9d0913813f45cb4a18+b3:17ceb6632914119a7b49826719cfb2b472913b0857ba5b67af84471574c784ba+b3:1e4aec81e9ba2f86e0e084946e3316d1cb9ad37f1cdf32658ab74aca4cc33d3a+reply_format=notation@2
+prompt-3:ef2673caf65adfb66770eef8a356c2edd338db711ed2bd9d0913813f45cb4a18+b3:17ceb6632914119a7b49826719cfb2b472913b0857ba5b67af84471574c784ba+b3:ad87e12afa9fa65955be3c6c234571de61bc5ef7c4f72515b65c024b436e8d8d+reply_format=notation@2

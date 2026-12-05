@@ -34,7 +34,7 @@ goal Summary(player: Player) -> Text:
 
 /// One rejected notation body per hint-selection branch of P6 (D-210, D-211): the golden covers the selection
 /// logic, not only the hint texts, so an edit to a branch changes a render digest and asks for a bump (P6 gate F1).
-const NOTATION_PROBES: [(&str, &str); 15] = [
+const NOTATION_PROBES: [(&str, &str); 16] = [
     (
         "notation-def-list",
         "def f(items: List<Number>) -> Number:\n    return 0\nreturn f(player)",
@@ -59,6 +59,7 @@ const NOTATION_PROBES: [(&str, &str); 15] = [
     ("notation-literal-newline-appended", "return $ + \"\\n\""),
     ("notation-generic-character", "x = 1\nreturn \\x"),
     ("notation-real-break-escape", "x = \"a\\n\"\nreturn $"),
+    ("notation-comment-literal-newline", "# total\\nreturn 1"),
 ];
 
 fn attempts(format: ReplyFormat) -> Vec<AttemptFeedback> {

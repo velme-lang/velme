@@ -34,6 +34,8 @@ pub(super) struct Lexer<'t> {
     indents: Vec<usize>,
     pending: VecDeque<Token>,
     line_has_token: bool,
+    /// Offset of the first literal backslash-`n` inside a `#` comment; it never changes what lexes (D-211).
+    comment_newline: Option<usize>,
 }
 
 impl<'t> Lexer<'t> {
@@ -46,7 +48,19 @@ impl<'t> Lexer<'t> {
             indents: Vec::new(),
             pending: VecDeque::new(),
             line_has_token: false,
+            comment_newline: None,
         }
+    }
+
+    /// In a body with no real line break, the first literal `\n` inside a comment: where a double-escaped body
+    /// shows itself when something else rejects it (D-211).
+    pub fn double_escaped_comment(text: &'t str) -> Option<usize> {
+        if text.contains(['\n', '\r']) {
+            return None;
+        }
+        let mut lexer = Self::new(text);
+        while lexer.next().is_ok_and(|t| t.kind != Kind::End) {}
+        lexer.comment_newline
     }
 
     fn rest(&self) -> &'t str {
@@ -116,6 +130,9 @@ impl<'t> Lexer<'t> {
                     while let Some(c) = self.char() {
                         if c == '\n' || self.rest().starts_with("\r\n") {
                             break;
+                        }
+                        if c == '\\' && self.comment_newline.is_none() && self.rest().starts_with("\\n") {
+                            self.comment_newline = Some(self.pos);
                         }
                         if c.is_control() {
                             return Err(self.reject_character(Span {
