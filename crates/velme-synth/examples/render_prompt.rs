@@ -129,7 +129,11 @@ pub fn run(args: &[String]) -> Result<String, String> {
     let request = build_request(&program, GoalId(at), &text).map_err(|d| format!("no request: {}", d.message))?;
 
     let mut limits = SynthLimits::new(Fingerprint::of_bytes(b"render-prompt"));
-    limits.timeout = Duration::from_secs(options.timeout_secs);
+    limits.timeout = Duration::from_secs(
+        options
+            .timeout_secs
+            .unwrap_or_else(|| SynthOptions::default_timeout_secs(provider)),
+    );
     let model = value(&flags, "--model").unwrap_or("stand-in").to_owned();
     let built = match provider {
         "anthropic" => {

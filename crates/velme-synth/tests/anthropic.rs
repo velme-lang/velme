@@ -93,7 +93,7 @@ fn ac_synth_46_a_request_asks_for_one_of_two_tools_and_the_tool_input_is_the_rep
     let body = sent[0].json();
     assert_eq!(body["model"], "claude-test");
     assert!(body.get("temperature").is_none(), "no temperature is sent: {body}");
-    assert_eq!(body["max_tokens"], 8192);
+    assert_eq!(body["max_tokens"], 16000);
     assert_eq!(body["tool_choice"], json!({"type": "auto"}));
     let system = body["system"].as_str().expect("a system prompt");
     assert!(

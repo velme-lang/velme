@@ -1062,7 +1062,13 @@ fn ac_synth_76_a_def_named_like_a_call_form_is_notation_6_at_its_name() {
         let error = lowered(&text, "N").expect_err(name);
         assert_eq!(error.rule.id(), "notation-6", "{name}");
         assert_eq!(notation::locate(&text, error.span.start), (1, 5), "{name}");
-        assert_eq!(error.hint.as_deref(), Some("use a new name"), "{name}");
+        assert_eq!(
+            error.hint,
+            Some(format!(
+                "use a new name: `{name}` is already bound or reserved. Rename this binding and its uses; each name may be assigned only once, and function parameters must also have fresh names."
+            )),
+            "{name}"
+        );
     }
 }
 
@@ -1096,5 +1102,148 @@ fn review_decode_json_shape_errors_span_the_call() {
             .rule
             .id(),
         "notation-13"
+    );
+}
+
+fn assert_retry_hint(text: &str, rule: &str, hint: &str) {
+    let rejected = lowered(text, "N").expect_err(text);
+    assert_eq!(rejected.rule.id(), rule, "{text}");
+    assert_eq!(rejected.hint.as_deref(), Some(hint), "{text}");
+}
+
+#[test]
+fn ac_synth_92_def_list_spelling_gets_a_syntax_hint() {
+    for annotation in ["List<Number>", "List[Number]", "list[List<Number>]"] {
+        let text = format!("def f(items: {annotation}) -> Number:\n    return 0\nreturn f(xs)");
+        assert_retry_hint(
+            &text,
+            "notation-13",
+            "write `list[T]`, never `List<T>` or `List[T]`, in a `def` header. Types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name; annotate every parameter and the result.",
+        );
+    }
+    assert_retry_hint(
+        "def f(n: Number) -> List[Number]:\n    return [n]\nreturn 0",
+        "notation-13",
+        "write `list[T]`, never `List<T>` or `List[T]`, in a `def` header. Types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name; annotate every parameter and the result.",
+    );
+    let rejected = lowered("return decode_json(text, List[Number])", "N").expect_err("syntax");
+    assert_eq!(rejected.rule.id(), "notation-13");
+    assert_eq!(rejected.hint, None);
+}
+
+#[test]
+fn ac_synth_92_colon_record_fields_get_an_equals_hint() {
+    for text in ["return T(from: x)", "return T(from : x)", "return T(from=x, other: y)"] {
+        assert_retry_hint(
+            text,
+            "notation-13",
+            "records are `Type(field=value)`, never `Type(field: value)`. Put `=` between each field name and its value, separate fields with commas, and supply every field exactly once; do not copy the source language's record spelling.",
+        );
+    }
+}
+
+#[test]
+fn ac_synth_92_binding_hint_names_the_clashing_local_or_reserved_name() {
+    for (text, name) in [
+        ("a = 1\na = 2\nreturn a", "a"),
+        ("__v1 = 1\nreturn __v1", "__v1"),
+        ("def sum(n: Number) -> Number:\n    return n\nreturn 0", "sum"),
+    ] {
+        assert_retry_hint(
+            text,
+            "notation-6",
+            &format!(
+                "use a new name: `{name}` is already bound or reserved. Rename this binding and its uses; each name may be assigned only once, and function parameters must also have fresh names."
+            ),
+        );
+    }
+}
+
+#[test]
+fn ac_synth_92_binding_hint_identifies_an_input_name_in_a_def_parameter() {
+    for text in [
+        "def f(x: Number) -> Number:\n    return x\nreturn f(1)",
+        "x = 1\nreturn x",
+        "def x(n: Number) -> Number:\n    return n\nreturn 0",
+    ] {
+        assert_retry_hint(
+            text,
+            "notation-6",
+            "use a new name: `x` is an input's name. Read the input by that name, but give this binding or function parameter a different name and update its uses; inputs cannot be rebound.",
+        );
+    }
+}
+
+#[test]
+fn ac_synth_92_reduce_shape_hint_suggests_counting_brackets_and_binding_parts() {
+    assert_retry_hint(
+        "return reduce(lambda acc, x: acc + x, xs)",
+        "notation-9",
+        "reduce(lambda acc, x: e, xs, init); count the brackets; bind parts to names first. Keep the two-parameter lambda, list and initial value as three separate arguments, and close each nested call before the next argument.",
+    );
+}
+
+#[test]
+fn ac_synth_92_next_shape_hint_suggests_counting_brackets_and_binding_parts() {
+    assert_retry_hint(
+        "return next((x for x in xs), None)",
+        "notation-9",
+        "next((x for x in xs if c), None); count the brackets; bind parts to names first. Parenthesize the filtered generator, return its own variable, and pass the default as the second argument outside those parentheses.",
+    );
+}
+
+#[test]
+fn ac_synth_92_sum_shape_hint_suggests_counting_brackets_and_binding_parts() {
+    assert_retry_hint(
+        "return sum(x for x in xs, 0)",
+        "notation-9",
+        "sum(e for x in xs); count the brackets; bind parts to names first. Keep the generator inside this call and give sum only one argument; put any starting value outside the sum call.",
+    );
+}
+
+#[test]
+fn ac_synth_92_targeted_notation_hints_are_carried_only_on_retry_turns() {
+    for text in [
+        "def f(items: List<Number>) -> Number:\n    return 0\nreturn f(xs)",
+        "return T(from: x)",
+        "def f(x: Number) -> Number:\n    return x\nreturn f(1)",
+        "return reduce(lambda acc, x: acc + x, xs)",
+        "return next((x for x in xs), None)",
+        "return sum(x for x in xs, 0)",
+    ] {
+        let expected = lowered(text, "N").expect_err(text).hint.expect("hint");
+        let (outcome, provider, _) = run("N", vec![json!({"body": text}), json!({"body": "return 0"})]);
+        assert!(matches!(outcome, Outcome::Built(_)), "{outcome:?}");
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].attempts.is_empty());
+        assert_eq!(
+            requests[1].attempts[0].diagnostics[0].detail.as_deref(),
+            Some(expected.as_str())
+        );
+    }
+}
+
+#[test]
+fn ac_synth_92_binding_hint_caps_a_long_clashing_name() {
+    let name = "a".repeat(200);
+    let text = format!("{name} = 1\n{name} = 2\nreturn {name}");
+    let shortened = format!("{}…", "a".repeat(40));
+    assert_retry_hint(
+        &text,
+        "notation-6",
+        &format!(
+            "use a new name: `{shortened}` is already bound or reserved. Rename this binding and its uses; each name may be assigned only once, and function parameters must also have fresh names."
+        ),
+    );
+}
+
+#[test]
+fn ac_synth_92_record_colon_hint_does_not_override_a_keyword_rejection() {
+    let rejected = lowered("return f(lambda: 0)", "N").expect_err("expression");
+    assert_eq!(rejected.rule.id(), "notation-8");
+    assert_eq!(
+        rejected.hint.as_deref(),
+        Some("items are found with `next(…)` and picked with comprehensions")
     );
 }

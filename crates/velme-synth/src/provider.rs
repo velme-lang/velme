@@ -77,10 +77,15 @@ pub trait SynthProvider: Send + Sync {
         true
     }
 
-    /// The `max_output_tokens` of a request unless `[synthesis]` sets one: 8192, and 2048 for `ollama`, whose replies are a
+    /// The `max_output_tokens` of a request unless `[synthesis]` sets one: 16000, and 2048 for `ollama`, whose replies are a
     /// body only (`tooling/40` §5.1, D-110).
     fn default_max_output_tokens(&self) -> u32 {
         DEFAULT_MAX_OUTPUT_TOKENS
+    }
+
+    /// The request timeout unless configured: 180 seconds for Anthropic, 60 otherwise (D-210).
+    fn default_timeout_secs(&self) -> u64 {
+        crate::SynthOptions::default_timeout_secs(self.id())
     }
 
     /// Asks for one candidate for `request`.
@@ -163,7 +168,7 @@ pub struct Seen {
 }
 
 /// The default `max_output_tokens` of a provider that has no smaller one (`tooling/40` §5.1).
-pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
+pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 16000;
 
 /// What bounds one call, and which goal it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]

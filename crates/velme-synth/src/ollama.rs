@@ -439,7 +439,7 @@ mod tests {
             assert_eq!(
                 backend(options.clone()).input_version,
                 backend(SynthOptions {
-                    timeout_secs: 1,
+                    timeout_secs: Some(1),
                     max_retries: 1,
                     ..options
                 })

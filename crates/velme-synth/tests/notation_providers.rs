@@ -51,6 +51,10 @@ fn ac_synth_79_the_notation_prompt_carries_the_def_lines_and_keeps_the_budgets()
     assert!(flat.contains(
         "- `def f(n: Number) -> Number:` blocks come first, every parameter and the result typed; prefer comprehensions, `def` only for recursion."
     ));
+    assert!(
+        flat.contains("Types: `Number`, `Text`, `Boolean`, `list[T]` (never `List<T>`), `T | None`, or record names.")
+    );
+    assert!(flat.contains("use `Type(field=value)`, never `field: value`"));
     // One example, a recursive `def` whose body is the one string.
     assert!(
         flat.contains(r#"{"body":"def f(k: Number) -> Number:\n return 1 if k <= 1 else k * f(k - 1)\nreturn f(n)"}"#)

@@ -238,6 +238,19 @@ impl Lower<'_> {
         self.scope.insert(name.to_owned());
         Ok(name.to_owned())
     }
+    fn binding_rejection(&self, token: &Token) -> Rejected {
+        let name = word(token);
+        let hint = if self.request.signature.params.iter().any(|p| p.name == name) {
+            hints::INPUT_BINDING_HINT
+        } else {
+            hints::BINDING_HINT
+        };
+        let mut echoed: String = name.chars().take(40).collect();
+        if name.chars().count() > 40 {
+            echoed.push('…');
+        }
+        Rule::Binding.reject(token.span).hint(&hint.replace("{name}", &echoed))
+    }
     /// R-SYNTH-51's once-only binding: no reserved `__v<n>`, and no input, call binding, function or name in scope.
     fn fresh_name(&self, token: &Token) -> Result<(), Rejected> {
         let name = word(token);
@@ -250,7 +263,7 @@ impl Lower<'_> {
             || self.request.signature.params.iter().any(|p| p.name == name)
             || self.request.locals.iter().any(|p| p.name == name)
         {
-            return Err(Rule::Binding.reject(token.span));
+            return Err(self.binding_rejection(token));
         }
         Ok(())
     }
@@ -261,7 +274,7 @@ impl Lower<'_> {
             || velme_builtins::EFFECT_OPERATIONS.iter().any(|op| op.name == name)
             || earlier.iter().any(|f| word(&f.name) == name)
         {
-            return Err(Rule::Binding.reject(function.name.span));
+            return Err(self.binding_rejection(&function.name));
         }
         let reserved = name
             .strip_prefix("__v")
@@ -270,7 +283,7 @@ impl Lower<'_> {
             || self.request.signature.params.iter().any(|p| p.name == name)
             || self.request.locals.iter().any(|p| p.name == name)
         {
-            return Err(Rule::Binding.reject(function.name.span));
+            return Err(self.binding_rejection(&function.name));
         }
         Ok(())
     }

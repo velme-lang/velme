@@ -96,7 +96,7 @@ fn tags() -> MockResponse {
     MockResponse::ollama_tags(&[("m:latest", DIGEST)])
 }
 
-/// An `ollama` request carries 2048 output tokens and an `anthropic` one 8192 unless `max_output_tokens` says otherwise
+/// An `ollama` request carries 2048 output tokens and an `anthropic` one 16000 unless `max_output_tokens` says otherwise
 /// (AC-SYNTH-45).
 #[test]
 fn ac_synth_45_the_request_carries_the_provider_default_or_the_configured_limit() {
@@ -120,7 +120,7 @@ fn ac_synth_45_the_request_carries_the_provider_default_or_the_configured_limit(
     let server = MockServer::start([MockResponse::tool_call("write_goal", &double())]);
     let (provider, _) = anthropic(&server);
     assert!(matches!(run(&provider, SynthOptions::default()), Outcome::Built(_)));
-    assert_eq!(server.requests()[0].json()["max_tokens"], 8192);
+    assert_eq!(server.requests()[0].json()["max_tokens"], 16000);
 
     let server = MockServer::start([MockResponse::tool_call("write_goal", &double())]);
     let options = SynthOptions {
@@ -132,11 +132,82 @@ fn ac_synth_45_the_request_carries_the_provider_default_or_the_configured_limit(
     assert_eq!(server.requests()[0].json()["max_tokens"], 4096);
 }
 
+struct ExpectTimeout<'a> {
+    provider: &'a dyn velme_synth::SynthProvider,
+    seconds: u64,
+}
+
+#[async_trait::async_trait]
+impl velme_synth::SynthProvider for ExpectTimeout<'_> {
+    fn id(&self) -> &str {
+        self.provider.id()
+    }
+
+    fn model(&self) -> &str {
+        self.provider.model()
+    }
+
+    fn input_version(&self) -> &str {
+        self.provider.input_version()
+    }
+
+    fn default_max_output_tokens(&self) -> u32 {
+        self.provider.default_max_output_tokens()
+    }
+
+    fn default_timeout_secs(&self) -> u64 {
+        self.provider.default_timeout_secs()
+    }
+
+    async fn complete(
+        &self,
+        request: &velme_synth::SynthRequest,
+        limits: &velme_synth::SynthLimits,
+    ) -> Result<velme_synth::SynthReply, velme_synth::ProviderError> {
+        assert_eq!(limits.timeout, std::time::Duration::from_secs(self.seconds));
+        self.provider.complete(request, limits).await
+    }
+}
+
+#[test]
+fn ac_synth_45_request_timeouts_use_provider_defaults_or_the_configured_value_without_rekeying() {
+    for configured in [None, Some(7)] {
+        let options = SynthOptions {
+            timeout_secs: configured,
+            ..SynthOptions::default()
+        };
+        let server = MockServer::start([MockResponse::tool_call("write_goal", &double())]);
+        let (provider, _) = anthropic_with_options(&server, options.clone());
+        let baseline = MockServer::start([]);
+        let (default, _) = anthropic(&baseline);
+        assert_eq!(
+            velme_synth::SynthProvider::input_version(&provider),
+            velme_synth::SynthProvider::input_version(&default)
+        );
+        let checked = ExpectTimeout {
+            provider: &provider,
+            seconds: configured.unwrap_or(180),
+        };
+        assert!(matches!(run(&checked, options.clone()), Outcome::Built(_)));
+
+        let server = MockServer::start([tags(), MockResponse::ollama_chat(&double())]);
+        let (provider, _) = ollama_with_options(&server, options.clone());
+        let baseline = MockServer::start([tags()]);
+        let (default, _) = ollama(&baseline);
+        assert_eq!(provider.input_version(), default.input_version());
+        let checked = ExpectTimeout {
+            provider: provider.as_ref(),
+            seconds: configured.unwrap_or(60),
+        };
+        assert!(matches!(run(&checked, options), Outcome::Built(_)));
+    }
+}
+
 /// A `Timeout` after the request was sent is not retried by either provider: one request, `VL0404` (AC-SYNTH-45, D-110).
 #[test]
 fn ac_synth_45_a_generation_that_times_out_is_not_retried() {
     let options = SynthOptions {
-        timeout_secs: 1,
+        timeout_secs: Some(1),
         ..SynthOptions::default()
     };
     let failed = |outcome: Outcome| match outcome {

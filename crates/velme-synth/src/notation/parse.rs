@@ -325,7 +325,7 @@ impl Parser<'_> {
                     self.unexpected(&next)
                 });
             }
-            params.push((param, self.annotation(def.span)?));
+            params.push((param, self.annotation(def.span, true)?));
             if !self.eat(",")? {
                 break;
             }
@@ -340,7 +340,7 @@ impl Parser<'_> {
                 self.unexpected(&next)
             });
         }
-        let output = self.annotation(def.span)?;
+        let output = self.annotation(def.span, true)?;
         let colon = self.want(":")?;
         let block = self.branch(def.span.through(colon.span))?;
         let span = def.span.through(block.span);
@@ -354,16 +354,19 @@ impl Parser<'_> {
     }
 
     /// `type = type_base [ "|" "None" ]`, `type_base = "list" "[" type "]" | NAME`.
-    fn annotation(&mut self, def: Span) -> Result<Annotation, Rejected> {
+    fn annotation(&mut self, def: Span, def_header: bool) -> Result<Annotation, Rejected> {
         // Nothing where a header's annotation belongs is a missing annotation (R-SYNTH-70).
         if [",", ")", ":"].iter().any(|s| self.is(s).unwrap_or(false)) {
             return Err(Rule::Annotation.reject(def));
         }
         let first = self.name()?;
+        if def_header && first.is("List") && (self.is("<")? || self.is("[")?) {
+            return Err(Rule::Syntax.reject(self.token()?.span).hint(hints::DEF_LIST_HINT));
+        }
         let mut annotation = if matches!(&first.kind, Kind::Word(s) if s == "list") && self.is("[")? {
             self.take()?;
             self.enter(first.span)?;
-            let inner = self.annotation(def)?;
+            let inner = self.annotation(def, def_header)?;
             self.nesting -= 1;
             let close = self.want("]")?;
             Annotation {
@@ -952,7 +955,7 @@ impl Parser<'_> {
             let close = self.take()?;
             return Err(shape(start.through(close.span)));
         }
-        let target = self.annotation(start)?;
+        let target = self.annotation(start, false)?;
         if self.is(",")? {
             // More than two arguments: skip to the call's own `)`.
             let mut open = 1usize;
@@ -1008,6 +1011,9 @@ impl Parser<'_> {
                 let t = self.token()?;
                 if t.is("*") || t.is("**") {
                     return Err(Rule::Expression.reject(t.span));
+                }
+                if matches!(&t.kind, Kind::Word(word) if !keyword(word)) && self.peek(1).is_ok_and(|n| n.is(":")) {
+                    return Err(Rule::Syntax.reject(self.peek(1)?.span).hint(hints::RECORD_COLON_HINT));
                 }
                 let arg_name = if matches!(t.kind, Kind::Word(_)) && self.peek(1).is_ok_and(|n| n.is("=")) {
                     let token = self.take()?;

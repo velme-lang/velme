@@ -131,7 +131,9 @@ pub fn synth_options(name: &str, project: &Project, settings: &Settings) -> (Syn
     let config = &settings.project;
     options.max_retries = config.max_retries.unwrap_or(options.max_retries);
     options.max_calls_per_build = config.max_calls_per_build.unwrap_or(options.max_calls_per_build);
-    options.timeout_secs = config.timeout_secs.unwrap_or(options.timeout_secs);
+    options.timeout_secs = Some(config.timeout_secs.unwrap_or_else(|| {
+        SynthOptions::default_timeout_secs(recorded.as_ref().map_or(name, |r| r.provider.as_str()))
+    }));
     options.max_output_tokens = config.max_output_tokens;
     options.schema_in_prompt = config.schema_in_prompt.unwrap_or(options.schema_in_prompt);
     options.reply_format = config.reply_format.unwrap_or(options.reply_format);
@@ -482,5 +484,64 @@ mod tests {
         assert!(is_generic_not_configured(&generic, "Double"));
         assert!(!is_generic_not_configured(&rejected, "Double"));
         assert!(!is_generic_not_configured(&generic, "Other"));
+    }
+}
+
+#[cfg(test)]
+mod output_limit_tests {
+    use super::*;
+
+    #[test]
+    fn anthropic_output_default_and_project_limit_still_obey_the_user_ceiling() {
+        let project = Project {
+            root: std::path::PathBuf::new(),
+            file: "game.velme".to_owned(),
+        };
+        for configured in [None, Some(20_000)] {
+            let mut settings = Settings::default();
+            settings.project.max_output_tokens = configured;
+            settings.user.max_output_tokens = Some(4_000);
+            let (options, notices) = synth_options("anthropic", &project, &settings);
+            assert_eq!(options.max_output_tokens, Some(4_000));
+            let asked = configured.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
+            let by = if configured.is_some() {
+                "The project asked for"
+            } else {
+                "The default is"
+            };
+            assert_eq!(
+                notices,
+                [format!(
+                    "{by} max_output_tokens = {asked}; your ceiling of 4000 applies."
+                )]
+            );
+        }
+        let mut settings = Settings::default();
+        settings.user.max_output_tokens = Some(DEFAULT_MAX_OUTPUT_TOKENS + 1);
+        let (options, notices) = synth_options("anthropic", &project, &settings);
+        assert_eq!(options.max_output_tokens, None);
+        assert!(notices.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn request_timeouts_use_the_provider_default_unless_the_project_sets_one() {
+        let project = Project {
+            root: std::path::PathBuf::new(),
+            file: "game.velme".to_owned(),
+        };
+        for (provider, default) in [("anthropic", 180), ("ollama", 60)] {
+            for configured in [None, Some(7)] {
+                let mut settings = Settings::default();
+                settings.project.timeout_secs = configured;
+                let (options, notices) = synth_options(provider, &project, &settings);
+                assert_eq!(options.timeout_secs, Some(configured.unwrap_or(default)));
+                assert!(notices.is_empty());
+            }
+        }
     }
 }

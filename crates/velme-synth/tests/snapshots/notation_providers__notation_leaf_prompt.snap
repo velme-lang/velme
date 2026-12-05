@@ -21,9 +21,9 @@ Notation: a small Python subset that Velme translates; it never runs as Python.
 - Statements: `name = expr` (each name assigned once), `return expr`, and `if`/`elif`/`else` whose branches end in
   `return`. Indent with spaces. No loops, `import` or other statements.
 - `def f(n: Number) -> Number:` blocks come first, every parameter and the result typed; prefer comprehensions, `def`
-  only for recursion.
+  only for recursion. Types: `Number`, `Text`, `Boolean`, `list[T]` (never `List<T>`), `T | None`, or record names.
 - Names: an input or call result by its name, a field as `x.field`, a record as `Type(field=expr, ...)` with every
-  field.
+  field; use `Type(field=value)`, never `field: value`.
 - Values: numbers such as `12` and `0.05` are exact decimals; Text "..."; `True`, `False`, `None`; lists `[a, b]`.
 - Operators: `+ - * /` on Numbers only (`/` is decimal, never integer or float division), comparisons (chains too),
   `and`, `or`, `not`, `a if c else b`, `x in xs`, `x is None` for an optional `x` (it doesn't narrow `x`: read
