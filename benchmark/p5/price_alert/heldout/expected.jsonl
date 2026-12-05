@@ -1,100 +1,100 @@
-{"id": "price_alert-001", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 1.0599 on 2026-03-20, below the threshold 1.06\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-001", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 1.0599 on 2026-03-20, below the threshold 1.06\n"}}
 {"id": "price_alert-002", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.06 on 2026-03-20, at or above the threshold 1.06\n"}}
 {"id": "price_alert-003", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.0601 on 2026-03-20, at or above the threshold 1.06\n"}}
 {"id": "price_alert-004", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-005", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-005", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-006", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-007", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-008", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-009", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-009", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-010", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-011", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-012", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-013", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-013", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-014", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-015", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-016", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-017", "outcome": "error", "files": {"out/alert.txt": "old output\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-017", "outcome": "error", "files": {"out/alert.txt": "old output\n"}}
 {"id": "price_alert-018", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-019", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-020", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-021", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-021", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-022", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-023", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-024", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-025", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-025", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-026", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-027", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-028", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-029", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-029", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-030", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-031", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-032", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-033", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-033", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-034", "outcome": "error", "files": {}}
 {"id": "price_alert-035", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-036", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-037", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-037", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-038", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-039", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-040", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-041", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-041", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-042", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-043", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-044", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-045", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-045", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-046", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-047", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-048", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-049", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-049", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-050", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-051", "outcome": "error", "files": {}}
 {"id": "price_alert-052", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-053", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-053", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-054", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-055", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-056", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-057", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-057", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-058", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-059", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-060", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
-{"id": "price_alert-061", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is -0.3192 on 2026-03-20, at or above the threshold -0.32\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-061", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is -0.3192 on 2026-03-20, at or above the threshold -0.32\n"}}
 {"id": "price_alert-062", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is -0.6802 on 2026-03-20, below the threshold -0.68\n"}}
 {"id": "price_alert-063", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is -0.3995 on 2026-03-20, at or above the threshold -0.4\n"}}
 {"id": "price_alert-064", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.3005 on 2026-03-20, at or above the threshold 1.3\n"}}
-{"id": "price_alert-065", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 0.9396 on 2026-03-20, below the threshold 0.94\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-065", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 0.9396 on 2026-03-20, below the threshold 0.94\n"}}
 {"id": "price_alert-066", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is -0.5195 on 2026-03-20, at or above the threshold -0.52\n"}}
 {"id": "price_alert-067", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is -0.8598 on 2026-03-20, at or above the threshold -0.86\n"}}
 {"id": "price_alert-068", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.2109 on 2026-03-20, at or above the threshold 1.21\n"}}
-{"id": "price_alert-069", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is -0.9896 on 2026-03-20, at or above the threshold -0.99\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-069", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is -0.9896 on 2026-03-20, at or above the threshold -0.99\n"}}
 {"id": "price_alert-070", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 0.3597 on 2026-03-20, below the threshold 0.36\n"}}
 {"id": "price_alert-071", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is -0.48 on 2026-03-20, at or above the threshold -0.48\n"}}
 {"id": "price_alert-072", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is -0.851 on 2026-03-20, below the threshold -0.85\n"}}
-{"id": "price_alert-073", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is -0.869 on 2026-03-20, at or above the threshold -0.87\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-073", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is -0.869 on 2026-03-20, at or above the threshold -0.87\n"}}
 {"id": "price_alert-074", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 1.769 on 2026-03-20, below the threshold 1.77\n"}}
 {"id": "price_alert-075", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 0.9496 on 2026-03-20, below the threshold 0.95\n"}}
 {"id": "price_alert-076", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 1.159 on 2026-03-20, below the threshold 1.16\n"}}
-{"id": "price_alert-077", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 1.6997 on 2026-03-20, below the threshold 1.7\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-077", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 1.6997 on 2026-03-20, below the threshold 1.7\n"}}
 {"id": "price_alert-078", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.2405 on 2026-03-20, at or above the threshold 1.24\n"}}
 {"id": "price_alert-079", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 1.8297 on 2026-03-20, below the threshold 1.83\n"}}
 {"id": "price_alert-080", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 0.7597 on 2026-03-20, below the threshold 0.76\n"}}
-{"id": "price_alert-081", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 0.1204 on 2026-03-20, at or above the threshold 0.12\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-081", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 0.1204 on 2026-03-20, at or above the threshold 0.12\n"}}
 {"id": "price_alert-082", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 0.479 on 2026-03-20, below the threshold 0.48\n"}}
 {"id": "price_alert-083", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.1307 on 2026-03-20, at or above the threshold 1.13\n"}}
 {"id": "price_alert-084", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is -0.4905 on 2026-03-20, below the threshold -0.49\n"}}
-{"id": "price_alert-085", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 0.5093 on 2026-03-20, below the threshold 0.51\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-085", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 0.5093 on 2026-03-20, below the threshold 0.51\n"}}
 {"id": "price_alert-086", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 0.7006 on 2026-03-20, at or above the threshold 0.7\n"}}
 {"id": "price_alert-087", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.1606 on 2026-03-20, at or above the threshold 1.16\n"}}
 {"id": "price_alert-088", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is -0.0301 on 2026-03-20, below the threshold -0.03\n"}}
-{"id": "price_alert-089", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 0.4508 on 2026-03-20, at or above the threshold 0.45\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-089", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 0.4508 on 2026-03-20, at or above the threshold 0.45\n"}}
 {"id": "price_alert-090", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.5506 on 2026-03-20, at or above the threshold 1.55\n"}}
 {"id": "price_alert-091", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.0108 on 2026-03-20, at or above the threshold 1.01\n"}}
 {"id": "price_alert-092", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is -0.8295 on 2026-03-20, at or above the threshold -0.83\n"}}
-{"id": "price_alert-093", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 0.2402 on 2026-03-20, at or above the threshold 0.24\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-093", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 0.2402 on 2026-03-20, at or above the threshold 0.24\n"}}
 {"id": "price_alert-094", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 1.1195 on 2026-03-20, below the threshold 1.12\n"}}
 {"id": "price_alert-095", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 0.8707 on 2026-03-20, at or above the threshold 0.87\n"}}
 {"id": "price_alert-096", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 0.9092 on 2026-03-20, below the threshold 0.91\n"}}
-{"id": "price_alert-097", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.2406 on 2026-03-20, at or above the threshold 1.24\n", "out/empty/": "", "out/keep.txt": "keep\n"}}
+{"id": "price_alert-097", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.2406 on 2026-03-20, at or above the threshold 1.24\n"}}
 {"id": "price_alert-098", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is -0.4505 on 2026-03-20, below the threshold -0.45\n"}}
 {"id": "price_alert-099", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.6602 on 2026-03-20, at or above the threshold 1.66\n"}}
 {"id": "price_alert-100", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 0.8905 on 2026-03-20, at or above the threshold 0.89\n"}}
