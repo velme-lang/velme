@@ -12,7 +12,7 @@ use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_ir::{Fingerprint, decode_value, from_json_str};
 use velme_sema::hir::{Program, Type};
 
-use crate::events::{canonical, internal};
+use crate::events::{PathStep, canonical, event_key_order, failed, internal, path_json};
 use crate::{EffectConfig, EffectLimits, GoalRun, Options, Policy, RecordPolicy};
 
 fn unavailable(reason: impl std::fmt::Display) -> Diagnostic {
@@ -91,24 +91,14 @@ fn string<'a>(value: &'a Json, key: &str) -> &'a str {
 }
 
 fn event_order(a: &Json, b: &Json) -> Ordering {
-    let empty = Vec::new();
-    let a_path = field(a, "path").as_array().unwrap_or(&empty);
-    let b_path = field(b, "path").as_array().unwrap_or(&empty);
-    for (a, b) in a_path.iter().zip(b_path) {
-        let order = match (a.as_str(), b.as_str()) {
-            (Some(a), Some(b)) => a.cmp(b),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => a.as_u64().cmp(&b.as_u64()),
-        };
-        if order != Ordering::Equal {
-            return order;
-        }
-    }
-    a_path
-        .len()
-        .cmp(&b_path.len())
-        .then_with(|| field(a, "ordinal").as_u64().cmp(&field(b, "ordinal").as_u64()))
+    let a_path = field(a, "path").as_array().map(Vec::as_slice).unwrap_or_default();
+    let b_path = field(b, "path").as_array().map(Vec::as_slice).unwrap_or_default();
+    event_key_order(
+        a_path.iter().map(PathStep::from),
+        field(a, "ordinal").as_u64(),
+        b_path.iter().map(PathStep::from),
+        field(b, "ordinal").as_u64(),
+    )
 }
 
 fn policy(document: &Json) -> RecordPolicy {
@@ -458,11 +448,7 @@ impl EffectHandler for Replay {
         {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if self.halted(&state) || stopped() {
-                return EffectOutcome {
-                    result: Err(Error::RunStopped.into()),
-                    retries: 0,
-                    proxied: false,
-                };
+                return failed(Error::RunStopped);
             }
         }
         if matches!(operation, "now_ms" | "fresh_seed") {
@@ -483,35 +469,21 @@ impl EffectHandler for Replay {
                 proxied: false,
             };
         }
-        let key: Vec<Json> = path
-            .iter()
-            .map(|step| match step {
-                InvocationStep::Binding(name) => json!(name),
-                InvocationStep::Index(index) => json!(index),
-            })
-            .collect();
-        let index = self.record.event_index.get(&(json!(key).to_string(), ordinal)).copied();
+        let key = path_json(path);
+        let index = self.record.event_index.get(&(key.to_string(), ordinal)).copied();
         let at = json!({"path": key, "ordinal": ordinal});
         let Some(index) = index else {
             let code = string(field(&self.record.document, "outcome"), "code");
             if code == Code::Timeout.as_str() || code == Code::RunLimitExceeded.as_str() {
                 self.state.lock().unwrap_or_else(|e| e.into_inner()).missing_stop = true;
-                return EffectOutcome {
-                    result: Err(Error::RunStopped.into()),
-                    retries: 0,
-                    proxied: false,
-                };
+                return failed(Error::RunStopped);
             }
             return self.issue(at, self.divergence("missing recorded event"));
         };
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if self.halted(&state) || stopped() {
-                return EffectOutcome {
-                    result: Err(Error::RunStopped.into()),
-                    retries: 0,
-                    proxied: false,
-                };
+                return failed(Error::RunStopped);
             }
             if state.used.get(index) == Some(&true) {
                 drop(state);

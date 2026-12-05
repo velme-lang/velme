@@ -810,14 +810,8 @@ pub(super) fn number() -> Func {
             I::I64Ne,
             I::If(Empty),
         ]);
-        f.ops([
-            I::LocalGet(0),
-            I::I32Const(2),
-            I::I64Const(0),
-            I::I64Const(0),
-            I::Return,
-            I::End,
-        ]);
+        status(f, 2);
+        f.op(I::End);
     };
     over(&mut f);
     f.ops([
