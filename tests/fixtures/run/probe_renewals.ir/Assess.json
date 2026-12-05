@@ -1,0 +1,146 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "Assess",
+  "types": {
+    "Reminder": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "service",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "renews",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "price",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "days_left",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "Subscription": {
+      "fields": [
+        [
+          "column",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "service",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "renews",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "price",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "subscription",
+      {
+        "t": "Record",
+        "name": "Subscription"
+      }
+    ],
+    [
+      "today",
+      {
+        "t": "Number"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "Reminder"
+  },
+  "body": {
+    "kind": "record",
+    "type": "Reminder",
+    "fields": {
+      "id": {
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "subscription"
+        },
+        "field": "id"
+      },
+      "service": {
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "subscription"
+        },
+        "field": "service"
+      },
+      "renews": {
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "subscription"
+        },
+        "field": "renews"
+      },
+      "price": {
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "subscription"
+        },
+        "field": "price"
+      },
+      "days_left": {
+        "kind": "binary",
+        "op": "sub",
+        "left": {
+          "kind": "local",
+          "name": "day"
+        },
+        "right": {
+          "kind": "input",
+          "name": "today"
+        }
+      }
+    }
+  }
+}

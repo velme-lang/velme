@@ -1,0 +1,114 @@
+language: velme/0.3
+
+# `Student` doubles as the parse state: `column` is the next field to fill (there is no list indexing).
+type Student:
+    column: Number
+    id: Text
+    name: Text
+    quiz: Number
+    homework: Number
+    exam: Number
+
+type Graded:
+    id: Text
+    name: Text
+    quiz: Number
+    homework: Number
+    exam: Number
+    final: Number
+    letter: Text
+
+type Ranked:
+    rank: Number
+    size: Number
+    graded: Graded
+
+type Book:
+    ranking: OutputFile
+    reports: List<OutputFile>
+
+goal ReadLines() -> List<Text>:
+    effects read
+    plan: |
+        Read data/scores.csv and split it at newlines. Leave out empty lines and the header line
+        "id,name,quiz,homework,exam". An empty list if the file is missing.
+    examples:
+        - ReadLines() == ["s01,Ann,90,80,70"] given:
+            read_text("data/scores.csv") == "id,name,quiz,homework,exam\ns01,Ann,90,80,70\n\n"
+        - ReadLines() == [] given:
+            read_text("data/scores.csv") == nothing
+
+goal ParseStudent(line: Text) -> Student:
+    plan: |
+        Split the line at commas and fold the pieces into a Student, starting from column 0 and blank fields. The
+        fields in order are id, name, quiz, homework and exam; the last three are numbers (0 if they aren't).
+    examples:
+        - ParseStudent("s01,Ann Lee,90,80.5,70") == Student(column: 5, id: "s01", name: "Ann Lee", quiz: 90, homework: 80.5, exam: 70)
+        - ParseStudent("s02,Bo,x,,3") == Student(column: 5, id: "s02", name: "Bo", quiz: 0, homework: 0, exam: 3)
+
+goal FinalScore(student: Student) -> Number:
+    plan: |
+        The weighted score rounded to a whole number: 20% of the quiz, 30% of the homework and 50% of the exam,
+        a half rounding up.
+    examples:
+        - FinalScore(Student(column: 5, id: "a", name: "A", quiz: 90, homework: 85, exam: 92)) == 90
+        - FinalScore(Student(column: 5, id: "a", name: "A", quiz: 0, homework: 0, exam: 0)) == 0
+        - FinalScore(Student(column: 5, id: "a", name: "A", quiz: 100, homework: 100, exam: 100)) == 100
+
+goal LetterFor(final: Number) -> Text:
+    plan: "A for 90 or more, B for 80 or more, C for 70 or more, D for 60 or more, F below that."
+    examples:
+        - LetterFor(90) == "A"
+        - LetterFor(89) == "B"
+        - LetterFor(80) == "B"
+        - LetterFor(79) == "C"
+        - LetterFor(70) == "C"
+        - LetterFor(65) == "D"
+        - LetterFor(59) == "F"
+
+goal GradeStudent(student: Student) -> Graded:
+    call:
+        final = FinalScore(student)
+        letter = LetterFor(final)
+    plan: "Grade one student: copy the id, name and three scores, and add the final score and the letter."
+    examples:
+        - GradeStudent(Student(column: 5, id: "s1", name: "Ann", quiz: 90, homework: 85, exam: 92)) == Graded(id: "s1", name: "Ann", quiz: 90, homework: 85, exam: 92, final: 90, letter: "A")
+
+goal Rank(graded: List<Graded>) -> List<Ranked>:
+    plan: |
+        The students ordered by final score, highest first, students with the same final score keeping their order
+        in the list. Each carries its rank, which is 1 plus the number of students with a higher final score (so two
+        equal scores share a rank and the next rank is skipped), and the number of students.
+    examples:
+        - Rank([]) == []
+        - Rank([Graded(id: "a", name: "A", quiz: 0, homework: 0, exam: 0, final: 80, letter: "B"), Graded(id: "b", name: "B", quiz: 0, homework: 0, exam: 0, final: 90, letter: "A"), Graded(id: "c", name: "C", quiz: 0, homework: 0, exam: 0, final: 80, letter: "B")]) == [Ranked(rank: 1, size: 3, graded: Graded(id: "b", name: "B", quiz: 0, homework: 0, exam: 0, final: 90, letter: "A")), Ranked(rank: 2, size: 3, graded: Graded(id: "a", name: "A", quiz: 0, homework: 0, exam: 0, final: 80, letter: "B")), Ranked(rank: 2, size: 3, graded: Graded(id: "c", name: "C", quiz: 0, homework: 0, exam: 0, final: 80, letter: "B"))]
+
+goal RenderRanking(ranked: List<Ranked>) -> OutputFile:
+    plan: |
+        The file "out/ranking.txt" with one line per entry, in order: the rank, a space, the name, a space, the
+        final score, a space, the letter, and a newline.
+    examples:
+        - RenderRanking([]) == OutputFile(path: "out/ranking.txt", text: "")
+        - RenderRanking([Ranked(rank: 1, size: 1, graded: Graded(id: "a", name: "Ann Lee", quiz: 1, homework: 2, exam: 3, final: 90, letter: "A"))]) == OutputFile(path: "out/ranking.txt", text: "1 Ann Lee 90 A\n")
+
+goal RenderReport(entry: Ranked) -> OutputFile:
+    plan: |
+        The file "out/reports/<id>.txt" with six lines: "Name: ", the name; "Quiz: ", the quiz score;
+        "Homework: ", the homework score; "Exam: ", the exam score; "Final: ", the final score, " (", the letter, ")";
+        "Rank: ", the rank, " of ", the number of students. Each line ends in a newline.
+    examples:
+        - RenderReport(Ranked(rank: 2, size: 12, graded: Graded(id: "s4", name: "Dan", quiz: 88.5, homework: 70, exam: 91, final: 86, letter: "B"))) == OutputFile(path: "out/reports/s4.txt", text: "Name: Dan\nQuiz: 88.5\nHomework: 70\nExam: 91\nFinal: 86 (B)\nRank: 2 of 12\n")
+
+goal Gradebook() -> Book:
+    effects read, write
+    call:
+        lines = ReadLines()
+        students = for line in lines: ParseStudent(line)
+        graded = for student in students: GradeStudent(student)
+        ranked = Rank(graded)
+        ranking = RenderRanking(ranked)
+        reports = for entry in ranked: RenderReport(entry)
+    plan: "Grade every student, rank them, and save the ranking and one report per student."
+    examples:
+        - Gradebook() == Book(ranking: OutputFile(path: "out/ranking.txt", text: "1 Ann 90 A\n"), reports: [OutputFile(path: "out/reports/s1.txt", text: "Name: Ann\nQuiz: 90\nHomework: 85\nExam: 92\nFinal: 90 (A)\nRank: 1 of 1\n")]) given:
+            read_text("data/scores.csv") == "id,name,quiz,homework,exam\ns1,Ann,90,85,92\n"

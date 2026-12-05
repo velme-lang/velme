@@ -1,0 +1,189 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "Rank",
+  "types": {
+    "Graded": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "quiz",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "homework",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "exam",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "final",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "letter",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Ranked": {
+      "fields": [
+        [
+          "rank",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "size",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "graded",
+          {
+            "t": "Record",
+            "name": "Graded"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "graded",
+      {
+        "t": "List",
+        "of": {
+          "t": "Record",
+          "name": "Graded"
+        }
+      }
+    ]
+  ],
+  "output": {
+    "t": "List",
+    "of": {
+      "t": "Record",
+      "name": "Ranked"
+    }
+  },
+  "body": {
+    "kind": "map",
+    "list": {
+      "kind": "sort_by",
+      "list": {
+        "kind": "input",
+        "name": "graded"
+      },
+      "key": {
+        "param": "g",
+        "body": {
+          "kind": "field",
+          "of": {
+            "kind": "local",
+            "name": "g"
+          },
+          "field": "final"
+        }
+      },
+      "descending": true
+    },
+    "fn": {
+      "param": "g",
+      "body": {
+        "kind": "record",
+        "type": "Ranked",
+        "fields": {
+          "rank": {
+            "kind": "binary",
+            "op": "add",
+            "left": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            },
+            "right": {
+              "kind": "builtin",
+              "name": "length",
+              "args": [
+                {
+                  "kind": "filter",
+                  "list": {
+                    "kind": "input",
+                    "name": "graded"
+                  },
+                  "fn": {
+                    "param": "h",
+                    "body": {
+                      "kind": "binary",
+                      "op": "gt",
+                      "left": {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "h"
+                        },
+                        "field": "final"
+                      },
+                      "right": {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "g"
+                        },
+                        "field": "final"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "size": {
+            "kind": "builtin",
+            "name": "length",
+            "args": [
+              {
+                "kind": "input",
+                "name": "graded"
+              }
+            ]
+          },
+          "graded": {
+            "kind": "local",
+            "name": "g"
+          }
+        }
+      }
+    }
+  }
+}

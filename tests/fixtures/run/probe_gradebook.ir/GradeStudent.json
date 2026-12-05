@@ -1,0 +1,162 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "GradeStudent",
+  "types": {
+    "Graded": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "quiz",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "homework",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "exam",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "final",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "letter",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Student": {
+      "fields": [
+        [
+          "column",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "quiz",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "homework",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "exam",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "student",
+      {
+        "t": "Record",
+        "name": "Student"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "Graded"
+  },
+  "body": {
+    "kind": "record",
+    "type": "Graded",
+    "fields": {
+      "id": {
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "student"
+        },
+        "field": "id"
+      },
+      "name": {
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "student"
+        },
+        "field": "name"
+      },
+      "quiz": {
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "student"
+        },
+        "field": "quiz"
+      },
+      "homework": {
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "student"
+        },
+        "field": "homework"
+      },
+      "exam": {
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "student"
+        },
+        "field": "exam"
+      },
+      "final": {
+        "kind": "local",
+        "name": "final"
+      },
+      "letter": {
+        "kind": "local",
+        "name": "letter"
+      }
+    }
+  }
+}

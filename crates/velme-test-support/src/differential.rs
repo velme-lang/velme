@@ -20,7 +20,7 @@ use velme_wasm::backstop_fuel;
 
 use crate::{example_cases, goal_id, program, read, repo, valid_ir};
 
-/// The examples, each with where the hand-written IR of its goals is: a directory of `<Goal>.json`, or one file. The
+/// The pure examples, each with where the hand-written IR of its goals is: a directory of `<Goal>.json`, or one file. The
 /// one list, which every suite that runs the examples' IR reads.
 pub const EXAMPLES: [(&str, &str); 8] = [
     ("examples/beginner/add.velme", "tests/fixtures/run/add.json"),
@@ -45,6 +45,36 @@ pub const EXAMPLES: [(&str, &str); 8] = [
     (
         "examples/professional/loan_payment.velme",
         "tests/fixtures/run/loan_payment.ir",
+    ),
+];
+
+/// The probe programs of `examples/probe/` (P5), each with where its hand-written IR is. They declare effects, which the
+/// suites that read [`EXAMPLES`] run without a handler, so they have their own list: the examples test of `velme-cli`
+/// builds and tests both.
+pub const PROBES: [(&str, &str); 6] = [
+    (
+        "examples/probe/invoices/invoices.velme",
+        "tests/fixtures/run/probe_invoices.ir",
+    ),
+    (
+        "examples/probe/bom_rollup/bom_rollup.velme",
+        "tests/fixtures/run/probe_bom_rollup.ir",
+    ),
+    (
+        "examples/probe/expenses/expenses.velme",
+        "tests/fixtures/run/probe_expenses.ir",
+    ),
+    (
+        "examples/probe/gradebook/gradebook.velme",
+        "tests/fixtures/run/probe_gradebook.ir",
+    ),
+    (
+        "examples/probe/renewals/renewals.velme",
+        "tests/fixtures/run/probe_renewals.ir",
+    ),
+    (
+        "examples/probe/price_alert/price_alert.velme",
+        "tests/fixtures/run/probe_price_alert.ir",
     ),
 ];
 

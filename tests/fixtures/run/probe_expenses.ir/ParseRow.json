@@ -1,0 +1,1235 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "ParseRow",
+  "types": {
+    "Row": {
+      "fields": [
+        [
+          "column",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "open",
+          {
+            "t": "Boolean"
+          }
+        ],
+        [
+          "pending",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "date",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "description",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "category",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "line",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "Row"
+  },
+  "body": {
+    "kind": "reduce",
+    "list": {
+      "kind": "builtin",
+      "name": "split",
+      "args": [
+        {
+          "kind": "input",
+          "name": "line"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ","
+        }
+      ]
+    },
+    "init": {
+      "kind": "record",
+      "type": "Row",
+      "fields": {
+        "column": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        },
+        "open": {
+          "kind": "literal",
+          "type": {
+            "t": "Boolean"
+          },
+          "value": false
+        },
+        "pending": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        },
+        "date": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        },
+        "description": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        },
+        "category": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        },
+        "amount": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        }
+      }
+    },
+    "fn": {
+      "acc": "a",
+      "param": "p",
+      "body": {
+        "kind": "if",
+        "cond": {
+          "kind": "field",
+          "of": {
+            "kind": "local",
+            "name": "a"
+          },
+          "field": "open"
+        },
+        "then": {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "op": "eq",
+            "left": {
+              "kind": "binary",
+              "op": "sub",
+              "left": {
+                "kind": "binary",
+                "op": "sub",
+                "left": {
+                  "kind": "builtin",
+                  "name": "length",
+                  "args": [
+                    {
+                      "kind": "builtin",
+                      "name": "split",
+                      "args": [
+                        {
+                          "kind": "local",
+                          "name": "p"
+                        },
+                        {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": "\""
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 1
+                }
+              },
+              "right": {
+                "kind": "binary",
+                "op": "mul",
+                "left": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 2
+                },
+                "right": {
+                  "kind": "builtin",
+                  "name": "floor",
+                  "args": [
+                    {
+                      "kind": "binary",
+                      "op": "div",
+                      "left": {
+                        "kind": "binary",
+                        "op": "sub",
+                        "left": {
+                          "kind": "builtin",
+                          "name": "length",
+                          "args": [
+                            {
+                              "kind": "builtin",
+                              "name": "split",
+                              "args": [
+                                {
+                                  "kind": "local",
+                                  "name": "p"
+                                },
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": "\""
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        "right": {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Number"
+                          },
+                          "value": 1
+                        }
+                      },
+                      "right": {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Number"
+                        },
+                        "value": 2
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            }
+          },
+          "then": {
+            "kind": "let",
+            "bind": [
+              [
+                "v",
+                {
+                  "kind": "builtin",
+                  "name": "concat",
+                  "args": [
+                    {
+                      "kind": "builtin",
+                      "name": "concat",
+                      "args": [
+                        {
+                          "kind": "field",
+                          "of": {
+                            "kind": "local",
+                            "name": "a"
+                          },
+                          "field": "pending"
+                        },
+                        {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": ","
+                        }
+                      ]
+                    },
+                    {
+                      "kind": "reduce",
+                      "list": {
+                        "kind": "builtin",
+                        "name": "split",
+                        "args": [
+                          {
+                            "kind": "local",
+                            "name": "p"
+                          },
+                          {
+                            "kind": "literal",
+                            "type": {
+                              "t": "Text"
+                            },
+                            "value": "\""
+                          }
+                        ]
+                      },
+                      "init": {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": ""
+                      },
+                      "fn": {
+                        "acc": "u",
+                        "param": "x",
+                        "body": {
+                          "kind": "builtin",
+                          "name": "concat",
+                          "args": [
+                            {
+                              "kind": "local",
+                              "name": "u"
+                            },
+                            {
+                              "kind": "local",
+                              "name": "x"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            ],
+            "body": {
+              "kind": "record",
+              "type": "Row",
+              "fields": {
+                "column": {
+                  "kind": "binary",
+                  "op": "add",
+                  "left": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "column"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 1
+                  }
+                },
+                "open": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Boolean"
+                  },
+                  "value": false
+                },
+                "pending": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                },
+                "date": {
+                  "kind": "if",
+                  "cond": {
+                    "kind": "binary",
+                    "op": "eq",
+                    "left": {
+                      "kind": "field",
+                      "of": {
+                        "kind": "local",
+                        "name": "a"
+                      },
+                      "field": "column"
+                    },
+                    "right": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 0
+                    }
+                  },
+                  "then": {
+                    "kind": "local",
+                    "name": "v"
+                  },
+                  "else": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "date"
+                  }
+                },
+                "description": {
+                  "kind": "if",
+                  "cond": {
+                    "kind": "binary",
+                    "op": "eq",
+                    "left": {
+                      "kind": "field",
+                      "of": {
+                        "kind": "local",
+                        "name": "a"
+                      },
+                      "field": "column"
+                    },
+                    "right": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 1
+                    }
+                  },
+                  "then": {
+                    "kind": "local",
+                    "name": "v"
+                  },
+                  "else": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "description"
+                  }
+                },
+                "category": {
+                  "kind": "if",
+                  "cond": {
+                    "kind": "binary",
+                    "op": "eq",
+                    "left": {
+                      "kind": "field",
+                      "of": {
+                        "kind": "local",
+                        "name": "a"
+                      },
+                      "field": "column"
+                    },
+                    "right": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 2
+                    }
+                  },
+                  "then": {
+                    "kind": "local",
+                    "name": "v"
+                  },
+                  "else": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "category"
+                  }
+                },
+                "amount": {
+                  "kind": "if",
+                  "cond": {
+                    "kind": "binary",
+                    "op": "eq",
+                    "left": {
+                      "kind": "field",
+                      "of": {
+                        "kind": "local",
+                        "name": "a"
+                      },
+                      "field": "column"
+                    },
+                    "right": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 3
+                    }
+                  },
+                  "then": {
+                    "kind": "unwrap_or",
+                    "of": {
+                      "kind": "builtin",
+                      "name": "to_number",
+                      "args": [
+                        {
+                          "kind": "local",
+                          "name": "v"
+                        }
+                      ]
+                    },
+                    "default": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 0
+                    }
+                  },
+                  "else": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "amount"
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "kind": "record",
+            "type": "Row",
+            "fields": {
+              "column": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "open": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "open"
+              },
+              "pending": {
+                "kind": "builtin",
+                "name": "concat",
+                "args": [
+                  {
+                    "kind": "builtin",
+                    "name": "concat",
+                    "args": [
+                      {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "a"
+                        },
+                        "field": "pending"
+                      },
+                      {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": ","
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "reduce",
+                    "list": {
+                      "kind": "builtin",
+                      "name": "split",
+                      "args": [
+                        {
+                          "kind": "local",
+                          "name": "p"
+                        },
+                        {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": "\""
+                        }
+                      ]
+                    },
+                    "init": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Text"
+                      },
+                      "value": ""
+                    },
+                    "fn": {
+                      "acc": "u",
+                      "param": "x",
+                      "body": {
+                        "kind": "builtin",
+                        "name": "concat",
+                        "args": [
+                          {
+                            "kind": "local",
+                            "name": "u"
+                          },
+                          {
+                            "kind": "local",
+                            "name": "x"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              "date": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "date"
+              },
+              "description": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "description"
+              },
+              "category": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "category"
+              },
+              "amount": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "amount"
+              }
+            }
+          }
+        },
+        "else": {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "op": "eq",
+            "left": {
+              "kind": "binary",
+              "op": "sub",
+              "left": {
+                "kind": "binary",
+                "op": "sub",
+                "left": {
+                  "kind": "builtin",
+                  "name": "length",
+                  "args": [
+                    {
+                      "kind": "builtin",
+                      "name": "split",
+                      "args": [
+                        {
+                          "kind": "local",
+                          "name": "p"
+                        },
+                        {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": "\""
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 1
+                }
+              },
+              "right": {
+                "kind": "binary",
+                "op": "mul",
+                "left": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 2
+                },
+                "right": {
+                  "kind": "builtin",
+                  "name": "floor",
+                  "args": [
+                    {
+                      "kind": "binary",
+                      "op": "div",
+                      "left": {
+                        "kind": "binary",
+                        "op": "sub",
+                        "left": {
+                          "kind": "builtin",
+                          "name": "length",
+                          "args": [
+                            {
+                              "kind": "builtin",
+                              "name": "split",
+                              "args": [
+                                {
+                                  "kind": "local",
+                                  "name": "p"
+                                },
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": "\""
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        "right": {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Number"
+                          },
+                          "value": 1
+                        }
+                      },
+                      "right": {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Number"
+                        },
+                        "value": 2
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            }
+          },
+          "then": {
+            "kind": "record",
+            "type": "Row",
+            "fields": {
+              "column": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "open": {
+                "kind": "literal",
+                "type": {
+                  "t": "Boolean"
+                },
+                "value": true
+              },
+              "pending": {
+                "kind": "reduce",
+                "list": {
+                  "kind": "builtin",
+                  "name": "split",
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "p"
+                    },
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Text"
+                      },
+                      "value": "\""
+                    }
+                  ]
+                },
+                "init": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                },
+                "fn": {
+                  "acc": "u",
+                  "param": "x",
+                  "body": {
+                    "kind": "builtin",
+                    "name": "concat",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "u"
+                      },
+                      {
+                        "kind": "local",
+                        "name": "x"
+                      }
+                    ]
+                  }
+                }
+              },
+              "date": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "date"
+              },
+              "description": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "description"
+              },
+              "category": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "category"
+              },
+              "amount": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "amount"
+              }
+            }
+          },
+          "else": {
+            "kind": "record",
+            "type": "Row",
+            "fields": {
+              "column": {
+                "kind": "binary",
+                "op": "add",
+                "left": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "a"
+                  },
+                  "field": "column"
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 1
+                }
+              },
+              "open": {
+                "kind": "literal",
+                "type": {
+                  "t": "Boolean"
+                },
+                "value": false
+              },
+              "pending": {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": ""
+              },
+              "date": {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "eq",
+                  "left": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "column"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 0
+                  }
+                },
+                "then": {
+                  "kind": "reduce",
+                  "list": {
+                    "kind": "builtin",
+                    "name": "split",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "p"
+                      },
+                      {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": "\""
+                      }
+                    ]
+                  },
+                  "init": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Text"
+                    },
+                    "value": ""
+                  },
+                  "fn": {
+                    "acc": "u",
+                    "param": "x",
+                    "body": {
+                      "kind": "builtin",
+                      "name": "concat",
+                      "args": [
+                        {
+                          "kind": "local",
+                          "name": "u"
+                        },
+                        {
+                          "kind": "local",
+                          "name": "x"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "else": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "a"
+                  },
+                  "field": "date"
+                }
+              },
+              "description": {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "eq",
+                  "left": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "column"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 1
+                  }
+                },
+                "then": {
+                  "kind": "reduce",
+                  "list": {
+                    "kind": "builtin",
+                    "name": "split",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "p"
+                      },
+                      {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": "\""
+                      }
+                    ]
+                  },
+                  "init": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Text"
+                    },
+                    "value": ""
+                  },
+                  "fn": {
+                    "acc": "u",
+                    "param": "x",
+                    "body": {
+                      "kind": "builtin",
+                      "name": "concat",
+                      "args": [
+                        {
+                          "kind": "local",
+                          "name": "u"
+                        },
+                        {
+                          "kind": "local",
+                          "name": "x"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "else": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "a"
+                  },
+                  "field": "description"
+                }
+              },
+              "category": {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "eq",
+                  "left": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "column"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 2
+                  }
+                },
+                "then": {
+                  "kind": "reduce",
+                  "list": {
+                    "kind": "builtin",
+                    "name": "split",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "p"
+                      },
+                      {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": "\""
+                      }
+                    ]
+                  },
+                  "init": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Text"
+                    },
+                    "value": ""
+                  },
+                  "fn": {
+                    "acc": "u",
+                    "param": "x",
+                    "body": {
+                      "kind": "builtin",
+                      "name": "concat",
+                      "args": [
+                        {
+                          "kind": "local",
+                          "name": "u"
+                        },
+                        {
+                          "kind": "local",
+                          "name": "x"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "else": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "a"
+                  },
+                  "field": "category"
+                }
+              },
+              "amount": {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "eq",
+                  "left": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "column"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 3
+                  }
+                },
+                "then": {
+                  "kind": "unwrap_or",
+                  "of": {
+                    "kind": "builtin",
+                    "name": "to_number",
+                    "args": [
+                      {
+                        "kind": "reduce",
+                        "list": {
+                          "kind": "builtin",
+                          "name": "split",
+                          "args": [
+                            {
+                              "kind": "local",
+                              "name": "p"
+                            },
+                            {
+                              "kind": "literal",
+                              "type": {
+                                "t": "Text"
+                              },
+                              "value": "\""
+                            }
+                          ]
+                        },
+                        "init": {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": ""
+                        },
+                        "fn": {
+                          "acc": "u",
+                          "param": "x",
+                          "body": {
+                            "kind": "builtin",
+                            "name": "concat",
+                            "args": [
+                              {
+                                "kind": "local",
+                                "name": "u"
+                              },
+                              {
+                                "kind": "local",
+                                "name": "x"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "default": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 0
+                  }
+                },
+                "else": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "a"
+                  },
+                  "field": "amount"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

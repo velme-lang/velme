@@ -1,0 +1,74 @@
+language: velme/0.3
+
+# `Row` is also the state of the parse: `column` is the next field to fill, and `open` and `pending` carry a quoted
+# field across the commas inside it, because there is no list indexing and `split` knows nothing about quotes.
+type Row:
+    column: Number
+    open: Boolean
+    pending: Text
+    date: Text
+    description: Text
+    category: Text
+    amount: Number
+
+type Total:
+    category: Text
+    amount: Number
+
+goal ReadLines() -> List<Text>:
+    effects read
+    plan: |
+        Read data/bank.csv and split it at newlines. Leave out empty lines and the header line
+        "date,description,category,amount". An empty list if the file is missing.
+    examples:
+        - ReadLines() == ["2026-03-01,Rent,rent,-5"] given:
+            read_text("data/bank.csv") == "date,description,category,amount\n2026-03-01,Rent,rent,-5\n"
+        - ReadLines() == [] given:
+            read_text("data/bank.csv") == nothing
+
+goal ParseRow(line: Text) -> Row:
+    plan: |
+        Split the line at commas and fold the pieces into a Row, starting from column 0, closed, nothing pending and
+        blank fields. A piece with an odd number of quote marks opens a quoted field, or closes the open one; while a
+        field is open its pieces are joined back with the commas. The fields in order are date, description, category
+        and amount, the amount as a number (0 if it isn't one). Quote marks are dropped from the text.
+    examples:
+        - ParseRow("2026-03-01,Oak Street Rent,rent,-1200.00") == Row(column: 4, open: false, pending: "", date: "2026-03-01", description: "Oak Street Rent", category: "rent", amount: -1200)
+        - ParseRow("2026-03-04,\"Hardware Store, Main St\",other,-87.20") == Row(column: 4, open: false, pending: "", date: "2026-03-04", description: "Hardware Store, Main St", category: "other", amount: -87.2)
+
+goal CategoryTotals(rows: List<Row>) -> List<Total>:
+    plan: |
+        One Total for each of groceries, rent, transport, dining, utilities, income and other, in that order: the sum
+        of the amounts of the rows of that category. A row whose category is none of the first six counts as other.
+    examples:
+        - CategoryTotals([]) == [Total(category: "groceries", amount: 0), Total(category: "rent", amount: 0), Total(category: "transport", amount: 0), Total(category: "dining", amount: 0), Total(category: "utilities", amount: 0), Total(category: "income", amount: 0), Total(category: "other", amount: 0)]
+        - CategoryTotals([Row(column: 4, open: false, pending: "", date: "d", description: "x", category: "rent", amount: -5), Row(column: 4, open: false, pending: "", date: "d", description: "y", category: "pets", amount: -2.5), Row(column: 4, open: false, pending: "", date: "d", description: "z", category: "rent", amount: -1)]) == [Total(category: "groceries", amount: 0), Total(category: "rent", amount: -6), Total(category: "transport", amount: 0), Total(category: "dining", amount: 0), Total(category: "utilities", amount: 0), Total(category: "income", amount: 0), Total(category: "other", amount: -2.5)]
+
+goal BiggestSpend(rows: List<Row>) -> Text:
+    plan: |
+        The line for the row with the most negative amount, the first one if several tie: "Biggest spend: ", its
+        amount without the minus sign and with two decimals, a space, its description, " on ", its date, " (", its
+        category, ")" and a newline. "Biggest spend: none" and a newline when no amount is below zero.
+    examples:
+        - BiggestSpend([]) == "Biggest spend: none\n"
+        - BiggestSpend([Row(column: 4, open: false, pending: "", date: "d1", description: "x", category: "rent", amount: -5), Row(column: 4, open: false, pending: "", date: "d2", description: "y", category: "dining", amount: -7.5), Row(column: 4, open: false, pending: "", date: "d3", description: "z", category: "dining", amount: -7.5)]) == "Biggest spend: 7.50 y on d2 (dining)\n"
+
+goal RenderSummary(totals: List<Total>, biggest: Text) -> OutputFile:
+    plan: |
+        The file "out/summary.txt": one line per total, "category: amount", amounts with two decimals and a minus
+        sign when negative, then "Net: " and the sum of all the amounts in the same form, then the biggest-spend text.
+    examples:
+        - RenderSummary([Total(category: "rent", amount: -1200), Total(category: "income", amount: 3000.5)], "Biggest spend: none\n") == OutputFile(path: "out/summary.txt", text: "rent: -1200.00\nincome: 3000.50\nNet: 1800.50\nBiggest spend: none\n")
+
+goal Expenses() -> OutputFile:
+    effects read, write
+    call:
+        lines = ReadLines()
+        rows = for line in lines: ParseRow(line)
+        totals = CategoryTotals(rows)
+        biggest = BiggestSpend(rows)
+        result = RenderSummary(totals, biggest)
+    plan: "Read the bank file, parse every line, total each category, find the biggest spend and save the summary."
+    examples:
+        - Expenses() == OutputFile(path: "out/summary.txt", text: "groceries: 0.00\nrent: -5.00\ntransport: 0.00\ndining: 0.00\nutilities: 0.00\nincome: 0.00\nother: 0.00\nNet: -5.00\nBiggest spend: 5.00 Rent on 2026-03-01 (rent)\n") given:
+            read_text("data/bank.csv") == "date,description,category,amount\n2026-03-01,Rent,rent,-5\n"

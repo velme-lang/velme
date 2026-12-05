@@ -1,0 +1,4 @@
+[effects]
+# A local port: the probe test grants the port it got. Against a real rates API, grant that API host (e.g. "api.example.com").
+fetch = ["127.0.0.1:8080"]
+write = ["out"]

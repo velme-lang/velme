@@ -1,0 +1,260 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "Summarize",
+  "types": {
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "files",
+      {
+        "t": "List",
+        "of": {
+          "t": "Record",
+          "name": "OutputFile"
+        }
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "record",
+    "type": "OutputFile",
+    "fields": {
+      "path": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "out/summary.txt"
+      },
+      "text": {
+        "kind": "builtin",
+        "name": "concat",
+        "args": [
+          {
+            "kind": "builtin",
+            "name": "concat",
+            "args": [
+              {
+                "kind": "builtin",
+                "name": "concat",
+                "args": [
+                  {
+                    "kind": "builtin",
+                    "name": "concat",
+                    "args": [
+                      {
+                        "kind": "builtin",
+                        "name": "concat",
+                        "args": [
+                          {
+                            "kind": "builtin",
+                            "name": "concat",
+                            "args": [
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "Total: "
+                              },
+                              {
+                                "kind": "builtin",
+                                "name": "to_text",
+                                "args": [
+                                  {
+                                    "kind": "builtin",
+                                    "name": "length",
+                                    "args": [
+                                      {
+                                        "kind": "input",
+                                        "name": "files"
+                                      }
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "kind": "literal",
+                            "type": {
+                              "t": "Text"
+                            },
+                            "value": "\nAccepted: "
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "builtin",
+                        "name": "to_text",
+                        "args": [
+                          {
+                            "kind": "builtin",
+                            "name": "length",
+                            "args": [
+                              {
+                                "kind": "filter",
+                                "list": {
+                                  "kind": "input",
+                                  "name": "files"
+                                },
+                                "fn": {
+                                  "param": "f",
+                                  "body": {
+                                    "kind": "builtin",
+                                    "name": "contains",
+                                    "args": [
+                                      {
+                                        "kind": "builtin",
+                                        "name": "split",
+                                        "args": [
+                                          {
+                                            "kind": "field",
+                                            "of": {
+                                              "kind": "local",
+                                              "name": "f"
+                                            },
+                                            "field": "text"
+                                          },
+                                          {
+                                            "kind": "literal",
+                                            "type": {
+                                              "t": "Text"
+                                            },
+                                            "value": "\n"
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "kind": "literal",
+                                        "type": {
+                                          "t": "Text"
+                                        },
+                                        "value": "OK"
+                                      }
+                                    ]
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Text"
+                    },
+                    "value": "\nRejected: "
+                  }
+                ]
+              },
+              {
+                "kind": "builtin",
+                "name": "to_text",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "sub",
+                    "left": {
+                      "kind": "builtin",
+                      "name": "length",
+                      "args": [
+                        {
+                          "kind": "input",
+                          "name": "files"
+                        }
+                      ]
+                    },
+                    "right": {
+                      "kind": "builtin",
+                      "name": "length",
+                      "args": [
+                        {
+                          "kind": "filter",
+                          "list": {
+                            "kind": "input",
+                            "name": "files"
+                          },
+                          "fn": {
+                            "param": "f",
+                            "body": {
+                              "kind": "builtin",
+                              "name": "contains",
+                              "args": [
+                                {
+                                  "kind": "builtin",
+                                  "name": "split",
+                                  "args": [
+                                    {
+                                      "kind": "field",
+                                      "of": {
+                                        "kind": "local",
+                                        "name": "f"
+                                      },
+                                      "field": "text"
+                                    },
+                                    {
+                                      "kind": "literal",
+                                      "type": {
+                                        "t": "Text"
+                                      },
+                                      "value": "\n"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": "OK"
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "\n"
+          }
+        ]
+      }
+    }
+  }
+}

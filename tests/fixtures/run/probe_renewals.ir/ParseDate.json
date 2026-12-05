@@ -1,0 +1,282 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "ParseDate",
+  "types": {
+    "Civil": {
+      "fields": [
+        [
+          "column",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "year",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "month",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "day",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "date",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "Civil"
+  },
+  "body": {
+    "kind": "reduce",
+    "list": {
+      "kind": "builtin",
+      "name": "split",
+      "args": [
+        {
+          "kind": "input",
+          "name": "date"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "-"
+        }
+      ]
+    },
+    "init": {
+      "kind": "record",
+      "type": "Civil",
+      "fields": {
+        "column": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        },
+        "year": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        },
+        "month": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        },
+        "day": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        }
+      }
+    },
+    "fn": {
+      "acc": "a",
+      "param": "p",
+      "body": {
+        "kind": "record",
+        "type": "Civil",
+        "fields": {
+          "column": {
+            "kind": "binary",
+            "op": "add",
+            "left": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "column"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            }
+          },
+          "year": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "eq",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "then": {
+              "kind": "unwrap_or",
+              "of": {
+                "kind": "builtin",
+                "name": "to_number",
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "p"
+                  }
+                ]
+              },
+              "default": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "year"
+            }
+          },
+          "month": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "eq",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              }
+            },
+            "then": {
+              "kind": "unwrap_or",
+              "of": {
+                "kind": "builtin",
+                "name": "to_number",
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "p"
+                  }
+                ]
+              },
+              "default": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "month"
+            }
+          },
+          "day": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "eq",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 2
+              }
+            },
+            "then": {
+              "kind": "unwrap_or",
+              "of": {
+                "kind": "builtin",
+                "name": "to_number",
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "p"
+                  }
+                ]
+              },
+              "default": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "day"
+            }
+          }
+        }
+      }
+    }
+  }
+}

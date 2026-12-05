@@ -1,0 +1,129 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "DueSoon",
+  "types": {
+    "Reminder": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "service",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "renews",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "price",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "days_left",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "reminders",
+      {
+        "t": "List",
+        "of": {
+          "t": "Record",
+          "name": "Reminder"
+        }
+      }
+    ]
+  ],
+  "output": {
+    "t": "List",
+    "of": {
+      "t": "Record",
+      "name": "Reminder"
+    }
+  },
+  "body": {
+    "kind": "sort_by",
+    "list": {
+      "kind": "filter",
+      "list": {
+        "kind": "input",
+        "name": "reminders"
+      },
+      "fn": {
+        "param": "r",
+        "body": {
+          "kind": "binary",
+          "op": "and",
+          "left": {
+            "kind": "binary",
+            "op": "ge",
+            "left": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "r"
+              },
+              "field": "days_left"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            }
+          },
+          "right": {
+            "kind": "binary",
+            "op": "le",
+            "left": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "r"
+              },
+              "field": "days_left"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 14
+            }
+          }
+        }
+      }
+    },
+    "key": {
+      "param": "r",
+      "body": {
+        "kind": "field",
+        "of": {
+          "kind": "local",
+          "name": "r"
+        },
+        "field": "days_left"
+      }
+    },
+    "descending": false
+  }
+}

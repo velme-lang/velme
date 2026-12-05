@@ -1,0 +1,126 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "LetterFor",
+  "types": {},
+  "domains": {},
+  "inputs": [
+    [
+      "final",
+      {
+        "t": "Number"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Text"
+  },
+  "body": {
+    "kind": "if",
+    "cond": {
+      "kind": "binary",
+      "op": "ge",
+      "left": {
+        "kind": "input",
+        "name": "final"
+      },
+      "right": {
+        "kind": "literal",
+        "type": {
+          "t": "Number"
+        },
+        "value": 90
+      }
+    },
+    "then": {
+      "kind": "literal",
+      "type": {
+        "t": "Text"
+      },
+      "value": "A"
+    },
+    "else": {
+      "kind": "if",
+      "cond": {
+        "kind": "binary",
+        "op": "ge",
+        "left": {
+          "kind": "input",
+          "name": "final"
+        },
+        "right": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 80
+        }
+      },
+      "then": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "B"
+      },
+      "else": {
+        "kind": "if",
+        "cond": {
+          "kind": "binary",
+          "op": "ge",
+          "left": {
+            "kind": "input",
+            "name": "final"
+          },
+          "right": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 70
+          }
+        },
+        "then": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "C"
+        },
+        "else": {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "op": "ge",
+            "left": {
+              "kind": "input",
+              "name": "final"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 60
+            }
+          },
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "D"
+          },
+          "else": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "F"
+          }
+        }
+      }
+    }
+  }
+}

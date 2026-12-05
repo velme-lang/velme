@@ -1,0 +1,11 @@
+{
+  "success": true,
+  "timestamp": 1773964800,
+  "base": "EUR",
+  "date": "2026-03-20",
+  "rates": {
+    "USD": 1.0521,
+    "GBP": 0.8423,
+    "JPY": 158.31
+  }
+}

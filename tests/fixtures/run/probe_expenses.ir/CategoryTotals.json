@@ -1,0 +1,295 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "CategoryTotals",
+  "types": {
+    "Row": {
+      "fields": [
+        [
+          "column",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "open",
+          {
+            "t": "Boolean"
+          }
+        ],
+        [
+          "pending",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "date",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "description",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "category",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "Total": {
+      "fields": [
+        [
+          "category",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "rows",
+      {
+        "t": "List",
+        "of": {
+          "t": "Record",
+          "name": "Row"
+        }
+      }
+    ]
+  ],
+  "output": {
+    "t": "List",
+    "of": {
+      "t": "Record",
+      "name": "Total"
+    }
+  },
+  "body": {
+    "kind": "map",
+    "list": {
+      "kind": "list",
+      "of": {
+        "t": "Text"
+      },
+      "items": [
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "groceries"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "rent"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "transport"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "dining"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "utilities"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "income"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "other"
+        }
+      ]
+    },
+    "fn": {
+      "param": "c",
+      "body": {
+        "kind": "record",
+        "type": "Total",
+        "fields": {
+          "category": {
+            "kind": "local",
+            "name": "c"
+          },
+          "amount": {
+            "kind": "builtin",
+            "name": "sum",
+            "args": [
+              {
+                "kind": "map",
+                "list": {
+                  "kind": "filter",
+                  "list": {
+                    "kind": "input",
+                    "name": "rows"
+                  },
+                  "fn": {
+                    "param": "r",
+                    "body": {
+                      "kind": "if",
+                      "cond": {
+                        "kind": "binary",
+                        "op": "eq",
+                        "left": {
+                          "kind": "local",
+                          "name": "c"
+                        },
+                        "right": {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": "other"
+                        }
+                      },
+                      "then": {
+                        "kind": "unary",
+                        "op": "not",
+                        "arg": {
+                          "kind": "builtin",
+                          "name": "contains",
+                          "args": [
+                            {
+                              "kind": "list",
+                              "of": {
+                                "t": "Text"
+                              },
+                              "items": [
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": "groceries"
+                                },
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": "rent"
+                                },
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": "transport"
+                                },
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": "dining"
+                                },
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": "utilities"
+                                },
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": "income"
+                                }
+                              ]
+                            },
+                            {
+                              "kind": "field",
+                              "of": {
+                                "kind": "local",
+                                "name": "r"
+                              },
+                              "field": "category"
+                            }
+                          ]
+                        }
+                      },
+                      "else": {
+                        "kind": "binary",
+                        "op": "eq",
+                        "left": {
+                          "kind": "field",
+                          "of": {
+                            "kind": "local",
+                            "name": "r"
+                          },
+                          "field": "category"
+                        },
+                        "right": {
+                          "kind": "local",
+                          "name": "c"
+                        }
+                      }
+                    }
+                  }
+                },
+                "fn": {
+                  "param": "r",
+                  "body": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "r"
+                    },
+                    "field": "amount"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

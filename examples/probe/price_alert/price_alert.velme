@@ -1,0 +1,70 @@
+language: velme/0.3
+
+# A public rates API such as https://api.example.com/v1/latest?base=EUR&symbols=USD answers with a body like
+# fixture/latest.json. Real ones want an API key, which 0.3 has no safe place for (Q-36): the program is written
+# for the keyless form of the request and the probe serves it from a local fixture server.
+type Rates:
+    USD: Number
+
+type Quote:
+    base: Text
+    date: Text
+    rates: Rates
+
+goal FetchQuote(url: Text) -> Quote?:
+    effects fetch
+    plan: |
+        GET the url. When the status is 200 decode the body as a Quote, ignoring the members it has besides base,
+        date and rates; nothing for any other status or a body that isn't a Quote.
+    examples:
+        - FetchQuote("https://api.example.com/v1/latest?base=EUR&symbols=USD") == Quote(base: "EUR", date: "2026-03-20", rates: Rates(USD: 1.0521)) given:
+            fetch("https://api.example.com/v1/latest?base=EUR&symbols=USD") == HttpResponse(status: 200, headers: [], body: "{\"success\": true, \"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0521, \"GBP\": 0.84}}")
+        - FetchQuote("https://api.example.com/v1/missing") == nothing given:
+            fetch("https://api.example.com/v1/missing") == HttpResponse(status: 404, headers: [], body: "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.05}}")
+        - FetchQuote("https://api.example.com/v1/broken") == nothing given:
+            fetch("https://api.example.com/v1/broken") == HttpResponse(status: 200, headers: [], body: "<html>maintenance</html>")
+
+goal Alert(quote: Quote, threshold: Number) -> Text:
+    plan: |
+        "ALERT: ", the base, "/USD is ", the USD rate, " on ", the date, ", below the threshold ", the threshold and
+        a newline.
+    examples:
+        - Alert(Quote(base: "EUR", date: "2026-03-20", rates: Rates(USD: 1.0521)), 1.06) == "ALERT: EUR/USD is 1.0521 on 2026-03-20, below the threshold 1.06\n"
+
+goal Calm(quote: Quote, threshold: Number) -> Text:
+    plan: |
+        "OK: ", the base, "/USD is ", the USD rate, " on ", the date, ", at or above the threshold ", the threshold
+        and a newline.
+    examples:
+        - Calm(Quote(base: "EUR", date: "2026-03-20", rates: Rates(USD: 1.0842)), 1.06) == "OK: EUR/USD is 1.0842 on 2026-03-20, at or above the threshold 1.06\n"
+
+goal Unavailable() -> Text:
+    plan: "The text \"UNAVAILABLE: the rates service gave no usable answer\" and a newline."
+    examples:
+        - Unavailable() == "UNAVAILABLE: the rates service gave no usable answer\n"
+
+goal AlertFile(message: Text) -> OutputFile:
+    plan: "The file \"out/alert.txt\" holding the message."
+    examples:
+        - AlertFile("hi\n") == OutputFile(path: "out/alert.txt", text: "hi\n")
+
+goal RateAlert(url: Text, threshold: Number) -> OutputFile:
+    effects fetch, write
+    call:
+        quote = FetchQuote(url)
+        choose:
+            when quote is not empty and quote.rates.USD < threshold:
+                message = Alert(quote, threshold)
+            when quote is not empty and quote.rates.USD >= threshold:
+                message = Calm(quote, threshold)
+            otherwise:
+                message = Unavailable()
+        result = AlertFile(message)
+    plan: "Fetch the rate, compare it with the threshold and save one line saying alert, ok or unavailable."
+    examples:
+        - RateAlert("https://api.example.com/v1/latest", 1.06) == OutputFile(path: "out/alert.txt", text: "ALERT: EUR/USD is 1.0521 on 2026-03-20, below the threshold 1.06\n") given:
+            fetch("https://api.example.com/v1/latest") == HttpResponse(status: 200, headers: [], body: "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0521}}")
+        - RateAlert("https://api.example.com/v1/latest", 1.05) == OutputFile(path: "out/alert.txt", text: "OK: EUR/USD is 1.0521 on 2026-03-20, at or above the threshold 1.05\n") given:
+            fetch("https://api.example.com/v1/latest") == HttpResponse(status: 200, headers: [], body: "{\"base\": \"EUR\", \"date\": \"2026-03-20\", \"rates\": {\"USD\": 1.0521}}")
+        - RateAlert("https://api.example.com/v1/latest", 1.05) == OutputFile(path: "out/alert.txt", text: "UNAVAILABLE: the rates service gave no usable answer\n") given:
+            fetch("https://api.example.com/v1/latest") == HttpResponse(status: 500, headers: [], body: "")

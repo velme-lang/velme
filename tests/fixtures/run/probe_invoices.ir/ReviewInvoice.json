@@ -1,0 +1,43 @@
+{
+  "effects": [
+    "read"
+  ],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "ReviewInvoice",
+  "types": {
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "path",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "local",
+    "name": "result"
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "effects": [
+    "read",
+    "write"
+  ],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "InvoiceBatch",
+  "types": {
+    "Batch": {
+      "fields": [
+        [
+          "files",
+          {
+            "t": "List",
+            "of": {
+              "t": "Record",
+              "name": "OutputFile"
+            }
+          }
+        ],
+        [
+          "summary",
+          {
+            "t": "Record",
+            "name": "OutputFile"
+          }
+        ]
+      ]
+    },
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [],
+  "output": {
+    "t": "Record",
+    "name": "Batch"
+  },
+  "body": {
+    "kind": "record",
+    "type": "Batch",
+    "fields": {
+      "files": {
+        "kind": "local",
+        "name": "files"
+      },
+      "summary": {
+        "kind": "local",
+        "name": "summary"
+      }
+    }
+  }
+}

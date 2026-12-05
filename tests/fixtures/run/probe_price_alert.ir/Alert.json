@@ -1,0 +1,187 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "Alert",
+  "types": {
+    "Quote": {
+      "fields": [
+        [
+          "base",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "date",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "rates",
+          {
+            "t": "Record",
+            "name": "Rates"
+          }
+        ]
+      ]
+    },
+    "Rates": {
+      "fields": [
+        [
+          "USD",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "quote",
+      {
+        "t": "Record",
+        "name": "Quote"
+      }
+    ],
+    [
+      "threshold",
+      {
+        "t": "Number"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Text"
+  },
+  "body": {
+    "kind": "builtin",
+    "name": "concat",
+    "args": [
+      {
+        "kind": "builtin",
+        "name": "concat",
+        "args": [
+          {
+            "kind": "builtin",
+            "name": "concat",
+            "args": [
+              {
+                "kind": "builtin",
+                "name": "concat",
+                "args": [
+                  {
+                    "kind": "builtin",
+                    "name": "concat",
+                    "args": [
+                      {
+                        "kind": "builtin",
+                        "name": "concat",
+                        "args": [
+                          {
+                            "kind": "builtin",
+                            "name": "concat",
+                            "args": [
+                              {
+                                "kind": "builtin",
+                                "name": "concat",
+                                "args": [
+                                  {
+                                    "kind": "literal",
+                                    "type": {
+                                      "t": "Text"
+                                    },
+                                    "value": "ALERT: "
+                                  },
+                                  {
+                                    "kind": "field",
+                                    "of": {
+                                      "kind": "input",
+                                      "name": "quote"
+                                    },
+                                    "field": "base"
+                                  }
+                                ]
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "/USD is "
+                              }
+                            ]
+                          },
+                          {
+                            "kind": "builtin",
+                            "name": "to_text",
+                            "args": [
+                              {
+                                "kind": "field",
+                                "of": {
+                                  "kind": "field",
+                                  "of": {
+                                    "kind": "input",
+                                    "name": "quote"
+                                  },
+                                  "field": "rates"
+                                },
+                                "field": "USD"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": " on "
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "field",
+                    "of": {
+                      "kind": "input",
+                      "name": "quote"
+                    },
+                    "field": "date"
+                  }
+                ]
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": ", below the threshold "
+              }
+            ]
+          },
+          {
+            "kind": "builtin",
+            "name": "to_text",
+            "args": [
+              {
+                "kind": "input",
+                "name": "threshold"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "\n"
+      }
+    ]
+  }
+}

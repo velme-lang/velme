@@ -1,0 +1,23 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "DateToDay",
+  "types": {},
+  "domains": {},
+  "inputs": [
+    [
+      "date",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Number"
+  },
+  "body": {
+    "kind": "local",
+    "name": "result"
+  }
+}

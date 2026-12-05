@@ -1,0 +1,12 @@
+1 Hana Sato 99 A
+2 Alice Wong 94 A
+3 Chen Li 90 A
+4 Eli Park 87 B
+5 Dara Okafor 86 B
+5 Jade Brooks 86 B
+7 Bruno Silva 82 B
+8 Farah Haddad 80 B
+9 Lena Novak 72 C
+10 Ivan Petrov 69 D
+11 Gus Moreno 59 F
+12 Kofi Mensah 26 F

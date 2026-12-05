@@ -1,0 +1,19 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "Unavailable",
+  "types": {},
+  "domains": {},
+  "inputs": [],
+  "output": {
+    "t": "Text"
+  },
+  "body": {
+    "kind": "literal",
+    "type": {
+      "t": "Text"
+    },
+    "value": "UNAVAILABLE: the rates service gave no usable answer\n"
+  }
+}

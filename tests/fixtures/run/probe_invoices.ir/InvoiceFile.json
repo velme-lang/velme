@@ -1,0 +1,203 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "InvoiceFile",
+  "types": {
+    "Invoice": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "customer",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "days",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "path",
+      {
+        "t": "Text"
+      }
+    ],
+    [
+      "invoice",
+      {
+        "t": "Optional",
+        "of": {
+          "t": "Record",
+          "name": "Invoice"
+        }
+      }
+    ],
+    [
+      "verdict",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "record",
+    "type": "OutputFile",
+    "fields": {
+      "path": {
+        "kind": "builtin",
+        "name": "concat",
+        "args": [
+          {
+            "kind": "builtin",
+            "name": "concat",
+            "args": [
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "out/"
+              },
+              {
+                "kind": "input",
+                "name": "path"
+              }
+            ]
+          },
+          {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ".txt"
+          }
+        ]
+      },
+      "text": {
+        "kind": "builtin",
+        "name": "concat",
+        "args": [
+          {
+            "kind": "builtin",
+            "name": "concat",
+            "args": [
+              {
+                "kind": "if",
+                "cond": {
+                  "kind": "unary",
+                  "op": "is_empty",
+                  "arg": {
+                    "kind": "input",
+                    "name": "invoice"
+                  }
+                },
+                "then": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": "UNKNOWN"
+                },
+                "else": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "unwrap_or",
+                    "of": {
+                      "kind": "input",
+                      "name": "invoice"
+                    },
+                    "default": {
+                      "kind": "record",
+                      "type": "Invoice",
+                      "fields": {
+                        "id": {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": ""
+                        },
+                        "customer": {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": ""
+                        },
+                        "amount": {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Number"
+                          },
+                          "value": 0
+                        },
+                        "days": {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Number"
+                          },
+                          "value": 0
+                        }
+                      }
+                    }
+                  },
+                  "field": "id"
+                }
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "\n"
+              }
+            ]
+          },
+          {
+            "kind": "input",
+            "name": "verdict"
+          }
+        ]
+      }
+    }
+  }
+}

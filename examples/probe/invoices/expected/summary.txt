@@ -1,0 +1,3 @@
+Total: 10
+Accepted: 5
+Rejected: 5

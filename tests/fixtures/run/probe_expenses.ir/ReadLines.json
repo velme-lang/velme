@@ -1,0 +1,93 @@
+{
+  "effects": [
+    "read"
+  ],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "ReadLines",
+  "types": {},
+  "domains": {},
+  "inputs": [],
+  "output": {
+    "t": "List",
+    "of": {
+      "t": "Text"
+    }
+  },
+  "body": {
+    "kind": "filter",
+    "list": {
+      "kind": "builtin",
+      "name": "split",
+      "args": [
+        {
+          "kind": "unwrap_or",
+          "of": {
+            "kind": "effect",
+            "op": "read_text",
+            "args": [
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "data/bank.csv"
+              }
+            ]
+          },
+          "default": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          }
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "\n"
+        }
+      ]
+    },
+    "fn": {
+      "param": "l",
+      "body": {
+        "kind": "binary",
+        "op": "and",
+        "left": {
+          "kind": "binary",
+          "op": "ne",
+          "left": {
+            "kind": "local",
+            "name": "l"
+          },
+          "right": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          }
+        },
+        "right": {
+          "kind": "binary",
+          "op": "ne",
+          "left": {
+            "kind": "local",
+            "name": "l"
+          },
+          "right": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "date,description,category,amount"
+          }
+        }
+      }
+    }
+  }
+}

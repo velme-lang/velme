@@ -1,0 +1,297 @@
+{
+  "effects": [],
+  "ir_version": "0.3",
+  "builtins_version": "0.3",
+  "goal": "ParseSubscription",
+  "types": {
+    "Subscription": {
+      "fields": [
+        [
+          "column",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "service",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "renews",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "price",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "line",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "Subscription"
+  },
+  "body": {
+    "kind": "reduce",
+    "list": {
+      "kind": "builtin",
+      "name": "split",
+      "args": [
+        {
+          "kind": "input",
+          "name": "line"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ","
+        }
+      ]
+    },
+    "init": {
+      "kind": "record",
+      "type": "Subscription",
+      "fields": {
+        "column": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        },
+        "id": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        },
+        "service": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        },
+        "renews": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        },
+        "price": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        }
+      }
+    },
+    "fn": {
+      "acc": "a",
+      "param": "p",
+      "body": {
+        "kind": "record",
+        "type": "Subscription",
+        "fields": {
+          "column": {
+            "kind": "binary",
+            "op": "add",
+            "left": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "column"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            }
+          },
+          "id": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "eq",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "then": {
+              "kind": "local",
+              "name": "p"
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "id"
+            }
+          },
+          "service": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "eq",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              }
+            },
+            "then": {
+              "kind": "local",
+              "name": "p"
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "service"
+            }
+          },
+          "renews": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "eq",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 2
+              }
+            },
+            "then": {
+              "kind": "local",
+              "name": "p"
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "renews"
+            }
+          },
+          "price": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "eq",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "field": "column"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 3
+              }
+            },
+            "then": {
+              "kind": "unwrap_or",
+              "of": {
+                "kind": "builtin",
+                "name": "to_number",
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "p"
+                  }
+                ]
+              },
+              "default": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "a"
+              },
+              "field": "price"
+            }
+          }
+        }
+      }
+    }
+  }
+}

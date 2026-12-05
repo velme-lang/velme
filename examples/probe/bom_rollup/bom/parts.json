@@ -1,0 +1,20 @@
+[
+  {"id": "BIKE-1", "parent": "", "name": "City bicycle", "unit_cost": 25, "quantity": 1},
+  {"id": "FRAME-1", "parent": "BIKE-1", "name": "Steel frame", "unit_cost": 40, "quantity": 1},
+  {"id": "FORK-1", "parent": "FRAME-1", "name": "Front fork", "unit_cost": 18.5, "quantity": 1},
+  {"id": "BEARING-SET", "parent": "FORK-1", "name": "Headset bearings", "unit_cost": 3.25, "quantity": 2},
+  {"id": "BALL-4MM", "parent": "BEARING-SET", "name": "Steel ball 4mm", "unit_cost": 0.05, "quantity": 12},
+  {"id": "COAT-1", "parent": "BALL-4MM", "name": "Anti-rust coating", "unit_cost": 0.01, "quantity": 1},
+  {"id": "WHEEL-1", "parent": "BIKE-1", "name": "Wheel", "unit_cost": 12, "quantity": 2},
+  {"id": "RIM-1", "parent": "WHEEL-1", "name": "Alloy rim", "unit_cost": 15.75, "quantity": 1},
+  {"id": "SPOKE-1", "parent": "WHEEL-1", "name": "Spoke", "unit_cost": 0.4, "quantity": 32},
+  {"id": "HUB-1", "parent": "WHEEL-1", "name": "Hub", "unit_cost": 22, "quantity": 1},
+  {"id": "BRAKE-1", "parent": "BIKE-1", "name": "Brake set", "unit_cost": 8, "quantity": 1},
+  {"id": "LEVER-1", "parent": "BRAKE-1", "name": "Brake lever", "unit_cost": 6.5, "quantity": 2},
+  {"id": "CABLE-1", "parent": "BRAKE-1", "name": "Brake cable", "unit_cost": 2.2, "quantity": 2},
+  {"id": "PAD-1", "parent": "BRAKE-1", "name": "Brake pad", "unit_cost": 1.1, "quantity": 4},
+  {"id": "SADDLE-1", "parent": "BIKE-1", "name": "Saddle", "unit_cost": 35, "quantity": 1},
+  {"id": "PEDAL-1", "parent": "BIKE-1", "name": "Pedal pair", "unit_cost": 14, "quantity": 1},
+  {"id": "BELL-1", "parent": "BIKE-1", "name": "Bell", "unit_cost": 4.75, "quantity": 1},
+  {"id": "ORPHAN-1", "parent": "GONE-9", "name": "Spare washer", "unit_cost": 0.1, "quantity": 1}
+]
