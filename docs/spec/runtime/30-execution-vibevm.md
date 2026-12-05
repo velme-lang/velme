@@ -244,8 +244,8 @@ status is ever retried, and only GET exists. The backoff is exponential and dete
 with no jitter. A `Retry-After` header in delta-seconds form replaces that attempt's backoff, capped at
 `fetch_timeout`; its HTTP-date form is ignored and the backoff applies (reading it would need a clock). Every attempt
 and every wait counts toward `fetch_max_wait`; the request counts once toward `fetch_max_ops`. Only the final result is
-traced and recorded, with the retry count (R-RUN-37). The watchdog's (`VL0603`) clock stops while at least one effect
-is waiting, and `fetch_max_wait` bounds the wall time during which at least one fetch is in flight (the union of those
+traced and recorded, with the retry count (R-RUN-37). The watchdog's (`VL0603`) clock stops while at least one fetch
+is waiting (R-RUN-24), and `fetch_max_wait` bounds the wall time during which at least one fetch is in flight (the union of those
 intervals, not their sum), so the paused time is what `fetch_max_wait` bounds: when it runs out, the current attempts
 stop and the requests fail with `VL0609` naming `fetch_max_wait`. Only unfinished attempts fail so: a request whose
 response has completed, or that the floor or grant refused with `VL0803`, keeps that outcome (D-202). That failure depends on timing, so it is recorded
@@ -261,7 +261,10 @@ is an effect result and is recorded as one. `list_files` (D-201) charges the byt
 `OutputFile` values. When such a goal succeeds (output membership and checks pass), its output is walked in type
 order, like R-RUN-26, and every `OutputFile` found is **staged**, each path checked against the `write` grant and the
 floor (`VL0803`, failing the staging invocation; it depends only on the path). Staging counts toward `write_max_files`
-and `write_max_bytes` per run (`VL0611`, R-RUN-31); each text is already capped by `max_output_bytes`. **Staging
+and `write_max_bytes` per run (`VL0611`, R-RUN-31), by distinct file (D-206): `write_max_files` counts distinct paths
+under R-SEC-14's folding, and `write_max_bytes` the bytes of each distinct (folded path, text) once, so an ancestor
+returning its children's files, or a `for` whose items stage one identical file, pays for each file once, while one
+path staged with two texts is one file whose two texts both count (and is `VL0612` at commit); each text is already capped by `max_output_bytes`. **Staging
 order** is canonical, never completion order: invocations in invocation-path order (source order of bindings, `for`
 index ascending, depth-first), then each output's type-order walk.
 
@@ -346,7 +349,7 @@ so diagnostic text is itself deterministic.
 | `max_list_size` | 10 000 items | any list value | runtime | `VL0606` |
 | `max_output_bytes` | 1 MiB | canonical JSON of a goal's result | runtime | `VL0606` |
 | `[effects.limits]` | R-RUN-31's table | whole run, per capability | runtime, monotone (R-RUN-31); `fetch_max_wait` timing-dependent (R-RUN-32) | `VL0611`; `VL0609` for `fetch_max_wait` |
-| `max_wall_clock` | 300 s | whole top-level run, time waiting on effects excluded (R-RUN-32); each `velme test` example is its own run | watchdog, safety net only (D-51) | `VL0603` |
+| `max_wall_clock` | 300 s | whole top-level run, time waiting on `fetch` excluded (R-RUN-24, R-RUN-32); each `velme test` example is its own run | watchdog, safety net only (D-51) | `VL0603` |
 
 **R-RUN-16** A goal's `budget` line (language/12) can only tighten these caps for that goal's own invocation:
 `cpu=Nms` → `max_fuel = N × 100 000` (fixed conversion constant `FUEL_PER_MS`, not measured, so deterministic);
@@ -367,8 +370,10 @@ statically, D-77) and referenced by name by the runtime, the CLI, the prompt bui
 replacing 0.2's static product of `max_goal_calls` × `max_fuel` (D-181 revises D-51). Programs within 0.2's limits
 (at most 128 × 10⁷ fuel) can never reach it. `max_wall_clock` (300 s) sits well above it, a margin of 6× at
 `FUEL_PER_MS` for a slow machine or debug build, and guards only against a
-Velme bug or an overloaded host, never a verification verdict (D-51); it excludes time spent waiting on effects,
-which `fetch_max_wait` bounds instead (R-RUN-32). Its clock is injectable, so tests drive it with
+Velme bug or an overloaded host, never a verification verdict (D-51); it excludes time waiting on `fetch`, which
+`fetch_max_wait` bounds instead (R-RUN-32), and counts every other operation's time, a read's or a clock's included.
+Once it has fired, the run performs no further effect operation: each fails at once with `VL0603`, unperformed,
+unrecorded and uncounted, so no run counter can stop the run after its timeout. Its clock is injectable, so tests drive it with
 a fake clock instead of real time (R-QA-02).
 
 **R-RUN-31** Run limits (D-181, D-175, D-187, D-188). Four kinds of run-wide counter only grow during a run: the goal
@@ -386,7 +391,8 @@ more than the cap. That makes "some cap was crossed" deterministic, never *which
 would exceed two caps crosses whichever comes first in wall-clock order. So every run-time-metered cap reports one code
 (D-187). When a cap is crossed, the run starts no more invocations and lets the running ones finish. The effect
 operation that would pass an effect counter is not performed, and after any cap is crossed every further effect
-operation fails at once with `VL0611`, unperformed, so a stopped run sends no more network traffic. It then reports
+operation fails at once with `VL0611`, unperformed, so a stopped run sends no more network traffic; the watchdog's
+stop (`VL0603`, R-RUN-24) keeps that guarantee too. It then reports
 `VL0611 RunLimitExceeded`, whose help lists these limits and says which can be raised in `[effects.limits]`, and which
 outranks every other failure. The key reached first is a timing field: it goes only in the `trace` object's
 `stopped_by` (excluded from comparisons, like durations) and in `-v` output, never in the code, message or `--json`
@@ -412,8 +418,8 @@ memory (`compiler/21` R-IR-28), so a goal's own budget may be the tighter limit.
 | `fetch_timeout` | 10 s | 120 s | one attempt, redirects included |
 | `fetch_max_wait` | 120 s | 1 h | wall time in a run with at least one fetch in flight, every attempt and backoff included (R-RUN-32; timing-dependent, not monotone) |
 | `fetch_retries` | 2 | 5 | extra attempts per request (R-RUN-32) |
-| `write_max_files` | 1 000 | 100 000 | staged files per run (R-RUN-33) |
-| `write_max_bytes` | 16 MiB | 1 GiB | staged bytes per run (R-RUN-33) |
+| `write_max_files` | 1 000 | 100 000 | distinct staged files per run, by folded path (R-RUN-33, D-206) |
+| `write_max_bytes` | 16 MiB | 1 GiB | staged bytes per run, each distinct (folded path, text) once (R-RUN-33, D-206) |
 
 ### 7.1 Memory accounting
 
@@ -501,7 +507,9 @@ elided, and a whole value is cut after 1 000 bytes of its rendering, ending in `
 time; the JSON form is complete up to `max_output_bytes`, and encoding stops once it passes that. A whole trace's
 rendered values are bounded too (INV-5, D-191): the value slots (each goal event's `inputs` and `value`, each call
 event's `args` and `value`, each check's values and each `effect` event's `args` and `result`) are rendered in the
-trace's source order (for a leaf: inputs, effects in ordinal order, value, checks), and once their JSON reaches `MAX_TRACE_VALUE_BYTES` = 256 MiB in total, the slot that would
+trace's source order (for each goal event: its inputs, its effects in ordinal order, its value, its calls in order,
+each call's `args` and `value` and then that invocation's goal event the same way, its gates, which hold no value
+slot, then its checks; a leaf has no calls or gates), and once their JSON reaches `MAX_TRACE_VALUE_BYTES` = 256 MiB in total, the slot that would
 pass it and every later one keeps `"truncated": true` and drops its value. The cut depends only on values and source
 order, so it is identical for every `--jobs` and backend (INV-3). The cap is fixed, not configurable, and never
 enters `contract_key`, since no verdict reads a trace. A `--record` document is not cut: replay needs its payloads.
@@ -512,13 +520,13 @@ anywhere in v0.1 (tooling/41).
 
 **R-RUN-37** Effect events and the record policy (D-179, D-205). A call to the `read_text`, `list_files`, `fetch` or `fetch_text` handler adds an event, including on failure, except a `RunStopped` answer. Slot and entry-fuel failures have no event; a later fuel or memory failure keeps the handler's outcome. Clock and random have no per-call events: the trace holds `now_ms` and `run_seed` when the root declares the corresponding capability.
 
-Each event has `path`, `ordinal`, `op`, and either `result`, `digest` or `failure`. A fetch also has `retries` even when zero or failed, and `proxy: true` when it used a proxy; never include the proxy URL. `op` and failure `code` are open strings. The default `digest` policy keeps `args` and replaces a result with `digest: {digest, bytes}`, BLAKE3 of its canonical JSON (D-202). Fetch also keeps its status. `full` keeps the result; `none` replaces `args` with `args_digest` over their canonical JSON and keeps the result digest. A failure is always full: `{code, action, target, reason, help?}` for `VL0608`/`VL0803`, `{code, cap_ms}` for `VL0609`; `target` quotes the path or URL even under `none`; a URL is quoted without userinfo, query and fragment, though its path segments and a redirect hop's host stay visible. Any other handler failure is recorded by its code alone and replays as an internal error (`VL0607`). Ordinals count every effect operation of the invocation, clock and random included, so read and fetch ordinals may skip numbers, and replay keys events by (path, ordinal). `retries` and `proxy` count as part of the effect's result for INV-3 and replay: two runs whose results are equal but whose retry counts differ have different traces. Under `none`, `status` is not kept (the result digest covers it). The policy governs only effect payloads: `inputs`, `outcome.failure.message` (which can quote values derived from payloads) and failure targets are kept in full, and a digest of low-entropy content is no privacy guarantee. A golden that compares record bytes pins the clock (a test hook) or uses goals without `clock`, since `now_ms` is the wall clock. In the D-191 value walk, leaf inputs precede effects in ordinal order, then value and checks; args and result are value slots but digest objects are not. Human output shows `op(args) → value` or `✗ VLxxxx reason`; a digest shows `b3:` plus 12 hex digits and its byte count, truncated as R-RUN-20.
+Each event has `path`, `ordinal`, `op`, and either `result`, `digest` or `failure`. A fetch also has `retries` even when zero or failed, and `proxy: true` when it used a proxy; never include the proxy URL. `op` and failure `code` are open strings. The default `digest` policy keeps `args` and replaces a result with `digest: {digest, bytes}`, BLAKE3 of its canonical JSON (D-202). Fetch also keeps its status. `full` keeps the result; `none` replaces `args` with `args_digest` over their canonical JSON and keeps the result digest. A failure is always full: `{code, action, target, reason, help?}` for `VL0608`/`VL0803`, `{code, cap_ms}` for `VL0609`; `target` quotes the path or URL even under `none`; a URL is quoted without userinfo, query and fragment, though its path segments and a redirect hop's host stay visible. Any other handler failure is recorded by its code alone and replays as an internal error (`VL0607`). Ordinals count every effect operation of the invocation, clock and random included, so read and fetch ordinals may skip numbers, and replay keys events by (path, ordinal). `retries` and `proxy` count as part of the effect's result for INV-3 and replay: two runs whose results are equal but whose retry counts differ have different traces. Under `none`, `status` is not kept (the result digest covers it). The policy governs only effect payloads: `inputs`, `outcome.failure.message` (which can quote values derived from payloads) and failure targets are kept in full, and a digest of low-entropy content is no privacy guarantee. A golden that compares record bytes pins the clock (a test hook) or uses goals without `clock`, since `now_ms` is the wall clock. In the D-191 value walk (R-RUN-20), each goal event's effects come in ordinal order after its inputs and before its value, calls, gates and checks; args and result are value slots but digest objects are not. Human output shows `op(args) → value` or `✗ VLxxxx reason`; a digest shows `b3:` plus 12 hex digits and its byte count, truncated as R-RUN-20.
 
 **R-RUN-38** `velme run|trace --record RUN.json` writes `velme-run/1` as canonical JSON plus newline, after commit, atomically, whenever the entry goal started. It contains `format`, `goal`, `execution_id`, `versions` (`velme`, `ir_version`, `builtins_version`), canonical `inputs`, `effect_config` (R-CLI-31's approval document), `record_policy` (`read`, `fetch`), `events` and `outcome`; `run_seed` and `now_ms` appear only when the root declares `random` and `clock` respectively. Events are sorted by path step (names by code point, indices numerically, prefix first), then ordinal. Outcome is `{code, result?, failure?, commit?}`: result is `{digest, bytes}`, failure is `{code, message}`, and `commit: true` marks a commit failure. The strict schema is `docs/schemas/velme-run-1.schema.json`. A record has no separate cap and is not charged to D-188: operation and byte limits bound it, including at most sixfold JSON escaping and the argument floors. The bound also counts a fetch's headers (up to 16 KiB per response, D-202) and failure text (a `target` of up to 2 048 bytes), which `*_max_bytes` don't. The writer streams canonical JSON into the file without building the document. `full` payloads stay in host memory until after commit, since events are sorted and written last, so host memory under `--record` with `full` is the raw payload bound of the limits above (INV-5's per-capability bytes up to a fixed ceiling); under `digest` and `none` an event is dropped to its digest when it is made, and a run with no trace and no `--record` keeps none. A reader keeps reading `velme-run/1`; a new member ships as `velme-run/2`. A replay reader also checks, as `VL0904`, what the schema can't express: an event's shape against `record_policy` for its operation, `status` only on a `fetch`, and `retries` exactly on `fetch` and `fetch_text`. A record is not an `OutputFile`.
 
 Replay checks flags (`VL0902`), file access (`VL0901`), format and schema (`VL0904`), lock and artifacts (`VL07xx`), identity and goal (`VL0904`), then payloads. Plain replay needs full payloads, performs no effect I/O, needs no current grant or approval, and applies recorded limits. Live replay compares the canonical approval config (excluding record policy), then approval, then refuses offline non-full fetches before execution. IR and builtins version mismatches are `VL0904`; a different Velme version may replay but divergence is `VL0904` naming that version. Otherwise missing or unused events, changed operations or arguments, or a changed final code or result digest are `VL0607`, including under live. All recorded failures are answered from the record. For `VL0611`, unused events are allowed, a missing event stops with `VL0611`, and completing is divergence. For `VL0603`, a missing event stops with `VL0603` and `reproducible: false`; finishing first reports its own outcome with a timeout note. A commit failure replays to its pre-commit outcome with a note naming the recorded failure, no `Saved` lines or `results[].saved`. Since a commit-failure record holds no pre-commit result digest, replay checks that execution succeeded before commit; it cannot compare that result against an absent digest.
 
-Live replay never repeats full events or failures. For other events it retains recorded event fields, verifies the live result digest, and reports a live failure as `VL0904` with a note. The first mismatch stops new operations while running ones finish; `VL0904` names the lowest path and ordinal found, which may vary with `--jobs`. The trace uses the recorded policy.
+Live replay never repeats full events or failures. For other events it retains recorded event fields, verifies the live result digest, and reports a live failure as `VL0904` with a note. The first mismatch stops new operations while running ones finish; `VL0904` names the lowest path and ordinal found, which may vary with `--jobs`. Plain replay performs no I/O, so it keeps answering after a divergence or a missing event's stop, and of every divergence found it reports the one at the lowest path and ordinal, a missing event ranked at its own path and ordinal: the reported divergence does not depend on `--jobs` (P4 gate F3). The trace uses the recorded policy.
 
 ## 9. Explain mode
 

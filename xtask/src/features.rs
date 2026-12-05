@@ -1,5 +1,5 @@
 //! Release-feature check (`tooling/41` R-SEC-07 area, `compiler/22` R-SYNTH-44, D-98): the test-only Cargo features never
-//! reach `velme-cli`'s normal dependencies, so no release build carries a test endpoint.
+//! reach `velme-cli`'s normal dependencies, so no release build carries a test endpoint or an unmetered entry point.
 
 use std::path::Path;
 use std::process::Command;
@@ -10,12 +10,22 @@ use anyhow::{Context, Result, bail};
 /// nothing in `velme-cli`'s normal dependencies may.
 pub const TEST_ENDPOINT: &str = "test-endpoint";
 
-/// The lines of a `cargo tree -e features` listing that name [`TEST_ENDPOINT`].
+/// The feature that exposes `velme-runtime`'s and `velme-wasm`'s unmetered entry points to tests (P4 gate F4).
+/// `velme-test-support` and dev-dependencies turn it on; nothing in `velme-cli`'s normal dependencies may.
+pub const TEST_HOOKS: &str = "test-hooks";
+
+/// The test-only features, which no release build may enable.
+pub const TEST_ONLY: [&str; 2] = [TEST_ENDPOINT, TEST_HOOKS];
+
+/// The lines of a `cargo tree -e features` listing that name a feature of [`TEST_ONLY`].
 pub fn offending_lines(tree: &str) -> Vec<&str> {
-    tree.lines().filter(|line| line.contains(TEST_ENDPOINT)).collect()
+    tree.lines()
+        .filter(|line| TEST_ONLY.iter().any(|feature| line.contains(feature)))
+        .collect()
 }
 
-/// Runs `cargo tree -e features,normal -p velme-cli` in `root` and returns the lines that enable [`TEST_ENDPOINT`].
+/// Runs `cargo tree -e features,normal -p velme-cli` in `root` and returns the lines that enable a feature of
+/// [`TEST_ONLY`].
 pub fn check(root: &Path) -> Result<Vec<String>> {
     let output = Command::new(crate::cargo_program())
         .args(["tree", "-e", "features,normal", "-p", "velme-cli", "--locked"])

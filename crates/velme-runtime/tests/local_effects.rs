@@ -105,6 +105,22 @@ goal Twice(a: Text, b: Text) -> Number:
 goal SavePath(p: Text) -> OutputFile:
     effects write
     plan: \"Save x at p.\"
+
+goal SaveAll(ps: List<Text>) -> List<OutputFile>:
+    effects write
+    call:
+        files = for p in ps: SavePath(p)
+    plan: \"Return files.\"
+
+goal ReadTwice(n: Number) -> List<Text?>:
+    effects read
+    plan: \"Read data/a and data/b.\"
+
+goal Gets(xs: List<Number>) -> List<Text?>:
+    effects fetch
+    call:
+        ys = for x in xs: Get(x)
+    plan: \"Return ys.\"
 ";
 
 fn text_type() -> Json {
@@ -165,7 +181,7 @@ fn fixture(test: &str) -> (PathBuf, Program) {
             "Main",
             json!(["clock", "random"]),
             &none,
-            json!([["cities", texts]]),
+            json!([["cities", texts.clone()]]),
             json!({"t": "List", "of": numbers()}),
             local("reports"),
         ),
@@ -214,7 +230,7 @@ fn fixture(test: &str) -> (PathBuf, Program) {
             json!(["read"]),
             &none,
             json!([["xs", numbers()]]),
-            json!({"t": "List", "of": optional_text}),
+            json!({"t": "List", "of": optional_text.clone()}),
             local("ys"),
         ),
         (
@@ -286,6 +302,36 @@ fn fixture(test: &str) -> (PathBuf, Program) {
             json!([["p", text_type()]]),
             file_type(),
             output_file(input("p"), text("x")),
+        ),
+        (
+            "SaveAll",
+            json!(["write"]),
+            &files,
+            json!([["ps", texts.clone()]]),
+            json!({"t": "List", "of": file_type()}),
+            local("files"),
+        ),
+        (
+            "ReadTwice",
+            json!(["read"]),
+            &none,
+            json!([["n", number()]]),
+            json!({"t": "List", "of": optional_text.clone()}),
+            list(
+                optional_text.clone(),
+                vec![
+                    effect("read_text", &[text("data/a")]),
+                    effect("read_text", &[text("data/b")]),
+                ],
+            ),
+        ),
+        (
+            "Gets",
+            json!(["fetch"]),
+            &fetched,
+            json!([["xs", numbers()]]),
+            json!({"t": "List", "of": optional_text.clone()}),
+            local("ys"),
         ),
     ];
     for (goal, effects, types, inputs, output, body) in goals {
@@ -562,9 +608,25 @@ impl Clock for FakeClock {
     }
 }
 
-/// A handler that takes 400 s of the fake clock to answer.
+/// A handler that takes `seconds` of the fake clock to answer each call with `answer`, counting the calls.
 #[derive(Debug)]
-struct Slow(Arc<FakeClock>);
+struct Slow {
+    clock: Arc<FakeClock>,
+    seconds: u64,
+    answer: Value,
+    calls: AtomicU64,
+}
+
+impl Slow {
+    fn new(clock: &Arc<FakeClock>, seconds: u64, answer: Value) -> Slow {
+        Slow {
+            clock: Arc::clone(clock),
+            seconds,
+            answer,
+            calls: AtomicU64::new(0),
+        }
+    }
+}
 
 impl EffectHandler for Slow {
     fn perform_with_stop(
@@ -575,29 +637,43 @@ impl EffectHandler for Slow {
         _: &[Value],
         _: &StopCheck<'_>,
     ) -> EffectOutcome {
-        self.0.0.fetch_add(400, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.clock.0.fetch_add(self.seconds, Ordering::SeqCst);
         EffectOutcome {
-            result: Ok(n(1)),
+            result: Ok(self.answer.clone()),
             retries: 0,
             proxied: false,
         }
     }
 }
 
+/// Options running on `clock` with `handler` answering.
+fn slow(clock: &Arc<FakeClock>, handler: &Arc<Slow>) -> Options {
+    Options {
+        clock: clock.clone(),
+        effects: handler.clone(),
+        ..Options::default()
+    }
+}
+
 #[test]
-fn r_run_32_time_waiting_on_effects_is_not_watched() {
+fn r_run_32_time_waiting_on_a_fetch_is_not_watched() {
     let (dir, program) = fixture("watchdog");
     let clock = Arc::new(FakeClock::default());
-    let options = Options {
-        clock: clock.clone(),
-        effects: Arc::new(Slow(clock.clone())),
-        ..Options::default()
-    };
-    // Four operations of 400 s each, far past `max_wall_clock` (300 s), none of it counted when `Both` checks the
+    let handler = Arc::new(Slow::new(&clock, 400, Value::text("page")));
+    // Four fetches of 400 s each, far past `max_wall_clock` (300 s), none of it counted when `Gets` checks the
     // watchdog before its body.
-    let done = run(&dir, &program, "Both", vec![Value::text("x")], options);
-    let ones = Value::list(vec![Value::list(vec![n(1), n(1), n(1)]), Value::list(vec![n(1)])]);
-    assert_eq!(done.result().expect("not stopped by the watchdog"), ones);
+    let done = run(
+        &dir,
+        &program,
+        "Gets",
+        vec![Value::list((0..4).map(n).collect())],
+        slow(&clock, &handler),
+    );
+    assert_eq!(
+        done.result().expect("not stopped by the watchdog"),
+        Value::list(vec![Value::text("page"); 4])
+    );
     assert_eq!(clock.now(), Duration::from_secs(1600));
     // Time outside effects still counts.
     let late = Options {
@@ -606,6 +682,57 @@ fn r_run_32_time_waiting_on_effects_is_not_watched() {
         ..Options::default()
     };
     assert_eq!(code(&run(&dir, &program, "Add", vec![n(1)], late)), Code::Timeout);
+}
+
+/// P4 gate F2: only a fetch pauses the watchdog. A read that blocks counts toward `max_wall_clock` (INV-5), and once the
+/// watchdog has fired the run performs no further operation: `ReadTwice`'s second read never reaches the handler.
+#[test]
+fn p4_gate_f2_a_slow_read_is_watched_and_nothing_is_performed_after_the_timeout() {
+    let (dir, program) = fixture("watchdog_read");
+    let clock = Arc::new(FakeClock::default());
+    let handler = Arc::new(Slow::new(&clock, 400, Value::text("x")));
+    let timed_out = run(&dir, &program, "ReadTwice", vec![n(0)], slow(&clock, &handler));
+    assert_eq!(code(&timed_out), Code::Timeout);
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 1);
+    assert!(timed_out.stopped_by.is_none());
+    // So are the clock and random operations: `Weather`'s first `fresh_seed` takes the run past its time.
+    let clock = Arc::new(FakeClock::default());
+    let handler = Arc::new(Slow::new(&clock, 400, n(1)));
+    assert_eq!(
+        code(&run(
+            &dir,
+            &program,
+            "Weather",
+            vec![Value::text("x")],
+            slow(&clock, &handler)
+        )),
+        Code::Timeout
+    );
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 1);
+}
+
+/// P4 gate F2: a timed-out run whose next operation would have passed a run counter is a timeout (VL0603): the
+/// operation isn't counted, so no counter stops the run. A counter reached before the timeout is still VL0611.
+#[test]
+fn p4_gate_f2_a_timeout_is_never_reported_as_a_counter_stop() {
+    let (dir, program) = fixture("watchdog_counter");
+    for (seconds, expected, stopped_by) in [
+        (400, Code::Timeout, None),
+        (100, Code::RunLimitExceeded, Some("read_max_ops")),
+    ] {
+        let clock = Arc::new(FakeClock::default());
+        let handler = Arc::new(Slow::new(&clock, seconds, Value::text("x")));
+        let mut options = slow(&clock, &handler);
+        options.effect_limits.read_max_ops = 1;
+        let done = run(&dir, &program, "ReadTwice", vec![n(0)], options);
+        assert_eq!(code(&done), expected, "{seconds} s");
+        assert_eq!(
+            done.stopped_by.as_ref().map(|s| s.0.as_str()),
+            stopped_by,
+            "{seconds} s"
+        );
+        assert_eq!(handler.calls.load(Ordering::SeqCst), 1, "{seconds} s");
+    }
 }
 
 /// A clock that moves one second every time it is read.
@@ -1027,6 +1154,65 @@ fn ac_run_34_staging_past_the_write_limits_is_vl0611_and_writes_nothing() {
         .result()
         .is_ok()
     );
+}
+
+/// P4 gate F1 (D-206): a root returning its `for` children's files stages each again, and the write counters count
+/// distinct files, so three files fit `write_max_files = 3` and their three bytes `write_max_bytes = 3 B`.
+#[test]
+fn p4_gate_f1_files_an_ancestor_stages_again_count_once() {
+    let (dir, program) = fixture("write_distinct");
+    let toml = format!("{WRITE}[effects.limits]\nwrite_max_files = 3\nwrite_max_bytes = \"3 B\"\n");
+    let done = run(
+        &dir,
+        &program,
+        "SaveAll",
+        vec![texts(&["out/a.txt", "out/b.txt", "out/c.txt"])],
+        effects(&dir, &toml),
+    );
+    assert!(done.result().is_ok(), "{:?}", done.result());
+    assert_eq!(done.saved, ["out/a.txt", "out/b.txt", "out/c.txt"]);
+    // A fourth distinct file is still past the limit.
+    std::fs::remove_dir_all(dir.join("out")).expect("cleared");
+    let four = texts(&["out/a.txt", "out/b.txt", "out/c.txt", "out/d.txt"]);
+    let stopped = run(&dir, &program, "SaveAll", vec![four], effects(&dir, &toml));
+    assert_eq!(code(&stopped), Code::RunLimitExceeded);
+    assert!(!dir.join("out").exists());
+}
+
+/// P4 gate F1 (D-206): one path staged with two texts is one file, so at `write_max_files = 1` it reaches the commit's
+/// conflict (VL0612) instead of the limit; the second text's bytes still count, and an identical text is free.
+#[test]
+fn p4_gate_f1_one_path_with_two_texts_at_the_file_limit_is_a_conflict() {
+    let (dir, program) = fixture("write_distinct_conflict");
+    let toml = format!("{WRITE}[effects.limits]\nwrite_max_files = 1\n");
+    let different = run(
+        &dir,
+        &program,
+        "Twice",
+        vec![Value::text("x"), Value::text("y")],
+        effects(&dir, &toml),
+    );
+    assert_eq!(code(&different), Code::WriteConflict);
+    assert!(different.stopped_by.is_none());
+    assert!(!dir.join("out").exists());
+    let toml = format!("{WRITE}[effects.limits]\nwrite_max_files = 1\nwrite_max_bytes = \"1 B\"\n");
+    let bytes = run(
+        &dir,
+        &program,
+        "Twice",
+        vec![Value::text("x"), Value::text("y")],
+        effects(&dir, &toml),
+    );
+    assert_eq!(bytes.stopped_by.as_ref().map(|s| s.0.as_str()), Some("write_max_bytes"));
+    let same = run(
+        &dir,
+        &program,
+        "Twice",
+        vec![Value::text("x"), Value::text("x")],
+        effects(&dir, &toml),
+    );
+    assert!(same.result().is_ok(), "{:?}", same.result());
+    assert_eq!(same.saved, ["out/d.txt"]);
 }
 
 #[test]
@@ -2113,6 +2299,70 @@ fn replay_live_mismatch_uses_lowest_path_and_stops_new_operations() {
     let stopped = handler.perform(&[], 0, "now_ms", &[]);
     assert!(matches!(stopped.expect_err("stopped").error, Error::RunStopped));
     assert_eq!(live.started.load(Ordering::SeqCst), 2);
+}
+
+/// Replays `document` of `Reads` on `inputs` with `jobs` workers, giving the run and what `finish` said.
+fn replayed_on(
+    dir: &Path,
+    program: &Program,
+    document: &Json,
+    inputs: Vec<Value>,
+    jobs: usize,
+) -> (GoalRun, Result<Vec<String>, velme_diagnostics::Diagnostic>) {
+    let record = Arc::new(velme_runtime::RunRecord::parse(&document.to_string()).expect("record"));
+    let handler = Arc::new(record.handler(program, None));
+    let options = handler.options(Options::default().with_jobs(jobs)).expect("options");
+    let mut done = run(dir, program, "Reads", inputs, options);
+    let checked = handler.finish(&mut done);
+    (done, checked)
+}
+
+/// P4 gate F3: two items diverge at once, item 0 by a missing event and item 1 by changed arguments. Plain replay
+/// answers on after a divergence and reports the lowest (path, ordinal), so the diagnostic is the same on every run
+/// with `--jobs 8`: the missing event at item 0.
+#[test]
+fn p4_gate_f3_the_reported_divergence_is_the_lowest_whatever_the_scheduling() {
+    let (dir, program) = fixture("replay_divergence_order");
+    let toml = "[effects.record]\nread = \"full\"\n";
+    let inputs = || vec![Value::list(vec![n(0), n(1)])];
+    let (_, mut document) = recorded(&dir, &program, "Reads", inputs(), answering(stub("x"), toml), toml);
+    let events = document["events"].as_array_mut().expect("events");
+    events[1]["args"][0]["value"] = json!("data/zzz");
+    events.remove(0);
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..50 {
+        let (_, checked) = replayed_on(&dir, &program, &document, inputs(), 8);
+        let diagnostic = checked.expect_err("diverged");
+        seen.insert((diagnostic.code, diagnostic.message));
+    }
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        [(
+            Code::InternalError,
+            "Replay diverged: missing recorded event.".to_owned()
+        )]
+    );
+}
+
+/// P4 gate F3: plain replay answering on after a missing event's stop still replays a recorded VL0611 to VL0611 and a
+/// recorded VL0603 to VL0603, the later items reaching their own missing events.
+#[test]
+fn p4_gate_f3_a_recorded_stop_still_replays_to_its_code_when_replay_answers_on() {
+    let (dir, program) = fixture("replay_stop_answers_on");
+    let toml = "[effects.record]\nread = \"full\"\n";
+    let inputs = || vec![Value::list(vec![n(0), n(1), n(2)])];
+    let (_, original) = recorded(&dir, &program, "Reads", inputs(), answering(stub("x"), toml), toml);
+    for code in ["VL0611", "VL0603"] {
+        let mut document = original.clone();
+        document["outcome"] = json!({"code": code, "failure": {"code": code, "message": "recorded stop"}});
+        document["events"].as_array_mut().expect("events").truncate(1);
+        for _ in 0..10 {
+            let (done, checked) = replayed_on(&dir, &program, &document, inputs(), 8);
+            checked.expect("recorded stop");
+            assert_eq!(done.result().expect_err("stopped")[0].code.as_str(), code);
+            assert_eq!(done.reproducible(), code != "VL0603");
+        }
+    }
 }
 
 #[test]
