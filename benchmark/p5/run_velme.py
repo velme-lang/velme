@@ -100,6 +100,8 @@ def trial(args, descriptor, k):
             env = clean_env() | {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
                                  "XDG_CACHE_HOME": str(home / ".cache")}
             env.update({key: os.environ[key] for key in ("ANTHROPIC_API_KEY", "VELME_API_KEY") if key in os.environ})
+            if args.record:
+                env["VELME_SYNTH_RECORD"] = "1"
             try:
                 result = subprocess.run([str(args.velme), "build", descriptor["source"], "--json"],
                                         cwd=project, env=env, capture_output=True, text=True, timeout=args.build_timeout)
@@ -111,6 +113,8 @@ def trial(args, descriptor, k):
         for source in (project / "velme.lock", project / ".velme/synth-log.jsonl"):
             if source.exists():
                 shutil.copyfile(source, keep / source.name)
+        if args.record and (project / "tests/fixtures/synth").is_dir():
+            shutil.copytree(project / "tests/fixtures/synth", keep / "fixtures")
         # Cases receive artifacts, without synthesis logs or provider credentials.
         if (project / ".velme/synth-log.jsonl").exists():
             (project / ".velme/synth-log.jsonl").unlink()
@@ -128,6 +132,8 @@ def main():
     parser.add_argument("--program", choices=NAMES, required=True)
     parser.add_argument("--model")
     parser.add_argument("--trials", type=int, default=1)
+    parser.add_argument("--record", action="store_true",
+                        help="build with VELME_SYNTH_RECORD=1 and keep the fixtures (every reply, rejected ones too) in build/fixtures")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--velme", type=Path, default=ROOT / "target/release/velme")
     parser.add_argument("--jobs", type=int, default=4)
