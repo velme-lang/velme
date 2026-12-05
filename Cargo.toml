@@ -67,10 +67,10 @@ ureq = { version = "=3.4.2", default-features = false, features = ["rustls"] }
 # The bundled CA roots as certificates, so `external_ca_file` can be added to them (D-105); the same list ureq trusts.
 webpki-root-certs = "1.0.9"
 wasm-encoder = { version = "0.258", default-features = false, features = ["std"] }
-wasmparser = { version = "0.258", default-features = false, features = ["std", "validate", "features"] }
+wasmparser = { version = "0.263", default-features = false, features = ["std", "validate", "features"] }
 # The sandbox (`runtime/31` §6, D-116): the runtime and Cranelift only, on the `wasmparser` line above. No WASI, cache,
 # async, component model or profiling.
-wasmtime = { version = "49", default-features = false, features = ["runtime", "cranelift", "std"] }
+wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "std"] }
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse", "display"] }
 # NFKC before case folding protected names (D-201); already what `caseless` builds on.
 unicode-normalization = "0.1"
