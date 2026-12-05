@@ -694,6 +694,10 @@ fn ac_sec_12_proxy_checks_floor_pins_target_and_honours_environment() {
             .arg("ac_sec_12_proxy_checks_floor_pins_target_and_honours_environment")
             .arg("--nocapture")
             .env("VELME_PROXY_TEST_MODE", mode);
+        // Winsock needs `SystemRoot`, which `env_clear` removes.
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
         if mode == "lower" {
             command.env("https_proxy", &proxy);
         } else if mode == "socks" {
@@ -703,9 +707,12 @@ fn ac_sec_12_proxy_checks_floor_pins_target_and_honours_environment() {
         } else if mode == "empty" {
             command.env("HTTPS_PROXY", "");
         } else {
-            command
-                .env("HTTPS_PROXY", &proxy)
-                .env("https_proxy", "http://127.0.0.1:9");
+            command.env("HTTPS_PROXY", &proxy);
+            // The lowercase decoy shows the uppercase name wins. Windows environment names are case-insensitive, so
+            // there it would overwrite `HTTPS_PROXY` itself.
+            if !cfg!(windows) {
+                command.env("https_proxy", "http://127.0.0.1:9");
+            }
         }
         if mode == "bypass" {
             command.env("NO_PROXY", " EXAMPLE.TEST:123 ");
