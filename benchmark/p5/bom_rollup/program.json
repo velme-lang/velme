@@ -1,0 +1,10 @@
+{
+  "id": "bom_rollup",
+  "title": "Bill of materials rollup",
+  "probe": "examples/probe/bom_rollup",
+  "source": "bom_rollup.velme",
+  "goal": "BomRollup",
+  "args": {},
+  "entry": "run",
+  "compare": "tree"
+}

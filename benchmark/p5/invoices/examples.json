@@ -1,0 +1,17 @@
+[
+  {
+    "id": "worked",
+    "files": {
+      "invoices/inv-004.json": "{\"id\":\"INV-004\",\"customer\":\"Dune Foods\",\"amount\":-5,\"days\":0}"
+    },
+    "args": {},
+    "http": null,
+    "expected": {
+      "outcome": "ok",
+      "files": {
+        "out/invoices/inv-004.json.txt": "INV-004\nERROR: amount must be positive\nERROR: days must be between 1 and 60\n",
+        "out/summary.txt": "Total: 1\nAccepted: 0\nRejected: 1\n"
+      }
+    }
+  }
+]

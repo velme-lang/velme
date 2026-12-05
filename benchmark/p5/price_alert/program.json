@@ -1,0 +1,19 @@
+{
+  "id": "price_alert",
+  "title": "Exchange-rate alert",
+  "probe": "examples/probe/price_alert",
+  "source": "price_alert.velme",
+  "goal": "RateAlert",
+  "args": {
+    "url": {
+      "source": "fixture",
+      "type": "text"
+    },
+    "threshold": {
+      "source": "threshold",
+      "type": "number"
+    }
+  },
+  "entry": "run",
+  "compare": "tree"
+}

@@ -32,9 +32,13 @@ goal ParseRow(line: Text) -> Row:
         blank fields. A piece with an odd number of quote marks opens a quoted field, or closes the open one; while a
         field is open its pieces are joined back with the commas. The fields in order are date, description, category
         and amount, the amount as a number (0 if it isn't one). Quote marks are dropped from the text.
+        Drop a leading + from the amount before converting it to a number.
     examples:
         - ParseRow("2026-03-01,Oak Street Rent,rent,-1200.00") == Row(column: 4, open: false, pending: "", date: "2026-03-01", description: "Oak Street Rent", category: "rent", amount: -1200)
         - ParseRow("2026-03-04,\"Hardware Store, Main St\",other,-87.20") == Row(column: 4, open: false, pending: "", date: "2026-03-04", description: "Hardware Store, Main St", category: "other", amount: -87.2)
+        - ParseRow("2026-03-05,Refund,income,+2.50") == Row(column: 4, open: false, pending: "", date: "2026-03-05", description: "Refund", category: "income", amount: 2.5)
+        - ParseRow("2026-03-05,Refund,income,\"+2.50\"") == Row(column: 4, open: false, pending: "", date: "2026-03-05", description: "Refund", category: "income", amount: 2.5)
+        - ParseRow("2026-03-05,Bad,income,+-2") == Row(column: 4, open: false, pending: "", date: "2026-03-05", description: "Bad", category: "income", amount: 0)
 
 goal CategoryTotals(rows: List<Row>) -> List<Total>:
     plan: |

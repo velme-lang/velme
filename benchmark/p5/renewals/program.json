@@ -1,0 +1,16 @@
+{
+  "id": "renewals",
+  "title": "Subscription renewal reminders",
+  "probe": "examples/probe/renewals",
+  "source": "renewals.velme",
+  "goal": "Reminders",
+  "args": {
+    "today": {
+      "source": "today",
+      "type": "text",
+      "default": ""
+    }
+  },
+  "entry": "run",
+  "compare": "tree"
+}
