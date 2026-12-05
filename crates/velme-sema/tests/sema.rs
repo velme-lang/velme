@@ -1320,3 +1320,23 @@ fn ac_chk_19_effect_operations_are_not_callable_in_checks() {
         Some("`now_ms` uses the `clock` effect, and checks never use effects")
     );
 }
+
+/// P4 gate F5: the help names where the effect operation was written: a `when` condition or a domain's condition, not
+/// a check. A goal call's argument never reaches it: an expression there is refused first (`VL0303`, "A call's
+/// inputs can only be names…"), and a builtin's argument belongs to the condition or check around it.
+#[test]
+fn p4_gate_f5_the_effect_help_names_a_condition_rather_than_a_check() {
+    let condition = only(&gated("        when now_ms() > x:\n            a = Half(x)\n"));
+    let argument = only(&gated(
+        "        when length(read_text(\"a\")) > x:\n            a = Half(x)\n",
+    ));
+    let domain = only("type Late = Number where value > now_ms()\n");
+    for d in [&condition, &argument] {
+        assert_eq!(d.code, Code::UnknownName);
+    }
+    let helps: Vec<String> = [&condition, &argument, &domain]
+        .iter()
+        .map(|d| format!("{}: {}", d.code.as_str(), d.help.as_deref().unwrap_or_default()))
+        .collect();
+    insta::assert_snapshot!("p4_gate_f5_effect_help_by_place", helps.join("\n"));
+}

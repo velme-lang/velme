@@ -308,6 +308,8 @@ struct Body<'f, 'a> {
     narrowed: Vec<Path<'a>>,
     /// In a domain condition, the type of `value`; nothing of a goal is then in scope (R-CHK-13).
     value: Option<Type>,
+    /// Whether a `when` condition is being checked, so a help names it rather than checks (R-GOAL-27).
+    in_condition: bool,
     diags: &'f mut Vec<Diagnostic>,
 }
 
@@ -448,6 +450,7 @@ impl<'f, 'a> Body<'f, 'a> {
             item: None,
             narrowed: Vec::new(),
             value: None,
+            in_condition: false,
             diags,
         }
     }
@@ -636,7 +639,9 @@ impl<'f, 'a> Body<'f, 'a> {
             .when
             .iter()
             .map(|arm| {
+                self.in_condition = true;
                 let e = self.expr(&arm.condition, None);
+                self.in_condition = false;
                 self.expect_boolean(&e, "a condition must be true or false, like `total > 100`");
                 e
             })
@@ -1459,42 +1464,51 @@ impl<'f, 'a> Body<'f, 'a> {
                 self.skip(args.iter().map(|a| &a.value));
                 (ExprKind::Nothing, Type::Error)
             }
-            None => match Builtin::find(name) {
-                _ if self.file.scope.is_failed(name) => {
-                    self.skip(args.iter().map(|a| &a.value));
-                    (ExprKind::Nothing, Type::Error)
-                }
-                found => {
-                    let mut diag = Diagnostic::new(
-                        Code::UnknownName,
-                        callee.span,
-                        format!("I don't know what `{name}` is here."),
-                    );
-                    if let Some(op) = velme_builtins::EFFECT_OPERATIONS.iter().find(|op| op.name == name) {
-                        diag = diag.with_help(format!(
-                            "`{name}` uses the `{}` effect, and checks never use effects",
-                            op.capability
-                        ));
-                    } else if found.is_some() {
-                        diag = diag.with_help(format!(
-                            "`{name}` works only in generated code; in a check, use `every … in … has …` or \
-                             `some … in … has …`"
-                        ));
-                    } else {
-                        let candidates = velme_builtins::CATALOG
-                            .iter()
-                            .filter(|b| b.in_checks)
-                            .map(|b| b.name)
-                            .chain(self.type_names());
-                        if let Some(help) = did_you_mean(name, candidates) {
-                            diag = diag.with_help(help);
-                        }
+            None => {
+                match Builtin::find(name) {
+                    _ if self.file.scope.is_failed(name) => {
+                        self.skip(args.iter().map(|a| &a.value));
+                        (ExprKind::Nothing, Type::Error)
                     }
-                    self.diags.push(diag);
-                    self.skip(args.iter().map(|a| &a.value));
-                    (ExprKind::Nothing, Type::Error)
+                    found => {
+                        let mut diag = Diagnostic::new(
+                            Code::UnknownName,
+                            callee.span,
+                            format!("I don't know what `{name}` is here."),
+                        );
+                        if let Some(op) = velme_builtins::EFFECT_OPERATIONS.iter().find(|op| op.name == name) {
+                            let capability = op.capability;
+                            diag = diag.with_help(if self.in_condition {
+                            format!(
+                                "`{name}` uses the `{capability}` effect, and conditions never use effects; call a \
+                                 goal that declares `{capability}` on an earlier line and test its result"
+                            )
+                        } else if self.value.is_some() {
+                            format!("`{name}` uses the `{capability}` effect, and a domain's condition never uses effects")
+                        } else {
+                            format!("`{name}` uses the `{capability}` effect, and checks never use effects")
+                        });
+                        } else if found.is_some() {
+                            diag = diag.with_help(format!(
+                                "`{name}` works only in generated code; in a check, use `every … in … has …` or \
+                             `some … in … has …`"
+                            ));
+                        } else {
+                            let candidates = velme_builtins::CATALOG
+                                .iter()
+                                .filter(|b| b.in_checks)
+                                .map(|b| b.name)
+                                .chain(self.type_names());
+                            if let Some(help) = did_you_mean(name, candidates) {
+                                diag = diag.with_help(help);
+                            }
+                        }
+                        self.diags.push(diag);
+                        self.skip(args.iter().map(|a| &a.value));
+                        (ExprKind::Nothing, Type::Error)
+                    }
                 }
-            },
+            }
         }
     }
 

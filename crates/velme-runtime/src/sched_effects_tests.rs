@@ -255,7 +255,8 @@ fn review_f1_parallel_for_stop_prevents_an_inflight_fetch_retry() {
     assert_eq!(server.join().expect("server"), 1, "stopped fetch sent another request");
 }
 
-/// AC-SBX-20: the WASM import reaches Metered, whose pause excludes an advancing effect clock.
+/// AC-SBX-20: the WASM import reaches Metered, whose pause excludes an advancing effect clock while a fetch waits;
+/// a read waiting as long is watched on both backends (P4 gate F2).
 #[test]
 fn ac_sbx_20_wasm_wait_pauses_the_watchdog_through_metered() {
     use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
@@ -271,13 +272,14 @@ fn ac_sbx_20_wasm_wait_pauses_the_watchdog_through_metered() {
             &self,
             _: &[InvocationStep],
             _: u64,
-            _: &str,
+            operation: &str,
             _: &[Value],
             stopped: &StopCheck<'_>,
         ) -> EffectOutcome {
             self.0.fetch_add(60_000, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(25));
-            assert!(!stopped());
+            // A waiting fetch holds the watchdog's clock, so the stop it is given hasn't fired; a read's time counts.
+            assert_eq!(stopped(), operation != "fetch_text", "{operation}");
             EffectOutcome {
                 result: Ok(Value::text("answer")),
                 retries: 0,
@@ -293,27 +295,60 @@ fn ac_sbx_20_wasm_wait_pauses_the_watchdog_through_metered() {
         .tempdir_in(parent)
         .expect("scratch directory");
     let dir = scratch.path().to_path_buf();
-    let p = program(SOURCE);
-    let id = goal_id(&p, "Read");
-    let calls = calls(&p, id).expect("calls");
-    let ir = json!({"effects":["read"],"ir_version":IR_VERSION,"builtins_version":BUILTINS_VERSION,
-        "goal":"Read","types":{},"domains":{},"inputs":[["n",number()]],"output":{"t":"Optional","of":{"t":"Text"}},"calls":calls,
-        "body":{"kind":"effect","op":"read_text","args":[{"kind":"literal","type":{"t":"Text"},"value":"a"}]}});
-    install(&dir, FILE, &p, &ir.to_string());
+    let source = "language: velme/0.3\n\ngoal Read(n: Number) -> List<Text?>:\n    effects read\n    plan: \"Read two files.\"\n\n\
+                  goal Get(n: Number) -> Text?:\n    effects fetch\n    plan: \"Fetch a page.\"\n";
+    let p = program(source);
+    let text = json!({"t":"Text"});
+    let fetched = json!({"HttpHeader":{"fields":[["name",text],["value",text]]}, "HttpResponse":{"fields":[["status",number()],["headers",{"t":"List", "of":{"t":"Record", "name":"HttpHeader"}}],["body",text]]}});
+    let optional = json!({"t":"Optional","of":text});
+    let effect =
+        |op: &str, arg: &str| json!({"kind":"effect","op":op,"args":[{"kind":"literal","type":text,"value":arg}]});
+    // The second read would be refused once the first has taken the run past its time.
+    let reads = json!({"kind":"list","of":optional,"items":[effect("read_text", "a"), effect("read_text", "b")]});
+    for (name, capability, types, output, body) in [
+        ("Read", "read", json!({}), json!({"t":"List","of":optional}), reads),
+        (
+            "Get",
+            "fetch",
+            fetched,
+            optional.clone(),
+            effect("fetch_text", "https://example.test/a"),
+        ),
+    ] {
+        let calls = calls(&p, goal_id(&p, name)).expect("calls");
+        let ir = json!({"effects":[capability],"ir_version":IR_VERSION,"builtins_version":BUILTINS_VERSION,
+            "goal":name,"types":types,"domains":{},"inputs":[["n",number()]],"output":output,"calls":calls,
+            "body":body});
+        install(&dir, FILE, &p, &ir.to_string());
+    }
     let lock = Lock::read(&dir).expect("lock").expect("lock");
-    let registry = Registry::load(&p, id, FILE, &lock, &Store::new(&dir)).expect("registry");
     let wasm = Arc::new(crate::Wasm::new(None));
-    for backend in [Backend::Interp, Backend::Wasm(wasm.clone())] {
-        let time = Arc::new(AtomicU64::new(0));
-        let options = Options {
-            backend,
-            effects: Arc::new(Advancing(time.clone())),
-            clock: Arc::new(Advancing(time)),
-            max_wall_clock: Duration::from_millis(1),
-            ..Options::default()
-        };
-        let run = run_goal(&p, id, SOURCE, &registry, vec![Value::Number(1_i64.into())], options);
-        assert_eq!(run.result().expect("waiting is excluded"), Value::text("answer"));
+    for (name, excluded) in [("Get", true), ("Read", false)] {
+        let id = goal_id(&p, name);
+        let registry = Registry::load(&p, id, FILE, &lock, &Store::new(&dir)).expect("registry");
+        for backend in [Backend::Interp, Backend::Wasm(wasm.clone())] {
+            let time = Arc::new(AtomicU64::new(0));
+            let options = Options {
+                backend,
+                effects: Arc::new(Advancing(time.clone())),
+                clock: Arc::new(Advancing(time)),
+                max_wall_clock: Duration::from_millis(1),
+                ..Options::default()
+            };
+            let run = run_goal(&p, id, source, &registry, vec![Value::Number(1_i64.into())], options);
+            if excluded {
+                assert_eq!(
+                    run.result().expect("waiting on a fetch is excluded"),
+                    Value::text("answer")
+                );
+            } else {
+                assert_eq!(
+                    run.result().expect_err("a read is watched")[0].code.as_str(),
+                    "VL0603",
+                    "{name}"
+                );
+            }
+        }
     }
     assert!(wasm.cache_counts().1 > 0);
 }

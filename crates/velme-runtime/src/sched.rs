@@ -529,6 +529,10 @@ struct RunMeter {
     fetches: u64,
     files: u64,
     bytes: u64,
+    /// The folded paths staged so far, and each (folded path, text digest) whose bytes were counted: staging an
+    /// identical file again is free (D-206).
+    staged_paths: std::collections::HashSet<String>,
+    staged_texts: std::collections::HashSet<(String, blake3::Hash)>,
     effect_limits: EffectLimits,
     stopped_by: Option<String>,
     fuel_limit: u64,
@@ -547,6 +551,8 @@ impl Default for RunMeter {
             fetches: 0,
             files: 0,
             bytes: 0,
+            staged_paths: std::collections::HashSet::new(),
+            staged_texts: std::collections::HashSet::new(),
             effect_limits: EffectLimits::default(),
             stopped_by: None,
             fuel_limit: MAX_RUN_FUEL,
@@ -605,20 +611,31 @@ impl RunMeter {
     }
 
     /// Counts the staged `files` toward `write_max_files` and `write_max_bytes`, or stops the run at the first that
-    /// would pass either (R-RUN-33, R-RUN-31).
+    /// would pass either (R-RUN-33, R-RUN-31). Files count by distinct path under [`fold`], bytes by distinct (folded
+    /// path, text), so a file an ancestor stages again costs nothing more (D-206).
     fn stage(&mut self, files: &[(String, Arc<str>)]) -> bool {
-        for (_, text) in files {
+        for (path, text) in files {
             if self.stopped_by.is_some() {
                 return false;
             }
+            let folded = fold(path);
+            let key = (folded, blake3::hash(text.as_bytes()));
+            if self.staged_texts.contains(&key) {
+                continue;
+            }
+            let new_path = !self.staged_paths.contains(&key.0);
             let bytes = self.bytes.saturating_add(text.len() as u64);
-            if self.files >= self.effect_limits.write_max_files {
+            if new_path && self.files >= self.effect_limits.write_max_files {
                 self.stopped_by = Some("write_max_files".into());
             } else if bytes > self.effect_limits.write_max_bytes {
                 self.stopped_by = Some("write_max_bytes".into());
             } else {
-                self.files += 1;
+                if new_path {
+                    self.files += 1;
+                    self.staged_paths.insert(key.0.clone());
+                }
                 self.bytes = bytes;
+                self.staged_texts.insert(key);
             }
         }
         self.stopped_by.is_none()
@@ -902,8 +919,8 @@ fn commit_failure(goal: &str, span: Span, error: CommitError) -> (Diagnostic, Ve
     }
 }
 
-/// The handler an invocation's body calls: the run's, behind the run counters and the stop (R-RUN-31), with the
-/// watchdog's clock paused while the operation waits (R-RUN-32).
+/// The handler an invocation's body calls: the run's, behind the run counters, the stop and the watchdog (R-RUN-31,
+/// R-RUN-24), with the watchdog's clock paused while a fetch waits (R-RUN-32).
 struct Metered {
     shared: Arc<Shared>,
     /// This invocation's events, taken when its body ends.
@@ -927,6 +944,14 @@ impl velme_builtins::effect::EffectHandler for Metered {
         _stopped: &velme_builtins::effect::StopCheck<'_>,
     ) -> velme_builtins::effect::EffectOutcome {
         let shared = &self.shared;
+        // A run out of time performs, and counts, no further operation (R-RUN-24, R-RUN-31).
+        if shared.timed_out() {
+            return velme_builtins::effect::EffectOutcome {
+                result: Err(Error::Interrupted.into()),
+                retries: 0,
+                proxied: false,
+            };
+        }
         if !shared.meter.lock().unwrap_or_else(|e| e.into_inner()).effect(operation) {
             return velme_builtins::effect::EffectOutcome {
                 result: Err(Error::RunStopped.into()),
@@ -934,17 +959,31 @@ impl velme_builtins::effect::EffectHandler for Metered {
                 proxied: false,
             };
         }
-        let _waiting = shared.watchdog.waiting();
-        let answer = shared.effects.perform_with_stop(path, ordinal, operation, args, &|| {
+        // Only a fetch stops the watchdog's clock while it waits, bounded by `fetch_max_wait` (R-RUN-24, R-RUN-32).
+        let _waiting = matches!(operation, "fetch" | "fetch_text").then(|| shared.watchdog.waiting());
+        let mut answer = shared.effects.perform_with_stop(path, ordinal, operation, args, &|| {
             shared
                 .meter
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .stopped_by
                 .is_some()
+                || shared.timed_out()
         });
         // A `RunStopped` answer is not the operation's: the run stopped, so there is nothing to show or replay.
         let stopped = matches!(&answer.result, Err(failure) if matches!(failure.error, Error::RunStopped));
+        // Stopped by the watchdog rather than a run counter: a timeout (VL0603), as the interpreter reports it.
+        if stopped
+            && shared
+                .meter
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stopped_by
+                .is_none()
+            && shared.timed_out()
+        {
+            answer.result = Err(Error::Interrupted.into());
+        }
         if !stopped && (shared.keep_events || shared.record_events) {
             match EffectEvent::from_answer(path, ordinal, operation, args, &answer, shared.record_policy) {
                 Ok(Some(event)) => {

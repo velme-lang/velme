@@ -307,7 +307,8 @@ impl RunRecord {
 #[derive(Debug)]
 struct State {
     used: Vec<bool>,
-    issues: Vec<(usize, Diagnostic)>,
+    /// Each divergence found, with the (path, ordinal) of the operation it was found at.
+    issues: Vec<(Json, Diagnostic)>,
     missing_stop: bool,
 }
 
@@ -353,24 +354,20 @@ impl Replay {
         }
     }
 
-    fn issue(&self, index: usize, diagnostic: Diagnostic) -> EffectOutcome {
+    fn issue(&self, at: Json, diagnostic: Diagnostic) -> EffectOutcome {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .issues
-            .push((index, diagnostic));
+            .push((at, diagnostic));
         internal()
     }
 
-    /// Check consumed events and the final outcome; return timeout or commit notes, never save files.
+    /// Check consumed events and the final outcome; return timeout or commit notes, never save files. Of the
+    /// divergences found, the one at the lowest (path, ordinal) is reported, whatever order they were found in.
     pub fn finish(&self, run: &mut GoalRun) -> Result<Vec<String>, Diagnostic> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, diagnostic)) = state.issues.iter().min_by(|(a, _), (b, _)| {
-            match (self.record.events().get(*a), self.record.events().get(*b)) {
-                (Some(a), Some(b)) => event_order(a, b),
-                _ => a.cmp(b),
-            }
-        }) {
+        if let Some((_, diagnostic)) = state.issues.iter().min_by(|(a, _), (b, _)| event_order(a, b)) {
             return Err(diagnostic.clone());
         }
         let expected = field(&self.record.document, "outcome");
@@ -425,6 +422,13 @@ impl Replay {
         Ok(Vec::new())
     }
 
+    /// Whether a divergence or a missing event's stop refuses every later operation: only under `--live`, where an
+    /// operation may be real I/O (R-RUN-38). Plain replay performs none, so it answers on and every divergence is
+    /// found, which keeps the one reported independent of `--jobs`.
+    fn halted(&self, state: &State) -> bool {
+        self.live.is_some() && (!state.issues.is_empty() || state.missing_stop)
+    }
+
     fn decode(&self, op: &str, value: &Json) -> Result<Value, Failure> {
         let ty = match op {
             "read_text" | "fetch_text" => Type::Optional(Box::new(Type::Text)),
@@ -453,7 +457,7 @@ impl EffectHandler for Replay {
     ) -> EffectOutcome {
         {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if !state.issues.is_empty() || state.missing_stop || stopped() {
+            if self.halted(&state) || stopped() {
                 return EffectOutcome {
                     result: Err(Error::RunStopped.into()),
                     retries: 0,
@@ -487,6 +491,7 @@ impl EffectHandler for Replay {
             })
             .collect();
         let index = self.record.event_index.get(&(json!(key).to_string(), ordinal)).copied();
+        let at = json!({"path": key, "ordinal": ordinal});
         let Some(index) = index else {
             let code = string(field(&self.record.document, "outcome"), "code");
             if code == Code::Timeout.as_str() || code == Code::RunLimitExceeded.as_str() {
@@ -497,11 +502,11 @@ impl EffectHandler for Replay {
                     proxied: false,
                 };
             }
-            return self.issue(usize::MAX, self.divergence("missing recorded event"));
+            return self.issue(at, self.divergence("missing recorded event"));
         };
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if !state.issues.is_empty() || stopped() {
+            if self.halted(&state) || stopped() {
                 return EffectOutcome {
                     result: Err(Error::RunStopped.into()),
                     retries: 0,
@@ -510,7 +515,7 @@ impl EffectHandler for Replay {
             }
             if state.used.get(index) == Some(&true) {
                 drop(state);
-                return self.issue(index, self.divergence("event consumed twice"));
+                return self.issue(at, self.divergence("event consumed twice"));
             }
             if let Some(used) = state.used.get_mut(index) {
                 *used = true;
@@ -538,7 +543,7 @@ impl EffectHandler for Replay {
             }
         });
         if string(event, "op") != operation || !matching_args {
-            return self.issue(index, self.divergence("operation or arguments changed"));
+            return self.issue(at, self.divergence("operation or arguments changed"));
         }
         let result = if let Some(f) = event.get("failure") {
             Err(match string(f, "code") {
@@ -579,11 +584,11 @@ impl EffectHandler for Replay {
                         Err(f) => d.with_note(format!("The live operation failed: {}.", f.code().as_str())),
                         Ok(_) => d,
                     };
-                    return self.issue(index, d);
+                    return self.issue(at, d);
                 }
             }
         } else {
-            return self.issue(index, unavailable("a payload needs `--live`"));
+            return self.issue(at, unavailable("a payload needs `--live`"));
         };
         EffectOutcome {
             result,

@@ -65,8 +65,8 @@ fn run() -> Result<ExitCode> {
             let offending = features::check(&root)?;
             for line in &offending {
                 println!(
-                    "features: velme-cli's normal dependencies enable `{}`: {line}",
-                    features::TEST_ENDPOINT
+                    "features: velme-cli's normal dependencies enable a test-only feature ({}): {line}",
+                    features::TEST_ONLY.join(", ")
                 );
             }
             Ok(if offending.is_empty() {

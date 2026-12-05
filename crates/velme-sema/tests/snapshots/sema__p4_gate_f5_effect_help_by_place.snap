@@ -1,0 +1,7 @@
+---
+source: crates/velme-sema/tests/sema.rs
+expression: "helps.join(\"\\n\")"
+---
+VL0202: `now_ms` uses the `clock` effect, and conditions never use effects; call a goal that declares `clock` on an earlier line and test its result
+VL0202: `read_text` uses the `read` effect, and conditions never use effects; call a goal that declares `read` on an earlier line and test its result
+VL0209: `now_ms` uses the `clock` effect, and a domain's condition never uses effects

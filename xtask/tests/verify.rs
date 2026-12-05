@@ -112,6 +112,21 @@ fn ac_qa_01_the_features_check_flags_only_the_test_endpoint() {
     );
 }
 
+/// P4 gate F4: `test-hooks`, which exposes `velme-runtime`'s and `velme-wasm`'s unmetered entry points, is flagged like
+/// the test endpoint, for either crate; other features are not.
+#[test]
+fn p4_gate_f4_the_features_check_also_flags_test_hooks() {
+    let tree = "velme-cli v0.3.0\n├── velme-runtime feature \"fetch\"\n│   └── velme-runtime feature \"test-hooks\"\n\
+                └── velme-wasm feature \"test-hooks\"\nvelme-wasm feature \"default\"\n";
+    assert_eq!(
+        xtask::features::offending_lines(tree),
+        [
+            "│   └── velme-runtime feature \"test-hooks\"",
+            "└── velme-wasm feature \"test-hooks\""
+        ]
+    );
+}
+
 /// Each step gets a fresh empty home, which is gone afterwards: the second step finds nothing the first left in it
 /// (AC-QA-02).
 #[cfg(unix)]
