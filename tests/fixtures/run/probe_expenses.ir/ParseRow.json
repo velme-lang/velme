@@ -510,8 +510,103 @@
                       "name": "to_number",
                       "args": [
                         {
-                          "kind": "local",
-                          "name": "v"
+                          "kind": "reduce",
+                          "list": {
+                            "kind": "builtin",
+                            "name": "split",
+                            "args": [
+                              {
+                                "kind": "local",
+                                "name": "v"
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "+"
+                              }
+                            ]
+                          },
+                          "init": {
+                            "kind": "local",
+                            "name": "v"
+                          },
+                          "fn": {
+                            "acc": "signed",
+                            "param": "piece",
+                            "body": {
+                              "kind": "if",
+                              "cond": {
+                                "kind": "binary",
+                                "op": "and",
+                                "left": {
+                                  "kind": "binary",
+                                  "op": "eq",
+                                  "left": {
+                                    "kind": "builtin",
+                                    "name": "concat",
+                                    "args": [
+                                      {
+                                        "kind": "literal",
+                                        "type": {
+                                          "t": "Text"
+                                        },
+                                        "value": "+"
+                                      },
+                                      {
+                                        "kind": "local",
+                                        "name": "piece"
+                                      }
+                                    ]
+                                  },
+                                  "right": {
+                                    "kind": "local",
+                                    "name": "v"
+                                  }
+                                },
+                                "right": {
+                                  "kind": "binary",
+                                  "op": "ge",
+                                  "left": {
+                                    "kind": "unwrap_or",
+                                    "of": {
+                                      "kind": "builtin",
+                                      "name": "to_number",
+                                      "args": [
+                                        {
+                                          "kind": "local",
+                                          "name": "piece"
+                                        }
+                                      ]
+                                    },
+                                    "default": {
+                                      "kind": "literal",
+                                      "type": {
+                                        "t": "Number"
+                                      },
+                                      "value": -1
+                                    }
+                                  },
+                                  "right": {
+                                    "kind": "literal",
+                                    "type": {
+                                      "t": "Number"
+                                    },
+                                    "value": 0
+                                  }
+                                }
+                              },
+                              "then": {
+                                "kind": "local",
+                                "name": "piece"
+                              },
+                              "else": {
+                                "kind": "local",
+                                "name": "signed"
+                              }
+                            }
+                          }
                         }
                       ]
                     },
@@ -1169,41 +1264,218 @@
                           "name": "split",
                           "args": [
                             {
-                              "kind": "local",
-                              "name": "p"
+                              "kind": "reduce",
+                              "list": {
+                                "kind": "builtin",
+                                "name": "split",
+                                "args": [
+                                  {
+                                    "kind": "local",
+                                    "name": "p"
+                                  },
+                                  {
+                                    "kind": "literal",
+                                    "type": {
+                                      "t": "Text"
+                                    },
+                                    "value": "\""
+                                  }
+                                ]
+                              },
+                              "init": {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": ""
+                              },
+                              "fn": {
+                                "acc": "u",
+                                "param": "x",
+                                "body": {
+                                  "kind": "builtin",
+                                  "name": "concat",
+                                  "args": [
+                                    {
+                                      "kind": "local",
+                                      "name": "u"
+                                    },
+                                    {
+                                      "kind": "local",
+                                      "name": "x"
+                                    }
+                                  ]
+                                }
+                              }
                             },
                             {
                               "kind": "literal",
                               "type": {
                                 "t": "Text"
                               },
-                              "value": "\""
+                              "value": "+"
                             }
                           ]
                         },
                         "init": {
-                          "kind": "literal",
-                          "type": {
-                            "t": "Text"
-                          },
-                          "value": ""
-                        },
-                        "fn": {
-                          "acc": "u",
-                          "param": "x",
-                          "body": {
+                          "kind": "reduce",
+                          "list": {
                             "kind": "builtin",
-                            "name": "concat",
+                            "name": "split",
                             "args": [
                               {
                                 "kind": "local",
-                                "name": "u"
+                                "name": "p"
                               },
                               {
-                                "kind": "local",
-                                "name": "x"
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "\""
                               }
                             ]
+                          },
+                          "init": {
+                            "kind": "literal",
+                            "type": {
+                              "t": "Text"
+                            },
+                            "value": ""
+                          },
+                          "fn": {
+                            "acc": "u",
+                            "param": "x",
+                            "body": {
+                              "kind": "builtin",
+                              "name": "concat",
+                              "args": [
+                                {
+                                  "kind": "local",
+                                  "name": "u"
+                                },
+                                {
+                                  "kind": "local",
+                                  "name": "x"
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "fn": {
+                          "acc": "signed",
+                          "param": "piece",
+                          "body": {
+                            "kind": "if",
+                            "cond": {
+                              "kind": "binary",
+                              "op": "and",
+                              "left": {
+                                "kind": "binary",
+                                "op": "eq",
+                                "left": {
+                                  "kind": "builtin",
+                                  "name": "concat",
+                                  "args": [
+                                    {
+                                      "kind": "literal",
+                                      "type": {
+                                        "t": "Text"
+                                      },
+                                      "value": "+"
+                                    },
+                                    {
+                                      "kind": "local",
+                                      "name": "piece"
+                                    }
+                                  ]
+                                },
+                                "right": {
+                                  "kind": "reduce",
+                                  "list": {
+                                    "kind": "builtin",
+                                    "name": "split",
+                                    "args": [
+                                      {
+                                        "kind": "local",
+                                        "name": "p"
+                                      },
+                                      {
+                                        "kind": "literal",
+                                        "type": {
+                                          "t": "Text"
+                                        },
+                                        "value": "\""
+                                      }
+                                    ]
+                                  },
+                                  "init": {
+                                    "kind": "literal",
+                                    "type": {
+                                      "t": "Text"
+                                    },
+                                    "value": ""
+                                  },
+                                  "fn": {
+                                    "acc": "u",
+                                    "param": "x",
+                                    "body": {
+                                      "kind": "builtin",
+                                      "name": "concat",
+                                      "args": [
+                                        {
+                                          "kind": "local",
+                                          "name": "u"
+                                        },
+                                        {
+                                          "kind": "local",
+                                          "name": "x"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "right": {
+                                "kind": "binary",
+                                "op": "ge",
+                                "left": {
+                                  "kind": "unwrap_or",
+                                  "of": {
+                                    "kind": "builtin",
+                                    "name": "to_number",
+                                    "args": [
+                                      {
+                                        "kind": "local",
+                                        "name": "piece"
+                                      }
+                                    ]
+                                  },
+                                  "default": {
+                                    "kind": "literal",
+                                    "type": {
+                                      "t": "Number"
+                                    },
+                                    "value": -1
+                                  }
+                                },
+                                "right": {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Number"
+                                  },
+                                  "value": 0
+                                }
+                              }
+                            },
+                            "then": {
+                              "kind": "local",
+                              "name": "piece"
+                            },
+                            "else": {
+                              "kind": "local",
+                              "name": "signed"
+                            }
                           }
                         }
                       }

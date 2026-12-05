@@ -27,8 +27,8 @@ artifact      = "b3:80f589bac7e2241b6f78f329c410227fa2e4f2a4575bcdc4f798fc47c5ee
 file          = "expenses.velme"
 name          = "ParseRow"
 signature     = "b3:e92638a79b243a88dbbc3f136e9351f9d5eb580564500cc122581f8ce6213849"
-contract_key  = "b3:9bc650e58b5e7a7bc7fd8f7465ad7718a9d1a0269f727947be07e34ad54bf4d9"
-artifact      = "b3:7a2e0075a458c4b65f33aca9e5d1561e811e2063229d6ca5f13f37da92f18f72"
+contract_key  = "b3:f66885cca71f14586f177665a0052554511f7bfbc075ed18be6a5a4a4cf06b47"
+artifact      = "b3:0eb2a3b21d0a3bd14183afeda8762b5758fdf55beb3e3543e2afed7717c3ea46"
 
 [[goal]]
 file          = "expenses.velme"

@@ -1,0 +1,18 @@
+[
+  {
+    "id": "worked",
+    "files": {
+      "data/subscriptions.csv": "id,service,renews,price\nr1,Gym Membership,2026-03-05,42.00\n"
+    },
+    "args": {
+      "today": "2026-02-20"
+    },
+    "http": null,
+    "expected": {
+      "outcome": "ok",
+      "files": {
+        "out/reminders.txt": "2026-03-05 Gym Membership: 42.00 (in 13 days)\n"
+      }
+    }
+  }
+]

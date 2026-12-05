@@ -1,0 +1,10 @@
+{
+  "id": "invoices",
+  "title": "Invoice batch check",
+  "probe": "examples/probe/invoices",
+  "source": "invoices.velme",
+  "goal": "InvoiceBatch",
+  "args": {},
+  "entry": "run",
+  "compare": "tree"
+}

@@ -1,0 +1,19 @@
+[
+  {
+    "id": "worked",
+    "files": {},
+    "args": {
+      "threshold": "1.06"
+    },
+    "http": {
+      "status": 200,
+      "body": "{\"success\":true,\"timestamp\":1773964800,\"base\":\"EUR\",\"date\":\"2026-03-20\",\"rates\":{\"USD\":1.0521,\"GBP\":0.8423,\"JPY\":158.31}}"
+    },
+    "expected": {
+      "outcome": "ok",
+      "files": {
+        "out/alert.txt": "ALERT: EUR/USD is 1.0521 on 2026-03-20, below the threshold 1.06\n"
+      }
+    }
+  }
+]

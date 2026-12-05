@@ -1,0 +1,16 @@
+[
+  {
+    "id": "worked",
+    "files": {
+      "bom/parts.json": "[{\"id\":\"A\",\"parent\":\"\",\"name\":\"Box\",\"unit_cost\":2,\"quantity\":1},{\"id\":\"B\",\"parent\":\"A\",\"name\":\"B\",\"unit_cost\":0.5,\"quantity\":4}]"
+    },
+    "args": {},
+    "http": null,
+    "expected": {
+      "outcome": "ok",
+      "files": {
+        "out/rollup.txt": "A Box: cost 4, parts 4\n"
+      }
+    }
+  }
+]
