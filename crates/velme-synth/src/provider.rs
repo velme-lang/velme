@@ -83,7 +83,7 @@ pub trait SynthProvider: Send + Sync {
         DEFAULT_MAX_OUTPUT_TOKENS
     }
 
-    /// The request timeout unless configured: 180 seconds for Anthropic, 60 otherwise (D-210).
+    /// The request timeout unless configured: 360 seconds for Anthropic, 60 otherwise (D-210, D-212).
     fn default_timeout_secs(&self) -> u64 {
         crate::SynthOptions::default_timeout_secs(self.id())
     }
@@ -175,8 +175,9 @@ pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 16000;
 pub struct SynthLimits {
     /// The most time one request may take (`timeout_secs`).
     pub timeout: Duration,
-    /// The loop's resolved token limit (`max_output_tokens`). LLM providers send their configured, keyed limit
-    /// so a library caller cannot change the envelope without changing its identity (D-209).
+    /// The loop's resolved token limit (`max_output_tokens`), informational: no LLM provider sends it. They send
+    /// the configured, keyed limit (`SynthOptions::max_output_tokens`), so a library caller cannot change the
+    /// envelope without changing its identity (D-209). Sending this field would send an unkeyed limit.
     pub max_output_tokens: u32,
     /// The goal's `synthesis_key`, which names its replay fixture and its synth-log lines (R-SYNTH-23, R-SYNTH-43).
     pub synthesis_key: Fingerprint,

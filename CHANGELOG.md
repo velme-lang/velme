@@ -6,6 +6,10 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+- Retry hints: notation-9 `next` without `if`, notation-1 literal `\n` bodies (D-211, appended to the generic hint when the rejected character does not start `\n`), `NAME :` in a call by callee (record, function or built-in hint; D-210); synthesis recipe `recipe-5`; invalidates locks: no.
+
+- anthropic default request timeout 360 s (was 180 s; D-212); transport-only; invalidates locks: no.
+
 - Notation prompt names `list[T]` and `Type(field=value)` record spelling; retry hints for notation-6/-9/-13; anthropic default `max_output_tokens` 16000 and default request timeout 180 s for anthropic (D-210); invalidates locks: no.
 
 - synthesis recipe: provider envelope, retry turns and hints now key `input_version`; re-keys `synthesis_key` once (store misses once); invalidates locks: no. Validator, checker and interpreter diagnostic wording remains outside the recipe key (D-209).

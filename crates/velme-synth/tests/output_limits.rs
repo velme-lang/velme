@@ -186,7 +186,7 @@ fn ac_synth_45_request_timeouts_use_provider_defaults_or_the_configured_value_wi
         );
         let checked = ExpectTimeout {
             provider: &provider,
-            seconds: configured.unwrap_or(180),
+            seconds: configured.unwrap_or(360),
         };
         assert!(matches!(run(&checked, options.clone()), Outcome::Built(_)));
 

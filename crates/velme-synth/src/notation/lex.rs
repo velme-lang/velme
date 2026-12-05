@@ -187,14 +187,16 @@ impl<'t> Lexer<'t> {
     }
 
     fn reject_character(&self, span: Span) -> Rejected {
-        let literal_newline = self.text.get(span.start..).is_some_and(|rest| rest.starts_with("\\n"))
-            || (!self.text.contains(['\n', '\r']) && self.text.contains("\\n"));
         let rejected = Rule::Character.reject(span);
-        if literal_newline {
-            rejected.hint(hints::LITERAL_NEWLINE_HINT)
-        } else {
-            rejected
+        if self.text.get(span.start..).is_some_and(|rest| rest.starts_with("\\n")) {
+            return rejected.hint(hints::LITERAL_NEWLINE_HINT);
         }
+        // A real error beside a legitimate `\n` escape keeps its own hint: the literal-`\n` one is appended (D-211).
+        if !self.text.contains(['\n', '\r']) && self.text.contains("\\n") {
+            let generic = rejected.hint.clone().unwrap_or_default();
+            return rejected.hint(&format!("{generic}; {}", hints::LITERAL_NEWLINE_ALSO_HINT));
+        }
+        rejected
     }
 
     fn indentation(&mut self) -> Result<(), Rejected> {

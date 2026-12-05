@@ -163,7 +163,10 @@ pub fn lower_untyped(text: &str, request: &SynthRequest) -> Result<Lowered, Reje
     if text.len() > MAX_BYTES {
         return Err(Rule::Limit.reject(Span::default()));
     }
-    lower::body(&parse::body(text)?, request)
+    lower::body(
+        &parse::body(text, request.types.iter().map(|t| t.name.clone()).collect())?,
+        request,
+    )
 }
 
 /// A byte offset's 1-based line and scalar-value column (R-SYNTH-59).

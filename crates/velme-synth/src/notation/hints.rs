@@ -25,6 +25,7 @@ QUANTIFIER_HINT = "all(c for x in xs)";
 SUM_HINT = "sum(e for x in xs); count the brackets; bind parts to names first. Keep the generator inside this call and give sum only one argument; put any starting value outside the sum call.";
 NEXT_NO_IF_HINT = "an `if` is required in the `next` generator; for the first item write `next((x for x in xs if True), None)`.";
 LITERAL_NEWLINE_HINT = "the body holds literal `\\n` sequences; send real line breaks in the JSON string.";
+LITERAL_NEWLINE_ALSO_HINT = "or, if the body holds literal `\\n` sequences, send real line breaks in the JSON string.";
 NEXT_HINT = "next((x for x in xs if c), None); count the brackets; bind parts to names first. Parenthesize the filtered generator, return its own variable, and pass the default as the second argument outside those parentheses.";
 REDUCE_HINT = "reduce(lambda acc, x: e, xs, init); count the brackets; bind parts to names first. Keep the two-parameter lambda, list and initial value as three separate arguments, and close each nested call before the next argument.";
 SORTED_HINT = "sorted(xs, key=lambda x: k, reverse=True)";

@@ -98,9 +98,10 @@ impl Default for SynthOptions {
 }
 
 impl SynthOptions {
-    /// The request timeout when nothing sets one: 180 seconds for Anthropic, 60 for other providers (D-210).
+    /// The request timeout when nothing sets one: 360 seconds for Anthropic, 60 for other providers (D-210, D-212): enough for
+    /// a 16000-token reply from a slow model, so `max_output_tokens` ends a runaway before the timeout does.
     pub fn default_timeout_secs(provider: &str) -> u64 {
-        if provider == "anthropic" { 180 } else { 60 }
+        if provider == "anthropic" { 360 } else { 60 }
     }
 
     /// The shared part of an LLM provider's `input_version` (R-SYNTH-40): `prompt_version` and the options that

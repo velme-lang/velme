@@ -156,8 +156,11 @@ pub(super) struct Body {
     pub block: Block,
 }
 
-pub(super) fn body(text: &str) -> Result<Body, Rejected> {
+/// `types` are the request's record type names, which tell a record constructor from a function (D-210).
+pub(super) fn body(text: &str, types: Vec<String>) -> Result<Body, Rejected> {
     let mut parser = Parser {
+        types,
+        defs: Vec::new(),
         lexer: Lexer::new(text),
         tokens: Vec::new(),
         pos: 0,
@@ -183,6 +186,10 @@ pub(super) fn body(text: &str) -> Result<Body, Rejected> {
 }
 
 struct Parser<'t> {
+    /// The request's record type names.
+    types: Vec<String>,
+    /// The `def` names read so far.
+    defs: Vec<String>,
     lexer: Lexer<'t>,
     tokens: Vec<Result<Token, Rejected>>,
     pos: usize,
@@ -311,6 +318,9 @@ impl Parser<'_> {
     fn function(&mut self) -> Result<Function, Rejected> {
         let def = self.take()?;
         let name = self.name()?;
+        if let Kind::Word(def_name) = &name.kind {
+            self.defs.push(def_name.clone());
+        }
         self.want("(")?;
         // The parameter list's brackets count toward the nesting (R-SYNTH-57).
         self.enter(def.span)?;
@@ -1004,6 +1014,29 @@ impl Parser<'_> {
         Ok(Expr::new(ExprKind::Call(name, args), span))
     }
 
+    /// The hint for `NAME :` in a call of `callee` (`notation-13`, D-210): a record's spelling for a record
+    /// constructor (a request type, else a capitalized name that is no `def`), the built-in hint for a built-in
+    /// or call form, and the function hint for any other name: a `def`, one not read yet, or an unknown name.
+    /// `sorted` keeps the rule's own hint, since its `key` and `reverse` are named.
+    fn colon_hint(&self, callee: &str) -> Option<&'static str> {
+        let def = self.defs.iter().any(|d| d == callee);
+        if self.types.iter().any(|t| t == callee)
+            || (!def && callee.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+        {
+            Some(hints::RECORD_COLON_HINT)
+        } else if def {
+            Some(hints::FUNCTION_ARGUMENTS_HINT)
+        } else if callee == "sorted" {
+            None
+        } else if velme_builtins::Builtin::find(callee).is_some()
+            || matches!(callee, "len" | "unwrap_or" | "reduce" | "next" | "all" | "any" | "sum")
+        {
+            Some(hints::BUILTIN_ARGUMENTS_HINT)
+        } else {
+            Some(hints::FUNCTION_ARGUMENTS_HINT)
+        }
+    }
+
     fn arguments(&mut self, name: &str) -> Result<Vec<Argument>, Rejected> {
         let mut args = Vec::new();
         if !self.is(")")? {
@@ -1013,7 +1046,11 @@ impl Parser<'_> {
                     return Err(Rule::Expression.reject(t.span));
                 }
                 if matches!(&t.kind, Kind::Word(word) if !keyword(word)) && self.peek(1).is_ok_and(|n| n.is(":")) {
-                    return Err(Rule::Syntax.reject(self.peek(1)?.span).hint(hints::RECORD_COLON_HINT));
+                    let rejected = Rule::Syntax.reject(self.peek(1)?.span);
+                    return Err(match self.colon_hint(name) {
+                        Some(hint) => rejected.hint(hint),
+                        None => rejected,
+                    });
                 }
                 let arg_name = if matches!(t.kind, Kind::Word(_)) && self.peek(1).is_ok_and(|n| n.is("=")) {
                     let token = self.take()?;
