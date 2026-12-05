@@ -21,6 +21,9 @@ class FixtureServer:
                 status, body = (404, "unknown case") if response is None else (int(response["status"]), response["body"])
                 body = body.encode("utf-8")
                 self.send_response(status)
+                if status == 204:  # RFC 9110: no content, so no body and no Content-Length
+                    self.end_headers()
+                    return
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()

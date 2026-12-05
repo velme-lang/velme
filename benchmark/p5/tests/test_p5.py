@@ -344,3 +344,43 @@ def test_p5_fix1_quote_member_types_are_checked_including_booleans(member, value
     else:
         body[member] = value
     assert reference.usable_quote(200, json.dumps(body)) is None
+
+
+def test_p5_gate_f1_b2_glue_failure_is_harness_error():
+    descriptor = program("price_alert")
+    inputs = [dict(id="one", files={}, args={"threshold": "1.06"}, http=dict(status=200, body="{}"))]
+    expected_error = dict(outcome="error", files={})
+    bad = {"missing entry": "def other(url, threshold):\n    pass\n",
+           "wrong parameter name": "def run(url, limit):\n    raise ValueError('would score as error')\n",
+           "import failure": "def run(:\n"}
+    for label, source in bad.items():
+        row = b2runner.run_heldout(descriptor, source, inputs=inputs)[0]
+        assert row["output"]["outcome"] == "harness_error", label
+        assert not scorer.score_case(row, dict(expected_error, id="one")), label
+    # An exception raised inside the call is still the solution's own error.
+    row = b2runner.run_heldout(descriptor, f"def {descriptor['entry']}(url, threshold):\n    raise ValueError('bad')\n",
+                               inputs=inputs)[0]
+    assert row["output"]["outcome"] == "error"
+    assert scorer.score_case(row, dict(expected_error, id="one"))
+
+
+def test_p5_gate_f2_price_alert_boundary_covers_all_statuses():
+    rows = cases("price_alert")
+    kinds = {row["id"]: row["kind"] for row in cases("price_alert", "kinds.jsonl")}
+    statuses = {row["http"]["status"] for row in rows if kinds[row["id"]] == "boundary" and row["http"]}
+    assert statuses == {200, 404, 500, 201, 204, 301}
+
+
+def test_p5_gate_f2_fixture_204_has_no_body_or_content_length():
+    import http.client
+    inputs = [dict(id="n", http=dict(status=204, body="{}")), dict(id="r", http=dict(status=301, body="{}"))]
+    with FixtureServer(inputs) as server:
+        for id_, status in (("n", 204), ("r", 301)):
+            conn = http.client.HTTPConnection("127.0.0.1", server.server.server_port, timeout=5)
+            conn.request("GET", f"/case/{id_}/latest")
+            response = conn.getresponse()
+            assert response.status == status
+            assert response.getheader("Location") is None
+            if status == 204:
+                assert response.getheader("Content-Length") is None and response.read() == b""
+            conn.close()

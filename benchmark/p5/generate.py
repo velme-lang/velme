@@ -72,7 +72,7 @@ def candidate(name, i, rng, boundary):
                       ("rates", {"USD": True}), ("rates", {"USD": None})]]
         variants += [{k: v for k, v in quote.items() if k != key} for key in ("base", "date", "rates")]
         value = variants[i % len(variants)] if boundary else quote
-        http = dict(status=[200, 404, 500, 201, 204, 301][(i // len(variants)) % 6] if boundary else 200,
+        http = dict(status=[200, 404, 500, 201, 204, 301][i % 6] if boundary else 200,
                     body=p1.dumps(value))
         if boundary and i % 11 == 8:
             http["body"] = "<html>not JSON</html>"

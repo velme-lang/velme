@@ -1,6 +1,6 @@
 {"id": "price_alert-001", "outcome": "ok", "files": {"out/alert.txt": "ALERT: EUR/USD is 1.0599 on 2026-03-20, below the threshold 1.06\n"}}
-{"id": "price_alert-002", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.06 on 2026-03-20, at or above the threshold 1.06\n"}}
-{"id": "price_alert-003", "outcome": "ok", "files": {"out/alert.txt": "OK: EUR/USD is 1.0601 on 2026-03-20, at or above the threshold 1.06\n"}}
+{"id": "price_alert-002", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
+{"id": "price_alert-003", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-004", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-005", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
 {"id": "price_alert-006", "outcome": "ok", "files": {"out/alert.txt": "UNAVAILABLE: the rates service gave no usable answer\n"}}
