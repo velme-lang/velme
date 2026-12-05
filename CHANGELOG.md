@@ -6,22 +6,30 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
-### Added
-
-- Notation grammar `2` reads `def` for local recursion: annotated functions lead the body and lower to one `letfn` (`notation-15` for a missing annotation, `notation-6` for a name taken by a call form); the prompt's notation reference changes, so every `notation` build's `synthesis_key` changes (R-SYNTH-69 to R-SYNTH-71, D-182, D-195).
-- Builtins `decode_json` (the IR `decode` node, also written `decode_json(e, T)` in the notation), `encode_json` (canonical JSON, sorted keys), `split`, `to_number` and `header`, and the prelude records `OutputFile`, `HttpResponse` and `HttpHeader` (`VL0203` for a user type of those names). The WASM backend declines goals that use them until it emits them; the interpreter runs them.
-
-## [0.3.0-alpha.1] - 2026-11-16
+## [0.3.0-alpha.1] - 2026-12-05
 
 Coordinated language break to `velme/0.3`, IR `0.3`, builtins `0.3`, notation grammar `2` (R-REL-14, D-185). Invalidates locks: yes.
 
-This release introduces effects, call loops, gates, and recursion ([RFC 0002](rfc/0002-effects-loops-recursion.md)).
+This release introduces effects, call loops, conditional calls, local recursion, and JSON and text builtins ([RFC 0002](rfc/0002-effects-loops-recursion.md)): a goal can read and write files within granted folders, fetch from granted hosts, read the clock and draw random numbers, with each grant approved once per project and every run recordable and replayable.
 
 ### Added
 
 - `effects`, `for`, `when`, `choose`, and `otherwise` leave the reserved list and become keywords (`VL0101` when used as names; D-185).
 - IR `0.3` schema (`ir-0.3.json`), builtins `0.3`, notation grammar `2`.
 - Language specification mirror `language/spec/0.3/` published byte-identical to `docs/spec/language/` (AC-REL-06). `language/spec/0.2/` remains frozen as released.
+- Conditional calls: `when` / `otherwise` / `choose` blocks in a goal body, each arm's result typed `T?` (`VL0311`), lowered to an IR gate node; traces list gates with the arm taken and the calls not taken; synthesis renders gate blocks (D-192, D-193).
+- Call loops: `for x in list: Goal(...)` runs one call per item concurrently and reports the lowest failing index (D-9, D-194); traces and the CLI show each call's `index`.
+- Run-wide limits: `max_goal_calls` (10 000, root included), per-goal `calls=` budgets for subtrees with `for`, `max_run_fuel` and `max_run_output_bytes` (256 MiB), all reported as one `VL0611` that outranks every other failure; a stopped run's trace keeps the root event and `stopped_by`, and `-v` prints `run limit: <key>` (D-187, D-191).
+- Local recursion: notation grammar `2` reads leading `def` functions with annotated parameters and result, lowered to one IR `letfn` group with `apply` calls; at most 256 frames per invocation and a 16 MiB scratch stack, both `VL0610` (D-182, D-195, D-196). Every `notation` build's `synthesis_key` changes (R-SYNTH-69 to R-SYNTH-71); new notation errors `notation-15` (missing annotation) and `notation-6` (a `def` named like a form or reusing a name).
+- Builtins `decode_json` (the IR `decode` node, also written `decode_json(e, T)` in the notation), `encode_json` (canonical JSON, sorted keys), `split`, `to_number` (strict number grammar) and `header`, and the prelude records `OutputFile`, `HttpResponse` and `HttpHeader` (`VL0203` for a user type of those names). Both backends run them.
+- Effects: an `effects` line first in a goal body declares `read`, `write`, `fetch`, `clock` or `random` (`VL0310` unknown or repeated, `VL0309` when a caller doesn't declare its callee's effects); the operations `read_text`, `list_files`, `write`, `fetch`, `fetch_text`, `now_ms` and `fresh_seed` on the interpreter and as WASM imports. Effects are part of the signature, `contract_key` and manifest (D-199).
+- Grants and approval: `[effects]` grants, `[effects.limits]`, `[effects.options]` and `[effects.record]` in `velme.toml`; a grant is approved once per project root (`velme allow`, a terminal prompt, `--yes`), or for one run with `--allow-effects`; `VL0802` before any goal runs when a grant is missing or `--offline` meets `fetch` (D-200).
+- File effects are sandboxed to their grants on every platform: no-follow walks from each grant root, protected names (`velme.toml`, `velme.lock`, `.velme`) refused under Unicode case folding, Windows device names and reserved characters refused on every OS (`VL0803`); writes are staged, de-duplicated (`VL0612`) and committed in two phases only when the run succeeds; `Saved` lines and `results[].saved` list what was written.
+- `fetch`: HTTPS only (plain HTTP to a granted loopback port), host grants with `*.host` for subdomains, cloud metadata addresses refused before and after DNS, redirects, proxies from the environment, retries with deterministic backoff, size and time limits (`VL0609` for a timed-out fetch). Only `Host` and `User-Agent: velme/<version>` are sent. The client sits behind the default `fetch` feature of `velme-cli` (AC-REL-03).
+- `--seed` for `random`; one `now_ms` per run, read after `--build`.
+- Examples with effects: `given:` stubs answer an example's effect operations (`VL0505` for a call with no stub); generated test cases draw effect results deterministically. Build, test and re-verification never perform a real effect (D-178).
+- Run records and replay: `velme run|trace --record RUN.json` writes a `velme-run/1` record of the run's effect events (`[effects.record]` keeps results in full, as digests, or not at all); `--replay RUN.json` re-executes it with the recorded results, performs no effect I/O and commits no write; a divergence is `VL0607`, a different IR or builtins version `VL0904` (D-205).
+- Six use-case programs in `examples/probe/` (expenses, invoices, price alert, bill-of-materials rollup, grade book, renewals) using effects, loops and recursion, run for real by the test suite.
 
 ### Changed
 
@@ -30,6 +38,13 @@ This release introduces effects, call loops, gates, and recursion ([RFC 0002](rf
   - Migration: in source files, change the header to `language: velme/0.3` (or omit the header); in `velme.toml`, change `project.language = "velme/0.3"` (or omit the setting); rebuild the lockfile with `velme build <file>` or `velme run --build <file>`.
 - Existing `0.2` locks are stale and invalidated under 0.3.
 - In-repo fixtures and examples re-blessed under 0.3 without provider calls.
+- A run stopped by the 300 s watchdog performs no further effect or call and reports `VL0603`; waits on a fetch don't count toward it (D-207, amends D-51 and D-181).
+- Write limits count distinct staged files (D-206).
+- Trace events for effects appear only when a run keeps a trace or a record (R-RUN-38).
+
+### Security
+
+- Dependency updates: wasmtime 49.0.6 (RUSTSEC-2026-0566 to -0571), then wasmtime 51.0.1 and wasmparser 0.263 (RUSTSEC-2026-0633 to -0648); pin-project-lite moved off a yanked release.
 
 ## [0.2.0-alpha.1] - 2026-11-03
 
