@@ -1441,9 +1441,10 @@ fn sequence_server(
                             Ok(amount) => received.extend_from_slice(&buffer[..amount]),
                         }
                     }
+                    // Before the write: the client can't finish ahead of the hook (a release-CI race).
+                    after();
                     let _ = stream.write_all(&responses[count]);
                     let _ = stream.flush();
-                    after();
                     count += 1;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
