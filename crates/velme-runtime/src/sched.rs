@@ -67,10 +67,10 @@ pub struct Options {
     pub now_ms: Option<u64>,
     /// What `[effects.record]` keeps of each read and fetch event (R-RUN-37).
     pub record_policy: crate::events::RecordPolicy,
-    /// Whether each invocation keeps its read and fetch events for the trace (`true` unless the caller shows no trace and
-    /// writes no record, so a plain run holds none).
+    /// Whether each invocation keeps its read and fetch events for the trace: `false` by default, so a run that shows no
+    /// trace and writes no record holds none (R-RUN-38); `velme trace` and `--record` opt in.
     pub keep_events: bool,
-    /// Whether the run keeps every invocation's events for a record (`--record`).
+    /// Whether the run keeps every invocation's events for a record (`--record`); `false` by default.
     pub record_events: bool,
     #[cfg(test)]
     pub(crate) test_limits: (u64, u64),
@@ -81,7 +81,7 @@ pub struct Options {
 }
 
 impl Default for Options {
-    /// One job per available CPU, the host's clock and the system `max_wall_clock`.
+    /// One job per available CPU, the host's clock and the system `max_wall_clock`, keeping no effect events.
     fn default() -> Self {
         Options {
             jobs: std::thread::available_parallelism().map_or(1, usize::from),
@@ -96,8 +96,8 @@ impl Default for Options {
             run_seed: None,
             now_ms: None,
             record_policy: crate::events::RecordPolicy::default(),
-            keep_events: true,
-            record_events: true,
+            keep_events: false,
+            record_events: false,
             #[cfg(test)]
             test_limits: (MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES),
             #[cfg(test)]
@@ -535,6 +535,9 @@ struct RunMeter {
     staged_texts: std::collections::HashSet<(String, blake3::Hash)>,
     effect_limits: EffectLimits,
     stopped_by: Option<String>,
+    /// The run's watchdog: once it has fired no counter counts, so `stopped_by` is only ever set by a crossing before
+    /// the timeout (D-207).
+    watchdog: Option<Arc<Watchdog>>,
     fuel_limit: u64,
     output_limit: u64,
     #[cfg(test)]
@@ -555,6 +558,7 @@ impl Default for RunMeter {
             staged_texts: std::collections::HashSet::new(),
             effect_limits: EffectLimits::default(),
             stopped_by: None,
+            watchdog: None,
             fuel_limit: MAX_RUN_FUEL,
             output_limit: MAX_RUN_OUTPUT_BYTES,
             #[cfg(test)]
@@ -570,8 +574,15 @@ struct Subtree {
 }
 
 impl RunMeter {
+    /// Whether the watchdog has fired: every counter then refuses without counting (D-207).
+    fn late(&self) -> bool {
+        self.watchdog.as_ref().is_some_and(|watchdog| watchdog.timed_out())
+    }
+
+    /// Counts an invocation toward `max_goal_calls` and each enclosing `budget calls=`, or refuses it: after a stop, at
+    /// a cap (which stops the run), or once the watchdog has fired (uncounted, D-207).
     fn start(&mut self, subtrees: &[Arc<Subtree>]) -> bool {
-        if self.stopped_by.is_some() {
+        if self.stopped_by.is_some() || self.late() {
             return false;
         }
         if self.calls >= MAX_GOAL_CALLS {
@@ -592,9 +603,9 @@ impl RunMeter {
     }
 
     /// Counts the effect operation `operation`, or stops the run if it would pass its counter, which then isn't
-    /// performed; after any stop, no operation is (R-RUN-31).
+    /// performed; after any stop or the watchdog firing, no operation is (R-RUN-31, D-207).
     fn effect(&mut self, operation: &str) -> bool {
-        if self.stopped_by.is_some() {
+        if self.stopped_by.is_some() || self.late() {
             return false;
         }
         let (count, limit, key) = match operation {
@@ -612,8 +623,12 @@ impl RunMeter {
 
     /// Counts the staged `files` toward `write_max_files` and `write_max_bytes`, or stops the run at the first that
     /// would pass either (R-RUN-33, R-RUN-31). Files count by distinct path under [`fold`], bytes by distinct (folded
-    /// path, text), so a file an ancestor stages again costs nothing more (D-206).
+    /// path, text), so a file an ancestor stages again costs nothing more (D-206). Once the watchdog has fired nothing
+    /// is staged or counted (D-207).
     fn stage(&mut self, files: &[(String, Arc<str>)]) -> bool {
+        if self.late() {
+            return false;
+        }
         for (path, text) in files {
             if self.stopped_by.is_some() {
                 return false;
@@ -641,12 +656,17 @@ impl RunMeter {
         self.stopped_by.is_none()
     }
 
+    /// Adds a finished invocation's fuel and output bytes to the run's totals, stopping the run past either limit; once
+    /// the watchdog has fired neither counts (D-207).
     fn finish(&mut self, run: &GoalRun, output_bytes: Option<u64>) {
-        self.fuel = self.fuel.saturating_add(run.fuel);
         #[cfg(test)]
         if let Some(clock) = &self.test_fuel_clock {
             clock.fetch_add(run.fuel, Ordering::Relaxed);
         }
+        if self.late() {
+            return;
+        }
+        self.fuel = self.fuel.saturating_add(run.fuel);
         if self.fuel > self.fuel_limit && self.stopped_by.is_none() {
             self.stopped_by = Some("max_run_fuel".into());
         }
@@ -719,8 +739,10 @@ fn run_goal_with(
         let kind = program.goals.get(goal.0).map_or(GoalKind::Leaf, |g| g.kind);
         return (GoalRun::unstarted(name, kind), 0);
     };
+    let watchdog = Arc::new(Watchdog::start(&options));
     let meter = RunMeter {
         effect_limits: options.effect_limits,
+        watchdog: Some(Arc::clone(&watchdog)),
         ..RunMeter::default()
     };
     #[cfg(test)]
@@ -735,7 +757,7 @@ fn run_goal_with(
         source: source.to_owned(),
         registry: registry.clone(),
         origin: Instant::now(),
-        watchdog: Arc::new(Watchdog::start(&options)),
+        watchdog,
         in_flight: AtomicUsize::new(0),
         peak: AtomicUsize::new(0),
         unchecked: unchecked.then_some(goal),
@@ -953,8 +975,13 @@ impl velme_builtins::effect::EffectHandler for Metered {
             };
         }
         if !shared.meter.lock().unwrap_or_else(|e| e.into_inner()).effect(operation) {
+            let error = if shared.timed_out() {
+                Error::Interrupted
+            } else {
+                Error::RunStopped
+            };
             return velme_builtins::effect::EffectOutcome {
-                result: Err(Error::RunStopped.into()),
+                result: Err(error.into()),
                 retries: 0,
                 proxied: false,
             };
@@ -1105,7 +1132,9 @@ fn invocation(
             }));
         }
         let started = shared.meter.lock().unwrap_or_else(|e| e.into_inner()).start(&subtrees);
-        if !started {
+        // A start refused once the watchdog has fired is uncounted, and the call ends as the timeout `invoke` reports
+        // before any work, VL0603 (D-207); one refused by a stop never runs.
+        if !started && !shared.timed_out() {
             return GoalRun::unstarted(&target.name, target.kind);
         }
         #[cfg(test)]
@@ -1483,6 +1512,10 @@ async fn invoke(
             }
         }
         if !shared.meter.lock().unwrap_or_else(|e| e.into_inner()).stage(&staged) {
+            // Refused uncounted because the watchdog has fired: a timeout, not a write limit (D-207).
+            if shared.timed_out() {
+                return stop_timed_out(&shared, run, target.span, started);
+            }
             let failure = Failure::from(Error::RunStopped);
             run.outcome = Err(Failed::new(name, vec![failure.diagnostic(name, target.span)]));
             return run;
@@ -1785,6 +1818,61 @@ mod run_limit_tests {
             Json::Array(items) => Json::Array(items.iter().map(without_time).collect()),
             other => other.clone(),
         }
+    }
+
+    /// A clock one second further on at each reading.
+    #[derive(Debug, Default)]
+    struct Seconds(AtomicU64);
+
+    impl Clock for Seconds {
+        fn now(&self) -> Duration {
+            Duration::from_secs(self.0.fetch_add(1, Ordering::SeqCst))
+        }
+    }
+
+    /// P4 gate R2: once the watchdog has fired no run counter counts. Each refuses without counting and without
+    /// stopping the run, though every one would cross its limit here, so the run can only end as the timeout (D-207).
+    #[test]
+    fn p4_gate_r2_no_counter_counts_once_the_watchdog_has_fired() {
+        let options = Options {
+            clock: Arc::new(Seconds::default()),
+            max_wall_clock: Duration::from_millis(1),
+            ..Options::default()
+        };
+        let mut meter = RunMeter {
+            effect_limits: EffectLimits {
+                read_max_ops: 0,
+                write_max_files: 0,
+                ..EffectLimits::default()
+            },
+            watchdog: Some(Arc::new(Watchdog::start(&options))),
+            fuel_limit: 1,
+            output_limit: 1,
+            ..RunMeter::default()
+        };
+        let subtree = Arc::new(Subtree {
+            calls: AtomicU64::new(0),
+            limit: 0,
+            key: "calls:Work".into(),
+        });
+        assert!(!meter.start(&[Arc::clone(&subtree)]));
+        assert!(!meter.effect("read_text"));
+        assert!(!meter.stage(&[("out/a.txt".into(), Arc::from("x"))]));
+        let mut run = GoalRun::unstarted("Work", GoalKind::Leaf);
+        run.fuel = 10;
+        meter.finish(&run, Some(10));
+        assert_eq!(meter.stopped_by, None);
+        assert_eq!(
+            (
+                meter.calls,
+                subtree.calls.load(Ordering::SeqCst),
+                meter.reads,
+                meter.files,
+                meter.bytes
+            ),
+            (0, 0, 0, 0, 0)
+        );
+        assert_eq!((meter.fuel, meter.output), (0, 0));
     }
 
     #[test]

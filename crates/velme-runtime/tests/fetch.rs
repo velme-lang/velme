@@ -1005,8 +1005,11 @@ fn fetch_run(
     let lock = velme_runtime::Lock::require(&dir).unwrap();
     let registry =
         velme_runtime::Registry::load(&program, goal, "fetch.velme", &lock, &velme_runtime::Store::new(&dir)).unwrap();
+    // Kept as `velme trace --record` keeps them, for the tests that read the events.
     let mut options = velme_runtime::Options {
         effects: handler,
+        keep_events: true,
+        record_events: true,
         ..Default::default()
     }
     .with_jobs(2);

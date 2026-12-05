@@ -7,13 +7,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use serde_json::{Value as Json, json};
 use velme_builtins::{BUILTINS_VERSION, Number, Value};
 use velme_check::calls;
 use velme_diagnostics::Code;
 use velme_ir::IR_VERSION;
-use velme_runtime::{Backend, CallStatus, GoalRun, Lock, Options, Registry, Store, Wasm, explain, run_goal, test_goal};
+use velme_runtime::{
+    Backend, CallStatus, Clock, GoalRun, Lock, Options, Registry, Store, Wasm, explain, run_goal, test_goal,
+};
 use velme_sema::hir::Program;
 use velme_test_support::ir_json::{binary, builtin, input, literal, local, number, numbers};
 use velme_test_support::{goal_id, install, program};
@@ -677,4 +681,51 @@ fn ac_run_25_calls_budget_is_per_invocation_across_backends() {
         assert_eq!(done.result().unwrap_err()[0].code, Code::RunLimitExceeded);
         assert_eq!(done.stopped_by.as_ref().map(|s| s.0.as_str()), Some("calls:Limited"));
     }
+}
+
+/// A clock at 0 for its first `after` readings and 301 s, past `max_wall_clock`, from then on.
+#[derive(Debug)]
+struct PassesAt {
+    after: usize,
+    reads: AtomicUsize,
+}
+
+impl Clock for PassesAt {
+    fn now(&self) -> Duration {
+        let i = self.reads.fetch_add(1, Ordering::SeqCst);
+        Duration::from_millis(if i < self.after { 0 } else { 301_000 })
+    }
+}
+
+/// P4 gate R2: `Limited` (`budget calls=3`) over three items crosses its cap at the third item's start. Once the
+/// watchdog has fired no counter counts (D-207), so a clock that passes the limit while items are still to start makes
+/// the run `VL0603`, never `VL0611`; a cap crossed before the clock passes still is `VL0611`. With one job the clock is
+/// read at the watchdog's start, `Limited`'s start, its wave, then each item's start and its check before the body:
+/// reading 5 is the second item's start, reading 7 the third's.
+#[test]
+fn p4_gate_r2_a_timeout_while_items_wait_to_start_is_never_a_calls_stop() {
+    let (project, program) = installed("p4_gate_r2");
+    let limited = |after| {
+        let options = Options {
+            clock: Arc::new(PassesAt {
+                after,
+                reads: AtomicUsize::new(0),
+            }),
+            ..Options::default().with_jobs(1)
+        };
+        run(&project, &program, "Limited", vec![nums(&[1, 2, 3])], options)
+    };
+    for after in [4, 5, 7] {
+        let done = limited(after);
+        assert_eq!(
+            done.result().unwrap_err()[0].code,
+            Code::Timeout,
+            "passes at reading {after}"
+        );
+        assert_eq!(done.stopped_by, None, "passes at reading {after}");
+        assert!(!done.reproducible());
+    }
+    let done = limited(100);
+    assert_eq!(done.result().unwrap_err()[0].code, Code::RunLimitExceeded);
+    assert_eq!(done.stopped_by.as_ref().map(|s| s.0.as_str()), Some("calls:Limited"));
 }
