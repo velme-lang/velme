@@ -1,0 +1,26 @@
+---
+source: crates/velme-cli/tests/cli.rs
+expression: "serde_json::to_string_pretty(&envelope).expect(\"JSON\")"
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0904",
+      "file": "",
+      "labels": [],
+      "message": "This record can't be replayed: the format or schema doesn't match velme-run/1.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 1,
+        "end": 0,
+        "line": 1,
+        "start": 0
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}

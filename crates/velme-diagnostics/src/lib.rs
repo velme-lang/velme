@@ -108,6 +108,7 @@ codes! {
     FileError = "VL0901", Error;
     InvalidInput = "VL0902", Error;
     GoalNotFound = "VL0903", Error;
+    ReplayUnavailable = "VL0904", Error;
 }
 
 impl Serialize for Code {

@@ -579,6 +579,25 @@ fn built_line(source: Source) -> &'static str {
 /// `--build` the file is built first (D-28). With `traced` (`velme trace`) the whole execution trace is printed too
 /// (`runtime/30` §8).
 fn run(cli: &Cli, traced: bool) -> u8 {
+    let replay_record = match cli
+        .replay
+        .as_deref()
+        .map(|path| {
+            let bytes = std::fs::read(path).map_err(|e| SourceFile::unreadable(path, &e))?;
+            let text = std::str::from_utf8(&bytes).map_err(|_| {
+                Diagnostic::new(
+                    Code::ReplayUnavailable,
+                    Span::default(),
+                    "This record can't be replayed: JSON must be UTF-8.",
+                )
+            })?;
+            velme_runtime::RunRecord::parse(text).map(Arc::new)
+        })
+        .transpose()
+    {
+        Ok(record) => record,
+        Err(diagnostic) => return finish(&no_file(), &Outcome::with(vec![diagnostic]), cli),
+    };
     let analyzed = analyze(cli);
     let settings = match settings(&analyzed) {
         Ok(settings) => settings,
@@ -587,12 +606,45 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     let (Some(program), Some(text), Some(project)) = (&analyzed.program, &analyzed.text, &analyzed.project) else {
         return finish(&analyzed, &Outcome::file(&analyzed), cli);
     };
-    let goal = cli.goal.as_deref().unwrap_or_default();
+    let goal = cli
+        .goal
+        .as_deref()
+        .or_else(|| replay_record.as_ref().map(|r| r.goal()))
+        .unwrap_or_default();
+    if let Some(record) = &replay_record
+        && goal != record.goal()
+    {
+        return finish(
+            &analyzed,
+            &Outcome::with(vec![Diagnostic::new(
+                Code::ReplayUnavailable,
+                Span::default(),
+                format!(
+                    "This record can't be replayed: the record is for goal {}.",
+                    record.goal()
+                ),
+            )]),
+            cli,
+        );
+    }
     let id = match find_goal(program, goal) {
         Ok(id) => id,
+        Err(_) if replay_record.is_some() => {
+            return finish(
+                &analyzed,
+                &Outcome::with(vec![Diagnostic::new(
+                    Code::ReplayUnavailable,
+                    Span::default(),
+                    "This record can't be replayed: the recorded goal is absent.",
+                )]),
+                cli,
+            );
+        }
         Err(diag) => return finish(&analyzed, &Outcome::with(vec![diag]), cli),
     };
-    if let Err(diagnostic) = effect_preflight(program, id, &settings.project.effects, &project.root, cli) {
+    if replay_record.is_none()
+        && let Err(diagnostic) = effect_preflight(program, id, &settings.project.effects, &project.root, cli)
+    {
         return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
     }
     // A record path the run reads or keeps is refused before anything runs (R-CLI-32).
@@ -607,6 +659,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         Ok(input) => input,
         Err(diag) => return finish(&analyzed, &Outcome::with(vec![diag]), cli),
     };
+    let input = replay_record.as_ref().map(|r| r.inputs()).or(input);
     let inputs = decode_inputs(program, id, input.as_deref(), &cli.args);
     // A typo in an argument costs no build, and so no provider call.
     if let (true, Err(diagnostics)) = (cli.build, &inputs) {
@@ -640,10 +693,58 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         .as_ref()
         .ok()
         .and_then(|registry| velme_runtime::execution_id_of(program, registry, id));
+    let mut replay = None;
+    if let Some(record) = &replay_record {
+        let prepared = (|| -> Result<(), Vec<Diagnostic>> {
+            registry.as_ref().map_err(Clone::clone)?;
+            let execution = execution_id.ok_or_else(|| vec![Diagnostic::internal_error()])?;
+            let one = |d| vec![d];
+            record.identity(goal, execution).map_err(one)?;
+            record.payloads(cli.live).map_err(one)?;
+            let recorded_config = record.config().map_err(one)?;
+            if cli.live {
+                let settings = crate::settings(&analyzed).map_err(|bad| bad.diagnostics)?;
+                if recorded_config != {
+                    let mut config = settings.project.effects.clone();
+                    config.record = recorded_config.record.clone();
+                    config
+                } {
+                    return Err(vec![record.config_mismatch()]);
+                }
+                // Full fetch events need no network; approval still precedes offline refusal (D-205 (17)).
+                let mut approval_cli = cli.clone();
+                approval_cli.offline = false;
+                effect_preflight(program, id, &settings.project.effects, &project.root, &approval_cli).map_err(one)?;
+                if cli.offline && record.live_fetch() {
+                    return Err(vec![Diagnostic::new(
+                        Code::EffectNotAllowed,
+                        Span::default(),
+                        "`fetch` can't be used with `--offline`.",
+                    )]);
+                }
+            }
+            let live = cli.live.then(|| Arc::clone(&options.effects));
+            let handler = Arc::new(record.handler(program, live));
+            options = handler.options(options.clone()).map_err(one)?;
+            replay = Some(handler);
+            Ok(())
+        })();
+        if let Err(diagnostics) = prepared {
+            return finish(&analyzed, &Outcome::with(diagnostics), cli);
+        }
+    }
+    let mut replay_notes = Vec::new();
     let (executed, result) = match (inputs, registry) {
         (Ok(inputs), Ok(registry)) => {
-            let executed = timed("run", || run_goal(program, id, text, &registry, inputs, options));
-            let result = executed.result().map(Some);
+            let mut executed = timed("run", || run_goal(program, id, text, &registry, inputs, options));
+            let checked = replay.as_ref().map(|handler| handler.finish(&mut executed)).transpose();
+            let result = match checked {
+                Ok(notes) => {
+                    replay_notes = notes.unwrap_or_default();
+                    executed.result().map(Some)
+                }
+                Err(diagnostic) => Err(vec![diagnostic]),
+            };
             (Some(executed), result)
         }
         (inputs, registry) => (
@@ -683,7 +784,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     }
     // A failed run of a goal declaring `random` names its seed beside the failure, so it can be run again (D-201).
     let after_errors = match (&result, executed.as_ref().and_then(|executed| executed.run_seed)) {
-        (Err(_), Some(seed)) => format!("run seed {seed} (rerun with `--seed {seed}`)\n"),
+        (Err(_), Some(seed)) if replay_record.is_none() => format!("run seed {seed} (rerun with `--seed {seed}`)\n"),
         _ => String::new(),
     };
     let mut goal_result = GoalResult::new(goal, result);
@@ -733,6 +834,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         shown,
         diagnostics: Vec::new(),
         after_errors,
+        notices: replay_notes,
         results: vec![goal_result],
         ..Outcome::default()
     };
@@ -1684,7 +1786,7 @@ fn code_exit(code: Code) -> u8 {
         | EffectOutOfScope => EXIT_EXECUTION_FAILED,
         InternalError => EXIT_INTERNAL,
         ArtifactUnavailable | LockStale | ArtifactCorrupt => EXIT_ARTIFACT,
-        FileError | InvalidInput | GoalNotFound => EXIT_USAGE,
+        FileError | InvalidInput | GoalNotFound | ReplayUnavailable => EXIT_USAGE,
     }
 }
 
@@ -1727,9 +1829,10 @@ mod tests {
         }
     }
 
-    /// `VL0608`–`VL0612` and `VL0803` exit 3 (part of AC-CLI-41, which stays pending until VL0904 exists); `VL0609` arrived with `fetch_max_wait` (P4n).
+    /// Effect failures exit 3; replay refusal exits 64 (AC-CLI-41).
     #[test]
-    fn effect_failures_exit_3() {
+    fn ac_cli_41_effect_failures_exit_3() {
+        assert_eq!(code_exit(Code::ReplayUnavailable), EXIT_USAGE);
         for code in [
             Code::EffectFailed,
             Code::EffectLimitExceeded,
@@ -1742,9 +1845,9 @@ mod tests {
         }
     }
 
-    /// The missing-given half of the effect exit rule; VL0904 remains for P4q.
+    /// The missing-given clause of the effect exit rule.
     #[test]
-    fn missing_given_exits_3() {
+    fn ac_cli_41_missing_given_exits_3() {
         assert_eq!(code_exit(Code::EffectNotGiven), EXIT_EXECUTION_FAILED);
         assert_eq!(
             exit_code(&[Diagnostic::new(

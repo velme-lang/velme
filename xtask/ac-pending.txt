@@ -13,8 +13,3 @@
 # P4n
 
 # P4q2: replay (R-CLI-33, R-CLI-34, VL0904, AC-RUN-42); P4q1 built the events and the record.
-AC-CLI-38 P4q2
-AC-CLI-39 P4q2
-AC-CLI-41 P4q2
-AC-CLI-42 P4q2
-AC-RUN-42 P4q2

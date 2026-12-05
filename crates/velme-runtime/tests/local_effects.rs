@@ -1859,3 +1859,364 @@ fn f2_a_run_that_shows_no_trace_and_writes_no_record_keeps_no_events() {
     );
     assert!(done.result().is_ok());
 }
+
+fn replay_untimed(value: Json) -> Json {
+    match value {
+        Json::Object(object) => Json::Object(
+            object
+                .into_iter()
+                .filter(|(k, _)| !k.ends_with("_us"))
+                .map(|(k, v)| (k, replay_untimed(v)))
+                .collect(),
+        ),
+        Json::Array(items) => Json::Array(items.into_iter().map(replay_untimed).collect()),
+        other => other,
+    }
+}
+
+/// Replay a checked record with staging checks, but no filesystem handler, commit or clock.
+fn replayed(
+    dir: &Path,
+    program: &Program,
+    document: &Json,
+    goal: &str,
+    inputs: Vec<Value>,
+    backend: velme_runtime::Backend,
+) -> (GoalRun, Result<Vec<String>, velme_diagnostics::Diagnostic>) {
+    let record = Arc::new(velme_runtime::RunRecord::parse(&document.to_string()).expect("record"));
+    record.payloads(false).expect("full payloads");
+    let handler = Arc::new(record.handler(program, None));
+    let options = handler
+        .options(Options {
+            backend,
+            ..Options::default()
+        })
+        .expect("options");
+    let mut done = run(dir, program, goal, inputs, options);
+    let checked = handler.finish(&mut done);
+    (done, checked)
+}
+
+#[test]
+fn replay_round_trip_clock_seed_payloads_and_canonical_golden() {
+    use velme_runtime::{Backend, Wasm};
+    let (dir, program) = fixture("replay_roundtrip");
+    let toml = "[effects]\nclock = true\nrandom = true\n";
+    let (original, document) = recorded(
+        &dir,
+        &program,
+        "Weather",
+        vec![Value::text("x")],
+        effects(&dir, toml),
+        toml,
+    );
+    insta::assert_snapshot!("replay_clock_record", format!("{}\n", document));
+    for backend in [
+        Backend::Interp,
+        Backend::Wasm(Arc::new(Wasm::new(None))),
+        Backend::Interp,
+    ] {
+        let (done, checked) = replayed(&dir, &program, &document, "Weather", vec![Value::text("x")], backend);
+        assert_eq!(checked.expect("matching replay"), Vec::<String>::new());
+        assert_eq!(done.result().expect("result"), original.result().expect("original"));
+        assert_eq!(
+            replay_untimed(done.trace(FILE).to_json()),
+            replay_untimed(original.trace(FILE).to_json())
+        );
+        let lock = Lock::require(&dir).expect("lock");
+        let id = goal_id(&program, "Weather");
+        let registry = Registry::load(&program, id, FILE, &lock, &Store::new(&dir)).expect("registry");
+        let conf = config(toml);
+        let meta = RecordMeta {
+            goal: "Weather",
+            execution_id: execution_id_of(&program, &registry, id).expect("identity"),
+            config: &conf,
+            policy: RecordPolicy::of(&conf),
+        };
+        assert_eq!(record_text(&done, &meta).expect("record"), format!("{}\n", document));
+    }
+    let (original, document) = recorded(
+        &dir,
+        &program,
+        "Read",
+        vec![n(0)],
+        answering(stub("kept"), "[effects.record]\nread = \"full\"\n"),
+        "[effects.record]\nread = \"full\"\n",
+    );
+    let (done, checked) = replayed(&dir, &program, &document, "Read", vec![n(0)], Backend::Interp);
+    checked.expect("full read");
+    assert_eq!(done.result().expect("read"), original.result().expect("read"));
+    assert_eq!(
+        replay_untimed(done.trace(FILE).to_json()),
+        replay_untimed(original.trace(FILE).to_json())
+    );
+}
+
+#[test]
+fn replay_timeout_stopped_commit_and_code_only_failures() {
+    use velme_runtime::Backend;
+    let (dir, program) = fixture("replay_stops");
+    let (_, original) = recorded(
+        &dir,
+        &program,
+        "Read",
+        vec![n(0)],
+        answering(stub("x"), "[effects.record]\nread = \"full\"\n"),
+        "[effects.record]\nread = \"full\"\n",
+    );
+    for code in ["VL0603", "VL0611"] {
+        let mut document = original.clone();
+        document["outcome"] = json!({"code":code,"failure":{"code":code,"message":"recorded stop"}});
+        document["events"] = json!([]);
+        if code == "VL0611" {
+            // Stopped runs can retain unused events as well as lack the next operation.
+            document["events"] = original["events"].clone();
+            document["events"][0]["ordinal"] = json!(99);
+        }
+        let (done, checked) = replayed(&dir, &program, &document, "Read", vec![n(0)], Backend::Interp);
+        checked.expect("recorded stop");
+        assert_eq!(done.result().expect_err("stopped")[0].code.as_str(), code);
+        assert_eq!(done.reproducible(), code != "VL0603");
+        document["events"] = original["events"].clone();
+        let (done, checked) = replayed(&dir, &program, &document, "Read", vec![n(0)], Backend::Interp);
+        if code == "VL0603" {
+            assert!(done.result().is_ok());
+            assert!(checked.expect("timeout note")[0].contains("VL0603"));
+        } else {
+            assert_eq!(checked.expect_err("completed stopped run").code, Code::InternalError);
+        }
+    }
+    let mut document = original.clone();
+    document["outcome"] = json!({"code":"VL0803","commit":true,"failure":{"code":"VL0803","message":"commit failed"}});
+    let (done, checked) = replayed(&dir, &program, &document, "Read", vec![n(0)], Backend::Interp);
+    assert!(done.result().is_ok());
+    assert!(checked.expect("commit note")[0].contains("VL0803"));
+    assert!(done.saved.is_empty());
+    // A handler failure recorded with code alone is deliberately replayed as VL0607.
+    let (_, document) = recorded(
+        &dir,
+        &program,
+        "Read",
+        vec![n(0)],
+        answering(
+            Canned {
+                answer: Err(velme_builtins::Error::Internal.into()),
+                retries: 0,
+                proxied: false,
+            },
+            "",
+        ),
+        "",
+    );
+    let (done, checked) = replayed(&dir, &program, &document, "Read", vec![n(0)], Backend::Interp);
+    checked.expect("recorded internal failure");
+    assert_eq!(done.result().expect_err("internal")[0].code, Code::InternalError);
+}
+
+#[test]
+fn replay_fetch_policies_keep_recorded_metadata_and_never_repeat_failures() {
+    let (dir, program) = fixture("replay_fetch_metadata");
+    for policy in ["full", "digest", "none"] {
+        let toml = format!("[effects.record]\nfetch = \"{policy}\"\n");
+        for answer in [
+            Ok(Value::text("page")),
+            Err(Error::effect_failed("fetch", "https://example.test/a", "gone", None).into()),
+        ] {
+            let (original, document) = recorded(
+                &dir,
+                &program,
+                "Get",
+                vec![n(0)],
+                answering(
+                    Canned {
+                        answer,
+                        retries: 2,
+                        proxied: true,
+                    },
+                    &toml,
+                ),
+                &toml,
+            );
+            let record = Arc::new(velme_runtime::RunRecord::parse(&document.to_string()).expect("record"));
+            let handler = Arc::new(record.handler(
+                &program,
+                Some(Arc::new(Canned {
+                    answer: Ok(Value::text("page")),
+                    retries: 0,
+                    proxied: false,
+                })),
+            ));
+            let options = handler.options(Options::default()).expect("options");
+            let mut done = run(&dir, &program, "Get", vec![n(0)], options);
+            handler.finish(&mut done).expect("matches");
+            assert_eq!(done.result(), original.result());
+            assert_eq!(
+                replay_untimed(done.trace(FILE).to_json()),
+                replay_untimed(original.trace(FILE).to_json())
+            );
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ReplayMismatch {
+    started: std::sync::atomic::AtomicUsize,
+}
+
+impl EffectHandler for ReplayMismatch {
+    fn perform_with_stop(
+        &self,
+        path: &[InvocationStep],
+        _: u64,
+        _: &str,
+        _: &[Value],
+        _: &StopCheck<'_>,
+    ) -> EffectOutcome {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while self.started.load(Ordering::SeqCst) < 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "second replay operation did not start"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Let the higher path fail first, while the lower path is already in flight.
+        if path.iter().any(|p| matches!(p, InvocationStep::Index(0))) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        EffectOutcome {
+            result: Ok(Value::text("changed")),
+            retries: 0,
+            proxied: false,
+        }
+    }
+}
+
+#[test]
+fn replay_live_mismatch_uses_lowest_path_and_stops_new_operations() {
+    let (dir, program) = fixture("replay_mismatch_order");
+    let inputs = || vec![Value::list(vec![n(0), n(1)])];
+    let (_, mut document) = recorded(&dir, &program, "Reads", inputs(), answering(stub("original"), ""), "");
+    let lowest = document["events"][0]["path"].to_string();
+    document["events"].as_array_mut().expect("events").reverse();
+    let record = Arc::new(velme_runtime::RunRecord::parse(&document.to_string()).expect("record"));
+    let live = Arc::new(ReplayMismatch {
+        started: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let handler = Arc::new(record.handler(&program, Some(Arc::clone(&live) as Arc<dyn EffectHandler>)));
+    let options = handler.options(Options::default().with_jobs(2)).expect("options");
+    let mut done = run(&dir, &program, "Reads", inputs(), options);
+    let diagnostic = handler.finish(&mut done).expect_err("mismatch");
+    assert_eq!(diagnostic.code, Code::ReplayUnavailable);
+    assert!(diagnostic.message.contains(&lowest), "{}", diagnostic.message);
+    let stopped = handler.perform(&[], 0, "now_ms", &[]);
+    assert!(matches!(stopped.expect_err("stopped").error, Error::RunStopped));
+    assert_eq!(live.started.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn replay_finding_1_stages_scope_limits_and_dedup_without_committing() {
+    let (dir, program) = fixture("replay_staging_checks");
+    for (goal, inputs, toml, expected) in [
+        (
+            "SavePath",
+            vec![Value::text("outside/a.txt")],
+            WRITE.to_owned(),
+            Some(Code::EffectOutOfScope),
+        ),
+        (
+            "SaveTwo",
+            vec![Value::text("abc")],
+            format!("{WRITE}[effects.limits]\nwrite_max_files = 1\n"),
+            Some(Code::RunLimitExceeded),
+        ),
+        (
+            "SaveTwo",
+            vec![Value::text("abc")],
+            format!("{WRITE}[effects.limits]\nwrite_max_bytes = \"5 B\"\n"),
+            Some(Code::RunLimitExceeded),
+        ),
+        (
+            "Twice",
+            vec![Value::text("a"), Value::text("b")],
+            WRITE.to_owned(),
+            Some(Code::WriteConflict),
+        ),
+        ("SaveTwo", vec![Value::text("abc")], WRITE.to_owned(), None),
+    ] {
+        let (original, document) = recorded(&dir, &program, goal, inputs.clone(), effects(&dir, &toml), &toml);
+        assert_eq!(original.result().err().map(|ds| ds[0].code), expected);
+        assert!(!original.commit_failed);
+        if expected.is_none() {
+            std::fs::remove_dir_all(dir.join("out")).expect("remove original commit");
+        }
+        let (done, checked) = replayed(&dir, &program, &document, goal, inputs, velme_runtime::Backend::Interp);
+        checked.expect("same staged outcome");
+        assert_eq!(done.result().err().map(|ds| ds[0].code), expected);
+        assert!(done.saved.is_empty());
+        assert!(!dir.join("out").exists());
+        assert!(!dir.join("outside").exists());
+    }
+}
+
+#[test]
+fn replay_finding_2_large_event_index_is_bounded() {
+    let (dir, program) = fixture("replay_large_index");
+    let (_, mut document) = recorded(
+        &dir,
+        &program,
+        "Read",
+        vec![n(0)],
+        answering(stub("kept"), "[effects.record]\nread = \"full\"\n"),
+        "[effects.record]\nread = \"full\"\n",
+    );
+    // Minimal schema-valid events isolate event count from payload size and decoding work.
+    let event = json!({"path":[], "ordinal":0, "op":"read_text", "args":[], "result":null});
+    let events: Vec<Json> = (0..200_000)
+        .map(|ordinal| {
+            let mut event = event.clone();
+            event["ordinal"] = json!(ordinal);
+            event
+        })
+        .collect();
+    document["events"] = json!(events);
+    let bounded_parse = |text: String| {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(velme_runtime::RunRecord::parse(&text));
+        });
+        receive
+            .recv_timeout(Duration::from_secs(10))
+            .expect("event indexing watchdog")
+    };
+    bounded_parse(document.to_string()).expect("large valid index");
+    document["events"].as_array_mut().expect("events").push(event);
+    let refusal = bounded_parse(document.to_string()).expect_err("duplicate key");
+    assert!(refusal.message.contains("key is repeated"));
+}
+
+#[test]
+fn replay_finding_3_rejects_inconsistent_outcome_shapes() {
+    let (dir, program) = fixture("replay_outcome_shapes");
+    let (_, original) = recorded(
+        &dir,
+        &program,
+        "Read",
+        vec![n(0)],
+        answering(stub("kept"), "[effects.record]\nread = \"full\"\n"),
+        "[effects.record]\nread = \"full\"\n",
+    );
+    let failure = json!({"code":"VL0803", "message":"failed"});
+    for outcome in [
+        json!({"code":"ok", "result": original["outcome"]["result"], "failure":failure}),
+        json!({"code":"ok", "result": original["outcome"]["result"], "commit":true}),
+        json!({"code":"ok", "commit":true}),
+        json!({"code":"VL0803", "result": original["outcome"]["result"], "failure":failure}),
+    ] {
+        let mut document = original.clone();
+        document["outcome"] = outcome;
+        let refusal = velme_runtime::RunRecord::parse(&document.to_string()).expect_err("inconsistent outcome");
+        assert_eq!(refusal.code, Code::ReplayUnavailable);
+    }
+}

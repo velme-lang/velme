@@ -58,6 +58,8 @@ pub struct Options {
     /// Where `write` may save: with a grant, a goal declaring `write` stages the `OutputFile`s of its output and a
     /// successful run commits them (R-RUN-33, R-RUN-34); without one (`build`, `test`) nothing is staged or saved.
     pub writes: Option<Arc<Grants>>,
+    /// Commit staged files after validation; replay disables only this disk operation.
+    pub commit_writes: bool,
     /// The run seed `fresh_seed()` derives from, recorded in the trace of a run whose goals declare `random`
     /// (R-RUN-05).
     pub run_seed: Option<u64>,
@@ -90,6 +92,7 @@ impl Default for Options {
             effects: Arc::new(crate::effects::DenyEffectHandler),
             effect_limits: EffectLimits::default(),
             writes: None,
+            commit_writes: true,
             run_seed: None,
             now_ms: None,
             record_policy: crate::events::RecordPolicy::default(),
@@ -181,7 +184,7 @@ pub struct Failed {
 }
 
 impl Failed {
-    fn new(goal: &str, diagnostics: Vec<Diagnostic>) -> Failed {
+    pub(crate) fn new(goal: &str, diagnostics: Vec<Diagnostic>) -> Failed {
         Failed {
             path: vec![goal.to_owned()],
             diagnostics,
@@ -776,7 +779,13 @@ fn run_goal_with(
             .map_or_else(Span::default, |target| target.span);
         let mut staged = Vec::new();
         staging_order(&run, &mut staged);
-        match deduplicate(staged, span).map(|files| writes.commit(&files)) {
+        match deduplicate(staged, span).map(|files| {
+            if options.commit_writes {
+                writes.commit(&files)
+            } else {
+                Ok(Vec::new())
+            }
+        }) {
             Ok(Ok(saved)) => run.saved = saved,
             Ok(Err(error)) => {
                 let (diagnostic, saved) = commit_failure(&run.goal, span, error);
