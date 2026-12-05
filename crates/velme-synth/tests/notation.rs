@@ -1184,12 +1184,46 @@ fn ac_synth_92_reduce_shape_hint_suggests_counting_brackets_and_binding_parts() 
 }
 
 #[test]
+fn next_first_item_with_true_filter_lowers() {
+    lowered("return next((x for x in xs if True), None)", "Found").expect("first item lowers");
+}
+
+#[test]
 fn ac_synth_92_next_shape_hint_suggests_counting_brackets_and_binding_parts() {
     assert_retry_hint(
-        "return next((x for x in xs), None)",
+        "return next((x for x in xs if c))",
         "notation-9",
         "next((x for x in xs if c), None); count the brackets; bind parts to names first. Parenthesize the filtered generator, return its own variable, and pass the default as the second argument outside those parentheses.",
     );
+}
+
+#[test]
+fn ac_synth_93_next_without_if_hint_live_gate() {
+    for text in [
+        "return next((y for y in parts), None)",
+        "first = next((y for y in parts), None)\nreturn first",
+    ] {
+        assert_retry_hint(
+            text,
+            "notation-9",
+            "an `if` is required in the `next` generator; for the first item write `next((x for x in xs if True), None)`.",
+        );
+    }
+}
+
+#[test]
+fn ac_synth_93_literal_backslash_n_hint_live_gate() {
+    assert_retry_hint(
+        r"parts = split(text, ',')\nreturn 0",
+        "notation-1",
+        "the body holds literal `\\n` sequences; send real line breaks in the JSON string.",
+    );
+    assert_retry_hint(
+        r"return 0\x",
+        "notation-1",
+        "names are ASCII letters, digits and `_`; indent with spaces; no Markdown fences",
+    );
+    assert!(lowered("return \"a\\n\"", "TextValue").is_ok());
 }
 
 #[test]
@@ -1208,7 +1242,9 @@ fn ac_synth_92_targeted_notation_hints_are_carried_only_on_retry_turns() {
         "return T(from: x)",
         "def f(x: Number) -> Number:\n    return x\nreturn f(1)",
         "return reduce(lambda acc, x: acc + x, xs)",
-        "return next((x for x in xs), None)",
+        "return next((x for x in xs if c))",
+        "return next((y for y in parts), None)",
+        r"parts = split(text, ',')\nreturn 0",
         "return sum(x for x in xs, 0)",
     ] {
         let expected = lowered(text, "N").expect_err(text).hint.expect("hint");
