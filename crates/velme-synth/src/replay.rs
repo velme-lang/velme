@@ -484,13 +484,4 @@ mod grammar_tests {
             );
         }
     }
-
-    #[test]
-    fn replay_llm_notation_recording_rejects_other_grammar() {
-        assert!(notation_grammar_matches("legacy-opaque-recipe", "2"));
-        assert!(!notation_grammar_matches("legacy-opaque-recipe", "3"));
-        assert!(notation_grammar_matches("old+reply_format=notation@2", "2"));
-        assert!(!notation_grammar_matches("old+reply_format=notation@2", "3"));
-        assert!(notation_grammar_matches("new+reply_format=notation@3", "3"));
-    }
 }

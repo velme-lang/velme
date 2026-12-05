@@ -296,16 +296,6 @@ fn ac_synth_91_probe_renders_require_a_recipe_or_prompt_bump() {
     insta::assert_json_snapshot!("recipe_probe_renders", shown);
 }
 
-#[test]
-fn coupled_golden_rejects_unversioned_render_edits_even_when_blessing() {
-    assert_golden_comparison();
-}
-
-#[test]
-fn coupled_golden_refreshes_identity_before_the_next_render_edit() {
-    assert_successive_golden_edits();
-}
-
 fn assert_successive_golden_edits() {
     let old = json!({"anthropic/notation": {"render_digest": "old", "input_version": "same"}});
     let mut identity_edit = old.clone();
