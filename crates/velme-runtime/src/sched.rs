@@ -968,11 +968,7 @@ impl velme_builtins::effect::EffectHandler for Metered {
         let shared = &self.shared;
         // A run out of time performs, and counts, no further operation (R-RUN-24, R-RUN-31).
         if shared.timed_out() {
-            return velme_builtins::effect::EffectOutcome {
-                result: Err(Error::Interrupted.into()),
-                retries: 0,
-                proxied: false,
-            };
+            return crate::events::failed(Error::Interrupted);
         }
         if !shared.meter.lock().unwrap_or_else(|e| e.into_inner()).effect(operation) {
             let error = if shared.timed_out() {
@@ -980,11 +976,7 @@ impl velme_builtins::effect::EffectHandler for Metered {
             } else {
                 Error::RunStopped
             };
-            return velme_builtins::effect::EffectOutcome {
-                result: Err(error.into()),
-                retries: 0,
-                proxied: false,
-            };
+            return crate::events::failed(error);
         }
         // Only a fetch stops the watchdog's clock while it waits, bounded by `fetch_max_wait` (R-RUN-24, R-RUN-32).
         let _waiting = matches!(operation, "fetch" | "fetch_text").then(|| shared.watchdog.waiting());

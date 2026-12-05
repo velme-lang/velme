@@ -807,12 +807,13 @@ impl Grants {
             Some(permissions) if !cfg!(unix) => (None, permissions.readonly().then_some(permissions)),
             permissions => (permissions, None),
         };
-        let temp = write_temp(&dir.dir, text.as_bytes(), now).map_err(|e| failed(io_reason(&e)))?;
+        // Identity before the temporary file, so a failure here leaves no untracked temp behind (P4 gate simplify).
         let identity = dir
             .dir
             .dir_metadata()
             .map(|m| (m.dev(), m.ino()))
             .map_err(|e| failed(io_reason(&e)))?;
+        let temp = write_temp(&dir.dir, text.as_bytes(), now).map_err(|e| failed(io_reason(&e)))?;
         Ok(Staged {
             dir,
             temp,

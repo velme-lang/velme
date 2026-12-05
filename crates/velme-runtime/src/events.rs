@@ -5,6 +5,7 @@
 use std::cmp::Ordering;
 use std::sync::{Arc, Mutex};
 
+use serde_json::{Value as Json, json};
 use velme_builtins::Value;
 use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
 use velme_builtins::execution::{Error, Failure};
@@ -349,20 +350,68 @@ pub(crate) fn internal() -> EffectOutcome {
     }
 }
 
+pub(crate) fn failed(error: Error) -> EffectOutcome {
+    EffectOutcome {
+        result: Err(error.into()),
+        retries: 0,
+        proxied: false,
+    }
+}
+
+pub(crate) fn path_json(path: &[InvocationStep]) -> Json {
+    Json::Array(
+        path.iter()
+            .map(|step| match step {
+                InvocationStep::Binding(name) => json!(name),
+                InvocationStep::Index(index) => json!(index),
+            })
+            .collect(),
+    )
+}
+
+// Names precede indices, including in mixed paths. Keep replay's missing-number fallback.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PathStep<'a> {
+    Binding(&'a str),
+    Index(Option<u64>),
+}
+
+impl<'a> From<&'a InvocationStep> for PathStep<'a> {
+    fn from(step: &'a InvocationStep) -> Self {
+        match step {
+            InvocationStep::Binding(name) => Self::Binding(name),
+            InvocationStep::Index(index) => Self::Index(Some(*index as u64)),
+        }
+    }
+}
+
+impl<'a> From<&'a Json> for PathStep<'a> {
+    fn from(step: &'a Json) -> Self {
+        match step.as_str() {
+            Some(name) => Self::Binding(name),
+            None => Self::Index(step.as_u64()),
+        }
+    }
+}
+
+pub(crate) fn event_key_order<'a>(
+    a_path: impl Iterator<Item = PathStep<'a>>,
+    a_ordinal: Option<u64>,
+    b_path: impl Iterator<Item = PathStep<'a>>,
+    b_ordinal: Option<u64>,
+) -> Ordering {
+    a_path.cmp(b_path).then(a_ordinal.cmp(&b_ordinal))
+}
+
 /// The order of two events in a record: by path, a step at a time (binding names by code point, indices numerically, a
 /// prefix before its extensions), then by ordinal (D-205 (12)).
 pub fn event_order(a: &EffectEvent, b: &EffectEvent) -> Ordering {
-    let steps = a.path.iter().zip(&b.path).map(|pair| match pair {
-        (InvocationStep::Binding(x), InvocationStep::Binding(y)) => x.cmp(y),
-        (InvocationStep::Index(x), InvocationStep::Index(y)) => x.cmp(y),
-        // One position holds a name in one path and an index in another only in a mixed set; names come first.
-        (InvocationStep::Binding(_), InvocationStep::Index(_)) => Ordering::Less,
-        (InvocationStep::Index(_), InvocationStep::Binding(_)) => Ordering::Greater,
-    });
-    steps
-        .fold(Ordering::Equal, Ordering::then)
-        .then(a.path.len().cmp(&b.path.len()))
-        .then(a.ordinal.cmp(&b.ordinal))
+    event_key_order(
+        a.path.iter().map(PathStep::from),
+        Some(a.ordinal),
+        b.path.iter().map(PathStep::from),
+        Some(b.ordinal),
+    )
 }
 
 #[cfg(test)]

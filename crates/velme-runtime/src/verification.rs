@@ -280,7 +280,7 @@ mod tests {
         assert!(!format!("{diagnostic:?}").contains("later slice"));
     }
 
-    fn generated_results_are_stable_across_100_delayed_calls() {
+    fn assert_stable_generated_results() {
         let handler = Arc::new(generated());
         let args = vec![Value::text("x")];
         for op in ["now_ms", "fresh_seed", "read_text", "list_files", "fetch", "fetch_text"] {
@@ -483,7 +483,7 @@ mod tests {
     #[test]
     fn ac_synth_81_p4o_r1_f7_e1_goldens_and_delayed_composite_scheduler() {
         use velme_test_support::{goal_id, program};
-        generated_results_are_stable_across_100_delayed_calls();
+        assert_stable_generated_results();
         let mut handler = generated();
         // E1: V1's empty-bytes key and case 0, using each operation's own stream for args ["x"].
         handler.source = VerificationEffects::Generated {

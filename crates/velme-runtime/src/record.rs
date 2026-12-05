@@ -6,12 +6,11 @@ use std::io::Write;
 
 use serde_json::{Value as Json, json};
 use velme_builtins::BUILTINS_VERSION;
-use velme_builtins::effect::InvocationStep;
 use velme_ir::{Fingerprint, IR_VERSION, execution_id, to_canonical_string};
 use velme_sema::hir::{GoalId, Program};
 
 use crate::config::EffectConfig;
-use crate::events::{EffectEvent, EncodeError, EventArgs, EventResult, RecordPolicy, canonical};
+use crate::events::{EffectEvent, EncodeError, EventArgs, EventResult, RecordPolicy, canonical, path_json};
 use crate::registry::Registry;
 use crate::sched::GoalRun;
 use crate::trace::{OrderedValue, failure_json};
@@ -104,15 +103,7 @@ fn write_event(event: &EffectEvent, out: &mut dyn Write) -> std::io::Result<()> 
     }
     members.put("op", &small(&json!(event.op))?)?;
     members.put("ordinal", &event.ordinal.to_string())?;
-    let path: Vec<Json> = event
-        .path
-        .iter()
-        .map(|step| match step {
-            InvocationStep::Binding(name) => json!(name),
-            InvocationStep::Index(index) => json!(index),
-        })
-        .collect();
-    members.put("path", &small(&Json::Array(path))?)?;
+    members.put("path", &small(&path_json(&event.path))?)?;
     if event.proxy {
         members.put("proxy", "true")?;
     }
