@@ -673,19 +673,11 @@ impl Grants {
         let mut created: Vec<(Dir, String)> = Vec::new();
         let mut pending: Vec<Staged> = Vec::new();
         let mut reached: std::collections::HashMap<(Identity, String), usize> = std::collections::HashMap::new();
-        let abandon = |pending: &[Staged], created: &[(Dir, String)]| {
-            for staged in pending {
-                let _ = staged.dir.dir.remove_file(&staged.temp);
-            }
-            for (dir, name) in created.iter().rev() {
-                let _ = dir.remove_dir(name);
-            }
-        };
         for (path, text) in files {
             let staged = match self.stage_on_disk(path, text, &mut created, &guard) {
                 Ok(staged) => staged,
                 Err(error) => {
-                    abandon(&pending, &created);
+                    abandon(pending, created);
                     return Err(error);
                 }
             };
@@ -704,19 +696,21 @@ impl Grants {
                         path: staged.path.clone(),
                     };
                     pending.push(staged);
-                    abandon(&pending, &created);
+                    abandon(pending, created);
                     return Err(conflict);
                 }
             }
         }
         let mut saved = Vec::new();
-        let mut renames = pending.iter();
+        let mut renames = pending.into_iter();
         while let Some(staged) = renames.next() {
-            if let Err(e) = rename(staged) {
+            if let Err(e) = rename(&staged) {
                 let _ = staged.dir.dir.remove_file(&staged.temp);
-                abandon(renames.as_slice(), &created);
+                let path = staged.path.clone();
+                drop(staged);
+                abandon(renames.collect(), created);
                 return Err(CommitError::Failed {
-                    path: staged.path.clone(),
+                    path,
                     reason: io_reason(&e),
                     saved,
                 });
@@ -823,6 +817,19 @@ impl Grants {
             text: Arc::from(text),
             after,
         })
+    }
+}
+
+/// Removes the temporary files of `pending`, then the directories made, innermost first. Every handle into a
+/// directory is closed before that directory is removed: Windows refuses to remove a directory with an open handle
+/// (the staged files' directories, and each made directory's handle kept as the parent of the next one).
+fn abandon(pending: Vec<Staged>, mut created: Vec<(Dir, String)>) {
+    for staged in &pending {
+        let _ = staged.dir.dir.remove_file(&staged.temp);
+    }
+    drop(pending);
+    while let Some((dir, name)) = created.pop() {
+        let _ = dir.remove_dir(&name);
     }
 }
 
@@ -1048,7 +1055,14 @@ mod tests {
         while let Some(next) = pending.pop() {
             for entry in std::fs::read_dir(&next).expect("directory").filter_map(Result::ok) {
                 let path = entry.path();
-                found.push(path.strip_prefix(dir).expect("inside").display().to_string());
+                // `/` on every platform, so the expected listings read the same on Windows.
+                found.push(
+                    path.strip_prefix(dir)
+                        .expect("inside")
+                        .display()
+                        .to_string()
+                        .replace('\\', "/"),
+                );
                 if entry.file_type().is_ok_and(|t| t.is_dir()) {
                     pending.push(path);
                 }
