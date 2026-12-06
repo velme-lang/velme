@@ -1,0 +1,97 @@
+{
+  "effects": [
+    "read"
+  ],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "ReadParts",
+  "types": {
+    "Part": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "parent",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "unit_cost",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "quantity",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [],
+  "output": {
+    "t": "List",
+    "of": {
+      "t": "Record",
+      "name": "Part"
+    }
+  },
+  "body": {
+    "kind": "unwrap_or",
+    "of": {
+      "kind": "decode",
+      "text": {
+        "kind": "unwrap_or",
+        "of": {
+          "kind": "effect",
+          "op": "read_text",
+          "args": [
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "bom/parts.json"
+            }
+          ]
+        },
+        "default": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        }
+      },
+      "as": {
+        "t": "List",
+        "of": {
+          "t": "Record",
+          "name": "Part"
+        }
+      }
+    },
+    "default": {
+      "kind": "list",
+      "of": {
+        "t": "Record",
+        "name": "Part"
+      },
+      "items": []
+    }
+  }
+}

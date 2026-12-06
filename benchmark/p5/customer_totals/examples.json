@@ -1,0 +1,16 @@
+[
+  {
+    "id": "worked",
+    "files": {
+      "data/orders.csv": "order_id,customer,amount\n1,Ada,1.25\n2,Bob,3\n3,Ada,-0.25\nbad\n4,Bob,0.50\n5,Ignored,nope\n"
+    },
+    "args": {},
+    "http": null,
+    "expected": {
+      "outcome": "ok",
+      "files": {
+        "out/totals.txt": "Ada: 2 orders, total 1\nBob: 2 orders, total 3.5\n"
+      }
+    }
+  }
+]

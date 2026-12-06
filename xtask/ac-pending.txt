@@ -22,9 +22,3 @@ AC-TYP-34 Date/Duration
 # P6m3
 
 # P6m4
-
-# P6m5
-AC-QA-08 P6m5
-AC-QA-09 P6m5
-AC-QA-10 P6m5
-AC-QA-11 P6m5

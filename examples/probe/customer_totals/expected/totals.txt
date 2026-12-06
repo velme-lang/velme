@@ -1,0 +1,2 @@
+Ada: 2 orders, total 1
+Bob: 2 orders, total 3.5

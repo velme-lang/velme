@@ -1,0 +1,7 @@
+BIKE-1 City bicycle: cost 300.09, parts 103
+FRAME-1 Steel frame: cost 66.44, parts 24
+FORK-1 Front fork: cost 26.44, parts 24
+BEARING-SET Headset bearings: cost 3.97, parts 12
+BALL-4MM Steel ball 4mm: cost 0.06, parts 1
+WHEEL-1 Wheel: cost 62.55, parts 34
+BRAKE-1 Brake set: cost 29.8, parts 8

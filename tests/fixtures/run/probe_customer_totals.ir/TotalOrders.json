@@ -1,0 +1,293 @@
+{
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "TotalOrders",
+  "types": {
+    "Order": {
+      "fields": [
+        [
+          "column",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "order_id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "customer",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "valid",
+          {
+            "t": "Boolean"
+          }
+        ]
+      ]
+    },
+    "CustomerTotal": {
+      "fields": [
+        [
+          "customer",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "orders",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "total",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "rows",
+      {
+        "t": "List",
+        "of": {
+          "t": "Record",
+          "name": "Order"
+        }
+      }
+    ]
+  ],
+  "output": {
+    "t": "List",
+    "of": {
+      "t": "Record",
+      "name": "CustomerTotal"
+    }
+  },
+  "effects": [],
+  "body": {
+    "kind": "let",
+    "bind": [
+      [
+        "groups",
+        {
+          "kind": "group_by",
+          "list": {
+            "kind": "filter",
+            "list": {
+              "kind": "input",
+              "name": "rows"
+            },
+            "fn": {
+              "param": "r",
+              "body": {
+                "kind": "binary",
+                "op": "and",
+                "left": {
+                  "kind": "binary",
+                  "op": "eq",
+                  "left": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "r"
+                    },
+                    "field": "column"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 3
+                  }
+                },
+                "right": {
+                  "kind": "binary",
+                  "op": "and",
+                  "left": {
+                    "kind": "binary",
+                    "op": "ne",
+                    "left": {
+                      "kind": "field",
+                      "of": {
+                        "kind": "local",
+                        "name": "r"
+                      },
+                      "field": "order_id"
+                    },
+                    "right": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Text"
+                      },
+                      "value": ""
+                    }
+                  },
+                  "right": {
+                    "kind": "binary",
+                    "op": "and",
+                    "left": {
+                      "kind": "binary",
+                      "op": "ne",
+                      "left": {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "r"
+                        },
+                        "field": "customer"
+                      },
+                      "right": {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": ""
+                      }
+                    },
+                    "right": {
+                      "kind": "field",
+                      "of": {
+                        "kind": "local",
+                        "name": "r"
+                      },
+                      "field": "valid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "fn": {
+            "param": "r",
+            "body": {
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "r"
+              },
+              "field": "customer"
+            }
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "map",
+      "list": {
+        "kind": "builtin",
+        "name": "keys",
+        "args": [
+          {
+            "kind": "local",
+            "name": "groups"
+          }
+        ]
+      },
+      "fn": {
+        "param": "customer",
+        "body": {
+          "kind": "let",
+          "bind": [
+            [
+              "orders",
+              {
+                "kind": "builtin",
+                "name": "get",
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "groups"
+                  },
+                  {
+                    "kind": "local",
+                    "name": "customer"
+                  },
+                  {
+                    "kind": "list",
+                    "of": {
+                      "t": "Record",
+                      "name": "Order"
+                    },
+                    "items": []
+                  }
+                ]
+              }
+            ]
+          ],
+          "body": {
+            "kind": "record",
+            "type": "CustomerTotal",
+            "fields": {
+              "customer": {
+                "kind": "local",
+                "name": "customer"
+              },
+              "orders": {
+                "kind": "builtin",
+                "name": "length",
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "orders"
+                  }
+                ]
+              },
+              "total": {
+                "kind": "reduce",
+                "list": {
+                  "kind": "local",
+                  "name": "orders"
+                },
+                "init": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 0
+                },
+                "fn": {
+                  "acc": "a",
+                  "param": "x",
+                  "body": {
+                    "kind": "binary",
+                    "op": "add",
+                    "left": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "right": {
+                      "kind": "field",
+                      "of": {
+                        "kind": "local",
+                        "name": "x"
+                      },
+                      "field": "amount"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

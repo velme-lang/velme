@@ -114,6 +114,28 @@ fn replies(ir: &str, name: &str) -> PathBuf {
     dir
 }
 
+/// Identical BOM contracts deliberately have different hand-written implementations.
+fn fixture_prefix(example: &str) -> &'static str {
+    if stem(example) == "bom_rollup_map" {
+        "bom_rollup_map/"
+    } else {
+        ""
+    }
+}
+
+fn install_fixtures(dir: &Path, example: &str, files: &BTreeMap<String, Vec<u8>>) {
+    let fixtures = dir.join(FIXTURES);
+    fs::create_dir_all(&fixtures).expect("fixture directory");
+    for (path, bytes) in files {
+        let Some(path) = path.strip_prefix(fixture_prefix(example)) else {
+            continue;
+        };
+        if !path.contains('/') {
+            fs::write(fixtures.join(path), bytes).expect("fixture copied");
+        }
+    }
+}
+
 /// What a build wrote for the lock and the store, for comparing two builds. The synth log holds the time and latency of
 /// each request, so it differs from build to build (R-SYNTH-23).
 fn built(dir: &Path) -> BTreeMap<String, Vec<u8>> {
@@ -141,7 +163,9 @@ fn record() -> &'static Recorded {
                 fs::remove_file(committed.join(path)).expect("stale fixture removed");
             }
             for (path, bytes) in &recorded.0 {
-                fs::write(committed.join(path), bytes).expect("fixture written");
+                let to = committed.join(path);
+                fs::create_dir_all(to.parent().expect("parent")).expect("fixture directory");
+                fs::write(to, bytes).expect("fixture written");
             }
         }
         recorded
@@ -177,6 +201,7 @@ fn record_all() -> Recorded {
             String::from_utf8_lossy(&out.stderr)
         );
         for (path, bytes) in tree(&dir.join(FIXTURES)) {
+            let path = format!("{}{path}", fixture_prefix(example));
             // Every example records the same identity; the goal files are told apart by their keys.
             if let Some(earlier) = fixtures.insert(path.clone(), bytes.clone()) {
                 assert_eq!(earlier, bytes, "{example}: {path} differs between examples");
@@ -215,10 +240,8 @@ fn build_example_dirs() -> BTreeMap<String, BTreeMap<String, Vec<u8>>> {
         let dir = scratch(&format!("{}-locked", name.replace('/', "-")));
         let fixture_dir = dir.join(FIXTURES);
         fs::create_dir_all(&fixture_dir).expect("fixture directory");
-        for (path, bytes) in fixtures {
-            fs::write(fixture_dir.join(path), bytes).expect("fixture written");
-        }
         for example in examples {
+            install_fixtures(&dir, example, fixtures);
             let file = format!("{}.velme", stem(example));
             fs::copy(repo(example), dir.join(&file)).expect("the example is copied");
             let out = velme(&dir, &["build", &file, "--provider", "replay"]);
@@ -373,9 +396,7 @@ fn ac_rdm_01_every_example_builds_from_its_plan_on_replay() {
         let (dir, file) = project(example, &format!("{}-replay", stem(example)));
         let fixtures = dir.join(FIXTURES);
         fs::create_dir_all(&fixtures).expect("fixture directory");
-        for (path, bytes) in tree(&repo(FIXTURES)) {
-            fs::write(fixtures.join(path), bytes).expect("fixture copied");
-        }
+        install_fixtures(&dir, example, &tree(&repo(FIXTURES)));
         let out = velme(&dir, &["build", &file, "--provider", "replay"]);
         assert_eq!(out.code, 0, "{example}: {}{}", out.stdout, out.stderr);
         assert!(!out.stdout.contains('✗'), "{example}: {}", out.stdout);
@@ -395,9 +416,7 @@ fn ac_rdm_08_a_second_build_of_every_example_makes_no_provider_call() {
         let (dir, file) = project(example, &format!("{}-twice", stem(example)));
         let fixtures = dir.join(FIXTURES);
         fs::create_dir_all(&fixtures).expect("fixture directory");
-        for (path, bytes) in tree(&repo(FIXTURES)) {
-            fs::write(fixtures.join(path), bytes).expect("fixture copied");
-        }
+        install_fixtures(&dir, example, &tree(&repo(FIXTURES)));
         let first = velme(&dir, &["build", &file, "--provider", "replay"]);
         assert_eq!(first.code, 0, "{example}: {}{}", first.stdout, first.stderr);
         assert!(
