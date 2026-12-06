@@ -27,8 +27,12 @@ pub struct Goal {
     /// Every domain type reachable from the goal, by name, filled by the compiler only (R-IR-24).
     pub domains: BTreeMap<String, Domain>,
     /// Goal inputs `[name, type]`, in declaration order.
+    #[serde(deserialize_with = "signature_params")]
+    #[schemars(with = "Vec<(String, SignatureType)>")]
     pub inputs: Vec<(String, Type)>,
     /// Declared output type.
+    #[serde(deserialize_with = "signature_type")]
+    #[schemars(with = "SignatureType")]
     pub output: Type,
     /// Child goal calls, in source order; compiler-produced only, omitted in synthesized IR (R-IR-02, R-IR-09).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -42,6 +46,8 @@ pub struct Goal {
 #[serde(deny_unknown_fields)]
 pub struct RecordType {
     /// Fields `[name, type]`, in declaration order.
+    #[serde(deserialize_with = "signature_params")]
+    #[schemars(with = "Vec<(String, SignatureType)>")]
     pub fields: Vec<(String, Type)>,
 }
 
@@ -293,7 +299,7 @@ impl<'de> Deserialize<'de> for Domain {
 /// A value type (`compiler/21` §2.1).
 // The scalar variants are empty struct variants because serde's `deny_unknown_fields` does not reach unit variants of
 // an internally tagged enum: `{"t":"Number","x":1}` would otherwise parse.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(tag = "t", deny_unknown_fields)]
 pub enum Type {
     /// Exact decimal number.
@@ -307,7 +313,7 @@ pub enum Type {
     /// `T?`: a value of `of`, or nothing.
     Optional {
         /// The present type; never itself optional, since `T??` is `T?` (§2.1).
-        #[serde(with = "flat_optional")]
+        #[serde(deserialize_with = "flat_optional::deserialize")]
         #[schemars(with = "Type")]
         of: Box<Type>,
     },
@@ -321,6 +327,20 @@ pub enum Type {
         /// The record type's name.
         name: String,
     },
+    /// An insertion-ordered map, available in body annotations.
+    Map {
+        /// The map's key type.
+        key: Box<Type>,
+        /// The map's value type.
+        value: Box<Type>,
+    },
+    /// One key and value from a map, available in body annotations.
+    Entry {
+        /// The entry's key type.
+        key: Box<Type>,
+        /// The entry's value type.
+        value: Box<Type>,
+    },
     /// A domain type named in the goal's `domains`; compiler-owned, never in a body (R-IR-24, R-IR-25).
     Domain {
         /// The domain type's name.
@@ -328,7 +348,164 @@ pub enum Type {
     },
 }
 
-/// A body annotation type (`literal.type`, `list.of`): a [`Type`] with no Domain anywhere in it (R-IR-25). The
+// One map serializer keeps the recursive frame small even for the deepest legal type (R-IR-18).
+impl Serialize for Type {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let (tag, fields) = match self {
+            Self::Number {} => ("Number", 1),
+            Self::Text {} => ("Text", 1),
+            Self::Boolean {} => ("Boolean", 1),
+            Self::Nothing {} => ("Nothing", 1),
+            Self::Optional { .. } => ("Optional", 2),
+            Self::List { .. } => ("List", 2),
+            Self::Record { .. } => ("Record", 2),
+            Self::Domain { .. } => ("Domain", 2),
+            Self::Map { .. } => ("Map", 3),
+            Self::Entry { .. } => ("Entry", 3),
+        };
+        let mut map = serializer.serialize_map(Some(fields))?;
+        map.serialize_entry("t", tag)?;
+        match self {
+            Self::Optional { of } => {
+                let mut of = of.as_ref();
+                while let Self::Optional { of: inner } = of {
+                    of = inner;
+                }
+                map.serialize_entry("of", of)?;
+            }
+            Self::List { of } => map.serialize_entry("of", of)?,
+            Self::Record { name } | Self::Domain { name } => map.serialize_entry("name", name)?,
+            Self::Map { key, value } | Self::Entry { key, value } => {
+                map.serialize_entry("key", key)?;
+                map.serialize_entry("value", value)?;
+            }
+            _ => {}
+        }
+        map.end()
+    }
+}
+
+/// A signature type: domains are allowed, but Map and Entry are excluded recursively (R-IR-33).
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "t", deny_unknown_fields)]
+pub enum SignatureType {
+    /// Exact decimal number.
+    Number {},
+    /// Text.
+    Text {},
+    /// `true` or `false`.
+    Boolean {},
+    /// The type of `nothing`.
+    Nothing {},
+    /// `T?`: a value of `of`, or nothing.
+    Optional {
+        /// The present type; never itself optional, since `T??` is `T?` (§2.1).
+        of: Box<SignatureType>,
+    },
+    /// `List<T>`.
+    List {
+        /// The element type.
+        of: Box<SignatureType>,
+    },
+    /// A named domain.
+    Domain {
+        /// The domain type's name.
+        name: String,
+    },
+    /// A record type named in the goal's `types`.
+    Record {
+        /// The record type's name.
+        name: String,
+    },
+}
+
+impl From<SignatureType> for Type {
+    fn from(ty: SignatureType) -> Type {
+        match ty {
+            SignatureType::Number {} => Type::Number {},
+            SignatureType::Text {} => Type::Text {},
+            SignatureType::Boolean {} => Type::Boolean {},
+            SignatureType::Nothing {} => Type::Nothing {},
+            // `T??` is `T?` (§2.1), as `flat_optional` reads it.
+            SignatureType::Optional { of } => match Type::from(*of) {
+                Type::Optional { of } => Type::Optional { of },
+                of => Type::Optional { of: Box::new(of) },
+            },
+            SignatureType::List { of } => Type::List {
+                of: Box::new(Type::from(*of)),
+            },
+            SignatureType::Record { name } => Type::Record { name },
+            SignatureType::Domain { name } => Type::Domain { name },
+        }
+    }
+}
+
+/// Reads a signature annotation, excluding Map and Entry recursively (R-IR-33).
+pub fn signature_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Type, D::Error> {
+    SignatureType::deserialize(deserializer).map(Type::from)
+}
+
+fn signature_params<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<(String, Type)>, D::Error> {
+    let params: Vec<(String, SignatureType)> = Vec::deserialize(deserializer)?;
+    Ok(params.into_iter().map(|(name, ty)| (name, ty.into())).collect())
+}
+
+/// A literal or decode annotation: Domain, Map and Entry are excluded recursively (R-IR-25, R-IR-33).
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "t", deny_unknown_fields)]
+enum LiteralType {
+    /// Exact decimal number.
+    Number {},
+    /// Text.
+    Text {},
+    /// `true` or `false`.
+    Boolean {},
+    /// The type of `nothing`.
+    Nothing {},
+    /// `T?`: a value of `of`, or nothing.
+    Optional {
+        /// The present type; never itself optional, since `T??` is `T?` (§2.1).
+        of: Box<LiteralType>,
+    },
+    /// `List<T>`.
+    List {
+        /// The element type.
+        of: Box<LiteralType>,
+    },
+    /// A record type named in the goal's `types`.
+    Record {
+        /// The record type's name.
+        name: String,
+    },
+}
+
+impl From<LiteralType> for Type {
+    fn from(ty: LiteralType) -> Type {
+        match ty {
+            LiteralType::Number {} => Type::Number {},
+            LiteralType::Text {} => Type::Text {},
+            LiteralType::Boolean {} => Type::Boolean {},
+            LiteralType::Nothing {} => Type::Nothing {},
+            // `T??` is `T?` (§2.1), as `flat_optional` reads it.
+            LiteralType::Optional { of } => match Type::from(*of) {
+                Type::Optional { of } => Type::Optional { of },
+                of => Type::Optional { of: Box::new(of) },
+            },
+            LiteralType::List { of } => Type::List {
+                of: Box::new(Type::from(*of)),
+            },
+            LiteralType::Record { name } => Type::Record { name },
+        }
+    }
+}
+
+/// Reads a body annotation: a [`Type`] with no Domain (R-IR-25).
+fn literal_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Type, D::Error> {
+    LiteralType::deserialize(deserializer).map(Type::from)
+}
+
+/// A body annotation type (`list.of`, local function types): a [`Type`] with no Domain anywhere in it (R-IR-25). The
 /// schema's body definitions use it, and a Domain there fails the schema (`VL0401`).
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "t", deny_unknown_fields)]
@@ -351,6 +528,10 @@ enum BodyType {
         /// The element type.
         of: Box<BodyType>,
     },
+    /// An insertion-ordered map.
+    Map { key: Box<BodyType>, value: Box<BodyType> },
+    /// One map entry.
+    Entry { key: Box<BodyType>, value: Box<BodyType> },
     /// A record type named in the goal's `types`.
     Record {
         /// The record type's name.
@@ -374,6 +555,14 @@ impl From<BodyType> for Type {
                 of: Box::new(Type::from(*of)),
             },
             BodyType::Record { name } => Type::Record { name },
+            BodyType::Map { key, value } => Type::Map {
+                key: Box::new((*key).into()),
+                value: Box::new((*value).into()),
+            },
+            BodyType::Entry { key, value } => Type::Entry {
+                key: Box::new((*key).into()),
+                value: Box::new((*value).into()),
+            },
         }
     }
 }
@@ -385,17 +574,9 @@ fn body_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Type, D::Erro
 
 /// `Optional(Optional(T))` is `Optional(T)` (§2.1), both read and written, so both spellings hash alike (D-21).
 mod flat_optional {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde::{Deserialize, Deserializer};
 
     use super::Type;
-
-    pub(super) fn serialize<S: Serializer>(of: &Type, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut of = of;
-        while let Type::Optional { of: inner } = of {
-            of = inner;
-        }
-        of.serialize(serializer)
-    }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Box<Type>, D::Error> {
         // The inner `Optional` was flattened by this same function, so one level is all that can remain.
@@ -413,8 +594,8 @@ pub enum Node {
     /// A constant; `value` is JSON decoded as `type` (D-23).
     Literal {
         /// The literal's type, never a Domain (R-IR-25).
-        #[serde(rename = "type", deserialize_with = "body_type")]
-        #[schemars(with = "BodyType")]
+        #[serde(rename = "type", deserialize_with = "literal_type")]
+        #[schemars(with = "LiteralType")]
         ty: Type,
         /// The value as JSON.
         #[schemars(with = "serde_json::Value")]
@@ -447,7 +628,7 @@ pub enum Node {
         /// The items, in order.
         items: Vec<Node>,
     },
-    /// Reads `field` of a (non-optional) record.
+    /// Reads `field` of a (non-optional) record, or `key`/`value` of an Entry.
     #[serde(rename = "field")]
     FieldGet {
         /// The record expression.
@@ -510,6 +691,37 @@ pub enum Node {
         #[serde(skip)]
         #[schemars(skip)]
         items: ItemShape,
+    },
+    /// Groups elements by a computed key.
+    GroupBy {
+        /// The list to group.
+        list: Box<Node>,
+        /// Computes each key.
+        #[serde(rename = "fn")]
+        func: Lambda,
+    },
+    /// Builds a map from a key and value computed for each element.
+    ToMap {
+        /// The input list.
+        list: Box<Node>,
+        /// Computes each key and value.
+        #[serde(rename = "fn")]
+        func: MapLambda,
+    },
+    /// An ordered map constructed from one or more pairs.
+    MapLit {
+        /// The key annotation.
+        #[serde(deserialize_with = "body_type")]
+        #[schemars(with = "BodyType")]
+        key: Type,
+        /// The value annotation.
+        #[serde(deserialize_with = "body_type")]
+        #[schemars(with = "BodyType")]
+        value: Type,
+        /// The entries in insertion order.
+        #[serde(deserialize_with = "map_entries")]
+        #[schemars(length(min = 1))]
+        entries: Vec<(Node, Node)>,
     },
     /// Keeps the elements for which `fn` is true.
     Filter {
@@ -602,8 +814,8 @@ pub enum Node {
         /// The `Text` holding the JSON.
         text: Box<Node>,
         /// What to decode: a body annotation type, not optional at the top level, already reachable (R-IR-01).
-        #[serde(rename = "as", deserialize_with = "body_type")]
-        #[schemars(with = "BodyType")]
+        #[serde(rename = "as", deserialize_with = "literal_type")]
+        #[schemars(with = "LiteralType")]
         ty: Type,
     },
     /// A child goal call; valid only in `calls` (§4, D-5).
@@ -621,6 +833,8 @@ impl Node {
             let children: Vec<&Node> = match node {
                 Node::Literal { .. } | Node::Input { .. } | Node::Local { .. } => Vec::new(),
                 Node::Record { fields, .. } => fields.values().collect(),
+                Node::MapLit { entries, .. } => entries.iter().flat_map(|(key, value)| [key, value]).collect(),
+                Node::ToMap { list, func } => vec![list, &func.key, &func.value],
                 Node::List { items, .. } | Node::Builtin { args: items, .. } | Node::Effect { args: items, .. } => {
                     items.iter().collect()
                 }
@@ -632,6 +846,7 @@ impl Node {
                 Node::Condition { cond, then, otherwise } => vec![cond, then, otherwise],
                 Node::Narrow { of, default } => vec![of, default],
                 Node::Map { list, func, .. }
+                | Node::GroupBy { list, func }
                 | Node::Filter { list, func }
                 | Node::Find { list, func }
                 | Node::All { list, func }
@@ -676,6 +891,9 @@ impl Node {
             Node::Condition { .. } => "if",
             Node::Narrow { .. } => "unwrap_or",
             Node::Map { .. } => "map",
+            Node::GroupBy { .. } => "group_by",
+            Node::ToMap { .. } => "to_map",
+            Node::MapLit { .. } => "map_lit",
             Node::Filter { .. } => "filter",
             Node::Find { .. } => "find",
             Node::Reduce { .. } => "reduce",
@@ -791,6 +1009,26 @@ pub struct Lambda {
     pub param: String,
     /// The body.
     pub body: Box<Node>,
+}
+
+/// The key and value expressions of a `to_map` node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MapLambda {
+    /// The element parameter.
+    pub param: String,
+    /// The key expression.
+    pub key: Box<Node>,
+    /// The value expression.
+    pub value: Box<Node>,
+}
+
+fn map_entries<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<(Node, Node)>, D::Error> {
+    let entries = Vec::<(Node, Node)>::deserialize(deserializer)?;
+    if entries.is_empty() {
+        return Err(serde::de::Error::custom("a map literal needs at least one pair"));
+    }
+    Ok(entries)
 }
 
 /// A function of a `letfn` group (R-IR-31), only ever applied (R-IR-32). Its types are never a Domain (R-IR-25).

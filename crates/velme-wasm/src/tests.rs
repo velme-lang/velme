@@ -540,6 +540,8 @@ fn ac_sbx_06_every_node_kind_and_builtin_validates() {
         // `header` takes an `HttpResponse`, a prelude record `EVERYTHING`'s signature doesn't reach (R-IR-01); it is
         // emitted in `r_sbx_08_the_json_and_text_nodes_are_emitted`.
         .filter(|b| b.name != "header")
+        // Map readers decline until P6m4; the generated map corpus checks that decline separately.
+        .filter(|b| !matches!(b.name, "get" | "keys" | "values" | "entries"))
         .map(|b| b.name)
         .collect();
     assert_eq!(called, catalog);

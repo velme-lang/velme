@@ -492,6 +492,10 @@ fn mentioned_records(ty: &Type, out: &mut Vec<TypeId>) {
     match ty {
         Type::Record(id) => out.push(*id),
         Type::Optional(inner) | Type::List(inner) | Type::Domain(_, inner) => mentioned_records(inner, out),
+        Type::Map(key, value) | Type::Entry(key, value) => {
+            mentioned_records(key, out);
+            mentioned_records(value, out);
+        }
         Type::Number | Type::Text | Type::Boolean | Type::Nothing | Type::Error => {}
     }
 }

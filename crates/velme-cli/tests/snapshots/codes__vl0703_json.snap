@@ -15,7 +15,7 @@ expression: redact(&pretty)
           "labels": [],
           "message": "The built version of `Add` was changed or damaged.",
           "notes": [
-            "artifact b3:bd00e05ebe82427342f9c5c5a0b3b04167489cf70e8bc5d8d63d8a0fd27bba71 now hashes to b3:23c340bc3a68b431eb4df6bdec3e008fe4f47f91ffb4fd153c4360ce62570552"
+            "artifact b3:4c1529d3803228ef9a10b3eaf3bd33c5aafa31b5f9b7b79c978634cdf27a3aaf now hashes to b3:05d1034b7b209abf2ff80c8d50f7d6da7e57f1d8c34aa8e67521dfb393174480"
           ],
           "severity": "error",
           "span": {

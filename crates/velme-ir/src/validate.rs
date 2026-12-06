@@ -19,13 +19,14 @@ use velme_sema::hir::{
 use crate::fingerprint::{Declarations, Reachability, declarations};
 use crate::json::pointer;
 use crate::limits::{
-    MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_FN_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_NODES, MAX_TEXT_BYTES,
+    MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_FN_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_MAP_PAIRS, MAX_NODES,
+    MAX_TEXT_BYTES,
 };
 use crate::lower::{body_type, domain_entry, fetch_result_type, ir_type};
 use crate::mapping::{DecodeProblem, decode_value};
 use crate::node::{
-    ArmCall, BinaryOperator, Call, CallNode, Domain, Gate, GateForm, Goal, Lambda, LiteralValue, LocalFn, Node,
-    RecordType, ReduceLambda, Type, UnaryOperator,
+    ArmCall, BinaryOperator, Call, CallNode, Domain, Gate, GateForm, Goal, Lambda, LiteralValue, LocalFn, MapLambda,
+    Node, RecordType, ReduceLambda, Type, UnaryOperator,
 };
 use crate::{Fingerprint, IR_VERSION, ParseError, from_json_str, to_canonical_string};
 
@@ -1269,6 +1270,7 @@ impl<'a> Validator<'a> {
             Type::Nothing {} => HirType::Nothing,
             Type::Optional { of } => optional(self.resolve_at("of", of)),
             Type::List { of } => HirType::List(Box::new(self.resolve_at("of", of))),
+            Type::Map { key, value } | Type::Entry { key, value } => self.resolve_map(ty, key, value),
             Type::Record { name } => {
                 self.path.push("name".to_owned());
                 let ty = self.record_named(name);
@@ -1281,6 +1283,17 @@ impl<'a> Validator<'a> {
                 self.path.pop();
                 ty
             }
+        }
+    }
+
+    fn resolve_map(&mut self, ty: &Type, key: &Type, value: &Type) -> HirType {
+        let key = self.resolve_at("key", key).erased();
+        self.map_key(&key);
+        let value = self.resolve_at("value", value);
+        if matches!(ty, Type::Map { .. }) {
+            HirType::Map(Box::new(key), Box::new(value))
+        } else {
+            HirType::Entry(Box::new(key), Box::new(value))
         }
     }
 
@@ -1556,6 +1569,12 @@ impl<'a> Validator<'a> {
                 items.set(matches!(result, HirType::Optional(_)));
                 HirType::List(Box::new(result))
             }
+            Node::GroupBy { list, func } => self.group_by(node, list, func, inner, nesting),
+            Node::ToMap { list, func } => {
+                let (element, inside) = self.list_of(node, list, inner, nesting);
+                self.map_lambda(func, element, inner, inside)
+            }
+            Node::MapLit { key, value, entries } => self.map_lit(key, value, entries, inner, nesting),
             Node::Filter { list, func } => {
                 let (element, nesting) = self.list_of(node, list, inner, nesting);
                 self.predicate(node, func, element.clone(), inner, nesting);
@@ -1903,6 +1922,8 @@ impl<'a> Validator<'a> {
         let base = self.child("of", of, depth, nesting);
         // A record domain's fields are its underlying record's (R-TYP-30).
         match base.widened() {
+            HirType::Entry(key, _) if field == "key" => return (**key).clone(),
+            HirType::Entry(_, value) if field == "value" => return (**value).clone(),
             HirType::Record(id) => {
                 let Some(record) = self.program.record(*id) else {
                     return HirType::Error;
@@ -1947,6 +1968,26 @@ impl<'a> Validator<'a> {
             )
         };
         if matches!(op, BinaryOperator::Eq | BinaryOperator::Ne) {
+            let nothing = |node: &Node| {
+                matches!(
+                    node,
+                    Node::Literal {
+                        ty: Type::Nothing {},
+                        ..
+                    }
+                )
+            };
+            if (contains_map(&l) || contains_map(&r)) && (nothing(left) || nothing(right)) {
+                return HirType::Boolean;
+            }
+            if (contains_map(&l) || contains_map(&r)) && !nothing(left) && !nothing(right) {
+                self.help(
+                    Stage::Types,
+                    "types-map-equality",
+                    "maps cannot be compared for equality".to_owned(),
+                    Some("compare `m.keys()` and the values you need instead".to_owned()),
+                );
+            }
             self.closed_set_literal(&l, right, "right");
             self.closed_set_literal(&r, left, "left");
         }
@@ -2152,6 +2193,81 @@ impl<'a> Validator<'a> {
         self.scope.truncate(mark);
         self.path.pop();
         ty
+    }
+
+    fn group_by(&mut self, node: &Node, list: &'a Node, func: &'a Lambda, depth: usize, nesting: usize) -> HirType {
+        let (element, inside) = self.list_of(node, list, depth, nesting);
+        let key = self.lambda("fn", func, element.clone(), depth, inside).erased();
+        self.map_key(&key);
+        HirType::Map(Box::new(key), Box::new(HirType::List(Box::new(element))))
+    }
+
+    fn map_key(&mut self, key: &HirType) {
+        if !matches!(key.widened(), HirType::Number | HirType::Text | HirType::Error) {
+            self.find(
+                Stage::Types,
+                "types-map-key",
+                format!("a map key must be Number or Text, not {}", self.name(key)),
+            );
+        }
+    }
+
+    fn map_lambda(&mut self, func: &'a MapLambda, element: HirType, depth: usize, nesting: usize) -> HirType {
+        self.path.push("fn".to_owned());
+        let mark = self.scope.len();
+        self.path.push("param".to_owned());
+        self.bind(&func.param, element);
+        self.path.pop();
+        let key = self.child("key", &func.key, depth, nesting).erased();
+        let value = self.child("value", &func.value, depth, nesting).erased();
+        self.map_key(&key);
+        self.scope.truncate(mark);
+        self.path.pop();
+        HirType::Map(Box::new(key), Box::new(value))
+    }
+
+    fn map_lit(
+        &mut self,
+        key: &Type,
+        value: &Type,
+        entries: &'a [(Node, Node)],
+        depth: usize,
+        nesting: usize,
+    ) -> HirType {
+        let key = self.resolve_at("key", key).erased();
+        let value = self.resolve_at("value", value);
+        self.map_key(&key);
+        self.path.push("entries".to_owned());
+        if entries.len() > MAX_MAP_PAIRS {
+            self.find(
+                Stage::Structure,
+                "structure-map-pairs",
+                format!(
+                    "this map has {} pairs; at most {MAX_MAP_PAIRS} are allowed",
+                    entries.len()
+                ),
+            );
+        }
+        let mut joined = None;
+        for (i, (k, v)) in entries.iter().enumerate() {
+            self.path.push(i.to_string());
+            let found_key = self.expected_child("0", k, depth, nesting, Some(key.clone()));
+            let found_value = self.expected_child("1", v, depth, nesting, Some(value.clone()));
+            if !compat(&found_key, &key) || !compat(&found_value, &value) {
+                self.find(
+                    Stage::Types,
+                    "types-map-entry",
+                    "a map pair does not match its annotations".to_owned(),
+                );
+            }
+            joined = Some(match joined {
+                None => found_value,
+                Some(previous) => join(&previous, &found_value).unwrap_or_else(|| value.clone()),
+            });
+            self.path.pop();
+        }
+        self.path.pop();
+        HirType::Map(Box::new(key), Box::new(joined.unwrap_or(value)))
     }
 
     /// A `fn` whose body must be a `Boolean` (`filter`, `find`, `all`, `any`; D-58).
@@ -2466,6 +2582,23 @@ impl<'a> Validator<'a> {
             })
             .collect();
         self.path.pop();
+        if name == "encode_json" && found.iter().any(contains_map_or_entry) {
+            self.find(
+                Stage::Types,
+                "types-map-json",
+                "`encode_json` cannot encode a map or dict item".to_owned(),
+            );
+            return HirType::Error;
+        }
+        if name == "contains" && matches!(found.first(), Some(HirType::List(item)) if contains_map(item)) {
+            self.help(
+                Stage::Types,
+                "types-map-contains",
+                "a list containing maps cannot be searched by equality".to_owned(),
+                Some("compare `m.keys()` and the values you need instead".to_owned()),
+            );
+            return HirType::Error;
+        }
         let Some(builtin) = Builtin::find(name).filter(|b| b.in_ir) else {
             let help = did_you_mean(name, CATALOG.iter().filter(|b| b.in_ir).map(|b| b.name));
             self.find_at(
@@ -2483,8 +2616,13 @@ impl<'a> Validator<'a> {
             self.find_at(&["name"], Stage::Types, "types-25", rule, None);
             return HirType::Error;
         }
-        let takes_function = |shape: &Shape| matches!(shape, Shape::Lambda(..));
-        if builtin.signatures.iter().any(|s| s.params.iter().any(takes_function)) {
+        let takes_function = |shape: &Shape| matches!(shape, Shape::Lambda(..) | Shape::MapLambda(..));
+        if builtin
+            .signatures
+            .iter()
+            .filter(|s| s.in_ir)
+            .any(|s| s.params.iter().any(takes_function))
+        {
             let rule = format!("`{name}` takes a function, so it is written as a `{name}` node, not a built-in call");
             self.find_at(&["name"], Stage::Types, "types-25", rule, None);
             return HirType::Error;
@@ -2492,19 +2630,46 @@ impl<'a> Validator<'a> {
         if let Some(ty) = builtin
             .signatures
             .iter()
+            .filter(|s| s.in_ir)
             .find_map(|s| signature_output(s, &found, &self.program.types))
         {
             return ty;
         }
-        let rule = if builtin.signatures.iter().any(|s| s.params.len() == found.len()) {
+        let rule = if builtin
+            .signatures
+            .iter()
+            .any(|s| s.in_ir && s.params.len() == found.len())
+        {
             let listed: Vec<String> = found.iter().map(|t| self.name(t)).collect();
             format!("`{name}` can't take ({})", listed.join(", "))
         } else {
-            let arities: Vec<String> = builtin.signatures.iter().map(|s| s.params.len().to_string()).collect();
+            let arities: Vec<String> = builtin
+                .signatures
+                .iter()
+                .filter(|s| s.in_ir)
+                .map(|s| s.params.len().to_string())
+                .collect();
             format!("`{name}` takes {} inputs, not {}", arities.join(" or "), found.len())
         };
         self.find(Stage::Types, "types-26", rule);
         HirType::Error
+    }
+}
+
+fn contains_map(ty: &HirType) -> bool {
+    match ty {
+        HirType::Map(..) => true,
+        HirType::Entry(key, value) => contains_map(key) || contains_map(value),
+        HirType::List(inner) | HirType::Optional(inner) | HirType::Domain(_, inner) => contains_map(inner),
+        _ => false,
+    }
+}
+
+fn contains_map_or_entry(ty: &HirType) -> bool {
+    match ty {
+        HirType::Map(..) | HirType::Entry(..) => true,
+        HirType::List(inner) | HirType::Optional(inner) | HirType::Domain(_, inner) => contains_map_or_entry(inner),
+        _ => false,
     }
 }
 
@@ -2610,7 +2775,19 @@ fn set_list_types(node: &mut Node, lists: &BTreeMap<usize, Type>) {
             set_list_types(then, lists);
             set_list_types(otherwise, lists);
         }
+        Node::MapLit { entries, .. } => {
+            for (key, value) in entries {
+                set_list_types(key, lists);
+                set_list_types(value, lists);
+            }
+        }
+        Node::ToMap { list, func } => {
+            set_list_types(list, lists);
+            set_list_types(&mut func.key, lists);
+            set_list_types(&mut func.value, lists);
+        }
         Node::Map { list, func, .. }
+        | Node::GroupBy { list, func }
         | Node::Filter { list, func }
         | Node::Find { list, func }
         | Node::All { list, func }
@@ -2664,6 +2841,17 @@ fn list_pointers(body: &Node) -> Vec<String> {
                     ));
                 }
             }
+            Node::MapLit { entries, .. } => {
+                for (i, (key, value)) in entries.iter().enumerate() {
+                    children.push((format!("{path}/entries/{i}/0"), key));
+                    children.push((format!("{path}/entries/{i}/1"), value));
+                }
+            }
+            Node::ToMap { list, func } => {
+                children.push((format!("{path}/list"), &**list));
+                children.push((format!("{path}/fn/key"), &*func.key));
+                children.push((format!("{path}/fn/value"), &*func.value));
+            }
             Node::FieldGet { of, .. } => children.push((format!("{path}/of"), &**of)),
             Node::Decode { text, .. } => children.push((format!("{path}/text"), &**text)),
             Node::BinaryOp { left, right, .. } => {
@@ -2687,6 +2875,7 @@ fn list_pointers(body: &Node) -> Vec<String> {
                 children.push((format!("{path}/default"), &**default));
             }
             Node::Map { list, func, .. }
+            | Node::GroupBy { list, func }
             | Node::Filter { list, func }
             | Node::Find { list, func }
             | Node::All { list, func }
@@ -2732,11 +2921,18 @@ fn fixed_parameter(name: &str, arity: usize, index: usize) -> Option<HirType> {
             Shape::Boolean => Some(HirType::Boolean),
             Shape::List(of) => Some(HirType::List(Box::new(fixed(of)?))),
             Shape::Optional(of) => Some(optional(fixed(of)?)),
-            Shape::T | Shape::U | Shape::Lambda(..) | Shape::Record(_) => None,
+            Shape::T
+            | Shape::U
+            | Shape::V
+            | Shape::Lambda(..)
+            | Shape::MapLambda(..)
+            | Shape::Record(_)
+            | Shape::Map(..)
+            | Shape::Entry(..) => None,
         }
     }
     let builtin = Builtin::find(name)?;
-    let mut signatures = builtin.signatures.iter().filter(|s| s.params.len() == arity);
+    let mut signatures = builtin.signatures.iter().filter(|s| s.in_ir && s.params.len() == arity);
     let first = fixed(signatures.next()?.params.get(index)?)?;
     signatures
         .all(|s| s.params.get(index).and_then(fixed).as_ref() == Some(&first))

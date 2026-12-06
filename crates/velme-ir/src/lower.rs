@@ -155,6 +155,14 @@ pub fn ir_type(program: &Program, ty: &HirType) -> Option<Type> {
         HirType::List(element) => Type::List {
             of: Box::new(ir_type(program, element)?),
         },
+        HirType::Map(key, value) => Type::Map {
+            key: Box::new(ir_type(program, key)?),
+            value: Box::new(ir_type(program, value)?),
+        },
+        HirType::Entry(key, value) => Type::Entry {
+            key: Box::new(ir_type(program, key)?),
+            value: Box::new(ir_type(program, value)?),
+        },
         HirType::Record(id) => Type::Record {
             name: program.record(*id)?.name.clone(),
         },
@@ -382,6 +390,7 @@ pub fn placeholder(program: &Program, ty: &HirType) -> Option<serde_json::Value>
         HirType::Boolean => Json::Bool(false),
         HirType::Nothing | HirType::Optional(_) => Json::Null,
         HirType::List(_) => Json::Array(Vec::new()),
+        HirType::Map(..) | HirType::Entry(..) => return None,
         HirType::Record(id) => Json::Object(
             program
                 .record(*id)?

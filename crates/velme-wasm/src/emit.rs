@@ -555,6 +555,9 @@ impl<'ir> Emitter<'ir> {
             Node::LetFn { fns, body } => self.letfn(fns, body),
             Node::Apply { func, args } => self.apply(func, args),
             Node::Effect { op, args } => self.effect(node, op, args),
+            Node::GroupBy { .. } | Node::ToMap { .. } | Node::MapLit { .. } => {
+                Err(EmitError::Declined("maps are not supported by this backend yet"))
+            }
             Node::Call(_) => Err(internal()),
         }
     }
@@ -1393,6 +1396,9 @@ impl<'ir> Emitter<'ir> {
             Function::ToNumber => self.call(Rt::ToNumber),
             Function::Split => self.call(Rt::Split),
             Function::EncodeJson => self.encode_json(&first.ok_or_else(internal)?)?,
+            Function::Get | Function::Keys | Function::Values | Function::Entries => {
+                return Err(EmitError::Declined("maps are not supported by this backend yet"));
+            }
             Function::Contains => return Err(internal()),
         }
         Ok(())

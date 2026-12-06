@@ -168,6 +168,10 @@ pub enum Type {
     Optional(Box<Type>),
     /// `List<T>`
     List(Box<Type>),
+    /// An insertion-ordered map.
+    Map(Box<Type>, Box<Type>),
+    /// A key and value from a map.
+    Entry(Box<Type>, Box<Type>),
     /// A record type.
     Record(TypeId),
     /// A domain type, with its base (`Number`, `Text` or a record) so it can be widened without the program
@@ -188,6 +192,12 @@ impl Type {
             Type::Nothing => "Nothing".to_owned(),
             Type::Optional(inner) => format!("{}?", inner.display(types, domains)),
             Type::List(element) => format!("List<{}>", element.display(types, domains)),
+            Type::Map(key, value) => format!(
+                "dict[{}, {}]",
+                key.display(types, domains),
+                value.display(types, domains)
+            ),
+            Type::Entry(_, _) => "a dict item".to_owned(),
             Type::Record(id) => types.get(id.0).map_or_else(|| "?".to_owned(), |r| r.name.clone()),
             Type::Domain(id, _) => domains.get(id.0).map_or_else(|| "?".to_owned(), |d| d.name.clone()),
             Type::Error => "?".to_owned(),
@@ -201,6 +211,8 @@ impl Type {
             Type::Domain(_, base) => base.erased(),
             Type::Optional(inner) => Type::Optional(Box::new(inner.erased())),
             Type::List(element) => Type::List(Box::new(element.erased())),
+            Type::Map(key, value) => Type::Map(Box::new(key.erased()), Box::new(value.erased())),
+            Type::Entry(key, value) => Type::Entry(Box::new(key.erased()), Box::new(value.erased())),
             other => other.clone(),
         }
     }
@@ -218,6 +230,7 @@ impl Type {
         match self {
             Type::Domain(..) => true,
             Type::Optional(inner) | Type::List(inner) => inner.has_domain(),
+            Type::Map(key, value) | Type::Entry(key, value) => key.has_domain() || value.has_domain(),
             _ => false,
         }
     }
@@ -670,6 +683,9 @@ pub fn widens(from: &Type, to: &Type) -> bool {
         (Type::Domain(a, _), Type::Domain(b, _)) => a == b,
         (Type::Domain(_, base), _) => widens(base, to),
         (Type::Optional(a), Type::Optional(b)) | (Type::List(a), Type::List(b)) => widens(a, b),
+        (Type::Map(ak, av), Type::Map(bk, bv)) | (Type::Entry(ak, av), Type::Entry(bk, bv)) => {
+            ak.erased() == bk.erased() && widens(av, bv)
+        }
         _ => from == to,
     }
 }
@@ -687,6 +703,9 @@ fn compat_at(from: &Type, to: &Type, top: bool) -> bool {
         (Type::Domain(a, _), Type::Domain(b, _)) => a == b,
         (_, Type::Domain(_, base)) => compat_at(from, base, top),
         (Type::List(a), Type::List(b)) | (Type::Optional(a), Type::Optional(b)) => compat_at(a, b, false),
+        (Type::Map(ak, av), Type::Map(bk, bv)) | (Type::Entry(ak, av), Type::Entry(bk, bv)) => {
+            ak.erased() == bk.erased() && compat_at(av, bv, false)
+        }
         // Before a source domain is widened, so a different domain never fits `D?` (R-TYP-30).
         (_, Type::Optional(inner)) if top => *from == Type::Nothing || compat_at(from, inner, true),
         (Type::Domain(_, base), _) => compat_at(base, to, top),
@@ -756,6 +775,7 @@ pub fn signature_output(signature: &Signature, args: &[Type], types: &[RecordTyp
 pub(crate) struct Vars {
     t: Option<Type>,
     u: Option<Type>,
+    v: Option<Type>,
 }
 
 impl Vars {
@@ -763,6 +783,7 @@ impl Vars {
         match shape {
             Shape::T => Some(&mut self.t),
             Shape::U => Some(&mut self.u),
+            Shape::V => Some(&mut self.v),
             _ => None,
         }
     }
@@ -775,9 +796,17 @@ impl Vars {
             Shape::Boolean => Type::Boolean,
             Shape::T => self.t.clone()?,
             Shape::U => self.u.clone()?,
+            Shape::V => self.v.clone()?,
             Shape::List(element) => Type::List(Box::new(self.instantiate(element)?)),
-            Shape::Optional(inner) => Type::Optional(Box::new(self.instantiate(inner)?)),
-            Shape::Lambda(..) | Shape::Record(_) => return None,
+            Shape::Optional(inner) => match self.instantiate(inner)? {
+                ty @ Type::Optional(_) => ty,
+                ty => Type::Optional(Box::new(ty)),
+            },
+            Shape::Map(key, value) => Type::Map(Box::new(self.instantiate(key)?), Box::new(self.instantiate(value)?)),
+            Shape::Entry(key, value) => {
+                Type::Entry(Box::new(self.instantiate(key)?), Box::new(self.instantiate(value)?))
+            }
+            Shape::Lambda(..) | Shape::MapLambda(..) | Shape::Record(_) => return None,
         })
     }
 
@@ -785,7 +814,7 @@ impl Vars {
     pub(crate) fn unify(&mut self, shape: &Shape, ty: &Type) -> bool {
         match (shape, ty) {
             (_, Type::Error) => true,
-            (Shape::T | Shape::U, _) => match self.slot(shape) {
+            (Shape::T | Shape::U | Shape::V, _) => match self.slot(shape) {
                 Some(Some(bound)) if assignable(ty, bound) => true,
                 Some(Some(bound)) => domain_join(ty, bound).map(|joined| *bound = joined).is_some(),
                 Some(slot) => {
@@ -812,7 +841,7 @@ impl Vars {
             | (Shape::Boolean, Type::Boolean)
             // Which record it is isn't known here; the caller holding the program checks the name.
             | (Shape::Record(_), Type::Record(_)) => true,
-            (Shape::T | Shape::U, _) => match self.slot(shape) {
+            (Shape::T | Shape::U | Shape::V, _) => match self.slot(shape) {
                 Some(Some(bound)) if same(ty, bound) => true,
                 Some(Some(bound)) => domain_join(ty, bound).map(|joined| *bound = joined).is_some(),
                 Some(slot) => {
@@ -822,6 +851,9 @@ impl Vars {
                 None => false,
             },
             (Shape::List(s), Type::List(t)) | (Shape::Optional(s), Type::Optional(t)) => self.exact(s, t),
+            (Shape::Map(sk, sv), Type::Map(tk, tv)) | (Shape::Entry(sk, sv), Type::Entry(tk, tv)) => {
+                self.exact(sk, tk) && self.exact(sv, tv)
+            },
             _ => false,
         }
     }

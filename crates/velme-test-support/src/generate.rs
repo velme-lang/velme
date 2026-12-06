@@ -204,6 +204,135 @@ pub fn generate(u: &mut Unstructured<'_>) -> Generated {
     }
 }
 
+/// Body-only dictionary types and nodes, for validator fuzzing before backend execution support (P6m2/P6m4).
+/// This companion to [`generate`] always includes all readers and samples each construction and value type.
+/// Callers validate it; they must not pass it to [`check`] until both backends implement these nodes.
+pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
+    use velme_ir::MapLambda;
+    let number = || Node::Literal {
+        ty: Type::Number {},
+        value: LiteralValue::from(serde_json::json!(1)),
+    };
+    let builtin = |name: &str, args| Node::Builtin {
+        name: name.to_owned(),
+        args,
+    };
+    let local = |name: &str| Node::Local { name: name.to_owned() };
+    let text_key = u.arbitrary::<bool>().unwrap_or(false);
+    let (key, sample) = if text_key {
+        (
+            Type::Text {},
+            Node::Literal {
+                ty: Type::Text {},
+                value: LiteralValue::from(serde_json::json!("é")),
+            },
+        )
+    } else {
+        (Type::Number {}, number())
+    };
+    let (mut value, mut example) = match u.int_in_range(0..=2).unwrap_or(0) {
+        0 => (Type::Number {}, number()),
+        1 => (
+            Type::Optional {
+                of: Box::new(Type::Number {}),
+            },
+            Node::Literal {
+                ty: Type::Optional {
+                    of: Box::new(Type::Number {}),
+                },
+                value: LiteralValue::from(serde_json::Value::Null),
+            },
+        ),
+        _ => (
+            Type::List {
+                of: Box::new(Type::Number {}),
+            },
+            Node::List {
+                of: Type::Number {},
+                items: vec![number()],
+            },
+        ),
+    };
+    // Maps inside values exercise recursive widening, schema serialization and validation.
+    for _ in 0..u.int_in_range(0..=2).unwrap_or(0) {
+        example = Node::MapLit {
+            key: key.clone(),
+            value: value.clone(),
+            entries: vec![(sample.clone(), example)],
+        };
+        value = Type::Map {
+            key: Box::new(key.clone()),
+            value: Box::new(value),
+        };
+    }
+    let list = Node::List {
+        of: key.clone(),
+        items: vec![sample.clone(); u.int_in_range(0..=4).unwrap_or(0)],
+    };
+    let kind = u.int_in_range(0..=2).unwrap_or(0);
+    let node = match kind {
+        0 => {
+            value = Type::List {
+                of: Box::new(key.clone()),
+            };
+            example = list.clone();
+            Node::GroupBy {
+                list: Box::new(list),
+                func: Lambda {
+                    param: "x".to_owned(),
+                    body: Box::new(local("x")),
+                },
+            }
+        }
+        1 => Node::ToMap {
+            list: Box::new(list),
+            func: MapLambda {
+                param: "x".to_owned(),
+                key: Box::new(local("x")),
+                value: Box::new(example.clone()),
+            },
+        },
+        _ => Node::MapLit {
+            key: key.clone(),
+            value: value.clone(),
+            entries: vec![(sample.clone(), example.clone()); 1 + u.int_in_range(0..=3).unwrap_or(0)],
+        },
+    };
+    let body = Node::Let {
+        bind: vec![
+            ("m".to_owned(), node),
+            ("ks".to_owned(), builtin("keys", vec![local("m")])),
+            ("vs".to_owned(), builtin("values", vec![local("m")])),
+            ("es".to_owned(), builtin("entries", vec![local("m")])),
+            (
+                "present".to_owned(),
+                builtin("contains", vec![local("m"), sample.clone()]),
+            ),
+            ("found".to_owned(), builtin("get", vec![local("m"), sample.clone()])),
+            (
+                "defaulted".to_owned(),
+                builtin("get", vec![local("m"), sample, example]),
+            ),
+            (
+                "typed".to_owned(),
+                Node::List {
+                    of: Type::Entry {
+                        key: Box::new(key),
+                        value: Box::new(value),
+                    },
+                    items: vec![],
+                },
+            ),
+        ],
+        body: Box::new(builtin("length", vec![local("m")])),
+    };
+    Generated {
+        source:"language: velme/0.3\n\ngoal G() -> Number:\n    plan: \"Count.\"\n".to_owned(),
+        document:serde_json::json!({"ir_version":IR_VERSION,"builtins_version":BUILTINS_VERSION,"goal":"G","effects":[],"types":{},"domains":{},"inputs":[],"output":{"t":"Number"},"body":body}).to_string(),
+        inputs:vec![vec![]], cuts:(1,1),
+    }
+}
+
 /// A value type of the generator: `Nothing` only ever appears as the literal `nothing`, which the emitter takes only
 /// where a `T?` is wanted.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -41,6 +41,8 @@ pub fn value_bytes(value: &Value) -> u64 {
         Value::Text(text) => text_bytes(text.len()),
         Value::List(list) => list.bytes(),
         Value::Record(record) => record.bytes(),
+        Value::Map(map) => map.bytes(),
+        Value::Entry(entry) => entry.bytes(),
     }
 }
 
@@ -49,7 +51,7 @@ pub fn value_bytes(value: &Value) -> u64 {
 pub fn charged_bytes(value: &Value) -> u64 {
     match value {
         Value::Number(_) | Value::Boolean(_) | Value::Nothing => 0,
-        Value::Text(_) | Value::List(_) | Value::Record(_) => value_bytes(value),
+        Value::Text(_) | Value::List(_) | Value::Record(_) | Value::Map(_) | Value::Entry(_) => value_bytes(value),
     }
 }
 
@@ -60,7 +62,7 @@ pub fn size_of(value: &Value) -> u64 {
 
 /// The size of an item or field of a List or Record: its own size, and 8 more if its type is optional, present or not
 /// (`T?` is 8 + `T`, and `nothing` is 0 + the 8).
-fn slot_bytes(value: &Value, optional: bool) -> u64 {
+pub(crate) fn slot_bytes(value: &Value, optional: bool) -> u64 {
     value_bytes(value).saturating_add(if optional { OPTIONAL_BYTES } else { 0 })
 }
 

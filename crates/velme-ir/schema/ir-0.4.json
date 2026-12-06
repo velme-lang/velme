@@ -1,0 +1,1819 @@
+{
+  "$defs": {
+    "ArmCall": {
+      "description": "A call of a gate arm: a call node, tagged `\"kind\": \"call\"`; arms don't nest (R-IR-29).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The call.",
+          "properties": {
+            "args": {
+              "description": "Positional arguments: inputs and earlier bindings only (R-IR-09), and in a `for` call its item.",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "description": "The binding name the result is stored under.",
+              "type": "string"
+            },
+            "for": {
+              "$ref": "#/$defs/ForEach",
+              "description": "For a `for` binding, the list it iterates and its item's name, always [`FOR_ITEM`] (R-IR-30): the child is called\nonce per item, and the binding is the list of its outputs. Omitted otherwise; `null` is not one of its spellings."
+            },
+            "goal": {
+              "description": "The child goal's name.",
+              "type": "string"
+            },
+            "goal_signature": {
+              "description": "The child's signature fingerprint (R-IR-09).",
+              "type": "string"
+            },
+            "kind": {
+              "const": "call",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "binding",
+            "goal",
+            "goal_signature",
+            "args"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BinaryOperator": {
+      "description": "The operator of a `binary` node (`compiler/21` §3).",
+      "oneOf": [
+        {
+          "const": "add",
+          "description": "`+`",
+          "type": "string"
+        },
+        {
+          "const": "sub",
+          "description": "`-`",
+          "type": "string"
+        },
+        {
+          "const": "mul",
+          "description": "`*`",
+          "type": "string"
+        },
+        {
+          "const": "div",
+          "description": "`/`",
+          "type": "string"
+        },
+        {
+          "const": "lt",
+          "description": "`<`",
+          "type": "string"
+        },
+        {
+          "const": "le",
+          "description": "`<=`",
+          "type": "string"
+        },
+        {
+          "const": "gt",
+          "description": "`>`",
+          "type": "string"
+        },
+        {
+          "const": "ge",
+          "description": "`>=`",
+          "type": "string"
+        },
+        {
+          "const": "eq",
+          "description": "Structural equality (D-61).",
+          "type": "string"
+        },
+        {
+          "const": "ne",
+          "description": "Structural inequality (D-61).",
+          "type": "string"
+        },
+        {
+          "const": "and",
+          "description": "Short-circuit `and`.",
+          "type": "string"
+        },
+        {
+          "const": "or",
+          "description": "Short-circuit `or`.",
+          "type": "string"
+        }
+      ]
+    },
+    "BodyType": {
+      "description": "A body annotation type (`list.of`, local function types): a [`Type`] with no Domain anywhere in it (R-IR-25). The\nschema's body definitions use it, and a Domain there fails the schema (`VL0401`).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Exact decimal number.",
+          "properties": {
+            "t": {
+              "const": "Number",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Text.",
+          "properties": {
+            "t": {
+              "const": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`true` or `false`.",
+          "properties": {
+            "t": {
+              "const": "Boolean",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The type of `nothing`.",
+          "properties": {
+            "t": {
+              "const": "Nothing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`T?`: a value of `of`, or nothing.",
+          "properties": {
+            "of": {
+              "$ref": "#/$defs/BodyType",
+              "description": "The present type; never itself optional, since `T??` is `T?` (§2.1)."
+            },
+            "t": {
+              "const": "Optional",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`List<T>`.",
+          "properties": {
+            "of": {
+              "$ref": "#/$defs/BodyType",
+              "description": "The element type."
+            },
+            "t": {
+              "const": "List",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An insertion-ordered map.",
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/BodyType"
+            },
+            "t": {
+              "const": "Map",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/BodyType"
+            }
+          },
+          "required": [
+            "t",
+            "key",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One map entry.",
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/BodyType"
+            },
+            "t": {
+              "const": "Entry",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/BodyType"
+            }
+          },
+          "required": [
+            "t",
+            "key",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A record type named in the goal's `types`.",
+          "properties": {
+            "name": {
+              "description": "The record type's name.",
+              "type": "string"
+            },
+            "t": {
+              "const": "Record",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Bound": {
+      "additionalProperties": false,
+      "description": "One end of an interval: an exact Number and whether it is included (R-IR-24).",
+      "properties": {
+        "inclusive": {
+          "description": "`>=` / `<=` rather than `>` / `<`.",
+          "type": "boolean"
+        },
+        "value": {
+          "description": "The bound's exact value.",
+          "type": "number"
+        }
+      },
+      "required": [
+        "value",
+        "inclusive"
+      ],
+      "type": "object"
+    },
+    "CallNode": {
+      "description": "An entry of a goal's `calls`: a call node, tagged `\"kind\": \"call\"` as in an expression (R-IR-09), or a gate block\nat its source position (R-IR-29).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The call.",
+          "properties": {
+            "args": {
+              "description": "Positional arguments: inputs and earlier bindings only (R-IR-09), and in a `for` call its item.",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "description": "The binding name the result is stored under.",
+              "type": "string"
+            },
+            "for": {
+              "$ref": "#/$defs/ForEach",
+              "description": "For a `for` binding, the list it iterates and its item's name, always [`FOR_ITEM`] (R-IR-30): the child is called\nonce per item, and the binding is the list of its outputs. Omitted otherwise; `null` is not one of its spellings."
+            },
+            "goal": {
+              "description": "The child goal's name.",
+              "type": "string"
+            },
+            "goal_signature": {
+              "description": "The child's signature fingerprint (R-IR-09).",
+              "type": "string"
+            },
+            "kind": {
+              "const": "call",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "binding",
+            "goal",
+            "goal_signature",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A `when` or `choose` block (`language/12` R-GOAL-27–28).",
+          "properties": {
+            "arms": {
+              "description": "The `when` arms, in source order: one for `when`, at least one for `choose`.",
+              "items": {
+                "$ref": "#/$defs/GateArm"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "form": {
+              "$ref": "#/$defs/GateForm",
+              "description": "`when` (one arm) or `choose` (the first arm whose condition holds)."
+            },
+            "kind": {
+              "const": "gate",
+              "type": "string"
+            },
+            "otherwise": {
+              "description": "The `otherwise` arm's calls, omitted when the block has none; `null` is not one of its spellings.",
+              "items": {
+                "$ref": "#/$defs/ArmCall"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "form",
+            "arms"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Domain": {
+      "description": "A domain type's entry in `domains` (`compiler/21` R-IR-24): its base and the simple constraints extracted from its\ndeclaration. Residual conditions have no field: `velme-check` evaluates them from HIR (R-CHK-15). Number entries\nallow `lower`, `upper` and `whole`, Text entries `members` or `length`, and a record entry only `base`.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/NumberDomain"
+        },
+        {
+          "$ref": "#/$defs/TextSetDomain"
+        },
+        {
+          "$ref": "#/$defs/TextLengthDomain"
+        },
+        {
+          "$ref": "#/$defs/RecordDomain"
+        }
+      ]
+    },
+    "ForEach": {
+      "additionalProperties": false,
+      "description": "The `for` of a call (R-IR-30): `{\"item\": \"#item\", \"list\": <path>}`.",
+      "properties": {
+        "item": {
+          "description": "The item's name, which the call's `args` read as `{\"kind\": \"local\", \"name\": \"#item\"}`; the compiler always stores\n[`FOR_ITEM`], and stage 6 holds a candidate to it.",
+          "type": "string"
+        },
+        "list": {
+          "$ref": "#/$defs/Node",
+          "description": "The list: a path of type `List<T>` over the inputs and earlier bindings. In a `when` arm a list the condition\nnarrows is stored as `unwrap_or(path, d)` like a narrowed argument (R-IR-29)."
+        }
+      },
+      "required": [
+        "item",
+        "list"
+      ],
+      "type": "object"
+    },
+    "GateArm": {
+      "additionalProperties": false,
+      "description": "One `when` arm of a gate block.",
+      "properties": {
+        "calls": {
+          "description": "The calls it selects, in source order: at least one.",
+          "items": {
+            "$ref": "#/$defs/ArmCall"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "cond": {
+          "$ref": "#/$defs/Node",
+          "description": "The condition: a check expression over the inputs and earlier bindings, lowered by `language/13` R-CHK-11."
+        }
+      },
+      "required": [
+        "cond",
+        "calls"
+      ],
+      "type": "object"
+    },
+    "GateForm": {
+      "description": "Which form a gate block has.",
+      "oneOf": [
+        {
+          "const": "when",
+          "description": "`when c:` with an optional `otherwise:`.",
+          "type": "string"
+        },
+        {
+          "const": "choose",
+          "description": "`choose:` with `when` arms.",
+          "type": "string"
+        }
+      ]
+    },
+    "Lambda": {
+      "additionalProperties": false,
+      "description": "The `fn` or `key` of a collection node; lambdas are not values (R-IR-04).",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Node",
+          "description": "The body."
+        },
+        "param": {
+          "description": "The element parameter.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "param",
+        "body"
+      ],
+      "type": "object"
+    },
+    "Length": {
+      "additionalProperties": false,
+      "description": "The length bounds of a Text domain, in Unicode scalar values: at least one.",
+      "minProperties": 1,
+      "properties": {
+        "lower": {
+          "$ref": "#/$defs/Bound",
+          "description": "The least length."
+        },
+        "upper": {
+          "$ref": "#/$defs/Bound",
+          "description": "The greatest length."
+        }
+      },
+      "type": "object"
+    },
+    "LiteralType": {
+      "description": "A literal or decode annotation: Domain, Map and Entry are excluded recursively (R-IR-25, R-IR-33).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Exact decimal number.",
+          "properties": {
+            "t": {
+              "const": "Number",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Text.",
+          "properties": {
+            "t": {
+              "const": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`true` or `false`.",
+          "properties": {
+            "t": {
+              "const": "Boolean",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The type of `nothing`.",
+          "properties": {
+            "t": {
+              "const": "Nothing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`T?`: a value of `of`, or nothing.",
+          "properties": {
+            "of": {
+              "$ref": "#/$defs/LiteralType",
+              "description": "The present type; never itself optional, since `T??` is `T?` (§2.1)."
+            },
+            "t": {
+              "const": "Optional",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`List<T>`.",
+          "properties": {
+            "of": {
+              "$ref": "#/$defs/LiteralType",
+              "description": "The element type."
+            },
+            "t": {
+              "const": "List",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A record type named in the goal's `types`.",
+          "properties": {
+            "name": {
+              "description": "The record type's name.",
+              "type": "string"
+            },
+            "t": {
+              "const": "Record",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LocalFn": {
+      "additionalProperties": false,
+      "description": "A function of a `letfn` group (R-IR-31), only ever applied (R-IR-32). Its types are never a Domain (R-IR-25).",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Node",
+          "description": "Reads the parameters with `local`."
+        },
+        "name": {
+          "description": "Unique in the group.",
+          "type": "string"
+        },
+        "output": {
+          "$ref": "#/$defs/BodyType",
+          "description": "The result type."
+        },
+        "params": {
+          "description": "`[name, type]` each, in order.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/BodyType"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "params",
+        "output",
+        "body"
+      ],
+      "type": "object"
+    },
+    "MapLambda": {
+      "additionalProperties": false,
+      "description": "The key and value expressions of a `to_map` node.",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/Node",
+          "description": "The key expression."
+        },
+        "param": {
+          "description": "The element parameter.",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/Node",
+          "description": "The value expression."
+        }
+      },
+      "required": [
+        "param",
+        "key",
+        "value"
+      ],
+      "type": "object"
+    },
+    "Node": {
+      "description": "An expression node, tagged by `kind` (`compiler/21` §3).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A constant; `value` is JSON decoded as `type` (D-23).",
+          "properties": {
+            "kind": {
+              "const": "literal",
+              "type": "string"
+            },
+            "type": {
+              "$ref": "#/$defs/LiteralType",
+              "description": "The literal's type, never a Domain (R-IR-25)."
+            },
+            "value": {
+              "description": "The value as JSON."
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A goal input.",
+          "properties": {
+            "kind": {
+              "const": "input",
+              "type": "string"
+            },
+            "name": {
+              "description": "The input's name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A call binding, `let` name, lambda parameter or function parameter in scope.",
+          "properties": {
+            "kind": {
+              "const": "local",
+              "type": "string"
+            },
+            "name": {
+              "description": "The local's name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A record value with exactly the declared fields.",
+          "properties": {
+            "fields": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Node"
+              },
+              "description": "One expression per field, by field name.",
+              "type": "object"
+            },
+            "kind": {
+              "const": "record",
+              "type": "string"
+            },
+            "type": {
+              "description": "The record type's name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "fields"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A list value; each item is assignable to `of`.",
+          "properties": {
+            "items": {
+              "description": "The items, in order.",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "list",
+              "type": "string"
+            },
+            "of": {
+              "$ref": "#/$defs/BodyType",
+              "description": "The element type, never a Domain (R-IR-25)."
+            }
+          },
+          "required": [
+            "kind",
+            "of",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Reads `field` of a (non-optional) record, or `key`/`value` of an Entry.",
+          "properties": {
+            "field": {
+              "description": "The field name.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "field",
+              "type": "string"
+            },
+            "of": {
+              "$ref": "#/$defs/Node",
+              "description": "The record expression."
+            }
+          },
+          "required": [
+            "kind",
+            "of",
+            "field"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A binary operator; `and`/`or` short-circuit.",
+          "properties": {
+            "kind": {
+              "const": "binary",
+              "type": "string"
+            },
+            "left": {
+              "$ref": "#/$defs/Node",
+              "description": "The left operand."
+            },
+            "op": {
+              "$ref": "#/$defs/BinaryOperator",
+              "description": "The operator."
+            },
+            "right": {
+              "$ref": "#/$defs/Node",
+              "description": "The right operand."
+            }
+          },
+          "required": [
+            "kind",
+            "op",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A unary operator.",
+          "properties": {
+            "arg": {
+              "$ref": "#/$defs/Node",
+              "description": "The operand."
+            },
+            "kind": {
+              "const": "unary",
+              "type": "string"
+            },
+            "op": {
+              "$ref": "#/$defs/UnaryOperator",
+              "description": "The operator."
+            }
+          },
+          "required": [
+            "kind",
+            "op",
+            "arg"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Sequential bindings `[name, expression]`, each visible to later ones and to `body`; no shadowing.",
+          "properties": {
+            "bind": {
+              "description": "The bindings, in order.",
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/Node"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "body": {
+              "$ref": "#/$defs/Node",
+              "description": "The result expression."
+            },
+            "kind": {
+              "const": "let",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "bind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An expression conditional (R-IR-06).",
+          "properties": {
+            "cond": {
+              "$ref": "#/$defs/Node",
+              "description": "A `Boolean` condition."
+            },
+            "else": {
+              "$ref": "#/$defs/Node",
+              "description": "The value when `cond` is false."
+            },
+            "kind": {
+              "const": "if",
+              "type": "string"
+            },
+            "then": {
+              "$ref": "#/$defs/Node",
+              "description": "The value when `cond` is true."
+            }
+          },
+          "required": [
+            "kind",
+            "cond",
+            "then",
+            "else"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The present value of an optional `of`, else `default` (R-IR-05).",
+          "properties": {
+            "default": {
+              "$ref": "#/$defs/Node",
+              "description": "The value when `of` is nothing."
+            },
+            "kind": {
+              "const": "unwrap_or",
+              "type": "string"
+            },
+            "of": {
+              "$ref": "#/$defs/Node",
+              "description": "An optional expression."
+            }
+          },
+          "required": [
+            "kind",
+            "of",
+            "default"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Applies `fn` to every element.",
+          "properties": {
+            "fn": {
+              "$ref": "#/$defs/Lambda",
+              "description": "The function."
+            },
+            "kind": {
+              "const": "map",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/Node",
+              "description": "The list."
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "fn"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Groups elements by a computed key.",
+          "properties": {
+            "fn": {
+              "$ref": "#/$defs/Lambda",
+              "description": "Computes each key."
+            },
+            "kind": {
+              "const": "group_by",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/Node",
+              "description": "The list to group."
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "fn"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Builds a map from a key and value computed for each element.",
+          "properties": {
+            "fn": {
+              "$ref": "#/$defs/MapLambda",
+              "description": "Computes each key and value."
+            },
+            "kind": {
+              "const": "to_map",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/Node",
+              "description": "The input list."
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "fn"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An ordered map constructed from one or more pairs.",
+          "properties": {
+            "entries": {
+              "description": "The entries in insertion order.",
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "$ref": "#/$defs/Node"
+                  },
+                  {
+                    "$ref": "#/$defs/Node"
+                  }
+                ],
+                "type": "array"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "key": {
+              "$ref": "#/$defs/BodyType",
+              "description": "The key annotation."
+            },
+            "kind": {
+              "const": "map_lit",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/BodyType",
+              "description": "The value annotation."
+            }
+          },
+          "required": [
+            "kind",
+            "key",
+            "value",
+            "entries"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Keeps the elements for which `fn` is true.",
+          "properties": {
+            "fn": {
+              "$ref": "#/$defs/Lambda",
+              "description": "The `Boolean` predicate."
+            },
+            "kind": {
+              "const": "filter",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/Node",
+              "description": "The list."
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "fn"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The first element for which `fn` is true, or nothing.",
+          "properties": {
+            "fn": {
+              "$ref": "#/$defs/Lambda",
+              "description": "The `Boolean` predicate."
+            },
+            "kind": {
+              "const": "find",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/Node",
+              "description": "The list."
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "fn"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Folds the list from `init`, left to right.",
+          "properties": {
+            "fn": {
+              "$ref": "#/$defs/ReduceLambda",
+              "description": "The step function."
+            },
+            "init": {
+              "$ref": "#/$defs/Node",
+              "description": "The initial accumulator."
+            },
+            "kind": {
+              "const": "reduce",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/Node",
+              "description": "The list."
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "init",
+            "fn"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Stable sort by a `Number` key (R-IR-07, D-59).",
+          "properties": {
+            "descending": {
+              "description": "Largest key first when true.",
+              "type": "boolean"
+            },
+            "key": {
+              "$ref": "#/$defs/Lambda",
+              "description": "The `Number` key."
+            },
+            "kind": {
+              "const": "sort_by",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/Node",
+              "description": "The list."
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "key",
+            "descending"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "True when `fn` is true for every element; true for an empty list (D-58).",
+          "properties": {
+            "fn": {
+              "$ref": "#/$defs/Lambda",
+              "description": "The `Boolean` predicate."
+            },
+            "kind": {
+              "const": "all",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/Node",
+              "description": "The list."
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "fn"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "True when `fn` is true for some element; false for an empty list (D-58).",
+          "properties": {
+            "fn": {
+              "$ref": "#/$defs/Lambda",
+              "description": "The `Boolean` predicate."
+            },
+            "kind": {
+              "const": "any",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/Node",
+              "description": "The list."
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "fn"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A call to a builtin of the goal's `builtins_version` (`language/14`).",
+          "properties": {
+            "args": {
+              "description": "Positional arguments.",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "builtin",
+              "type": "string"
+            },
+            "name": {
+              "description": "The builtin's name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One operation of `builtins_version`'s catalog (`language/14` §6), named by `op`, of a capability in the goal's\n`effects` (R-IR-28).",
+          "properties": {
+            "args": {
+              "description": "Positional arguments.",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "effect",
+              "type": "string"
+            },
+            "op": {
+              "description": "The operation name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "op",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Local functions that may call themselves and each other, then `body`; only at the body's root; each\n`params` is `[[name, type], …]` (R-IR-31).",
+          "properties": {
+            "body": {
+              "$ref": "#/$defs/Node",
+              "description": "The result."
+            },
+            "fns": {
+              "description": "One or more functions (D-195).",
+              "items": {
+                "$ref": "#/$defs/LocalFn"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "kind": {
+              "const": "letfn",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fns",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Calls a function of the `letfn` group, one argument per parameter (R-IR-32).",
+          "properties": {
+            "args": {
+              "description": "Positional arguments.",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "fn": {
+              "description": "The function.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "apply",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fn",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`decode_json`: the JSON in `text` read as `as`, or nothing (`language/14` R-BLT-13). Unknown object members are\nignored; the result is `T?`.",
+          "properties": {
+            "as": {
+              "$ref": "#/$defs/LiteralType",
+              "description": "What to decode: a body annotation type, not optional at the top level, already reachable (R-IR-01)."
+            },
+            "kind": {
+              "const": "decode",
+              "type": "string"
+            },
+            "text": {
+              "$ref": "#/$defs/Node",
+              "description": "The `Text` holding the JSON."
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "as"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A child goal call; valid only in `calls` (§4, D-5).",
+          "properties": {
+            "args": {
+              "description": "Positional arguments: inputs and earlier bindings only (R-IR-09), and in a `for` call its item.",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "description": "The binding name the result is stored under.",
+              "type": "string"
+            },
+            "for": {
+              "$ref": "#/$defs/ForEach",
+              "description": "For a `for` binding, the list it iterates and its item's name, always [`FOR_ITEM`] (R-IR-30): the child is called\nonce per item, and the binding is the list of its outputs. Omitted otherwise; `null` is not one of its spellings."
+            },
+            "goal": {
+              "description": "The child goal's name.",
+              "type": "string"
+            },
+            "goal_signature": {
+              "description": "The child's signature fingerprint (R-IR-09).",
+              "type": "string"
+            },
+            "kind": {
+              "const": "call",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "binding",
+            "goal",
+            "goal_signature",
+            "args"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "NumberDomain": {
+      "additionalProperties": false,
+      "description": "A Number domain: its bounds and `whole`, each absent when unconstrained.",
+      "properties": {
+        "base": {
+          "additionalProperties": false,
+          "description": "`{\"t\": \"Number\"}`.",
+          "properties": {
+            "t": {
+              "const": "Number"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        "lower": {
+          "$ref": "#/$defs/Bound",
+          "description": "The lower bound."
+        },
+        "upper": {
+          "$ref": "#/$defs/Bound",
+          "description": "The upper bound."
+        },
+        "whole": {
+          "$ref": "#/$defs/Whole",
+          "description": "Present only when the domain holds whole numbers."
+        }
+      },
+      "required": [
+        "base"
+      ],
+      "type": "object"
+    },
+    "RecordDomain": {
+      "additionalProperties": false,
+      "description": "A record domain: only its base, the domain's own underlying record in `types`.",
+      "properties": {
+        "base": {
+          "additionalProperties": false,
+          "description": "`{\"t\": \"Record\", \"name\": …}`.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "t": {
+              "const": "Record"
+            }
+          },
+          "required": [
+            "t",
+            "name"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "base"
+      ],
+      "type": "object"
+    },
+    "RecordType": {
+      "additionalProperties": false,
+      "description": "A record type: its fields `[name, type]` in declaration order (R-IR-01).",
+      "properties": {
+        "fields": {
+          "description": "Fields `[name, type]`, in declaration order.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/SignatureType"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "fields"
+      ],
+      "type": "object"
+    },
+    "ReduceLambda": {
+      "additionalProperties": false,
+      "description": "The `fn` of a `reduce` node (R-IR-04).",
+      "properties": {
+        "acc": {
+          "description": "The accumulator parameter.",
+          "type": "string"
+        },
+        "body": {
+          "$ref": "#/$defs/Node",
+          "description": "The body, giving the next accumulator."
+        },
+        "param": {
+          "description": "The element parameter.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "acc",
+        "param",
+        "body"
+      ],
+      "type": "object"
+    },
+    "SignatureType": {
+      "description": "A signature type: domains are allowed, but Map and Entry are excluded recursively (R-IR-33).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Exact decimal number.",
+          "properties": {
+            "t": {
+              "const": "Number",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Text.",
+          "properties": {
+            "t": {
+              "const": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`true` or `false`.",
+          "properties": {
+            "t": {
+              "const": "Boolean",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The type of `nothing`.",
+          "properties": {
+            "t": {
+              "const": "Nothing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`T?`: a value of `of`, or nothing.",
+          "properties": {
+            "of": {
+              "$ref": "#/$defs/SignatureType",
+              "description": "The present type; never itself optional, since `T??` is `T?` (§2.1)."
+            },
+            "t": {
+              "const": "Optional",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`List<T>`.",
+          "properties": {
+            "of": {
+              "$ref": "#/$defs/SignatureType",
+              "description": "The element type."
+            },
+            "t": {
+              "const": "List",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A named domain.",
+          "properties": {
+            "name": {
+              "description": "The domain type's name.",
+              "type": "string"
+            },
+            "t": {
+              "const": "Domain",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A record type named in the goal's `types`.",
+          "properties": {
+            "name": {
+              "description": "The record type's name.",
+              "type": "string"
+            },
+            "t": {
+              "const": "Record",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TextLengthDomain": {
+      "additionalProperties": false,
+      "description": "A Text domain with length bounds, or with a residual condition only.",
+      "properties": {
+        "base": {
+          "additionalProperties": false,
+          "description": "`{\"t\": \"Text\"}`.",
+          "properties": {
+            "t": {
+              "const": "Text"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        "length": {
+          "$ref": "#/$defs/Length",
+          "description": "The length bounds, absent when unconstrained."
+        }
+      },
+      "required": [
+        "base"
+      ],
+      "type": "object"
+    },
+    "TextSetDomain": {
+      "additionalProperties": false,
+      "description": "A closed Text set.",
+      "properties": {
+        "base": {
+          "additionalProperties": false,
+          "description": "`{\"t\": \"Text\"}`.",
+          "properties": {
+            "t": {
+              "const": "Text"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        "members": {
+          "description": "The members, in declaration order: nonempty and duplicate-free.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "base",
+        "members"
+      ],
+      "type": "object"
+    },
+    "UnaryOperator": {
+      "description": "The operator of a `unary` node (`compiler/21` §3).",
+      "oneOf": [
+        {
+          "const": "neg",
+          "description": "Numeric negation.",
+          "type": "string"
+        },
+        {
+          "const": "not",
+          "description": "Boolean negation.",
+          "type": "string"
+        },
+        {
+          "const": "is_empty",
+          "description": "True for nothing, an empty list or empty text (D-60).",
+          "type": "string"
+        }
+      ]
+    },
+    "Whole": {
+      "const": true,
+      "description": "`whole` is only ever `true` (R-IR-24).",
+      "type": "boolean"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One IR goal: the envelope of `compiler/21` §2.",
+  "properties": {
+    "body": {
+      "$ref": "#/$defs/Node",
+      "description": "The one expression computing the output (R-IR-03)."
+    },
+    "builtins_version": {
+      "description": "Version of the builtin catalog the `builtin` nodes are resolved against.",
+      "type": "string"
+    },
+    "calls": {
+      "description": "Child goal calls, in source order; compiler-produced only, omitted in synthesized IR (R-IR-02, R-IR-09).",
+      "items": {
+        "$ref": "#/$defs/CallNode"
+      },
+      "type": "array"
+    },
+    "domains": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Domain"
+      },
+      "description": "Every domain type reachable from the goal, by name, filled by the compiler only (R-IR-24).",
+      "type": "object"
+    },
+    "effects": {
+      "description": "The goal's declared capabilities, sorted in byte order (R-IR-27).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "goal": {
+      "description": "Name of the goal this IR implements.",
+      "type": "string"
+    },
+    "inputs": {
+      "description": "Goal inputs `[name, type]`, in declaration order.",
+      "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "#/$defs/SignatureType"
+          }
+        ],
+        "type": "array"
+      },
+      "type": "array"
+    },
+    "ir_version": {
+      "description": "IR version, `MAJOR.MINOR` (R-IR-22).",
+      "type": "string"
+    },
+    "output": {
+      "$ref": "#/$defs/SignatureType",
+      "description": "Declared output type."
+    },
+    "types": {
+      "additionalProperties": {
+        "$ref": "#/$defs/RecordType"
+      },
+      "description": "Every record type reachable from the goal, by name (R-IR-01).",
+      "type": "object"
+    }
+  },
+  "required": [
+    "ir_version",
+    "builtins_version",
+    "goal",
+    "effects",
+    "types",
+    "domains",
+    "inputs",
+    "output",
+    "body"
+  ],
+  "title": "Goal",
+  "type": "object"
+}

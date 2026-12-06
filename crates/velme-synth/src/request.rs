@@ -11,8 +11,8 @@ use velme_builtins::{BUILTINS_VERSION, CATALOG, Shape, limits as caps};
 use velme_check::{GoalChecks, lower_check};
 use velme_diagnostics::{Diagnostic, Span};
 use velme_ir::{
-    CheckScope, Domain, Fingerprint, IR_VERSION, Reachability, Type, declarations, encode_value, fetch_result_type,
-    goal_tables, ir_type, to_canonical_string,
+    CheckScope, Domain, Fingerprint, IR_VERSION, Reachability, SignatureType, Type, declarations, encode_value,
+    fetch_result_type, goal_tables, ir_type, signature_type, to_canonical_string,
 };
 use velme_sema::hir::{self, GoalId, GoalKind, Program, Type as HirType};
 
@@ -40,7 +40,8 @@ pub struct Param {
     /// Its name.
     pub name: String,
     /// Its type.
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "signature_type")]
+    #[schemars(with = "SignatureType")]
     pub ty: Type,
 }
 
@@ -53,6 +54,8 @@ pub struct Signature {
     /// Its parameters, in declaration order.
     pub params: Vec<Param>,
     /// Its output type.
+    #[serde(deserialize_with = "signature_type")]
+    #[schemars(with = "SignatureType")]
     pub output: Type,
 }
 
@@ -73,7 +76,8 @@ pub struct LocalBinding {
     /// The bound name.
     pub name: String,
     /// The binding's type, the child's output, or for a `for` binding the list of them.
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "signature_type")]
+    #[schemars(with = "SignatureType")]
     pub ty: Type,
     /// The child's signature.
     pub child: Signature,
@@ -574,6 +578,7 @@ pub fn builtins() -> Vec<BuiltinSig> {
             signatures: b
                 .signatures
                 .iter()
+                .filter(|s| s.in_ir)
                 .map(|s| {
                     let params: Vec<String> = s.params.iter().map(shape).collect();
                     let line = format!("({}) -> {}", params.join(", "), shape(&s.output));
@@ -615,6 +620,15 @@ pub(crate) fn shape(shape: &Shape) -> String {
         Shape::Boolean => "Boolean".to_owned(),
         Shape::T => "T".to_owned(),
         Shape::U => "U".to_owned(),
+        Shape::V => "V".to_owned(),
+        Shape::MapLambda(param, key, value) => format!(
+            "{{param: {}, key: {}, value: {}}}",
+            self::shape(param),
+            self::shape(key),
+            self::shape(value)
+        ),
+        Shape::Map(key, value) => format!("Map<{}, {}>", self::shape(key), self::shape(value)),
+        Shape::Entry(key, value) => format!("Entry<{}, {}>", self::shape(key), self::shape(value)),
         Shape::Record(name) => (*name).to_owned(),
         Shape::List(inner) => format!("List<{}>", self::shape(inner)),
         Shape::Optional(inner) => format!("{}?", self::shape(inner)),

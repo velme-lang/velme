@@ -1,7 +1,7 @@
 {
   "effects": [],
-  "ir_version": "0.3",
-  "builtins_version": "0.3",
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
   "goal": "ParseScores",
   "types": {"Scores": {"fields": [["names", {"t": "List", "of": {"t": "Text"}}], ["total", {"t": "Number"}]]}},
   "domains": {},

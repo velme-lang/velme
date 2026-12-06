@@ -222,6 +222,7 @@ impl<'ir> Evaluator<'ir> {
     fn value(&mut self, r: &mut Reader<'_>, ty: &'ir Type) -> Step<Value> {
         r.skip_space();
         match ty {
+            Type::Map { .. } | Type::Entry { .. } => Err(internal()),
             Type::Optional { of } => {
                 if r.keyword("null") {
                     self.started()?;

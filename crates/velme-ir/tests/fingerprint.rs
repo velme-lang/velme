@@ -139,8 +139,8 @@ fn canonical_json_is_jcs_like_not_jcs() {
 }
 
 /// The `contract_key` of one fixed goal, spelled out: the D-81 document is built by hand, so a change to a Rust
-/// type's serialization can't reach it. Changing this value invalidates every lock. Re-pinned for the 0.3 version
-/// bump (R-ART-27): `language_version` is part of the key document; and for AC-ART-21, whose budget document adds
+/// type's serialization can't reach it. Changing this value invalidates every lock. Re-pinned for the IR/builtins
+/// 0.4 bump (R-ART-27); and for AC-ART-21, whose budget document adds
 /// `max_run_fuel`, `max_run_output_bytes`, `max_recursion_depth` and `scratch_stack_bytes` (R-ART-23, D-182).
 #[test]
 fn contract_key_golden_value() {
@@ -149,11 +149,11 @@ fn contract_key_golden_value() {
     old_budget.goals[goal.0].budget.max_goal_calls = 128;
     assert_eq!(
         contract_key(&old_budget, goal).expect("old contract key").to_string(),
-        "b3:3250012a38da11bbd56608c112f2aaf1be05f9a7ee76d238eaa885e4d72d2b4e"
+        "b3:6e24b277a938c67af2cde2a47679651fbad7e80d501bb65cbd9d49cc286dd4b1"
     );
     assert_eq!(
         key(&program(SUMMARY), "CalculateScore").to_string(),
-        "b3:a564fb96ef98d9bd9ca5770705e7552c87c3546381c575681e0bf8ec29d06607"
+        "b3:86a9a229158605baf1ec9ceb8940d284d311af19c9a00e4f7d84953285f8de21"
     );
 }
 

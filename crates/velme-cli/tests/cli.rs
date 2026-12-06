@@ -255,7 +255,7 @@ fn ac_goal_17_checks_run_on_examples_and_fail_as_on_generated_inputs() {
     let b = serde_json::json!({"kind": "input", "name": "b"});
     let number = serde_json::json!({"t": "Number"});
     let ir = serde_json::json!({
-        "effects": [], "ir_version": "0.3", "builtins_version": "0.3", "goal": "Add", "types": {},
+        "effects": [], "ir_version": "0.4", "builtins_version": "0.4", "goal": "Add", "types": {},
         "domains": {}, "inputs": [["a", number], ["b", number]], "output": number,
         "body": {"kind": "binary", "op": "mul", "left": a, "right": b}
     });
@@ -320,7 +320,7 @@ fn test_runs_examples_before_generated_inputs(name: &str) -> Value {
     let input = serde_json::json!({"kind": "input", "name": "x"});
     let literal = |n: i64| serde_json::json!({"kind": "literal", "type": number, "value": n});
     let ir = serde_json::json!({
-        "effects": [], "ir_version": "0.3", "builtins_version": "0.3", "goal": "AddOne", "types": {},
+        "effects": [], "ir_version": "0.4", "builtins_version": "0.4", "goal": "AddOne", "types": {},
         "domains": {}, "inputs": [["x", number]], "output": number,
         "body": {"kind": "binary", "op": "add", "left": input, "right": literal(2)}
     });
@@ -402,7 +402,7 @@ fn ac_run_26_stopped_run_has_no_calls_in_the_envelope_and_names_the_limit() {
         ("Main", serde_json::json!([["xs", numbers()]]), numbers(), local("ys")),
     ] {
         let calls = velme_check::calls(&program, goal_id(&program, name)).expect("calls");
-        let ir = serde_json::json!({"effects": [], "ir_version": "0.3", "builtins_version": "0.3", "goal": name,
+        let ir = serde_json::json!({"effects": [], "ir_version": "0.4", "builtins_version": "0.4", "goal": name,
             "types": {}, "domains": {}, "inputs": inputs, "output": output, "calls": calls, "body": body});
         install(&dir, file, &program, &ir.to_string());
     }
@@ -442,6 +442,7 @@ fn ac_run_45_golden_traces_have_no_truncation_or_stop() {
                     .collect(),
             ),
             Type::Domain(_, base) => sample(program, base),
+            Type::Map(..) | Type::Entry(..) => panic!("body-only type in a signature"),
             Type::Error => panic!("checked type"),
         }
     }
@@ -1216,11 +1217,11 @@ fn ac_err_06_config_migration_help() {
     );
 }
 
-/// AC-REL-06: The `0.3.0-alpha.1` release (and its `0.3.x` patches) reports language/IR/builtins `0.3`, publishes the `language/spec/0.3/` mirror,
+/// AC-REL-06: The `0.3.x` release reports source language `0.3` and current IR/builtins versions, publishes the `language/spec/0.3/` mirror,
 /// explains the `0.2` header break and one lock invalidation in CHANGELOG, and re-blesses fixtures without a provider
 /// (R-REL-02, R-REL-14).
 #[test]
-fn ac_rel_06_version_and_json_report_0_3() {
+fn ac_rel_06_source_release_and_current_ir_versions_are_reported() {
     let dir = copy("add", "ac_rel_06");
     let version = velme(&dir, &["--version"]);
     assert_eq!(version.code, 0);
@@ -1233,7 +1234,8 @@ fn ac_rel_06_version_and_json_report_0_3() {
     let result = &envelope["results"][0];
     let manifest = &result["artifact"]["manifest"];
     assert_eq!(manifest["language_version"], "0.3");
-    assert_eq!(manifest["ir_version"], "0.3");
+    assert_eq!(manifest["ir_version"], "0.4");
+    assert_eq!(manifest["builtins_version"], "0.4");
     // The fixture lock records the compiler that built it; a 0.3.x patch never re-keys it (R-ART-04).
     assert!(
         manifest["compiler_version"]
@@ -1259,7 +1261,7 @@ fn effect_project(test: &str, capability: &str, grant: &str) -> PathBuf {
         serde_json::json!({})
     };
     let ir = serde_json::json!({
-        "ir_version":"0.3", "builtins_version":"0.3", "goal":"Effects", "effects":[capability],
+        "ir_version":"0.4", "builtins_version":"0.4", "goal":"Effects", "effects":[capability],
         "types":types, "domains":{}, "inputs":[], "output":{"t":"Text"},
         "body":{"kind":"literal", "type":{"t":"Text"}, "value":"done"}
     });
@@ -1272,7 +1274,7 @@ fn p4l_review_1_arch_f2_build_and_test_deny_effects() {
     let dir = effect_project("p4l_review_1", "clock", "[effects]\nclock = true\n");
     let source = "language: velme/0.3\n\ngoal Effects() -> Number:\n    effects clock\n    plan: \"Read time.\"\n";
     fs::write(dir.join("effects.velme"), source).expect("source");
-    let ir = serde_json::json!({"ir_version":"0.3", "builtins_version":"0.3", "goal":"Effects", "effects":["clock"], "types":{}, "domains":{}, "inputs":[], "output":{"t":"Number"}, "body":{"kind":"effect", "op":"now_ms", "args":[]}});
+    let ir = serde_json::json!({"ir_version":"0.4", "builtins_version":"0.4", "goal":"Effects", "effects":["clock"], "types":{}, "domains":{}, "inputs":[], "output":{"t":"Number"}, "body":{"kind":"effect", "op":"now_ms", "args":[]}});
     install(&dir, "effects.velme", &program(source), &ir.to_string());
     // Since P4o, build and test answer effect operations from stubs and generated draws (R-SYNTH-73), never the real
     // handler: a goal with no examples verifies on generated clock values even with the grant present.
@@ -1602,7 +1604,7 @@ fn the_real_clock_reads_the_time_since_the_epoch() {
     let dir = effect_project("effect_operation", "clock", "[effects]\nclock = true\n");
     let source = "language: velme/0.3\n\ngoal Now() -> Number:\n    effects clock\n    plan: \"Read the clock.\"\n";
     fs::write(dir.join("now.velme"), source).expect("source");
-    let ir = serde_json::json!({"ir_version":"0.3", "builtins_version":"0.3", "goal":"Now", "effects":["clock"],
+    let ir = serde_json::json!({"ir_version":"0.4", "builtins_version":"0.4", "goal":"Now", "effects":["clock"],
         "types":{}, "domains":{}, "inputs":[], "output":{"t":"Number"},
         "body":{"kind":"effect", "op":"now_ms", "args":[]}});
     install(&dir, "now.velme", &program(source), &ir.to_string());
@@ -1795,7 +1797,7 @@ fn local_effects(test: &str) -> PathBuf {
     ];
     let program = program(LOCAL_EFFECTS);
     for (goal, capability, types, inputs, output, body) in goals {
-        let ir = serde_json::json!({"ir_version": "0.3", "builtins_version": "0.3", "goal": goal,
+        let ir = serde_json::json!({"ir_version": "0.4", "builtins_version": "0.4", "goal": goal,
             "effects": [capability], "types": types, "domains": {}, "inputs": inputs, "output": output, "body": body});
         install(&dir, "effects.velme", &program, &ir.to_string());
     }
@@ -2025,7 +2027,7 @@ fn read_project(test: &str, record: &str) -> PathBuf {
     fs::create_dir_all(dir.join("data")).expect("data");
     fs::write(dir.join("data/a.txt"), "hello").expect("data file");
     let ir = serde_json::json!({
-        "ir_version":"0.3", "builtins_version":"0.3", "goal":"Effects", "effects":["read"],
+        "ir_version":"0.4", "builtins_version":"0.4", "goal":"Effects", "effects":["read"],
         "types":{}, "domains":{}, "inputs":[], "output":{"t":"Optional","of":{"t":"Text"}},
         "body":{"kind":"effect", "op":"read_text", "args":[{"kind":"literal","type":{"t":"Text"},"value":"data/a.txt"}]}
     });
@@ -2367,7 +2369,7 @@ fn ac_run_41_record_has_every_member_and_the_policy_decides_the_payload() {
         ] {
             assert!(record.get(member).is_some(), "{member}");
         }
-        assert_eq!(record["versions"]["ir_version"], "0.3");
+        assert_eq!(record["versions"]["ir_version"], "0.4");
         assert_eq!(record["effect_config"]["read"], serde_json::json!(["data"]));
         assert_eq!(record["record_policy"]["read"], policy);
         let event = &record["events"][0];
@@ -2821,7 +2823,7 @@ fn replay_fetch_full_digest_failures_and_offline_order() {
             format!("{config}[effects.record]\nfetch = \"full\"\n"),
         )
         .expect("config");
-        let ir = serde_json::json!({"ir_version":"0.3","builtins_version":"0.3","goal":"Effects","effects":["fetch"],"types":{"HttpHeader":{"fields":[["name",{"t":"Text"}],["value",{"t":"Text"}]]},"HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",{"t":"List","of":{"t":"Record","name":"HttpHeader"}}],["body",{"t":"Text"}]]}},"domains":{},"inputs":[],"output":if op == "fetch" { serde_json::json!({"t":"Record","name":"HttpResponse"}) } else { serde_json::json!({"t":"Optional","of":{"t":"Text"}}) },"body":{"kind":"effect","op":op,"args":[{"kind":"literal","type":{"t":"Text"},"value":url}]}});
+        let ir = serde_json::json!({"ir_version":"0.4","builtins_version":"0.4","goal":"Effects","effects":["fetch"],"types":{"HttpHeader":{"fields":[["name",{"t":"Text"}],["value",{"t":"Text"}]]},"HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",{"t":"List","of":{"t":"Record","name":"HttpHeader"}}],["body",{"t":"Text"}]]}},"domains":{},"inputs":[],"output":if op == "fetch" { serde_json::json!({"t":"Record","name":"HttpResponse"}) } else { serde_json::json!({"t":"Optional","of":{"t":"Text"}}) },"body":{"kind":"effect","op":op,"args":[{"kind":"literal","type":{"t":"Text"},"value":url}]}});
         install(&dir, "effects.velme", &program(&source), &ir.to_string());
         let server = replay_http(listener.try_clone().expect("listener"), "hello");
         let original = velme(

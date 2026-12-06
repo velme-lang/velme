@@ -36,6 +36,7 @@ impl Serialize for OrderedValue<'_> {
             Value::Text(text) => serializer.serialize_str(text),
             Value::Boolean(b) => serializer.serialize_bool(*b),
             Value::Nothing => serializer.serialize_none(),
+            Value::Map(_) | Value::Entry(_) => Err(S::Error::custom("body-only map values have no JSON mapping")),
             Value::List(items) => {
                 let mut seq = serializer.serialize_seq(Some(items.len()))?;
                 for item in items.iter() {
@@ -588,6 +589,20 @@ mod tests {
     use serde_json::json;
     use velme_builtins::Value;
     use velme_sema::hir::GoalKind;
+
+    #[test]
+    fn body_only_maps_and_entries_have_no_trace_json_mapping() {
+        let key = Value::text("k");
+        let value = Value::text("v");
+        let map = Value::map_of(vec![(key.clone(), value.clone())], false).expect("map");
+        let entry = Value::entry_of(key, value, false);
+        for value in [map, entry] {
+            for value in [value.clone(), Value::list(vec![value])] {
+                let error = serde_json::to_value(super::OrderedValue(&value)).expect_err("body-only value");
+                assert!(error.to_string().contains("body-only map values"));
+            }
+        }
+    }
 
     #[test]
     fn value_budget_cuts_the_first_overflow_and_all_later_slots() {

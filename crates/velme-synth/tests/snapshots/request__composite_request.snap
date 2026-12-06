@@ -17,7 +17,8 @@ expression: "pretty(&request(\"Summary\"))"
       "name": "length",
       "signatures": [
         "(List<T>) -> Number",
-        "(Text) -> Number"
+        "(Text) -> Number",
+        "(Map<T, U>) -> Number"
       ]
     },
     {
@@ -49,7 +50,33 @@ expression: "pretty(&request(\"Summary\"))"
     {
       "name": "contains",
       "signatures": [
-        "(List<T>, T) -> Boolean"
+        "(List<T>, T) -> Boolean",
+        "(Map<T, U>, T) -> Boolean"
+      ]
+    },
+    {
+      "name": "get",
+      "signatures": [
+        "(Map<T, U>, T) -> U?",
+        "(Map<T, U>, T, U) -> U"
+      ]
+    },
+    {
+      "name": "keys",
+      "signatures": [
+        "(Map<T, U>) -> List<T>"
+      ]
+    },
+    {
+      "name": "values",
+      "signatures": [
+        "(Map<T, U>) -> List<U>"
+      ]
+    },
+    {
+      "name": "entries",
+      "signatures": [
+        "(Map<T, U>) -> List<Entry<T, U>>"
       ]
     },
     {
@@ -143,6 +170,18 @@ expression: "pretty(&request(\"Summary\"))"
       ]
     },
     {
+      "name": "group_by",
+      "signatures": [
+        "(List<T>, (T) -> U) -> Map<U, List<T>> (write as a `group_by` node, not a builtin call)"
+      ]
+    },
+    {
+      "name": "to_map",
+      "signatures": [
+        "(List<T>, {param: T, key: U, value: V}) -> Map<U, V> (write as a `to_map` node, not a builtin call)"
+      ]
+    },
+    {
       "name": "map",
       "signatures": [
         "(List<T>, (T) -> U) -> List<U> (write as a `map` node, not a builtin call)"
@@ -185,7 +224,7 @@ expression: "pretty(&request(\"Summary\"))"
       ]
     }
   ],
-  "builtins_version": "0.3",
+  "builtins_version": "0.4",
   "checks": [
     {
       "ir": {
@@ -210,7 +249,7 @@ expression: "pretty(&request(\"Summary\"))"
   "domains": {},
   "examples": [],
   "goal": "Summary",
-  "ir_version": "0.3",
+  "ir_version": "0.4",
   "locals": [
     {
       "args": [

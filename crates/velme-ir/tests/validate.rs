@@ -11,11 +11,12 @@ use velme_builtins::limits::MAX_LIST_SIZE;
 use velme_diagnostics::render::{JsonDiagnostic, LineIndex, render_human};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::limits::{
-    MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_FN_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_NODES, MAX_TEXT_BYTES,
+    MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_FN_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_MAP_PAIRS, MAX_NODES,
+    MAX_TEXT_BYTES,
 };
 use velme_ir::{
     CallNode, CheckScope, Fingerprint, Goal, IR_VERSION, MAX_JSON_DEPTH, Node, Origin, Request, ValidIr, from_json_str,
-    signature, validate,
+    signature, validate, validate_detailed,
 };
 use velme_sema::hir::{GoalId, Program, Type as HirType};
 use velme_sema::{SourceFile, analyze};
@@ -521,10 +522,10 @@ fn ac_ir_09_newer_ir_version_names_both_versions() {
     let diag = invalid(
         &program,
         "FindBadge",
-        &edit(golden("find_badge"), "/ir_version", json!("0.4")),
+        &edit(golden("find_badge"), "/ir_version", json!("0.5")),
     );
     at(&diag, "/ir_version");
-    assert!(diag.message.contains("0.4") && diag.message.contains(IR_VERSION) && diag.message.contains("newer"));
+    assert!(diag.message.contains("0.5") && diag.message.contains(IR_VERSION) && diag.message.contains("newer"));
     let diag = invalid(
         &program,
         "FindBadge",
@@ -2024,4 +2025,187 @@ fn prelude_records_are_listed_in_the_ir_types_when_reached() {
     };
     accepts(&program, "Pick", &doc(&format!("{header}, {response}")));
     rejects(&program, "Pick", Origin::Complete, &doc(response), Code::IRInvalid);
+}
+
+#[test]
+fn ac_ir_30_map_and_entry_annotation_boundaries_are_recursive() {
+    let program = goals();
+    let base = golden("parse_scores");
+    for tag in ["Map", "Entry"] {
+        let annotation = json!({"t":"List", "of":{"t":"Optional", "of": {
+            "t":tag, "key":{"t":"Text"}, "value":{"t":"Number"}
+        }}});
+        for path in ["/output", "/inputs/0/1", "/types/Scores/fields/0/1", "/body/as"] {
+            let document = edit(base.clone(), path, annotation.clone());
+            rejects(
+                &program,
+                "ParseScores",
+                Origin::Complete,
+                &document,
+                Code::IRSchemaInvalid,
+            );
+        }
+        let literal = json!({"kind":"literal", "type": annotation, "value": []});
+        let document = edit(base.clone(), "/body", literal);
+        rejects(
+            &program,
+            "ParseScores",
+            Origin::Complete,
+            &document,
+            Code::IRSchemaInvalid,
+        );
+    }
+    let body: Node = from_json_str(r#"{"kind":"list","of":{"t":"Map","key":{"t":"Text"},"value":{"t":"Entry","key":{"t":"Number"},"value":{"t":"Text"}}},"items":[]}"#).expect("body annotations allow maps and entries");
+    assert!(matches!(body, Node::List { .. }));
+    let schema = velme_ir::schema();
+    for name in ["SignatureType", "LiteralType"] {
+        let text = schema["$defs"][name].to_string();
+        assert!(
+            !text.contains("\"Map\"") && !text.contains("\"Entry\""),
+            "{name}: {text}"
+        );
+        assert!(text.contains(name), "{name} must recurse through itself: {text}");
+    }
+    let body = schema["$defs"]["BodyType"].to_string();
+    assert!(body.contains("\"Map\"") && body.contains("\"Entry\""));
+}
+
+#[test]
+fn map_nodes_validate_shapes_keys_and_names() {
+    let program = goals();
+    let base = golden("parse_scores");
+    let literal = json!({"kind":"literal", "type":{"t":"Number"}, "value":1});
+    let map = json!({"kind":"map_lit", "key":{"t":"Number"}, "value":{"t":"Number"}, "entries":[[literal.clone(),literal.clone()]]});
+    let wrap = |node: Value| {
+        edit(
+            base.clone(),
+            "/body",
+            json!({"kind":"let", "bind":[["m",node]], "body":base["body"]}),
+        )
+    };
+    accepts(&program, "ParseScores", &wrap(map.clone()).to_string());
+    let mut bad = map.clone();
+    bad["key"] = json!({"t":"Boolean"});
+    bad["entries"][0][0] = json!({"kind":"literal", "type":{"t":"Boolean"}, "value":true});
+    rejects(&program, "ParseScores", Origin::Complete, &wrap(bad), Code::IRInvalid);
+    let mut empty = map.clone();
+    empty["entries"] = json!([]);
+    rejects(
+        &program,
+        "ParseScores",
+        Origin::Complete,
+        &wrap(empty),
+        Code::IRSchemaInvalid,
+    );
+    let mut many = map;
+    many["entries"] = Value::Array(vec![json!([literal.clone(), literal]); MAX_MAP_PAIRS + 1]);
+    rejects(&program, "ParseScores", Origin::Complete, &wrap(many), Code::IRInvalid);
+    let missing = json!({"kind":"to_map", "list":{"kind":"list", "of":{"t":"Number"}, "items":[]},
+        "fn":{"param":"x", "key":{"kind":"local","name":"x"}, "value":{"kind":"local","name":"missing"}}});
+    rejects(
+        &program,
+        "ParseScores",
+        Origin::Complete,
+        &wrap(missing),
+        Code::IRInvalid,
+    );
+}
+
+#[test]
+fn a1_map_lit_pair_limit_is_checked_at_stage_2() {
+    let program = goals();
+    let base = golden("parse_scores");
+    let literal = json!({"kind":"literal", "type":{"t":"Number"}, "value":1});
+    let pair = json!([literal.clone(), literal]);
+    let mut map = json!({"kind":"map_lit", "key":{"t":"Number"}, "value":{"t":"Number"},
+        "entries":vec![pair.clone(); MAX_MAP_PAIRS]});
+    let at_limit = edit(
+        base.clone(),
+        "/body",
+        json!({"kind":"let", "bind":[["m", map.clone()]], "body":base["body"]}),
+    );
+    accepts(&program, "ParseScores", &at_limit);
+
+    map["entries"].as_array_mut().expect("pairs").push(pair);
+    let over_limit = edit(base, "/body", map);
+    from_json_str::<Goal>(&over_limit).expect("the pair cap is not a schema limit");
+    let calls = compiler_calls(&program, "ParseScores");
+    let request = Request {
+        program: &program,
+        goal: goal_id(&program, "ParseScores"),
+        calls: &calls,
+        origin: Origin::Complete,
+    };
+    let findings = validate_detailed(&over_limit, &request).expect_err("too many pairs");
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    let finding = &findings[0];
+    assert_eq!(finding.diagnostic.code, Code::IRInvalid);
+    assert_eq!(finding.stage, "structure");
+    assert_eq!(finding.path, "/body/entries");
+    assert!(finding.diagnostic.message.contains(&MAX_MAP_PAIRS.to_string()));
+
+    let schema: Value =
+        serde_json::from_str(&read(&repo("crates/velme-ir/schema/ir-0.4.json"))).expect("committed schema");
+    let map_schema = schema["$defs"]["Node"]["oneOf"]
+        .as_array()
+        .expect("node alternatives")
+        .iter()
+        .find(|node| node["properties"]["kind"]["const"] == "map_lit")
+        .expect("map literal schema");
+    let entries = &map_schema["properties"]["entries"];
+    assert_eq!(entries["minItems"], json!(1));
+    assert!(entries.get("maxItems").is_none(), "{entries}");
+}
+
+#[test]
+fn map_equality_and_encoding_are_rejected() {
+    let program = goals();
+    let base = golden("parse_scores");
+    let map = json!({"kind":"map_lit", "key":{"t":"Text"}, "value":{"t":"Number"},
+        "entries":[[{"kind":"literal","type":{"t":"Text"},"value":"x"}, {"kind":"literal","type":{"t":"Number"},"value":1}]]});
+    let local = json!({"kind":"local","name":"m"});
+    let wrap = |test: Value| {
+        edit(
+            base.clone(),
+            "/body",
+            json!({"kind":"let", "bind":[["m",map], ["test",test]], "body":base["body"]}),
+        )
+    };
+    let equality = json!({"kind":"binary", "op":"eq", "left":local, "right":local});
+    let diag = rejects(
+        &program,
+        "ParseScores",
+        Origin::Complete,
+        &wrap(equality),
+        Code::IRInvalid,
+    );
+    assert!(diag.help.as_deref().unwrap_or_default().contains("m.keys()"));
+    let encode = json!({"kind":"builtin","name":"encode_json","args":[local]});
+    rejects(
+        &program,
+        "ParseScores",
+        Origin::Complete,
+        &wrap(encode),
+        Code::IRInvalid,
+    );
+}
+
+#[test]
+fn map_collection_nodes_bind_their_lambdas() {
+    let program = goals();
+    let base = golden("parse_scores");
+    let list = json!({"kind":"list", "of":{"t":"Number"}, "items":[]});
+    let x = json!({"kind":"local", "name":"x"});
+    let nodes = [
+        json!({"kind":"group_by", "list":list, "fn":{"param":"x", "body":x}}),
+        json!({"kind":"to_map", "list":list, "fn":{"param":"x", "key":x, "value":x}}),
+    ];
+    for node in nodes {
+        let doc = edit(
+            base.clone(),
+            "/body",
+            json!({"kind":"let", "bind":[["m",node]], "body":base["body"]}),
+        );
+        accepts(&program, "ParseScores", &doc.to_string());
+    }
 }

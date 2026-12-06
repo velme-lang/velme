@@ -387,6 +387,7 @@ fn encode_into(value: &Value, out: &mut Sink) -> Result<(), Full> {
             }
             out.push("]")
         }
+        Value::Map(_) | Value::Entry(_) => Err(Full),
         Value::Record(record) => {
             out.push("{")?;
             let mut members: Vec<&(String, Value)> = record.fields.iter().collect();

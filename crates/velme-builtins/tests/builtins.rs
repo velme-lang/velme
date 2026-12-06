@@ -129,7 +129,12 @@ fn every_value_builtin_has_a_function_and_no_primitive_does() {
             assert!(b.function.is_none() && b.in_checks && b.in_ir);
             continue;
         }
-        assert_eq!(b.function.is_some(), b.in_checks, "{}", b.name);
+        assert_eq!(b.in_checks, b.signatures.iter().any(|s| s.in_checks), "{}", b.name);
+        assert!(
+            b.function.is_some() || b.signatures.iter().all(|s| !s.in_checks),
+            "{}",
+            b.name
+        );
     }
 }
 
@@ -895,4 +900,177 @@ fn number_bits_layout_and_rejected_forms() {
         assert_eq!(Number::from_bits(lo, hi), Err(Error::Internal), "{why}");
     }
     assert_eq!(Error::Internal.code(), Code::InternalError);
+}
+
+fn dictionary(pairs: Vec<(Value, Value)>, optional: bool) -> Value {
+    Value::map_of(pairs, optional).expect("valid map")
+}
+
+#[test]
+fn ac_blt_33_map_readers_preserve_insertion_order() {
+    let map = dictionary(
+        vec![
+            (Value::text("b"), n("2")),
+            (Value::text("a"), n("1")),
+            (Value::text("b"), n("3")),
+        ],
+        false,
+    );
+    assert_eq!(
+        call("keys", std::slice::from_ref(&map)).expect("keys").value,
+        Value::list(vec![Value::text("b"), Value::text("a")])
+    );
+    assert_eq!(
+        call("values", std::slice::from_ref(&map)).expect("values").value,
+        nums(&["3", "1"])
+    );
+    assert_eq!(
+        call("entries", std::slice::from_ref(&map)).expect("entries").value,
+        Value::list(vec![
+            Value::entry_of(Value::text("b"), n("3"), false),
+            Value::entry_of(Value::text("a"), n("1"), false)
+        ])
+    );
+    assert_eq!(
+        call("length", std::slice::from_ref(&map)).expect("length").value,
+        n("2")
+    );
+    for (key, expected) in [("a", true), ("missing", false)] {
+        assert_eq!(
+            call("contains", &[map.clone(), Value::text(key)])
+                .expect("contains")
+                .value,
+            Value::Boolean(expected)
+        );
+    }
+    let empty = dictionary(vec![], false);
+    for name in ["keys", "values", "entries"] {
+        assert_eq!(
+            call(name, std::slice::from_ref(&empty)).expect("empty reader").value,
+            Value::list(vec![])
+        );
+    }
+    assert_eq!(
+        call("length", std::slice::from_ref(&empty)).expect("length").value,
+        n("0")
+    );
+    assert_eq!(
+        call("contains", &[empty, Value::text("a")]).expect("contains").value,
+        Value::Boolean(false)
+    );
+}
+
+#[test]
+fn ac_blt_34_get_distinguishes_absence_and_stored_nothing_with_eager_arguments() {
+    let map = dictionary(
+        vec![(Value::text("null"), Value::Nothing), (Value::text("value"), n("2"))],
+        true,
+    );
+    for (key, expected) in [("null", Value::Nothing), ("missing", Value::Nothing), ("value", n("2"))] {
+        assert_eq!(
+            call("get", &[map.clone(), Value::text(key)]).expect("get").value,
+            expected
+        );
+    }
+    for (key, expected) in [("null", Value::Nothing), ("missing", n("7")), ("value", n("2"))] {
+        assert_eq!(
+            call("get", &[map.clone(), Value::text(key), n("7")])
+                .expect("get")
+                .value,
+            expected
+        );
+    }
+    // Function::call takes evaluated values; argument computation fails even when get would find its key.
+    let eager = || -> Result<Output, Error> {
+        let default = call("split", &[Value::text("x"), Value::text("")])?.value;
+        call("get", &[map.clone(), Value::text("value"), default])
+    };
+    assert!(eager().is_err());
+}
+
+#[test]
+fn ac_blt_36_map_keys_use_decimal_and_scalar_text_equality() {
+    let map = dictionary(
+        vec![
+            (n("2.50"), n("1")),
+            (n("2.5"), n("2")),
+            (n("0"), n("3")),
+            (n("-0"), n("4")),
+        ],
+        false,
+    );
+    assert_eq!(
+        call("keys", std::slice::from_ref(&map)).expect("keys").value,
+        nums(&["2.5", "0"])
+    );
+    assert_eq!(call("get", &[map.clone(), n("2.500")]).expect("get").value, n("2"));
+    assert_eq!(call("get", &[map, n("0")]).expect("get").value, n("4"));
+    let map = dictionary(
+        vec![
+            (Value::text("é"), n("1")),
+            (Value::text("e\u{301}"), n("2")),
+            (Value::text("é"), n("3")),
+        ],
+        false,
+    );
+    assert_eq!(
+        call("length", std::slice::from_ref(&map)).expect("length").value,
+        n("2")
+    );
+    assert_eq!(
+        call("get", &[map.clone(), Value::text("é")]).expect("get").value,
+        n("3")
+    );
+    assert_eq!(call("get", &[map, Value::text("e\u{301}")]).expect("get").value, n("2"));
+}
+
+#[test]
+fn entry_equality_visits_key_before_value() {
+    let item = Value::entry_of(n("1"), Value::text("a"), false);
+    assert_eq!(equals(&item, &item, 4).expect("three pairs and text block").fuel, 4);
+    let different = Value::entry_of(n("2"), Value::text("a"), false);
+    assert_eq!(equals(&item, &different, 2).expect("key differs").fuel, 2);
+    assert_eq!(equals(&item, &item, 3), Err(Error::OutOfFuel));
+    assert_eq!(
+        equals(&item, &Value::Nothing, 1).expect("presence").value,
+        Value::Boolean(false)
+    );
+}
+
+#[test]
+fn map_reader_budgets_and_shared_get_results() {
+    let map = dictionary(vec![(Value::text("a"), Value::text("a".repeat(65).as_str()))], false);
+    // ceil(log2(2)) = 1; a one-byte key weighs 2. Lookups allocate no memory.
+    for function in [Function::Get, Function::Contains] {
+        assert_eq!(
+            function.call(&[map.clone(), Value::text("a")], 2, 0),
+            Err(Error::OutOfFuel)
+        );
+        let out = function
+            .call(&[map.clone(), Value::text("a")], 3, 0)
+            .expect("exact fuel, no memory");
+        assert_eq!((out.fuel, out.bytes), (3, 0));
+    }
+    for function in [Function::Keys, Function::Values, Function::Entries] {
+        let out = function
+            .call(std::slice::from_ref(&map), u64::MAX, u64::MAX)
+            .expect("reader");
+        assert_eq!(out.fuel, 2);
+        assert!(out.bytes > 0);
+        assert_eq!(
+            function.call(std::slice::from_ref(&map), 2, out.bytes - 1),
+            Err(Error::OutOfMemory)
+        );
+        assert_eq!(
+            function.call(std::slice::from_ref(&map), 1, out.bytes),
+            Err(Error::OutOfFuel)
+        );
+    }
+    let optional = dictionary(vec![(n("1"), Value::Nothing)], true);
+    assert_eq!(
+        call("values", &[optional]).expect("optional values").value,
+        Value::list_of(vec![Value::Nothing], true)
+    );
+    assert!(Value::map_of(vec![(Value::Boolean(true), n("1"))], false).is_err());
+    assert!(Value::map_of(vec![(n("1"), n("1")), (Value::text("x"), n("2"))], false).is_err());
 }

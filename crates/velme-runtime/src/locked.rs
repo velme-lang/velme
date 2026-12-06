@@ -57,15 +57,30 @@ pub fn load(program: &Program, goal: GoalId, file: &str, lock: &Lock, store: &St
         let causes = if manifest.goal != target.name
             || (manifest.signature == computed_signature && manifest.contract_key == computed_contract)
         {
-            mismatches(manifest, entry, &target.effects)
+            let mut causes = versions(manifest, program);
+            causes.extend(mismatches(manifest, entry, &target.effects));
+            causes
         } else {
             let causes = changes(program, goal, target, &artifact).ok_or(EntryError::Internal)?;
             if causes.is_empty() { vec![Cause::Source] } else { causes }
         };
         return Err(EntryError::Stale(causes));
     }
-    let Artifact { manifest, ir } = store.get(entry.artifact).map_err(EntryError::Load)?;
-    let mismatches = mismatches(&manifest, entry, &target.effects);
+    let Artifact { manifest, ir } = store.get(entry.artifact).map_err(|error| {
+        let causes = store
+            .manifest(entry.artifact)
+            .ok()
+            .filter(|manifest| manifest.goal == target.name)
+            .map(|manifest| versions(&manifest, program))
+            .unwrap_or_default();
+        if causes.is_empty() {
+            EntryError::Load(error)
+        } else {
+            EntryError::Stale(causes)
+        }
+    })?;
+    let mut mismatches = versions(&manifest, program);
+    mismatches.extend(self::mismatches(&manifest, entry, &target.effects));
     if !mismatches.is_empty() {
         return Err(EntryError::Stale(mismatches));
     }

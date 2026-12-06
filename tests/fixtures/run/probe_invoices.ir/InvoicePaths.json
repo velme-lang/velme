@@ -2,8 +2,8 @@
   "effects": [
     "read"
   ],
-  "ir_version": "0.3",
-  "builtins_version": "0.3",
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
   "goal": "InvoicePaths",
   "types": {},
   "domains": {},

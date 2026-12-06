@@ -6,40 +6,40 @@ language = "0.3"
 file          = "price_alert.velme"
 name          = "Alert"
 signature     = "b3:c4c9b5fd51587055530aebfc2ffda8044e371e37f5cf7467c19a2275b99d55fc"
-contract_key  = "b3:96725fadd468eb45ac3ee7e8e2e8a051d81abffddbe39471e764cb67a8832465"
-artifact      = "b3:0c5f8e843719623cbd499fc89360d09934109e19d1b55c26de102c87119b7941"
+contract_key  = "b3:aeed7e186e664c228eb284b91b9e3e62a0b812a4b62f414a2db4bb8d1b737c87"
+artifact      = "b3:801f8560bf0325e30eb1b45e5ba15ffd33c9431a9b8cefd186aa1cb632c64ee8"
 
 [[goal]]
 file          = "price_alert.velme"
 name          = "AlertFile"
 signature     = "b3:5a2a32f370f510e34f32da9629da31e6492fc182eb3fab5de5e0f30b0eb065bb"
-contract_key  = "b3:d6eb17dde5155448f748fa207052519f3ac7de59b786b6825a3e9be584070c43"
-artifact      = "b3:59d807cadc7c408f113b67f4f75a272922979e33f488b05294549c6840034136"
+contract_key  = "b3:0fec9464a53a12ff1e59ab67c9b988b3ec7fefb9978bbd62dd5edabc5e132f1d"
+artifact      = "b3:48ad777dcd857abdfbde9be7b8366d55be8bf7a507d0a52ac3a1dae7b18309c4"
 
 [[goal]]
 file          = "price_alert.velme"
 name          = "Calm"
 signature     = "b3:9322e49ed54fa28da7cd7f25a89eb1d6841697b737ee9c91fbf5e6b08e0cb905"
-contract_key  = "b3:fe2c42b1491a154f37ed96ddd26a715c50c62d053d241181b0facbec8e25e43e"
-artifact      = "b3:8f7d1b294144cc7dd1c05b96704bb64ef79ac40d428dbbc4862477470b7574f4"
+contract_key  = "b3:3f089a78a04f8015b4d42c3ae77b601eccd1440cd5bbd0832a9e8b509367ac5f"
+artifact      = "b3:4a84444d69baeef506e248ffdaf3cef963519c9adb8601a220ddc3772e1d6e45"
 
 [[goal]]
 file          = "price_alert.velme"
 name          = "FetchQuote"
 signature     = "b3:5a9c7369a573c04b984a8f713f70bc4cc08313e5b94d155d6e2c0f01ad6d8c90"
-contract_key  = "b3:f806877e956f30e360d13e89400967b10a55e9c1342117a781a7c57aa55c22b4"
-artifact      = "b3:68f5c0dc90d452416601f342c9fdb1f54eda3e17c5665891564b1630a1840bf6"
+contract_key  = "b3:e49bb676eecabf12be7bcdae53dc82943d357eb375c003f2021ff739c30ebe58"
+artifact      = "b3:9513696ba571a2681bace03c5d1e0f469426649e7cb4374fc43a55e486462a9d"
 
 [[goal]]
 file          = "price_alert.velme"
 name          = "RateAlert"
 signature     = "b3:573e3912b90c655e4dd48b0a80cd6c954be8d04ad3185be1d81b558beedf6ec5"
-contract_key  = "b3:a209789e863e84c54a8ce3d2c1e7d2dabca0bb6dbc49667ba7661b2348444914"
-artifact      = "b3:94b138413396c348295c992164eaa0f2dfe77cd4bdf0128a7bf7f1a05d68ed57"
+contract_key  = "b3:9666f902d26364c4a1fdb68b72829464324f8f5e4b053d81c52567f17d5a174e"
+artifact      = "b3:1893146e6a73f250262ad0cc042bfbf8027d92656daf9547ef0e7a1b1c062fda"
 
 [[goal]]
 file          = "price_alert.velme"
 name          = "Unavailable"
 signature     = "b3:31e1b600b36ce3fb52594d5a5450b2580e94a8fe0cb28555cf0a2fb8f175d811"
-contract_key  = "b3:4d335120b56dbbee6d547f77d1028237cb5c2ba106504ac437b1d2a689fa0a46"
-artifact      = "b3:05449d2777b29640999f0bfdbb04e4f35d8e93c478fddd94f6bed483e91395b5"
+contract_key  = "b3:2d917e25e63a772a1f2cab222433a196eab88dafdf29ce571a070e6506403411"
+artifact      = "b3:236a94c9409fd16e78c744aaff52fb69e7f410cf12b9b2aa2a80decb82051f94"

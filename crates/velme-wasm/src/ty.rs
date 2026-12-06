@@ -127,6 +127,9 @@ impl Types {
     /// `ty` with its record names resolved.
     pub(crate) fn resolve(&self, ty: &Type) -> Result<Ty, EmitError> {
         Ok(match ty {
+            Type::Map { .. } | Type::Entry { .. } => {
+                return Err(EmitError::Declined("maps are not supported by this backend yet"));
+            }
             Type::Number {} => Ty::Number,
             Type::Text {} => Ty::Text,
             Type::Boolean {} => Ty::Boolean,
@@ -448,6 +451,9 @@ impl<'a> Typer<'a> {
                     Function::Header => Ty::Text.optional(),
                     Function::ToNumber => Ty::Number.optional(),
                     Function::Range => Ty::List(Box::new(Ty::Number)),
+                    Function::Get | Function::Keys | Function::Values | Function::Entries => {
+                        return Err(EmitError::Declined("maps are not supported by this backend yet"));
+                    }
                     Function::Split => Ty::List(Box::new(Ty::Text)),
                 }
             }
@@ -491,6 +497,9 @@ impl<'a> Typer<'a> {
                     })?,
                     _ => return Err(untyped()),
                 }
+            }
+            Node::GroupBy { .. } | Node::ToMap { .. } | Node::MapLit { .. } => {
+                return Err(EmitError::Declined("maps are not supported by this backend yet"));
             }
             Node::Call(_) => return Err(untyped()),
         })

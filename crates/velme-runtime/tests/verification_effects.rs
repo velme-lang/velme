@@ -106,7 +106,7 @@ fn ac_goal_35_missing_clock_and_unused_stub() {
     // Install a valid artifact directly, so `test` reports VL0505 itself.
     let p = program(source);
     velme_test_support::install(dir.path(), "given.velme", &p,
-        &json!({"ir_version":"0.3", "builtins_version":"0.3", "goal":"Stamp", "effects":["clock"], "types":{}, "domains":{}, "inputs":[], "output":{"t":"Number"}, "body":effect("now_ms",vec![])}).to_string());
+        &json!({"ir_version":"0.4", "builtins_version":"0.4", "goal":"Stamp", "effects":["clock"], "types":{}, "domains":{}, "inputs":[], "output":{"t":"Number"}, "body":effect("now_ms",vec![])}).to_string());
     let errors = test_at(dir.path(), source, "Stamp", &options()).expect_err("missing stub");
     assert_eq!(errors[0].code, Code::EffectNotGiven);
     insta::assert_snapshot!(

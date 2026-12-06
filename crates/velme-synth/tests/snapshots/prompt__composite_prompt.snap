@@ -3,8 +3,8 @@ source: crates/velme-synth/tests/prompt.rs
 expression: "composite.replace(&prompt_version(), \"<prompt_version>\")"
 ---
 Velme prompt <prompt_version>
-IR version: 0.3
-Builtins version: 0.3
+IR version: 0.4
+Builtins version: 0.4
 
 You write the implementation of one goal for Velme, a tool that turns plain-language plans into programs.
 Give only the reply: no prose around it.
@@ -32,13 +32,16 @@ The IR expression node kinds, and the question object:
 - local {name}: A call binding, `let` name, lambda parameter or function parameter in scope.
 - record {fields, type}: A record value with exactly the declared fields.
 - list {items, of}: A list value; each item is assignable to `of`.
-- field {field, of}: Reads `field` of a (non-optional) record.
+- field {field, of}: Reads `field` of a (non-optional) record, or `key`/`value` of an Entry.
 - binary {left, op, right}: A binary operator; `and`/`or` short-circuit.
 - unary {arg, op}: A unary operator.
 - let {bind, body}: Sequential bindings `[name, expression]`, each visible to later ones and to `body`; no shadowing.
 - if {cond, else, then}: An expression conditional (R-IR-06).
 - unwrap_or {default, of}: The present value of an optional `of`, else `default` (R-IR-05).
 - map {fn, list}: Applies `fn` to every element.
+- group_by {fn, list}: Groups elements by a computed key.
+- to_map {fn, list}: Builds a map from a key and value computed for each element.
+- map_lit {entries, key, value}: An ordered map constructed from one or more pairs.
 - filter {fn, list}: Keeps the elements for which `fn` is true.
 - find {fn, list}: The first element for which `fn` is true, or nothing.
 - reduce {fn, init, list}: Folds the list from `init`, left to right.
@@ -62,12 +65,16 @@ Worked example, for a made-up goal that is not yours (a goal's inputs are read w
 {"body":{"args":[{"fn":{"body":{"field":"stock","kind":"field","of":{"kind":"local","name":"i"}},"param":"i"},"kind":"map","list":{"kind":"input","name":"items"}}],"kind":"builtin","name":"sum"}}
 
 Allowed builtins:
-- length: (List<T>) -> Number | (Text) -> Number
+- length: (List<T>) -> Number | (Text) -> Number | (Map<T, U>) -> Number
 - is_empty: (T?) -> Boolean | (List<T>) -> Boolean | (Text) -> Boolean
 - maximum: (List<Number>) -> Number?
 - minimum: (List<Number>) -> Number?
 - sum: (List<Number>) -> Number
-- contains: (List<T>, T) -> Boolean
+- contains: (List<T>, T) -> Boolean | (Map<T, U>, T) -> Boolean
+- get: (Map<T, U>, T) -> U? | (Map<T, U>, T, U) -> U
+- keys: (Map<T, U>) -> List<T>
+- values: (Map<T, U>) -> List<U>
+- entries: (Map<T, U>) -> List<Entry<T, U>>
 - abs: (Number) -> Number
 - floor: (Number) -> Number
 - ceil: (Number) -> Number
@@ -83,6 +90,8 @@ Allowed builtins:
 - split: (Text, Text) -> List<Text>
 - to_number: (Text) -> Number?
 - header: (HttpResponse, Text) -> Text?
+- group_by: (List<T>, (T) -> U) -> Map<U, List<T>> (write as a `group_by` node, not a builtin call)
+- to_map: (List<T>, {param: T, key: U, value: V}) -> Map<U, V> (write as a `to_map` node, not a builtin call)
 - map: (List<T>, (T) -> U) -> List<U> (write as a `map` node, not a builtin call)
 - filter: (List<T>, (T) -> Boolean) -> List<T> (write as a `filter` node, not a builtin call)
 - find: (List<T>, (T) -> Boolean) -> T? (write as a `find` node, not a builtin call)

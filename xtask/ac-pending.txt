@@ -14,18 +14,9 @@
 
 # P4q2: replay (R-CLI-33, R-CLI-34, VL0904, AC-RUN-42); P4q1 built the events and the record.
 
-# P6m1
-# AC-IR-29 amended: update the existing test for IR 0.4.
-AC-ART-25 P6m1
-AC-TYP-34 P6m1
-AC-BLT-33 P6m1
-AC-BLT-34 P6m1
-AC-BLT-35 P6m1
-AC-BLT-36 P6m1
-AC-IR-30 P6m1
-AC-IR-31 P6m1
-AC-IR-32 P6m1
-AC-IR-33 P6m1
+
+# Date/Duration (velme/0.4 header)
+AC-TYP-34 Date/Duration
 
 # P6m2
 AC-RUN-46 P6m2

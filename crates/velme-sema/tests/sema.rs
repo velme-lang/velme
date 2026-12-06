@@ -1340,3 +1340,32 @@ fn p4_gate_f5_the_effect_help_names_a_condition_rather_than_a_check() {
         .collect();
     insta::assert_snapshot!("p4_gate_f5_effect_help_by_place", helps.join("\n"));
 }
+
+#[test]
+fn ac_blt_35_overload_flags_keep_list_and_text_checks_callable() {
+    use velme_builtins::{Builtin, Shape};
+    for name in ["length", "contains"] {
+        let builtin = Builtin::find(name).expect("mixed builtin");
+        assert!(builtin.in_checks && builtin.in_ir);
+        assert!(builtin.signatures.iter().any(|s| s.in_checks));
+        let maps: Vec<_> = builtin
+            .signatures
+            .iter()
+            .filter(|s| matches!(s.params.first(), Some(Shape::Map(..))))
+            .collect();
+        assert_eq!(maps.len(), 1);
+        assert!(maps.iter().all(|s| s.in_ir && !s.in_checks));
+    }
+    for name in ["get", "keys", "values", "entries", "group_by", "to_map"] {
+        let builtin = Builtin::find(name).expect("IR-only builtin");
+        assert!(builtin.in_ir && !builtin.in_checks);
+        assert!(builtin.signatures.iter().all(|s| s.in_ir && !s.in_checks));
+        let text = format!(
+            "language: velme/0.3\n\ngoal G(xs: List<Number>) -> Number:\n    plan: \"x\"\n    check:\n        - {name}(xs) == 1\n"
+        );
+        assert!(!codes(&text).is_empty(), "{name} must not be callable in a check");
+    }
+    program(
+        "language: velme/0.3\n\ngoal G(xs: List<Number>, t: Text) -> Number:\n    plan: \"x\"\n    check:\n        - length(xs) >= 0\n        - length(t) >= 0\n        - contains(xs, 1) or not contains(xs, 1)\n",
+    );
+}
