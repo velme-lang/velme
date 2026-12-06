@@ -1,0 +1,10 @@
+{
+  "id": "customer_totals",
+  "title": "Customer order totals",
+  "probe": "examples/probe/customer_totals",
+  "source": "customer_totals.velme",
+  "goal": "CustomerTotals",
+  "args": {},
+  "entry": "run",
+  "compare": "tree"
+}

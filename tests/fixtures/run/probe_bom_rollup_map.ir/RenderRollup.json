@@ -1,0 +1,224 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "RenderRollup",
+  "types": {
+    "Assembly": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "cost",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "count",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "assemblies",
+      {
+        "t": "List",
+        "of": {
+          "t": "Record",
+          "name": "Assembly"
+        }
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "record",
+    "type": "OutputFile",
+    "fields": {
+      "path": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "out/rollup.txt"
+      },
+      "text": {
+        "kind": "reduce",
+        "list": {
+          "kind": "input",
+          "name": "assemblies"
+        },
+        "init": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        },
+        "fn": {
+          "acc": "acc",
+          "param": "a",
+          "body": {
+            "kind": "builtin",
+            "name": "concat",
+            "args": [
+              {
+                "kind": "local",
+                "name": "acc"
+              },
+              {
+                "kind": "builtin",
+                "name": "concat",
+                "args": [
+                  {
+                    "kind": "builtin",
+                    "name": "concat",
+                    "args": [
+                      {
+                        "kind": "builtin",
+                        "name": "concat",
+                        "args": [
+                          {
+                            "kind": "builtin",
+                            "name": "concat",
+                            "args": [
+                              {
+                                "kind": "builtin",
+                                "name": "concat",
+                                "args": [
+                                  {
+                                    "kind": "builtin",
+                                    "name": "concat",
+                                    "args": [
+                                      {
+                                        "kind": "builtin",
+                                        "name": "concat",
+                                        "args": [
+                                          {
+                                            "kind": "field",
+                                            "of": {
+                                              "kind": "local",
+                                              "name": "a"
+                                            },
+                                            "field": "id"
+                                          },
+                                          {
+                                            "kind": "literal",
+                                            "type": {
+                                              "t": "Text"
+                                            },
+                                            "value": " "
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "kind": "field",
+                                        "of": {
+                                          "kind": "local",
+                                          "name": "a"
+                                        },
+                                        "field": "name"
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "kind": "literal",
+                                    "type": {
+                                      "t": "Text"
+                                    },
+                                    "value": ": cost "
+                                  }
+                                ]
+                              },
+                              {
+                                "kind": "builtin",
+                                "name": "to_text",
+                                "args": [
+                                  {
+                                    "kind": "field",
+                                    "of": {
+                                      "kind": "local",
+                                      "name": "a"
+                                    },
+                                    "field": "cost"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "kind": "literal",
+                            "type": {
+                              "t": "Text"
+                            },
+                            "value": ", parts "
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "builtin",
+                        "name": "to_text",
+                        "args": [
+                          {
+                            "kind": "field",
+                            "of": {
+                              "kind": "local",
+                              "name": "a"
+                            },
+                            "field": "count"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Text"
+                    },
+                    "value": "\n"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

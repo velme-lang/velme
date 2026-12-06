@@ -71,7 +71,9 @@ def trial(args, descriptor, k):
     inputs = cases(name)
     meta = metadata(name, "velme", args.model, k)
     keep = p1.trial_dir(args.out, name, "velme", args.model, k) / "build"
-    keep.mkdir(parents=True, exist_ok=True)
+    if keep.exists():
+        shutil.rmtree(keep)
+    keep.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix="p5-velme-") as tmp:
         root = Path(tmp)
         project = root / "project"
@@ -113,6 +115,8 @@ def trial(args, descriptor, k):
         for source in (project / "velme.lock", project / ".velme/synth-log.jsonl"):
             if source.exists():
                 shutil.copyfile(source, keep / source.name)
+        if (project / ".velme/artifacts").is_dir():
+            shutil.copytree(project / ".velme/artifacts", keep / ".velme/artifacts", dirs_exist_ok=True)
         if args.record and (project / "tests/fixtures/synth").is_dir():
             shutil.copytree(project / "tests/fixtures/synth", keep / "fixtures")
         # Cases receive artifacts, without synthesis logs or provider credentials.

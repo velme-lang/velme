@@ -90,6 +90,89 @@ fn bom_rollup_real_run_writes_the_expected_files() {
     assert!(run("bom_rollup", "BomRollup", &[]) == expected("bom_rollup"));
 }
 
+#[test]
+fn bom_rollup_map_real_run_writes_the_expected_files() {
+    assert!(run("bom_rollup_map", "BomRollup", &[]) == expected("bom_rollup_map"));
+}
+
+#[test]
+fn customer_totals_real_run_writes_the_expected_files() {
+    assert!(run("customer_totals", "CustomerTotals", &[]) == expected("customer_totals"));
+}
+
+/// Committed locks suffice on both builds with no replay replies available; then the real runs match fixtures.
+#[test]
+fn ac_qa_09_committed_map_locks_build_without_provider_calls_and_run() {
+    for (name, goal) in [("bom_rollup_map", "BomRollup"), ("customer_totals", "CustomerTotals")] {
+        let dir = scratch(name, &format!("{name}-locked-twice"));
+        let before = (
+            fs::read(dir.join("velme.lock")).expect("lock"),
+            tree(&dir.join(".velme")),
+        );
+        for _ in 0..2 {
+            let out = velme_command(env!("CARGO_BIN_EXE_velme"), env!("CARGO_TARGET_TMPDIR"))
+                .args(["build", &format!("{name}.velme"), "--provider", "replay"])
+                .current_dir(&dir)
+                .env_remove("VELME_API_KEY")
+                .env_remove("ANTHROPIC_API_KEY")
+                .output()
+                .expect("build");
+            assert!(
+                out.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(String::from_utf8_lossy(&out.stdout).contains("0 provider calls"));
+            assert!(!String::from_utf8_lossy(&out.stderr).contains("Nothing is sent"));
+            assert_eq!(
+                (
+                    fs::read(dir.join("velme.lock")).expect("lock"),
+                    tree(&dir.join(".velme"))
+                ),
+                before
+            );
+        }
+        let out = velme_command(env!("CARGO_BIN_EXE_velme"), env!("CARGO_TARGET_TMPDIR"))
+            .args([
+                "run",
+                &format!("{name}.velme"),
+                "--goal",
+                goal,
+                "--allow-effects",
+                "--locked",
+            ])
+            .current_dir(&dir)
+            .output()
+            .expect("run");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(tree(&dir.join("out")), expected(name));
+    }
+}
+
+#[test]
+fn customer_totals_missing_input_writes_empty_output() {
+    let dir = scratch("customer_totals", "customer-totals-missing");
+    fs::remove_file(dir.join("data/orders.csv")).expect("remove input");
+    let out = velme_command(env!("CARGO_BIN_EXE_velme"), env!("CARGO_TARGET_TMPDIR"))
+        .args([
+            "run",
+            "customer_totals.velme",
+            "--goal",
+            "CustomerTotals",
+            "--allow-effects",
+            "--locked",
+        ])
+        .current_dir(&dir)
+        .output()
+        .expect("run");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        tree(&dir.join("out")),
+        BTreeMap::from([("totals.txt".into(), Vec::new())])
+    );
+}
+
 /// A chain of 120 parts is a tree 120 levels deep, and the report walks it from every assembly with a `filter` over all the
 /// parts at every step: the goal runs out of its fuel (`VL0601`). The probe's recorded limit, with the 100-level cap.
 #[test]
@@ -262,4 +345,27 @@ fn price_alert_reports_an_unusable_answer() {
             "{tag}"
         );
     }
+}
+
+#[test]
+fn customer_totals_accepts_decimal_domain_boundary_at_the_row_cap() {
+    let dir = scratch("customer_totals", "customer-totals-domain-boundary");
+    fs::write(dir.join("data/orders.csv"), "1,Ada,999999999.999999\n".repeat(1000)).expect("write boundary input");
+    let out = velme_command(env!("CARGO_BIN_EXE_velme"), env!("CARGO_TARGET_TMPDIR"))
+        .args([
+            "run",
+            "customer_totals.velme",
+            "--goal",
+            "CustomerTotals",
+            "--allow-effects",
+            "--locked",
+        ])
+        .current_dir(&dir)
+        .output()
+        .expect("run");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        fs::read_to_string(dir.join("out/totals.txt")).expect("output"),
+        "Ada: 1000 orders, total 999999999999.999\n"
+    );
 }

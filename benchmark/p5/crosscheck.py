@@ -7,6 +7,7 @@ from harness import HERE, NAMES, cases, module
 from score import regular_result
 
 READINGS = {
+    "customer_totals": "Skip malformed literal CSV rows; exact decimal sums, first accepted appearance order, repeated order ids count.",
     "expenses": "Missing or unparseable amount counts as 0; zero money has no minus sign.",
     "invoices": "An empty invoices folder succeeds with three zero counts; fractional days is outside the promised whole-number input domain and is never generated.",
     "price_alert": "Only status 200 with all three correctly typed members is usable; connection failure is an error; decimals use shortest plain form.",

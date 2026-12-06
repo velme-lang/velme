@@ -1,0 +1,78 @@
+{
+  "effects": [
+    "read",
+    "write"
+  ],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "CustomerTotals",
+  "types": {
+    "Order": {
+      "fields": [
+        [
+          "column",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "order_id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "customer",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "valid",
+          {
+            "t": "Boolean"
+          }
+        ]
+      ]
+    },
+    "CustomerTotal": {
+      "fields": [
+        [
+          "customer",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "orders",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "total",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "local",
+    "name": "result"
+  },
+  "calls": []
+}

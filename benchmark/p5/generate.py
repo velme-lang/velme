@@ -8,10 +8,10 @@ from decimal import Decimal
 from harness import HERE, NAMES, module, p1
 
 HEADERS = dict(expenses="date,description,category,amount\n", gradebook="id,name,quiz,homework,exam\n",
-               renewals="id,service,renews,price\n")
-INPUTS = dict(expenses="data/bank.csv", gradebook="data/scores.csv", renewals="data/subscriptions.csv")
+               renewals="id,service,renews,price\n", customer_totals="order_id,customer,amount\n")
+INPUTS = dict(expenses="data/bank.csv", gradebook="data/scores.csv", renewals="data/subscriptions.csv", customer_totals="data/orders.csv")
 OUTPUTS = dict(expenses="summary", invoices="summary", price_alert="alert", bom_rollup="rollup",
-               gradebook="ranking", renewals="reminders")
+               gradebook="ranking", renewals="reminders", customer_totals="totals")
 
 
 def invoice(amount=1, days=30, **extra):
@@ -123,6 +123,28 @@ def candidate(name, i, rng, boundary):
         if boundary and i % 10 == 7:
             rows = [f"s{j},Student {j},{v},{v},{v}\n" for j, v in enumerate(("100", "80", "80", "60"))]
         files[INPUTS[name]] = HEADERS[name] + "\n" + "".join(rows)
+    elif name == "customer_totals":
+        if boundary:
+            mode = i % 10
+            count = 200 if mode == 9 else 1 if mode == 2 else 12
+            rows = []
+            for j in range(count):
+                customer = f"Customer {j}" if mode in (3, 9) else f"Customer {j % 3}" if mode == 4 else "Ada"
+                amount = ["0", "-0.00", "0.10", "-2.25", "1.001"][j % 5]
+                rows.append(f"{j},{customer},{amount}\n")
+            if mode == 5:
+                rows = ["bad\n", "1,,2\n", ",Ada,2\n", "1,Ada,nope\n", "1,Ada,1,extra\n", "1,Bob,2\n"]
+            if mode == 6:
+                rows = [f"{j},Ada,{a}\n" for j, a in enumerate(("+1", "1e2", " 2", "2 ", ".5", "1.", "NaN", "--1", "0.01"))]
+            if mode == 7:
+                rows = ["same,Zoe,1.20\n", "same,Ada,-1\n", "same,Zoe,-1.20\n", "same,Ada,0.10\n"]
+            if mode == 8:
+                rows = ["1,λ,0.01\n", "2, A ,2\n", "3,λ,0.09\n"]
+            files[INPUTS[name]] = "" if mode == 0 else HEADERS[name] + "".join(rows)
+        else:
+            rows = [f"{j},Customer {rng.randrange(1, 20)},{Decimal(rng.randrange(-9999, 9999))/100}\n"
+                    for j in range(rng.randrange(1, 201))]
+            files[INPUTS[name]] = HEADERS[name] + "".join(rows)
     elif name == "renewals":
         today = date.fromisoformat(["2026-02-20", "2024-02-28", "2024-02-29", "2026-12-31", "2000-02-28", "2100-02-28"][i % 6])
         args["today"] = today.isoformat()

@@ -1,6 +1,7 @@
 """P5 step 2b: offline filesystem harness regressions (no live provider)."""
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -198,7 +199,7 @@ def test_p5_2b_velme_trial_build_is_fresh_and_failed_build_has_all_rows(tmp_path
     inputs = [dict(id=str(i), files={"out/old.txt": "old"}, args={}, http=None) for i in range(2)]
     descriptor = dict(program("expenses"), probe=str(probe))
     args = SimpleNamespace(velme=Path("/fake/velme"), timeout=2, build_timeout=2, model="offline", out=tmp_path / "runs",
-                           probe_lock=False, jobs=1, no_prompt_cache=False, reply_format=None)
+                           probe_lock=False, jobs=1, no_prompt_cache=False, reply_format=None, record=False)
     monkeypatch.setattr(velmerunner, "cases", lambda _: inputs)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     invoked = []
@@ -224,10 +225,27 @@ def test_p5_2b_velme_trial_build_is_fresh_and_failed_build_has_all_rows(tmp_path
     monkeypatch.setattr(velmerunner.subprocess, "run", fake_run)
     rows, meta = velmerunner.trial(args, descriptor, 1)
     assert meta["build_ok"] is build_ok
+    retained = args.out / "expenses/velme/offline/trial-1/build/.velme/artifacts/body.json"
+    assert retained.exists() is build_ok
+    if build_ok:
+        assert retained.read_text() == "artifact"
     assert len(rows) == 2
     assert invoked == (["build", "run", "run"] if build_ok else ["build"])
     expected = dict(outcome="ok", files={"out/old.txt": "new"}) if build_ok else None
     assert all(row["output"] == expected for row in rows)
+    # Repeating a trial into the same output directory replaces the retained store safely.
+    repeated_rows, repeated_meta = velmerunner.trial(args, descriptor, 1)
+    assert repeated_rows == rows
+    assert repeated_meta["build_ok"] is build_ok
+    if build_ok:
+        assert retained.read_text() == "artifact"
+        # Finding 4: a failed rebuild must discard the previous successful lock and store.
+        build_ok = False
+        failed_rows, failed_meta = velmerunner.trial(args, descriptor, 1)
+        assert not failed_meta["build_ok"]
+        assert all(row["output"] is None for row in failed_rows)
+        assert not retained.exists()
+        assert not (retained.parents[2] / "velme.lock").exists()
 
 
 def test_p5_2b_reference_empty_invoice_creates_output_parent():
@@ -384,3 +402,90 @@ def test_p5_gate_f2_fixture_204_has_no_body_or_content_length():
             if status == 204:
                 assert response.getheader("Content-Length") is None and response.read() == b""
             conn.close()
+
+
+def test_p6m5_fuel_diagnostics_count_cases_once_and_ignore_unstructured_mentions(tmp_path):
+    expected = cases("customer_totals", "expected.jsonl")
+    rows = [dict(id=r["id"], output={k: r[k] for k in ("outcome", "files")}, error=None) for r in expected]
+    rows[0]["diagnostic"] = json.dumps(dict(results=[dict(diagnostics=[dict(code="VL0601"), dict(code="VL0601")])])) + "\nbackend note"
+    rows[1]["diagnostics"] = [dict(code="VL0601")]
+    rows[2]["diagnostic"] = json.dumps(dict(message="VL0601 was mentioned, not raised"))
+    rows[3]["diagnostic"] = "invalid JSON VL0601"
+    meta = dict(program="customer_totals", arm="velme", model="probe-lock", trial=1, build_ok=True)
+    p1.write_trial(tmp_path, rows, meta)
+    assert scorer.score_trial(tmp_path)["vl0601"] == 2
+
+
+def test_p6m5_map_share_counts_lock_selected_bodies_and_reports_per_trial_and_group(tmp_path):
+    root = tmp_path / "runs"
+    trial = root / "customer_totals/velme/probe-lock/trial-1"
+    build = trial / "build"
+    store = build / ".velme/artifacts"
+    store.mkdir(parents=True)
+    bodies = [dict(kind="group_by", list={}),
+              dict(kind="letfn", fns=[dict(body=dict(kind="builtin", name="get"))]),
+              dict(kind="builtin", name="keys")]
+    lock = ""
+    for i, body in enumerate(bodies):
+        lock += f'[[goal]]\nname = "Goal{i}"\nartifact = "b3:fixture{i}"\n'
+        (store / f"b3-fixture{i}.json").write_text(json.dumps(dict(ir=dict(body=body))))
+    (build / "velme.lock").write_text(lock)
+    (store / "stale.json").write_text(json.dumps(dict(ir=dict(body=dict(kind="group_by")))))
+    expected = cases("customer_totals", "expected.jsonl")
+    rows = [dict(id=r["id"], output={k: r[k] for k in ("outcome", "files")}, error=None) for r in expected]
+    rows[0]["diagnostic"] = json.dumps(dict(diagnostics=[dict(code="VL0601")]))
+    meta = dict(program="customer_totals", arm="velme", model="probe-lock", trial=1, build_ok=True)
+    p1.write_trial(trial, rows, meta)
+    scored = scorer.score_trial(trial)
+    assert (scored["map_goals"], scored["goals"]) == (2, 3)
+    text, records = scorer.report([root])
+    assert records[0]["vl0601"] == 1
+    assert "VL0601 | group_by/get share" in text
+    assert "customer_totals / probe-lock / velme" in text
+    assert "| 1 | 2/3 |" in text
+    assert scorer.map_share(tmp_path / "missing") == (None, None)
+    # Finding 1: P5 trials retained a lock without its artifact store.
+    shutil.rmtree(store)
+    text, records = scorer.report([root])
+    assert records[0]["passed"] == 100
+    assert records[0]["vl0601"] == 1
+    assert records[0]["cost_usd"] == 0
+    assert records[0]["goals"] is None
+    assert "| 1 | n/a |" in text
+
+
+@pytest.mark.parametrize("source, expected", [
+    (None, ""), ("", ""), ("order_id,customer,amount\n", ""),
+    ("a,Zoe,0.10\nb,Ada,2\na,Zoe,-0.10\n", "Zoe: 2 orders, total 0\nAda: 1 orders, total 2\n"),
+    ("bad\n,Ada,1\nx,,2\nx,Ada,nope\nx,Ada,2,extra\nx,Bob,0.25\n", "Bob: 1 orders, total 0.25\n"),
+    ("a,Ada,+1\nb,Ada,1e2\nc,Ada, 1\nd,Ada,.5\ne,Ada,1.\nf,Ada,-0.01\n", "Ada: 1 orders, total -0.01\n"),
+])
+def test_p6m5_customer_totals_requirements_examples(source, expected):
+    oracle = module(HERE / "customer_totals/oracle.py", "customer_requirements_oracle")
+    reference = module(HERE / "customer_totals/reference.py", "customer_requirements_reference")
+    files = {"out/unrelated.txt": "keep"}
+    if source is not None:
+        files["data/orders.csv"] = source
+    case = dict(files=files, args={}, http=None)
+    result = dict(outcome="ok", files={"out/totals.txt": expected, "out/unrelated.txt": "keep"})
+    assert oracle.decide(case) == result
+    assert scorer.regular_result(reference.decide(case)) == result
+
+
+@pytest.mark.parametrize("amount", ["0.0000000000000000000000000001", "1000000000", "-1.0000001"])
+def test_p6m5_customer_amount_outside_promised_domain_is_unspecified(amount):
+    oracle = module(HERE / "customer_totals/oracle.py", "customer_domain_oracle")
+    with pytest.raises(oracle.Unspecified):
+        oracle.decide(dict(files={"data/orders.csv": f"1,Ada,{amount}\n"}))
+
+
+def test_p6m5_customer_domain_boundary_and_row_cap():
+    oracle = module(HERE / "customer_totals/oracle.py", "customer_row_oracle")
+    source = "1,Ada,999999999.999999\n" * 1000
+    result = oracle.decide(dict(files={"data/orders.csv": source}))
+    assert result["files"]["out/totals.txt"] == "Ada: 1000 orders, total 999999999999.999\n"
+    with pytest.raises(oracle.Unspecified):
+        oracle.decide(dict(files={"data/orders.csv": source + "bad\n"}))
+    assert oracle.decide(dict(files={"data/orders.csv": "1,Ada,1.0000001x\n"}))["files"]["out/totals.txt"] == ""
+    for case in cases("customer_totals"):
+        oracle.decide(case)

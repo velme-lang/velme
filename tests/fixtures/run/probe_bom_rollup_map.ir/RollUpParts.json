@@ -1,0 +1,627 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "RollUpParts",
+  "types": {
+    "Assembly": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "cost",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "count",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "Part": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "parent",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "unit_cost",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "quantity",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "parts",
+      {
+        "t": "List",
+        "of": {
+          "t": "Record",
+          "name": "Part"
+        }
+      }
+    ]
+  ],
+  "output": {
+    "t": "List",
+    "of": {
+      "t": "Record",
+      "name": "Assembly"
+    }
+  },
+  "body": {
+    "kind": "letfn",
+    "fns": [
+      {
+        "name": "unit_total",
+        "params": [
+          [
+            "p",
+            {
+              "t": "Record",
+              "name": "Part"
+            }
+          ],
+          [
+            "depth",
+            {
+              "t": "Number"
+            }
+          ],
+          [
+            "children",
+            {
+              "t": "Map",
+              "key": {
+                "t": "Text"
+              },
+              "value": {
+                "t": "List",
+                "of": {
+                  "t": "Record",
+                  "name": "Part"
+                }
+              }
+            }
+          ]
+        ],
+        "output": {
+          "t": "Number"
+        },
+        "body": {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "op": "ge",
+            "left": {
+              "kind": "local",
+              "name": "depth"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 100
+            }
+          },
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 0
+          },
+          "else": {
+            "kind": "let",
+            "bind": [
+              [
+                "ch",
+                {
+                  "kind": "filter",
+                  "list": {
+                    "kind": "builtin",
+                    "name": "get",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "children"
+                      },
+                      {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "p"
+                        },
+                        "field": "id"
+                      },
+                      {
+                        "kind": "list",
+                        "of": {
+                          "t": "Record",
+                          "name": "Part"
+                        },
+                        "items": []
+                      }
+                    ]
+                  },
+                  "fn": {
+                    "param": "k",
+                    "body": {
+                      "kind": "binary",
+                      "op": "ne",
+                      "left": {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "k"
+                        },
+                        "field": "id"
+                      },
+                      "right": {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "p"
+                        },
+                        "field": "id"
+                      }
+                    }
+                  }
+                }
+              ]
+            ],
+            "body": {
+              "kind": "binary",
+              "op": "add",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "p"
+                },
+                "field": "unit_cost"
+              },
+              "right": {
+                "kind": "reduce",
+                "list": {
+                  "kind": "local",
+                  "name": "ch"
+                },
+                "init": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 0
+                },
+                "fn": {
+                  "acc": "a",
+                  "param": "x",
+                  "body": {
+                    "kind": "binary",
+                    "op": "add",
+                    "left": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "right": {
+                      "kind": "binary",
+                      "op": "mul",
+                      "left": {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "x"
+                        },
+                        "field": "quantity"
+                      },
+                      "right": {
+                        "kind": "apply",
+                        "fn": "unit_total",
+                        "args": [
+                          {
+                            "kind": "local",
+                            "name": "x"
+                          },
+                          {
+                            "kind": "binary",
+                            "op": "add",
+                            "left": {
+                              "kind": "local",
+                              "name": "depth"
+                            },
+                            "right": {
+                              "kind": "literal",
+                              "type": {
+                                "t": "Number"
+                              },
+                              "value": 1
+                            }
+                          },
+                          {
+                            "kind": "local",
+                            "name": "children"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "leaf_count",
+        "params": [
+          [
+            "p",
+            {
+              "t": "Record",
+              "name": "Part"
+            }
+          ],
+          [
+            "depth",
+            {
+              "t": "Number"
+            }
+          ],
+          [
+            "children",
+            {
+              "t": "Map",
+              "key": {
+                "t": "Text"
+              },
+              "value": {
+                "t": "List",
+                "of": {
+                  "t": "Record",
+                  "name": "Part"
+                }
+              }
+            }
+          ]
+        ],
+        "output": {
+          "t": "Number"
+        },
+        "body": {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "op": "ge",
+            "left": {
+              "kind": "local",
+              "name": "depth"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 100
+            }
+          },
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 1
+          },
+          "else": {
+            "kind": "let",
+            "bind": [
+              [
+                "ch",
+                {
+                  "kind": "filter",
+                  "list": {
+                    "kind": "builtin",
+                    "name": "get",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "children"
+                      },
+                      {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "p"
+                        },
+                        "field": "id"
+                      },
+                      {
+                        "kind": "list",
+                        "of": {
+                          "t": "Record",
+                          "name": "Part"
+                        },
+                        "items": []
+                      }
+                    ]
+                  },
+                  "fn": {
+                    "param": "k",
+                    "body": {
+                      "kind": "binary",
+                      "op": "ne",
+                      "left": {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "k"
+                        },
+                        "field": "id"
+                      },
+                      "right": {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "p"
+                        },
+                        "field": "id"
+                      }
+                    }
+                  }
+                }
+              ]
+            ],
+            "body": {
+              "kind": "if",
+              "cond": {
+                "kind": "unary",
+                "op": "is_empty",
+                "arg": {
+                  "kind": "local",
+                  "name": "ch"
+                }
+              },
+              "then": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              },
+              "else": {
+                "kind": "reduce",
+                "list": {
+                  "kind": "local",
+                  "name": "ch"
+                },
+                "init": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 0
+                },
+                "fn": {
+                  "acc": "a",
+                  "param": "x",
+                  "body": {
+                    "kind": "binary",
+                    "op": "add",
+                    "left": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "right": {
+                      "kind": "binary",
+                      "op": "mul",
+                      "left": {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "x"
+                        },
+                        "field": "quantity"
+                      },
+                      "right": {
+                        "kind": "apply",
+                        "fn": "leaf_count",
+                        "args": [
+                          {
+                            "kind": "local",
+                            "name": "x"
+                          },
+                          {
+                            "kind": "binary",
+                            "op": "add",
+                            "left": {
+                              "kind": "local",
+                              "name": "depth"
+                            },
+                            "right": {
+                              "kind": "literal",
+                              "type": {
+                                "t": "Number"
+                              },
+                              "value": 1
+                            }
+                          },
+                          {
+                            "kind": "local",
+                            "name": "children"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ],
+    "body": {
+      "kind": "let",
+      "bind": [
+        [
+          "children",
+          {
+            "kind": "group_by",
+            "list": {
+              "kind": "input",
+              "name": "parts"
+            },
+            "fn": {
+              "param": "part",
+              "body": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "part"
+                },
+                "field": "parent"
+              }
+            }
+          }
+        ]
+      ],
+      "body": {
+        "kind": "map",
+        "list": {
+          "kind": "filter",
+          "list": {
+            "kind": "input",
+            "name": "parts"
+          },
+          "fn": {
+            "param": "p",
+            "body": {
+              "kind": "builtin",
+              "name": "contains",
+              "args": [
+                {
+                  "kind": "local",
+                  "name": "children"
+                },
+                {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "p"
+                  },
+                  "field": "id"
+                }
+              ]
+            }
+          }
+        },
+        "fn": {
+          "param": "p",
+          "body": {
+            "kind": "record",
+            "type": "Assembly",
+            "fields": {
+              "id": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "p"
+                },
+                "field": "id"
+              },
+              "name": {
+                "kind": "field",
+                "of": {
+                  "kind": "local",
+                  "name": "p"
+                },
+                "field": "name"
+              },
+              "cost": {
+                "kind": "apply",
+                "fn": "unit_total",
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "p"
+                  },
+                  {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 0
+                  },
+                  {
+                    "kind": "local",
+                    "name": "children"
+                  }
+                ]
+              },
+              "count": {
+                "kind": "apply",
+                "fn": "leaf_count",
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "p"
+                  },
+                  {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 0
+                  },
+                  {
+                    "kind": "local",
+                    "name": "children"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

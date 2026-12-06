@@ -1,0 +1,7 @@
+order_id,customer,amount
+1,Ada,1.25
+2,Bob,3
+3,Ada,-0.25
+bad
+4,Bob,0.50
+5,Ignored,nope

@@ -1,0 +1,419 @@
+{
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "ReadOrders",
+  "types": {
+    "Order": {
+      "fields": [
+        [
+          "column",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "order_id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "customer",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "valid",
+          {
+            "t": "Boolean"
+          }
+        ]
+      ]
+    },
+    "CustomerTotal": {
+      "fields": [
+        [
+          "customer",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "orders",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "total",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [],
+  "output": {
+    "t": "List",
+    "of": {
+      "t": "Record",
+      "name": "Order"
+    }
+  },
+  "effects": [
+    "read"
+  ],
+  "body": {
+    "kind": "map",
+    "list": {
+      "kind": "filter",
+      "list": {
+        "kind": "builtin",
+        "name": "split",
+        "args": [
+          {
+            "kind": "unwrap_or",
+            "of": {
+              "kind": "effect",
+              "op": "read_text",
+              "args": [
+                {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": "data/orders.csv"
+                }
+              ]
+            },
+            "default": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": ""
+            }
+          },
+          {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "\n"
+          }
+        ]
+      },
+      "fn": {
+        "param": "line",
+        "body": {
+          "kind": "binary",
+          "op": "and",
+          "left": {
+            "kind": "binary",
+            "op": "ne",
+            "left": {
+              "kind": "local",
+              "name": "line"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": ""
+            }
+          },
+          "right": {
+            "kind": "binary",
+            "op": "ne",
+            "left": {
+              "kind": "local",
+              "name": "line"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "order_id,customer,amount"
+            }
+          }
+        }
+      }
+    },
+    "fn": {
+      "param": "line",
+      "body": {
+        "kind": "reduce",
+        "list": {
+          "kind": "builtin",
+          "name": "split",
+          "args": [
+            {
+              "kind": "local",
+              "name": "line"
+            },
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": ","
+            }
+          ]
+        },
+        "init": {
+          "kind": "record",
+          "type": "Order",
+          "fields": {
+            "column": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            },
+            "order_id": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": ""
+            },
+            "customer": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": ""
+            },
+            "amount": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            },
+            "valid": {
+              "kind": "literal",
+              "type": {
+                "t": "Boolean"
+              },
+              "value": false
+            }
+          }
+        },
+        "fn": {
+          "acc": "a",
+          "param": "x",
+          "body": {
+            "kind": "record",
+            "type": "Order",
+            "fields": {
+              "column": {
+                "kind": "binary",
+                "op": "add",
+                "left": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "a"
+                  },
+                  "field": "column"
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 1
+                }
+              },
+              "order_id": {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "eq",
+                  "left": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "column"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 0
+                  }
+                },
+                "then": {
+                  "kind": "local",
+                  "name": "x"
+                },
+                "else": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "a"
+                  },
+                  "field": "order_id"
+                }
+              },
+              "customer": {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "eq",
+                  "left": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "column"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 1
+                  }
+                },
+                "then": {
+                  "kind": "local",
+                  "name": "x"
+                },
+                "else": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "a"
+                  },
+                  "field": "customer"
+                }
+              },
+              "amount": {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "eq",
+                  "left": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "column"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 2
+                  }
+                },
+                "then": {
+                  "kind": "unwrap_or",
+                  "of": {
+                    "kind": "builtin",
+                    "name": "to_number",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "x"
+                      }
+                    ]
+                  },
+                  "default": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 0
+                  }
+                },
+                "else": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "a"
+                  },
+                  "field": "amount"
+                }
+              },
+              "valid": {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "eq",
+                  "left": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "a"
+                    },
+                    "field": "column"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 2
+                  }
+                },
+                "then": {
+                  "kind": "binary",
+                  "op": "ne",
+                  "left": {
+                    "kind": "builtin",
+                    "name": "to_number",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "x"
+                      }
+                    ]
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Optional",
+                      "of": {
+                        "t": "Number"
+                      }
+                    },
+                    "value": null
+                  }
+                },
+                "else": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "a"
+                  },
+                  "field": "valid"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

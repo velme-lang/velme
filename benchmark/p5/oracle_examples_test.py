@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 
-NAMES = ("expenses", "invoices", "price_alert", "bom_rollup", "gradebook", "renewals")
+NAMES = ("expenses", "invoices", "price_alert", "bom_rollup", "gradebook", "renewals", "customer_totals")
 MODULES = {}
 for name in NAMES:
     spec = importlib.util.spec_from_file_location(

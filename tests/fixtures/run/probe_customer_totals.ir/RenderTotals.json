@@ -1,0 +1,209 @@
+{
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "RenderTotals",
+  "types": {
+    "Order": {
+      "fields": [
+        [
+          "column",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "order_id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "customer",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "valid",
+          {
+            "t": "Boolean"
+          }
+        ]
+      ]
+    },
+    "CustomerTotal": {
+      "fields": [
+        [
+          "customer",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "orders",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "total",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "totals",
+      {
+        "t": "List",
+        "of": {
+          "t": "Record",
+          "name": "CustomerTotal"
+        }
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "effects": [],
+  "body": {
+    "kind": "record",
+    "type": "OutputFile",
+    "fields": {
+      "path": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "out/totals.txt"
+      },
+      "text": {
+        "kind": "reduce",
+        "list": {
+          "kind": "input",
+          "name": "totals"
+        },
+        "init": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        },
+        "fn": {
+          "acc": "a",
+          "param": "x",
+          "body": {
+            "kind": "builtin",
+            "name": "concat",
+            "args": [
+              {
+                "kind": "builtin",
+                "name": "concat",
+                "args": [
+                  {
+                    "kind": "builtin",
+                    "name": "concat",
+                    "args": [
+                      {
+                        "kind": "builtin",
+                        "name": "concat",
+                        "args": [
+                          {
+                            "kind": "builtin",
+                            "name": "concat",
+                            "args": [
+                              {
+                                "kind": "builtin",
+                                "name": "concat",
+                                "args": [
+                                  {
+                                    "kind": "local",
+                                    "name": "a"
+                                  },
+                                  {
+                                    "kind": "field",
+                                    "of": {
+                                      "kind": "local",
+                                      "name": "x"
+                                    },
+                                    "field": "customer"
+                                  }
+                                ]
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": ": "
+                              }
+                            ]
+                          },
+                          {
+                            "kind": "builtin",
+                            "name": "to_text",
+                            "args": [
+                              {
+                                "kind": "field",
+                                "of": {
+                                  "kind": "local",
+                                  "name": "x"
+                                },
+                                "field": "orders"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": " orders, total "
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "builtin",
+                    "name": "to_text",
+                    "args": [
+                      {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "x"
+                        },
+                        "field": "total"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "\n"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
