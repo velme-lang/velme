@@ -6,6 +6,10 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+## [0.3.1-alpha.1] - 2026-12-06
+
+Patch release: synthesis prompt quality (D-208–D-212). Language, IR, builtins and notation grammar unchanged; invalidates locks: no.
+
 - Retry hints: notation-9 `next` without `if`, notation-1 literal `\n` bodies (D-211, appended to the generic hint when the rejected character does not start `\n`), `NAME :` in a call by callee (record, function or built-in hint; D-210); a body with no real line break that notation rejects for any reason and holds literal `\n` in a `#` comment is rejected as notation-1 at that `\` with the literal-`\n` hint (accepted bodies stay accepted); synthesis recipe `recipe-6`; invalidates locks: no.
 
 - anthropic default request timeout 360 s (was 180 s; D-212); transport-only; invalidates locks: no.

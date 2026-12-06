@@ -142,7 +142,7 @@ Full MVP list and exclusions: `delivery/50`.
 | Decision | Choice | Ref |
 |---|---|---|
 | LLM output boundary | typed Velme IR 0.3 (JSON, or reply notation lowered to IR); compiler-owned domains and `effects`, body annotations use bases | INV-1, `compiler/21`, D-152, D-158, D-163, D-173 |
-| Language version | only `velme/0.3`; no header means 0.3; IR `0.3`, builtins `0.3`, notation grammar `2`; CLI release `0.3.0-alpha.1` | D-160, D-185, `delivery/52` |
+| Language version | only `velme/0.3`; no header means 0.3; IR `0.3`, builtins `0.3`, notation grammar `2`; CLI release `0.3.1-alpha.1` | D-160, D-185, `delivery/52` |
 | Input domains | full HIR predicates, recursive runtime membership and deterministic domain generation/probe | D-151, D-162–164, `language/11`, `compiler/22`, `runtime/30` |
 | Implementation language | Rust (stable toolchain pinned) | `compiler/20` |
 | Parser | Chumsky + hand-written indentation-aware lexer; Tree-sitter later, sharing the golden corpus | D-25 |

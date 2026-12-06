@@ -1818,7 +1818,7 @@ mod tests {
 
     #[test]
     fn version_line_is_snapshotted() {
-        insta::assert_snapshot!(version_line(), @"velme 0.3.0-alpha.1");
+        insta::assert_snapshot!(version_line(), @"velme 0.3.1-alpha.1");
     }
 
     #[test]
