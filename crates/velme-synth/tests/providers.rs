@@ -382,8 +382,9 @@ fn replay_llm_notation_recording_rejects_other_grammar() {
         );
         recorded.input_version = "legacy-opaque-recipe".to_owned();
         write(&dir, "replay.json", &recorded);
-        let replayed = block_on(Replay::new(&dir).identify()).expect("unmarked recordings use grammar 2");
-        assert_eq!(replayed.input_version, recorded.input_version);
+        let error = block_on(Replay::new(&dir).identify()).expect_err("unmarked recordings use grammar 2");
+        assert!(matches!(error, ProviderError::Unavailable(ref text)
+            if text.ends_with("re-record the fixture with VELME_SYNTH_RECORD=1")));
         // Compatible recordings retain their identity; changed retry requests still require re-recording.
         recorded.input_version = format!(
             "old-prompt+old-envelope+reply_format=notation@{}",

@@ -1,0 +1,50 @@
+{
+  "goal": "N",
+  "body": {
+    "kind": "builtin",
+    "name": "get",
+    "args": [
+      {
+        "kind": "map_lit",
+        "key": {
+          "t": "Number"
+        },
+        "value": {
+          "t": "Number"
+        },
+        "entries": [
+          [
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            },
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 2
+            }
+          ]
+        ]
+      },
+      {
+        "kind": "literal",
+        "type": {
+          "t": "Number"
+        },
+        "value": 1
+      },
+      {
+        "kind": "literal",
+        "type": {
+          "t": "Number"
+        },
+        "value": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,135 @@
+{
+  "goal": "N",
+  "body": {
+    "kind": "builtin",
+    "name": "length",
+    "args": [
+      {
+        "kind": "map",
+        "list": {
+          "kind": "filter",
+          "list": {
+            "kind": "builtin",
+            "name": "entries",
+            "args": [
+              {
+                "kind": "map_lit",
+                "key": {
+                  "t": "Number"
+                },
+                "value": {
+                  "t": "Number"
+                },
+                "entries": [
+                  [
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 1
+                    },
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 2
+                    }
+                  ]
+                ]
+              }
+            ]
+          },
+          "fn": {
+            "param": "__v0",
+            "body": {
+              "kind": "let",
+              "bind": [
+                [
+                  "a",
+                  {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "__v0"
+                    },
+                    "field": "key"
+                  }
+                ],
+                [
+                  "b",
+                  {
+                    "kind": "field",
+                    "of": {
+                      "kind": "local",
+                      "name": "__v0"
+                    },
+                    "field": "value"
+                  }
+                ]
+              ],
+              "body": {
+                "kind": "binary",
+                "op": "gt",
+                "left": {
+                  "kind": "local",
+                  "name": "a"
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 0
+                }
+              }
+            }
+          }
+        },
+        "fn": {
+          "param": "__v0",
+          "body": {
+            "kind": "let",
+            "bind": [
+              [
+                "a",
+                {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "__v0"
+                  },
+                  "field": "key"
+                }
+              ],
+              [
+                "b",
+                {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "__v0"
+                  },
+                  "field": "value"
+                }
+              ]
+            ],
+            "body": {
+              "kind": "binary",
+              "op": "add",
+              "left": {
+                "kind": "local",
+                "name": "a"
+              },
+              "right": {
+                "kind": "local",
+                "name": "b"
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -21,12 +21,6 @@ AC-TYP-34 Date/Duration
 
 # P6m3
 # AC-SYNTH-55 amended: update the existing test for the 5,720-byte grammar-3 prefix bound.
-# AC-SYNTH-78 amended: update the existing test for grammar 3.
-AC-SYNTH-94 P6m3
-AC-SYNTH-95 P6m3
-AC-SYNTH-96 P6m3
-AC-SYNTH-97 P6m3
-AC-SYNTH-98 P6m3
 AC-SYNTH-99 P6m3
 AC-SYNTH-100 P6m3
 AC-SYNTH-101 P6m3
