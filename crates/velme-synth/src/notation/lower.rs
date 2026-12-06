@@ -63,8 +63,8 @@ struct Lower<'r> {
     counter: usize,
     nodes: usize,
     blocks: usize,
-    /// The names of the body's `def`s, bound before any block is lowered (R-SYNTH-69).
-    functions: Vec<String>,
+    /// The body's `def`s and return types, bound before any block is lowered (R-SYNTH-69).
+    functions: BTreeMap<String, Type>,
     enclosing: BTreeSet<String>,
     in_function: bool,
 }
@@ -98,7 +98,7 @@ pub(super) fn body(body: &Body, request: &SynthRequest) -> Result<Lowered, Rejec
         counter: 0,
         nodes: 0,
         blocks: 0,
-        functions: Vec::new(),
+        functions: BTreeMap::new(),
         enclosing: BTreeSet::new(),
         in_function: false,
     };
@@ -270,7 +270,7 @@ impl Lower<'_> {
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
         if reserved
             || self.scope.contains(name)
-            || self.functions.iter().any(|f| f == name)
+            || self.functions.contains_key(name)
             || self.request.signature.params.iter().any(|p| p.name == name)
             || self.request.locals.iter().any(|p| p.name == name)
         {
@@ -344,7 +344,11 @@ impl Lower<'_> {
         }
         enclosing_names(&body.block, &mut self.enclosing);
         // Every name is known before any function is lowered, so a function reads itself and the others.
-        self.functions = body.functions.iter().map(|f| word(&f.name).to_owned()).collect();
+        self.functions = body
+            .functions
+            .iter()
+            .map(|f| (word(&f.name).to_owned(), self.annotation(&f.output)))
+            .collect();
         let mut fns = Vec::new();
         let mut places = Vec::new();
         for (i, function) in body.functions.iter().enumerate() {
@@ -559,6 +563,7 @@ impl Lower<'_> {
                 key: Box::new(Type::Nothing {}),
                 value: Box::new(Type::Nothing {}),
             }),
+            ExprKind::Call(name, _) if self.functions.contains_key(name) => self.functions.get(name).cloned(),
             ExprKind::Call(name, _) if name == "group_by" => Some(Type::Map {
                 key: Box::new(Type::Nothing {}),
                 value: Box::new(Type::Nothing {}),
@@ -581,6 +586,32 @@ impl Lower<'_> {
             result.places.form = Form::MapIteration;
         }
         Ok(result)
+    }
+
+    fn iteration_types(&self, list: &Expr, second: bool) -> (Option<Type>, Option<Type>) {
+        if second {
+            if let ExprKind::Call(name, args) = list.kind.as_ref()
+                && name == "$items"
+                && let Some(Type::Map { key, value }) = args.first().and_then(|arg| self.expr_type(&arg.value))
+            {
+                return (Some(*key), Some(*value));
+            }
+        } else if let Some(Type::List { of }) = self.expr_type(list) {
+            return (Some(*of), None);
+        }
+        (None, None)
+    }
+
+    fn iteration_targets(&mut self, var: &Token, second: Option<&Token>, types: &(Option<Type>, Option<Type>)) {
+        for (token, ty) in [(Some(var), &types.0), (second, &types.1)] {
+            if let Some(token) = token {
+                let name = word(token).to_owned();
+                self.scope.insert(name.clone());
+                if let Some(ty) = ty {
+                    self.scope.types.insert(name, ty.clone());
+                }
+            }
+        }
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Built, Rejected> {
@@ -800,16 +831,14 @@ impl Lower<'_> {
         else {
             return Err(Rule::Shape.reject(generator.span));
         };
+        let types = self.iteration_types(list, second.is_some());
         let scope = self.scope.len();
         let param = if second.is_some() {
             self.fresh()
         } else {
             word(var).to_owned()
         };
-        self.scope.insert(word(var).to_owned());
-        if let Some(second) = second {
-            self.scope.insert(word(second).to_owned());
-        }
+        self.iteration_targets(var, second.as_ref(), &types);
         // Item text precedes the iterable and predicate, but its variable scopes only item and predicate.
         let identity_filter = second.is_none()
             && predicate.is_some()
@@ -827,10 +856,7 @@ impl Lower<'_> {
         }
         self.scope.truncate(scope);
         let mut list = self.iteration_source(list)?;
-        self.scope.insert(word(var).to_owned());
-        if let Some(second) = second {
-            self.scope.insert(word(second).to_owned());
-        }
+        self.iteration_targets(var, second.as_ref(), &types);
         if let Some(predicate) = predicate {
             let pred = self.expr(predicate)?;
             let pred = self.items_bindings(pred, var, second.as_ref(), &param)?;
@@ -905,16 +931,14 @@ impl Lower<'_> {
         let ExprKind::Pair(key, value) = item.kind.as_ref() else {
             return Err(Rule::Shape.reject(span));
         };
+        let types = self.iteration_types(list, second.is_some());
         let scope = self.scope.len();
         let param = if second.is_some() {
             self.fresh()
         } else {
             word(var).to_owned()
         };
-        self.scope.insert(word(var).to_owned());
-        if let Some(second) = second {
-            self.scope.insert(word(second).to_owned());
-        }
+        self.iteration_targets(var, second.as_ref(), &types);
         let key = self.expr(key)?;
         let key = self.items_bindings(key, var, second.as_ref(), &param)?;
         let value = self.expr(value)?;
@@ -926,10 +950,7 @@ impl Lower<'_> {
         }
         self.scope.truncate(scope);
         let mut list = self.iteration_source(list)?;
-        self.scope.insert(word(var).to_owned());
-        if let Some(second) = second {
-            self.scope.insert(word(second).to_owned());
-        }
+        self.iteration_targets(var, second.as_ref(), &types);
         if let Some(predicate) = predicate {
             let pred = self.expr(predicate)?;
             let pred = self.items_bindings(pred, var, second.as_ref(), &param)?;
@@ -1015,7 +1036,7 @@ impl Lower<'_> {
             }
             return Ok(result);
         }
-        if self.functions.iter().any(|f| f == name) {
+        if self.functions.contains_key(name) {
             return self.apply(name, args, span);
         }
         match name {
@@ -1174,16 +1195,14 @@ impl Lower<'_> {
         else {
             return Err(Rule::Shape.reject(span));
         };
+        let types = self.iteration_types(list, second.is_some());
         let scope = self.scope.len();
         let param = if second.is_some() {
             self.fresh()
         } else {
             word(var).to_owned()
         };
-        self.scope.insert(word(var).to_owned());
-        if let Some(second) = second {
-            self.scope.insert(word(second).to_owned());
-        }
+        self.iteration_targets(var, second.as_ref(), &types);
         let body = self.expr(item)?;
         let body = self.items_bindings(body, var, second.as_ref(), &param)?;
         self.scope.truncate(scope);
@@ -1193,10 +1212,7 @@ impl Lower<'_> {
         }
         self.scope.truncate(scope);
         let mut list = self.iteration_source(list)?;
-        self.scope.insert(word(var).to_owned());
-        if let Some(second) = second {
-            self.scope.insert(word(second).to_owned());
-        }
+        self.iteration_targets(var, second.as_ref(), &types);
         if let Some(predicate) = predicate {
             let pred = self.expr(predicate)?;
             let pred = self.items_bindings(pred, var, second.as_ref(), &param)?;
@@ -1274,11 +1290,12 @@ impl Lower<'_> {
         else {
             return Err(Rule::Shape.reject(span));
         };
+        let types = self.iteration_types(list, false);
         let scope = self.scope.len();
         let param = self.bind(var)?;
         self.scope.truncate(scope);
         let list = self.iteration_source(list)?;
-        self.scope.insert(param.clone());
+        self.iteration_targets(var, None, &types);
         let pred = self.expr(predicate)?;
         self.scope.truncate(scope);
         let found = self.collection("next", list, param, pred, span, false)?;

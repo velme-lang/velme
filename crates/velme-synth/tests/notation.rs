@@ -84,12 +84,16 @@ fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
 }
 
 fn run(goal: &str, replies: Vec<Value>) -> (Outcome, Scripted, Session) {
-    let program = program(SOURCE);
+    run_source(SOURCE, goal, replies)
+}
+
+fn run_source(source: &str, goal: &str, replies: Vec<Value>) -> (Outcome, Scripted, Session) {
+    let program = program(source);
     let id = goal_id(&program, goal);
     let task = Task {
         program: &program,
         goal: id,
-        source: SOURCE,
+        source,
         contract_key: velme_ir::contract_key(&program, id).expect("contract"),
         synthesis_key: velme_ir::Fingerprint::of_bytes(b"notation-test"),
         feedback: Vec::new(),
@@ -1736,6 +1740,188 @@ fn ac_synth_103_record_items_call_hint() {
             .unwrap_or_default()
             .contains("drop the `()`")
     );
+}
+
+// gate review R1: request types for the annotated collections used below.
+const GATE_REVIEW_R1_SOURCE: &str = "language: velme/0.3\n\ntype Order:\n    items: List<Number>\n\ntype Plain:\n    value: Number\n\ntype Basket:\n    orders: List<Order>\n\ngoal Probe(xs: List<Order>, order: Order, plain: Plain, basket: Basket) -> Number:\n    plan: \"Count.\"\n";
+
+#[test]
+// gate review R1: calls retain their def's return annotation for hint selection.
+fn ac_synth_102_gate_review_r1_def_return_map_hint() {
+    for text in [
+        "def f() -> dict[Number, Number]:\n    return {1: 2}\nreturn sum(k for k in f())",
+        "def f() -> dict[Number, Number]:\n    return {1: 2}\nm = f()\nreturn sum(k for k in m)",
+        "def g() -> Number:\n    return sum(k for k in f())\ndef f() -> dict[Number, Number]:\n    return {1: 2}\nreturn g()",
+        "def f() -> dict[Number, Number]:\n    return {1: 2}\nreturn len([k for k in f()])",
+        "def f() -> dict[Number, Number]:\n    return {1: 2}\nreturn len({k: k for k in f()})",
+        "def f() -> dict[Number, Number]:\n    return {1: 2}\nreturn 1 if all(k > 0 for k in f()) else 0",
+        "def f() -> dict[Number, Number]:\n    return {1: 2}\nreturn 1 if any(k > 0 for k in f()) else 0",
+        "def f() -> dict[Number, Number]:\n    return {1: 2}\nreturn unwrap_or(next((k for k in f() if k > 0), None), 0)",
+    ] {
+        let (_, provider, mut session) = run("N", vec![json!({"body":text}), json!({"body":"return 1"})]);
+        let requests = provider.requests();
+        let diagnostic = &requests[1].attempts[0].diagnostics[0];
+        assert_eq!(
+            session.take_records()[0].cause.expect("cause").token(),
+            "types-21",
+            "{text}"
+        );
+        assert_eq!(diagnostic.code, velme_diagnostics::Code::IRInvalid.as_str());
+        assert!(
+            diagnostic
+                .detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("iterate `m.keys()` or `m.items()`"),
+            "{text}: {diagnostic:?}"
+        );
+    }
+}
+
+#[test]
+// gate review R1: known record elements scope over each body and predicate.
+fn ac_synth_103_gate_review_r1_record_elements_and_returns_hint() {
+    for text in [
+        "return sum(len(o.items()) for o in xs)",
+        "return len([len(o.items()) for o in xs])",
+        "return len({len(o.items()): 1 for o in xs})",
+        "return sum(1 for o in xs if len(o.items()) > 0)",
+        "return len({1: 1 for o in xs if len(o.items()) > 0})",
+        "return 1 if all(len(o.items()) > 0 for o in xs) else 0",
+        "return 1 if any(len(o.items()) > 0 for o in xs) else 0",
+        "return len(next((o for o in xs if len(o.items()) > 0), order).items)",
+        "os = xs\nreturn sum(len(o.items()) for o in os)",
+        "return sum(len(o.items()) for o in basket.orders)",
+        "def f(os: list[Order]) -> Number:\n    return sum(len(o.items()) for o in os)\nreturn f(xs)",
+        "def f(os: list[Order]) -> list[Order]:\n    return os\nreturn sum(len(o.items()) for o in f(xs))",
+        "def f(o: Order) -> Order:\n    return o\nreturn len(f(order).items())",
+        "def f(b: Basket) -> Basket:\n    return b\nreturn sum(len(o.items()) for o in f(basket).orders)",
+    ] {
+        let (_, provider, mut session) = run_source(
+            GATE_REVIEW_R1_SOURCE,
+            "Probe",
+            vec![json!({"body":text}), json!({"body":"return 1"})],
+        );
+        let requests = provider.requests();
+        let diagnostic = &requests[1].attempts[0].diagnostics[0];
+        assert_eq!(
+            session.take_records()[0].cause.expect("cause").token(),
+            "types-26",
+            "{text}"
+        );
+        assert_eq!(diagnostic.code, velme_diagnostics::Code::IRInvalid.as_str());
+        assert!(
+            diagnostic
+                .detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("`items` is a field; drop the `()`"),
+            "{text}: {diagnostic:?}"
+        );
+    }
+}
+
+#[test]
+// gate review R1: list and two-name items targets retain map or record element types.
+fn ac_synth_102_gate_review_r1_typed_iteration_targets_hint() {
+    // AC-SYNTH-103: record values receive the record-field hint.
+    for (text, hint) in [
+        (
+            "def f(ms: list[dict[Number, Number]]) -> Number:\n    return sum(sum(k for k in m) for m in ms)\nreturn f([{1: 2}])",
+            "iterate `m.keys()` or `m.items()`",
+        ),
+        (
+            "def f(ms: dict[Number, dict[Number, Number]]) -> Number:\n    return sum(sum(k for k in m) for key, m in ms.items())\nreturn f({1: {2: 3}})",
+            "iterate `m.keys()` or `m.items()`",
+        ),
+        (
+            "def f(os: dict[Number, Order]) -> Number:\n    return sum(len(o.items()) for key, o in os.items())\nreturn f({1: order})",
+            "`items` is a field; drop the `()`",
+        ),
+        (
+            "def f(os: dict[Number, Order]) -> Number:\n    return len({key: 1 for key, o in os.items() if len(o.items()) > 0})\nreturn f({1: order})",
+            "`items` is a field; drop the `()`",
+        ),
+        (
+            "def f(os: dict[Number, list[Order]]) -> Number:\n    return sum(sum(len(o.items()) for o in orders) for key, orders in os.items())\nreturn f({1: xs})",
+            "`items` is a field; drop the `()`",
+        ),
+    ] {
+        let (_, provider, mut session) = run_source(
+            GATE_REVIEW_R1_SOURCE,
+            "Probe",
+            vec![json!({"body":text}), json!({"body":"return 1"})],
+        );
+        let requests = provider.requests();
+        let diagnostic = &requests[1].attempts[0].diagnostics[0];
+        let rule = if hint.starts_with("iterate") {
+            "types-21"
+        } else {
+            "types-26"
+        };
+        assert_eq!(session.take_records()[0].cause.expect("cause").token(), rule, "{text}");
+        assert_eq!(diagnostic.code, velme_diagnostics::Code::IRInvalid.as_str());
+        assert!(
+            diagnostic.detail.as_deref().unwrap_or_default().contains(hint),
+            "{text}: {diagnostic:?}"
+        );
+    }
+}
+
+#[test]
+// gate review R1: shadowing and records without items never acquire these hints.
+fn ac_synth_103_gate_review_r1_no_false_map_or_record_hint() {
+    // AC-SYNTH-102: a list return is not a map; shadowing remains notation-6.
+    for (text, message) in [
+        (
+            "def f(m: dict[Number, Number], ns: list[Number]) -> Number:\n    return sum(sum(k for k in m) for m in ns)\nreturn f({1: 2}, [1])",
+            "notation-6",
+        ),
+        (
+            "def f(os: list[Order]) -> list[Order]:\n    return os\nreturn sum(o for o in f(xs))",
+            "types-26",
+        ),
+        ("return len(plain.items())", "types-26"),
+    ] {
+        let (_, provider, mut session) = run_source(
+            GATE_REVIEW_R1_SOURCE,
+            "Probe",
+            vec![json!({"body":text}), json!({"body":"return 1"})],
+        );
+        let requests = provider.requests();
+        let diagnostic = &requests[1].attempts[0].diagnostics[0];
+        let code = if message == "notation-6" {
+            velme_diagnostics::Code::IRSchemaInvalid
+        } else {
+            velme_diagnostics::Code::IRInvalid
+        };
+        assert_eq!(diagnostic.code, code.as_str(), "{text}");
+        assert_eq!(
+            session.take_records()[0].cause.expect("cause").token(),
+            message,
+            "{text}"
+        );
+        if message == "notation-6" {
+            let expected = notation::locate(text, text.rfind("m in ns").expect("shadowing target"));
+            let at = diagnostic.at.as_ref().expect("target place");
+            assert_eq!((at.line, at.column), expected, "{text}");
+        }
+        let detail = diagnostic.detail.as_deref().unwrap_or_default();
+        assert!(
+            !detail.contains("iterate `m.keys()` or `m.items()`"),
+            "{text}: {detail}"
+        );
+        assert!(
+            !detail.contains("`items` is a field; drop the `()`"),
+            "{text}: {detail}"
+        );
+    }
+    let (outcome, provider, _) = run(
+        "N",
+        vec![json!({"body":"def f() -> list[Number]:\n    return [1, 2]\nreturn sum(k for k in f())"})],
+    );
+    assert!(matches!(outcome, Outcome::Built(_)), "{outcome:?}");
+    assert_eq!(provider.requests().len(), 1);
 }
 
 #[test]
