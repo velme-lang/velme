@@ -883,3 +883,143 @@ fn map_vs_literal_nothing_uses_presence_after_evaluating_both_operands() {
         }
     }
 }
+
+// Gate arch P1: inferred map values, including wider annotations, must agree in both backends.
+#[test]
+fn gate_arch_p1_map_lit_value_shapes_match_value_diagnostic_fuel_and_memory() {
+    let wasm = Arc::new(Wasm::new(None));
+    let number = json!({"t":"Number"});
+    let optional = json!({"t":"Optional","of":number});
+    let nothing = json!({"kind":"literal","type":{"t":"Nothing"},"value":null});
+    let typed_absent = json!({"kind":"literal","type":optional,"value":null});
+    for (annotation, values, expected_values, expected_get) in [
+        (optional.clone(), vec![literal("7")], "[7]", "7"),
+        (optional.clone(), vec![nothing.clone()], "[null]", "null"),
+        (optional.clone(), vec![literal("7"), nothing.clone()], "[7,null]", "7"),
+        (
+            optional.clone(),
+            vec![json!({"kind":"literal","type":optional,"value":7})],
+            "[7]",
+            "7",
+        ),
+        (optional.clone(), vec![typed_absent], "[null]", "null"),
+        (number.clone(), vec![literal("7")], "[7]", "7"),
+    ] {
+        let count = values.len();
+        let map = lit(
+            number.clone(),
+            annotation,
+            values
+                .into_iter()
+                .enumerate()
+                .map(|(i, value)| (literal(&(i + 1).to_string()), value))
+                .collect(),
+        );
+        for (reader, output, expected) in [
+            (call("length", vec![loc("m")]), "Number", num(count as i64)),
+            (
+                call("encode_json", vec![call("values", vec![loc("m")])]),
+                "Text",
+                Value::Text(expected_values.into()),
+            ),
+            (
+                call("encode_json", vec![call("get", vec![loc("m"), literal("1")])]),
+                "Text",
+                Value::Text(expected_get.into()),
+            ),
+        ] {
+            parity(
+                &wasm,
+                &leaf(binding(map.clone(), reader), output),
+                &inputs(&[], &[]),
+                expected,
+            );
+        }
+    }
+    let absent = lit(number.clone(), optional.clone(), vec![(literal("1"), nothing.clone())]);
+    for key in ["1", "9"] {
+        let body = binding(
+            absent.clone(),
+            call(
+                "encode_json",
+                vec![call("get", vec![loc("m"), literal(key), nothing.clone()])],
+            ),
+        );
+        parity(
+            &wasm,
+            &leaf(body, "Text"),
+            &inputs(&[], &[]),
+            Value::Text("null".into()),
+        );
+    }
+    // ToMap already derives its value type from the lambda rather than an annotation.
+    for (value, expected) in [(literal("7"), "[7]"), (nothing, "[null]")] {
+        let body = binding(
+            tomap(inp("xs"), loc("x"), value),
+            call("encode_json", vec![call("values", vec![loc("m")])]),
+        );
+        parity(
+            &wasm,
+            &leaf(body, "Text"),
+            &inputs(&[1], &[]),
+            Value::Text(expected.into()),
+        );
+    }
+}
+
+// Gate arch P1: nested map literals retain the actual value types of their children.
+#[test]
+fn gate_arch_p1_nested_map_lit_matches_value_diagnostic_fuel_and_memory() {
+    let wasm = Arc::new(Wasm::new(None));
+    let number = json!({"t":"Number"});
+    let inner = lit(
+        number.clone(),
+        json!({"t":"Optional","of":number}),
+        vec![(literal("1"), literal("7"))],
+    );
+    let nested = lit(
+        number.clone(),
+        json!({"t":"Map","key":number,"value":number}),
+        vec![(literal("1"), inner.clone())],
+    );
+    let body = binding(
+        nested,
+        call(
+            "encode_json",
+            vec![call("values", vec![call("get", vec![loc("m"), literal("1"), inner])])],
+        ),
+    );
+    parity(&wasm, &leaf(body, "Text"), &inputs(&[], &[]), Value::Text("[7]".into()));
+}
+
+// Gate arch P1: joins that the validator accepts propagate the actual inner value type.
+#[test]
+fn gate_arch_p1_present_maps_in_consumers_match_value_diagnostic_fuel_and_memory() {
+    let wasm = Arc::new(Wasm::new(None));
+    let number = json!({"t":"Number"});
+    let map = |value| {
+        lit(
+            number.clone(),
+            json!({"t":"Optional","of":number}),
+            vec![(literal("1"), literal(value))],
+        )
+    };
+    for selected in [true, false] {
+        let joined = json!({"kind":"if","cond":{"kind":"literal","type":{"t":"Boolean"},"value":selected},"then":map("7"),"else":map("8")});
+        let body = binding(joined, call("encode_json", vec![call("values", vec![loc("m")])]));
+        parity(
+            &wasm,
+            &leaf(body, "Text"),
+            &inputs(&[], &[]),
+            Value::Text(if selected { "[7]" } else { "[8]" }.into()),
+        );
+    }
+    let maps = json!({"kind":"list","of":{"t":"Map","key":number,"value":number},"items":[map("7"),map("8")]});
+    let body = json!({"kind":"map","list":maps,"fn":{"param":"m","body":call("encode_json",vec![call("values",vec![loc("m")])])}});
+    parity(
+        &wasm,
+        &leaf(body, "List<Text>"),
+        &inputs(&[], &[]),
+        Value::list(vec![Value::Text("[7]".into()), Value::Text("[8]".into())]),
+    );
+}
