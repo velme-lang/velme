@@ -795,6 +795,23 @@ fn group(node: &Node) -> (&[velme_ir::LocalFn], &Node) {
     (fns, body)
 }
 
+#[test]
+fn dict_annotations_lower_to_map_types() {
+    let node = body(
+        "def f(m: dict[Text, list[Number]]) -> dict[Text, list[Number]]:\n    return m\nreturn f(m)",
+        "N",
+    );
+    let (fns, _) = group(&node);
+    let expected = Type::Map {
+        key: Box::new(Type::Text {}),
+        value: Box::new(Type::List {
+            of: Box::new(Type::Number {}),
+        }),
+    };
+    assert_eq!(fns[0].params[0].1, expected);
+    assert_eq!(fns[0].output, expected);
+}
+
 fn applies(node: &Node) -> Vec<&str> {
     node.preorder()
         .into_iter()
@@ -1057,6 +1074,11 @@ fn ac_synth_76_a_def_named_like_a_call_form_is_notation_6_at_its_name() {
         "split",
         "to_number",
         "header",
+        "get",
+        "keys",
+        "values",
+        "entries",
+        "group_by",
     ] {
         let text = format!("def {name}(n: Number) -> Number:\n    return n\nreturn x");
         let error = lowered(&text, "N").expect_err(name);
@@ -1467,4 +1489,180 @@ fn p6_gate_f9_hinted_next_first_item_spelling_builds_and_runs() {
     assert_eq!(first, Value::from(Number::from(7_i64)));
     let (none, _) = velme_test_support::interpret(&built.ir, vec![list(&[])], limits).expect("run");
     assert_eq!(none, Value::Nothing);
+}
+
+#[test]
+fn ac_synth_94_map_pairs_and_comprehensions() {
+    let actual = serde_json::to_value(body("return len({1: 2, 3: 4})", "N")).expect("json");
+    assert_eq!(
+        actual["args"][0]["entries"],
+        json!([[{"kind":"literal","type":{"t":"Number"},"value":1},{"kind":"literal","type":{"t":"Number"},"value":2}],[{"kind":"literal","type":{"t":"Number"},"value":3},{"kind":"literal","type":{"t":"Number"},"value":4}]])
+    );
+    for (source, filtered) in [
+        ("return len({i: i for i in xs})", false),
+        ("return len({i: i for i in xs if i > 0})", true),
+    ] {
+        let actual = serde_json::to_value(body(source, "N")).expect("json");
+        assert_eq!(actual["args"][0]["kind"], "to_map");
+        assert_eq!(actual["args"][0]["list"]["kind"] == "filter", filtered);
+    }
+}
+
+#[test]
+fn ac_synth_95_items_generators_share_bindings() {
+    for source in [
+        "return len([a + b for a, b in {1: 2}.items() if a > 0])",
+        "return sum(a + b for a, b in {1: 2}.items() if a > 0)",
+        "return len({a: b for a, b in {1: 2}.items() if a > 0})",
+        "return 1 if all(a > 0 for a, b in {1: 2}.items() if b > 0) else 0",
+        "return 1 if any(a > 0 for a, b in {1: 2}.items() if b > 0) else 0",
+    ] {
+        let lowered = lowered(source, "N").expect("lower");
+        let node = lowered.body;
+        assert_node_spans(&serde_json::to_value(&node).expect("json"), &lowered.spans);
+        let program = program(SOURCE);
+        let id = goal_id(&program, "N");
+        let request = build_request(&program, id, SOURCE).expect("request");
+        let assembled = request
+            .assemble(&serde_json::to_value(&node).expect("json"))
+            .expect("assemble");
+        let ir = Request {
+            program: &program,
+            goal: id,
+            calls: &[],
+            origin: Origin::Candidate,
+        };
+        assert!(validate_detailed(&assembled, &ir).is_ok(), "{source}");
+        let text = serde_json::to_string(&node).expect("json");
+        assert!(text.contains("\"name\":\"entries\""), "{source}: {text}");
+        assert!(text.matches("\"param\":\"__v0\"").count() >= 2, "{source}: {text}");
+        assert!(
+            text.contains("\"field\":\"key\"") && text.contains("\"field\":\"value\""),
+            "{source}: {text}"
+        );
+    }
+}
+
+#[test]
+fn ac_synth_96_map_readers_membership_length_and_grouping() {
+    for (source, name) in [
+        ("return {1: 2}.get(1)", "get"),
+        ("return {1: 2}.get(1, 0)", "get"),
+        ("return {1: 2}.keys()", "keys"),
+        ("return {1: 2}.values()", "values"),
+        ("return {1: 2}.items()", "entries"),
+        ("return 1 in {1: 2}", "contains"),
+        ("return 1 not in {1: 2}", "contains"),
+        ("return len({1: 2})", "length"),
+        ("return group_by(xs, lambda i: i)", "group_by"),
+    ] {
+        let text = serde_json::to_string(&body(source, "N")).expect("json");
+        assert!(text.contains(&format!("\"{name}\"")), "{source}: {text}");
+    }
+}
+
+#[test]
+fn ac_synth_97_annotations_and_map_default_lists() {
+    let source = "def f(m: dict[Number, list[Number]]) -> list[Number]:\n    return m.get(1, [])\nreturn len(f({1: [1], 2: []}))";
+    let node = body(source, "N");
+    let text = serde_json::to_string(&node).expect("json");
+    assert!(text.contains("\"t\":\"Map\""), "{text}");
+    for n in node.preorder() {
+        if let Node::List { of, .. } = n {
+            assert_eq!(*of, Type::Number {});
+        }
+    }
+}
+
+#[test]
+fn ac_synth_98_map_shape_errors_and_rejected_places() {
+    for (source, rule, column, hint) in [
+        ("return {}", "notation-8", 8, "dict forms"),
+        ("return {1, 2}", "notation-8", 8, "dict forms"),
+        ("return dict(x)", "notation-8", 8, "dict forms"),
+        ("return {**x}", "notation-8", 9, "dict forms"),
+        ("return {1: 2 ** 3}", "notation-8", 14, "dict forms"),
+        ("return {1: max(**x)}", "notation-8", 16, "dict forms"),
+        ("return x.foo()", "notation-8", 13, ""),
+        ("return x[0]", "notation-8", 9, "items are found"),
+        ("return [a for a,b in xs]", "notation-8", 16, "list"),
+        ("return group_by(xs, x)", "notation-9", 8, "group_by"),
+        ("return group_by(xs, lambda: x)", "notation-9", 8, "group_by"),
+        ("return group_by(xs, lambda a, b: a)", "notation-9", 8, "group_by"),
+        (
+            "return next((a for a,b in {1:2}.items() if a > 0), None)",
+            "notation-9",
+            8,
+            "build",
+        ),
+    ] {
+        let rejection = lowered(source, "N").expect_err(source);
+        assert_eq!(rejection.rule.id(), rule, "{source}: {rejection:?}");
+        assert_eq!(
+            notation::locate(source, rejection.span.start),
+            (1, column),
+            "{source}: {rejection:?}"
+        );
+        assert!(
+            rejection.hint.as_deref().unwrap_or_default().contains(hint),
+            "{source}: {rejection:?}"
+        );
+    }
+}
+
+#[test]
+fn review_p6m3a_map_method_depth_is_capped_on_two_mib_stack() {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let source = format!("return x{}", ".get(0)".repeat(200));
+            let rejected = lowered(&source, "N").expect_err("depth cap");
+            assert_eq!(rejected.rule, notation::Rule::Limit);
+            assert_eq!(notation::locate(&source, rejected.span.start), (1, 1));
+        })
+        .expect("thread")
+        .join()
+        .expect("no stack overflow");
+}
+
+#[test]
+fn review_p6m3a_three_target_generator_rejects_first_comma() {
+    let source = "return [a for a,b,c in xs]";
+    let rejected = lowered(source, "N").expect_err("unsupported target");
+    assert_eq!(rejected.rule, notation::Rule::Expression);
+    assert_eq!(notation::locate(source, rejected.span.start), (1, 16));
+    assert!(rejected.hint.unwrap().contains("write a list"));
+}
+
+#[test]
+fn review_p6m3a_tuple_receiver_cannot_use_map_methods() {
+    let source = "return 1 in (1, 2).keys()";
+    let rejected = lowered(source, "N").expect_err("tuple receiver");
+    assert_eq!(rejected.rule, notation::Rule::Expression);
+    assert_eq!(notation::locate(source, rejected.span.start), (1, 13));
+    assert!(rejected.hint.unwrap().contains("write a list"));
+}
+
+#[test]
+fn review_p6m3a_fuzz_workflow_passes_notation_dictionary() {
+    let workflow = include_str!("../../../.github/workflows/ci.yml");
+    assert!(workflow.contains("if [ \"$target\" = notation ]; then set -- -dict=fuzz/notation.dict; else set --; fi"));
+    assert!(workflow.contains("-rss_limit_mb=\"$rss\" \"$@\""));
+    assert!(!include_str!("../../../fuzz/notation.dict").is_empty());
+}
+
+#[test]
+fn review_p6m3a_subscript_hint_distinguishes_numeric_indices_and_slices() {
+    for (source, hint) in [
+        ("return x[0]", "items are found"),
+        ("return x[-1]", "items are found"),
+        ("return x[1:]", "items are found"),
+        ("return x[id:]", "items are found"),
+        ("return x[id]", "m.get(k)"),
+        ("return x[f(1)]", "m.get(k)"),
+    ] {
+        let rejected = lowered(source, "N").expect_err(source);
+        assert_eq!(rejected.rule, notation::Rule::Expression);
+        assert!(rejected.hint.unwrap().contains(hint), "{source}");
+    }
 }

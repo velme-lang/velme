@@ -47,6 +47,9 @@ impl ExprKind {
             Self::Number(_) | Self::Text(_) | Self::Boolean(_) | Self::Nothing | Self::Name(_) => 0,
             Self::Field(of, _) => of.depth,
             Self::List(items) | Self::Tuple(items) => 1 + deepest(&mut items.iter()),
+            Self::Map(items) => 1 + items.iter().map(|(k, v)| k.depth.max(v.depth)).max().unwrap_or(0),
+            Self::Pair(k, v) => k.depth.max(v.depth),
+            Self::MapComprehension(value) => 1 + value.depth,
             Self::Unary(_, value) | Self::Lambda(_, value) | Self::Comprehension(value) => 1 + value.depth,
             Self::Decode(text, _) => 1 + text.depth,
             Self::Chain(first, rest) | Self::Compare(first, rest) => {
@@ -83,6 +86,9 @@ pub(super) enum ExprKind {
     Field(Box<Expr>, Vec<(String, Span)>),
     List(Vec<Expr>),
     Tuple(Vec<Expr>),
+    Map(Vec<(Expr, Expr)>),
+    Pair(Box<Expr>, Box<Expr>),
+    MapComprehension(Box<Expr>),
     Unary(String, Box<Expr>),
     Chain(Box<Expr>, Vec<(String, Expr)>),
     Compare(Box<Expr>, Vec<(String, Expr)>),
@@ -94,6 +100,7 @@ pub(super) enum ExprKind {
     Generator {
         item: Box<Expr>,
         var: Token,
+        second: Option<Token>,
         list: Box<Expr>,
         predicate: Option<Box<Expr>>,
         parenthesized: bool,
@@ -135,6 +142,7 @@ pub(super) struct Annotation {
 pub(super) enum AnnotationKind {
     Name(String),
     List(Box<Annotation>),
+    Map(Box<Annotation>, Box<Annotation>),
     Optional(Box<Annotation>),
 }
 
@@ -165,6 +173,7 @@ pub(super) fn body(text: &str, types: Vec<String>) -> Result<Body, Rejected> {
         tokens: Vec::new(),
         pos: 0,
         nesting: 0,
+        braces: 0,
         settled: false,
         end: text.len(),
     };
@@ -194,6 +203,7 @@ struct Parser<'t> {
     tokens: Vec<Result<Token, Rejected>>,
     pos: usize,
     nesting: usize,
+    braces: usize,
     /// A call has already settled a rejection (its hint included): an outer call leaves it as it is.
     settled: bool,
     end: usize,
@@ -283,7 +293,11 @@ impl Parser<'_> {
         if t.is(s) { self.take() } else { Err(self.unexpected(&t)) }
     }
     fn unexpected(&self, token: &Token) -> Rejected {
-        if token.is(";")
+        if token.is("**") && self.braces > 0 {
+            Rule::Expression
+                .reject(token.span)
+                .hint("use dict forms (`{k: v, …}` or `{k: v for x in xs}`)")
+        } else if token.is(";")
             || matches!(&token.kind, Kind::Symbol(s) if ["+=", "-=", "*=", "/=", "//=", "%=", "**="].contains(&s.as_str()))
         {
             Rule::Statement.reject(token.span)
@@ -373,7 +387,19 @@ impl Parser<'_> {
         if def_header && first.is("List") && (self.is("<")? || self.is("[")?) {
             return Err(Rule::Syntax.reject(self.token()?.span).hint(hints::DEF_LIST_HINT));
         }
-        let mut annotation = if matches!(&first.kind, Kind::Word(s) if s == "list") && self.is("[")? {
+        let mut annotation = if first.is("dict") && self.is("[")? {
+            self.take()?;
+            self.enter(first.span)?;
+            let key = self.annotation(def, def_header)?;
+            self.want(",")?;
+            let value = self.annotation(def, def_header)?;
+            self.nesting -= 1;
+            let close = self.want("]")?;
+            Annotation {
+                kind: AnnotationKind::Map(Box::new(key), Box::new(value)),
+                span: first.span.through(close.span),
+            }
+        } else if matches!(&first.kind, Kind::Word(s) if s == "list") && self.is("[")? {
             self.take()?;
             self.enter(first.span)?;
             let inner = self.annotation(def, def_header)?;
@@ -605,9 +631,12 @@ impl Parser<'_> {
             return Err(Rule::Expression.reject(start));
         }
         self.enter(start)?;
-        let mut params = vec![self.name()?];
-        while self.eat(",")? {
+        let mut params = Vec::new();
+        if !self.is(":")? {
             params.push(self.name()?);
+            while self.eat(",")? {
+                params.push(self.name()?);
+            }
         }
         self.want(":")?;
         let body = self.expr(false, false)?;
@@ -816,6 +845,10 @@ impl Parser<'_> {
             if matches!(value.kind.as_ref(), ExprKind::Tuple(_)) {
                 return Err(Rule::Expression.reject(value.span).hint(hints::TUPLE_HINT));
             }
+            if self.is("(")? && matches!(name.as_str(), "get" | "keys" | "values" | "items") {
+                value = self.map_method(value, &name)?;
+                continue;
+            }
             let span = value.span.through(field.span);
             if let ExprKind::Field(_, fields) = value.kind.as_mut() {
                 fields.push((name, field.span));
@@ -826,9 +859,16 @@ impl Parser<'_> {
         }
         if self.is("[")? || self.is("(")? {
             let mut rejected = Rule::Expression.reject(self.token()?.span);
+            if self.is("[")? && self.map_subscript() {
+                rejected = rejected.hint("use `m.get(k)` or `m.get(k, default)`");
+            }
             if matches!(value.kind.as_ref(), ExprKind::Field(base, _) if matches!(base.kind.as_ref(), ExprKind::Name(s) if s == "math" || s == "functools"))
             {
                 rejected = rejected.hint(hints::IMPORT_HINT);
+            }
+            if matches!(value.kind.as_ref(), ExprKind::Field(base, fields) if matches!(base.kind.as_ref(), ExprKind::Name(s) if s == "collections" || s == "itertools") && fields.last().is_some_and(|(n, _)| matches!(n.as_str(), "Counter" | "defaultdict" | "groupby")))
+            {
+                rejected = rejected.hint("use `group_by(xs, lambda x: key)`");
             }
             return Err(rejected);
         }
@@ -836,6 +876,58 @@ impl Parser<'_> {
             return Err(Rule::Expression.reject(value.span).hint(hints::TUPLE_HINT));
         }
         Ok(value)
+    }
+
+    fn map_subscript(&mut self) -> bool {
+        let first = self.peek(1);
+        let numeric = matches!(
+            &first,
+            Ok(Token {
+                kind: Kind::Number(_),
+                ..
+            })
+        ) && self.peek(2).is_ok_and(|t| t.is("]"))
+            || first.is_ok_and(|t| t.is("-"))
+                && self.peek(2).is_ok_and(|t| matches!(t.kind, Kind::Number(_)))
+                && self.peek(3).is_ok_and(|t| t.is("]"));
+        if numeric {
+            return false;
+        }
+        let mut depth = 0usize;
+        for i in 1..=super::MAX_BYTES {
+            let Ok(t) = self.peek(i) else { return false };
+            if t.kind == Kind::End {
+                break;
+            }
+            if depth == 0 && t.is(":") {
+                return false;
+            }
+            if t.is("]") && depth == 0 {
+                return true;
+            }
+            if t.is("(") || t.is("[") || t.is("{") {
+                depth += 1;
+            } else if t.is(")") || t.is("]") || t.is("}") {
+                depth = depth.saturating_sub(1);
+            }
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn map_method(&mut self, value: Expr, name: &str) -> Result<Expr, Rejected> {
+        let start = value.span;
+        if self.nesting + value.depth + 1 > velme_ir::limits::MAX_DEPTH {
+            return Err(Rule::Limit.reject(Span::default()));
+        }
+        self.take()?;
+        self.enter(start)?;
+        let mut args = self.arguments(name)?;
+        let end = self.want(")")?.span;
+        self.nesting -= 1;
+        args.insert(0, Argument { name: None, value });
+        let builtin = if name == "items" { "$items" } else { name };
+        Ok(Expr::new(ExprKind::Call(builtin.to_owned(), args), start.through(end)))
     }
 
     fn atom(&mut self, generator: bool, tuple: bool) -> Result<Expr, Rejected> {
@@ -847,15 +939,66 @@ impl Parser<'_> {
             Kind::Word(s) if s == "None" => ExprKind::Nothing,
             Kind::Word(s) if !keyword(s) => {
                 if self.is("(")? {
+                    if s == "dict" {
+                        return Err(Rule::Expression
+                            .reject(t.span)
+                            .hint("use dict forms (`{k: v, …}` or `{k: v for x in xs}`)"));
+                    }
                     return self.call(s.clone(), t.span);
                 }
                 ExprKind::Name(s.clone())
             }
             Kind::Symbol(s) if s == "(" || s == "[" => return self.bracket(t, generator, tuple),
+            Kind::Symbol(s) if s == "{" => return self.map_bracket(t),
             Kind::Word(s) if s == "lambda" => return Err(Rule::Expression.reject(t.span)),
             _ => return Err(self.unexpected(&t)),
         };
         Ok(Expr::new(kind, t.span))
+    }
+
+    fn map_bracket(&mut self, open: Token) -> Result<Expr, Rejected> {
+        self.enter(open.span)?;
+        self.braces += 1;
+        if self.is("}")? {
+            return Err(Rule::Expression
+                .reject(open.span)
+                .hint("use dict forms (`{k: v, …}` or `{k: v for x in xs}`)"));
+        }
+        let mut pairs = Vec::new();
+        loop {
+            if self.is("**")? {
+                return Err(Rule::Expression
+                    .reject(self.token()?.span)
+                    .hint("use dict forms (`{k: v, …}` or `{k: v for x in xs}`)"));
+            }
+            let key = self.expr(false, false)?;
+            if !self.eat(":")? {
+                return Err(Rule::Expression
+                    .reject(open.span)
+                    .hint("use dict forms (`{k: v, …}` or `{k: v for x in xs}`)"));
+            }
+            let value = self.expr(false, false)?;
+            if pairs.is_empty() && self.is("for")? {
+                let span = key.span.through(value.span);
+                let pair = Expr::new(ExprKind::Pair(Box::new(key), Box::new(value)), span);
+                let generator = self.generator(pair, false)?;
+                let end = self.want("}")?.span;
+                self.nesting -= 1;
+                self.braces -= 1;
+                return Ok(Expr::new(
+                    ExprKind::MapComprehension(Box::new(generator)),
+                    open.span.through(end),
+                ));
+            }
+            pairs.push((key, value));
+            if !self.eat(",")? || self.is("}")? {
+                break;
+            }
+        }
+        let end = self.want("}")?.span;
+        self.nesting -= 1;
+        self.braces -= 1;
+        Ok(Expr::new(ExprKind::Map(pairs), open.span.through(end)))
     }
 
     fn bracket(&mut self, open: Token, generator: bool, tuple_allowed: bool) -> Result<Expr, Rejected> {
@@ -919,11 +1062,15 @@ impl Parser<'_> {
     fn generator(&mut self, item: Expr, parenthesized: bool) -> Result<Expr, Rejected> {
         self.want("for")?;
         let var = self.name()?;
-        if self.is(",")? {
-            return Err(Rule::Expression.reject(self.token()?.span).hint(hints::TUPLE_HINT));
-        }
+        let target = self.second_target()?;
         self.want("in")?;
         let list = self.disjunction(false)?;
+        if let Some(target) = &target
+            && !matches!(list.kind.as_ref(), ExprKind::Call(name, args) if name == "$items" && args.len() == 1)
+        {
+            return Err(Rule::Expression.reject(target.1).hint(hints::TUPLE_HINT));
+        }
+        let second = target.map(|target| target.0);
         let predicate = if self.eat("if")? {
             Some(Box::new(self.disjunction(false)?))
         } else {
@@ -937,12 +1084,29 @@ impl Parser<'_> {
             ExprKind::Generator {
                 item: Box::new(item),
                 var,
+                second,
                 list: Box::new(list),
                 predicate,
                 parenthesized,
             },
             span,
         ))
+    }
+
+    #[inline(never)]
+    fn second_target(&mut self) -> Result<Option<Box<(Token, Span)>>, Rejected> {
+        if self.is(",")? {
+            let comma = self.take()?;
+            let var = self
+                .name()
+                .map_err(|_| Rule::Expression.reject(comma.span).hint(hints::TUPLE_HINT))?;
+            if !self.is("in")? {
+                return Err(Rule::Expression.reject(comma.span).hint(hints::TUPLE_HINT));
+            }
+            Ok(Some(Box::new((var, comma.span))))
+        } else {
+            Ok(None)
+        }
     }
 
     /// `decode_json(e, T)`: `T` is an annotation, not an expression (R-SYNTH-52).
@@ -1043,6 +1207,9 @@ impl Parser<'_> {
             loop {
                 let t = self.token()?;
                 if t.is("*") || t.is("**") {
+                    if t.is("**") && self.braces > 0 {
+                        return Err(self.unexpected(&t));
+                    }
                     return Err(Rule::Expression.reject(t.span));
                 }
                 if matches!(&t.kind, Kind::Word(word) if !keyword(word)) && self.peek(1).is_ok_and(|n| n.is(":")) {
@@ -1059,7 +1226,8 @@ impl Parser<'_> {
                 } else {
                     None
                 };
-                let lambda = (name == "sorted" && arg_name.as_ref().is_some_and(|t| t.is("key")))
+                let lambda = (name == "group_by" && args.len() == 1 && arg_name.is_none())
+                    || (name == "sorted" && arg_name.as_ref().is_some_and(|t| t.is("key")))
                     || (name == "reduce" && args.is_empty() && arg_name.is_none());
                 let generators =
                     matches!(name, "sum" | "all" | "any" | "next") && args.is_empty() && arg_name.is_none();
@@ -1086,6 +1254,9 @@ fn check_shape(name: &str, args: &[Argument], span: Span) -> Result<(), Rejected
     let count = args.len();
     let at = |i: usize| args.get(i).map(|a| a.value.kind.as_ref());
     let hint = match name {
+        "group_by" if !positional || count != 2 || !matches!(at(1), Some(ExprKind::Lambda(p, _)) if p.len() == 1) => {
+            "use group_by(xs, lambda x: key)"
+        }
         "len" if !positional || count != 1 => hints::LEN_HINT,
         "unwrap_or" if !positional || count != 2 => hints::UNWRAP_HINT,
         "all" | "any" if !positional || count != 1 => hints::QUANTIFIER_HINT,
@@ -1098,6 +1269,11 @@ fn check_shape(name: &str, args: &[Argument], span: Span) -> Result<(), Rejected
             hints::SUM_HINT
         }
         "next" => {
+            if matches!(at(0), Some(ExprKind::Generator { second: Some(_), .. })) {
+                return Err(Rule::Shape
+                    .reject(span)
+                    .hint("build `[a for a, b in m.items() if p]` and test it, or look the key up with `m.get`"));
+            }
             let valid = matches!(at(0), Some(ExprKind::Generator { item, var, predicate: Some(_), parenthesized: true, .. }) if matches!(item.kind.as_ref(), ExprKind::Name(s) if var.is(s)));
             if positional && count == 2 && valid {
                 return Ok(());

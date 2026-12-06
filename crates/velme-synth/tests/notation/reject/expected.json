@@ -360,13 +360,6 @@
       15
     ]
   },
-  "dict": {
-    "rule": "notation-8",
-    "at": [
-      1,
-      8
-    ]
-  },
   "star_arg": {
     "rule": "notation-8",
     "at": [
@@ -809,5 +802,76 @@
       1,
       27
     ]
+  },
+  "dict": {
+    "rule": "notation-8",
+    "at": [
+      1,
+      8
+    ],
+    "hint": "dict forms"
+  },
+  "map_set": {
+    "rule": "notation-8",
+    "at": [
+      1,
+      8
+    ],
+    "hint": "dict forms"
+  },
+  "map_dict_call": {
+    "rule": "notation-8",
+    "at": [
+      1,
+      8
+    ],
+    "hint": "dict forms"
+  },
+  "map_spread": {
+    "rule": "notation-8",
+    "at": [
+      1,
+      9
+    ],
+    "hint": "dict forms"
+  },
+  "map_method": {
+    "rule": "notation-8",
+    "at": [
+      1,
+      13
+    ]
+  },
+  "map_subscript": {
+    "rule": "notation-8",
+    "at": [
+      1,
+      9
+    ],
+    "hint": "m.get"
+  },
+  "map_unpack": {
+    "rule": "notation-8",
+    "at": [
+      1,
+      16
+    ],
+    "hint": "list"
+  },
+  "map_group_shape": {
+    "rule": "notation-9",
+    "at": [
+      1,
+      8
+    ],
+    "hint": "group_by"
+  },
+  "map_next_items": {
+    "rule": "notation-9",
+    "at": [
+      1,
+      8
+    ],
+    "hint": "build"
   }
 }

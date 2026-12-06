@@ -193,10 +193,10 @@ impl<'t> Lexer<'t> {
                 .map(str::to_owned)
                 .unwrap_or_else(|| c.to_string());
             self.pos += symbol.len();
-            if symbol == "(" || symbol == "[" {
+            if symbol == "(" || symbol == "[" || symbol == "{" {
                 self.brackets += 1;
             }
-            if symbol == ")" || symbol == "]" {
+            if symbol == ")" || symbol == "]" || symbol == "}" {
                 self.brackets = self.brackets.saturating_sub(1);
             }
             return Ok(self.token(start, Kind::Symbol(symbol)));

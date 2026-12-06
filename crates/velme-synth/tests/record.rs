@@ -168,7 +168,11 @@ fn a_recorded_fixture_replays() {
         Step::Error(ProviderError::Refused(String::new())),
         Step::Error(ProviderError::Pending("ticket 42".to_owned())),
     ]);
-    let recorder = Recorder::new(Box::new(scripted), &dir);
+    let options = SynthOptions {
+        reply_format: ReplyFormat::IrJson,
+        ..SynthOptions::default()
+    };
+    let recorder = Recorder::new(Box::new(scripted), &dir).with_options(&options);
     let identity = block_on(recorder.identify()).expect("identity");
     let provider = recorder.open(&identity).expect("a provider");
     let (request, limits) = (request(), SynthLimits::new(key()));

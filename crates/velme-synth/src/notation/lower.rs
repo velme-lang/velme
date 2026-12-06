@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use velme_ir::{
-    BinaryOperator as Bin, ItemShape, Lambda, LocalFn, Node, ReduceLambda, Type, UnaryOperator as Un, limits,
+    BinaryOperator as Bin, ItemShape, Lambda, LocalFn, MapLambda, Node, ReduceLambda, Type, UnaryOperator as Un, limits,
 };
 
 use super::hints;
@@ -66,7 +66,7 @@ struct Lower<'r> {
 }
 
 /// The notation's own call forms (R-SYNTH-52), which a `def` may not take the name of (R-SYNTH-70, D-195).
-const FORM_NAMES: [&str; 13] = [
+const FORM_NAMES: [&str; 18] = [
     "len",
     "unwrap_or",
     "sum",
@@ -80,6 +80,11 @@ const FORM_NAMES: [&str; 13] = [
     "split",
     "to_number",
     "header",
+    "get",
+    "keys",
+    "values",
+    "entries",
+    "group_by",
 ];
 
 pub(super) fn body(body: &Body, request: &SynthRequest) -> Result<Lowered, Rejected> {
@@ -374,6 +379,10 @@ impl Lower<'_> {
     /// a record name the validator rejects (`names-6`).
     fn annotation(&self, annotation: &Annotation) -> Type {
         match &annotation.kind {
+            AnnotationKind::Map(key, value) => Type::Map {
+                key: Box::new(self.annotation(key)),
+                value: Box::new(self.annotation(value)),
+            },
             AnnotationKind::List(of) => Type::List {
                 of: Box::new(self.annotation(of)),
             },
@@ -496,6 +505,9 @@ impl Lower<'_> {
             }
             ExprKind::Field(of, fields) => self.fields(of, fields, span),
             ExprKind::List(items) | ExprKind::Tuple(items) => self.list(items, span),
+            ExprKind::Map(items) => self.map_literal(items, span),
+            ExprKind::MapComprehension(generator) => self.map_comprehension(generator, span),
+            ExprKind::Pair(_, _) => Err(Rule::Expression.reject(span)),
             ExprKind::Unary(op, value) => self.unary_expr(op, value, span),
             ExprKind::Chain(first, rest) => self.chain(first, rest, span),
             ExprKind::Compare(first, rest) => self.comparison(first, rest, span),
@@ -554,6 +566,29 @@ impl Lower<'_> {
             Node::List {
                 of: Type::Nothing {},
                 items: nodes,
+            },
+            span,
+            Form::Other,
+            places,
+        )
+    }
+
+    fn map_literal(&mut self, items: &[(Expr, Expr)], span: Span) -> Result<Built, Rejected> {
+        let mut entries = Vec::new();
+        let mut places = Vec::new();
+        for (i, (key, value)) in items.iter().enumerate() {
+            let key = self.expr(key)?;
+            let value = self.expr(value)?;
+            places.push((format!("entries/{i}/0"), key.places));
+            places.push((format!("entries/{i}/1"), value.places));
+            entries.push((key.node, value.node));
+        }
+        self.make(
+            Node::MapLit {
+                key: Type::Nothing {},
+                value: Type::Nothing {},
+                entries,
+                values: ItemShape::default(),
             },
             span,
             Form::Other,
@@ -651,6 +686,7 @@ impl Lower<'_> {
         let ExprKind::Generator {
             item,
             var,
+            second,
             list,
             predicate,
             ..
@@ -659,19 +695,39 @@ impl Lower<'_> {
             return Err(Rule::Shape.reject(generator.span));
         };
         let scope = self.scope.len();
-        let param = word(var).to_owned();
-        self.scope.insert(param.clone());
+        let param = if second.is_some() {
+            self.fresh()
+        } else {
+            word(var).to_owned()
+        };
+        self.scope.insert(word(var).to_owned());
+        if let Some(second) = second {
+            self.scope.insert(word(second).to_owned());
+        }
         // Item text precedes the iterable and predicate, but its variable scopes only item and predicate.
-        let identity_filter =
-            predicate.is_some() && matches!(item.kind.as_ref(), ExprKind::Name(name) if name == &param);
-        let mapped = if identity_filter { None } else { Some(self.expr(item)?) };
+        let identity_filter = second.is_none()
+            && predicate.is_some()
+            && matches!(item.kind.as_ref(), ExprKind::Name(name) if name == &param);
+        let mapped = if identity_filter {
+            None
+        } else {
+            let body = self.expr(item)?;
+            Some(self.items_bindings(body, var, second.as_ref(), &param)?)
+        };
         self.scope.truncate(scope);
         self.bind(var)?;
+        if let Some(second) = second {
+            self.bind(second)?;
+        }
         self.scope.truncate(scope);
         let mut list = self.expr(list)?;
-        self.scope.insert(param.clone());
+        self.scope.insert(word(var).to_owned());
+        if let Some(second) = second {
+            self.scope.insert(word(second).to_owned());
+        }
         if let Some(predicate) = predicate {
             let pred = self.expr(predicate)?;
+            let pred = self.items_bindings(pred, var, second.as_ref(), &param)?;
             list = self.collection("filter", list, param.clone(), pred, generator.span, false)?;
             if identity_filter {
                 self.scope.truncate(scope);
@@ -686,6 +742,112 @@ impl Lower<'_> {
             mapped.ok_or_else(|| Rule::Shape.reject(generator.span))?,
             generator.span,
             false,
+        )
+    }
+
+    fn items_bindings(
+        &mut self,
+        body: Built,
+        first: &Token,
+        second: Option<&Token>,
+        param: &str,
+    ) -> Result<Built, Rejected> {
+        let Some(second) = second else {
+            return Ok(body);
+        };
+        let mut bind = Vec::new();
+        let mut places = Vec::new();
+        for (i, (token, field)) in [(first, "key"), (second, "value")].into_iter().enumerate() {
+            let local = self.plain(Node::Local { name: param.to_owned() }, token.span)?;
+            let value = self.make(
+                Node::FieldGet {
+                    of: Box::new(local.node),
+                    field: field.to_owned(),
+                },
+                token.span,
+                Form::Other,
+                vec![("of".to_owned(), local.places)],
+            )?;
+            places.push((format!("bind/{i}/1"), value.places));
+            bind.push((word(token).to_owned(), value.node));
+        }
+        let span = body.places.span;
+        places.push(("body".to_owned(), body.places));
+        self.make(
+            Node::Let {
+                bind,
+                body: Box::new(body.node),
+            },
+            span,
+            Form::Other,
+            places,
+        )
+    }
+
+    fn map_comprehension(&mut self, generator: &Expr, span: Span) -> Result<Built, Rejected> {
+        let ExprKind::Generator {
+            item,
+            var,
+            second,
+            list,
+            predicate,
+            ..
+        } = generator.kind.as_ref()
+        else {
+            return Err(Rule::Shape.reject(span));
+        };
+        let ExprKind::Pair(key, value) = item.kind.as_ref() else {
+            return Err(Rule::Shape.reject(span));
+        };
+        let scope = self.scope.len();
+        let param = if second.is_some() {
+            self.fresh()
+        } else {
+            word(var).to_owned()
+        };
+        self.scope.insert(word(var).to_owned());
+        if let Some(second) = second {
+            self.scope.insert(word(second).to_owned());
+        }
+        let key = self.expr(key)?;
+        let key = self.items_bindings(key, var, second.as_ref(), &param)?;
+        let value = self.expr(value)?;
+        let value = self.items_bindings(value, var, second.as_ref(), &param)?;
+        self.scope.truncate(scope);
+        self.bind(var)?;
+        if let Some(second) = second {
+            self.bind(second)?;
+        }
+        self.scope.truncate(scope);
+        let mut list = self.expr(list)?;
+        self.scope.insert(word(var).to_owned());
+        if let Some(second) = second {
+            self.scope.insert(word(second).to_owned());
+        }
+        if let Some(predicate) = predicate {
+            let pred = self.expr(predicate)?;
+            let pred = self.items_bindings(pred, var, second.as_ref(), &param)?;
+            list = self.collection("filter", list, param.clone(), pred, span, false)?;
+        }
+        self.scope.truncate(scope);
+        let places = vec![
+            ("list".to_owned(), list.places),
+            ("fn/key".to_owned(), key.places),
+            ("fn/value".to_owned(), value.places),
+        ];
+        self.make(
+            Node::ToMap {
+                list: Box::new(list.node),
+                func: MapLambda {
+                    param,
+                    key: Box::new(key.node),
+                    value: Box::new(value.node),
+                },
+                values: ItemShape::default(),
+            },
+            span,
+            Form::Other,
+            places,
         )
     }
 
@@ -726,10 +888,38 @@ impl Lower<'_> {
     }
 
     fn call(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {
+        if name == "$items" {
+            return self.catalog_call("entries", args, span);
+        }
         if self.functions.iter().any(|f| f == name) {
             return self.apply(name, args, span);
         }
         match name {
+            "group_by" => {
+                let list = self.expr(&args.first().ok_or_else(|| Rule::Shape.reject(span))?.value)?;
+                let ExprKind::Lambda(params, body) =
+                    args.get(1).ok_or_else(|| Rule::Shape.reject(span))?.value.kind.as_ref()
+                else {
+                    return Err(Rule::Shape.reject(span));
+                };
+                let scope = self.scope.len();
+                let param = self.bind(params.first().ok_or_else(|| Rule::Shape.reject(span))?)?;
+                let body = self.expr(body)?;
+                self.scope.truncate(scope);
+                let places = vec![("list".to_owned(), list.places), ("fn/body".to_owned(), body.places)];
+                return self.make(
+                    Node::GroupBy {
+                        list: Box::new(list.node),
+                        func: Lambda {
+                            param,
+                            body: Box::new(body.node),
+                        },
+                    },
+                    span,
+                    Form::Other,
+                    places,
+                );
+            }
             "len" | "unwrap_or" => {
                 let first = self.expr(&args.first().ok_or_else(|| Rule::Shape.reject(span))?.value)?;
                 if name == "len" {
@@ -852,6 +1042,7 @@ impl Lower<'_> {
         let ExprKind::Generator {
             item,
             var,
+            second,
             list,
             predicate,
             ..
@@ -860,16 +1051,31 @@ impl Lower<'_> {
             return Err(Rule::Shape.reject(span));
         };
         let scope = self.scope.len();
-        let param = word(var).to_owned();
-        self.scope.insert(param.clone());
+        let param = if second.is_some() {
+            self.fresh()
+        } else {
+            word(var).to_owned()
+        };
+        self.scope.insert(word(var).to_owned());
+        if let Some(second) = second {
+            self.scope.insert(word(second).to_owned());
+        }
         let body = self.expr(item)?;
+        let body = self.items_bindings(body, var, second.as_ref(), &param)?;
         self.scope.truncate(scope);
         self.bind(var)?;
+        if let Some(second) = second {
+            self.bind(second)?;
+        }
         self.scope.truncate(scope);
         let mut list = self.expr(list)?;
-        self.scope.insert(param.clone());
+        self.scope.insert(word(var).to_owned());
+        if let Some(second) = second {
+            self.scope.insert(word(second).to_owned());
+        }
         if let Some(predicate) = predicate {
             let pred = self.expr(predicate)?;
+            let pred = self.items_bindings(pred, var, second.as_ref(), &param)?;
             list = self.collection("filter", list, param.clone(), pred, generator.span, false)?;
         }
         self.scope.truncate(scope);

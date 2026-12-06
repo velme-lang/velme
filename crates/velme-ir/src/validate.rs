@@ -1584,7 +1584,7 @@ impl<'a> Validator<'a> {
                 entries,
                 values,
             } => {
-                let result = self.map_lit(key, value, entries, inner, nesting);
+                let result = self.map_lit(node, key, value, entries, inner, nesting);
                 if let HirType::Map(_, value) = &result {
                     values.set(matches!(value.as_ref(), HirType::Optional(_)));
                 }
@@ -2243,14 +2243,46 @@ impl<'a> Validator<'a> {
 
     fn map_lit(
         &mut self,
+        node: &Node,
         key: &Type,
         value: &Type,
         entries: &'a [(Node, Node)],
         depth: usize,
         nesting: usize,
     ) -> HirType {
-        let key = self.resolve_at("key", key).erased();
-        let value = self.resolve_at("value", value);
+        let (key, value) = if self.inference.is_some() {
+            let expected = match self.expected() {
+                Some(HirType::Map(key, value)) => Some((*key, *value)),
+                Some(HirType::Optional(inner)) => match *inner {
+                    HirType::Map(key, value) => Some((*key, *value)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let (key, value) = if let Some(expected) = expected {
+                expected
+            } else if let Some((key, value)) = entries.first() {
+                self.path.push("entries".to_owned());
+                self.path.push("0".to_owned());
+                let key = self.child("0", key, depth, nesting);
+                let value = self.child("1", value, depth, nesting);
+                self.path.pop();
+                self.path.pop();
+                (key, value)
+            } else {
+                (HirType::Nothing, HirType::Nothing)
+            };
+            let wire_key = body_type(self.program, &key).unwrap_or(Type::Nothing {});
+            let wire_value = body_type(self.program, &value).unwrap_or(Type::Nothing {});
+            if let Some(inference) = &mut self.inference {
+                inference
+                    .maps
+                    .insert(std::ptr::from_ref(node) as usize, (wire_key, wire_value));
+            }
+            (key, value)
+        } else {
+            (self.resolve_at("key", key).erased(), self.resolve_at("value", value))
+        };
         self.map_key(&key);
         self.path.push("entries".to_owned());
         if entries.len() > MAX_MAP_PAIRS {
@@ -2585,17 +2617,19 @@ impl<'a> Validator<'a> {
     /// A built-in of the catalog, matched against its signatures in order (`language/14`, D-63).
     fn builtin(&mut self, name: &str, args: &'a [Node], depth: usize, nesting: usize) -> HirType {
         self.path.push("args".to_owned());
-        let found: Vec<HirType> = args
-            .iter()
-            .enumerate()
-            .map(|(i, arg)| {
-                let expected = self
-                    .inference
-                    .as_ref()
-                    .and_then(|_| fixed_parameter(name, args.len(), i));
-                self.expected_child(&i.to_string(), arg, depth, nesting, expected)
-            })
-            .collect();
+        let mut found: Vec<HirType> = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            let expected = self.inference.as_ref().and_then(|_| {
+                if name == "get"
+                    && i == 2
+                    && let Some(HirType::Map(_, value)) = found.first()
+                {
+                    return Some((**value).clone());
+                }
+                fixed_parameter(name, args.len(), i)
+            });
+            found.push(self.expected_child(&i.to_string(), arg, depth, nesting, expected));
+        }
         self.path.pop();
         if name == "encode_json" && found.iter().any(contains_map_or_entry) {
             self.find(
@@ -2692,6 +2726,7 @@ fn contains_map_or_entry(ty: &HirType) -> bool {
 struct Inference {
     types: BTreeMap<usize, HirType>,
     lists: BTreeMap<usize, Type>,
+    maps: BTreeMap<usize, (Type, Type)>,
     untyped: Vec<String>,
     #[cfg(test)]
     visits: usize,
@@ -2700,7 +2735,7 @@ struct Inference {
 /// Sets list element types with the validator's per-kind typing; returns only untyped-list pointers (R-SYNTH-58).
 pub fn infer_list_types(body: &mut Node, request: &Request<'_>) -> Vec<String> {
     let inference = infer_types(body, request);
-    set_list_types(body, &inference.lists);
+    set_list_types(body, &inference.lists, &inference.maps);
     // The traversal may visit a typed sibling first; the public findings are in IR pre-order.
     let order = list_pointers(body);
     let untyped: std::collections::BTreeSet<_> = inference.untyped.into_iter().collect();
@@ -2752,54 +2787,61 @@ fn infer_types(body: &Node, request: &Request<'_>) -> Inference {
     }
 }
 
-fn set_list_types(node: &mut Node, lists: &BTreeMap<usize, Type>) {
+fn set_list_types(node: &mut Node, lists: &BTreeMap<usize, Type>, maps: &BTreeMap<usize, (Type, Type)>) {
     let inferred = lists.get(&(std::ptr::from_ref(node) as usize)).cloned();
+    let inferred_map = maps.get(&(std::ptr::from_ref(node) as usize)).cloned();
     match node {
         Node::List { of, items } => {
             if let Some(ty) = inferred {
                 *of = ty;
             }
             for item in items {
-                set_list_types(item, lists);
+                set_list_types(item, lists, maps);
             }
         }
         Node::Record { fields, .. } => {
             for value in fields.values_mut() {
-                set_list_types(value, lists);
+                set_list_types(value, lists, maps);
             }
         }
         Node::FieldGet { of, .. } | Node::Narrow { of, .. } => {
-            set_list_types(of, lists);
+            set_list_types(of, lists, maps);
             if let Node::Narrow { default, .. } = node {
-                set_list_types(default, lists);
+                set_list_types(default, lists, maps);
             }
         }
         Node::BinaryOp { left, right, .. } => {
-            set_list_types(left, lists);
-            set_list_types(right, lists);
+            set_list_types(left, lists, maps);
+            set_list_types(right, lists, maps);
         }
-        Node::UnaryOp { arg, .. } | Node::Decode { text: arg, .. } => set_list_types(arg, lists),
+        Node::UnaryOp { arg, .. } | Node::Decode { text: arg, .. } => set_list_types(arg, lists, maps),
         Node::Let { bind, body } => {
             for (_, value) in bind {
-                set_list_types(value, lists);
+                set_list_types(value, lists, maps);
             }
-            set_list_types(body, lists);
+            set_list_types(body, lists, maps);
         }
         Node::Condition { cond, then, otherwise } => {
-            set_list_types(cond, lists);
-            set_list_types(then, lists);
-            set_list_types(otherwise, lists);
+            set_list_types(cond, lists, maps);
+            set_list_types(then, lists, maps);
+            set_list_types(otherwise, lists, maps);
         }
-        Node::MapLit { entries, .. } => {
+        Node::MapLit {
+            key, value, entries, ..
+        } => {
+            if let Some((k, v)) = inferred_map {
+                *key = k;
+                *value = v;
+            }
             for (key, value) in entries {
-                set_list_types(key, lists);
-                set_list_types(value, lists);
+                set_list_types(key, lists, maps);
+                set_list_types(value, lists, maps);
             }
         }
         Node::ToMap { list, func, .. } => {
-            set_list_types(list, lists);
-            set_list_types(&mut func.key, lists);
-            set_list_types(&mut func.value, lists);
+            set_list_types(list, lists, maps);
+            set_list_types(&mut func.key, lists, maps);
+            set_list_types(&mut func.value, lists, maps);
         }
         Node::Map { list, func, .. }
         | Node::GroupBy { list, func }
@@ -2808,28 +2850,28 @@ fn set_list_types(node: &mut Node, lists: &BTreeMap<usize, Type>) {
         | Node::All { list, func }
         | Node::Any { list, func }
         | Node::Sort { list, key: func, .. } => {
-            set_list_types(list, lists);
-            set_list_types(&mut func.body, lists);
+            set_list_types(list, lists, maps);
+            set_list_types(&mut func.body, lists, maps);
         }
         Node::Reduce { list, init, func } => {
-            set_list_types(list, lists);
-            set_list_types(init, lists);
-            set_list_types(&mut func.body, lists);
+            set_list_types(list, lists, maps);
+            set_list_types(init, lists, maps);
+            set_list_types(&mut func.body, lists, maps);
         }
         Node::Builtin { args, .. } | Node::Effect { args, .. } | Node::Apply { args, .. } => {
             for arg in args {
-                set_list_types(arg, lists);
+                set_list_types(arg, lists, maps);
             }
         }
         Node::LetFn { fns, body } => {
             for func in fns {
-                set_list_types(&mut func.body, lists);
+                set_list_types(&mut func.body, lists, maps);
             }
-            set_list_types(body, lists);
+            set_list_types(body, lists, maps);
         }
         Node::Call(call) => {
             for arg in &mut call.args {
-                set_list_types(arg, lists);
+                set_list_types(arg, lists, maps);
             }
         }
         Node::Literal { .. } | Node::Input { .. } | Node::Local { .. } => {}

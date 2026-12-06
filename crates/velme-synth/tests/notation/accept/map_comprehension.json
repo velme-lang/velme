@@ -1,0 +1,48 @@
+{
+  "goal": "N",
+  "body": {
+    "kind": "builtin",
+    "name": "length",
+    "args": [
+      {
+        "kind": "to_map",
+        "list": {
+          "kind": "filter",
+          "list": {
+            "kind": "input",
+            "name": "xs"
+          },
+          "fn": {
+            "param": "i",
+            "body": {
+              "kind": "binary",
+              "op": "gt",
+              "left": {
+                "kind": "local",
+                "name": "i"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            }
+          }
+        },
+        "fn": {
+          "param": "i",
+          "key": {
+            "kind": "local",
+            "name": "i"
+          },
+          "value": {
+            "kind": "local",
+            "name": "i"
+          }
+        }
+      }
+    ]
+  }
+}

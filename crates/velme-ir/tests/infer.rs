@@ -143,3 +143,35 @@ fn ac_synth_59_domain_list_annotations_are_their_bases() {
         assert_eq!(of, number);
     }
 }
+
+#[test]
+fn map_pair_and_get_default_contexts_type_lists() {
+    let list_type = json!({"t":"List","of":{"t":"Number"}});
+    let map_type = json!({"t":"Map","key":{"t":"Number"},"value":list_type});
+    let nonempty = json!({"kind":"list","of":{"t":"Text"},"items":[number()]});
+    let map = json!({"kind":"map_lit","key":{"t":"Nothing"},"value":{"t":"Nothing"},"entries":[[number(),empty()],[number(),empty()]]});
+    let local = json!({"kind":"local","name":"m"});
+    let doc = json!({"kind":"letfn","fns":[{"name":"f","params":[["m",map_type]],"output":list_type,"body":{"kind":"builtin","name":"get","args":[local,number(),empty()]}}],"body":{"kind":"builtin","name":"length","args":[{"kind":"apply","fn":"f","args":[map]}]}});
+    let (node, untyped) = infer(doc, 0);
+    assert!(untyped.is_empty(), "{untyped:?}");
+    let lists: Vec<_> = node
+        .preorder()
+        .into_iter()
+        .filter_map(|node| {
+            if let Node::List { of, .. } = node {
+                Some(of)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(lists, [&Type::Number {}, &Type::Number {}, &Type::Number {}]);
+    let standalone = json!({"kind":"let","bind":[["m",{"kind":"map_lit","key":{"t":"Text"},"value":{"t":"Text"},"entries":[[number(),nonempty],[number(),empty()]]}]],"body":input("xs")});
+    let (node, untyped) = infer(standalone, 0);
+    assert!(untyped.is_empty(), "{untyped:?}");
+    for node in node.preorder() {
+        if let Node::List { of, .. } = node {
+            assert_eq!(*of, Type::Number {});
+        }
+    }
+}

@@ -526,7 +526,12 @@ fn ac_synth_10_replay_reproduces_a_recorded_build() {
     let text = source("Double it.");
     let fixtures = project("fixtures");
     let recorded = project("recorded");
-    let recorder = Recorder::new(Box::new(replies(&[double(), add_one(), sum()])), &fixtures);
+    let recording_options = SynthOptions {
+        reply_format: velme_synth::ReplyFormat::IrJson,
+        ..SynthOptions::default()
+    };
+    let recorder =
+        Recorder::new(Box::new(replies(&[double(), add_one(), sum()])), &fixtures).with_options(&recording_options);
     let first = build_with(&recorded, &text, Some(&recorder), SynthOptions::default());
     assert_eq!(first.report.summary.calls, 3, "{:?}", first.report.goals);
     let replayed = project("replayed");

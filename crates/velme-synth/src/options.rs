@@ -232,11 +232,11 @@ mod tests {
     }
 
     #[test]
-    fn ac_synth_78_grammar_two_rekeys_notation_builds_and_the_external_version() {
-        assert_eq!(crate::notation::GRAMMAR_VERSION, "2");
+    fn ac_synth_78_grammar_three_rekeys_notation_builds_and_the_external_version() {
+        assert_eq!(crate::notation::GRAMMAR_VERSION, "3");
         assert_eq!(
             crate::request::external_input_version(ReplyFormat::Notation),
-            "0.2+reply_format=notation@2"
+            "0.2+reply_format=notation@3"
         );
         let program = velme_test_support::program(
             "language: velme/0.3\n\ngoal G(x: Number) -> Number:\n    plan: \"Return x.\"\n",
@@ -260,7 +260,7 @@ mod tests {
             ..SynthOptions::default()
         };
         let current = options.input_version(&prompt_version);
-        let grammar_one = options.input_version_with_notation(&prompt_version, "1", crate::notation::PROMPT);
-        assert_ne!(key(&current), key(&grammar_one));
+        let grammar_two = options.input_version_with_notation(&prompt_version, "2", crate::notation::PROMPT);
+        assert_ne!(key(&current), key(&grammar_two));
     }
 }
