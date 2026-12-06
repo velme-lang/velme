@@ -48,6 +48,7 @@ Leaf execution comes before the DAG runtime (F-15, D-16).
 | Compiler | parser, AST, symbol resolution, type checking | M1–M2 | v0.1 |
 | Compiler | call graph, cycle detection | M2 | v0.1 |
 | Compiler | Velme IR, IR validation | M3 | v0.1 |
+| Compiler | body-only maps and `group_by` on interpreter and WASM | P6 | v0.4 (D-213; [RFC 0003](../../../rfc/0003-maps-and-group.md)) |
 | AI | real providers `anthropic` + `ollama` (D-41), structured IR output, retry with diagnostics | M5 | v0.1 |
 | AI | `external` backend protocol for human/tool-written IR (D-42) | M5 | v0.1 |
 | AI | replay + scripted providers (D-13) | M5 | v0.1 |
@@ -74,7 +75,9 @@ Leaf execution comes before the DAG runtime (F-15, D-16).
 | Full Component Model composition / WIT | Future | `runtime/31` |
 | Distributed execution, remote artifact store | Future | `runtime/32` |
 | Mathematical proof of checks | Future | checks are properties, not proofs |
-| Maps, enums, tuples, generics, binary `Float` | Future | D-36 |
+| Maps in signatures, record fields, examples, checks and JSON I/O; map JSON encode/decode | Future | D-213, Q-36 |
+| Map update, merge, `count_by`, sorting, composite/Boolean/optional keys, local-function memoization | Future | D-216, D-219; use `concat` for composite Text keys |
+| Enums, tuples, generics, binary `Float` | Future | D-36 |
 | `Date`, `DateTime`, `Instant`, `Duration` | Future | design: Q-18 |
 | Untyped beginner parameters | Future | D-3 |
 

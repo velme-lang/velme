@@ -36,7 +36,7 @@ velme/
 directory alone is never a reason.
 **R-REL-02** At release `0.2.0-alpha.1`, publish `language/spec/0.2/`, a versioned mirror of the language chapters of
 `docs/spec` (D1 creates it; D0 changes only the source specification); at `0.3.0-alpha.1`, `language/spec/0.3/` (P4a
-creates it, and `0.2/` stays frozen as released, D-185). Grows later: `editors/{tree-sitter,vscode}/` (post-MVP, D-25), `stdlib/` (when goals
+creates it, and `0.2/` stays frozen as released, D-185). For `0.4.0-alpha.1`, publish `language/spec/0.4/` byte-identical to `docs/spec/language`; `0.3/` stays frozen at `v0.3.1-alpha.1` and `0.2/` at `v0.2.0-alpha.1` (D-217; [RFC 0003](../../../rfc/0003-maps-and-group.md)). Grows later: `editors/{tree-sitter,vscode}/` (post-MVP, D-25), `stdlib/` (when goals
 can be imported, Future).
 
 ## 3. Dependency direction (INV-9)
@@ -136,6 +136,8 @@ break (RFC 0002, D-185): it accepts only `velme/0.3`, IR `0.3`, builtins `0.3` a
 provider calls, invalidates `0.2` locks once, and gets `language/spec/0.3/`, created in P4a (`0.2/` stays frozen as released). Its CHANGELOG entry says
 **invalidates locks: yes** and links RFC 0002.
 
+**R-REL-15** Release `0.4.0-alpha.1` uses IR `0.4`, builtins `0.4`, notation grammar `3` and a new synthesis recipe. It invalidates locks: yes; stale-lock diagnostics name the IR/builtins change even before the header changes. Re-bless fixtures without provider calls. The CHANGELOG links [RFC 0003](../../../rfc/0003-maps-and-group.md). The source header becomes `velme/0.4` with Date/Duration in the same release (D-217).
+
 ## 6. Distribution and docs
 
 | Channel | When | Source of truth |
@@ -218,5 +220,5 @@ then filings in the US, EU and target markets.
 | AC-REL-03 | Core crates (all but `velme-cli`) build with `--no-default-features` and no provider SDK in their dependency tree. |
 | AC-REL-04 | A release dry run produces archives for the five targets, checksums and signatures, and two builds of the same commit give binaries with identical checksums (R-REL-13); `ac_rel_04_*` checks that `release.yml` has these steps and the dry-run guard (D-143, D-149). |
 | AC-REL-05 | Every artifact manifest records language, compiler, IR, builtins, prompt and model versions. |
-| AC-REL-06 | The `language/spec/0.3/` mirror is byte-identical to `docs/spec/language`, and `language/spec/0.2/` is unchanged, as released at `0.2.0-alpha.1` (R-REL-02, D-185). |
+| AC-REL-06 | The `language/spec/0.4/` mirror is byte-identical to `docs/spec/language`, while `0.3/` is frozen at `v0.3.1-alpha.1` and `0.2/` at `v0.2.0-alpha.1` (R-REL-02, D-185). |
 | AC-REL-07 | Offline key regressions show that synthesis recipe corrections change `synthesis_key` without changing `contract_key`, preserving current locks (R-REL-07, D-208). |

@@ -44,7 +44,7 @@ where `#` is ordinary text.
 | Keywords (velme/0.3) | `language type goal call plan check examples budget effects for when choose otherwise where and or not if then every some in has is empty nothing true false result` |
 | Contextual words | `value` binds the tested value in a domain condition; `one of` follows a domain's base type; `whole` follows `is` (optionally `not`); the capability names `clock random read fetch write` follow `effects` (R-SYN-25); `given` follows an example's expected value (R-SYN-28). Elsewhere these remain names. |
 | Reserved (D-24, D-87) | `pure import module fallback retry optional assume sample` |
-| Built-in type names | `Number Text Boolean Nothing List` — ordinary names resolved by sema, not keywords |
+| Built-in type names | `Number Text Boolean Nothing List` (and `Map` from `velme/0.4`, D-221) — ordinary names resolved by sema, not keywords; `Entry` remains free ([RFC 0003](../../../rfc/0003-maps-and-group.md)) |
 
 **R-SYN-05** Using a reserved word as a name, or as a block/modifier, is `VL0104 ReservedWord` with the message
 "`optional` is coming in a later Velme version". Using a keyword as a name is `VL0101`. `effects`, `for`, `when`,
