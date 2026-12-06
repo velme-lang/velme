@@ -6,6 +6,8 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+- Improve notation guidance for grouping and map forms.
+
 - IR 0.4 and builtins 0.4 add body-only `Map`/`Entry` types, `group_by`, `to_map`, `map_lit`, and map readers with per-overload availability. This compatibility-unit bump invalidates locks: yes; rebuild existing locks. Source remains `velme/0.3`. Node evaluation follows in P6m2.
 
 ## [0.3.1-alpha.1] - 2026-12-06

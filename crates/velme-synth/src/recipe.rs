@@ -6,7 +6,7 @@ use crate::{ReplyFormat, attempt, notation, prompt, provider::MalformedReason, v
 
 /// Bump for retry assembly, provider message mapping, quoting and rule-selection logic.
 /// First-turn rendering logic uses the `prompt-N` id instead.
-pub(crate) const RECIPE_ID: &str = "recipe-6";
+pub(crate) const RECIPE_ID: &str = "recipe-7";
 
 pub(crate) fn retry(format: ReplyFormat) -> Value {
     json!({

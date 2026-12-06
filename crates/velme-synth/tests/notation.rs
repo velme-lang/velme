@@ -1666,3 +1666,126 @@ fn review_p6m3a_subscript_hint_distinguishes_numeric_indices_and_slices() {
         assert!(rejected.hint.unwrap().contains(hint), "{source}");
     }
 }
+
+#[test]
+fn ac_synth_104_grouping_helpers_get_group_by_hint() {
+    for text in [
+        "return collections.Counter(xs)",
+        "return collections.defaultdict(xs)",
+        "return itertools.groupby(xs)",
+        "return defaultdict(xs)",
+    ] {
+        let (_, provider, _) = run("N", vec![json!({"body": text}), json!({"body": "return 1"})]);
+        let requests = provider.requests();
+        let detail = requests[1].attempts[0].diagnostics[0]
+            .detail
+            .as_deref()
+            .unwrap_or_default();
+        assert!(detail.contains("use `group_by(xs, lambda x: key)`"), "{text}: {detail}");
+    }
+}
+
+#[test]
+fn ac_synth_102_direct_map_iteration_hint() {
+    for text in [
+        "m = {1: 2}\nreturn sum(i for i in m)",
+        "return sum(i for i in {1: 2})",
+        "def f(m: dict[Number, Number]) -> Number:\n    return sum(i for i in m)\nreturn f({1: 2})",
+        "return sum(i for i in group_by(xs, lambda i: i))",
+        "return sum(i for i in {k: k for k in xs})",
+        "return sum(i for i in {1: 2} if i > 0)",
+        "return [i for i in {1: 2}]",
+        "return any(i > 0 for i in {1: 2})",
+    ] {
+        let (_, provider, _) = run("N", vec![json!({"body":text}), json!({"body":"return 1"})]);
+        let requests = provider.requests();
+        let detail = requests[1].attempts[0].diagnostics[0]
+            .detail
+            .as_deref()
+            .unwrap_or_default();
+        assert!(detail.contains("iterate `m.keys()` or `m.items()`"), "{text}: {detail}");
+    }
+}
+
+#[test]
+fn ac_synth_103_record_items_call_hint() {
+    let (_, provider, mut session) = run(
+        "OrderCount",
+        vec![json!({"body":"return len(order.items())"}), json!({"body":"return 1"})],
+    );
+    let requests = provider.requests();
+    let detail = requests[1].attempts[0].diagnostics[0]
+        .detail
+        .as_deref()
+        .unwrap_or_default();
+    assert!(
+        detail.contains("`items` is a field; drop the `()`"),
+        "{:?} {:?}",
+        requests[1].attempts[0].diagnostics,
+        session.take_records()[0].cause
+    );
+    let (_, provider, _) = run(
+        "N",
+        vec![json!({"body":"return len(bond.items())"}), json!({"body":"return 1"})],
+    );
+    let requests = provider.requests();
+    assert!(
+        !requests[1].attempts[0].diagnostics[0]
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("drop the `()`")
+    );
+}
+
+#[test]
+fn ac_synth_99_invalid_generators_reserved_names_and_enclosing_scope() {
+    for name in ["get", "keys", "values", "entries", "group_by"] {
+        let text = format!("def {name}(a: Number) -> Number:\n    return a\nreturn 1");
+        assert_eq!(lowered(&text, "N").expect_err(&text).rule.id(), "notation-6");
+    }
+    for text in [
+        "return group_by(xs, x)",
+        "return next((a for a,b in {1:2}.items() if a > 0), None)",
+    ] {
+        assert_eq!(lowered(text, "N").expect_err(text).rule.id(), "notation-9");
+    }
+    let text = "def f(a: Number) -> Number:\n    return outer\nouter = 1\nreturn f(1)";
+    let (_, provider, _) = run("N", vec![json!({"body":text}), json!({"body":"return 1"})]);
+    let requests = provider.requests();
+    let detail = requests[1].attempts[0].diagnostics[0]
+        .detail
+        .as_deref()
+        .unwrap_or_default();
+    assert!(detail.contains("pass it as a parameter"), "{detail}");
+}
+
+#[test]
+fn review_p6m3b_record_ctor_not_map() {
+    for (body, expected, unexpected) in [
+        (
+            "return sum(i for i in to_map(items=[1]))",
+            None,
+            "iterate `m.keys()` or `m.items()`",
+        ),
+        (
+            "return len(to_map(items=[1]).items())",
+            Some("`items` is a field; drop the `()`"),
+            "iterate `m.keys()` or `m.items()`",
+        ),
+    ] {
+        let (_, provider, _) = run(
+            "RecordConstructor",
+            vec![json!({"body":body}), json!({"body":"return 1"})],
+        );
+        let requests = provider.requests();
+        let detail = requests[1].attempts[0].diagnostics[0]
+            .detail
+            .as_deref()
+            .unwrap_or_default();
+        assert!(!detail.contains(unexpected), "{body}: {detail}");
+        if let Some(expected) = expected {
+            assert!(detail.contains(expected), "{body}: {detail}");
+        }
+    }
+}

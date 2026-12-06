@@ -29,6 +29,7 @@ struct Built {
 struct Scope {
     names: BTreeMap<String, usize>,
     stack: Vec<String>,
+    types: BTreeMap<String, Type>,
 }
 impl Scope {
     fn len(&self) -> usize {
@@ -49,6 +50,7 @@ impl Scope {
                 *count -= 1;
                 if *count == 0 {
                     self.names.remove(&name);
+                    self.types.remove(&name);
                 }
             }
         }
@@ -63,6 +65,8 @@ struct Lower<'r> {
     blocks: usize,
     /// The names of the body's `def`s, bound before any block is lowered (R-SYNTH-69).
     functions: Vec<String>,
+    enclosing: BTreeSet<String>,
+    in_function: bool,
 }
 
 /// The notation's own call forms (R-SYNTH-52), which a `def` may not take the name of (R-SYNTH-70, D-195).
@@ -95,6 +99,8 @@ pub(super) fn body(body: &Body, request: &SynthRequest) -> Result<Lowered, Rejec
         nodes: 0,
         blocks: 0,
         functions: Vec::new(),
+        enclosing: BTreeSet::new(),
+        in_function: false,
     };
     let built = lower.root(body)?;
     let mut spans = Spans::default();
@@ -316,6 +322,27 @@ impl Lower<'_> {
         if body.functions.is_empty() {
             return self.block(&body.block, 0);
         }
+        fn enclosing_names(block: &Block, names: &mut BTreeSet<String>) {
+            for statement in &block.statements {
+                match statement {
+                    Statement::Assign(name, _) => {
+                        names.insert(word(name).to_owned());
+                    }
+                    Statement::If {
+                        branches, otherwise, ..
+                    } => {
+                        for (_, branch) in branches {
+                            enclosing_names(branch, names);
+                        }
+                        if let Some(branch) = otherwise {
+                            enclosing_names(branch, names);
+                        }
+                    }
+                    Statement::Return(_) => {}
+                }
+            }
+        }
+        enclosing_names(&body.block, &mut self.enclosing);
         // Every name is known before any function is lowered, so a function reads itself and the others.
         self.functions = body.functions.iter().map(|f| word(&f.name).to_owned()).collect();
         let mut fns = Vec::new();
@@ -348,13 +375,17 @@ impl Lower<'_> {
         let mut notes = vec![("name".to_owned(), note(function.name.span))];
         for (i, (token, annotation)) in function.params.iter().enumerate() {
             let name = self.bind(token)?;
-            params.push((name, self.annotation(annotation)));
+            let ty = self.annotation(annotation);
+            self.scope.types.insert(name.clone(), ty.clone());
+            params.push((name, ty));
             notes.push((format!("params/{i}/0"), note(token.span)));
             notes.push((format!("params/{i}/1"), note(annotation.span)));
         }
         notes.push(("output".to_owned(), note(function.output.span)));
         let output = self.annotation(&function.output);
+        self.in_function = true;
         let body = self.block(&function.block, 0);
+        self.in_function = false;
         self.scope.truncate(scope);
         let body = body?;
         let mut children = vec![("body".to_owned(), body.places.clone())];
@@ -427,8 +458,12 @@ impl Lower<'_> {
             // The binding starts before its value in lowering order.
             let bound = self.bind(name)?;
             self.scope.truncate(self.scope.len() - 1);
+            let ty = self.expr_type(value);
             let value = self.expr(value)?;
             self.scope.insert(bound.clone());
+            if let Some(ty) = ty {
+                self.scope.types.insert(bound.clone(), ty);
+            }
             places.push((format!("bind/{}/1", bind.len()), value.places));
             bind.push((bound, value.node));
             cursor += 1;
@@ -482,6 +517,72 @@ impl Lower<'_> {
         }
     }
 
+    fn expr_type(&self, expr: &Expr) -> Option<Type> {
+        match expr.kind.as_ref() {
+            ExprKind::Name(name) => self.scope.types.get(name).cloned().or_else(|| {
+                if self.scope.contains(name) {
+                    None
+                } else {
+                    self.request
+                        .signature
+                        .params
+                        .iter()
+                        .find(|p| p.name == *name)
+                        .map(|p| p.ty.clone())
+                        .or_else(|| {
+                            self.request
+                                .locals
+                                .iter()
+                                .find(|p| p.name == *name)
+                                .map(|p| p.ty.clone())
+                        })
+                }
+            }),
+            ExprKind::Field(base, fields) => {
+                let mut ty = self.expr_type(base)?;
+                for (field, _) in fields {
+                    let Type::Record { name } = ty else { return None };
+                    ty = self
+                        .request
+                        .types
+                        .iter()
+                        .find(|t| t.name == name)?
+                        .fields
+                        .iter()
+                        .find(|f| f.name == *field)?
+                        .ty
+                        .clone();
+                }
+                Some(ty)
+            }
+            ExprKind::Map(_) | ExprKind::MapComprehension(_) => Some(Type::Map {
+                key: Box::new(Type::Nothing {}),
+                value: Box::new(Type::Nothing {}),
+            }),
+            ExprKind::Call(name, _) if name == "group_by" => Some(Type::Map {
+                key: Box::new(Type::Nothing {}),
+                value: Box::new(Type::Nothing {}),
+            }),
+            ExprKind::Call(name, _) if self.request.types.iter().any(|t| t.name == *name) => {
+                Some(Type::Record { name: name.clone() })
+            }
+            ExprKind::Call(name, _) if name == "to_map" => Some(Type::Map {
+                key: Box::new(Type::Nothing {}),
+                value: Box::new(Type::Nothing {}),
+            }),
+            _ => None,
+        }
+    }
+
+    fn iteration_source(&mut self, expr: &Expr) -> Result<Built, Rejected> {
+        let is_map = matches!(self.expr_type(expr), Some(Type::Map { .. }));
+        let mut result = self.expr(expr)?;
+        if is_map {
+            result.places.form = Form::MapIteration;
+        }
+        Ok(result)
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<Built, Rejected> {
         let span = expr.span;
         match expr.kind.as_ref() {
@@ -501,7 +602,12 @@ impl Lower<'_> {
                     } else {
                         Node::Local { name: name.clone() }
                     };
-                self.plain(node, span)
+                let form = if self.in_function && !self.scope.contains(name) && self.enclosing.contains(name) {
+                    Form::EnclosingName
+                } else {
+                    Form::Other
+                };
+                self.make(node, span, form, Vec::new())
             }
             ExprKind::Field(of, fields) => self.fields(of, fields, span),
             ExprKind::List(items) | ExprKind::Tuple(items) => self.list(items, span),
@@ -720,7 +826,7 @@ impl Lower<'_> {
             self.bind(second)?;
         }
         self.scope.truncate(scope);
-        let mut list = self.expr(list)?;
+        let mut list = self.iteration_source(list)?;
         self.scope.insert(word(var).to_owned());
         if let Some(second) = second {
             self.scope.insert(word(second).to_owned());
@@ -819,7 +925,7 @@ impl Lower<'_> {
             self.bind(second)?;
         }
         self.scope.truncate(scope);
-        let mut list = self.expr(list)?;
+        let mut list = self.iteration_source(list)?;
         self.scope.insert(word(var).to_owned());
         if let Some(second) = second {
             self.scope.insert(word(second).to_owned());
@@ -889,7 +995,25 @@ impl Lower<'_> {
 
     fn call(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {
         if name == "$items" {
-            return self.catalog_call("entries", args, span);
+            let record_items = args
+                .first()
+                .and_then(|arg| self.expr_type(&arg.value))
+                .is_some_and(|ty| match ty {
+                    Type::Record { name } => self
+                        .request
+                        .types
+                        .iter()
+                        .any(|t| t.name == name && t.fields.iter().any(|f| f.name == "items")),
+                    _ => false,
+                });
+            let mut result = self.catalog_call("entries", args, span)?;
+            if record_items {
+                result.places.form = Form::RecordItems;
+                if let Some((_, arg)) = result.places.children.first_mut() {
+                    arg.form = Form::RecordItems;
+                }
+            }
+            return Ok(result);
         }
         if self.functions.iter().any(|f| f == name) {
             return self.apply(name, args, span);
@@ -1068,7 +1192,7 @@ impl Lower<'_> {
             self.bind(second)?;
         }
         self.scope.truncate(scope);
-        let mut list = self.expr(list)?;
+        let mut list = self.iteration_source(list)?;
         self.scope.insert(word(var).to_owned());
         if let Some(second) = second {
             self.scope.insert(word(second).to_owned());
@@ -1153,7 +1277,7 @@ impl Lower<'_> {
         let scope = self.scope.len();
         let param = self.bind(var)?;
         self.scope.truncate(scope);
-        let list = self.expr(list)?;
+        let list = self.iteration_source(list)?;
         self.scope.insert(param.clone());
         let pred = self.expr(predicate)?;
         self.scope.truncate(scope);

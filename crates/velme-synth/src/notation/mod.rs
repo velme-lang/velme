@@ -110,6 +110,9 @@ pub(crate) enum Form {
     NoneTest,
     Or,
     Round(usize),
+    MapIteration,
+    RecordItems,
+    EnclosingName,
 }
 
 impl Spans {

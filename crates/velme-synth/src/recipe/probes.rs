@@ -34,7 +34,7 @@ goal Summary(player: Player) -> Text:
 
 /// One rejected notation body per hint-selection branch of P6 (D-210, D-211): the golden covers the selection
 /// logic, not only the hint texts, so an edit to a branch changes a render digest and asks for a bump (P6 gate F1).
-const NOTATION_PROBES: [(&str, &str); 16] = [
+const NOTATION_PROBES: [(&str, &str); 19] = [
     (
         "notation-def-list",
         "def f(items: List<Number>) -> Number:\n    return 0\nreturn f(player)",
@@ -45,6 +45,9 @@ const NOTATION_PROBES: [(&str, &str); 16] = [
         "def f(n: Number) -> Number:\n    return n\nreturn f(n: 1)",
     ),
     ("notation-builtin-colon", "return floor(n: 1)"),
+    ("notation-counter", "return collections.Counter(player)"),
+    ("notation-dotted-defaultdict", "return collections.defaultdict(player)"),
+    ("notation-groupby", "return itertools.groupby(player)"),
     ("notation-binding", "a = 1\na = 2\nreturn a"),
     ("notation-input-binding", "player = 1\nreturn player"),
     (
@@ -199,6 +202,41 @@ fn renders() -> (Value, Value) {
                                 let rejected = crate::notation::lower(text, &request, &ir).expect_err(case);
                                 feedback.push((case, Rejection::notation("{}", text, &rejected).feedback()));
                             }
+                            let probe_source = "language: velme/0.3\n\ntype Order:\n    items: List<Number>\n\ngoal Probe(order: Order) -> Number:\n    plan: \"Count.\"\n";
+                            let probe_program = velme_test_support::program(probe_source);
+                            let probe_goal = velme_test_support::goal_id(&probe_program, "Probe");
+                            let probe_request =
+                                build_request(&probe_program, probe_goal, probe_source).expect("probe request");
+                            let probe_ir = velme_ir::Request {
+                                program: &probe_program,
+                                goal: probe_goal,
+                                calls: &[],
+                                origin: velme_ir::Origin::Candidate,
+                            };
+                            for (case, text, hint) in [
+                                (
+                                    "map-iteration",
+                                    "m = {1: 2}\nreturn sum(i for i in m)",
+                                    "iterate `m.keys()`",
+                                ),
+                                ("record-items", "return len(order.items())", "`items` is a field"),
+                                (
+                                    "enclosing-name",
+                                    "def f(a: Number) -> Number:\n    return outer\nouter = 1\nreturn f(1)",
+                                    "pass it as a parameter",
+                                ),
+                            ] {
+                                let lowered =
+                                    crate::notation::lower(text, &probe_request, &probe_ir).expect("probe lower");
+                                let body = serde_json::to_value(&lowered.body).expect("probe body");
+                                let assembled = probe_request.assemble(&body).expect("probe assembly");
+                                let found = velme_ir::validate_detailed(&assembled, &probe_ir).expect_err(case);
+                                let mut rejected = Rejection::invalid("{}", &found, &probe_request, format);
+                                rejected.notation_findings(text, &lowered.spans, &found, &probe_request);
+                                let attempt = rejected.feedback();
+                                assert!(format!("{attempt:?}").contains(hint), "{case}: {attempt:?}");
+                                feedback.push((case, attempt));
+                            }
                         }
                         for (case, attempt) in feedback {
                             request.attempts = vec![attempt];
@@ -231,7 +269,7 @@ fn renders() -> (Value, Value) {
             assert_eq!(
                 bodies.len(),
                 if format == ReplyFormat::Notation {
-                    32 + 2 * NOTATION_PROBES.len()
+                    32 + 2 * (NOTATION_PROBES.len() + 3)
                 } else {
                     30
                 },

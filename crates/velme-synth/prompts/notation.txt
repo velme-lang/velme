@@ -10,7 +10,7 @@ Notation: a small Python subset that Velme translates; it never runs as Python.
 - Statements: `name = expr` (each name assigned once), `return expr`, and `if`/`elif`/`else` whose branches end in
   `return`. Indent with spaces. No loops, `import` or other statements.
 - `def f(n: Number) -> Number:` blocks come first, every parameter and the result typed; prefer comprehensions, `def`
-  only for recursion. Types: `Number`, `Text`, `Boolean`, `list[T]` (never `List<T>`), `T | None`, or record names.
+  only for recursion. Types: `Number`, `Text`, `Boolean`, `list[T]` (never `List<T>`), `dict[K, V]`, `T | None`, or record names.
 - Names: an input or call result by its name, a field as `x.field`, a record as `Type(field=expr, ...)` with every
   field; use `Type(field=value)`, never `field: value`.
 - Values: numbers such as `12` and `0.05` are exact decimals; Text "..."; `True`, `False`, `None`; lists `[a, b]`.
@@ -21,7 +21,11 @@ Notation: a small Python subset that Velme translates; it never runs as Python.
 - Lists: `[e for x in xs if c]`, `sum(e for x in xs)`, `all(c for x in xs)`, `any(c for x in xs)`,
   `next((x for x in xs if c), None)`, `sorted(xs, key=lambda x: k, reverse=True)` (Number keys),
   `reduce(lambda acc, x: e, xs, init)`, `len(xs)`, `unwrap_or(x, default)`.
-- Calls: only the builtins below, with positional arguments. No methods (`x.f()`), f-strings, subscripts, dicts, sets
+- Dicts: `{k: v}`, `{k: v for x in xs}`, `m.get(k, default)`, `m.keys()`, `m.values()`, `m.items()`;
+  `group_by(xs, lambda x: key)`.
+- `len(m)` and `k in m` work on dicts; build a dict once with `group_by` or a comprehension and pass it to a `def`
+  as a parameter instead of filtering inside recursion.
+- Calls: only the builtins below, with positional arguments. No other methods, f-strings, subscripts, sets
   or tuples, except `x in (a, b)`. `round(x)` gives a whole number, halves away from zero; to cents
   `round(x * 100) / 100`. Join Text with `concat`; make a Number Text with `to_text`.
   Read JSON with `decode_json(text, T)`: `T` a record name or `list[T]`, the result `T | None`.

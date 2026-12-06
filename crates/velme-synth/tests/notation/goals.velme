@@ -70,3 +70,15 @@ goal Decoded(raw: Text) -> T?:
 
 goal DecodedNumbers(raw: Text) -> List<Number>?:
     plan: "Read the numbers out of the JSON text."
+
+type Order:
+    items: List<Number>
+
+goal OrderCount(order: Order) -> Number:
+    plan: "Count items."
+
+type to_map:
+    items: List<Number>
+
+goal RecordConstructor(value: to_map) -> Number:
+    plan: "Count items."
