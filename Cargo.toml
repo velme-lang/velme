@@ -42,12 +42,12 @@ cap-fs-ext = "4"
 cap-std = "4"
 # Protected names compared under Unicode default case folding after NFKC (D-201).
 caseless = "0.2"
-chumsky = { version = "0.12", default-features = false, features = ["std"] }
+chumsky = { version = "0.14", default-features = false, features = ["std"] }
 # Benchmarks in each crate's `benches/`, report-only and never in PR CI (`delivery/51` §2, D-130); no plotting or rayon.
 criterion = { version = "0.8", default-features = false }
 flate2 = "1"
 insta = { version = "1", features = ["glob", "json"] }
-num-bigint = "0.4"
+num-bigint = "0.5"
 # `O_NOFOLLOW` and `O_NONBLOCK` for reading the artifact store and lock (`runtime/32` R-ART-09); Unix only.
 libc = "0.2"
 proptest = { version = "1", default-features = false, features = ["std"] }
@@ -63,10 +63,10 @@ tokio = { version = "1", default-features = false, features = ["rt"] }
 # The `anthropic` provider's HTTPS client (`compiler/22` R-SYNTH-04): blocking, rustls, no OpenSSL.
 # Exact: the localhost resolver uses ureq's unversioned API (D-102).
 url = "2.5.9"
-ureq = { version = "=3.4.2", default-features = false, features = ["rustls"] }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 # The bundled CA roots as certificates, so `external_ca_file` can be added to them (D-105); the same list ureq trusts.
 webpki-root-certs = "1.0.9"
-wasm-encoder = { version = "0.258", default-features = false, features = ["std"] }
+wasm-encoder = { version = "0.263", default-features = false, features = ["std"] }
 wasmparser = { version = "0.263", default-features = false, features = ["std", "validate", "features"] }
 # The sandbox (`runtime/31` §6, D-116): the runtime and Cranelift only, on the `wasmparser` line above. No WASI, cache,
 # async, component model or profiling.
