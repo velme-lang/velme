@@ -547,11 +547,17 @@ impl<'a> Typer<'a> {
                 entries,
                 values,
             } => {
+                let annotation = self.types.resolve(value)?;
+                let mut joined = None;
                 for (key, value) in entries {
                     self.node(key)?;
-                    self.node(value)?;
+                    let found = self.node(value)?;
+                    joined = Some(match joined {
+                        None => found,
+                        Some(previous) => join(&previous, &found).unwrap_or_else(|| annotation.clone()),
+                    });
                 }
-                let value = self.types.resolve(value)?;
+                let value = joined.unwrap_or(annotation);
                 if values.optional() != Some(matches!(value, Ty::Optional(_))) {
                     return Err(untyped());
                 }

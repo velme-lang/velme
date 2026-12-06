@@ -279,7 +279,7 @@ sees inputs, call bindings and its parameters, so a map reaches it as an argumen
    their own instead costs either a change to a released spec mirror or a `velme/0.4` header break with no source change.
 6. **Local functions and body names:** keep R-IR-31 (a `def` sees inputs, call bindings and parameters; the map is
    passed as a parameter, helped by a hint and a prompt line) and decide after the live run (recommended), or relax it
-   now so a `def` sees body assignments before it? Relaxing changes scoping and evaluation order for every `letfn`.
+   now so a `def` sees body assignments before it? Relaxing changes scoping and evaluation order for every `letfn`. Decided: keep (D-223).
 7. **Empty `{}`:** leave it out (recommended, D-220), or keep it with its own typing rule?
 8. **Reserve `Map` as a built-in type name in `velme/0.4`** (recommended: free inside the 0.4 header break, so
    source-level maps can land later without breaking a user's `type Map:`), or leave it unreserved?

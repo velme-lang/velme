@@ -209,9 +209,9 @@ pub fn generate(u: &mut Unstructured<'_>) -> Generated {
 /// Callers validate it; they must not pass it to [`check`] until both backends implement these nodes.
 pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
     use velme_ir::MapLambda;
-    let number = || Node::Literal {
+    let number = |n: i32| Node::Literal {
         ty: Type::Number {},
-        value: LiteralValue::from(serde_json::json!(1)),
+        value: LiteralValue::from(serde_json::json!(n)),
     };
     let builtin = |name: &str, args| Node::Builtin {
         name: name.to_owned(),
@@ -228,10 +228,10 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
             },
         )
     } else {
-        (Type::Number {}, number())
+        (Type::Number {}, number(1))
     };
-    let (mut value, mut example) = match u.int_in_range(0..=2).unwrap_or(0) {
-        0 => (Type::Number {}, number()),
+    let (mut value, mut example, mut other) = match u.int_in_range(0..=2).unwrap_or(0) {
+        0 => (Type::Number {}, number(1), number(7)),
         1 => (
             Type::Optional {
                 of: Box::new(Type::Number {}),
@@ -242,6 +242,12 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
                 },
                 value: LiteralValue::from(serde_json::Value::Null),
             },
+            Node::Literal {
+                ty: Type::Optional {
+                    of: Box::new(Type::Number {}),
+                },
+                value: LiteralValue::from(serde_json::json!(7)),
+            },
         ),
         _ => (
             Type::List {
@@ -249,12 +255,22 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
             },
             Node::List {
                 of: Type::Number {},
-                items: vec![number()],
+                items: vec![number(1)],
+            },
+            Node::List {
+                of: Type::Number {},
+                items: vec![number(7)],
             },
         ),
     };
     // Maps inside values exercise recursive widening, schema serialization and validation.
     for _ in 0..u.int_in_range(0..=2).unwrap_or(0) {
+        other = Node::MapLit {
+            key: key.clone(),
+            value: value.clone(),
+            entries: vec![(sample.clone(), other)],
+            values: Default::default(),
+        };
         example = Node::MapLit {
             key: key.clone(),
             value: value.clone(),
@@ -271,20 +287,34 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
         value: LiteralValue::from(if text_key {
             serde_json::json!("")
         } else {
-            serde_json::json!(2.50)
+            serde_json::from_str::<Json>("2.5").expect("constant Number literal")
         }),
     };
+    let equal_alternative = if text_key {
+        alternative.clone()
+    } else {
+        Node::Literal {
+            ty: key.clone(),
+            value: LiteralValue::from(serde_json::from_str::<Json>("2.50").expect("constant Number literal")),
+        }
+    };
     let items: Vec<_> = (0..u.int_in_range(0..=4).unwrap_or(0))
-        .map(|i| {
-            if i % 3 == 1 {
-                alternative.clone()
-            } else {
-                sample.clone()
-            }
+        .map(|i| match i % 4 {
+            1 => alternative.clone(),
+            2 => equal_alternative.clone(),
+            _ => sample.clone(),
         })
         .collect();
+    let count = items.len();
     let list = Node::List { of: key.clone(), items };
     let kind = u.int_in_range(0..=2).unwrap_or(0);
+    let annotation = if matches!(value, Type::Number {} | Type::List { .. }) && u.arbitrary().unwrap_or(false) {
+        Type::Optional {
+            of: Box::new(value.clone()),
+        }
+    } else {
+        value.clone()
+    };
     let node = match kind {
         0 => {
             value = Type::List {
@@ -300,26 +330,53 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
             }
         }
         1 => Node::ToMap {
-            list: Box::new(list),
+            list: Box::new(Node::List {
+                of: Type::Number {},
+                items: (0..count).map(|i| number(i as i32)).collect(),
+            }),
             values: Default::default(),
             func: MapLambda {
                 param: "x".to_owned(),
-                key: Box::new(local("x")),
-                value: Box::new(example.clone()),
+                key: Box::new(Node::Condition {
+                    cond: Box::new(Node::BinaryOp {
+                        op: BinaryOperator::Eq,
+                        left: Box::new(local("x")),
+                        right: Box::new(number(1)),
+                    }),
+                    then: Box::new(alternative.clone()),
+                    otherwise: Box::new(Node::Condition {
+                        cond: Box::new(Node::BinaryOp {
+                            op: BinaryOperator::Eq,
+                            left: Box::new(local("x")),
+                            right: Box::new(number(2)),
+                        }),
+                        then: Box::new(equal_alternative.clone()),
+                        otherwise: Box::new(sample.clone()),
+                    }),
+                }),
+                value: Box::new(Node::Condition {
+                    cond: Box::new(Node::BinaryOp {
+                        op: BinaryOperator::Eq,
+                        left: Box::new(local("x")),
+                        right: Box::new(number(1)),
+                    }),
+                    then: Box::new(example.clone()),
+                    otherwise: Box::new(other.clone()),
+                }),
             },
         },
         _ => Node::MapLit {
             key: key.clone(),
-            value: value.clone(),
-            entries: (0..=u.int_in_range(0..=3).unwrap_or(0))
+            value: annotation,
+            entries: (0..=u.int_in_range(0..=4).unwrap_or(0))
                 .map(|i| {
                     (
-                        if i % 3 == 1 {
-                            alternative.clone()
-                        } else {
-                            sample.clone()
+                        match i % 4 {
+                            1 => alternative.clone(),
+                            2 => equal_alternative.clone(),
+                            _ => sample.clone(),
                         },
-                        example.clone(),
+                        if i % 2 == 1 { example.clone() } else { other.clone() },
                     )
                 })
                 .collect(),
@@ -339,14 +396,14 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
             ("found".to_owned(), builtin("get", vec![local("m"), sample.clone()])),
             (
                 "defaulted".to_owned(),
-                builtin("get", vec![local("m"), sample, example]),
+                builtin("get", vec![local("m"), sample, example.clone()]),
             ),
             (
                 "typed".to_owned(),
                 Node::List {
                     of: Type::Entry {
-                        key: Box::new(key),
-                        value: Box::new(value),
+                        key: Box::new(key.clone()),
+                        value: Box::new(value.clone()),
                     },
                     items: vec![],
                 },
@@ -359,8 +416,43 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
                 items: vec![
                     builtin("encode_json", vec![local("ks")]),
                     builtin("encode_json", vec![local("present")]),
-                    builtin("encode_json", vec![builtin("length", vec![local("vs")])]),
-                    builtin("encode_json", vec![builtin("length", vec![local("es")])]),
+                    if matches!(value, Type::Map { .. }) {
+                        Node::Condition {
+                            cond: Box::new(builtin("is_empty", vec![local("found")])),
+                            then: Box::new(Node::Literal {
+                                ty: Type::Text {},
+                                value: LiteralValue::from(serde_json::json!("null")),
+                            }),
+                            otherwise: Box::new(observe_map_value(
+                                Node::Narrow {
+                                    of: Box::new(local("found")),
+                                    default: Box::new(example),
+                                },
+                                &value,
+                                0,
+                            )),
+                        }
+                    } else {
+                        builtin("encode_json", vec![local("found")])
+                    },
+                    observe_map_value(local("defaulted"), &value, 0),
+                    observe_map_value(
+                        local("vs"),
+                        &Type::List {
+                            of: Box::new(value.clone()),
+                        },
+                        0,
+                    ),
+                    observe_map_value(
+                        local("es"),
+                        &Type::List {
+                            of: Box::new(Type::Entry {
+                                key: Box::new(key),
+                                value: Box::new(value),
+                            }),
+                        },
+                        0,
+                    ),
                 ],
             }],
         )),
@@ -370,6 +462,61 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
         document:serde_json::json!({"ir_version":IR_VERSION,"builtins_version":BUILTINS_VERSION,"goal":"G","effects":[],"types":{},"domains":{},"inputs":[],"output":{"t":"Text"},"body":body}).to_string(),
         inputs:vec![vec![]], cuts:(1,1),
     }
+}
+
+// Map/Entry cannot cross encode_json directly; project every key and value before encoding.
+fn observe_map_value(node: Node, ty: &Type, depth: usize) -> Node {
+    let builtin = |name: &str, args| Node::Builtin {
+        name: name.to_owned(),
+        args,
+    };
+    let param = format!("observed{depth}");
+    let local = || Node::Local { name: param.clone() };
+    let projected = match ty {
+        Type::Map { key, value } => {
+            return observe_map_value(
+                builtin("entries", vec![node]),
+                &Type::List {
+                    of: Box::new(Type::Entry {
+                        key: key.clone(),
+                        value: value.clone(),
+                    }),
+                },
+                depth,
+            );
+        }
+        Type::List { of } => Node::Map {
+            list: Box::new(node),
+            func: Lambda {
+                param: param.clone(),
+                body: Box::new(observe_map_value(local(), of, depth + 1)),
+            },
+            items: Default::default(),
+        },
+        Type::Entry { key, value } => Node::List {
+            of: Type::Text {},
+            items: vec![
+                observe_map_value(
+                    Node::FieldGet {
+                        of: Box::new(node.clone()),
+                        field: "key".to_owned(),
+                    },
+                    key,
+                    depth + 1,
+                ),
+                observe_map_value(
+                    Node::FieldGet {
+                        of: Box::new(node),
+                        field: "value".to_owned(),
+                    },
+                    value,
+                    depth + 1,
+                ),
+            ],
+        },
+        _ => node,
+    };
+    builtin("encode_json", vec![projected])
 }
 
 /// A value type of the generator: `Nothing` only ever appears as the literal `nothing`, which the emitter takes only
@@ -1310,6 +1457,84 @@ mod map_tests {
     use super::*;
     use std::collections::BTreeSet;
 
+    fn map_bytes(seed: u64) -> Vec<u8> {
+        let mut state = seed + 1;
+        (0..128)
+            .map(|_| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (state >> 32) as u8
+            })
+            .collect()
+    }
+
+    // Gate arch P2: compare the encoded observations with an independent last-value-wins model.
+    #[test]
+    fn gate_arch_p2_generated_maps_observe_lookup_values_and_both_entry_fields() {
+        let wasm = Arc::new(Wasm::new(None));
+        let (mut observed, mut varied_duplicates, mut wider, mut equal_spellings) = (0, false, false, false);
+        for seed in 0..1024 {
+            let generated = generate_maps(&mut Unstructured::new(&map_bytes(seed)));
+            let document: Json = serde_json::from_str(&generated.document).expect("document");
+            let map = &document["body"]["bind"][0][1];
+            if map["kind"] != "map_lit" || map["key"]["t"] != "Number" {
+                continue;
+            }
+            let entries = map["entries"].as_array().expect("entries");
+            if entries.iter().any(|pair| pair[1]["type"]["t"] != "Number") {
+                continue;
+            }
+            let mut expected = BTreeMap::new();
+            for pair in entries {
+                let spelling = pair[0]["value"].to_string();
+                let key = if spelling == "2.50" { "2.5".to_owned() } else { spelling };
+                let value = pair[1]["value"].to_string();
+                if let Some(previous) = expected.insert(key, value.clone()) {
+                    varied_duplicates |= previous != value;
+                }
+            }
+            wider |= map["value"]["t"] == "Optional";
+            equal_spellings |= entries
+                .iter()
+                .any(|pair| pair[0]["value"].as_number().expect("number key").as_str() == "2.5")
+                && entries
+                    .iter()
+                    .any(|pair| pair[0]["value"].as_number().expect("number key").as_str() == "2.50");
+            let leaf = generated.leaf();
+            let (result, _) = differential(&wasm, &leaf.program, leaf.goal, &leaf.ir, &[]).expect("map parity");
+            let velme_builtins::Value::Text(encoded) = result.expect("success") else {
+                panic!("Text output")
+            };
+            let output: Vec<String> = serde_json::from_str(&encoded).expect("observations");
+            let keys: Vec<Json> = expected
+                .keys()
+                .map(|key| serde_json::from_str(key).expect("key"))
+                .collect();
+            let encode = |value: &Vec<String>| serde_json::to_string(value).expect("encode");
+            assert_eq!(
+                output,
+                vec![
+                    serde_json::to_string(&keys).expect("keys"),
+                    expected.contains_key("1").to_string(),
+                    expected.get("1").cloned().unwrap_or_else(|| "null".to_owned()),
+                    expected.get("1").cloned().unwrap_or_else(|| "1".to_owned()),
+                    encode(&expected.values().cloned().collect()),
+                    encode(
+                        &expected
+                            .iter()
+                            .map(|(key, value)| encode(&vec![key.clone(), value.clone()]))
+                            .collect()
+                    ),
+                ],
+                "seed {seed}"
+            );
+            observed += 1;
+        }
+        assert!(
+            observed > 0 && varied_duplicates && wider && equal_spellings,
+            "observed={observed}, varied_duplicates={varied_duplicates}, wider={wider}, equal_spellings={equal_spellings}"
+        );
+    }
+
     #[test]
     fn ac_sbx_30_generated_maps_run_differentially_with_duplicates_and_empty_results() {
         let wasm = Arc::new(Wasm::new(None));
@@ -1317,14 +1542,13 @@ mod map_tests {
         let mut readers = BTreeSet::new();
         let (mut empty, mut repeated, mut nested) = (false, false, false);
         for seed in 0..128_u64 {
-            let mut state = seed + 1;
-            let bytes: Vec<u8> = (0..128)
-                .map(|_| {
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-                    (state >> 32) as u8
-                })
-                .collect();
+            let bytes = map_bytes(seed);
             let generated = generate_maps(&mut Unstructured::new(&bytes));
+            let again = generate_maps(&mut Unstructured::new(&bytes));
+            assert_eq!(generated.source, again.source);
+            assert_eq!(generated.document, again.document);
+            assert_eq!(generated.inputs, again.inputs);
+            assert_eq!(generated.cuts, again.cuts);
             let leaf = generated.leaf();
             let mut maps = 0;
             for node in leaf.ir.goal().body.preorder() {
@@ -1362,7 +1586,16 @@ mod map_tests {
         assert_eq!(
             readers,
             BTreeSet::from(
-                ["contains", "encode_json", "entries", "get", "keys", "length", "values"].map(str::to_owned)
+                [
+                    "contains",
+                    "encode_json",
+                    "entries",
+                    "get",
+                    "is_empty",
+                    "keys",
+                    "values"
+                ]
+                .map(str::to_owned)
             )
         );
         assert!(empty && repeated && nested);
