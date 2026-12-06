@@ -299,9 +299,19 @@ fn fields(request: &SynthRequest, options: &PromptOptions) -> Result<BTreeMap<&'
             .iter()
             .filter(|b| {
                 options.reply_format != ReplyFormat::Notation
-                    || velme_builtins::Builtin::find(&b.name).is_some_and(|b| b.function.is_some())
+                    || (b.name == "group_by"
+                        || (!matches!(b.name.as_str(), "get" | "keys" | "values" | "entries")
+                            && velme_builtins::Builtin::find(&b.name).is_some_and(|b| b.function.is_some())))
             })
-            .map(|b| format!("- {}: {}", b.name, b.signatures.join(" | ")))
+            .map(|b| {
+                if options.reply_format == ReplyFormat::Notation && b.name == "group_by" {
+                    "- group_by: group_by(xs, lambda x: key)".to_owned()
+                } else if options.reply_format == ReplyFormat::Notation {
+                    format!("- {}: {}", b.name, b.signatures.first().map_or("", String::as_str))
+                } else {
+                    format!("- {}: {}", b.name, b.signatures.join(" | "))
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n"),
     );

@@ -107,6 +107,9 @@ const IR_OPERATOR: &str = "`{}` is an operator, not a built-in: write a {} with 
 const IR_BUILTIN: &str = "a {} names only a built-in of the list: {}";
 const IR_TEXT: &str = "`add`, `sub`, `mul` and `div` are for Numbers only; join Text with the `concat` builtin";
 const NOTATION_PROBLEM: &str = "Velme couldn't read the body: it {} ({}).";
+const NOTATION_MAP_ITERATION: &str = "iterate `m.keys()` or `m.items()`";
+const NOTATION_RECORD_ITEMS: &str = "`items` is a field; drop the `()`";
+const NOTATION_ENCLOSING_NAME: &str = "a function sees only its parameters and the inputs: pass it as a parameter, e.g. `def walk(children: dict[Text, list[Part]], id: Text)`";
 const NOTATION_NAMES: &str = "an input or call result is read by its name, a field as `x.f`";
 const NOTATION_INPUTS: &str = "; the goal's inputs are: {}";
 const NOTATION_LOCALS: &str = "; call results: {}";
@@ -147,6 +150,9 @@ pub(crate) const RECORD_HINTS: &[&str] = &[RECORD_FIELDS, FIELD_TYPE];
 #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
 pub(crate) const NOTATION_VALIDATION_HINTS: &[&str] = &[
     NOTATION_PROBLEM,
+    NOTATION_MAP_ITERATION,
+    NOTATION_RECORD_ITEMS,
+    NOTATION_ENCLOSING_NAME,
     NOTATION_NAMES,
     NOTATION_INPUTS,
     NOTATION_LOCALS,
@@ -159,6 +165,7 @@ pub(crate) const NOTATION_VALIDATION_HINTS: &[&str] = &[
     NOTATION_BUILTIN,
 ];
 pub(crate) const NOTATION_BUILTIN_HINTS: &[(&str, &str)] = &[
+    ("defaultdict", "use `group_by(xs, lambda x: key)`"),
     ("add", "write `a + b`"),
     ("sub", "write `a - b`"),
     ("mul", "write `a * b`"),
@@ -632,6 +639,9 @@ fn notation_hint(found: &Invalid, request: &SynthRequest, spans: &crate::notatio
     use crate::notation::Form;
     let form = spans.entry(&found.path).map(|(_, form)| form);
     let hint = match (found.rule, &found.subject, form) {
+        ("types-21", _, Some(Form::MapIteration)) => NOTATION_MAP_ITERATION,
+        ("types-26", _, Some(Form::RecordItems)) => NOTATION_RECORD_ITEMS,
+        ("names-8", _, Some(Form::EnclosingName)) => NOTATION_ENCLOSING_NAME,
         ("names-7" | "names-8", _, _) => {
             let (inputs, locals) = typed_names(request);
             let (inputs, locals) = (inputs.join(", "), locals.join(", "));

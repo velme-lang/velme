@@ -91,7 +91,7 @@ impl Rule {
                 "a loop is a comprehension, `sum`, `all`, `any`, `next`, `sorted` or `reduce`, and a name is assigned once with `=`"
             }
             Self::Return => "end each block with `return <expression>`",
-            Self::Binding => "use a new name",
+            Self::Binding => "",
             Self::Operator => "`a % b` is `a - b * floor(a / b)`; `a // b` is `floor(a / b)`; `**` is `pow(a, b)`",
             Self::Expression => "items are found with `next(…)` and picked with comprehensions",
             Self::Shape | Self::PythonBuiltin | Self::Syntax => "",
