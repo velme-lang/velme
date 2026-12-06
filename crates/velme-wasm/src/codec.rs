@@ -326,6 +326,8 @@ impl<'a> Reader<'a> {
                 }
             }
             Ty::Nothing => Ok(Value::Nothing),
+            // R-IR-33: these body-only values cannot cross the host ABI.
+            Ty::Map(..) | Ty::Entry(..) => Err(Corrupt),
             Ty::Text => {
                 let (ptr, len) = self.pair(at)?;
                 self.take(text_bytes(len as usize))?;

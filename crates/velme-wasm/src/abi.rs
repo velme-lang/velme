@@ -150,6 +150,8 @@ pub enum Import {
     EffectFetch,
     /// Write the staged result: `(dst: i32, size: i32) -> i32` (D-204).
     EffectTake,
+    /// Terminal map comparison work: `(n: i32, weights: i64) -> ()` (D-222).
+    MapWork,
 }
 
 const N: [V; 2] = [V::I64; 2];
@@ -158,7 +160,7 @@ const NNN: [V; 6] = [V::I64; 6];
 
 impl Import {
     /// Every import in emitter index order. Unused effect imports are removed when the module is encoded.
-    pub const ALL: [Import; 22] = [
+    pub const ALL: [Import; 23] = [
         Import::NumAdd,
         Import::NumSub,
         Import::NumMul,
@@ -181,6 +183,7 @@ impl Import {
         Import::EffectFetchText,
         Import::EffectFetch,
         Import::EffectTake,
+        Import::MapWork,
     ];
 
     /// The import's name under [`IMPORT_MODULE`].
@@ -208,6 +211,7 @@ impl Import {
             Import::EffectFetchText => "effect_fetch_text",
             Import::EffectFetch => "effect_fetch",
             Import::EffectTake => "effect_take",
+            Import::MapWork => "map_work",
         }
     }
 
@@ -243,6 +247,7 @@ impl Import {
                 (&[V::I32], &[V::I32])
             }
             Import::EffectTake => (&[V::I32, V::I32], &[V::I32]),
+            Import::MapWork => (&[V::I32, V::I64], &[]),
         }
     }
 
@@ -326,3 +331,16 @@ const _: () = assert!(FRAME_AREA as u64 == SCRATCH_FRAME_BYTES && AREA_ITEM_BYTE
 const _: () = assert!(SCRATCH_STACK_BYTES <= i32::MAX as u64 / 2);
 const _: () = assert!(RESULT + 24 == BASE_FRAME_BYTES && BASE_OPEN + 4 <= FRAME_MARSHAL);
 const _: () = assert!(BASE_FRAME_BYTES.is_multiple_of(8) && AREA_ITEM_BYTES.is_multiple_of(8));
+
+/// Map header: logical size, count, and padding (runtime/31 §3, D-219).
+pub(crate) const MAP_PREFIX: u32 = 16;
+/// Entry prefix, followed by its inline key and value slots.
+pub(crate) const ENTRY_PREFIX: u32 = 8;
+/// Map-builder rows keep a key and a flat value; two i32 position arrays follow the rows.
+pub(crate) const MAP_ROW: u32 = 40;
+/// Grouping rows keep a key and the sorted start of its group.
+pub(crate) const GROUP_ROW: u32 = 24;
+/// Offset of a flat value (or a group's sorted start) in a builder row.
+pub(crate) const MAP_VALUE: u32 = 16;
+/// Each merge position takes four bytes, in each of two buffers.
+pub(crate) const MAP_POSITION: u32 = 4;

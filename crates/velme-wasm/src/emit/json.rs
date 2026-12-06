@@ -235,6 +235,7 @@ impl<'ir> Emitter<'ir> {
         let ok = self.f.local(V::I32);
         self.space(p, end);
         match ty {
+            Ty::Map(..) | Ty::Entry(..) => return Err(internal()),
             Ty::Number => {
                 self.f.ops([I::LocalGet(p), I::LocalGet(end)]);
                 self.call(Rt::JsonNumber);
@@ -647,6 +648,7 @@ impl<'ir> Emitter<'ir> {
         let (p, end, items) = (0, 1, 2);
         self.space(p, end);
         match ty {
+            Ty::Map(..) | Ty::Entry(..) => return Err(internal()),
             Ty::Number => {
                 self.f.ops([I::LocalGet(p), I::LocalGet(end)]);
                 self.call(Rt::JsonNumber);

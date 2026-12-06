@@ -68,12 +68,11 @@ pub const FUEL_ALLOWANCE: u64 = 4 * (MAX_LIST_SIZE * SUM_ITEM_INSTRUCTIONS + FIX
 /// is charged for it.
 pub(crate) const MEMORY_MOVES: u64 = 2;
 
-/// M of the Wasmtime fuel backstop (`runtime/31` §6, D-120): 4 × the most times emitted code moves one charged
-/// byte (2), per byte of the run's memory, since Wasmtime charges a unit of its fuel per byte bulk memory moves.
+/// M of the Wasmtime fuel backstop (`runtime/31` §6, D-120, D-222): four times the bulk-copy bound.
 pub const MEMORY_FACTOR: u64 = 4 * MEMORY_MOVES;
 
-/// The Wasmtime fuel a run with `max_fuel` Velme fuel and a memory of at most `memory_limit` bytes gets:
-/// `max_fuel × K + A + M × memory_limit`, saturating. A legal program never reaches it (D-115, D-120).
+/// The initial Wasmtime fuel for `max_fuel` Velme fuel and at most `memory_limit` memory bytes:
+/// `max_fuel × K + A + M × memory_limit`, saturating. Terminal map work may add one grant (D-115, D-120, D-222).
 pub fn backstop_fuel(max_fuel: u64, memory_limit: u64) -> u64 {
     max_fuel
         .saturating_mul(FUEL_FACTOR)
@@ -199,6 +198,8 @@ pub struct WasmtimeFuel {
     pub given: u64,
     /// What the module used of it.
     pub used: u64,
+    /// The terminal map-work allowance included in `given` (D-222), or zero.
+    pub map_allowance: u64,
 }
 
 impl WasmtimeFuel {
@@ -238,6 +239,8 @@ struct Host {
     /// Whether `velme_run` has been called. Until then a deadline only moves on: the watchdog stopping the host's own
     /// setup would leave a run that never started, `VL0607`, where the goal ran out of time, `VL0603` (D-115, D-121).
     started: bool,
+    /// The one terminal map-work grant, included in the engine fuel given (D-222).
+    map_allowance: u64,
     /// The calls of each import, by [`Import::index`] (D-126).
     #[cfg(test)]
     imports: [u32; Import::ALL.len()],
@@ -285,6 +288,56 @@ impl std::error::Error for ImportFailure {}
 
 fn kept<T>(result: Result<T, velme_builtins::Error>) -> wasmtime::Result<T> {
     result.map_err(|error| wasmtime::Error::new(ImportFailure(error)))
+}
+
+/// One terminal grant for map comparisons that cannot be paid after their size and memory checks (D-222).
+fn map_work(caller: &mut Caller<'_, Host>, n: i32, weights: i64) -> wasmtime::Result<()> {
+    let invalid = || wasmtime::Error::new(ImportFailure(velme_builtins::Error::Internal));
+    if caller.data().map_allowance != 0 || !(0..=MAX_LIST_SIZE as i32).contains(&n) || weights < 0 {
+        return Err(invalid());
+    }
+    let n = n as u64;
+    let weights = weights as u64;
+    let memory = caller
+        .get_export(abi::MEMORY)
+        .and_then(|e| e.into_memory())
+        .ok_or_else(invalid)?;
+    let h = memory.data_size(&*caller) as u64;
+    let max_weight = h
+        .div_ceil(64)
+        .checked_add(1)
+        .and_then(|w| n.checked_mul(w))
+        .ok_or_else(invalid)?;
+    if weights < n || weights > max_weight {
+        return Err(invalid());
+    }
+    let global = caller
+        .get_export(abi::FUEL_LEFT)
+        .and_then(|e| e.into_global())
+        .ok_or_else(invalid)?;
+    let remaining = global
+        .get(&mut *caller)
+        .i64()
+        .map(i64::cast_unsigned)
+        .ok_or_else(invalid)?;
+    if remaining > caller.data().limits.fuel {
+        return Err(invalid());
+    }
+    let levels = u64::from(u64::BITS - n.leading_zeros());
+    let cost = levels
+        .checked_add(1)
+        .and_then(|l| l.checked_mul(weights))
+        .ok_or_else(invalid)?;
+    if n >= 2 && cost > remaining {
+        let allowance = FUEL_FACTOR.checked_mul(cost - remaining).ok_or_else(invalid)?;
+        // Check both the current balance and total accounting before changing either. Never replenish spent fuel.
+        let total = backstop_fuel(caller.data().limits.fuel, caller.data().guard.memory as u64);
+        total.checked_add(allowance).ok_or_else(invalid)?;
+        let fuel = caller.get_fuel()?.checked_add(allowance).ok_or_else(invalid)?;
+        caller.set_fuel(fuel)?;
+        caller.data_mut().map_allowance = allowance;
+    }
+    Ok(())
 }
 
 /// The `Number` a module passed as `lo` and `hi`; one that is not in its canonical form is `VL0607` (R-SBX-04).
@@ -590,6 +643,14 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<Host>> {
                 move |mut caller: Caller<'_, Host>, dst: i32, size: i32| {
                     called(&mut caller, import);
                     effect_take(&mut caller, dst, size)
+                },
+            ),
+            Import::MapWork => linker.func_wrap(
+                module,
+                name,
+                move |mut caller: Caller<'_, Host>, n: i32, weights: i64| {
+                    called(&mut caller, import);
+                    map_work(&mut caller, n, weights)
                 },
             ),
             Import::RangeLen => linker.func_wrap(module, name, move |mut caller: Caller<'_, Host>, a: i64, b: i64| {
@@ -1155,6 +1216,7 @@ impl Program {
             },
             interrupt: interrupt.clone(),
             started: false,
+            map_allowance: 0,
             #[cfg(test)]
             imports: [0; Import::ALL.len()],
         };
@@ -1218,6 +1280,8 @@ impl Program {
         {
             run.imports = store.data().imports;
         }
+        run.wasmtime_fuel.map_allowance = store.data().map_allowance;
+        run.wasmtime_fuel.given += run.wasmtime_fuel.map_allowance;
         run.wasmtime_fuel.used = run.wasmtime_fuel.given.saturating_sub(store.get_fuel().unwrap_or(0));
         let left = |global: &Global, store: &mut Store<Host>| global.get(store).i64().map(i64::cast_unsigned);
         let fuel_left = left(&exports.fuel_left, &mut store);
@@ -1241,7 +1305,12 @@ impl Program {
         let memory = exports.memory.data(&store);
         match called {
             // A module that raised something does not return, and every `apply` gave its frame back (R-SBX-11).
-            Ok(at) if reason == Reason::None.code() && depth_left == depth && store.data().staged.is_none() => {
+            Ok(at)
+                if reason == Reason::None.code()
+                    && depth_left == depth
+                    && store.data().staged.is_none()
+                    && store.data().map_allowance == 0 =>
+            {
                 let items = sizeless.saturating_add(run.spent.fuel);
                 let mut reader = Reader::new(memory, &self.signature.types, bytes, items);
                 if let Ok(value) = reader.output(&self.signature.output, at.cast_unsigned()) {

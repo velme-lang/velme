@@ -18,10 +18,11 @@ use crate::abi::{
 use crate::code::{Assembly, Func, G_DEPTH, G_FUEL, G_INPUTS, V, mem};
 use crate::data::{Const, Data};
 use crate::runtime::{self, COPY, Rt};
-use crate::ty::{Signature, Ty, Types, Typing, assignable, join};
+use crate::ty::{Signature, Ty, Types, Typing, join};
 use crate::{Literals, codec};
 
 mod json;
+mod maps;
 
 /// The parameter of `velme_run`: the address of the inputs, each in its slot, in declared order.
 const INPUTS: u32 = 0;
@@ -247,7 +248,7 @@ impl<'ir> Emitter<'ir> {
                 let at = self.f.local(V::I32);
                 self.f
                     .ops([I::LocalGet(base), I::I32Load(mem(offset, 2)), I::LocalSet(at)]);
-                if matches!(**of, Ty::Record(_)) {
+                if matches!(**of, Ty::Record(_) | Ty::Entry(..)) {
                     // It points at the record, whose flat value is that address.
                     self.f.ops([I::LocalGet(at), I::I32Const(0), I::I32Ne, I::LocalGet(at)]);
                 } else {
@@ -264,8 +265,10 @@ impl<'ir> Emitter<'ir> {
                 self.f.ops([I::LocalGet(base), I::I32Load(mem(offset, 2))]);
                 self.load(of, base, offset + 8, false)?;
             }
-            Ty::Record(_) if inline => self.f.ops([I::LocalGet(base), int(offset), I::I32Add]),
-            Ty::Boolean | Ty::Record(_) => self.f.ops([I::LocalGet(base), I::I32Load(mem(offset, 2))]),
+            Ty::Record(_) | Ty::Entry(..) if inline => self.f.ops([I::LocalGet(base), int(offset), I::I32Add]),
+            Ty::Boolean | Ty::Record(_) | Ty::Map(..) | Ty::Entry(..) => {
+                self.f.ops([I::LocalGet(base), I::I32Load(mem(offset, 2))])
+            }
         }
         Ok(())
     }
@@ -288,7 +291,7 @@ impl<'ir> Emitter<'ir> {
                 self.f
                     .ops([I::LocalGet(base), I::LocalGet(len), I::I32Store(mem(offset + 4, 2))]);
             }
-            (Ty::Optional(of), &[tag, ptr]) if inline && matches!(**of, Ty::Record(_)) => {
+            (Ty::Optional(of), &[tag, ptr]) if inline && matches!(**of, Ty::Record(_) | Ty::Entry(..)) => {
                 self.f
                     .ops([I::LocalGet(base), I::LocalGet(ptr), I::I32Const(0), I::LocalGet(tag)]);
                 self.f.ops([I::Select, I::I32Store(mem(offset, 2))]);
@@ -310,12 +313,12 @@ impl<'ir> Emitter<'ir> {
                     .ops([I::LocalGet(base), I::LocalGet(*tag), I::I32Store(mem(offset, 2))]);
                 self.store(of, base, offset + 8, rest, false)?;
             }
-            (Ty::Record(index), &[ptr]) if inline => {
-                let slot = self.types.record(*index)?.slot;
+            (Ty::Record(_) | Ty::Entry(..), &[ptr]) if inline => {
+                let slot = self.types.slot(ty)?;
                 self.f.ops([I::LocalGet(base), int(offset), I::I32Add]);
                 self.f.ops([I::LocalGet(ptr), int(slot), COPY]);
             }
-            (Ty::Boolean | Ty::Record(_), &[value]) => {
+            (Ty::Boolean | Ty::Record(_) | Ty::Map(..) | Ty::Entry(..), &[value]) => {
                 self.f
                     .ops([I::LocalGet(base), I::LocalGet(value), I::I32Store(mem(offset, 2))]);
             }
@@ -368,7 +371,9 @@ impl<'ir> Emitter<'ir> {
                 self.f
                     .ops([I::LocalGet(ptr), int(LIST_PREFIX), I::I32Sub, I::I64Load(mem(0, 3))]);
             }
-            (Ty::Record(_), &[ptr]) => self.f.ops([I::LocalGet(ptr), I::I64Load(mem(0, 3))]),
+            (Ty::Record(_) | Ty::Map(..) | Ty::Entry(..), &[ptr]) => {
+                self.f.ops([I::LocalGet(ptr), I::I64Load(mem(0, 3))])
+            }
             (Ty::Optional(of), [tag, rest @ ..]) => {
                 self.f.ops([I::LocalGet(*tag), I::If(BlockType::Result(ValType::I64))]);
                 self.bytes(of, rest)?;
@@ -412,8 +417,8 @@ impl<'ir> Emitter<'ir> {
     /// as `equals` and `contains` first work it out (D-83).
     fn charge_pair(&mut self, ty: &Ty, a: &[u32], b: &[u32]) {
         match (ty, a, b) {
-            (Ty::List(_) | Ty::Record(_), ..) => self.call(Rt::Tick),
-            (Ty::Optional(of), [a, ..], [b, ..]) if matches!(**of, Ty::List(_) | Ty::Record(_)) => {
+            (Ty::List(_) | Ty::Record(_) | Ty::Entry(..), ..) => self.call(Rt::Tick),
+            (Ty::Optional(of), [a, ..], [b, ..]) if matches!(**of, Ty::List(_) | Ty::Record(_) | Ty::Entry(..)) => {
                 self.f.ops([I::LocalGet(*a), I::LocalGet(*b), I::I32Or, I::If(Empty)]);
                 self.call(Rt::Tick);
                 self.f.op(I::End);
@@ -449,6 +454,22 @@ impl<'ir> Emitter<'ir> {
                 self.f.get(a);
                 self.f.get(b);
                 self.f.call(helper);
+            }
+            (Ty::Entry(key, value), &[a], &[b]) => {
+                for (ty, offset) in [(key, 8), (value, 8 + self.types.slot(key)?)] {
+                    self.call(Rt::Tick);
+                    self.load(ty, a, offset, true)?;
+                    let left = self.pop(ty);
+                    self.load(ty, b, offset, true)?;
+                    let right = self.pop(ty);
+                    self.equal(ty, &left, &right)?;
+                    self.f.release(&left);
+                    self.f.release(&right);
+                    if offset == 8 {
+                        self.f.op(I::If(ONE_I32));
+                    }
+                }
+                self.f.ops([I::Else, I::I32Const(0), I::End]);
             }
             // Nothing and a present value differ with nothing more to charge; two present values are their `T`s.
             (Ty::Optional(of), [a_tag, a @ ..], [b_tag, b @ ..]) => {
@@ -555,9 +576,7 @@ impl<'ir> Emitter<'ir> {
             Node::LetFn { fns, body } => self.letfn(fns, body),
             Node::Apply { func, args } => self.apply(func, args),
             Node::Effect { op, args } => self.effect(node, op, args),
-            Node::GroupBy { .. } | Node::ToMap { .. } | Node::MapLit { .. } => {
-                Err(EmitError::Declined("maps are not supported by this backend yet"))
-            }
+            Node::GroupBy { .. } | Node::ToMap { .. } | Node::MapLit { .. } => self.build_map(node),
             Node::Call(_) => Err(internal()),
         }
     }
@@ -739,6 +758,19 @@ impl<'ir> Emitter<'ir> {
 
     /// `Node::FieldGet`.
     fn field(&mut self, of: &'ir Node, field: &str) -> Result<(), EmitError> {
+        if let Ty::Entry(key, value) = self.ty(of)? {
+            let (ty, offset) = match field {
+                "key" => (*key, 8),
+                "value" => (*value, 8 + self.types.slot(&key)?),
+                _ => return Err(internal()),
+            };
+            self.expr(of)?;
+            let at = self.f.local(V::I32);
+            self.f.op(I::LocalSet(at));
+            self.load(&ty, at, offset, true)?;
+            self.f.release(&[at]);
+            return Ok(());
+        }
         let Ty::Record(index) = self.ty(of)? else {
             return Err(internal());
         };
@@ -771,8 +803,7 @@ impl<'ir> Emitter<'ir> {
             // Metered as it compares (D-83): the interpreter's `equals`.
             BinaryOperator::Eq | BinaryOperator::Ne => {
                 let (l, r) = (self.ty(left)?, self.ty(right)?);
-                let both = join(&l, &r).filter(|_| assignable(&l, &r) || assignable(&r, &l));
-                let both = both.ok_or_else(internal)?;
+                let both = join(&l, &r).ok_or_else(internal)?;
                 self.expr(left)?;
                 self.coerce(&l, &both)?;
                 let a = self.pop(&both);
@@ -780,7 +811,20 @@ impl<'ir> Emitter<'ir> {
                 self.coerce(&r, &both)?;
                 let b = self.pop(&both);
                 self.charge_pair(&both, &a, &b);
-                self.equal(&both, &a, &b)?;
+                if l == Ty::Nothing || r == Ty::Nothing {
+                    // D-215: both operands have run; testing absence never compares the contained value.
+                    if both == Ty::Nothing {
+                        self.f.op(I::I32Const(1));
+                    } else {
+                        let present = (if l == Ty::Nothing { &b } else { &a })
+                            .first()
+                            .copied()
+                            .ok_or_else(internal)?;
+                        self.f.ops([I::LocalGet(present), I::I32Eqz]);
+                    }
+                } else {
+                    self.equal(&both, &a, &b)?;
+                }
                 if op == BinaryOperator::Ne {
                     self.f.op(I::I32Eqz);
                 }
@@ -1336,6 +1380,14 @@ impl<'ir> Emitter<'ir> {
     /// as `Evaluator::settle` charges it; this node's unit is the catalog cost's first (D-52).
     fn builtin(&mut self, name: &str, args: &'ir [Node]) -> Result<(), EmitError> {
         let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(internal)?;
+        if args
+            .first()
+            .map(|arg| self.ty(arg))
+            .transpose()?
+            .is_some_and(|ty| matches!(ty, Ty::Map(..)))
+        {
+            return self.map_reader(function, args);
+        }
         if function == Function::Contains {
             return self.contains(args);
         }
@@ -1397,7 +1449,7 @@ impl<'ir> Emitter<'ir> {
             Function::Split => self.call(Rt::Split),
             Function::EncodeJson => self.encode_json(&first.ok_or_else(internal)?)?,
             Function::Get | Function::Keys | Function::Values | Function::Entries => {
-                return Err(EmitError::Declined("maps are not supported by this backend yet"));
+                return Err(internal());
             }
             Function::Contains => return Err(internal()),
         }

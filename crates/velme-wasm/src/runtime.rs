@@ -15,6 +15,7 @@ use crate::abi::{
 use crate::code::{Assembly, Func, G_FUEL, G_HEAP, G_MEMORY, G_REASON, PAGE_BYTES, V, mem};
 
 pub(crate) mod json;
+mod maps;
 
 /// A runtime function, in function-index order after the imports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,10 +94,18 @@ pub(crate) enum Rt {
     Reverse,
     /// `(size: i32) -> i32`: the export `velme_alloc`.
     Alloc,
+    /// `(n, row_width) -> frame`: map builder's 64 + (row_width + 8) × n bytes.
+    PushMap,
+    /// `(a, b, text) -> ordering`: internal canonical-key order, no numeric collation.
+    MapCmp,
+    /// `(area, n, row_width, text)`: stable merge sort of positions, entirely in the frame.
+    MapSort,
+    /// `(map, key, stride, text) -> position`: binary search, or -1 when absent.
+    MapFind,
 }
 
 impl Rt {
-    pub(crate) const ALL: [Rt; 37] = [
+    pub(crate) const ALL: [Rt; 41] = [
         Rt::Fail,
         Rt::Tick,
         Rt::ChargeFuel,
@@ -134,6 +143,10 @@ impl Rt {
         Rt::Split,
         Rt::Reverse,
         Rt::Alloc,
+        Rt::PushMap,
+        Rt::MapCmp,
+        Rt::MapSort,
+        Rt::MapFind,
     ];
 
     /// Its function index.
@@ -170,8 +183,12 @@ impl Rt {
             Rt::Range => range(),
             Rt::Sum => sum(),
             Rt::Extreme => extreme(),
-            Rt::Sort => sort(),
-            Rt::Push => push(),
+            Rt::Sort => maps::sort(false),
+            Rt::Push => push(false),
+            Rt::PushMap => push(true),
+            Rt::MapCmp => maps::compare(),
+            Rt::MapSort => maps::sort(true),
+            Rt::MapFind => maps::find(),
             Rt::Pop => pop(),
             Rt::Space => json::space(),
             Rt::Word => json::word(),
@@ -1002,132 +1019,21 @@ fn extreme() -> Func {
 /// The order of `velme_builtins::sort_order`: a stable bottom-up merge sort of the indexes `0..n` by their keys,
 /// which are at the start of the collection area. It compares at most `n·⌈log2 n⌉` times, within what `sort_by`
 /// has paid (D-52). Equal keys keep their input order, `descending` too (R-BLT-11, D-59).
-fn sort() -> Func {
-    let (area, n, descending) = (0, 1, 2);
-    let mut f = Func::new(&[I32, I32, I32], &[]);
-    let [from, to, width, low, mid, high, a, b, k, c] = [(); 10].map(|()| f.local(I32));
-    // The order after the `n` keys, and the spare buffer after it (`abi::sort_order`, `abi::sort_spare`).
-    let at = |f: &mut Func, per_item: u32, into: u32| {
-        f.ops([I::LocalGet(area), I::LocalGet(n), I::I32Const(per_item.cast_signed())]);
-        f.ops([I::I32Mul, I::I32Add, I::LocalSet(into)]);
-    };
-    at(&mut f, sort_order(1), from);
-    at(&mut f, sort_spare(1), to);
-    f.ops([I::I32Const(0), I::LocalSet(k)]);
-    open_loop(&mut f, k, n);
-    f.ops([I::LocalGet(from), I::LocalGet(k), I::I32Const(4), I::I32Mul, I::I32Add]);
-    f.ops([I::LocalGet(k), I::I32Store(mem(0, 2))]);
-    close_loop(&mut f, k);
-    // The `i32` at index `at` of the buffer `buffer`.
-    let index = |f: &mut Func, buffer: u32, at: u32| {
-        f.ops([
-            I::LocalGet(buffer),
-            I::LocalGet(at),
-            I::I32Const(4),
-            I::I32Mul,
-            I::I32Add,
-        ]);
-    };
-    // `min(x + width, n)`, into `into`.
-    let step = |f: &mut Func, x: u32, into: u32| {
-        f.ops([I::LocalGet(x), I::LocalGet(width), I::I32Add, I::LocalTee(into)]);
-        f.ops([
-            I::LocalGet(n),
-            I::LocalGet(into),
-            I::LocalGet(n),
-            I::I32LtU,
-            I::Select,
-            I::LocalSet(into),
-        ]);
-    };
-    f.ops([I::I32Const(1), I::LocalSet(width)]);
-    f.ops([I::Block(Empty), I::Loop(Empty)]);
-    f.ops([I::LocalGet(width), I::LocalGet(n), I::I32GeU, I::BrIf(1)]);
-    f.ops([I::I32Const(0), I::LocalSet(low)]);
-    f.ops([I::Block(Empty), I::Loop(Empty)]);
-    f.ops([I::LocalGet(low), I::LocalGet(n), I::I32GeU, I::BrIf(1)]);
-    step(&mut f, low, mid);
-    step(&mut f, mid, high);
-    f.ops([I::LocalGet(low), I::LocalSet(a), I::LocalGet(mid), I::LocalSet(b)]);
-    f.ops([I::LocalGet(low), I::LocalSet(k)]);
-    open_loop(&mut f, k, high);
-    // Take from the right run only when the left is used up, or the right key sorts strictly first.
-    f.ops([
-        I::LocalGet(a),
-        I::LocalGet(mid),
-        I::I32GeU,
-        I::If(wasm_encoder::BlockType::Result(wasm_encoder::ValType::I32)),
-    ]);
-    f.op(I::I32Const(1));
-    f.op(I::Else);
-    f.ops([
-        I::LocalGet(b),
-        I::LocalGet(high),
-        I::I32GeU,
-        I::If(wasm_encoder::BlockType::Result(wasm_encoder::ValType::I32)),
-    ]);
-    f.op(I::I32Const(0));
-    f.op(I::Else);
-    for run in [b, a] {
-        index(&mut f, from, run);
-        f.ops([I::I32Load(mem(0, 2)), I::LocalSet(c)]);
-        number_at(&mut f, area, c);
-    }
-    f.ops([I::Call(Rt::NumCmp.index()), I::LocalSet(c)]);
-    f.ops([I::LocalGet(c), I::I32Const(0), I::I32GtS]);
-    f.ops([I::LocalGet(c), I::I32Const(0), I::I32LtS]);
-    f.ops([I::LocalGet(descending), I::Select]);
-    f.ops([I::End, I::End]);
-    f.op(I::If(Empty));
-    index(&mut f, to, k);
-    index(&mut f, from, b);
-    f.ops([I::I32Load(mem(0, 2)), I::I32Store(mem(0, 2))]);
-    f.ops([I::LocalGet(b), I::I32Const(1), I::I32Add, I::LocalSet(b)]);
-    f.op(I::Else);
-    index(&mut f, to, k);
-    index(&mut f, from, a);
-    f.ops([I::I32Load(mem(0, 2)), I::I32Store(mem(0, 2))]);
-    f.ops([I::LocalGet(a), I::I32Const(1), I::I32Add, I::LocalSet(a)]);
-    f.op(I::End);
-    close_loop(&mut f, k);
-    f.ops([
-        I::LocalGet(low),
-        I::LocalGet(width),
-        I::I32Const(2),
-        I::I32Mul,
-        I::I32Add,
-        I::LocalSet(low),
-    ]);
-    f.ops([I::Br(0), I::End, I::End]);
-    // The merged runs are the next pass's input.
-    f.ops([I::LocalGet(from), I::LocalGet(to), I::LocalSet(from), I::LocalSet(to)]);
-    f.ops([I::LocalGet(width), I::I32Const(2), I::I32Mul, I::LocalSet(width)]);
-    f.ops([I::Br(0), I::End, I::End]);
-    // The caller reads the order where it started.
-    at(&mut f, sort_order(1), to);
-    f.ops([I::LocalGet(to), I::LocalGet(from), I::I32Ne, I::If(Empty)]);
-    f.ops([
-        I::LocalGet(to),
-        I::LocalGet(from),
-        I::LocalGet(n),
-        I::I32Const(4),
-        I::I32Mul,
-        COPY,
-    ]);
-    f.op(I::End);
-    f
-}
-
 /// `Scratch::push` of `Scratch::frame(n)` (`runtime/30` R-RUN-39, R-SBX-19): past `SCRATCH_STACK_BYTES` it traps
 /// with [`Reason::ScratchFull`] and pushes nothing. Otherwise the frame starts where the open frames end, its visiting
 /// index 0 and its link the top frame, and becomes the top frame.
-fn push() -> Func {
+fn push(map: bool) -> Func {
     let n = 0;
-    let mut f = Func::new(&[I32], &[I32]);
+    let mut f = Func::new(if map { &[I32, I32] } else { &[I32] }, &[I32]);
     let (open, end, frame) = (f.local(I32), f.local(I64), f.local(I32));
     f.ops([I::I32Const(0), I::I32Load(mem(BASE_OPEN, 2)), I::LocalTee(open)]);
     f.ops([I::I64ExtendI32U, I::LocalGet(n), I::I64ExtendI32U]);
-    f.ops([size(u64::from(AREA_ITEM_BYTES)), I::I64Mul, I::I64Add]);
+    if map {
+        f.ops([I::LocalGet(1), I::I64ExtendI32U, I::I64Const(8), I::I64Add]);
+    } else {
+        f.op(size(u64::from(AREA_ITEM_BYTES)));
+    }
+    f.ops([I::I64Mul, I::I64Add]);
     f.ops([size(u64::from(FRAME_AREA)), I::I64Add, I::LocalTee(end)]);
     f.ops([size(u64::from(STACK_BYTES)), I::I64GtU, I::If(Empty)]);
     trap(&mut f, Reason::ScratchFull);

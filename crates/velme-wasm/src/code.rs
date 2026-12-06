@@ -194,8 +194,8 @@ impl Assembly {
             .into_iter()
             .collect::<Option<Vec<Func>>>()?;
         unused_to_stubs(&mut funcs, &[alloc, run]);
-        // Internal indexes stay fixed during emission. After reachability pruning, remove unused effect imports
-        // and remap direct calls and exports together; there are no indirect calls or tables (R-SBX-07).
+        // Internal indexes stay fixed during emission. After reachability pruning, remove unused effect and metering
+        // imports and remap direct calls and exports together; there are no indirect calls or tables (R-SBX-07).
         let used: Vec<Import> = Import::ALL
             .into_iter()
             .filter(|import| {

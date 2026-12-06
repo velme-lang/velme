@@ -585,7 +585,11 @@ fn ac_sec_01_only_the_whitelist_is_linked() {
         sandbox.load_bytes(b"\0asm", &like),
         Err(LoadError::Internal(_))
     ));
-    assert_eq!(Import::ALL.len(), 22, "fifteen scalar imports and seven effect imports");
+    assert_eq!(
+        Import::ALL.len(),
+        23,
+        "fifteen scalar, seven effect, and one internal metering import"
+    );
 }
 
 #[test]
@@ -959,7 +963,7 @@ fn ac_sbx_04_a_leaf_past_max_memory_stops_with_vl0604_at_its_memory() {
 }
 
 #[test]
-fn r_sbx_12_the_backstops_fire_behind_the_deterministic_limits() {
+fn backstop_disabled_by_memory_factor_production_budget_stops_unpaid_work() {
     let like = goal("x: Number -> Number", "", &input("x"));
     // A loop that never pays: Wasmtime's fuel ends it, as `VL0601`.
     let spinning = hostile(|f| {
@@ -969,11 +973,14 @@ fn r_sbx_12_the_backstops_fire_behind_the_deterministic_limits() {
         fuel: 5,
         ..Limits::SYSTEM
     };
+    // Finding: backstop disabled by MEMORY_FACTOR. Fail before executing if the production bound inflates.
+    assert_eq!(MEMORY_FACTOR, 8);
+    let given = backstop_fuel(5, memory_limit(limits.memory, 16, 0));
+    assert!(given < 700_000_000, "production budget {given}");
+    assert_eq!(given, 685_309_952);
     let spun = run_hostile(&spinning, &like, &[num(1)], limits);
     assert_eq!(spun.result, Err(Error::OutOfFuel { max_fuel: 5 }.into()));
     assert_eq!(spun.backstop, Some(Backstop::Fuel));
-    // All of the backstop: `max_fuel × K + A + M × the memory limit`, with the one input `Number` of 16 bytes.
-    let given = backstop_fuel(5, memory_limit(limits.memory, 16, 0));
     assert_eq!((spun.wasmtime_fuel.given, spun.wasmtime_fuel.used), (given, given));
     assert_eq!(spun.spent.fuel, 0);
     // Memory that is never charged: the resource limiter refuses it, as `VL0604` (reason 4).
@@ -1738,7 +1745,8 @@ fn the_fuel_backstop_covers_every_runtime_function() {
     // bounds what it runs between two turns of a loop in it, so a body that outgrows what the constants assume
     // fails here.
     let (add, cmp) = (Rt::NumAdd.instructions(), Rt::NumCmp.instructions());
-    let mut total = 0;
+    // The metering call adds two local gets and a call immediately before MapSort (D-222).
+    let mut total = 3;
     for rt in Rt::ALL {
         let body = rt.instructions();
         total += body;
@@ -1750,6 +1758,11 @@ fn the_fuel_backstop_covers_every_runtime_function() {
             // `n·⌈log2(n+1)⌉` units for `n` turns to number the items, at most `⌈log2 n⌉` passes, and in each pass
             // at most `n` runs and `n` items merged: under three turns a unit, a turn comparing once.
             Rt::Sort => assert!(3 * (body + cmp) <= UNIT_INSTRUCTIONS, "{rt:?}: {body} + {cmp}"),
+            Rt::MapCmp => assert!(body <= BYTE_INSTRUCTIONS, "{rt:?}: {body}"),
+            Rt::MapSort | Rt::MapFind => assert!(
+                3 * (body + Rt::MapCmp.instructions()) <= UNIT_INSTRUCTIONS,
+                "{rt:?}: {body}"
+            ),
             // A unit an item: one turn each, comparing once.
             Rt::Range => assert!(body <= UNIT_INSTRUCTIONS, "{rt:?}: {body}"),
             Rt::Extreme => assert!(body + cmp <= UNIT_INSTRUCTIONS, "{rt:?}: {body} + {cmp}"),
@@ -1770,6 +1783,7 @@ fn the_fuel_backstop_covers_every_runtime_function() {
             | Rt::ToText
             | Rt::Pow
             | Rt::Push
+            | Rt::PushMap
             | Rt::Pop
             | Rt::Grow
             | Rt::Shrink
@@ -1806,7 +1820,7 @@ fn the_fuel_backstop_covers_every_runtime_function() {
     assert_eq!(UNIT_INSTRUCTIONS, TEXT_BLOCK_BYTES * BYTE_INSTRUCTIONS);
     assert_eq!(FUEL_FACTOR, 4 * UNIT_INSTRUCTIONS);
     assert_eq!(FUEL_ALLOWANCE, 4 * (MAX_LIST_SIZE * SUM_ITEM_INSTRUCTIONS + 1024));
-    // D-120: M is 4 × the times one charged byte is moved by a bulk copy, a `map` result's twice.
+    // D-120/D-222: bulk copies only; terminal map comparisons get their own bounded grant.
     assert_eq!(MEMORY_MOVES, 2);
     assert_eq!(MEMORY_FACTOR, 4 * MEMORY_MOVES);
     assert_eq!(backstop_fuel(0, 0), FUEL_ALLOWANCE);
@@ -2718,3 +2732,5 @@ fn encode_costs() -> Vec<(&'static str, u64)> {
     ));
     costs
 }
+
+mod maps;
