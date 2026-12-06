@@ -14,7 +14,9 @@ use velme_builtins::execution::{Interrupt, Limits, Spent};
 use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::{CallNode, Goal, Origin, Request, ValidIr, decode_str, encode_value, from_json_str};
-use velme_runtime::{Backend, Collecting, Policy, RecordPolicy, Wasm, eval_leaf};
+/// The shared WASM backend used by differential callers.
+pub use velme_runtime::Wasm;
+use velme_runtime::{Backend, Collecting, Policy, RecordPolicy, eval_leaf};
 use velme_sema::hir::{GoalId, Program};
 use velme_wasm::backstop_fuel;
 
@@ -254,11 +256,8 @@ pub fn compare(
     if run.backstop.is_some() || !run.wasmtime_fuel.within_a_quarter() {
         return Err(format!("the backstops: {:?}, {:?}", run.backstop, run.wasmtime_fuel));
     }
-    // The backstop of the figures the run spent, not of its limits, which at the system caps leave K untested.
-    // Its memory term is the bytes charged: every bulk copy writes a charged value, or a `map` result into its
-    // frame on the way to its list, so no byte moves more than `MEMORY_MOVES` times, which M allows; the one other
-    // copy, a `sort_by` order within scratch, and growth by the page are paid for by K and A.
-    let spent = backstop_fuel(run.spent.fuel, run.spent.memory);
+    // Use the figures spent, plus the actual terminal-work grant: successful maps are already covered by K.
+    let spent = backstop_fuel(run.spent.fuel, run.spent.memory).saturating_add(run.wasmtime_fuel.map_allowance);
     if run.wasmtime_fuel.used > spent / 4 {
         return Err(format!(
             "{:?} over a quarter of {spent}, the backstop of {:?}",

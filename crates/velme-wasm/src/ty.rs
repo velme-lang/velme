@@ -21,6 +21,8 @@ pub(crate) enum Ty {
     Nothing,
     Text,
     List(Box<Ty>),
+    Map(Box<Ty>, Box<Ty>),
+    Entry(Box<Ty>, Box<Ty>),
     Optional(Box<Ty>),
     /// A record, by its index in [`Types`].
     Record(usize),
@@ -127,9 +129,8 @@ impl Types {
     /// `ty` with its record names resolved.
     pub(crate) fn resolve(&self, ty: &Type) -> Result<Ty, EmitError> {
         Ok(match ty {
-            Type::Map { .. } | Type::Entry { .. } => {
-                return Err(EmitError::Declined("maps are not supported by this backend yet"));
-            }
+            Type::Map { key, value } => Ty::Map(Box::new(self.resolve(key)?), Box::new(self.resolve(value)?)),
+            Type::Entry { key, value } => Ty::Entry(Box::new(self.resolve(key)?), Box::new(self.resolve(value)?)),
             Type::Number {} => Ty::Number,
             Type::Text {} => Ty::Text,
             Type::Boolean {} => Ty::Boolean,
@@ -161,6 +162,10 @@ impl Types {
     pub(crate) fn slot(&self, ty: &Ty) -> Result<u32, EmitError> {
         Ok(match ty {
             Ty::Record(index) => self.record(*index)?.slot,
+            Ty::Entry(key, value) => RECORD_PREFIX
+                .checked_add(self.slot(key)?)
+                .and_then(|n| n.checked_add(self.slot(value).ok()?))
+                .ok_or_else(internal)?,
             scalar => scalar_slot(scalar),
         })
     }
@@ -171,7 +176,7 @@ impl Types {
     pub(crate) fn flat(&self, ty: &Ty) -> Vec<V> {
         match ty {
             Ty::Number => vec![V::I64, V::I64],
-            Ty::Boolean | Ty::Record(_) => vec![V::I32],
+            Ty::Boolean | Ty::Record(_) | Ty::Map(..) | Ty::Entry(..) => vec![V::I32],
             Ty::Nothing => Vec::new(),
             Ty::Text | Ty::List(_) => vec![V::I32, V::I32],
             Ty::Optional(of) => {
@@ -188,7 +193,8 @@ impl Types {
             Ty::Number => Some(NUMBER_BYTES),
             Ty::Boolean => Some(BOOLEAN_BYTES),
             Ty::Nothing => Some(0),
-            Ty::Text | Ty::List(_) | Ty::Optional(_) => None,
+            Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Optional(_) => None,
+            Ty::Entry(key, value) => Some(HEADER_BYTES + self.fixed_bytes(key)? + self.fixed_bytes(value)?),
             Ty::Record(index) => {
                 let record = self.records.get(*index)?.as_ref().ok()?;
                 record.fields.iter().try_fold(HEADER_BYTES, |total, field| {
@@ -220,8 +226,8 @@ pub(crate) struct Signature {
 fn scalar_slot(ty: &Ty) -> u32 {
     match ty {
         Ty::Number => 16,
-        Ty::Boolean | Ty::Text | Ty::List(_) | Ty::Optional(_) => 8,
-        Ty::Nothing | Ty::Record(_) => 0,
+        Ty::Boolean | Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Optional(_) => 8,
+        Ty::Nothing | Ty::Record(_) | Ty::Entry(..) => 0,
     }
 }
 
@@ -342,14 +348,21 @@ impl<'a> Typer<'a> {
                 }
                 Ty::List(Box::new(self.types.resolve(of)?))
             }
-            Node::FieldGet { of, field } => {
-                let Ty::Record(index) = self.node(of)? else {
-                    return Err(untyped());
-                };
-                let record = self.types.record(index)?;
-                let found = record.fields.iter().find(|f| f.name == *field).ok_or_else(untyped)?;
-                found.ty.clone()
-            }
+            Node::FieldGet { of, field } => match self.node(of)? {
+                Ty::Entry(key, _) if field == "key" => *key,
+                Ty::Entry(_, value) if field == "value" => *value,
+                Ty::Record(index) => {
+                    let record = self.types.record(index)?;
+                    record
+                        .fields
+                        .iter()
+                        .find(|f| f.name == *field)
+                        .ok_or_else(untyped)?
+                        .ty
+                        .clone()
+                }
+                _ => return Err(untyped()),
+            },
             Node::BinaryOp { op, left, right } => {
                 self.node(left)?;
                 self.node(right)?;
@@ -452,7 +465,20 @@ impl<'a> Typer<'a> {
                     Function::ToNumber => Ty::Number.optional(),
                     Function::Range => Ty::List(Box::new(Ty::Number)),
                     Function::Get | Function::Keys | Function::Values | Function::Entries => {
-                        return Err(EmitError::Declined("maps are not supported by this backend yet"));
+                        let Ty::Map(key, value) = self
+                            .of
+                            .get(&(args.first().ok_or_else(untyped)? as *const Node))
+                            .ok_or_else(untyped)?
+                        else {
+                            return Err(untyped());
+                        };
+                        match function {
+                            Function::Get if args.len() == 2 => value.as_ref().clone().optional(),
+                            Function::Get => *value.clone(),
+                            Function::Keys => Ty::List(key.clone()),
+                            Function::Values => Ty::List(value.clone()),
+                            _ => Ty::List(Box::new(Ty::Entry(key.clone(), value.clone()))),
+                        }
                     }
                     Function::Split => Ty::List(Box::new(Ty::Text)),
                 }
@@ -498,8 +524,38 @@ impl<'a> Typer<'a> {
                     _ => return Err(untyped()),
                 }
             }
-            Node::GroupBy { .. } | Node::ToMap { .. } | Node::MapLit { .. } => {
-                return Err(EmitError::Declined("maps are not supported by this backend yet"));
+            Node::GroupBy { list, func } => {
+                let item = self.element(list)?;
+                let key = self.lambda(&func.param, item.clone(), &func.body)?;
+                Ty::Map(Box::new(key), Box::new(Ty::List(Box::new(item))))
+            }
+            Node::ToMap { list, func, values } => {
+                let item = self.element(list)?;
+                let mark = self.scope.len();
+                self.scope.push((&func.param, item));
+                let key = self.node(&func.key)?;
+                let value = self.node(&func.value)?;
+                self.scope.truncate(mark);
+                if values.optional() != Some(matches!(value, Ty::Optional(_))) {
+                    return Err(untyped());
+                }
+                Ty::Map(Box::new(key), Box::new(value))
+            }
+            Node::MapLit {
+                key,
+                value,
+                entries,
+                values,
+            } => {
+                for (key, value) in entries {
+                    self.node(key)?;
+                    self.node(value)?;
+                }
+                let value = self.types.resolve(value)?;
+                if values.optional() != Some(matches!(value, Ty::Optional(_))) {
+                    return Err(untyped());
+                }
+                Ty::Map(Box::new(self.types.resolve(key)?), Box::new(value))
             }
             Node::Call(_) => return Err(untyped()),
         })

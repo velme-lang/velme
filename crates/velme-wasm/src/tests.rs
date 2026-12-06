@@ -65,7 +65,8 @@ fn assert_module(name: &str, ir: &ValidIr) -> Vec<u8> {
     let whitelist: Vec<String> = Import::ALL
         .iter()
         .filter(|i| {
-            !i.name().starts_with("effect_") || imports.contains(&format!("{}.{}", abi::IMPORT_MODULE, i.name()))
+            (!i.name().starts_with("effect_") && **i != Import::MapWork)
+                || imports.contains(&format!("{}.{}", abi::IMPORT_MODULE, i.name()))
         })
         .map(|i| format!("{}.{}", abi::IMPORT_MODULE, i.name()))
         .collect();
@@ -346,6 +347,34 @@ pub(super) fn everything() -> String {
     let zero = number("0");
     let bindings = [
         (
+            "groups",
+            format!(
+                r#"{{"kind":"group_by","list":{},"fn":{{"param":"x","body":{}}}}}"#,
+                input("xs"),
+                local("x")
+            ),
+        ),
+        (
+            "mapped",
+            format!(
+                r#"{{"kind":"to_map","list":{},"fn":{{"param":"x","key":{},"value":{}}}}}"#,
+                input("xs"),
+                local("x"),
+                local("x")
+            ),
+        ),
+        (
+            "literal",
+            format!(
+                r#"{{"kind":"map_lit","key":{{"t":"Number"}},"value":{{"t":"Number"}},"entries":[[{},{}]]}}"#,
+                zero, zero
+            ),
+        ),
+        ("map_get", builtin("get", &[&local("mapped"), &zero])),
+        ("map_keys", builtin("keys", &[&local("mapped")])),
+        ("map_values", builtin("values", &[&local("mapped")])),
+        ("map_entries", builtin("entries", &[&local("mapped")])),
+        (
             "a",
             collection("map", &input("xs"), "v", &binary("add", &local("v"), &number("1"))),
         ),
@@ -517,7 +546,7 @@ fn ac_sbx_06_every_node_kind_and_builtin_validates() {
     // Every kind of `compiler/21` §3 but `call`, which no body may hold (R-IR-02), and `letfn` and `apply`, which
     // only a body's root may hold: the golden `count_ways` and `name_parity` have them
     // (`ac_sbx_06_every_golden_and_example_leaf_validates`).
-    assert_eq!(kinds.len(), 20);
+    assert_eq!(kinds.len(), 23);
     let operators: BTreeSet<String> = nodes
         .iter()
         .filter_map(|node| match node {
@@ -540,8 +569,6 @@ fn ac_sbx_06_every_node_kind_and_builtin_validates() {
         // `header` takes an `HttpResponse`, a prelude record `EVERYTHING`'s signature doesn't reach (R-IR-01); it is
         // emitted in `r_sbx_08_the_json_and_text_nodes_are_emitted`.
         .filter(|b| b.name != "header")
-        // Map readers decline until P6m4; the generated map corpus checks that decline separately.
-        .filter(|b| !matches!(b.name, "get" | "keys" | "values" | "entries"))
         .map(|b| b.name)
         .collect();
     assert_eq!(called, catalog);

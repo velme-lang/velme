@@ -266,10 +266,24 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
             value: Box::new(value),
         };
     }
-    let list = Node::List {
-        of: key.clone(),
-        items: vec![sample.clone(); u.int_in_range(0..=4).unwrap_or(0)],
+    let alternative = Node::Literal {
+        ty: key.clone(),
+        value: LiteralValue::from(if text_key {
+            serde_json::json!("")
+        } else {
+            serde_json::json!(2.50)
+        }),
     };
+    let items: Vec<_> = (0..u.int_in_range(0..=4).unwrap_or(0))
+        .map(|i| {
+            if i % 3 == 1 {
+                alternative.clone()
+            } else {
+                sample.clone()
+            }
+        })
+        .collect();
+    let list = Node::List { of: key.clone(), items };
     let kind = u.int_in_range(0..=2).unwrap_or(0);
     let node = match kind {
         0 => {
@@ -297,7 +311,18 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
         _ => Node::MapLit {
             key: key.clone(),
             value: value.clone(),
-            entries: vec![(sample.clone(), example.clone()); 1 + u.int_in_range(0..=3).unwrap_or(0)],
+            entries: (0..=u.int_in_range(0..=3).unwrap_or(0))
+                .map(|i| {
+                    (
+                        if i % 3 == 1 {
+                            alternative.clone()
+                        } else {
+                            sample.clone()
+                        },
+                        example.clone(),
+                    )
+                })
+                .collect(),
             values: Default::default(),
         },
     };
@@ -327,11 +352,22 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
                 },
             ),
         ],
-        body: Box::new(builtin("length", vec![local("m")])),
+        body: Box::new(builtin(
+            "encode_json",
+            vec![Node::List {
+                of: Type::Text {},
+                items: vec![
+                    builtin("encode_json", vec![local("ks")]),
+                    builtin("encode_json", vec![local("present")]),
+                    builtin("encode_json", vec![builtin("length", vec![local("vs")])]),
+                    builtin("encode_json", vec![builtin("length", vec![local("es")])]),
+                ],
+            }],
+        )),
     };
     Generated {
-        source:"language: velme/0.3\n\ngoal G() -> Number:\n    plan: \"Count.\"\n".to_owned(),
-        document:serde_json::json!({"ir_version":IR_VERSION,"builtins_version":BUILTINS_VERSION,"goal":"G","effects":[],"types":{},"domains":{},"inputs":[],"output":{"t":"Number"},"body":body}).to_string(),
+        source:"language: velme/0.3\n\ngoal G() -> Text:\n    plan: \"Read maps.\"\n".to_owned(),
+        document:serde_json::json!({"ir_version":IR_VERSION,"builtins_version":BUILTINS_VERSION,"goal":"G","effects":[],"types":{},"domains":{},"inputs":[],"output":{"t":"Text"},"body":body}).to_string(),
         inputs:vec![vec![]], cuts:(1,1),
     }
 }
@@ -1266,5 +1302,69 @@ impl Generator<'_, '_> {
             body,
         };
         serde_json::to_string(&goal).expect("IR serializes")
+    }
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn ac_sbx_30_generated_maps_run_differentially_with_duplicates_and_empty_results() {
+        let wasm = Arc::new(Wasm::new(None));
+        let mut builders = BTreeSet::new();
+        let mut readers = BTreeSet::new();
+        let (mut empty, mut repeated, mut nested) = (false, false, false);
+        for seed in 0..128_u64 {
+            let mut state = seed + 1;
+            let bytes: Vec<u8> = (0..128)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    (state >> 32) as u8
+                })
+                .collect();
+            let generated = generate_maps(&mut Unstructured::new(&bytes));
+            let leaf = generated.leaf();
+            let mut maps = 0;
+            for node in leaf.ir.goal().body.preorder() {
+                match node {
+                    Node::GroupBy { list, .. } | Node::ToMap { list, .. } => {
+                        builders.insert(if matches!(node, Node::GroupBy { .. }) {
+                            "group_by"
+                        } else {
+                            "to_map"
+                        });
+                        maps += 1;
+                        if let Node::List { items, .. } = &**list {
+                            empty |= items.is_empty();
+                            repeated |= items.iter().enumerate().any(|(i, item)| items[..i].contains(item));
+                        }
+                    }
+                    Node::MapLit { entries, .. } => {
+                        builders.insert("map_lit");
+                        maps += 1;
+                        repeated |= entries
+                            .iter()
+                            .enumerate()
+                            .any(|(i, (key, _))| entries[..i].iter().any(|(earlier, _)| earlier == key));
+                    }
+                    Node::Builtin { name, .. } => {
+                        readers.insert(name.clone());
+                    }
+                    _ => {}
+                }
+            }
+            nested |= maps > 1;
+            check(&wasm, &generated).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        }
+        assert_eq!(builders, BTreeSet::from(["group_by", "map_lit", "to_map"]));
+        assert_eq!(
+            readers,
+            BTreeSet::from(
+                ["contains", "encode_json", "entries", "get", "keys", "length", "values"].map(str::to_owned)
+            )
+        );
+        assert!(empty && repeated && nested);
     }
 }
