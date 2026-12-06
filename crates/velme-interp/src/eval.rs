@@ -3,12 +3,15 @@
 use std::collections::BTreeMap;
 
 use velme_builtins::effect::{EffectHandler, InvocationStep, effect_size};
-use velme_builtins::execution::Scratch;
-use velme_builtins::limits::{MAX_RECURSION_DEPTH, SCRATCH_STACK_BYTES};
-use velme_builtins::memory::charged_bytes;
-use velme_builtins::{Builtin, Function, Value, equals, sort_by_fuel, sort_order};
+use velme_builtins::execution::{SCRATCH_FRAME_BYTES, Scratch};
+use velme_builtins::limits::{MAX_LIST_SIZE, MAX_RECURSION_DEPTH, SCRATCH_STACK_BYTES};
+use velme_builtins::memory::{HEADER_BYTES, OPTIONAL_BYTES, SLOT_BYTES, charged_bytes, value_bytes};
+use velme_builtins::{
+    Builtin, Function, MapKey, Number, Value, equals, map_key_weight, map_levels, sort_by_fuel, sort_order,
+};
 use velme_ir::{
-    BinaryOperator, Domain, ItemShape, Lambda, LocalFn, Node, RecordType, ReduceLambda, Trusted, Type, UnaryOperator,
+    BinaryOperator, Domain, ItemShape, Lambda, LocalFn, MapLambda, Node, RecordType, ReduceLambda, Trusted, Type,
+    UnaryOperator,
 };
 
 use crate::{Budget, Error, Failure, Interrupt, Limits, POLL_FUEL, Spent};
@@ -431,7 +434,10 @@ impl<'ir> Evaluator<'ir> {
                 let text = self.probed(text, probe)?;
                 self.decode(text, ty)
             }
-            Node::GroupBy { .. } | Node::ToMap { .. } | Node::MapLit { .. } | Node::Call(_) => Err(internal()),
+            Node::GroupBy { list, func } => self.group_by(node, list, func, probe),
+            Node::ToMap { list, func, values } => self.build_map(node, list, func, values, probe),
+            Node::MapLit { entries, values, .. } => self.map_lit(entries, values, probe),
+            Node::Call(_) => Err(internal()),
         }
     }
 
@@ -462,6 +468,11 @@ impl<'ir> Evaluator<'ir> {
     fn field<P: Probe>(&mut self, of: &'ir Node, field: &str, probe: &mut P) -> Eval {
         match self.probed(of, probe)? {
             Value::Record(record) => record.get(field).cloned().ok_or_else(internal),
+            Value::Entry(entry) => match field {
+                "key" => Ok(entry.key.clone()),
+                "value" => Ok(entry.value.clone()),
+                _ => Err(internal()),
+            },
             _ => Err(internal()),
         }
     }
@@ -523,6 +534,124 @@ impl<'ir> Evaluator<'ir> {
             this.allocate_value(&list)?;
             Ok(list)
         })
+    }
+
+    fn map_frame<T>(
+        &mut self,
+        count: usize,
+        width: u64,
+        f: impl FnOnce(&mut Self) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
+        let frame = SCRATCH_FRAME_BYTES.saturating_add(width.saturating_mul(count));
+        self.push_scratch(frame)?;
+        let result = f(self);
+        self.pop_scratch(frame);
+        result
+    }
+
+    fn group_by<P: Probe>(&mut self, node: &Node, input: &'ir Node, func: &'ir Lambda, probe: &mut P) -> Eval {
+        let list = self.list(input, probe)?;
+        self.map_frame(list.len(), 32, |this| {
+            let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
+            let mut index = BTreeMap::new();
+            let mut weights = 0u64;
+            for (i, item) in list.iter().enumerate() {
+                let key = this.visit(node, func, i, item, probe)?;
+                weights = weights.saturating_add(map_key_weight(&key)?);
+                let canonical = MapKey::from_value(&key)?;
+                let position = *index.entry(canonical).or_insert_with(|| {
+                    groups.push((key, Vec::new()));
+                    groups.len() - 1
+                });
+                groups.get_mut(position).ok_or_else(internal)?.1.push(item.clone());
+            }
+            let pairs = groups
+                .into_iter()
+                .map(|(key, items)| (key, Value::list_of(items, list.optional_items())))
+                .collect();
+            this.finish_map(pairs, false, list.len(), weights)
+        })
+    }
+
+    fn build_map<P: Probe>(
+        &mut self,
+        node: &Node,
+        input: &'ir Node,
+        func: &'ir MapLambda,
+        values: &ItemShape,
+        probe: &mut P,
+    ) -> Eval {
+        let list = self.list(input, probe)?;
+        self.map_frame(list.len(), 48, |this| {
+            let mut pairs = Vec::with_capacity(list.len());
+            let mut weights = 0u64;
+            for (i, item) in list.iter().enumerate() {
+                this.charge(1)?;
+                probe.element(node, i, item);
+                let scope = this.locals.len();
+                this.locals.push((&func.param, item.clone()));
+                let pair = (|| {
+                    let key = this.probed(&func.key, probe)?;
+                    let value = this.probed(&func.value, probe)?;
+                    Ok::<_, Failure>((key, value))
+                })();
+                this.locals.truncate(scope);
+                let (key, value) = pair.map_err(|mut failure| {
+                    failure.elements.push(i);
+                    failure
+                })?;
+                weights = weights.saturating_add(map_key_weight(&key)?);
+                pairs.push((key, value));
+            }
+            this.finish_map(pairs, values.optional().ok_or_else(internal)?, list.len(), weights)
+        })
+    }
+
+    fn map_lit<P: Probe>(&mut self, entries: &'ir [(Node, Node)], values: &ItemShape, probe: &mut P) -> Eval {
+        self.map_frame(entries.len(), 48, |this| {
+            let mut pairs = Vec::with_capacity(entries.len());
+            let mut weights = 0u64;
+            for (key, value) in entries {
+                let key = this.probed(key, probe)?;
+                let value = this.probed(value, probe)?;
+                weights = weights.saturating_add(map_key_weight(&key)?);
+                pairs.push((key, value));
+            }
+            this.finish_map(pairs, values.optional().ok_or_else(internal)?, entries.len(), weights)
+        })
+    }
+
+    fn finish_map(&mut self, pairs: Vec<(Value, Value)>, optional: bool, count: usize, weights: u64) -> Eval {
+        let mut entries: Vec<(Value, Value)> = Vec::new();
+        let mut index = BTreeMap::new();
+        for (key, value) in pairs {
+            let canonical = MapKey::from_value(&key)?;
+            if let Some(position) = index.get(&canonical) {
+                let entry: &mut (Value, Value) = entries.get_mut(*position).ok_or_else(internal)?;
+                entry.1 = value;
+            } else {
+                index.insert(canonical, entries.len());
+                entries.push((key, value));
+            }
+        }
+        let len = u64::try_from(entries.len()).unwrap_or(u64::MAX);
+        if len > MAX_LIST_SIZE {
+            return Err(velme_builtins::Error::ListTooLong {
+                length: Number::from(len),
+            }
+            .into());
+        }
+        let bytes = entries.iter().fold(HEADER_BYTES, |bytes, (key, value)| {
+            bytes
+                .saturating_add(SLOT_BYTES)
+                .saturating_add(value_bytes(key))
+                .saturating_add(value_bytes(value))
+                .saturating_add(if optional { OPTIONAL_BYTES } else { 0 })
+        });
+        self.allocate(bytes)?;
+        self.charge(map_levels(count).saturating_add(1).saturating_mul(weights))?;
+        Value::map_of(entries, optional).map_err(Failure::from)
     }
 
     fn filter<P: Probe>(&mut self, node: &'ir Node, list: &'ir Node, func: &'ir Lambda, probe: &mut P) -> Eval {

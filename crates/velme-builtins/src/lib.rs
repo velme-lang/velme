@@ -10,9 +10,12 @@ pub mod memory;
 mod number;
 mod value;
 
-pub use function::{Error, Function, Output, TEXT_BLOCK_BYTES, equals, range_length, sort_by_fuel, sort_order};
+pub use function::{
+    Error, Function, Output, TEXT_BLOCK_BYTES, equals, map_key_weight, map_levels, range_length, sort_by_fuel,
+    sort_order,
+};
 pub use number::Number;
-pub use value::{Entry, List, Map, Record, Value};
+pub use value::{Entry, List, Map, MapKey, Record, Value};
 
 /// The catalog's version, recorded in every artifact manifest and synthesis cache key (R-BLT-09).
 pub const BUILTINS_VERSION: &str = "0.4";

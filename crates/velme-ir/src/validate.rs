@@ -1570,11 +1570,26 @@ impl<'a> Validator<'a> {
                 HirType::List(Box::new(result))
             }
             Node::GroupBy { list, func } => self.group_by(node, list, func, inner, nesting),
-            Node::ToMap { list, func } => {
+            Node::ToMap { list, func, values } => {
                 let (element, inside) = self.list_of(node, list, inner, nesting);
-                self.map_lambda(func, element, inner, inside)
+                let result = self.map_lambda(func, element, inner, inside);
+                if let HirType::Map(_, value) = &result {
+                    values.set(matches!(value.as_ref(), HirType::Optional(_)));
+                }
+                result
             }
-            Node::MapLit { key, value, entries } => self.map_lit(key, value, entries, inner, nesting),
+            Node::MapLit {
+                key,
+                value,
+                entries,
+                values,
+            } => {
+                let result = self.map_lit(key, value, entries, inner, nesting);
+                if let HirType::Map(_, value) = &result {
+                    values.set(matches!(value.as_ref(), HirType::Optional(_)));
+                }
+                result
+            }
             Node::Filter { list, func } => {
                 let (element, nesting) = self.list_of(node, list, inner, nesting);
                 self.predicate(node, func, element.clone(), inner, nesting);
@@ -2781,7 +2796,7 @@ fn set_list_types(node: &mut Node, lists: &BTreeMap<usize, Type>) {
                 set_list_types(value, lists);
             }
         }
-        Node::ToMap { list, func } => {
+        Node::ToMap { list, func, .. } => {
             set_list_types(list, lists);
             set_list_types(&mut func.key, lists);
             set_list_types(&mut func.value, lists);
@@ -2847,7 +2862,7 @@ fn list_pointers(body: &Node) -> Vec<String> {
                     children.push((format!("{path}/entries/{i}/1"), value));
                 }
             }
-            Node::ToMap { list, func } => {
+            Node::ToMap { list, func, .. } => {
                 children.push((format!("{path}/list"), &**list));
                 children.push((format!("{path}/fn/key"), &*func.key));
                 children.push((format!("{path}/fn/value"), &*func.value));
