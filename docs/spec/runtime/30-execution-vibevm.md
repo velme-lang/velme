@@ -39,7 +39,7 @@ innermost 8 are listed, then one "and N more enclosing lists" note (D-196).
 **R-RUN-03** Arithmetic follows `language/11` R-TYP-04..06: exact decimal, half-to-even rounding; division by zero or
 overflow is `VL0602`; `-0` results are normalized to `0` (D-36).
 **R-RUN-04** Every IR node evaluation costs 1 fuel unit; each element visited by
-`map`/`filter`/`find`/`reduce`/`all`/`any` costs 1 more; `==`/`!=` where either operand is a `List`/`Record` value
+`map`/`filter`/`find`/`reduce`/`all`/`any` costs 1 more; `==`/`!=` where either operand is a `List`/`Record`/`Entry` value
 costs 1 + 1 per pair of values visited — the operands' own pair, every list, record and scalar pair under it —
 stopping at the first difference, and each pair of `Text` values of equal byte length compared, at the top or inside,
 costs ⌈bytes/64⌉ more (D-83); `sort_by` and every value/text builtin cost what their catalog entry says (language/14
@@ -64,6 +64,10 @@ The additional membership traversal cost is part of this same cost model (R-RUN-
 | Named cost | Fuel | Charged before |
 |---|---|---|
 | `DOMAIN_VISIT_FUEL` | 1 | each visited type/value pair, including domain/base and container wrappers |
+
+Map costs ([RFC 0003](../../../rfc/0003-maps-and-group.md), D-214): let `w(k) = 1 + ⌈UTF-8 bytes/64⌉` for Text and 1 for Number, and `L(m) = ⌈log2(m + 1)⌉`. Excluding lambda bodies, `group_by` and `to_map` cost `1 + n + (L(n)+1) × Σ w(kᵢ)`; `map_lit` costs `1 + (L(n)+1) × Σ w(kᵢ)`; `get` and map `contains` cost `1 + L(m) × w(k)`; `keys`, `values`, `entries` cost `1 + m`; map `length` costs 1. Entry equality is structured pair-visit equality (R-IR-34).
+
+A bottom-up merge sort has at most `L(n)` levels. Each comparison is charged to the emitted key, bounding each level by `Σ w`; the extra `Σ w` pays the adjacent duplicate pass. Binary search needs at most `L(m)` comparisons of at most `w(k)` each. Implementations stay within these counts; the interpreter's BTreeMap constant factor is absorbed by the watchdog, and the WASM backstop covers a 64-byte comparison per fuel unit (D-214).
 
 **R-RUN-05** No I/O, clock, randomness or global state is reachable from the interpreter except through an `effect`
 node (`compiler/21` R-IR-28), which the validator admits only for an operation of a capability the goal declares
@@ -426,13 +430,12 @@ memory (`compiler/21` R-IR-28), so a goal's own budget may be the tighter limit.
 
 ### 7.1 Memory accounting
 
-The interpreter charges each Text, List and Record it creates by a fixed size function (Number 16, Boolean 8, Nothing
+The interpreter charges each Text, List, Record, Map and Entry it creates by a fixed size function (Number 16, Boolean 8, Nothing
 0, `T?` 8 + `T`, Text 16 + ⌈bytes/8⌉ · 8, List 16 + Σ items, Record 16 + Σ fields — never less than the value's bytes
 in the WASM ABI's 8-byte-aligned slots, 31 §3). The WASM backend keeps in linear memory only the values charged here,
 each in no more than its charged size, plus the invocation's inputs, literal data segments and the scratch-stack
 region (§7.2; 31 §3, D-90, D-113, D-119, D-184), and its `StoreLimits` backstop allows for those besides `max_memory`
-(31 §6), so it can't fire before `VL0604`. A Number, Boolean or optional scalar result on its own is charged nothing, since only Text, List and
-Record values live in linear memory; scalars count at the sizes above inside a List or Record (D-89). The 8 of `T?`
+(31 §6), so it can't fire before `VL0604`. A Number, Boolean or optional scalar result on its own is charged nothing, since only Text, List, Record, Map and Entry values live in linear memory; scalars count at the sizes above inside a List or Record (D-89). The 8 of `T?`
 is charged only for a List item or Record field of optional type; a standalone `T?` result of any kind is charged as
 its value. Whether the items of a `map` result are optional comes from the validator's typing of the lambda body.
 The size is logical, whatever the value's
@@ -452,14 +455,16 @@ An effect result is charged as a value the invocation creates, once its fuel is 
 a `decode` or `encode_json` result is charged its size here too. Local-function frames (R-RUN-36) and scratch frames
 (§7.2) are never charged memory.
 
+Map logical size is `16 + Σ (8 + key + value)` over entries; Entry is `16 + key + value`, with each key and value at full logical size as a list item. The lists from `keys`, `values`, `entries` use the existing list rule. `get`, map `contains`, and map `length` allocate and charge nothing. A map's entry count is checked against `max_list_size` (`VL0606`) before allocation (`VL0604`) (D-89, D-219).
+
 ### 7.2 Scratch stack
 
 **R-RUN-39** The working space of collection nodes is a last-in, first-out **scratch stack**, on both engines, for
-every collection node (`map`, `filter`, `find`, `reduce`, `all`, `any`, `sort_by`, and the comprehensions that lower
-to them), not only under `letfn` (D-182). A local function called inside a `map` runs its own collection nodes while
+every collection node (`map`, `filter`, `find`, `reduce`, `all`, `any`, `sort_by`, `group_by`, `to_map`, and the comprehensions that lower
+to them), plus `map_lit`, not only under `letfn` (D-182). A local function called inside a `map` runs its own collection nodes while
 the caller's is still open, so each needs its own frame.
 
-- **Frames:** a collection node pushes a frame of **64 + 24 × n** bytes, n being the length of the list it visits,
+- **Frames:** a collection node other than `group_by` and `to_map` pushes a frame of **64 + 24 × n** bytes, n being the length of the list it visits,
   when it starts, and pops it when it ends, failing or not. A list being decoded (`decode`) pushes 64 bytes at its `[`
   and grows its frame by 24 bytes per item appended, with the same budget check at each growth; a list inside an item
   pushes above it and pops before the outer list appends again. A skipped member records open list and object levels in one bit each on the current decode frame, or a new 64-byte frame when none is open; it grows by 8 bytes on entering each group of 64 levels, checks the budget at each growth, and shrinks as those levels close (D-197).
@@ -482,6 +487,10 @@ the caller's is still open, so each needs its own frame.
   each at most 64 + 24 × 10 000 = 240 064 bytes: 960 256 bytes in all. A check line at D-71's 32 levels of nesting
   stays under too (7.7 MB). Only `letfn` recursion through a lambda can stack more: 16 MiB holds about 69 frames over
   10 000-item lists, or 256 recursion levels over lists of about 2 700 items.
+
+Map-building frames (R-RUN-39) are `64 + 32 × n` bytes for `group_by`, `64 + 48 × n` for `to_map` and `map_lit`, including keys, values and two i32 merge positions; first-appearance order is restored inside the frame. Order is 1 fuel at entry, list operand (none for `map_lit`), scratch push, elements or pairs left to right, sort, size then memory (`VL0606` before `VL0604`), and remaining fuel (D-88). Charge 1 per element as visited for `group_by` and `to_map`, like `map`; `map_lit` has no per-element term. After result memory, charge `(L(n) + 1) × Σ w(kᵢ)` as the remaining fuel (D-214). Nothing spills outside the frame. No 0.3 program builds a map, so its figures remain unchanged.
+
+The interpreter stores insertion-ordered entries plus an unobservable index from key to position in any total order consistent with key equality (canonical Number and Text bytes suffice). Values are shared: passing a map to a lambda or local function copies nothing; R-IR-31 scope is unchanged (D-213, D-219).
 
 ## 8. Trace
 
@@ -591,3 +600,10 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-43 | A goal with no `effects` in its subtree gives the same result and trace with any `--seed` and on any day (R-RUN-13). |
 | AC-RUN-44 | A `for` whose 300 iterations each return a 1 MiB output stops with `VL0611` once the outputs retained pass `max_run_output_bytes` (256 MiB), `stopped_by` naming it, with code and trace identical for `--jobs 1` and `8`; every 0.2 golden program stays far below it (R-RUN-31, D-188). |
 | AC-RUN-45 | `velme trace --json` of a run whose `for` passes a 1 MiB argument to each of 300 iterations keeps every slot's value, in source order, until the rendered values reach `MAX_TRACE_VALUE_BYTES` (256 MiB), then marks the slot that would pass it and every later slot `"truncated": true` with no value; the first cut slot is the same for `--jobs 1` and `8`, the run's result is unchanged, and every 0.2 golden program's trace is uncut (R-RUN-20, D-191). |
+| AC-RUN-46 | group_by preserves first key appearance and item order, including empty input (R-BLT-19). |
+| AC-RUN-47 | to_map and map_lit evaluate keys then values left to right and preserve first position with last value on duplicate keys (R-BLT-20). |
+| AC-RUN-48 | Every map node and reader charges its specified fuel formula, including empty and long Text keys (R-RUN-04). |
+| AC-RUN-49 | Map, Entry and reader lists charge their specified logical sizes and lookup readers charge no memory (§7.1). |
+| AC-RUN-50 | With sufficient budget, `group_by` and `to_map` over a 10 000-item list build; a `map_lit` of 1 000 pairs is accepted and one of 1 001 pairs is rejected at validation (R-RUN-04, R-IR-36). |
+| AC-RUN-51 | Each map builder pushes its specified scratch frame; overflow is VL0610 after entry fuel and list operand, before element failures (R-RUN-39). |
+| AC-RUN-52 | Map builder failure ordering follows entry fuel, operand, push, elements, size, memory and remaining fuel (D-88). |

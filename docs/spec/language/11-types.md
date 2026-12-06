@@ -27,8 +27,8 @@ the grammar requires them); the help line shows the fix using the author's own n
 | record | named, fixed set of typed fields | `Player(name: "Lina", jump_height: 3, score: 820)` |
 | domain | named subset of Text, Number, or a declared record (§7.1) | `Age`, `Risk`, `Offer` |
 
-**R-TYP-02** Not in v0.1 (P-5): generics beyond `List`, maps, enums, tuples, user ADTs, inheritance, interfaces,
-function types, a binary-float `Float` type (D-36). The names are not reserved except where D-24 says so.
+**R-TYP-02** Not in v0.1 (P-5): source generics beyond `List`, source-level maps, enums, tuples, user ADTs, inheritance, interfaces,
+function types, a binary-float `Float` type (D-36). The names are not reserved except where D-24 and D-221 say so.
 
 **R-TYP-03** `Nothing` alone as a parameter, field or output type, and `Nothing?`, are `VL0204 TypeMismatch` ("a value
 that can only be `nothing` carries no information").
@@ -107,7 +107,7 @@ missing names. Nullable fields are not implicitly `nothing` (P-3).
 are `VL0208 RecursiveType`, reporting the cycle path.
 
 **R-TYP-19** Type and goal names share one declaration namespace per file and may not shadow built-in type names
-or the prelude record types of R-TYP-34 (`VL0203`). Unknown type names are `VL0201 UnknownType`.
+or the prelude record types of R-TYP-34 (`VL0203`). From `velme/0.4`, `Map` is a reserved built-in type name: a declaration using it is `VL0203` with a rename hint; `Entry` stays free (D-221). `Map` and `Entry` are IR-only tags, not source types (D-213; [RFC 0003](../../../rfc/0003-maps-and-group.md)). Unknown type names are `VL0201 UnknownType`.
 
 **R-TYP-34** Three **prelude record types** are always visible, with no declaration (D-174, D-177, D-183):
 
@@ -150,13 +150,13 @@ declarations; their scarcity is diagnosed separately by R-SYNTH-65.
 record-literal fields, example values and JSON inputs.
 
 **R-TYP-30** A domain `D` is usable as its base `B`, including recursively under matching `List` and `?`
-constructors: `List<Age?>` widens to `List<Number?>`. This covariance is an explicit, limited exception to
+constructors and into `Map` values: `List<Age?>` widens to `List<Number?>`. This covariance is an explicit, limited exception to
 R-TYP-13; it does not make `List<Number>` assignable to `List<Number?>` in source calls. A direct expression of a
 different domain is rejected where `D` is expected: `VL0204` in source, `VL0402` in IR. Source calls still reject
 non-literal base-typed arguments (R-TYP-31); synthesized bodies use D-163's recursive `compat` relation (R-IR-25).
 
 Static types preserve domain identity through `input`, `local`, `field`, `let`, `if`, `unwrap_or`, `filter`, `find`
-and `sort_by` when their selected/unified value types retain it. Type-variable builtins instantiate to that domain;
+and `sort_by` when their selected/unified value types retain it. `group_by` preserves its item domain, and `get`, `values` and `entries` preserve value identity; `to_map` widens its value and `map_lit` joins pair types. Map keys widen to base types. `Map` is invariant like `List`, except for this domain widening (D-213, D-219). Type-variable builtins instantiate to that domain;
 `binary`/`unary` operators and fixed-signature builtins return their base result types. Unifying distinct domains,
 or a domain and its base, yields the base, recursively through containers. Equality and other operators first
 widen their operands, so `age == score` for distinct Number domains is valid base equality, subject to R-TYP-32.
@@ -292,3 +292,4 @@ size is distinct from the 16-member generated coverage guarantee.
 | AC-TYP-31 | A record-domain constructor in a check/condition has the underlying record type and is not membership-checked there; the same value at an input/output/source-literal position is checked (R-TYP-28). Tested by D2 (typing), D4 (membership). |
 | AC-TYP-32 | `type Adult = Person where …`, for a named record `Person`, is `VL0209`; a record domain uses `type Adult where …:` with its own indented fields (R-TYP-28–29). Tested by D2. |
 | AC-TYP-33 | A check `- result == OutputFile(path: "out/a.txt", text: "x")` type-checks with no `OutputFile` declared in the file; `type HttpResponse:` declared by the user yields `VL0203` with a rename hint (R-TYP-34). |
+| AC-TYP-34 | From `velme/0.4`, declaring `Map` yields `VL0203` with a rename hint while declaring `Entry` is legal (R-TYP-19). |

@@ -40,6 +40,8 @@ human and JSON rendering.
 **R-QA-06** Every bug fix adds a regression test named for the issue (`regression_gh_123_…`) or the AC it violated.
 **R-QA-09** Blessing fixtures with `VELME_BLESS_FIXTURES=1` takes a process-wide lock around the bless step, so tests running in parallel cannot race on the same files.
 
+From 0.4 the generated differential (`many_generated`) and typed valid-IR generator include `group_by`, `to_map`, `map_lit` and all map readers, repeated keys, numerically equal `2.5`/`2.50`, maps of maps and empty builder results ([RFC 0003](../../../rfc/0003-maps-and-group.md), D-219).
+
 ## 3. Determinism tests (INV-3)
 
 | Test | Assertion |
@@ -118,3 +120,7 @@ numbers go in the gate report (D-132).
 | AC-QA-05 | The determinism tests in §3 pass on Linux, macOS and Windows. |
 | AC-QA-06 | Each fuzz target runs a 60-second smoke without crash in the pinned-nightly CI job; on stable, `ac_qa_06_*` replays the committed corpora without crash and fails if the workflow omits a target (D-118). |
 | AC-QA-07 | §6 targets are met at the M8 gate (the WASM row per D-125). |
+| AC-QA-08 | A committed handwritten bom_rollup map probe records deterministic fuel on 100-node chain and wide trees under default budget against the 0.3 probe. |
+| AC-QA-09 | Committed map probe locks cover bom_rollup and a per-customer totals program without provider calls. |
+| AC-QA-10 | The live report records three Haiku and Sonnet trials under a $3 cap for bom_rollup, gradebook and per-customer totals: built and held-out pass rates, VL0601 count, cost against P5 and share using group_by/get. |
+| AC-QA-11 | The P6 prompt-quality live set reports no regression. |

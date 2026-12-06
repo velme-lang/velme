@@ -87,10 +87,12 @@ a module is a pure function of its IR. The `i32` global `velme_heap` holds the a
 host treats it as read-only, to check `effect_take`. Allocation is a bump allocator; nothing is freed — each invocation gets a fresh
 instance. `input_ptr` is the address of the inputs, each in its slot in declared order, in memory the host got from
 `velme_alloc`, which charges nothing. The host writes the size prefix of every list and record among them (§3, D-119). The memory declares no maximum and grows as the allocator needs.
+Map and Entry layouts ([RFC 0003](../../../rfc/0003-maps-and-group.md), D-219): a Map is an `i32` pointer to logical size (`i64`), entry count, insertion-ordered key/value slots, then an `i32` index of entry positions in internal key order (canonical Number bit pattern or Text bytes). Header ≤ 16 and index slot ≤ 8 bytes fit the charge. Entry has size prefix, key slot and value slot like a two-field record. Build by merge sorting within each node's R-RUN-39 frame; look up by binary search. `group_by`, `to_map`, and `map_lit` push those frames and nothing spills outside them (R-SBX-19); the shared fuel and memory charges apply (R-SBX-05).
+
 **R-SBX-19** Linear memory holds only (a) the values 30 §7.1 charges, each in no more than its charged size,
 bump-allocated, effect results included (§5.1); (b) the invocation's inputs, written by the host; (c) literal data
 segments; (d) the **scratch region**: a fixed base frame of 88 bytes, then a scratch stack of `SCRATCH_STACK_BYTES`,
-never bump-allocated. S, the size of the region, is 88 + `SCRATCH_STACK_BYTES`. Nothing else takes memory that grows
+never bump-allocated. `group_by`, `to_map` and `map_lit` each push their R-RUN-39 frame here. S, the size of the region, is 88 + `SCRATCH_STACK_BYTES`. Nothing else takes memory that grows
 with fuel or with input size (D-90, D-113, D-119, D-184).
 `SCRATCH_STACK_BYTES` is 16 MiB, a constant shared with the interpreter (D-54, D-182; 30 R-RUN-39). P4g measured the
 region against D-134's workloads and kept 16 MiB: it adds about 5 µs to a run (instantiate and run, about 15 µs a leaf
@@ -131,7 +133,7 @@ failure (language/14 R-BLT-07, D-118); R-SBX-11 lists what it refuses.
 
 **R-SBX-05** The emitter instruments Velme fuel and memory explicitly: each IR node takes its cost from the shared cost
 table (30 R-RUN-04) off `velme_fuel_left`; each value creation takes the 30 §7.1 size off `velme_memory_left`, so
-memory used is the cumulative bytes allocated (30 §7.1, D-53). Crossing a limit leaves that global at 0, sets
+memory used is the cumulative bytes allocated (30 §7.1, D-53). Map builders and readers use the shared map costs; the WASM backstop covers a 64-byte key comparison per fuel unit (D-214). For `group_by`, `to_map` and `map_lit`, charge 1 fuel at entry; charge 1 per element as visited for the first two (none for `map_lit`), and `(L(n) + 1) × Σ w(kᵢ)` after result memory (R-RUN-04). Crossing a limit leaves that global at 0, sets
 `velme_reason` and traps; the host maps the reason to `VL0601`/`VL0604` (D-119). A total of bytes that would pass
 `u64::MAX` is past every limit, on both backends. The reasons are: 0, the module raised
 nothing; 1, out of fuel (`VL0601`); 2, out of memory (`VL0604`); 3, a state the emitted code rules out (`VL0607`); 4,
@@ -170,7 +172,7 @@ the `max_wall_clock` watchdog (`VL0603`) before `VL0601`. They are the imports o
 the same Rust code the interpreter calls — so their semantics cannot diverge. Everything that walks a `List` or a
 `Text` is emitted WASM: the list and text builtins, the character count of `length` included, equality on composite
 values, and the collection nodes (`map`,
-`filter`, `find`, `reduce`, `all`, `any`, `sort_by`); `sort_by` is an emitted stable merge sort. From 0.3, `decode`,
+`filter`, `find`, `reduce`, `all`, `any`, `sort_by`, `group_by`, `to_map`, `map_lit`); map readers are emitted too; `sort_by` is an emitted stable merge sort. From 0.3, `decode`,
 `encode_json`, `split`, `to_number` and `header` are emitted too, never imports (D-112, D-184): `decode` is
 type-directed, one emitted routine per type reachable from its `as`, which don't recurse, since types are not
 recursive; it passes over skipped members iteratively, keeping one bit per open level on the scratch stack (30 R-RUN-39, D-197);
@@ -357,6 +359,8 @@ across a trust boundary (e.g. from a fork's PR onto a shared runner).
 
 ## 8. Differential testing (INV-3)
 
+From 0.4 differential cases cover every map node and reader, repeated keys, `2.5`/`2.50`, maps of maps, and empty `group_by`/`to_map` results, including fuel, memory and scratch failures (D-184, D-219).
+
 **R-SBX-15** Every golden IR, every example and every IR from the typed valid-IR generator of `velme-test-support`
 (shared by proptest and the `differential` fuzz target) runs on both backends. The gate compares exactly: the result
 value (canonical JSON), the full diagnostic of a failure (code, message and notes), Velme fuel used and Velme memory
@@ -412,3 +416,10 @@ then, effects reach the host only through the effect imports of §5.1, a Velme-s
 | AC-SBX-21 | `for`, `when`/`otherwise` and `choose` programs give byte-identical output and trace under `interp`, `wasm` and `auto` (R-SBX-02, R-SBX-18). |
 | AC-SBX-22 | A local function past `MAX_FN_LOCALS` is declined: `auto` runs its leaf on the interpreter, and `wasm` gives `VL0607` with D-123's decline message; the deepest accepted case, 256 frames of a function at `MAX_FN_LOCALS` with a 64-level body, runs on WASM without a stack overflow (R-SBX-02, §6). |
 | AC-SBX-23 | Under `velme test --backend wasm`, an effectful leaf's examples and generated cases run on WASM with the stub or generated handler and give the same verdicts as on the interpreter, with no effect performed (R-SBX-17). |
+| AC-SBX-24 | Every map builder and reader matches the interpreter in value, diagnostic, fuel and memory (R-SBX-15). |
+| AC-SBX-25 | Duplicate keys and numerically equal 2.5 and 2.50 preserve first position and last value on both backends (D-219). |
+| AC-SBX-26 | Nested maps and empty group_by and to_map results match on both backends (§8). |
+| AC-SBX-27 | Map scratch overflow and competing fuel, size and memory failures select the same failure on both backends (R-SBX-19). |
+| AC-SBX-28 | Map and Entry layouts fit their charged sizes and lookup uses the indexed representation (§3). |
+| AC-SBX-29 | Map sorting uses only the builder scratch frame and restores insertion order (R-SBX-19). |
+| AC-SBX-30 | The generated differential exercises map nodes and readers with repeated keys and empty results (§8). |

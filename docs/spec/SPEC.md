@@ -66,9 +66,10 @@ Areas: `SYN` 10 · `TYP` 11 · `GOAL` 12 · `CHK` 13 · `BLT` 14 · `CMP` 20 · 
 ### Status tags
 
 `v0.1` — build now · `v0.3` — built in P4 (RFC 0002: effects, loops, conditional calls, local recursion) ·
+`v0.4` — built in P6 ([RFC 0003](../../rfc/0003-maps-and-group.md)) ·
 `v0.1-ready` — reserved (keyword, IR field, schema slot) in v0.1, feature deferred · `Future` — do not build, do not
 contradict. These scope tags remain work labels, not the accepted language/IR version: D-160 set those to 0.2 and
-D-185 sets them to 0.3. D1 performs the coordinated tree-wide tag rename.
+D-185 set them to 0.3; D-217 sets IR and builtins to 0.4 while the source header waits for Date/Duration. D1 performs the coordinated tree-wide tag rename.
 
 ---
 
@@ -105,19 +106,20 @@ These hold for the life of the language. A change that breaks one is an architec
 
 ## 4. Scope
 
-| Area | v0.1 | v0.3 (RFC 0002) | v0.1-ready (reserved) | Future |
-|---|---|---|---|---|
-| Declarations | `type`, `goal`, `call`, `plan`, `check`, `examples`, `budget` | `effects` line; `when`/`otherwise` and `choose` conditional calls; `for` call loops; `given:` stubs in examples (D-173, D-178, D-180–181) | `pure`, `import`, `module` keywords | modules/packages |
-| Types | `Number`, `Text`, `Boolean`, `Nothing`, `T?`, `List<T>`, records; named closed Text sets and Number/Text/record `where` domains (D-151, D-163–164) | prelude records `OutputFile`, `HttpResponse`, `HttpHeader` (D-183) | — | maps, enums, tuples, generics, ADTs, binary `Float` (D-36) |
-| Control | straight-line call DAG; collection primitives and expression `if` inside IR (`compiler/21` R-IR-06) | conditional calls, `for` over calls, local recursive functions inside IR (`letfn`/`apply`, D-182) | — | `fallback`/`retry`/optional calls (Q-40) |
-| Effects | none: every goal is pure | `clock`, `random`, `read`, `fetch`, `write`; project grants, user approval, limits with fixed ceilings, staged writes (D-173–177) | — | secrets and authenticated requests (Q-36); other HTTP methods, stdout, processes, a live clock (Q-37); WASI |
-| Synthesis | `anthropic` + local `ollama` providers, `external` backend for human/tool-written IR, structured IR output, retry with diagnostics, replay provider | prompt Effects section; notation grammar 2 with `def`; effect results stubbed or generated, never performed (D-178) | provider routing fields in manifest | multiple agents, fine-tuning |
-| Execution | reference interpreter, parallel DAG scheduler, budgets, trace | run-wide call and fuel metering with monotone verdicts; scratch stack; effect recording and replay (D-179, D-181–182) | — | distributed execution |
-| Backend | core-WASM for leaf goals via Wasmtime (last MVP phase) | every new node on WASM: local functions, emitted JSON, effect host imports (D-184) | — | Component Model + WIT |
-| Artifacts | local content-addressed store + `velme.lock` | manifest `effects` | remote store fields | Redis/object storage/PostgreSQL, Coach, hot swap |
-| Tooling | CLI: `check build run test explain trace artifact` | `velme allow`; `--allow-effects`, `--seed`, `--record`, `--replay`/`--live` | — | playground, LSP, Tree-sitter grammar, VS Code |
+| Area | v0.1 | v0.3 (RFC 0002) | v0.4 (RFC 0003) | v0.1-ready (reserved) | Future |
+|---|---|---|---|---|---|
+| Declarations | `type`, `goal`, `call`, `plan`, `check`, `examples`, `budget` | `effects` line; `when`/`otherwise` and `choose` conditional calls; `for` call loops; `given:` stubs in examples (D-173, D-178, D-180–181) | — | `pure`, `import`, `module` keywords | modules/packages |
+| Types | `Number`, `Text`, `Boolean`, `Nothing`, `T?`, `List<T>`, records; named closed Text sets and Number/Text/record `where` domains (D-151, D-163–164) | prelude records `OutputFile`, `HttpResponse`, `HttpHeader` (D-183) | — | — | enums, tuples, generics, ADTs, binary `Float` (D-36) |
+| Maps | — | — | body-only (D-213) | — | signatures and JSON I/O |
+| Control | straight-line call DAG; collection primitives and expression `if` inside IR (`compiler/21` R-IR-06) | conditional calls, `for` over calls, local recursive functions inside IR (`letfn`/`apply`, D-182) | — | — | `fallback`/`retry`/optional calls (Q-40) |
+| Effects | none: every goal is pure | `clock`, `random`, `read`, `fetch`, `write`; project grants, user approval, limits with fixed ceilings, staged writes (D-173–177) | — | — | secrets and authenticated requests (Q-36); other HTTP methods, stdout, processes, a live clock (Q-37); WASI |
+| Synthesis | `anthropic` + local `ollama` providers, `external` backend for human/tool-written IR, structured IR output, retry with diagnostics, replay provider | prompt Effects section; notation grammar 2 with `def`; effect results stubbed or generated, never performed (D-178) | notation grammar 3 (D-217) | provider routing fields in manifest | multiple agents, fine-tuning |
+| Execution | reference interpreter, parallel DAG scheduler, budgets, trace | run-wide call and fuel metering with monotone verdicts; scratch stack; effect recording and replay (D-179, D-181–182) | — | — | distributed execution |
+| Backend | core-WASM for leaf goals via Wasmtime (last MVP phase) | every new node on WASM: local functions, emitted JSON, effect host imports (D-184) | — | — | Component Model + WIT |
+| Artifacts | local content-addressed store + `velme.lock` | manifest `effects` | — | remote store fields | Redis/object storage/PostgreSQL, Coach, hot swap |
+| Tooling | CLI: `check build run test explain trace artifact` | `velme allow`; `--allow-effects`, `--seed`, `--record`, `--replay`/`--live` | — | — | playground, LSP, Tree-sitter grammar, VS Code |
 
-Full MVP list and exclusions: `delivery/50`.
+In v0.4, maps are body-only; signatures and JSON are deferred (D-213). Full MVP list and exclusions: `delivery/50`.
 
 ## 5. Components
 
@@ -141,8 +143,8 @@ Full MVP list and exclusions: `delivery/50`.
 
 | Decision | Choice | Ref |
 |---|---|---|
-| LLM output boundary | typed Velme IR 0.3 (JSON, or reply notation lowered to IR); compiler-owned domains and `effects`, body annotations use bases | INV-1, `compiler/21`, D-152, D-158, D-163, D-173 |
-| Language version | only `velme/0.3`; no header means 0.3; IR `0.3`, builtins `0.3`, notation grammar `2`; CLI release `0.3.1-alpha.1` | D-160, D-185, `delivery/52` |
+| LLM output boundary | typed Velme IR 0.4 (JSON, or reply notation lowered to IR); compiler-owned domains and `effects`, body annotations use bases | INV-1, `compiler/21`, D-152, D-158, D-163, D-173 |
+| Language version | only `velme/0.3`; no header means 0.3; IR `0.4`, builtins `0.4`, notation grammar `3`; release `0.4.0-alpha.1`; `velme/0.4` arrives with Date/Duration in that release (D-217) | D-160, D-185, `delivery/52` |
 | Input domains | full HIR predicates, recursive runtime membership and deterministic domain generation/probe | D-151, D-162–164, `language/11`, `compiler/22`, `runtime/30` |
 | Implementation language | Rust (stable toolchain pinned) | `compiler/20` |
 | Parser | Chumsky + hand-written indentation-aware lexer; Tree-sitter later, sharing the golden corpus | D-25 |

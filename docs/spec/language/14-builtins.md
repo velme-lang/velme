@@ -14,7 +14,7 @@ node shapes that invoke them are in [21-ir](../compiler/21-ir.md); host-function
 [31-wasm-sandbox](../runtime/31-wasm-sandbox.md).
 
 **R-BLT-01** The catalog below, §6's effect operations included, is the single source of truth, defined once as data in `velme-builtins` and consumed by
-sema, the IR validator, the synthesis prompt, the interpreter and the WASM backend (CC-CONST). A name not in the catalog
+sema, the IR validator, the synthesis prompt, the interpreter and the WASM backend (CC-CONST). Checks/IR flags belong to each overload ([RFC 0003](../../../rfc/0003-maps-and-group.md)). A name not in the catalog
 is `VL0202` in a check and `VL0402 IRInvalid` in IR.
 
 **R-BLT-02** "checks" = callable from `check` items (and lowered checks); "IR" = callable from synthesized IR. Nothing is
@@ -33,7 +33,7 @@ length of a `Text` argument (or the larger of input/output where noted). `⌈x�
 | `maximum` | `(List<Number>) -> Number?` | ✓ | ✓ | 1 + n | `nothing` for `[]` |
 | `minimum` | `(List<Number>) -> Number?` | ✓ | ✓ | 1 + n | `nothing` for `[]` |
 | `sum` | `(List<Number>) -> Number` | ✓ | ✓ | 1 + n | `0` for `[]`; strict left-to-right addition; overflow `VL0602` |
-| `contains` | `(List<T>, T) -> Boolean` | ✓ | ✓ | 1 + for each item scanned up to and including the match (all n if none), what `item == x` costs: 1, plus, when either is a List or Record, 1 per pair of values visited, and the text blocks it compares (`runtime/30` R-RUN-04, D-83) | structural equality (R-TYP-20) |
+| `contains` | `(List<T>, T) -> Boolean` | ✓ | ✓ | 1 + for each item scanned up to and including the match (all n if none), what `item == x` costs: 1, plus, when either is a List, Record or Entry, 1 per pair of values visited, and the text blocks it compares (`runtime/30` R-RUN-04, D-83) | structural equality (R-TYP-20) |
 | `abs` | `(Number) -> Number` | ✓ | ✓ | 1 | |
 | `floor`, `ceil` | `(Number) -> Number` | ✓ | ✓ | 1 | |
 | `round` | `(Number) -> Number` | ✓ | ✓ | 1 | ties away from zero (`2.5 → 3`, `-2.5 → -3`) |
@@ -85,6 +85,26 @@ rule (R-BLT-13); `-0` and `-0.0` give `0` (`language/11` §3).
 **R-BLT-17** `header(r, name) -> Text?` is pure: the value of the first header of `r` whose name equals `name`
 lowercased, or `nothing`. Header names in an `HttpResponse` are already lowercased, in received order (§6).
 
+**R-BLT-18** Map readers are IR-only overloads (D-213). Let `m` be entry count, `L(m) = ⌈log2(m + 1)⌉`, and `w(k) = 1 + ⌈UTF-8 bytes/64⌉` for Text, 1 for Number (D-214).
+
+| Name | Signature | checks | IR | Fuel | Behaviour |
+|---|---|---|---|---|---|
+| `get` | `(Map<K,V>, K) -> V?` | — | ✓ | 1 + L(m) × w(k) | value or `nothing`; stored `nothing` is indistinguishable from absent |
+| `get` | `(Map<K,V>, K, V) -> V` | — | ✓ | 1 + L(m) × w(k) | value if present, even `nothing`, else eagerly evaluated default (R-RUN-02) |
+| `keys` | `(Map<K,V>) -> List<K>` | — | ✓ | 1 + m | insertion order |
+| `values` | `(Map<K,V>) -> List<V>` | — | ✓ | 1 + m | insertion order |
+| `entries` | `(Map<K,V>) -> List<Entry<K,V>>` | — | ✓ | 1 + m | insertion order |
+| `length` | `(Map<K,V>) -> Number` | — | ✓ | 1 | entry count |
+| `contains` | `(Map<K,V>, K) -> Boolean` | — | ✓ | 1 + L(m) × w(k) | key present |
+
+**R-BLT-19** `group_by(List<A>, A -> K) -> Map<K,List<A>>` visits in list order, retaining each key's items and first-appearance order. Its fuel excluding lambda bodies is `1 + n + (L(n) + 1) × Σ w(kᵢ)` (D-214, D-219).
+
+**R-BLT-20** `to_map` and `map_lit` build whole immutable maps; repeated keys keep the first position and last value. There is no insert, update, delete or merge; rebuilding from entries is allowed (D-216, D-219). For each builder, charge 1 fuel at entry; for `group_by` and `to_map` charge 1 per element as visited (`map_lit` has no per-element term); charge `(L(n) + 1) × Σ w(kᵢ)` after result memory (R-RUN-04, D-214).
+
+**R-BLT-21** Keys are base `Text` or `Number`, equal by R-TYP-08–09: `2.50` equals `2.5`, and Text equality uses scalar values without normalization (D-219).
+
+**R-BLT-22** `encode_json` rejects an argument containing `Map` or `Entry` at stage 4 (`VL0402`); `decode` excludes them recursively from `as` (`VL0401`, R-IR-33).
+
 ## 3. `random` (D-22)
 
 **R-BLT-04** `random(seed, index)` is the `(index + 1)`-th output of SplitMix64 seeded with `seed`, mapped to `[0, 1)` with 18 decimal places.
@@ -131,6 +151,8 @@ works on the scratch stack while it runs (`runtime/30` R-RUN-39).
 
 | Name | Signature | Fuel (excl. lambda body) | Behaviour |
 |---|---|---|---|
+| `group_by` | `(List<A>, A -> K) -> Map<K,List<A>>` | 1 + n + (L(n) + 1) × Σ w(kᵢ) (R-BLT-19) | groups in first-key order |
+| `to_map` | `(List<A>, {param: A, key: K, value: V}) -> Map<K,V>` | 1 + n + (L(n) + 1) × Σ w(kᵢ) (R-BLT-20, R-RUN-04) | first key position, last value |
 | `map` | `(List<T>, T -> U) -> List<U>` | 1 + n (30 R-RUN-04) | in order |
 | `filter` | `(List<T>, T -> Boolean) -> List<T>` | 1 + n (30 R-RUN-04) | keeps order |
 | `find` | `(List<T>, T -> Boolean) -> T?` | 1 + elements visited to the match (n if none, 30 R-RUN-04) | first match, else `nothing` |
@@ -143,7 +165,7 @@ works on the scratch stack while it runs (`runtime/30` R-RUN-39).
 primitive at the first failing element in that order. Every element visit consumes fuel
 ([30-execution-vibevm](../runtime/30-execution-vibevm.md)); result lists are subject to the list-size limit (`VL0606`).
 
-**R-BLT-08** `Group` needs maps and is Future. Counting is `length(filter(…))`; no separate `count`.
+**R-BLT-08** `group_by` builds a body-only map; counting remains `length(filter(…))`, with no separate `count` (D-213, D-216).
 
 **R-BLT-11** `sort_by`'s key lambda is evaluated exactly once per element, in list order, before any comparison; the
 sort itself is stable, and `descending` keeps elements with equal keys in their input-list order (D-59). Ordering by a
@@ -160,7 +182,7 @@ built-ins additive (R-BLT-09): a program never breaks because a later `builtins_
 ## 5. `builtins_version`
 
 **R-BLT-09** The catalog, including §6's operation catalog, has a version `builtins_version` (`MAJOR.MINOR`, starting
-`0.1`; `0.3` in Velme 0.3, D-185), recorded in every artifact manifest and in the synthesis cache key (D-11, INV-8).
+`0.1`; `0.4` in release 0.4, D-217), recorded in every artifact manifest and in the synthesis cache key (D-11, INV-8).
 
 | Change | Version effect |
 |---|---|
@@ -169,7 +191,7 @@ built-ins additive (R-BLT-09): a program never breaks because a later `builtins_
 | remove a built-in | only with a new language version (P-1) |
 | fix an implementation bug so a backend matches this spec | no bump; differential tests ([51-testing-quality](../delivery/51-testing-quality.md)) must catch the mismatch first |
 
-**R-BLT-10** The synthesis prompt lists exactly the "IR" built-ins of the current version, with signatures
+**R-BLT-10** The synthesis prompt lists the "IR" built-ins of the current version, with signatures; notation lists `group_by` but spells map readers as methods, omitting `entries` and map overloads (R-SYNTH-75)
 ([22-spellbook-synthesis](../compiler/22-spellbook-synthesis.md)), and, only for a goal that declares effects, the
 operations of its declared capabilities (R-SYNTH-68).
 
@@ -240,3 +262,7 @@ R-SEC-14–15; fuel and memory for a result are `compiler/21` R-IR-28.
 | AC-BLT-30 | Two `now_ms()` calls in one run, in different goals, return the same value (§6). |
 | AC-BLT-31 | IR with an `effect` node whose `op` is not in §6 yields `VL0402`; the prompt of a goal with no `effects` line lists no operation (R-BLT-01, R-BLT-10). |
 | AC-BLT-32 | `to_number` of a 65-byte text costs `1 + 2` fuel; `split` of a 64-byte text by `","` into 3 items costs `1 + 1 + 3`, and by a 2-byte separator `1 + 2 + ` the item count; `header(r, "Content-Type")` matching the second header costs `1 + 1` plus two Text `==` costs; the figures are equal on both backends (§2). |
+| AC-BLT-33 | Map readers return keys, values and entries in insertion order, and map length and contains report entry count and presence (R-BLT-18). |
+| AC-BLT-34 | Both get overloads distinguish absence from stored nothing as specified and eagerly evaluate the default (R-BLT-18). |
+| AC-BLT-35 | Catalog overload flags reject map readers in checks while list and Text overloads remain callable (R-BLT-01–02, R-BLT-18). |
+| AC-BLT-36 | Map keys use Number and Text equality, including 2.50 equal to 2.5 and no Text normalization (R-BLT-21). |

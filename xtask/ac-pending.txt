@@ -13,3 +13,55 @@
 # P4n
 
 # P4q2: replay (R-CLI-33, R-CLI-34, VL0904, AC-RUN-42); P4q1 built the events and the record.
+
+# P6m1
+# AC-IR-29 amended: update the existing test for IR 0.4.
+AC-ART-25 P6m1
+AC-TYP-34 P6m1
+AC-BLT-33 P6m1
+AC-BLT-34 P6m1
+AC-BLT-35 P6m1
+AC-BLT-36 P6m1
+AC-IR-30 P6m1
+AC-IR-31 P6m1
+AC-IR-32 P6m1
+AC-IR-33 P6m1
+
+# P6m2
+AC-RUN-46 P6m2
+AC-RUN-47 P6m2
+AC-RUN-48 P6m2
+AC-RUN-49 P6m2
+AC-RUN-50 P6m2
+AC-RUN-51 P6m2
+AC-RUN-52 P6m2
+
+# P6m3
+# AC-SYNTH-55 amended: update the existing test for the 5,720-byte grammar-3 prefix bound.
+# AC-SYNTH-78 amended: update the existing test for grammar 3.
+AC-SYNTH-94 P6m3
+AC-SYNTH-95 P6m3
+AC-SYNTH-96 P6m3
+AC-SYNTH-97 P6m3
+AC-SYNTH-98 P6m3
+AC-SYNTH-99 P6m3
+AC-SYNTH-100 P6m3
+AC-SYNTH-101 P6m3
+AC-SYNTH-102 P6m3
+AC-SYNTH-103 P6m3
+AC-SYNTH-104 P6m3
+
+# P6m4
+AC-SBX-24 P6m4
+AC-SBX-25 P6m4
+AC-SBX-26 P6m4
+AC-SBX-27 P6m4
+AC-SBX-28 P6m4
+AC-SBX-29 P6m4
+AC-SBX-30 P6m4
+
+# P6m5
+AC-QA-08 P6m5
+AC-QA-09 P6m5
+AC-QA-10 P6m5
+AC-QA-11 P6m5

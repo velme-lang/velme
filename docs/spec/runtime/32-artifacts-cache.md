@@ -89,6 +89,8 @@ did `0.1` locks; do not accept an old pin as a fresh `0.3` artifact or silently 
 P4b re-blesses in-repo fixtures without provider calls. Subsequent unchanged `0.3` builds retain their keys and pins;
 this is one coordinated compatibility break, not a separate invalidation for each effects, loops or recursion slice.
 
+The move to IR `0.4`, builtins `0.4` and notation grammar `3` in release `0.4.0-alpha.1` invalidates `0.3` locks once, even while the source header remains `velme/0.3`; the stale-lock diagnostic names the IR and builtins changes. Re-bless in-repo fixtures without provider calls, and never silently upgrade a lock on `run` (D-217, R-REL-15).
+
 ## 3. Artifact document & manifest
 
 ```json
@@ -280,3 +282,4 @@ traffic sampling, automatic promotion and rollback belong to hosted services, la
 | AC-ART-22 | A `0.2` lock is stale under `0.3` and is never silently upgraded by run; after the coordinated fixture re-bless two unchanged builds reuse the same keys and pins without provider calls (R-ART-27). |
 | AC-ART-23 | Rebuilding a locked project whose goals declare `fetch` and `write`, with no grant and a handler that fails the test on any real I/O, re-verifies every goal from stubs and generated results, writes no file and makes no network call (R-ART-22). |
 | AC-ART-24 | An LLM artifact manifest records exactly the provider's resolved `input_version`, including its envelope and retry recipe identity, and recomputing `synthesis_key` from that manifest reproduces the stored key (R-ART-25, D-208). |
+| AC-ART-25 | A `0.3` lock is stale under IR and builtins `0.4` even with a `velme/0.3` header, and its diagnostic names both version changes (R-ART-27). |
