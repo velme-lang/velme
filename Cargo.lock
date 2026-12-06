@@ -2107,7 +2107,7 @@ checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
 
 [[package]]
 name = "velme-builtins"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "num-bigint",
  "proptest",
@@ -2116,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "velme-check"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "insta",
  "serde_json",
@@ -2130,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "velme-cli"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2153,7 +2153,7 @@ dependencies = [
 
 [[package]]
 name = "velme-diagnostics"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "ariadne",
  "insta",
@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "velme-interp"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "insta",
  "serde_json",
@@ -2175,7 +2175,7 @@ dependencies = [
 
 [[package]]
 name = "velme-ir"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "blake3",
  "criterion",
@@ -2192,7 +2192,7 @@ dependencies = [
 
 [[package]]
 name = "velme-runtime"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "arbitrary",
  "async-trait",
@@ -2227,7 +2227,7 @@ dependencies = [
 
 [[package]]
 name = "velme-sema"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "criterion",
  "insta",
@@ -2241,7 +2241,7 @@ dependencies = [
 
 [[package]]
 name = "velme-syntax"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "chumsky",
  "insta",
@@ -2253,7 +2253,7 @@ dependencies = [
 
 [[package]]
 name = "velme-synth"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "velme-test-support"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "arbitrary",
  "async-trait",
@@ -2294,7 +2294,7 @@ dependencies = [
 
 [[package]]
 name = "velme-wasm"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "blake3",
  "insta",
@@ -2748,7 +2748,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 dependencies = [
  "anyhow",
  "serde_json",

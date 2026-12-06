@@ -7,32 +7,32 @@ file          = "loan_payment.velme"
 name          = "LoanPayment"
 signature     = "b3:e80eb53054bf1369e65428c4ac3de29d4ac1b3f363c9a263f60e96a19be96c83"
 contract_key  = "b3:20ee151e623e7a7cfcf8ee3727b9d56be18b6270bce829ce22beaadeb768b242"
-artifact      = "b3:9f63c57dc0b6cb636624d93162938fc6dec1797362c663a2db7ba209e4dac474"
+artifact      = "b3:9674d9ff5a4ed6d99099df8188a99e95588e8df93957fcc22f38c0f683454bce"
 
 [[goal]]
 file          = "order_total.velme"
 name          = "Discount"
 signature     = "b3:f7abf7965783745727214c7d3a328badce0414ed0d91ef5a16bcd8b201a492a3"
 contract_key  = "b3:cbc0ee341b7691b96f1c478cd615e7abf86defd1ff9b6fb8a2703c364d2133eb"
-artifact      = "b3:e82bc016d1b042d9067708bc73cf59316e3263ae59faa084ddbed42112e982d9"
+artifact      = "b3:2e44997ac7f6c833caa3044ae56c55505445b6bc857341aa965e8a0c2ce9f1c2"
 
 [[goal]]
 file          = "order_total.velme"
 name          = "OrderTotal"
 signature     = "b3:2bdeddddbeb0792616c91de5bc153f97f9b3bcced8f369b57daa5f7107203338"
 contract_key  = "b3:5c155f873e8a4ed4de2cb7ccda8e9d627c6c006b30d4deb283c7bbb1e64590a1"
-artifact      = "b3:fa36b8d8663d4517f58648aa754adeafa2f1be48e6e92959947ab7bc10992838"
+artifact      = "b3:2519b2f5945b70dc153f06269361ffd7ca120cef7f19305a1bbaceb44dcaa979"
 
 [[goal]]
 file          = "order_total.velme"
 name          = "Shipping"
 signature     = "b3:ae9a52f8e12167731cc0d87b8681d96041cb97901f9219e2410d390a3ef37a83"
 contract_key  = "b3:209522236ac97c0c9fede4d7a99ac5ee6b1d285a5eb2be917a87cf10eb115f75"
-artifact      = "b3:bacf894ca19860e6094657ca40af861a3565c1da3b1cc5415da93f853a659993"
+artifact      = "b3:ee7bdd0be46998e2aaff0ed274ebb1cc1c87feeea8d2300f1b7ddaf34b073790"
 
 [[goal]]
 file          = "order_total.velme"
 name          = "Subtotal"
 signature     = "b3:1dae5e57fdd5c157b42c8edade705d4e1c769755511f9111a41a6814e08ba356"
 contract_key  = "b3:91c3e4e64254b2a833894f47849ff2e51fd4cd11cdbce4f1707f944b5049ebfd"
-artifact      = "b3:65ad99b4a41b8ff0a8f0be3a08f3d74618da15e11eded8d0af977aa879ee8aea"
+artifact      = "b3:6a78b3331470db7634d19bfd7be4a1052c886e66a5a9126a1dd87131358dc0e1"

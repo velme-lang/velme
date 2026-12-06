@@ -2,7 +2,7 @@
 source: crates/velme-cli/tests/locked.rs
 expression: head
 ---
-b3:507c3986fb6f18c51afd195376f1cca936c8e5e2c50989e5dd8afbfd6335522b
+b3:bd00e05ebe82427342f9c5c5a0b3b04167489cf70e8bc5d8d63d8a0fd27bba71
 format: velme-artifact/1
 goal: Add
 kind: leaf
@@ -10,7 +10,7 @@ signature: b3:678ccec2a045f67022d91f8236b3d8f802baa08611aa6ea6caed4c95f35e97e7
 contract_key: b3:00daed3b0e844f24dc13a0e7b6177c3e0f2c9b2b23dfca8879c8f44df91cae26
 synthesis_key: b3:6a2202f25694477b9d9b309e0dfa0ca8e252af2d3f18c609ee81e9873e1748e8
 language_version: 0.3
-compiler_version: 0.3.0-alpha.1
+compiler_version: 0.3.1-alpha.1
 ir_version: 0.3
 builtins_version: 0.3
 prompt_version: hand-written

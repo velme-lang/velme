@@ -1216,7 +1216,7 @@ fn ac_err_06_config_migration_help() {
     );
 }
 
-/// AC-REL-06: The `0.3.0-alpha.1` release reports language/IR/builtins `0.3`, publishes the `language/spec/0.3/` mirror,
+/// AC-REL-06: The `0.3.0-alpha.1` release (and its `0.3.x` patches) reports language/IR/builtins `0.3`, publishes the `language/spec/0.3/` mirror,
 /// explains the `0.2` header break and one lock invalidation in CHANGELOG, and re-blesses fixtures without a provider
 /// (R-REL-02, R-REL-14).
 #[test]
@@ -1224,7 +1224,7 @@ fn ac_rel_06_version_and_json_report_0_3() {
     let dir = copy("add", "ac_rel_06");
     let version = velme(&dir, &["--version"]);
     assert_eq!(version.code, 0);
-    assert_eq!(version.stdout.trim(), "velme 0.3.0-alpha.1");
+    assert_eq!(version.stdout.trim(), concat!("velme ", env!("CARGO_PKG_VERSION")));
 
     let art = velme(&dir, &["artifact", ADD, "--goal", "Add", "--json"]);
     assert_eq!(art.code, 0, "{}", art.stderr);
@@ -1234,7 +1234,13 @@ fn ac_rel_06_version_and_json_report_0_3() {
     let manifest = &result["artifact"]["manifest"];
     assert_eq!(manifest["language_version"], "0.3");
     assert_eq!(manifest["ir_version"], "0.3");
-    assert_eq!(manifest["compiler_version"], "0.3.0-alpha.1");
+    // The fixture lock records the compiler that built it; a 0.3.x patch never re-keys it (R-ART-04).
+    assert!(
+        manifest["compiler_version"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("0.3.")),
+        "{manifest}"
+    );
 }
 
 fn effect_project(test: &str, capability: &str, grant: &str) -> PathBuf {

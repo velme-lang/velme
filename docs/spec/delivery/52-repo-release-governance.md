@@ -107,7 +107,7 @@ by commit SHA.
 | Version | Example | Bumped when |
 |---|---|---|
 | Language | `velme/0.3` | syntax or semantics change (RFC) |
-| Compiler/CLI | `0.3.0-alpha.1` (semver) | any release |
+| Compiler/CLI | `0.3.1-alpha.1` (semver) | any release |
 | IR | `ir/0.3` | IR schema changes (`compiler/21`) |
 | Builtins | `builtins/0.3` | builtin or effect operation added/changed (`language/14`) |
 | Notation grammar | `2` | reply notation grammar changes (`compiler/22`) |

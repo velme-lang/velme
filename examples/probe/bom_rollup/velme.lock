@@ -7,25 +7,25 @@ file          = "bom_rollup.velme"
 name          = "BomRollup"
 signature     = "b3:8743d84a14d3fc42798fd7dffd92cb5e519ebe5c2ff4d12b5dca325bc553fd6d"
 contract_key  = "b3:bfef5f59c70255dc9215397b9a95ca516ead01d824ce8ec6f0dff96cad8e1c3d"
-artifact      = "b3:d569a1eee0a597e9e8962192eda9ef8807f49f79bb6f9db9dffcef4f2b59e959"
+artifact      = "b3:5d4d60b1a5a8e7a13637fdc947554f795df409b47c86df6af6cc2d3d85dc15a2"
 
 [[goal]]
 file          = "bom_rollup.velme"
 name          = "ReadParts"
 signature     = "b3:ca2ff9313f212a58e270db3219409fbf7db8083efbfa442d3d5211ed054929e2"
 contract_key  = "b3:8f03296f61defaf58ab76a58bf5922761c01204b3f4b765bdd9dddeadff96a12"
-artifact      = "b3:973e5b6ae0393211a2c7d7e3f74982e1f5ddf2db0411504a8f196e38c2aa2b71"
+artifact      = "b3:8a353d1d6d98e06dbd02b57bfe22b060bc3b9a6659e5134eb7ca8c0e97e85eb6"
 
 [[goal]]
 file          = "bom_rollup.velme"
 name          = "RenderRollup"
 signature     = "b3:131c7583c0725d9da12a48e4d6aaa6aca17a74cd5a0a3d565c7e5724b7b574dc"
 contract_key  = "b3:68941c695a4db3549d0fb477d8f9a4a003c6c8028f141443c97c7cc34d1aa04a"
-artifact      = "b3:8581524e9c411673b39180484910ab35ea45463dbc80824fcddcf7955eb38d85"
+artifact      = "b3:40608319c940bd4f78fac9604fcd4272211b526293aad7cc9894bd93bb83532a"
 
 [[goal]]
 file          = "bom_rollup.velme"
 name          = "RollUpParts"
 signature     = "b3:3b07406106a92afec1888045924b0b8c937c5be5f5160265c9602484922c9b3c"
 contract_key  = "b3:44829be0ccd19c319af6af453ea1ff559f5e864628a72fa8a703ed6bbf9ff85b"
-artifact      = "b3:9bd6d0a4a875045070213d53c346b6f5260b30f28efe3e1a97e24718e572a6ce"
+artifact      = "b3:31b5072759ddfb02cc9f31dbfb6f9a7bb73121d288a796f11fd04bef15290870"
