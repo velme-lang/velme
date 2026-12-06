@@ -67,8 +67,23 @@ fn r_sbx_15_generated_goals_validate_and_cover_every_node_kind_operator_and_buil
             };
         }
     }
+    // Dictionary execution arrives in P6m2/P6m4; exercise the typed companion on the validator now.
+    for seed in 0..128 {
+        let leaf = velme_test_support::generate::generate_maps(&mut Unstructured::new(&entropy(seed, 128))).leaf();
+        assert!(matches!(
+            velme_wasm::emit(&leaf.ir),
+            Err(velme_wasm::EmitError::Declined(_))
+        ));
+        for node in leaf.ir.goal().body.preorder() {
+            let json = serde_json::to_value(node).expect("a node serializes");
+            kinds.insert(json["kind"].as_str().expect("a kind").to_owned());
+            if let Node::Builtin { name, .. } = node {
+                called.insert(name.clone());
+            }
+        }
+    }
     // Every kind of `compiler/21` §3 but `call`, which no body may hold (R-IR-02).
-    assert_eq!(kinds.len(), 21, "{kinds:?}");
+    assert_eq!(kinds.len(), 24, "{kinds:?}");
     assert_eq!(operators.len(), 15, "{operators:?}");
     let catalog: BTreeSet<String> = CATALOG
         .iter()

@@ -522,3 +522,51 @@ fn entry_text(name: &str) -> String {
     let at = text.find("[[goal]]").expect("an entry");
     text[at..].to_owned()
 }
+
+#[test]
+fn ac_art_25_ir_and_builtins_bump_stales_a_velme_03_lock() {
+    let project = project("map-version-bump");
+    let built = program(SOURCE);
+    let valid = valid_ir(&built, &ir(&built, "Double"));
+    let mut manifest = fixture_manifest(&built, &valid);
+    manifest.ir_version = "0.3".to_owned();
+    manifest.builtins_version = "0.3".to_owned();
+    install_artifact(&project, FILE, &built, &manifest, &valid);
+    let store = Store::new(&project);
+    let mut locked = lock(&project);
+    let entry = locked.entry(FILE, "Double").expect("entry").clone();
+    let mut artifact = store.get(entry.artifact).expect("stored artifact");
+    artifact.ir.ir_version = "0.3".to_owned();
+    artifact.ir.builtins_version = "0.3".to_owned();
+    let text = to_canonical_string(&artifact).expect("canonical old artifact");
+    let id = Fingerprint::of_bytes(text.as_bytes());
+    fs::write(store.path(id), text).expect("old artifact written");
+    locked.insert(Entry { artifact: id, ..entry });
+    locked.write(&project).expect("old lock written");
+    let error = load_goal(&project, &built, "Double").expect_err("old compatibility unit is stale");
+    assert_eq!(error.code(), Code::LockStale);
+    let diagnostic = error.diagnostic("Double", Span::default());
+    let notes = diagnostic.notes.join("\n");
+    assert!(notes.contains("program format 0.3") && notes.contains("0.4"), "{notes}");
+    assert!(
+        notes.contains("built-ins 0.3") || notes.contains("builtins 0.3"),
+        "{notes}"
+    );
+    assert_eq!(
+        stale(&project, &built, "Double"),
+        vec![
+            Cause::Version {
+                of: Versioned::Ir,
+                built: "0.3".to_owned(),
+                now: IR_VERSION.to_owned()
+            },
+            Cause::Version {
+                of: Versioned::Builtins,
+                built: "0.3".to_owned(),
+                now: BUILTINS_VERSION.to_owned()
+            },
+        ]
+    );
+    // Source syntax stays at velme/0.3 (D-221).
+    assert_eq!(manifest.language_version, "0.3");
+}

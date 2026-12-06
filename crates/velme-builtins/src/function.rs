@@ -82,6 +82,14 @@ pub enum Function {
     Sum,
     /// `contains`
     Contains,
+    /// Map `get`, with or without a default.
+    Get,
+    /// Map `keys`.
+    Keys,
+    /// Map `values`.
+    Values,
+    /// Map `entries`.
+    Entries,
     /// `abs`
     Abs,
     /// `floor`
@@ -134,6 +142,47 @@ impl Function {
             }
         };
         let (value, cost) = match (self, args) {
+            (Function::Length, [Value::Map(map)]) => (Number::from(n(map.entries().len())).into(), 1),
+            (Function::Contains, [Value::Map(map), key]) => {
+                let cost = afford(0, map_lookup_fuel(map.entries().len(), key)?)?;
+                (Boolean(map.get(key)?.is_some()), cost)
+            }
+            (Function::Get, [Value::Map(map), key]) | (Function::Get, [Value::Map(map), key, _]) => {
+                let cost = afford(0, map_lookup_fuel(map.entries().len(), key)?)?;
+                let value = map
+                    .get(key)?
+                    .cloned()
+                    .unwrap_or_else(|| args.get(2).cloned().unwrap_or(Nothing));
+                // A lookup shares its result, so it allocates and charges no memory (R-BLT-18).
+                return Ok(Output {
+                    value,
+                    fuel: cost,
+                    bytes: 0,
+                });
+            }
+            (Function::Keys | Function::Values | Function::Entries, [Value::Map(map)]) => {
+                let entries = map.entries();
+                let bytes = entries.iter().fold(crate::memory::HEADER_BYTES, |bytes, entry| {
+                    bytes.saturating_add(match self {
+                        Function::Keys => crate::memory::slot_bytes(&entry.key, false),
+                        Function::Values => crate::memory::slot_bytes(&entry.value, map.optional_values()),
+                        _ => entry.bytes(),
+                    })
+                });
+                let cost = afford(bytes, 1 + n(entries.len()))?;
+                let items = entries
+                    .iter()
+                    .map(|entry| match self {
+                        Function::Keys => entry.key.clone(),
+                        Function::Values => entry.value.clone(),
+                        _ => Value::Entry(entry.clone()),
+                    })
+                    .collect();
+                (
+                    Value::list_of(items, self == Function::Values && map.optional_values()),
+                    cost,
+                )
+            }
             (Function::Length, [List(items)]) => (Number::from(n(items.len())).into(), 1),
             (Function::Length, [Text(text)]) => {
                 let cost = afford(0, 1 + blocks(text.len()))?;
@@ -331,6 +380,16 @@ pub fn equals(a: &Value, b: &Value, budget: u64) -> Result<Output, Error> {
     })
 }
 
+fn map_lookup_fuel(len: usize, key: &Value) -> Result<u64, Error> {
+    let weight = match key {
+        Value::Number(_) => 1,
+        Value::Text(text) => 1 + blocks(text.len()),
+        _ => return Err(Error::Internal),
+    };
+    let levels = usize::BITS - len.leading_zeros();
+    Ok(1 + u64::from(levels) * weight)
+}
+
 /// Fuel spent so far against a budget.
 struct Meter {
     spent: u64,
@@ -348,7 +407,7 @@ impl Meter {
 }
 
 fn composite(value: &Value) -> bool {
-    matches!(value, Value::List(_) | Value::Record(_))
+    matches!(value, Value::List(_) | Value::Record(_) | Value::Entry(_))
 }
 
 /// Structural equality (R-TYP-20, D-61), charging `meter` 1 for each pair of values visited if `pairs`.
@@ -367,6 +426,9 @@ fn equal(a: &Value, b: &Value, pairs: bool, meter: &mut Meter) -> Result<bool, E
                 }
             }
             Ok(true)
+        }
+        (Value::Entry(a), Value::Entry(b)) => {
+            Ok(equal(&a.key, &b.key, true, meter)? && equal(&a.value, &b.value, true, meter)?)
         }
         (Value::Record(a), Value::Record(b)) => {
             if a.name != b.name || a.fields.len() != b.fields.len() {

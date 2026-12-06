@@ -405,7 +405,7 @@
           "type": "string"
         },
         "type": {
-          "$ref": "#/$defs/Type",
+          "$ref": "#/$defs/SignatureType",
           "description": "The binding's type, the child's output, or for a `for` binding the list of them."
         }
       },
@@ -461,7 +461,7 @@
           "type": "string"
         },
         "type": {
-          "$ref": "#/$defs/Type",
+          "$ref": "#/$defs/SignatureType",
           "description": "Its type."
         }
       },
@@ -544,7 +544,7 @@
           "type": "string"
         },
         "output": {
-          "$ref": "#/$defs/Type",
+          "$ref": "#/$defs/SignatureType",
           "description": "Its output type."
         },
         "params": {
@@ -561,6 +561,143 @@
         "output"
       ],
       "type": "object"
+    },
+    "SignatureType": {
+      "description": "A signature type: domains are allowed, but Map and Entry are excluded recursively (R-IR-33).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Exact decimal number.",
+          "properties": {
+            "t": {
+              "const": "Number",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Text.",
+          "properties": {
+            "t": {
+              "const": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`true` or `false`.",
+          "properties": {
+            "t": {
+              "const": "Boolean",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The type of `nothing`.",
+          "properties": {
+            "t": {
+              "const": "Nothing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`T?`: a value of `of`, or nothing.",
+          "properties": {
+            "of": {
+              "$ref": "#/$defs/SignatureType",
+              "description": "The present type; never itself optional, since `T??` is `T?` (§2.1)."
+            },
+            "t": {
+              "const": "Optional",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`List<T>`.",
+          "properties": {
+            "of": {
+              "$ref": "#/$defs/SignatureType",
+              "description": "The element type."
+            },
+            "t": {
+              "const": "List",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A named domain.",
+          "properties": {
+            "name": {
+              "description": "The domain type's name.",
+              "type": "string"
+            },
+            "t": {
+              "const": "Domain",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A record type named in the goal's `types`.",
+          "properties": {
+            "name": {
+              "description": "The record type's name.",
+              "type": "string"
+            },
+            "t": {
+              "const": "Record",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "TaskKind": {
       "description": "What is synthesized (`compiler/22` §2).",
@@ -636,143 +773,6 @@
         "members"
       ],
       "type": "object"
-    },
-    "Type": {
-      "description": "A value type (`compiler/21` §2.1).",
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "description": "Exact decimal number.",
-          "properties": {
-            "t": {
-              "const": "Number",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Text.",
-          "properties": {
-            "t": {
-              "const": "Text",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "`true` or `false`.",
-          "properties": {
-            "t": {
-              "const": "Boolean",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "The type of `nothing`.",
-          "properties": {
-            "t": {
-              "const": "Nothing",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "`T?`: a value of `of`, or nothing.",
-          "properties": {
-            "of": {
-              "$ref": "#/$defs/Type",
-              "description": "The present type; never itself optional, since `T??` is `T?` (§2.1)."
-            },
-            "t": {
-              "const": "Optional",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "of"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "`List<T>`.",
-          "properties": {
-            "of": {
-              "$ref": "#/$defs/Type",
-              "description": "The element type."
-            },
-            "t": {
-              "const": "List",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "of"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A record type named in the goal's `types`.",
-          "properties": {
-            "name": {
-              "description": "The record type's name.",
-              "type": "string"
-            },
-            "t": {
-              "const": "Record",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "name"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A domain type named in the goal's `domains`; compiler-owned, never in a body (R-IR-24, R-IR-25).",
-          "properties": {
-            "name": {
-              "description": "The domain type's name.",
-              "type": "string"
-            },
-            "t": {
-              "const": "Domain",
-              "type": "string"
-            }
-          },
-          "required": [
-            "t",
-            "name"
-          ],
-          "type": "object"
-        }
-      ]
     },
     "Whole": {
       "const": true,

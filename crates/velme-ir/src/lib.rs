@@ -21,7 +21,8 @@ pub use mapping::{
 };
 pub use node::{
     ArmCall, BinaryOperator, Bound, Call, CallNode, Domain, FOR_ITEM, ForEach, Gate, GateArm, GateForm, Goal,
-    ItemShape, Lambda, Length, LiteralValue, LocalFn, Node, RecordType, ReduceLambda, Type, UnaryOperator,
+    ItemShape, Lambda, Length, LiteralValue, LocalFn, MapLambda, Node, RecordType, ReduceLambda, SignatureType, Type,
+    UnaryOperator, signature_type,
 };
 pub use validate::{
     CheckScope, Invalid, Origin, Request, Subject, Trusted, TrustedExpr, ValidIr, infer_list_types, validate,
@@ -29,10 +30,10 @@ pub use validate::{
 };
 
 /// The IR version this crate reads and writes (`compiler/21` R-IR-22).
-pub const IR_VERSION: &str = "0.3";
+pub const IR_VERSION: &str = "0.4";
 
 /// The JSON Schema of [`IR_VERSION`], generated from the Rust types (R-IR-20). The committed copy is
-/// `crates/velme-ir/schema/ir-0.3.json` (AC-IR-01).
+/// `crates/velme-ir/schema/ir-0.4.json` (AC-IR-01).
 pub fn schema() -> serde_json::Value {
     schemars::schema_for!(Goal).to_value()
 }

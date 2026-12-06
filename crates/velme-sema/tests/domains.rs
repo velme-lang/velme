@@ -268,12 +268,40 @@ fn unwrap_or(args: &[Type]) -> Option<Type> {
     const SIGNATURE: Signature = Signature {
         params: &[Shape::Optional(&Shape::T), Shape::T],
         output: Shape::T,
+        in_checks: false,
+        in_ir: true,
     };
     signature_output(&SIGNATURE, args, &[])
 }
 
 fn age() -> Type {
     Type::Domain(DomainId(0), Box::new(Type::Number))
+}
+
+#[test]
+fn map_and_entry_compatibility_requires_equal_keys_and_widens_values() {
+    use velme_sema::hir::{assignable, compat, join};
+    for entry in [false, true] {
+        let pair = |key, value| {
+            if entry {
+                Type::Entry(Box::new(key), Box::new(value))
+            } else {
+                Type::Map(Box::new(key), Box::new(value))
+            }
+        };
+        let values = |value| Type::List(Box::new(Type::Optional(Box::new(value))));
+        let base = pair(Type::Number, values(Type::Number));
+        let narrow = pair(age(), values(age()));
+        let other = pair(Type::Number, values(Type::Domain(DomainId(1), Box::new(Type::Number))));
+        assert!(assignable(&narrow, &base));
+        assert!(!assignable(&base, &narrow));
+        assert!(compat(&narrow, &base));
+        assert_eq!(join(&narrow, &other), Some(base.clone()));
+        let text_key = pair(Type::Text, values(Type::Number));
+        assert!(!assignable(&base, &text_key));
+        assert!(!compat(&base, &text_key));
+        assert_eq!(join(&base, &text_key), None);
+    }
 }
 
 /// D2 review #2 (AC-TYP-24, R-TYP-30): a type variable bound to a domain takes its base later, and the reverse, and

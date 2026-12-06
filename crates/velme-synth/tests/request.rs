@@ -116,6 +116,84 @@ fn the_committed_request_schema_matches_the_generated_one() {
     assert_eq!(request.request_version, REQUEST_VERSION);
 }
 
+/// A2: body-only types cannot enter any request signature position, even through lists and optionals (R-IR-33).
+#[test]
+fn a2_request_signatures_exclude_body_only_types_recursively() {
+    // No JSON Schema validator is a workspace dependency; follow the committed type alternatives and their refs.
+    fn schema_accepts_type(schema: &Value, shape: &Value, ty: &Value) -> bool {
+        let reference = shape["$ref"].as_str().expect("a type reference");
+        let definition = schema
+            .pointer(reference.strip_prefix('#').expect("a local reference"))
+            .expect("the referenced definition");
+        let alternatives = definition["oneOf"].as_array().expect("closed type alternatives");
+        let Some(alternative) = alternatives
+            .iter()
+            .find(|item| item["properties"]["t"]["const"] == ty["t"])
+        else {
+            return false;
+        };
+        match alternative.pointer("/properties/of") {
+            Some(inner) => schema_accepts_type(schema, inner, &ty["of"]),
+            None => true,
+        }
+    }
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/synth-request-0.2.json");
+    let schema: Value = serde_json::from_str(&read(&path)).expect("committed schema");
+    for (path, target) in [
+        ("/properties/signature/$ref", "Signature"),
+        ("/$defs/Signature/properties/params/items/$ref", "Param"),
+        ("/properties/types/items/$ref", "RecordType"),
+        ("/$defs/RecordType/properties/fields/items/$ref", "Param"),
+        ("/properties/locals/items/$ref", "LocalBinding"),
+        ("/$defs/LocalBinding/properties/child/$ref", "Signature"),
+    ] {
+        assert_eq!(
+            schema.pointer(path),
+            Some(&json!(format!("#/$defs/{target}"))),
+            "{path}"
+        );
+    }
+
+    let base = serde_json::to_value(request("Summary")).expect("request JSON");
+    for (path, schema_path) in [
+        ("/signature/params/0/type", "/$defs/Param/properties/type"),
+        ("/signature/output", "/$defs/Signature/properties/output"),
+        ("/types/0/fields/0/type", "/$defs/Param/properties/type"),
+        ("/locals/0/type", "/$defs/LocalBinding/properties/type"),
+        ("/locals/0/child/params/0/type", "/$defs/Param/properties/type"),
+        ("/locals/0/child/output", "/$defs/Signature/properties/output"),
+    ] {
+        let shape = schema.pointer(schema_path).expect("a signature type schema");
+        assert_eq!(shape["$ref"], json!("#/$defs/SignatureType"), "{schema_path}");
+        for tag in [
+            "Number", "Text", "Boolean", "Nothing", "Record", "Domain", "Map", "Entry",
+        ] {
+            let ty = match tag {
+                "Map" | "Entry" => json!({"t":tag, "key":{"t":"Text"}, "value":{"t":"Number"}}),
+                "Record" | "Domain" => json!({"t":tag, "name":"Player"}),
+                _ => json!({"t":tag}),
+            };
+            for ty in [
+                ty.clone(),
+                json!({"t":"List", "of":ty.clone()}),
+                json!({"t":"Optional", "of":ty.clone()}),
+                json!({"t":"List", "of":{"t":"Optional", "of":{"t":"List", "of":ty}}}),
+            ] {
+                let allowed = !matches!(tag, "Map" | "Entry");
+                let mut document = base.clone();
+                *document.pointer_mut(path).expect("the signature position") = ty.clone();
+                assert_eq!(
+                    serde_json::from_value::<SynthRequest>(document).is_ok(),
+                    allowed,
+                    "{path}: {ty}"
+                );
+                assert_eq!(schema_accepts_type(&schema, shape, &ty), allowed, "schema {path}: {ty}");
+            }
+        }
+    }
+}
+
 /// The reply is one IR goal or one question object (R-SYNTH-10), and every `$ref` in the schema resolves.
 #[test]
 fn the_reply_schema_accepts_an_ir_goal_or_a_question() {

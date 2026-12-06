@@ -1,0 +1,1 @@
+[{"reply":"{\"body\":{\"kind\":\"literal\",\"type\":{\"t\":\"Text\"},\"value\":\"UNAVAILABLE: the rates service gave no usable answer\\n\"}}","request":"b3:d6e14625255ef6084d49507c4c4adcebfc7635e2487b74eb0a95b72495bf1667","usage":{"cache_read_tokens":0,"cache_write_tokens":0,"input_tokens":0,"output_tokens":0}}]

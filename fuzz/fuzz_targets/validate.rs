@@ -26,6 +26,9 @@ static CALLS: LazyLock<Vec<CallNode>> = LazyLock::new(|| {
 });
 
 fuzz_target!(|data: &[u8]| {
+    let generated = velme_test_support::generate::generate_maps(&mut libfuzzer_sys::arbitrary::Unstructured::new(data)).leaf();
+    let emitted = velme_wasm::emit(&generated.ir);
+    assert!(!matches!(emitted, Err(EmitError::Internal(_))), "{emitted:?}");
     let (Ok(text), Some(program)) = (std::str::from_utf8(data), PROGRAM.as_ref()) else {
         return;
     };

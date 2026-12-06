@@ -24,7 +24,7 @@ fn ac_ir_24_effect_is_seen_before_result_fuel_and_memory_are_charged() {
     let ir = velme_test_support::valid_ir(
         &program,
         r#"{
-        "ir_version":"0.3", "builtins_version":"0.3", "goal":"Read", "effects":["read"],
+        "ir_version":"0.4", "builtins_version":"0.4", "goal":"Read", "effects":["read"],
         "types":{}, "domains":{}, "inputs":[], "output":{"t":"Optional","of":{"t":"Text"}},
         "body":{"kind":"effect","op":"read_text","args":[{"kind":"literal","type":{"t":"Text"},"value":"data"}]}
     }"#,
@@ -62,7 +62,7 @@ fn ac_ir_24_fetch_header_items_add_fuel_after_the_call() {
     let ir = velme_test_support::valid_ir(
         &program,
         r#"{
-        "ir_version":"0.3", "builtins_version":"0.3", "goal":"Fetch", "effects":["fetch"],
+        "ir_version":"0.4", "builtins_version":"0.4", "goal":"Fetch", "effects":["fetch"],
         "types":{
             "HttpHeader":{"fields":[["name",{"t":"Text"}],["value",{"t":"Text"}]]},
             "HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",{"t":"List","of":{"t":"Record","name":"HttpHeader"}}],["body",{"t":"Text"}]]}
@@ -102,7 +102,7 @@ fn ac_ir_24_scheduler_passes_handler_and_per_invocation_ordinals() {
     let _ = std::fs::remove_dir_all(&project);
     std::fs::create_dir_all(&project).unwrap();
     let ir = r#"{
-        "ir_version":"0.3", "builtins_version":"0.3", "goal":"Now", "effects":["clock"],
+        "ir_version":"0.4", "builtins_version":"0.4", "goal":"Now", "effects":["clock"],
         "types":{}, "domains":{}, "inputs":[], "output":{"t":"Number"},
         "body":{"kind":"binary", "op":"add", "left":{"kind":"effect","op":"now_ms","args":[]},
                 "right":{"kind":"effect","op":"now_ms","args":[]}}
@@ -145,7 +145,7 @@ fn p4l_arch_f3_scheduler_passes_owned_binding_and_iteration_path_to_handler() {
     ] {
         let id = velme_test_support::goal_id(&program, goal);
         let calls = velme_check::calls(&program, id).expect("calls");
-        let ir = serde_json::json!({"ir_version":"0.3", "builtins_version":"0.3", "goal":goal, "effects":["clock"],
+        let ir = serde_json::json!({"ir_version":"0.4", "builtins_version":"0.4", "goal":goal, "effects":["clock"],
             "types":{}, "domains":{}, "inputs":inputs, "output":output, "calls":calls, "body":body});
         velme_test_support::install(&project, "test.velme", &program, &ir.to_string());
     }

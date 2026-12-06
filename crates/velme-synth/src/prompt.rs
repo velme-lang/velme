@@ -529,6 +529,8 @@ pub(crate) fn type_name(ty: &Type) -> String {
         Type::Nothing {} => "Nothing".to_owned(),
         Type::Optional { of } => format!("{}?", type_name(of)),
         Type::List { of } => format!("List<{}>", type_name(of)),
+        Type::Map { key, value } => format!("dict[{}, {}]", type_name(key), type_name(value)),
+        Type::Entry { .. } => "a dict item".to_owned(),
         Type::Record { name } | Type::Domain { name } => name.clone(),
     }
 }

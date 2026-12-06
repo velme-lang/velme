@@ -1,1 +1,0 @@
-[{"reply":"{\"body\":{\"kind\":\"binary\",\"left\":{\"kind\":\"input\",\"name\":\"a\"},\"op\":\"add\",\"right\":{\"kind\":\"input\",\"name\":\"b\"}}}","request":"b3:014f14e86662d952115a6ba369e0e2b0e5d06a29c5b78bcc53d4a21aa6691f5e","usage":{"cache_read_tokens":0,"cache_write_tokens":0,"input_tokens":0,"output_tokens":0}}]

@@ -107,11 +107,53 @@ mod effect_tests {
     }
 
     #[test]
-    fn ac_ir_29_golden_effect_runs_with_a_stub_host() {
+    fn ac_ir_29_version_schema_and_golden_compatibility_unit() {
         let source = include_str!("../../../tests/golden/ir/goals.velme");
         let document = include_str!("../../../tests/golden/ir/accept/effect.json");
         let program = velme_test_support::program(source);
         let ir = velme_test_support::valid_ir(&program, document);
+        let committed: serde_json::Value =
+            serde_json::from_str(include_str!("../../velme-ir/schema/ir-0.4.json")).expect("schema");
+        assert_eq!(committed, velme_ir::schema());
+        assert_eq!(velme_ir::IR_VERSION, "0.4");
+        assert_eq!(velme_builtins::BUILTINS_VERSION, "0.4");
+        let mut older = serde_json::to_value(ir.goal()).expect("document");
+        older["ir_version"] = serde_json::json!("0.3");
+        let errors = velme_ir::validate(
+            &older.to_string(),
+            &velme_ir::Request {
+                program: &program,
+                goal: velme_test_support::goal_id(&program, &ir.goal().goal),
+                calls: &[],
+                origin: velme_ir::Origin::Complete,
+            },
+        )
+        .expect_err("IR 0.3 is not silently upgraded");
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.message.contains("0.3") && d.message.contains("0.4"))
+        );
+        for (golden, input, expected) in [
+            (
+                include_str!("../../../tests/golden/ir/accept/parse_scores.json"),
+                Value::text("not json"),
+                Value::Nothing,
+            ),
+            (
+                include_str!("../../../tests/golden/ir/accept/count_ways.json"),
+                Value::Number(4_i64.into()),
+                Value::Number(5_i64.into()),
+            ),
+        ] {
+            let valid = velme_test_support::valid_ir(&program, golden);
+            assert_eq!(
+                crate::run(&valid, vec![input], vec![], Limits::SYSTEM)
+                    .expect("golden node runs")
+                    .value,
+                expected
+            );
+        }
         let mut evaluator = Evaluator::new(Limits {
             fuel: 100,
             memory: 1000,
@@ -389,7 +431,7 @@ impl<'ir> Evaluator<'ir> {
                 let text = self.probed(text, probe)?;
                 self.decode(text, ty)
             }
-            Node::Call(_) => Err(internal()),
+            Node::GroupBy { .. } | Node::ToMap { .. } | Node::MapLit { .. } | Node::Call(_) => Err(internal()),
         }
     }
 

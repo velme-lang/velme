@@ -1,0 +1,100 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "ParseScores",
+  "types": {
+    "Scores": {
+      "fields": [
+        [
+          "names",
+          {
+            "t": "List",
+            "of": {
+              "t": "Text"
+            }
+          }
+        ],
+        [
+          "total",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "raw",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Optional",
+    "of": {
+      "t": "Record",
+      "name": "Scores"
+    }
+  },
+  "body": {
+    "kind": "let",
+    "bind": [
+      [
+        "m",
+        {
+          "kind": "group_by",
+          "list": {
+            "kind": "list",
+            "of": {
+              "t": "Number"
+            },
+            "items": [
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              }
+            ]
+          },
+          "fn": {
+            "param": "x",
+            "body": {
+              "kind": "local",
+              "name": "x"
+            }
+          }
+        }
+      ],
+      [
+        "entries",
+        {
+          "kind": "builtin",
+          "name": "entries",
+          "args": [
+            {
+              "kind": "local",
+              "name": "m"
+            }
+          ]
+        }
+      ]
+    ],
+    "body": {
+      "kind": "decode",
+      "text": {
+        "kind": "input",
+        "name": "raw"
+      },
+      "as": {
+        "t": "Record",
+        "name": "Scores"
+      }
+    }
+  }
+}

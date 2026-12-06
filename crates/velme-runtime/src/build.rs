@@ -1007,7 +1007,7 @@ mod tests {
         let source = "language: velme/0.3\n\ngoal Read() -> Text:\n    effects read\n    plan: \"Read a file.\"\n\ngoal Pure() -> Text:\n    plan: \"Return text.\"\n";
         let program = program(source);
         for (name, effects) in [("Read", vec!["read"]), ("Pure", vec![])] {
-            let document = serde_json::json!({"ir_version":"0.3", "builtins_version":"0.3", "goal":name,
+            let document = serde_json::json!({"ir_version":"0.4", "builtins_version":"0.4", "goal":name,
                 "effects":effects, "types":{}, "domains":{}, "inputs":[], "output":{"t":"Text"},
                 "body":{"kind":"literal", "type":{"t":"Text"}, "value":"ok"}});
             let ir = velme_test_support::valid_ir(&program, &document.to_string());

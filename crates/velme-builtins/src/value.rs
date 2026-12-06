@@ -1,9 +1,10 @@
 //! Runtime values (`runtime/30` R-RUN-01): immutable and structurally compared.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::Number;
-use crate::memory::{list_bytes, record_bytes};
+use crate::memory::{HEADER_BYTES, SLOT_BYTES, list_bytes, record_bytes, slot_bytes};
+use crate::{Error, Number};
 
 /// A Velme value (R-RUN-01). A present value of a `T?` is the `T` value itself; `nothing` is [`Value::Nothing`].
 ///
@@ -23,6 +24,98 @@ pub enum Value {
     List(List),
     /// A record.
     Record(Arc<Record>),
+    /// An insertion-ordered dictionary (R-IR-33).
+    Map(Map),
+    /// A dictionary item, with structural key-then-value equality.
+    Entry(Arc<Entry>),
+}
+
+/// A map keeps entries in insertion order and a deterministic lookup index (D-219).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Map(Arc<MapData>);
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct MapData {
+    entries: Vec<Arc<Entry>>,
+    index: BTreeMap<Key, usize>,
+    bytes: u64,
+    optional_values: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Key {
+    Number(Number),
+    Text(Arc<str>),
+}
+
+impl Key {
+    fn from_value(value: &Value) -> Result<Self, Error> {
+        match value {
+            Value::Number(n) => Ok(Self::Number(*n)),
+            Value::Text(s) => Ok(Self::Text(s.clone())),
+            _ => Err(Error::Internal),
+        }
+    }
+}
+
+/// An Entry's public fields are immutable once shared by a value (R-IR-33).
+#[derive(Debug, Clone)]
+pub struct Entry {
+    /// The key.
+    pub key: Value,
+    /// The value.
+    pub value: Value,
+    bytes: u64,
+}
+
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.value == other.value
+    }
+}
+impl Eq for Entry {}
+impl std::hash::Hash for Entry {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key.hash(state);
+        self.value.hash(state);
+    }
+}
+impl Entry {
+    /// Logical size, including an optional value's tag (§7.1).
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    fn new(key: Value, value: Value, optional: bool) -> Self {
+        let bytes = HEADER_BYTES
+            .saturating_add(slot_bytes(&key, false))
+            .saturating_add(slot_bytes(&value, optional));
+        Self { key, value, bytes }
+    }
+}
+
+impl Map {
+    /// Entries in first-insertion order.
+    pub fn entries(&self) -> &[Arc<Entry>] {
+        &self.0.entries
+    }
+    /// Whether V is optional.
+    pub fn optional_values(&self) -> bool {
+        self.0.optional_values
+    }
+    /// Logical size (§7.1).
+    pub fn bytes(&self) -> u64 {
+        self.0.bytes
+    }
+    /// An absent key differs from a present `nothing`.
+    pub fn get(&self, key: &Value) -> Result<Option<&Value>, Error> {
+        Ok(self
+            .0
+            .index
+            .get(&Key::from_value(key)?)
+            .and_then(|i| self.0.entries.get(*i))
+            .map(|e| &e.value))
+    }
 }
 
 /// A list value: its items, shared by every copy, and its logical size in bytes, worked out once when it is built
@@ -112,6 +205,43 @@ impl Record {
 }
 
 impl Value {
+    /// Builds a whole map; duplicate keys keep their first position and last value (D-219).
+    pub fn map_of(pairs: Vec<(Value, Value)>, optional_values: bool) -> Result<Value, Error> {
+        let mut entries: Vec<Arc<Entry>> = Vec::new();
+        let mut index: BTreeMap<Key, usize> = BTreeMap::new();
+        for (key, value) in pairs {
+            let lookup = Key::from_value(&key)?;
+            if let Some(first) = index.keys().next()
+                && std::mem::discriminant(first) != std::mem::discriminant(&lookup)
+            {
+                return Err(Error::Internal);
+            }
+            if let Some(i) = index.get(&lookup).copied() {
+                let entry = entries.get_mut(i).ok_or(Error::Internal)?;
+                // Retain the first key's representation too.
+                *entry = Arc::new(Entry::new(entry.key.clone(), value, optional_values));
+            } else {
+                index.insert(lookup, entries.len());
+                entries.push(Arc::new(Entry::new(key, value, optional_values)));
+            }
+        }
+        let bytes = entries.iter().fold(HEADER_BYTES, |n, e| {
+            n.saturating_add(SLOT_BYTES)
+                .saturating_add(e.bytes().saturating_sub(HEADER_BYTES))
+        });
+        Ok(Value::Map(Map(Arc::new(MapData {
+            entries,
+            index,
+            bytes,
+            optional_values,
+        }))))
+    }
+
+    /// A dictionary item whose value has the given optionality.
+    pub fn entry_of(key: Value, value: Value, optional: bool) -> Value {
+        Value::Entry(Arc::new(Entry::new(key, value, optional)))
+    }
+
     /// A `Text` value.
     pub fn text(text: &str) -> Value {
         Value::Text(text.into())

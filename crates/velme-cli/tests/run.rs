@@ -549,7 +549,7 @@ goal Top(n: Number) -> Number:\n    call:\n        a = Later(n)\n    plan: \"Ret
     ];
     for (goal, body) in bodies {
         let calls = velme_check::calls(&program, goal_id(&program, goal)).expect("calls");
-        let ir = serde_json::json!({"effects": [], "ir_version": "0.3", "builtins_version": "0.3", "goal": goal, "types": {},
+        let ir = serde_json::json!({"effects": [], "ir_version": "0.4", "builtins_version": "0.4", "goal": goal, "types": {},
             "domains": {}, "inputs": [["n", number]], "output": number, "calls": calls, "body": body});
         install(&dir, "both.velme", &program, &ir.to_string());
     }
@@ -773,7 +773,7 @@ fn ac_run_08_division_by_zero_prints_no_value() {
     let zero = serde_json::json!({"kind": "literal", "type": number, "value": 0});
     let body =
         serde_json::json!({"kind": "binary", "op": "div", "left": {"kind": "input", "name": "x"}, "right": zero});
-    let ir = serde_json::json!({"effects": [], "ir_version": "0.3", "builtins_version": "0.3", "goal": "Boom", "types": {},
+    let ir = serde_json::json!({"effects": [], "ir_version": "0.4", "builtins_version": "0.4", "goal": "Boom", "types": {},
         "domains": {}, "inputs": [["x", number]], "output": number, "calls": [], "body": body});
     install(&dir, "boom.velme", &program, &ir.to_string());
     let file = dir.join("boom.velme");

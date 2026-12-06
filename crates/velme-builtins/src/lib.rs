@@ -12,10 +12,10 @@ mod value;
 
 pub use function::{Error, Function, Output, TEXT_BLOCK_BYTES, equals, range_length, sort_by_fuel, sort_order};
 pub use number::Number;
-pub use value::{List, Record, Value};
+pub use value::{Entry, List, Map, Record, Value};
 
 /// The catalog's version, recorded in every artifact manifest and synthesis cache key (R-BLT-09).
-pub const BUILTINS_VERSION: &str = "0.3";
+pub const BUILTINS_VERSION: &str = "0.4";
 
 /// The capability names accepted by `effects` (`language/12` R-GOAL-24).
 pub const CAPABILITIES: &[&str] = &["clock", "random", "read", "fetch", "write"];
@@ -79,12 +79,20 @@ pub enum Shape {
     T,
     /// `U`
     U,
+    /// A third type variable, for `to_map`.
+    V,
     /// `List<…>`
     List(&'static Shape),
+    /// `Map<K,V>` (body only).
+    Map(&'static Shape, &'static Shape),
+    /// `Entry<K,V>` (body only).
+    Entry(&'static Shape, &'static Shape),
     /// `…?`
     Optional(&'static Shape),
     /// A lambda `(…) -> …`, taken only by the collection primitives (§4).
     Lambda(&'static [Shape], &'static Shape),
+    /// The key and value expressions sharing a collection parameter.
+    MapLambda(&'static Shape, &'static Shape, &'static Shape),
     /// The record type of this name, one of the prelude records of `language/11` R-TYP-34. A signature can't hold a
     /// type id, so the caller that knows the program checks the name (`velme-sema`, `velme-ir`).
     Record(&'static str),
@@ -97,6 +105,10 @@ pub struct Signature {
     pub params: &'static [Shape],
     /// The output type.
     pub output: Shape,
+    /// Callable from checks.
+    pub in_checks: bool,
+    /// Callable from IR.
+    pub in_ir: bool,
 }
 
 /// A built-in function (`language/14` §2, §4).
@@ -127,14 +139,40 @@ const TEXT: Shape = Shape::Text;
 const BOOLEAN: Shape = Shape::Boolean;
 const T: Shape = Shape::T;
 const U: Shape = Shape::U;
+const V: Shape = Shape::V;
 const LIST_T: Shape = Shape::List(&T);
 const LIST_NUMBER: Shape = Shape::List(&NUMBER);
 /// The prelude record `fetch` returns (`language/11` R-TYP-34).
 pub const HTTP_RESPONSE: &str = "HttpResponse";
 const LIST_TEXT: Shape = Shape::List(&TEXT);
+const MAP_T_U: Shape = Shape::Map(&T, &U);
 
 const fn sig(params: &'static [Shape], output: Shape) -> Signature {
-    Signature { params, output }
+    Signature {
+        params,
+        output,
+        in_checks: true,
+        in_ir: true,
+    }
+}
+
+const fn ir_sig(params: &'static [Shape], output: Shape) -> Signature {
+    Signature {
+        params,
+        output,
+        in_checks: false,
+        in_ir: true,
+    }
+}
+
+const fn has_check_signature(mut signatures: &[Signature]) -> bool {
+    while let Some((signature, rest)) = signatures.split_first() {
+        if signature.in_checks {
+            return true;
+        }
+        signatures = rest;
+    }
+    false
 }
 
 /// A value built-in (§2): callable from checks and IR.
@@ -142,7 +180,7 @@ const fn value(name: &'static str, function: Function, signatures: &'static [Sig
     Builtin {
         name,
         signatures,
-        in_checks: true,
+        in_checks: has_check_signature(signatures),
         in_ir: true,
         function: Some(function),
     }
@@ -164,7 +202,7 @@ pub const CATALOG: &[Builtin] = &[
     value(
         "length",
         Function::Length,
-        &[sig(&[LIST_T], NUMBER), sig(&[TEXT], NUMBER)],
+        &[sig(&[LIST_T], NUMBER), sig(&[TEXT], NUMBER), ir_sig(&[MAP_T_U], NUMBER)],
     ),
     value(
         "is_empty",
@@ -186,7 +224,23 @@ pub const CATALOG: &[Builtin] = &[
         &[sig(&[LIST_NUMBER], Shape::Optional(&NUMBER))],
     ),
     value("sum", Function::Sum, &[sig(&[LIST_NUMBER], NUMBER)]),
-    value("contains", Function::Contains, &[sig(&[LIST_T, T], BOOLEAN)]),
+    value(
+        "contains",
+        Function::Contains,
+        &[sig(&[LIST_T, T], BOOLEAN), ir_sig(&[MAP_T_U, T], BOOLEAN)],
+    ),
+    value(
+        "get",
+        Function::Get,
+        &[ir_sig(&[MAP_T_U, T], Shape::Optional(&U)), ir_sig(&[MAP_T_U, T, U], U)],
+    ),
+    value("keys", Function::Keys, &[ir_sig(&[MAP_T_U], LIST_T)]),
+    value("values", Function::Values, &[ir_sig(&[MAP_T_U], Shape::List(&U))]),
+    value(
+        "entries",
+        Function::Entries,
+        &[ir_sig(&[MAP_T_U], Shape::List(&Shape::Entry(&T, &U)))],
+    ),
     value("abs", Function::Abs, &[sig(&[NUMBER], NUMBER)]),
     value("floor", Function::Floor, &[sig(&[NUMBER], NUMBER)]),
     value("ceil", Function::Ceil, &[sig(&[NUMBER], NUMBER)]),
@@ -218,24 +272,40 @@ pub const CATALOG: &[Builtin] = &[
         Function::Header,
         &[sig(&[Shape::Record(HTTP_RESPONSE), TEXT], Shape::Optional(&TEXT))],
     ),
-    primitive("map", &[sig(&[LIST_T, Shape::Lambda(&[T], &U)], Shape::List(&U))]),
-    primitive("filter", &[sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], LIST_T)]),
+    primitive(
+        "group_by",
+        &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &U)], Shape::Map(&U, &LIST_T))],
+    ),
+    primitive(
+        "to_map",
+        &[ir_sig(&[LIST_T, Shape::MapLambda(&T, &U, &V)], Shape::Map(&U, &V))],
+    ),
+    primitive("map", &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &U)], Shape::List(&U))]),
+    primitive("filter", &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], LIST_T)]),
     primitive(
         "find",
-        &[sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], Shape::Optional(&T))],
+        &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], Shape::Optional(&T))],
     ),
-    primitive("reduce", &[sig(&[LIST_T, U, Shape::Lambda(&[U, T], &U)], U)]),
+    primitive("reduce", &[ir_sig(&[LIST_T, U, Shape::Lambda(&[U, T], &U)], U)]),
     primitive(
         "sort_by",
-        &[sig(&[LIST_T, Shape::Lambda(&[T], &NUMBER), BOOLEAN], LIST_T)],
+        &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &NUMBER), BOOLEAN], LIST_T)],
     ),
-    primitive("all", &[sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], BOOLEAN)]),
-    primitive("any", &[sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], BOOLEAN)]),
+    primitive("all", &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], BOOLEAN)]),
+    primitive("any", &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], BOOLEAN)]),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overload_availability_matches_catalog() {
+        for builtin in CATALOG {
+            assert!(builtin.signatures.iter().any(|s| s.in_ir) == builtin.in_ir);
+            assert!(builtin.signatures.iter().any(|s| s.in_checks) == builtin.in_checks);
+        }
+    }
 
     #[test]
     fn names_are_unique() {

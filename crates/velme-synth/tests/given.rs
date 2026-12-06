@@ -49,7 +49,7 @@ fn ac_art_20_stub_keys_and_input_set_have_canonical_identities() {
     // The key with a stub is frozen independently of layout and Text escape spelling.
     assert_eq!(
         key.to_string(),
-        "b3:ce68ab0d6a54a19f41dd21b410104bc07793717e748fef7cf310f706080ecad9"
+        "b3:dce49d744e8b97461bc1fe160b2f7251abbdcd34121e87d7c659fd56fc292693"
     );
 }
 

@@ -1638,10 +1638,14 @@ impl<'f, 'a> Body<'f, 'a> {
         let candidates: Vec<_> = builtin
             .signatures
             .iter()
-            .filter(|s| s.params.len() == args.len())
+            .filter(|s| s.in_checks && s.params.len() == args.len())
             .collect();
         let Some(first) = candidates.first() else {
-            let expected = builtin.signatures.first().map_or(0, |s| s.params.len());
+            let expected = builtin
+                .signatures
+                .iter()
+                .find(|s| s.in_checks)
+                .map_or(0, |s| s.params.len());
             self.diags.push(arity(builtin.name, expected, args.len(), span));
             self.skip(args.iter().map(|a| &a.value));
             return (ExprKind::Nothing, Type::Error);

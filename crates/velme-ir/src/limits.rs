@@ -17,6 +17,9 @@ pub const MAX_COLLECTION_NESTING: usize = 4;
 /// Items in a `list` node, and elements in any array of a `literal` value.
 pub const MAX_LIST_ITEMS: usize = 1_000;
 
+/// Pairs in a `map_lit` node (R-IR-36).
+pub const MAX_MAP_PAIRS: usize = 1_000;
+
 /// UTF-8 bytes in any text of a `literal` value, 64 KiB.
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 
