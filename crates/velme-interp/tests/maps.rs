@@ -73,7 +73,7 @@ fn op(op: &str, a: Json, b: Json) -> Json {
 }
 
 #[test]
-fn groups_preserve_order_and_empty() {
+fn ac_run_46_grouping_order_and_empty_input() {
     let m = group(input(), op("sub", number(3), local("x")));
     let (v, _) = evaluate(&m, vals(&[1, 2, 1]), Limits::SYSTEM);
     assert_eq!(
@@ -86,7 +86,6 @@ fn groups_preserve_order_and_empty() {
     assert!(entries(evaluate(&m, vals(&[]), Limits::SYSTEM).0.expect("empty")).is_empty());
 }
 
-#[test]
 fn duplicate_keys_keep_first_position_last_value() {
     let m = lit(vec![
         (number(2), number(1)),
@@ -111,7 +110,6 @@ fn duplicate_keys_keep_first_position_last_value() {
     );
 }
 
-#[test]
 fn map_builders_charge_examples() {
     let m = lit(vec![(number(2), number(1)), (number(2), number(3))]);
     let (v, spent) = evaluate(&m, vals(&[]), Limits::SYSTEM);
@@ -130,7 +128,6 @@ fn map_builders_charge_examples() {
     assert_eq!((spent.fuel, spent.memory), (2, 16));
 }
 
-#[test]
 fn readers_charge_entry_and_list_sizes() {
     let map = Value::map_of(vec![(Value::Number(1i64.into()), Value::Number(2i64.into()))], true).expect("map");
     for (f, fuel, bytes) in [
@@ -151,7 +148,7 @@ fn readers_charge_entry_and_list_sizes() {
 }
 
 #[test]
-fn ten_thousand_and_literal_limit() {
+fn ac_run_50_builder_and_literal_limits() {
     let xs = vals(&(0..10_000).collect::<Vec<_>>());
     for m in [group(input(), local("x")), tomap(input(), local("x"), local("x"))] {
         assert_eq!(
@@ -179,7 +176,6 @@ fn ten_thousand_and_literal_limit() {
     assert!(errors.iter().any(|e| e.code == Code::IRInvalid));
 }
 
-#[test]
 fn frames_fail_before_elements_and_pop_after_failure() {
     let bad = op("div", number(1), number(0));
     for (m, width, count) in [
@@ -227,7 +223,6 @@ fn text_lit(entries: Vec<(Json, Json)>) -> Json {
     json!({"kind":"map_lit", "key":{"t":"Text"}, "value":{"t":"Number"}, "entries":entries})
 }
 
-#[test]
 fn text_key_fuel_and_unicode_equality() {
     let long = "é".repeat(33);
     let m = text_lit(vec![
@@ -251,7 +246,6 @@ fn text_key_fuel_and_unicode_equality() {
     );
 }
 
-#[test]
 fn key_value_and_pair_failure_order() {
     let bad = op("div", number(1), number(0));
     let too_large = call("length", vec![call("range", vec![number(10_001)])]);
@@ -287,7 +281,6 @@ fn key_value_and_pair_failure_order() {
     );
 }
 
-#[test]
 fn optional_group_items_are_charged() {
     let m = group(
         json!({"kind":"list", "of":{"t":"Optional","of":{"t":"Number"}}, "items":[number(1), number(2)]}),
@@ -302,7 +295,6 @@ fn optional_group_items_are_charged() {
     assert!(items.optional_items());
 }
 
-#[test]
 fn size_precedes_memory_and_last_fuel() {
     let xs = vals(&(0..10_001).collect::<Vec<_>>());
     for m in [group(input(), local("x")), tomap(input(), local("x"), local("x"))] {
@@ -317,7 +309,6 @@ fn size_precedes_memory_and_last_fuel() {
     }
 }
 
-#[test]
 fn exact_frame_sizes_and_operand_precedence() {
     let bad = op("div", number(1), number(0));
     for (m, width, n) in [
@@ -393,7 +384,6 @@ fn golden_map_builder_ir_per_criterion() {
     }
 }
 
-#[test]
 fn optional_map_values_use_inferred_types() {
     let nothing = json!({"kind":"literal", "type":{"t":"Nothing"}, "value":null});
     let optional =
@@ -415,7 +405,6 @@ fn optional_map_values_use_inferred_types() {
     assert_eq!(spent.memory, 96);
 }
 
-#[test]
 fn long_keys_and_empty_maps_all_builders_and_readers() {
     let long = "x".repeat(129);
     for (m, expected_fuel) in [
@@ -441,7 +430,6 @@ fn long_keys_and_empty_maps_all_builders_and_readers() {
     }
 }
 
-#[test]
 fn overflow_suppresses_element_size_and_memory_failures() {
     let too_large = call("length", vec![call("range", vec![number(10_001)])]);
     let memory = call("length", vec![call("range", vec![number(100)])]);
@@ -474,7 +462,6 @@ fn overflow_suppresses_element_size_and_memory_failures() {
     }
 }
 
-#[test]
 fn number_keys_use_canonical_equality() {
     let first = Value::Number(velme_builtins::Number::parse("2.50").expect("number"));
     let same = Value::Number(velme_builtins::Number::parse("2.5").expect("number"));
@@ -518,7 +505,6 @@ fn field_reads_entry_keys_and_values() {
     );
 }
 
-#[test]
 fn recursive_map_frames_reach_the_scratch_boundary() {
     std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
         const NEST: &str = "language: velme/0.3\n\ngoal Nest(n: Number) -> Boolean:\n    plan: \"Nested map builders.\"\n";
@@ -542,7 +528,6 @@ fn recursive_map_frames_reach_the_scratch_boundary() {
     }).expect("thread").join().expect("stack");
 }
 
-#[test]
 fn all_builders_follow_budget_order() {
     for (m, xs) in [
         (group(input(), local("x")), vals(&[1])),
@@ -583,10 +568,6 @@ fn all_builders_follow_budget_order() {
 }
 
 #[test]
-fn ac_run_46_grouping_order_and_empty_input() {
-    groups_preserve_order_and_empty();
-}
-#[test]
 fn ac_run_47_order_evaluation_and_duplicate_keys() {
     duplicate_keys_keep_first_position_last_value();
     key_value_and_pair_failure_order();
@@ -606,10 +587,6 @@ fn ac_run_49_memory_for_maps_entries_and_readers() {
     readers_charge_entry_and_list_sizes();
     optional_group_items_are_charged();
     optional_map_values_use_inferred_types();
-}
-#[test]
-fn ac_run_50_builder_and_literal_limits() {
-    ten_thousand_and_literal_limit();
 }
 #[test]
 fn ac_run_51_map_builder_scratch_frames() {
