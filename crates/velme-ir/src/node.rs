@@ -707,6 +707,10 @@ pub enum Node {
         /// Computes each key and value.
         #[serde(rename = "fn")]
         func: MapLambda,
+        /// Optionality of the validated result value type.
+        #[serde(skip)]
+        #[schemars(skip)]
+        values: ItemShape,
     },
     /// An ordered map constructed from one or more pairs.
     MapLit {
@@ -722,6 +726,10 @@ pub enum Node {
         #[serde(deserialize_with = "map_entries")]
         #[schemars(length(min = 1))]
         entries: Vec<(Node, Node)>,
+        /// Optionality of the joined, validated value type.
+        #[serde(skip)]
+        #[schemars(skip)]
+        values: ItemShape,
     },
     /// Keeps the elements for which `fn` is true.
     Filter {
@@ -834,7 +842,7 @@ impl Node {
                 Node::Literal { .. } | Node::Input { .. } | Node::Local { .. } => Vec::new(),
                 Node::Record { fields, .. } => fields.values().collect(),
                 Node::MapLit { entries, .. } => entries.iter().flat_map(|(key, value)| [key, value]).collect(),
-                Node::ToMap { list, func } => vec![list, &func.key, &func.value],
+                Node::ToMap { list, func, .. } => vec![list, &func.key, &func.value],
                 Node::List { items, .. } | Node::Builtin { args: items, .. } | Node::Effect { args: items, .. } => {
                     items.iter().collect()
                 }

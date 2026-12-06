@@ -259,6 +259,7 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
             key: key.clone(),
             value: value.clone(),
             entries: vec![(sample.clone(), example)],
+            values: Default::default(),
         };
         value = Type::Map {
             key: Box::new(key.clone()),
@@ -286,6 +287,7 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
         }
         1 => Node::ToMap {
             list: Box::new(list),
+            values: Default::default(),
             func: MapLambda {
                 param: "x".to_owned(),
                 key: Box::new(local("x")),
@@ -296,6 +298,7 @@ pub fn generate_maps(u: &mut Unstructured<'_>) -> Generated {
             key: key.clone(),
             value: value.clone(),
             entries: vec![(sample.clone(), example.clone()); 1 + u.int_in_range(0..=3).unwrap_or(0)],
+            values: Default::default(),
         },
     };
     let body = Node::Let {

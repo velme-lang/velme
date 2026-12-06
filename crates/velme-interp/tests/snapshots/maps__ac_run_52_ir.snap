@@ -1,0 +1,62 @@
+---
+source: crates/velme-interp/tests/maps.rs
+expression: "serde_json::to_string_pretty(&json).expect(\"pretty\")"
+---
+{
+  "body": {
+    "bind": [
+      [
+        "m",
+        {
+          "fn": {
+            "key": {
+              "kind": "local",
+              "name": "x"
+            },
+            "param": "x",
+            "value": {
+              "kind": "local",
+              "name": "x"
+            }
+          },
+          "kind": "to_map",
+          "list": {
+            "kind": "input",
+            "name": "xs"
+          }
+        }
+      ]
+    ],
+    "body": {
+      "args": [
+        {
+          "kind": "local",
+          "name": "m"
+        }
+      ],
+      "kind": "builtin",
+      "name": "length"
+    },
+    "kind": "let"
+  },
+  "builtins_version": "0.4",
+  "domains": {},
+  "effects": [],
+  "goal": "Test",
+  "inputs": [
+    [
+      "xs",
+      {
+        "of": {
+          "t": "Number"
+        },
+        "t": "List"
+      }
+    ]
+  ],
+  "ir_version": "0.4",
+  "output": {
+    "t": "Number"
+  },
+  "types": {}
+}

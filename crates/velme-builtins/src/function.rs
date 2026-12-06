@@ -380,14 +380,23 @@ pub fn equals(a: &Value, b: &Value, budget: u64) -> Result<Output, Error> {
     })
 }
 
+/// Weight of a map key for lookup and builder fuel (D-214).
+pub fn map_key_weight(key: &Value) -> Result<u64, Error> {
+    match key {
+        Value::Number(_) => Ok(1),
+        Value::Text(text) => Ok(1 + blocks(text.len())),
+        _ => Err(Error::Internal),
+    }
+}
+
+/// L(n) = ceil(log2(n + 1)), used by map readers and builders (D-214).
+pub fn map_levels(len: usize) -> u64 {
+    u64::from(usize::BITS - len.leading_zeros())
+}
+
 fn map_lookup_fuel(len: usize, key: &Value) -> Result<u64, Error> {
-    let weight = match key {
-        Value::Number(_) => 1,
-        Value::Text(text) => 1 + blocks(text.len()),
-        _ => return Err(Error::Internal),
-    };
-    let levels = usize::BITS - len.leading_zeros();
-    Ok(1 + u64::from(levels) * weight)
+    let weight = map_key_weight(key)?;
+    Ok(1 + map_levels(len) * weight)
 }
 
 /// Fuel spent so far against a budget.

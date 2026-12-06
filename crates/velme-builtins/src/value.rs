@@ -37,19 +37,23 @@ pub struct Map(Arc<MapData>);
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct MapData {
     entries: Vec<Arc<Entry>>,
-    index: BTreeMap<Key, usize>,
+    index: BTreeMap<MapKey, usize>,
     bytes: u64,
     optional_values: bool,
 }
 
+/// Canonical ordering for a map key, consistent with Velme equality.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Key {
+pub enum MapKey {
+    /// A numeric key.
     Number(Number),
+    /// A text key.
     Text(Arc<str>),
 }
 
-impl Key {
-    fn from_value(value: &Value) -> Result<Self, Error> {
+impl MapKey {
+    /// Convert a validated key to its canonical index representation.
+    pub fn from_value(value: &Value) -> Result<Self, Error> {
         match value {
             Value::Number(n) => Ok(Self::Number(*n)),
             Value::Text(s) => Ok(Self::Text(s.clone())),
@@ -112,7 +116,7 @@ impl Map {
         Ok(self
             .0
             .index
-            .get(&Key::from_value(key)?)
+            .get(&MapKey::from_value(key)?)
             .and_then(|i| self.0.entries.get(*i))
             .map(|e| &e.value))
     }
@@ -208,9 +212,9 @@ impl Value {
     /// Builds a whole map; duplicate keys keep their first position and last value (D-219).
     pub fn map_of(pairs: Vec<(Value, Value)>, optional_values: bool) -> Result<Value, Error> {
         let mut entries: Vec<Arc<Entry>> = Vec::new();
-        let mut index: BTreeMap<Key, usize> = BTreeMap::new();
+        let mut index: BTreeMap<MapKey, usize> = BTreeMap::new();
         for (key, value) in pairs {
-            let lookup = Key::from_value(&key)?;
+            let lookup = MapKey::from_value(&key)?;
             if let Some(first) = index.keys().next()
                 && std::mem::discriminant(first) != std::mem::discriminant(&lookup)
             {

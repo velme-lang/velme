@@ -18,14 +18,6 @@
 # Date/Duration (velme/0.4 header)
 AC-TYP-34 Date/Duration
 
-# P6m2
-AC-RUN-46 P6m2
-AC-RUN-47 P6m2
-AC-RUN-48 P6m2
-AC-RUN-49 P6m2
-AC-RUN-50 P6m2
-AC-RUN-51 P6m2
-AC-RUN-52 P6m2
 
 # P6m3
 # AC-SYNTH-55 amended: update the existing test for the 5,720-byte grammar-3 prefix bound.
