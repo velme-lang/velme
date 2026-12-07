@@ -264,8 +264,10 @@ pub fn compare(
     if run.backstop.is_some() || !run.wasmtime_fuel.within_a_quarter() {
         return Err(format!("the backstops: {:?}, {:?}", run.backstop, run.wasmtime_fuel));
     }
-    // Use the figures spent, plus the actual terminal-work grant: successful maps are already covered by K.
-    let spent = backstop_fuel(run.spent.fuel, run.spent.memory).saturating_add(run.wasmtime_fuel.map_allowance);
+    // Terminal sizing can use initial fuel it never charges; paid work is already covered by K (D-234).
+    let spent = backstop_fuel(run.spent.fuel, run.spent.memory)
+        .saturating_add(run.wasmtime_fuel.map_allowance)
+        .saturating_add(run.wasmtime_fuel.terminal_scan_work);
     if run.wasmtime_fuel.used > spent / 4 {
         return Err(format!(
             "{:?} over a quarter of {spent}, the backstop of {:?}",

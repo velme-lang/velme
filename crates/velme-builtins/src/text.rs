@@ -172,11 +172,10 @@ pub(crate) fn call(
             csv(s, |len| {
                 n = n.saturating_add(1);
                 bytes = bytes.saturating_add(text_bytes(len));
+                n <= MAX_LIST_SIZE
             });
             if n > MAX_LIST_SIZE {
-                return Err(m.fail(Error::ListTooLong {
-                    length: Number::from(n),
-                }));
+                return Err(m.fail(Error::ListCountCapped));
             }
             m.finish(n, bytes)?;
             let mut fields = Vec::with_capacity(usize::try_from(n).unwrap_or(0));
@@ -265,7 +264,7 @@ pub(crate) fn call(
 }
 
 // The same scanner makes a sizing pass and then a writing pass.
-fn scan(s: &str, mut ch: impl FnMut(char), mut end: impl FnMut()) {
+fn scan(s: &str, mut ch: impl FnMut(char), mut end: impl FnMut() -> bool) {
     let s = s
         .strip_suffix("\r\n")
         .or_else(|| s.strip_suffix('\n'))
@@ -275,7 +274,9 @@ fn scan(s: &str, mut ch: impl FnMut(char), mut end: impl FnMut()) {
     for c in s.chars() {
         match (state, c) {
             (0, ',') | (1, ',') | (3, ',') => {
-                end();
+                if !end() {
+                    return;
+                }
                 state = 0;
             }
             (0, '"') => state = 2,
@@ -293,14 +294,15 @@ fn scan(s: &str, mut ch: impl FnMut(char), mut end: impl FnMut()) {
     }
     end();
 }
-fn csv(s: &str, mut end: impl FnMut(usize)) {
+fn csv(s: &str, mut end: impl FnMut(usize) -> bool) {
     let length = std::cell::Cell::new(0usize);
     scan(
         s,
         |c| length.set(length.get().saturating_add(c.len_utf8())),
         || {
-            end(length.get());
+            let more = end(length.get());
             length.set(0);
+            more
         },
     );
 }
@@ -309,7 +311,10 @@ fn csv_write(s: &str, mut end: impl FnMut(String)) {
     scan(
         s,
         |c| field.borrow_mut().push(c),
-        || end(std::mem::take(&mut *field.borrow_mut())),
+        || {
+            end(std::mem::take(&mut *field.borrow_mut()));
+            true
+        },
     );
 }
 

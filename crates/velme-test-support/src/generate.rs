@@ -164,18 +164,8 @@ pub fn check(wasm: &Arc<Wasm>, generated: &Generated) -> Result<(), String> {
 
 /// A leaf goal made from `u`'s bytes; fewer bytes make a smaller one, and none a literal of a scalar.
 pub fn generate(u: &mut Unstructured<'_>) -> Generated {
-    generate_with_text_csv(u, true)
-}
-
-/// Generate only builtins supported by both backends until P6t3.
-pub fn generate_for_wasm(u: &mut Unstructured<'_>) -> Generated {
-    generate_with_text_csv(u, false)
-}
-
-fn generate_with_text_csv(u: &mut Unstructured<'_>, text_csv: bool) -> Generated {
     let mut g = Generator {
         u,
-        text_csv,
         records: Vec::new(),
         usable: Vec::new(),
         inputs: Vec::new(),
@@ -212,6 +202,11 @@ fn generate_with_text_csv(u: &mut Unstructured<'_>, text_csv: bool) -> Generated
         inputs: cases,
         cuts,
     }
+}
+
+/// The typed generator has the same builtin coverage on both execution backends.
+pub fn generate_for_wasm(u: &mut Unstructured<'_>) -> Generated {
+    generate(u)
 }
 
 /// Body-only dictionary types and nodes, for validator fuzzing before backend execution support (P6m2/P6m4).
@@ -607,7 +602,6 @@ enum Move {
 
 struct Generator<'u, 'd> {
     u: &'u mut Unstructured<'d>,
-    text_csv: bool,
     /// Each record type's fields; `R<n>` refers only to records before it.
     records: Vec<Vec<(String, Ty)>>,
     /// The records the goal's signature reaches, which alone its body may use (R-IR-01).
@@ -973,9 +967,7 @@ impl Generator<'_, '_> {
 
     fn moves(&mut self, ty: &Ty) -> Vec<Move> {
         let mut moves = vec![Move::Leaf, Move::If, Move::Let];
-        if self.text_csv {
-            moves.push(Move::Builtin("at"));
-        }
+        moves.push(Move::Builtin("at"));
         match ty {
             Ty::Number => moves.extend([
                 Move::Effect("now_ms"),
@@ -1062,26 +1054,6 @@ impl Generator<'_, '_> {
                     moves.extend(["maximum", "minimum", "to_number", "parse_number"].map(Move::Builtin));
                 }
             }
-        }
-        if !self.text_csv {
-            moves.retain(|m| {
-                !matches!(
-                    m,
-                    Move::Builtin(
-                        "at" | "slice"
-                            | "trim"
-                            | "lower"
-                            | "upper"
-                            | "replace"
-                            | "starts_with"
-                            | "ends_with"
-                            | "join"
-                            | "split_csv"
-                            | "parse_number"
-                            | "to_fixed"
-                    )
-                )
-            });
         }
         moves
     }
@@ -1369,7 +1341,7 @@ impl Generator<'_, '_> {
             }
             "sum" | "maximum" | "minimum" => vec![self.expr(&numbers)],
             "contains" => {
-                if self.text_csv && self.coin() {
+                if self.coin() {
                     return vec![self.expr(&Ty::Text), self.expr(&Ty::Text)];
                 }
                 let element = self.local_ty();
@@ -1382,10 +1354,10 @@ impl Generator<'_, '_> {
             "replace" => vec![self.expr(&Ty::Text), self.expr(&Ty::Text), self.expr(&Ty::Text)],
             "join" => vec![self.expr(&Ty::Text.list()), self.expr(&Ty::Text)],
             "to_fixed" => vec![self.expr(&Ty::Number), Self::whole(2)],
-            "round" if self.text_csv && self.coin() => {
+            "round" if self.coin() => {
                 vec![self.expr(&Ty::Number), Self::whole(2), Self::text("half_even")]
             }
-            "to_text" if self.text_csv && self.coin() => vec![self.expr(&Ty::Text)],
+            "to_text" if self.coin() => vec![self.expr(&Ty::Text)],
             "concat" => (0..2).map(|_| self.expr(&Ty::Text)).collect(),
             "encode_json" => {
                 let arg = self.local_ty();
@@ -1515,7 +1487,7 @@ impl Generator<'_, '_> {
 }
 
 #[cfg(test)]
-mod map_tests {
+mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
@@ -1527,6 +1499,50 @@ mod map_tests {
                 (state >> 32) as u8
             })
             .collect()
+    }
+
+    #[test]
+    fn ac_sbx_34_generated_text_csv_calls_run_on_both_backends() {
+        let wasm = Arc::new(Wasm::new(None));
+        let mut seen = BTreeSet::new();
+        for seed in 0..512_u64 {
+            let mut state = seed + 1;
+            let bytes: Vec<u8> = (0..1024)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    (state >> 32) as u8
+                })
+                .collect();
+            let generated = generate_for_wasm(&mut Unstructured::new(&bytes));
+            let shared = generate(&mut Unstructured::new(&bytes));
+            assert_eq!(generated.document, shared.document);
+            for node in generated.leaf().ir.goal().body.preorder() {
+                if let Node::Builtin { name, .. } = node {
+                    seen.insert(name.clone());
+                }
+            }
+            check(&wasm, &generated).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        }
+        let required = [
+            "trim",
+            "lower",
+            "upper",
+            "replace",
+            "starts_with",
+            "ends_with",
+            "contains",
+            "to_text",
+            "join",
+            "split_csv",
+            "parse_number",
+            "at",
+            "slice",
+            "round",
+            "to_fixed",
+        ];
+        for name in required {
+            assert!(seen.contains(name), "missing {name}: {seen:?}");
+        }
     }
 
     // Gate arch P2: compare the encoded observations with an independent last-value-wins model.

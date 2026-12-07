@@ -70,12 +70,14 @@ Map costs ([RFC 0003](../../../rfc/0003-maps-and-group.md), D-214): let `w(k) = 
 Text/CSV costs ([RFC 0004](../../../rfc/0004-text-and-csv.md), D-224–231) are their `language/14` §2 entries, with
 `b(t) = ⌈UTF-8 bytes of t/64⌉`, charged in full, never progressively: the input terms at entry before any work, the
 output terms after the output's size is counted and before it is written, so no partial result is ever allocated and
-Text `contains` pays its whole product even on an early match. The order per call is entry fuel (`VL0601`), size check
+Text `contains` pays its whole product even on an early match. For the RFC 0004 builtins, the order per call is entry fuel (`VL0601`), size check
 (`VL0606`: `max_list_size` for a List result; a Text result is bounded by memory alone, like `concat`, and
 `max_output_bytes` applies only to a goal's result), output fuel (`VL0601`), memory charge (`VL0604`), write; `VL0602` (an empty `replace` pattern, a bad index,
 bound, `places` or a result past the Number range) is raised before the size check. `at`, `starts_with`, `ends_with`,
 Text `contains`, `round` and `to_text(Text)` allocate nothing; IR `add` on Texts costs what `concat` costs. None pushes
-a scratch frame (R-RUN-39 unchanged).
+a scratch frame (R-RUN-39 unchanged). Legacy `split` retains D-88's order: size, memory, then output fuel.
+For `split` and `split_csv`, the size pass stops counting at `max_list_size` + 1, before output fuel; `VL0606`
+reports "more than N items", with N = `max_list_size`, rather than scanning the rest for an exact count (D-233).
 
 A bottom-up merge sort has at most `L(n)` levels. Each comparison is charged to the emitted key, bounding each level by `Σ w`; the extra `Σ w` pays the adjacent duplicate pass. Binary search needs at most `L(m)` comparisons of at most `w(k)` each. Implementations stay within these counts; the interpreter's BTreeMap constant factor is absorbed by the watchdog, and the WASM backstop covers a 64-byte comparison per fuel unit (D-214).
 

@@ -352,6 +352,14 @@ impl Failure {
                 "it asked for a list of {length} items; at most {} are allowed",
                 MAX_LIST_SIZE
             )),
+            Error::Builtin(crate::Error::ListCountCapped) => Diagnostic::new(
+                Code::SizeLimitExceeded,
+                span,
+                format!("`{goal}` made a list or answer that's too big."),
+            )
+            .with_note(format!(
+                "it asked for a list of more than {MAX_LIST_SIZE} items; at most {MAX_LIST_SIZE} are allowed"
+            )),
             // The evaluator reports a built-in that ran out of fuel as `OutOfFuel`, so it never arrives wrapped.
             Error::Builtin(crate::Error::Internal | crate::Error::OutOfFuel | crate::Error::OutOfMemory) => {
                 return Diagnostic::internal_error();

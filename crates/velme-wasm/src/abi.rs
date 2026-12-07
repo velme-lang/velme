@@ -60,15 +60,25 @@ pub enum Reason {
     /// `VL0602`: `split` by an empty separator, worded as the interpreter's "split text by an empty separator"
     /// (D-198).
     EmptySeparator,
-    /// `VL0606`: a list past `max_list_size` that `split` or `decode` would make. The emitted code first writes the
-    /// item count, an `i64`, into the top frame's marshalling bytes ([`FRAME_MARSHAL`], the base frame's when none is
-    /// open), and the host words the interpreter's failure from it (D-198).
+    /// `VL0606`: a list past `max_list_size`. The emitted code writes two `i64`s into the top frame's marshalling
+    /// bytes ([`FRAME_MARSHAL`], the base frame's when none is open): the item count, then 1 for `split`/`split_csv`'s
+    /// cap + 1 count or 0 for other producers' exact counts. The host words the failure from them (D-198, D-233).
     ListTooLong,
+    /// `VL0602`: `replace` with an empty pattern.
+    EmptyReplacement,
+    /// `VL0602`: a fractional list index.
+    FractionalIndex,
+    /// `VL0602`: an index outside the list; marshals its Number and the item count.
+    IndexOutOfRange,
+    /// `VL0602`: a fractional slice bound.
+    FractionalBound,
+    /// `VL0602`: invalid places for `round` or `to_fixed`; marshals both Numbers.
+    InvalidPlaces,
 }
 
 impl Reason {
     /// Every reason, in code order.
-    pub const ALL: [Reason; 9] = [
+    pub const ALL: [Reason; 14] = [
         Reason::None,
         Reason::OutOfFuel,
         Reason::OutOfMemory,
@@ -78,6 +88,11 @@ impl Reason {
         Reason::ScratchFull,
         Reason::EmptySeparator,
         Reason::ListTooLong,
+        Reason::EmptyReplacement,
+        Reason::FractionalIndex,
+        Reason::IndexOutOfRange,
+        Reason::FractionalBound,
+        Reason::InvalidPlaces,
     ];
 
     /// The value of `velme_reason`.
@@ -92,6 +107,11 @@ impl Reason {
             Reason::ScratchFull => 6,
             Reason::EmptySeparator => 7,
             Reason::ListTooLong => 8,
+            Reason::EmptyReplacement => 9,
+            Reason::FractionalIndex => 10,
+            Reason::IndexOutOfRange => 11,
+            Reason::FractionalBound => 12,
+            Reason::InvalidPlaces => 13,
         }
     }
 
@@ -152,6 +172,8 @@ pub enum Import {
     EffectTake,
     /// Terminal map comparison work: `(n: i32, weights: i64) -> ()` (D-222).
     MapWork,
+    /// Pre-size text scan work: `(bytes: i32) -> ()` (D-234).
+    ScanWork,
 }
 
 const N: [V; 2] = [V::I64; 2];
@@ -160,7 +182,7 @@ const NNN: [V; 6] = [V::I64; 6];
 
 impl Import {
     /// Every import in emitter index order. Unused effect imports are removed when the module is encoded.
-    pub const ALL: [Import; 23] = [
+    pub const ALL: [Import; 24] = [
         Import::NumAdd,
         Import::NumSub,
         Import::NumMul,
@@ -184,6 +206,7 @@ impl Import {
         Import::EffectFetch,
         Import::EffectTake,
         Import::MapWork,
+        Import::ScanWork,
     ];
 
     /// The import's name under [`IMPORT_MODULE`].
@@ -212,6 +235,7 @@ impl Import {
             Import::EffectFetch => "effect_fetch",
             Import::EffectTake => "effect_take",
             Import::MapWork => "map_work",
+            Import::ScanWork => "scan_work",
         }
     }
 
@@ -248,6 +272,7 @@ impl Import {
             }
             Import::EffectTake => (&[V::I32, V::I32], &[V::I32]),
             Import::MapWork => (&[V::I32, V::I64], &[]),
+            Import::ScanWork => (&[V::I32], &[]),
         }
     }
 

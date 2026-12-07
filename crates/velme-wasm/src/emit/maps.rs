@@ -218,6 +218,7 @@ impl<'ir> Emitter<'ir> {
             I::If(Empty),
             I::LocalGet(count),
             I::I64ExtendI32U,
+            I::I32Const(0),
         ]);
         self.call(Rt::TooLong);
         self.f.op(I::End);

@@ -367,7 +367,7 @@ impl<'a> Typer<'a> {
                 let left_ty = self.node(left)?;
                 self.node(right)?;
                 if *op == BinaryOperator::Add && left_ty == Ty::Text {
-                    return Err(EmitError::Declined("Text addition"));
+                    return Ok(Ty::Text);
                 }
                 match op {
                     BinaryOperator::Add | BinaryOperator::Sub | BinaryOperator::Mul | BinaryOperator::Div => Ty::Number,
@@ -446,66 +446,7 @@ impl<'a> Typer<'a> {
                 self.scope.truncate(mark);
                 acc
             }
-            Node::Builtin { name, args } => {
-                for arg in args {
-                    self.node(arg)?;
-                }
-                let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(untyped)?;
-                if (function == Function::Round && args.len() > 1)
-                    || (matches!(function, Function::Contains | Function::ToText)
-                        && args.first().and_then(|arg| self.of.get(&(arg as *const Node))) == Some(&Ty::Text))
-                {
-                    return Err(EmitError::Declined("Text/CSV builtins"));
-                }
-                match function {
-                    Function::Length
-                    | Function::Sum
-                    | Function::Abs
-                    | Function::Floor
-                    | Function::Ceil
-                    | Function::Round
-                    | Function::Clamp
-                    | Function::Pow
-                    | Function::Random => Ty::Number,
-                    Function::IsEmpty | Function::Contains => Ty::Boolean,
-                    Function::Maximum | Function::Minimum => Ty::Number.optional(),
-                    Function::Concat | Function::ToText | Function::EncodeJson => Ty::Text,
-                    Function::Header => Ty::Text.optional(),
-                    Function::ToNumber => Ty::Number.optional(),
-                    Function::Range => Ty::List(Box::new(Ty::Number)),
-                    Function::Get | Function::Keys | Function::Values | Function::Entries => {
-                        let Ty::Map(key, value) = self
-                            .of
-                            .get(&(args.first().ok_or_else(untyped)? as *const Node))
-                            .ok_or_else(untyped)?
-                        else {
-                            return Err(untyped());
-                        };
-                        match function {
-                            Function::Get if args.len() == 2 => value.as_ref().clone().optional(),
-                            Function::Get => *value.clone(),
-                            Function::Keys => Ty::List(key.clone()),
-                            Function::Values => Ty::List(value.clone()),
-                            _ => Ty::List(Box::new(Ty::Entry(key.clone(), value.clone()))),
-                        }
-                    }
-                    Function::Split => Ty::List(Box::new(Ty::Text)),
-                    Function::Trim
-                    | Function::Lower
-                    | Function::Upper
-                    | Function::Replace
-                    | Function::StartsWith
-                    | Function::EndsWith
-                    | Function::Join
-                    | Function::SplitCsv
-                    | Function::ParseNumber
-                    | Function::At
-                    | Function::Slice
-                    | Function::ToFixed => {
-                        return Err(EmitError::Declined("Text/CSV builtins"));
-                    }
-                }
-            }
+            Node::Builtin { name, args } => self.builtin(name, args)?,
             Node::LetFn { fns, body } => {
                 for function in fns {
                     let params = function.params.iter().map(|(_, ty)| self.types.resolve(ty));
@@ -596,6 +537,71 @@ impl<'a> Typer<'a> {
             Ty::List(element) => Ok(*element),
             _ => Err(untyped()),
         }
+    }
+
+    // Keep builtin temporaries out of the recursive node visitor, including at MAX_DEPTH.
+    fn builtin(&mut self, name: &str, args: &'a [Node]) -> Result<Ty, EmitError> {
+        for arg in args {
+            self.node(arg)?;
+        }
+        let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(untyped)?;
+        Ok(match function {
+            Function::Length
+            | Function::Sum
+            | Function::Abs
+            | Function::Floor
+            | Function::Ceil
+            | Function::Round
+            | Function::Clamp
+            | Function::Pow
+            | Function::Random => Ty::Number,
+            Function::IsEmpty | Function::Contains | Function::StartsWith | Function::EndsWith => Ty::Boolean,
+            Function::Maximum | Function::Minimum => Ty::Number.optional(),
+            Function::Concat
+            | Function::ToText
+            | Function::EncodeJson
+            | Function::Trim
+            | Function::Lower
+            | Function::Upper
+            | Function::Replace
+            | Function::Join
+            | Function::ToFixed => Ty::Text,
+            Function::Header => Ty::Text.optional(),
+            Function::ToNumber | Function::ParseNumber => Ty::Number.optional(),
+            Function::Range => Ty::List(Box::new(Ty::Number)),
+            Function::Get | Function::Keys | Function::Values | Function::Entries => {
+                let Ty::Map(key, value) = self
+                    .of
+                    .get(&(args.first().ok_or_else(untyped)? as *const Node))
+                    .ok_or_else(untyped)?
+                else {
+                    return Err(untyped());
+                };
+                match function {
+                    Function::Get if args.len() == 2 => value.as_ref().clone().optional(),
+                    Function::Get => *value.clone(),
+                    Function::Keys => Ty::List(key.clone()),
+                    Function::Values => Ty::List(value.clone()),
+                    _ => Ty::List(Box::new(Ty::Entry(key.clone(), value.clone()))),
+                }
+            }
+            Function::Split | Function::SplitCsv => Ty::List(Box::new(Ty::Text)),
+            Function::At | Function::Slice => {
+                // Arguments were visited above. Rewalking nested slices here grows exponentially.
+                let Ty::List(of) = self
+                    .of
+                    .get(&(args.first().ok_or_else(untyped)? as *const Node))
+                    .ok_or_else(untyped)?
+                else {
+                    return Err(untyped());
+                };
+                if function == Function::At {
+                    *of.clone()
+                } else {
+                    Ty::List(of.clone())
+                }
+            }
+        })
     }
 
     /// The type of `body` with `param` bound to `element`.

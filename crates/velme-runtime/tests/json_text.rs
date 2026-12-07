@@ -610,7 +610,12 @@ fn d_198_split_failures_are_the_same_on_both_backends() {
     );
     let many = ",".repeat(10_000);
     let (long, _) = both(&wasm, &program, &pieces, &[Value::text(&many), Value::text(",")]);
-    assert_eq!(long.expect_err("too many parts").code, Code::SizeLimitExceeded);
+    let long = long.expect_err("too many parts");
+    assert_eq!(long.code, Code::SizeLimitExceeded);
+    assert_eq!(
+        long.notes,
+        vec!["it asked for a list of more than 10000 items; at most 10000 are allowed"]
+    );
     let at_limit = ",".repeat(9_999);
     assert!(
         both(&wasm, &program, &pieces, &[Value::text(&at_limit), Value::text(",")])
