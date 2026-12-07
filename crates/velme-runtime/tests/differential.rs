@@ -14,12 +14,12 @@ use proptest::test_runner::{RngSeed, TestCaseError};
 use serde_json::{Value as Json, json};
 use velme_builtins::execution::Limits;
 use velme_builtins::limits::{MAX_FUEL, MAX_RUN_FUEL, MAX_WALL_CLOCK_MS};
-use velme_builtins::{BUILTINS_VERSION, CATALOG, Number, Value};
+use velme_builtins::{BUILTINS_VERSION, CATALOG, Number, TEXT_BLOCK_BYTES, Value};
 use velme_diagnostics::Code;
 use velme_ir::{IR_VERSION, Node, ValidIr, decode_str, encode_value, to_canonical_string};
 use velme_runtime::{Backend, Wasm, eval_leaf};
 use velme_sema::hir::{GoalId, Program};
-use velme_test_support::differential::{Outcome, differential};
+use velme_test_support::differential::{Outcome, compare, differential};
 use velme_test_support::generate::{check, generate, generate_for_wasm};
 use velme_test_support::ir_json::{binary, builtin, input};
 use velme_test_support::{goal_id, program, read, repo, valid_ir};
@@ -150,9 +150,35 @@ proptest::proptest! {
 }
 
 #[test]
-fn regression_text_csv_generator_declines_on_wasm_seed_118() {
+fn regression_text_csv_generator_seed_118_has_backend_parity() {
     let generated = generate_for_wasm(&mut Unstructured::new(&entropy(118, 1024)));
     check(&WASM, &generated).expect("seed 118 parity");
+}
+
+#[test]
+fn d_234_terminal_scan_bound_and_legacy_split_memory_precedence() {
+    let (program, goal, ir) = leaf(
+        &[("s", "Text"), ("p", "Text")],
+        "Number",
+        builtin("length", &[builtin("split", &[input("s"), input("p")])]),
+    );
+    let pattern = "a".repeat(4096);
+    for (text, separator, remaining, code) in [
+        (pattern.repeat(10_000), pattern, 640_000, Code::SizeLimitExceeded),
+        ("a".repeat(4096), ",".into(), 0, Code::MemoryLimitExceeded),
+    ] {
+        if remaining != 0 {
+            assert_eq!((text.len() as u64).div_ceil(TEXT_BLOCK_BYTES), remaining);
+        }
+        let limits = Limits {
+            fuel: remaining + 4,
+            memory: 0,
+        };
+        let inputs = [Value::text(&text), Value::text(&separator)];
+        let (result, spent) = compare(&WASM, &program, goal, &ir, &inputs, limits).expect("terminal scan parity");
+        assert_eq!(result.expect_err("terminal split").code, code);
+        assert_eq!((spent.fuel, spent.memory), (4, 0));
+    }
 }
 
 /// A longer run of the same, for a gate or a change to either backend: `cargo test --release -p velme-runtime --test
@@ -367,27 +393,31 @@ fn p4p_generated_fetch_preserves_prelude_field_order() {
     let p = program("goal G() -> Number:\n    effects fetch\n    plan: \"Exercise generated fetch.\"\n");
     let goal = goal_id(&p, "G");
     let (types, domains) = velme_ir::goal_tables(&p, goal).expect("tables");
-    for (seed, field) in [(1, "status"), (8, "body"), (33, "headers")] {
-        let generated = generate_for_wasm(&mut Unstructured::new(&entropy(seed, 1024))).leaf();
-        let fields: Vec<_> = generated.ir.goal().types["HttpResponse"]
-            .fields
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect();
-        assert_eq!(fields, ["status", "headers", "body"]);
-        let projection = generated
-            .ir
-            .goal()
-            .body
-            .preorder()
-            .into_iter()
-            .find(|node| {
-                matches!(node, Node::FieldGet { of, field: name }
-                if name == field && matches!(&**of, Node::Effect { op, args }
-                    if op == "fetch" && serde_json::to_string(args).expect("args").contains("case:0")))
+    for field in ["status", "body", "headers"] {
+        // Builtin additions change the entropy routing; find each projection in a bounded corpus instead of
+        // relying on three old seeds. Every required field must still be observed and executed below.
+        let projection = (0..512)
+            .find_map(|seed| {
+                let generated = generate_for_wasm(&mut Unstructured::new(&entropy(seed, 1024))).leaf();
+                let projection = generated.ir.goal().body.preorder().into_iter().find(|node| {
+                    matches!(node, Node::FieldGet { of, field: name }
+                    if name == field && matches!(&**of, Node::Effect { op, args }
+                        if op == "fetch" && serde_json::to_string(args).expect("args").contains("case:0")))
+                })?;
+                let fields: Vec<_> = generated
+                    .ir
+                    .goal()
+                    .types
+                    .get("HttpResponse")
+                    .expect("fetch response")
+                    .fields
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                assert_eq!(fields, ["status", "headers", "body"]);
+                Some(serde_json::to_value(projection).expect("projection"))
             })
             .expect("the generator must emit a successful fetch and project this field");
-        let projection = serde_json::to_value(projection).expect("projection");
         let value = if field == "status" {
             projection
         } else {

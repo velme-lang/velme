@@ -263,7 +263,9 @@ impl<'p> GoalChecks<'p> {
                     | Error::EffectLimitExceeded { .. }
                     | Error::EffectOutOfScope(_)
                     | Error::RunStopped
-                    | Error::Builtin(velme_builtins::Error::ListTooLong { .. }) => {
+                    | Error::Builtin(
+                        velme_builtins::Error::ListTooLong { .. } | velme_builtins::Error::ListCountCapped,
+                    ) => {
                         return Err(failure.diagnostic(&self.goal.name, check.span));
                     }
                     Error::Builtin(

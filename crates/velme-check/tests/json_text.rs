@@ -107,6 +107,29 @@ fn ac_blt_27_split_and_to_number_run_in_a_check() {
 }
 
 #[test]
+fn d_233_capped_split_stops_the_checks_with_its_budget_diagnostic() {
+    let program = program(SOURCE);
+    let goal = goal_id(&program, "Pieces");
+    let raw = ",".repeat(usize::try_from(velme_builtins::limits::MAX_LIST_SIZE).expect("cap fits"));
+    let invocation = Invocation {
+        inputs: vec![Value::text(&raw)],
+        bindings: Vec::new(),
+        result: Value::list(Vec::new()),
+        fuel: 0,
+        memory: 0,
+    };
+    let diag = GoalChecks::new(&program, goal, SOURCE)
+        .expect("checks lower")
+        .run(&invocation)
+        .expect_err("size failure stops the checks");
+    assert_eq!(diag.code, Code::SizeLimitExceeded);
+    assert_eq!(
+        diag.notes,
+        vec!["it asked for a list of more than 10000 items; at most 10000 are allowed"]
+    );
+}
+
+#[test]
 fn ac_blt_28_header_runs_in_a_check() {
     let response = r#"{"status": 200, "headers": [{"name": "content-type", "value": "text/plain"}], "body": ""}"#;
     let checked = run("Pick", &[response], r#""text/plain""#);

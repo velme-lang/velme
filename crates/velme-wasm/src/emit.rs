@@ -23,6 +23,7 @@ use crate::{Literals, codec};
 
 mod json;
 mod maps;
+mod text;
 
 /// The parameter of `velme_run`: the address of the inputs, each in its slot, in declared order.
 const INPUTS: u32 = 0;
@@ -838,6 +839,7 @@ impl<'ir> Emitter<'ir> {
                 self.expr(right)?;
                 match op {
                     // The common case inline, the import otherwise (D-126).
+                    BinaryOperator::Add if self.ty(left)? == Ty::Text => self.call(Rt::Concat),
                     BinaryOperator::Add => self.call(Rt::NumAdd),
                     BinaryOperator::Sub => self.call(Rt::NumSub),
                     BinaryOperator::Mul => self.import(Import::NumMul),
@@ -1387,6 +1389,9 @@ impl<'ir> Emitter<'ir> {
             .is_some_and(|ty| matches!(ty, Ty::Map(..)))
         {
             return self.map_reader(function, args);
+        }
+        if self.text_csv(function, args)? {
+            return Ok(());
         }
         if function == Function::Contains {
             return self.contains(args);

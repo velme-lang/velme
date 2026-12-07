@@ -194,12 +194,16 @@ pub struct Run {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WasmtimeFuel {
-    /// [`backstop_fuel`] of the run's `max_fuel` and memory limit; 0 if the run never reached the module.
+    /// Initial [`backstop_fuel`] plus actual allowances; 0 if the run never reached the module.
     pub given: u64,
     /// What the module used of it.
     pub used: u64,
     /// The terminal map-work allowance included in `given` (D-222), or zero.
     pub map_allowance: u64,
+    /// The terminal pre-size scan allowance included in `given` (D-234), or zero.
+    pub scan_allowance: u64,
+    /// Full engine-fuel bound of unpaid terminal sizing work, separate from actual grants (D-234).
+    pub terminal_scan_work: u64,
 }
 
 impl WasmtimeFuel {
@@ -241,9 +245,19 @@ struct Host {
     started: bool,
     /// The one terminal map-work grant, included in the engine fuel given (D-222).
     map_allowance: u64,
+    /// The one terminal pre-size scan grant (D-234).
+    scan_allowance: u64,
+    /// The last sizing request, until its byte work is covered by spent Velme fuel (D-234).
+    scan_work: Option<ScanWork>,
     /// The calls of each import, by [`Import::index`] (D-126).
     #[cfg(test)]
     imports: [u32; Import::ALL.len()],
+}
+
+struct ScanWork {
+    cost: u64,
+    remaining: u64,
+    bound: u64,
 }
 
 /// The resource limiter of one invocation: one instance with one memory, which may grow to `memory` bytes, and no
@@ -290,10 +304,50 @@ fn kept<T>(result: Result<T, velme_builtins::Error>) -> wasmtime::Result<T> {
     result.map_err(|error| wasmtime::Error::new(ImportFailure(error)))
 }
 
+/// One terminal grant for a text scan before its output charge and size check (D-234).
+fn scan_work(caller: &mut Caller<'_, Host>, bytes: i32) -> wasmtime::Result<()> {
+    let invalid = || wasmtime::Error::new(ImportFailure(velme_builtins::Error::Internal));
+    if caller.data().map_allowance != 0 || caller.data().scan_allowance != 0 || bytes < 0 {
+        return Err(invalid());
+    }
+    let memory = caller
+        .get_export(abi::MEMORY)
+        .and_then(Extern::into_memory)
+        .ok_or_else(invalid)?;
+    let bytes = bytes as u64;
+    if bytes > memory.data_size(&*caller) as u64 {
+        return Err(invalid());
+    }
+    let global = caller
+        .get_export(abi::FUEL_LEFT)
+        .and_then(Extern::into_global)
+        .ok_or_else(invalid)?;
+    let remaining = global.get(&mut *caller).i64().ok_or_else(invalid)?.cast_unsigned();
+    if remaining > caller.data().limits.fuel {
+        return Err(invalid());
+    }
+    let cost = bytes.div_ceil(TEXT_BLOCK_BYTES);
+    let bound = FUEL_FACTOR.checked_mul(cost).ok_or_else(invalid)?;
+    if cost > remaining {
+        let allowance = FUEL_FACTOR.checked_mul(cost - remaining).ok_or_else(invalid)?;
+        let total = backstop_fuel(caller.data().limits.fuel, caller.data().guard.memory as u64);
+        total.checked_add(allowance).ok_or_else(invalid)?;
+        let current = caller.get_fuel()?.checked_add(allowance).ok_or_else(invalid)?;
+        caller.set_fuel(current)?;
+        caller.data_mut().scan_allowance = allowance;
+    }
+    caller.data_mut().scan_work = Some(ScanWork { cost, remaining, bound });
+    Ok(())
+}
+
 /// One terminal grant for map comparisons that cannot be paid after their size and memory checks (D-222).
 fn map_work(caller: &mut Caller<'_, Host>, n: i32, weights: i64) -> wasmtime::Result<()> {
     let invalid = || wasmtime::Error::new(ImportFailure(velme_builtins::Error::Internal));
-    if caller.data().map_allowance != 0 || !(0..=MAX_LIST_SIZE as i32).contains(&n) || weights < 0 {
+    if caller.data().map_allowance != 0
+        || caller.data().scan_allowance != 0
+        || !(0..=MAX_LIST_SIZE as i32).contains(&n)
+        || weights < 0
+    {
         return Err(invalid());
     }
     let n = n as u64;
@@ -651,6 +705,14 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<Host>> {
                 move |mut caller: Caller<'_, Host>, n: i32, weights: i64| {
                     called(&mut caller, import);
                     map_work(&mut caller, n, weights)
+                },
+            ),
+            Import::ScanWork => linker.func_wrap(
+                abi::IMPORT_MODULE,
+                import.name(),
+                move |mut caller: Caller<'_, Host>, bytes: i32| {
+                    called(&mut caller, import);
+                    scan_work(&mut caller, bytes)
                 },
             ),
             Import::RangeLen => linker.func_wrap(module, name, move |mut caller: Caller<'_, Host>, a: i64, b: i64| {
@@ -1217,6 +1279,8 @@ impl Program {
             interrupt: interrupt.clone(),
             started: false,
             map_allowance: 0,
+            scan_allowance: 0,
+            scan_work: None,
             #[cfg(test)]
             imports: [0; Import::ALL.len()],
         };
@@ -1281,7 +1345,8 @@ impl Program {
             run.imports = store.data().imports;
         }
         run.wasmtime_fuel.map_allowance = store.data().map_allowance;
-        run.wasmtime_fuel.given += run.wasmtime_fuel.map_allowance;
+        run.wasmtime_fuel.scan_allowance = store.data().scan_allowance;
+        run.wasmtime_fuel.given += run.wasmtime_fuel.map_allowance + run.wasmtime_fuel.scan_allowance;
         run.wasmtime_fuel.used = run.wasmtime_fuel.given.saturating_sub(store.get_fuel().unwrap_or(0));
         let left = |global: &Global, store: &mut Store<Host>| global.get(store).i64().map(i64::cast_unsigned);
         let fuel_left = left(&exports.fuel_left, &mut store);
@@ -1309,7 +1374,8 @@ impl Program {
                 if reason == Reason::None.code()
                     && depth_left == depth
                     && store.data().staged.is_none()
-                    && store.data().map_allowance == 0 =>
+                    && store.data().map_allowance == 0
+                    && store.data().scan_allowance == 0 =>
             {
                 let items = sizeless.saturating_add(run.spent.fuel);
                 let mut reader = Reader::new(memory, &self.signature.types, bytes, items);
@@ -1333,6 +1399,12 @@ impl Program {
                     run.backstop = backstop;
                 }
             }
+        }
+        if run.result.is_err()
+            && let Some(scan) = &store.data().scan_work
+            && scan.remaining.saturating_sub(fuel_left) < scan.cost
+        {
+            run.wasmtime_fuel.terminal_scan_work = scan.bound;
         }
         run
     }
@@ -1399,15 +1471,45 @@ fn classify(
             )),
             // `split`'s own failure, worded as the interpreter's (D-198).
             Reason::EmptySeparator => Some((Error::Builtin(velme_builtins::Error::empty_separator()), None)),
-            // The item count the module wrote before it trapped, which must be past the limit (D-198).
+            // D-233 distinguishes capped text scans from exact counts of other list producers.
             Reason::ListTooLong => {
-                let length = marshalled_count(memory).filter(|n| *n > MAX_LIST_SIZE)?;
-                Some((
-                    Error::Builtin(velme_builtins::Error::ListTooLong {
+                let (length, capped) = marshalled_count(memory)?;
+                if length <= MAX_LIST_SIZE {
+                    return None;
+                }
+                let error = match capped {
+                    0 => velme_builtins::Error::ListTooLong {
                         length: Number::from(length),
-                    }),
-                    None,
-                ))
+                    },
+                    1 if length == MAX_LIST_SIZE + 1 => velme_builtins::Error::ListCountCapped,
+                    _ => return None,
+                };
+                Some((Error::Builtin(error), None))
+            }
+            Reason::EmptyReplacement
+            | Reason::FractionalIndex
+            | Reason::IndexOutOfRange
+            | Reason::FractionalBound
+            | Reason::InvalidPlaces => {
+                let word = |index: usize| -> Option<u64> {
+                    let top = u32::from_le_bytes(*memory.get(BASE_TOP as usize..)?.first_chunk::<4>()?) as usize;
+                    let at = top.checked_add(FRAME_MARSHAL as usize)?.checked_add(index * 8)?;
+                    Some(u64::from_le_bytes(*memory.get(at..)?.first_chunk::<8>()?))
+                };
+                let number = |i| Number::from_bits(word(i)?, word(i + 1)?).ok();
+                let op = match Reason::from_code(reason)? {
+                    Reason::EmptyReplacement => "replace an empty text".to_owned(),
+                    Reason::FractionalIndex => "a list index must be a whole number".to_owned(),
+                    Reason::IndexOutOfRange => format!(
+                        "list index {} is out of range for a list of {} items",
+                        number(0)?,
+                        word(2)?
+                    ),
+                    Reason::FractionalBound => "slice a list with a bound that is not a whole number".to_owned(),
+                    Reason::InvalidPlaces => format!("round {} to {} places", number(0)?, number(2)?),
+                    _ => return None,
+                };
+                Some((Error::Builtin(velme_builtins::Error::Arithmetic { op }), None))
             }
             Reason::None | Reason::OutOfFuel | Reason::OutOfMemory | Reason::Internal | Reason::TooDeep => None,
         },
@@ -1416,12 +1518,15 @@ fn classify(
 }
 
 /// The `i64` in the marshalling bytes of the top frame, the base frame's when none is open: where a module leaves
-/// the item count of a list past `max_list_size` before it traps with reason 8 (D-198).
-fn marshalled_count(memory: &[u8]) -> Option<u64> {
+/// the item count of a list past `max_list_size`, then 1 for a capped count or 0 for an exact one, before reason 8
+/// (D-198, D-233).
+fn marshalled_count(memory: &[u8]) -> Option<(u64, u64)> {
     let top = memory.get(BASE_TOP as usize..)?.first_chunk::<4>()?;
     let at = (u32::from_le_bytes(*top) as usize).checked_add(FRAME_MARSHAL as usize)?;
     // An `i64` the module wrote: a negative one is no count.
-    u64::try_from(i64::from_le_bytes(*memory.get(at..)?.first_chunk::<8>()?)).ok()
+    let count = u64::try_from(i64::from_le_bytes(*memory.get(at..)?.first_chunk::<8>()?)).ok()?;
+    let capped = u64::from_le_bytes(*memory.get(at.checked_add(8)?..)?.first_chunk::<8>()?);
+    Some((count, capped))
 }
 
 /// The index of the element each collection node was visiting when the module stopped, innermost first

@@ -21,6 +21,8 @@ pub enum Error {
         /// The length asked for.
         length: Number,
     },
+    /// `VL0606`: `split` or `split_csv` stopped counting at the first item past the cap (D-233).
+    ListCountCapped,
     /// `VL0604 MemoryLimitExceeded`: the call's result would take more memory than the invocation has left, so it
     /// stopped before allocating it (`runtime/30` R-RUN-04, §7.1, D-88).
     OutOfMemory,
@@ -46,7 +48,7 @@ impl Error {
     pub fn code(&self) -> Code {
         match self {
             Error::Arithmetic { .. } => Code::ArithmeticError,
-            Error::ListTooLong { .. } => Code::SizeLimitExceeded,
+            Error::ListTooLong { .. } | Error::ListCountCapped => Code::SizeLimitExceeded,
             Error::Internal => Code::InternalError,
             Error::OutOfFuel => Code::BudgetExceeded,
             Error::OutOfMemory => Code::MemoryLimitExceeded,
@@ -303,12 +305,14 @@ impl Function {
                 if sep.is_empty() {
                     return Err(Error::empty_separator());
                 }
-                let count = text.split(sep.as_ref()).count();
+                let count = text
+                    .match_indices(sep.as_ref())
+                    .take(usize::try_from(MAX_LIST_SIZE).unwrap_or(usize::MAX))
+                    .count()
+                    .saturating_add(1);
                 let count_u64 = n(count);
                 if count_u64 > MAX_LIST_SIZE {
-                    return Err(Error::ListTooLong {
-                        length: Number::from(count_u64),
-                    });
+                    return Err(Error::ListCountCapped);
                 }
                 let cost = 1u64
                     .saturating_add(blocks(text.len().saturating_mul(sep.len().max(1))))

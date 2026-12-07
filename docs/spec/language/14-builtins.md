@@ -92,6 +92,8 @@ grammar, `list[T]` included (R-SYNTH-52).
 without a parser. `split` cuts `text` at every occurrence of `sep`, left to right without overlap, and keeps empty
 fields: `split("a,,b", ",") == ["a", "", "b"]`, a trailing separator gives a trailing `""`, and `split("", ",") ==
 [""]`. An empty `sep` is `VL0602` ("split text by an empty separator"), and a result past `max_list_size` is `VL0606`.
+Counting stops at `max_list_size` + 1; the diagnostic reports "more than N items", with N = `max_list_size`, rather
+than an exact count, so no unpaid scan of the rest precedes the error (D-233).
 `to_number` accepts exactly `-?[0-9]+(\.[0-9]+)?`: leading zeros are allowed, and a `+`, an exponent, surrounding or
 inner whitespace, `,` and `_` are not, so `to_number(" 12")` is `nothing` (strip the text first). A value Velme can't
 hold exactly (more than 28 fractional digits, or a coefficient past 2⁹⁶) is `nothing`, as `decode_json`'s inexact
@@ -136,6 +138,8 @@ costs its whole product even on an early match, unlike list `contains`. Order pe
 `slice` charges its items at full logical size like `filter`. `at` borrows and charges no memory, like `find`; so do
 `starts_with`, `ends_with`, Text `contains`, `round` and `to_text(Text)`. None pushes a scratch frame (R-RUN-39
 unchanged); `split_csv`, `join` and `replace` build their result in place like `split`.
+For `split` and `split_csv`, counting stops at the first item past `max_list_size`, before output fuel is charged
+(D-233); a size failure never counts the remaining items.
 
 **R-BLT-23** `trim(t)` removes leading and trailing Unicode `White_Space` scalars from this fixed list, named here so
 no table version can drift between backends: U+0009–U+000D, U+0020, U+0085, U+00A0, U+1680, U+2000–U+200A, U+2028,
@@ -146,7 +150,8 @@ U+2029, U+202F, U+205F, U+3000. Python's `str.strip()` also strips U+001C–U+00
 
 **R-BLT-25** `split_csv(t)` reads `t` as one record of RFC 4180 fields separated by `,`, following Python's
 `next(csv.reader([t]))` with the default dialect where that is total, and is itself **total**: it never fails except
-`VL0606` past `max_list_size`. First **one** terminal line ending (`\r\n`, `\n` or `\r`) is removed; any other CR or
+`VL0606` past `max_list_size`: counting stops at `max_list_size` + 1 and reports "more than N items", with N =
+`max_list_size`, instead of the full count (D-233). First **one** terminal line ending (`\r\n`, `\n` or `\r`) is removed; any other CR or
 LF is an ordinary character wherever it is (Python raises "new-line character seen in unquoted field" for an unquoted
 one; Velme keeps it, D-225). Then a scanner with four states, starting in START with an empty field:
 

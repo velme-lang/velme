@@ -16,6 +16,7 @@ use crate::code::{Assembly, Func, G_FUEL, G_HEAP, G_MEMORY, G_REASON, PAGE_BYTES
 
 pub(crate) mod json;
 mod maps;
+mod text;
 
 /// A runtime function, in function-index order after the imports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +85,7 @@ pub(crate) enum Rt {
     Grow,
     /// `(bytes: i32)`: shrinks the top frame.
     Shrink,
-    /// `(count: i64)`: traps with a list past `max_list_size` (D-198).
+    /// `(count: i64, capped: i32)`: traps with a list past `max_list_size` (D-198, D-233).
     TooLong,
     /// `(ptr, len, out) -> i64`: a text escaped as JSON, measured or written.
     Escape,
@@ -102,10 +103,52 @@ pub(crate) enum Rt {
     MapSort,
     /// `(map, key, stride, text) -> position`: binary search, or -1 when absent.
     MapFind,
+    /// (text, length, pattern, length) -> first byte offset, or -1: shared constant-space Two-Way search.
+    Search,
+    /// (text, length) -> trimmed view: the fixed Text/CSV whitespace set.
+    TrimBounds,
+    /// Metered trim, charging the result before returning its immutable view.
+    Trim,
+    /// Metered ASCII lowercase copy.
+    Lower,
+    /// Metered ASCII uppercase copy.
+    Upper,
+    /// Metered non-overlapping replacement, counting before output fuel and memory.
+    Replace,
+    /// Metered byte prefix predicate.
+    StartsWith,
+    /// Metered byte suffix predicate.
+    EndsWith,
+    /// Metered Text containment through Search.
+    TextContains,
+    /// to_text(Text): entry fuel, no allocation.
+    TextIdentity,
+    /// Metered join of text slots.
+    Join,
+    /// Shared count/write CSV state machine.
+    CsvScan,
+    /// Metered CSV scanner, checking list size before output fuel and memory.
+    SplitCsv,
+    /// Exact decimal parser with the lenient Text/CSV grammar.
+    LenientNumber,
+    /// Trim and parse a Number without charging result memory.
+    ParseNumber,
+    /// Clamp an integer list bound, interpreting negatives from the back.
+    Bound,
+    /// Validate a list index and return its offset, marshalling errors before trapping.
+    Index,
+    /// Validate and clamp both slice bounds.
+    SliceBounds,
+    /// Divide a 96-bit magnitude by ten, returning quotient and remainder.
+    DivTen,
+    /// Round a Number to places with one of the seven literal modes.
+    RoundPlaces,
+    /// Round half up and pad the plain decimal rendering, metering before writing.
+    ToFixed,
 }
 
 impl Rt {
-    pub(crate) const ALL: [Rt; 41] = [
+    pub(crate) const ALL: [Rt; 62] = [
         Rt::Fail,
         Rt::Tick,
         Rt::ChargeFuel,
@@ -147,6 +190,27 @@ impl Rt {
         Rt::MapCmp,
         Rt::MapSort,
         Rt::MapFind,
+        Rt::Search,
+        Rt::TrimBounds,
+        Rt::Trim,
+        Rt::Lower,
+        Rt::Upper,
+        Rt::Replace,
+        Rt::StartsWith,
+        Rt::EndsWith,
+        Rt::TextContains,
+        Rt::TextIdentity,
+        Rt::Join,
+        Rt::CsvScan,
+        Rt::SplitCsv,
+        Rt::LenientNumber,
+        Rt::ParseNumber,
+        Rt::Bound,
+        Rt::Index,
+        Rt::SliceBounds,
+        Rt::DivTen,
+        Rt::RoundPlaces,
+        Rt::ToFixed,
     ];
 
     /// Its function index.
@@ -193,7 +257,7 @@ impl Rt {
             Rt::Space => json::space(),
             Rt::Word => json::word(),
             Rt::JsonString => json::string(),
-            Rt::JsonNumber => json::number(),
+            Rt::JsonNumber => json::number(false),
             Rt::Skip => json::skip(),
             Rt::Extent => json::extent(),
             Rt::Grow => json::grow(),
@@ -203,6 +267,27 @@ impl Rt {
             Rt::Split => json::split(),
             Rt::Reverse => json::reverse(),
             Rt::Alloc => alloc(),
+            Rt::Search => json::search(),
+            Rt::TrimBounds => text::trim_bounds(),
+            Rt::Trim => text::transform(0),
+            Rt::Lower => text::transform(1),
+            Rt::Upper => text::transform(2),
+            Rt::Replace => text::replace(),
+            Rt::StartsWith => text::predicate(0),
+            Rt::EndsWith => text::predicate(1),
+            Rt::TextContains => text::predicate(2),
+            Rt::TextIdentity => text::identity(),
+            Rt::Join => text::join(),
+            Rt::CsvScan => text::csv_scan(),
+            Rt::SplitCsv => text::split_csv(),
+            Rt::LenientNumber => json::number(true),
+            Rt::ParseNumber => text::parse_number(),
+            Rt::Bound => text::bound(),
+            Rt::Index => text::index(),
+            Rt::SliceBounds => text::slice_bounds(),
+            Rt::DivTen => text::div_ten(),
+            Rt::RoundPlaces => text::round_places(),
+            Rt::ToFixed => text::to_fixed(),
         }
     }
 }
@@ -514,13 +599,13 @@ fn blocks() -> Func {
 }
 
 /// Opens `block { loop {` and leaves when `i >= n`: inside, `br 0` is the next turn and `br 1` the way out.
-fn open_loop(f: &mut Func, i: u32, n: u32) {
+pub(super) fn open_loop(f: &mut Func, i: u32, n: u32) {
     f.ops([I::Block(Empty), I::Loop(Empty)]);
     f.ops([I::LocalGet(i), I::LocalGet(n), I::I32GeU, I::BrIf(1)]);
 }
 
 /// Adds 1 to `i` and closes what [`open_loop`] opened.
-fn close_loop(f: &mut Func, i: u32) {
+pub(super) fn close_loop(f: &mut Func, i: u32) {
     f.ops([I::LocalGet(i), I::I32Const(1), I::I32Add, I::LocalSet(i)]);
     f.ops([I::Br(0), I::End, I::End]);
 }

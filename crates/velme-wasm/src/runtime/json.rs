@@ -1,5 +1,5 @@
 //! The runtime functions that read and write JSON text and split text (`runtime/31` R-SBX-08, D-184, D-197, D-198):
-//! emitted code, never imports. Each mirrors the interpreter's code in `velme-interp`'s `eval/decode.rs` or
+//! emitted code with internal scan metering only. Each mirrors `velme-interp`'s `eval/decode.rs` or
 //! `velme-builtins`' `Function::call`, byte for byte, and charges what it does in the same order.
 
 use velme_builtins::memory::HEADER_BYTES;
@@ -7,7 +7,9 @@ use wasm_encoder::BlockType::{self, Empty};
 use wasm_encoder::{Instruction as I, ValType};
 
 use super::{COPY, I32, I64, Rt, size, trap};
-use crate::abi::{BASE_FRAME_BYTES, BASE_OPEN, BASE_TOP, FRAME_MARSHAL, LIST_ITEMS, LIST_PREFIX, Reason, STACK_BYTES};
+use crate::abi::{
+    BASE_FRAME_BYTES, BASE_OPEN, BASE_TOP, FRAME_MARSHAL, Import, LIST_ITEMS, LIST_PREFIX, Reason, STACK_BYTES,
+};
 use crate::code::{Func, mem};
 
 const ONE_I32: BlockType = BlockType::Result(ValType::I32);
@@ -545,7 +547,7 @@ pub(super) fn string() -> Func {
 /// `Reader::number` and `Number::parse` together: `(p, end) -> (p, status, lo, hi)`. `status` is 0 if no JSON
 /// number starts at `p` (RFC 8259 §6: no leading zeros, digits on both sides of `.`), 2 if it is one that no
 /// `Number` holds exactly, and 1 with the number's canonical slot (D-113) otherwise; `-0` is `0`.
-pub(super) fn number() -> Func {
+pub(super) fn number(lenient: bool) -> Func {
     let (p, end) = (0, 1);
     let mut f = Func::new(&[I32, I32], &[I32, I32, I64, I64]);
     let [
@@ -576,19 +578,35 @@ pub(super) fn number() -> Func {
     f.ops([I::I32Const(45), I::I32Eq, I::LocalTee(negative), I::If(Empty)]);
     add(&mut f, p, 1);
     f.ops([I::End, I::LocalGet(p), I::LocalSet(start)]);
-    peek(&mut f, p, end);
-    f.ops([I::I32Const(48), I::I32Eq, I::If(Empty)]);
-    add(&mut f, p, 1);
-    peek(&mut f, p, end);
-    f.op(I::LocalSet(c));
-    is_digit(&mut f, c);
-    f.op(I::If(Empty));
-    status(&mut f, 0);
-    f.ops([I::End, I::Else]);
-    digits(&mut f, p, end, c);
-    f.ops([I::LocalGet(p), I::LocalGet(start), I::I32Eq, I::If(Empty)]);
-    status(&mut f, 0);
-    f.ops([I::End, I::End]);
+    if lenient {
+        peek(&mut f, p, end);
+        f.ops([
+            I::I32Const(43),
+            I::I32Eq,
+            I::LocalGet(negative),
+            I::I32Eqz,
+            I::I32And,
+            I::If(Empty),
+        ]);
+        add(&mut f, p, 1);
+        f.op(I::End);
+        f.ops([I::LocalGet(p), I::LocalSet(start)]);
+        digits(&mut f, p, end, c);
+    } else {
+        peek(&mut f, p, end);
+        f.ops([I::I32Const(48), I::I32Eq, I::If(Empty)]);
+        add(&mut f, p, 1);
+        peek(&mut f, p, end);
+        f.op(I::LocalSet(c));
+        is_digit(&mut f, c);
+        f.op(I::If(Empty));
+        status(&mut f, 0);
+        f.ops([I::End, I::Else]);
+        digits(&mut f, p, end, c);
+        f.ops([I::LocalGet(p), I::LocalGet(start), I::I32Eq, I::If(Empty)]);
+        status(&mut f, 0);
+        f.ops([I::End, I::End]);
+    }
     f.ops([
         I::LocalGet(p),
         I::LocalTee(int_end),
@@ -600,15 +618,27 @@ pub(super) fn number() -> Func {
     add(&mut f, p, 1);
     f.ops([I::LocalGet(p), I::LocalSet(frac_start)]);
     digits(&mut f, p, end, c);
-    f.ops([
-        I::LocalGet(p),
-        I::LocalTee(frac_end),
-        I::LocalGet(frac_start),
-        I::I32Eq,
-        I::If(Empty),
-    ]);
-    status(&mut f, 0);
-    f.ops([I::End, I::End]);
+    f.ops([I::LocalGet(p), I::LocalSet(frac_end)]);
+    if !lenient {
+        f.ops([I::LocalGet(p), I::LocalGet(frac_start), I::I32Eq, I::If(Empty)]);
+        status(&mut f, 0);
+        f.op(I::End);
+    }
+    f.op(I::End);
+    if lenient {
+        f.ops([
+            I::LocalGet(int_end),
+            I::LocalGet(start),
+            I::I32Eq,
+            I::LocalGet(frac_end),
+            I::LocalGet(frac_start),
+            I::I32Eq,
+            I::I32And,
+            I::If(Empty),
+        ]);
+        status(&mut f, 0);
+        f.op(I::End);
+    }
     f.ops([
         I::I64Const(0),
         I::LocalSet(exponent),
@@ -656,7 +686,25 @@ pub(super) fn number() -> Func {
     f.ops([I::Br(0), I::End, I::End]);
     f.ops([I::LocalGet(p), I::LocalGet(q), I::I32Eq, I::If(Empty)]);
     status(&mut f, 0);
-    f.ops([I::End, I::End]);
+    f.op(I::End);
+    if lenient {
+        f.ops([
+            I::LocalGet(p),
+            I::LocalGet(q),
+            I::I32Sub,
+            I::I32Const(4),
+            I::I32GtU,
+            I::If(Empty),
+        ]);
+        status(&mut f, 0);
+        f.op(I::End);
+    }
+    f.op(I::End);
+    if lenient {
+        f.ops([I::LocalGet(p), I::LocalGet(end), I::I32Ne, I::If(Empty)]);
+        status(&mut f, 0);
+        f.op(I::End);
+    }
     // A number by the grammar. Its significant digits run from the first non-zero digit to the last.
     f.ops([I::I32Const(-1), I::LocalSet(first), I::LocalGet(start), I::LocalSet(q)]);
     f.ops([
@@ -1317,13 +1365,21 @@ pub(super) fn shrink() -> Func {
     f
 }
 
-/// `(count: i64)`: a list of `count` items, past `max_list_size`. The count goes into the top frame's marshalling
+/// `(count: i64, capped: i32)`: a list past `max_list_size`. The count and whether counting stopped at cap + 1
+/// go into the top frame's marshalling
 /// bytes, where the host reads it to word the interpreter's `VL0606`, and the module traps with
-/// [`Reason::ListTooLong`] (D-198).
+/// [`Reason::ListTooLong`] (D-198, D-233).
 pub(super) fn too_long() -> Func {
-    let mut f = Func::new(&[I64], &[]);
+    let mut f = Func::new(&[I64, I32], &[]);
     f.ops([I::I32Const(0), I::I32Load(mem(BASE_TOP, 2)), I::LocalGet(0)]);
     f.op(I::I64Store(mem(FRAME_MARSHAL, 3)));
+    f.ops([
+        I::I32Const(0),
+        I::I32Load(mem(BASE_TOP, 2)),
+        I::LocalGet(1),
+        I::I64ExtendI32U,
+        I::I64Store(mem(FRAME_MARSHAL + 8, 3)),
+    ]);
     trap(&mut f, Reason::ListTooLong);
     f
 }
@@ -1754,25 +1810,172 @@ fn matches(
     f.ops([I::Br(0), I::End, I::End]);
 }
 
+/// Short patterns fit in one word. Comparing a window at once keeps match-heavy, capped scans inside the fixed
+/// allowance before output fuel is charged (D-233). Tail windows are read bytewise to stay inside the text.
+fn short_matches(
+    f: &mut Func,
+    (tp, tl, sp, sl): (u32, u32, u32, u32),
+    (j, last): (u32, u32),
+    matched: &dyn Fn(&mut Func),
+) {
+    let [i, p] = [(); 2].map(|()| f.local(I32));
+    let [needle, window, mask] = [(); 3].map(|()| f.local(I64));
+    let word = |f: &mut Func, ptr: u32, dst: u32| {
+        f.ops([
+            I::I64Const(0),
+            I::LocalSet(dst),
+            I::I32Const(0),
+            I::LocalSet(i),
+            I::Block(Empty),
+            I::Loop(Empty),
+            I::LocalGet(i),
+            I::LocalGet(sl),
+            I::I32GeU,
+            I::BrIf(1),
+            I::LocalGet(dst),
+            I::LocalGet(ptr),
+            I::LocalGet(i),
+            I::I32Add,
+            I::I64Load8U(mem(0, 0)),
+            I::LocalGet(i),
+            I::I64ExtendI32U,
+            I::I64Const(8),
+            I::I64Mul,
+            I::I64Shl,
+            I::I64Or,
+            I::LocalSet(dst),
+        ]);
+        add(f, i, 1);
+        f.ops([I::Br(0), I::End, I::End]);
+    };
+    f.ops([
+        I::I64Const(-1),
+        I::I64Const(8),
+        I::LocalGet(sl),
+        I::I64ExtendI32U,
+        I::I64Sub,
+        I::I64Const(8),
+        I::I64Mul,
+        I::I64ShrU,
+        I::LocalSet(mask),
+    ]);
+    word(f, sp, needle);
+    f.ops([
+        I::I32Const(0),
+        I::LocalSet(j),
+        I::I32Const(0),
+        I::LocalSet(last),
+        I::Block(Empty),
+        I::Loop(Empty),
+        I::LocalGet(j),
+        I::LocalGet(sl),
+        I::I32Add,
+        I::LocalGet(tl),
+        I::I32GtU,
+        I::BrIf(1),
+        I::LocalGet(tp),
+        I::LocalGet(j),
+        I::I32Add,
+        I::LocalSet(p),
+        I::LocalGet(j),
+        I::I32Const(8),
+        I::I32Add,
+        I::LocalGet(tl),
+        I::I32LeU,
+        I::If(Empty),
+        I::LocalGet(p),
+        I::I64Load(mem(0, 0)),
+        I::LocalGet(mask),
+        I::I64And,
+        I::LocalSet(window),
+        I::Else,
+    ]);
+    word(f, p, window);
+    f.ops([I::End, I::LocalGet(window), I::LocalGet(needle), I::I64Eq, I::If(Empty)]);
+    matched(f);
+    f.ops([
+        I::LocalGet(j),
+        I::LocalGet(sl),
+        I::I32Add,
+        I::LocalTee(j),
+        I::LocalSet(last),
+        I::Else,
+    ]);
+    add(f, j, 1);
+    f.ops([I::End, I::Br(0), I::End, I::End]);
+}
+
+/// Preprocess a nonempty pattern once for the whole pass, including when it matches at every position. This avoids
+/// repeating preprocessing in split's count pass before output fuel is charged (D-198).
+pub(super) fn search_matches(
+    f: &mut Func,
+    (tp, tl, sp, sl): (u32, u32, u32, u32),
+    (j, last): (u32, u32),
+    matched: &dyn Fn(&mut Func),
+) {
+    let [ell, per, periodic, i, memory, first] = [(); 6].map(|()| f.local(I32));
+    let scratch = [(); 6].map(|()| f.local(I32));
+    let factors = (ell, per, periodic);
+    f.ops([
+        I::LocalGet(sl),
+        I::I32Const(8),
+        I::I32LeU,
+        I::LocalGet(sl),
+        I::LocalGet(tl),
+        I::I32LeU,
+        I::I32And,
+        I::If(Empty),
+    ]);
+    short_matches(f, (tp, tl, sp, sl), (j, last), matched);
+    f.op(I::Else);
+    // A pattern longer than the text never matches, and isn't read.
+    f.ops([I::LocalGet(sl), I::LocalGet(tl), I::I32LeU, I::If(Empty)]);
+    factorize(f, (sp, sl), factors, scratch);
+    f.op(I::End);
+    matches(f, (tp, tl, sp, sl), factors, (j, i, memory, last, first), matched);
+    f.op(I::End);
+}
+
+/// Shared constant-space Two-Way search: first match offset, or -1. Empty patterns match at zero.
+pub(super) fn search() -> Func {
+    let mut f = Func::new(&[I32, I32, I32, I32], &[I32]);
+    f.ops([
+        I::LocalGet(3),
+        I::I32Eqz,
+        I::If(Empty),
+        I::I32Const(0),
+        I::Return,
+        I::End,
+    ]);
+    f.ops([
+        I::LocalGet(3),
+        I::LocalGet(1),
+        I::I32GtU,
+        I::If(Empty),
+        I::I32Const(-1),
+        I::Return,
+        I::End,
+    ]);
+    let [j, last] = [(); 2].map(|()| f.local(I32));
+    search_matches(&mut f, (0, 1, 2, 3), (j, last), &|f| {
+        f.ops([I::LocalGet(j), I::Return]);
+    });
+    f.op(I::I32Const(-1));
+    f
+}
+
 /// `Function::Split`: `(tp, tl, sp, sl) -> (ptr, len)`, the node's unit already charged. An empty separator traps
 /// with [`Reason::EmptySeparator`]; then the parts are counted and a count past `max_list_size` is
-/// [`Reason::ListTooLong`] (D-198); then the list's size and the rest of the fuel, `⌈tl·sl/64⌉ + count`, are
+/// [`Reason::ListTooLong`], stopping at cap + 1 (D-233); then the list's size and the rest of the fuel, `⌈tl·sl/64⌉ + count`, are
 /// afforded together (D-88), and the list made. Its texts are the parts where they are in the text, so they take no
 /// more memory than they are charged (R-SBX-19).
 pub(super) fn split() -> Func {
     let (tp, tl, sp, sl) = (0, 1, 2, 3);
     let mut f = Func::new(&[I32, I32, I32, I32], &[I32, I32]);
-    let [i, last, j, memory, count, list] = [(); 6].map(|()| f.local(I32));
-    let [ell, per, periodic, first] = [(); 4].map(|()| f.local(I32));
-    let scratch = [(); 6].map(|()| f.local(I32));
-    let factors = (ell, per, periodic);
+    let [last, j, count, list] = [(); 4].map(|()| f.local(I32));
     let bytes = f.local(I64);
     f.ops([I::LocalGet(sl), I::I32Eqz, I::If(Empty)]);
     trap(&mut f, Reason::EmptySeparator);
-    f.op(I::End);
-    // A separator longer than the text never matches, and isn't read.
-    f.ops([I::LocalGet(sl), I::LocalGet(tl), I::I32LeU, I::If(Empty)]);
-    factorize(&mut f, (sp, sl), factors, scratch);
     f.op(I::End);
     let part_bytes = |f: &mut Func, end: &[I<'static>]| {
         f.op(I::LocalGet(bytes));
@@ -1794,23 +1997,23 @@ pub(super) fn split() -> Func {
         size(HEADER_BYTES),
         I::LocalSet(bytes),
     ]);
-    matches(&mut f, (tp, tl, sp, sl), factors, (j, i, memory, last, first), &|f| {
+    f.ops([I::LocalGet(tl), I::Call(Import::ScanWork.index())]);
+    search_matches(&mut f, (tp, tl, sp, sl), (j, last), &|f| {
         part_bytes(f, &[I::LocalGet(j)]);
         add(f, count, 1);
+        f.ops([
+            I::LocalGet(count),
+            I::I32Const(LIST_ITEMS.cast_signed()),
+            I::I32GtU,
+            I::If(Empty),
+            I::LocalGet(count),
+            I::I64ExtendI32U,
+            I::I32Const(1),
+            I::Call(Rt::TooLong.index()),
+            I::End,
+        ]);
     });
     part_bytes(&mut f, &[I::LocalGet(tl)]);
-    f.ops([
-        I::LocalGet(count),
-        I::I32Const(LIST_ITEMS.cast_signed()),
-        I::I32GtU,
-        I::If(Empty),
-    ]);
-    f.ops([
-        I::LocalGet(count),
-        I::I64ExtendI32U,
-        I::Call(Rt::TooLong.index()),
-        I::End,
-    ]);
     f.ops([
         I::LocalGet(bytes),
         I::LocalGet(tl),
@@ -1865,9 +2068,7 @@ pub(super) fn split() -> Func {
         add(f, count, 1);
     };
     f.ops([I::I32Const(0), I::LocalSet(count)]);
-    matches(&mut f, (tp, tl, sp, sl), factors, (j, i, memory, last, first), &|f| {
-        store(f, &[I::LocalGet(j)])
-    });
+    search_matches(&mut f, (tp, tl, sp, sl), (j, last), &|f| store(f, &[I::LocalGet(j)]));
     store(&mut f, &[I::LocalGet(tl)]);
     f.ops([I::LocalGet(list), I::LocalGet(count)]);
     f

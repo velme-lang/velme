@@ -65,7 +65,7 @@ fn assert_module(name: &str, ir: &ValidIr) -> Vec<u8> {
     let whitelist: Vec<String> = Import::ALL
         .iter()
         .filter(|i| {
-            (!i.name().starts_with("effect_") && **i != Import::MapWork)
+            (!i.name().starts_with("effect_") && !matches!(i, Import::MapWork | Import::ScanWork))
                 || imports.contains(&format!("{}.{}", abi::IMPORT_MODULE, i.name()))
         })
         .map(|i| format!("{}.{}", abi::IMPORT_MODULE, i.name()))
@@ -1001,16 +1001,38 @@ fn a_module_says_what_its_data_segment_takes() {
 }
 
 #[test]
+fn t_15_scan_work_is_only_imported_by_text_sizing_calls() {
+    use crate::sandbox_tests::goal_ir;
+
+    for (name, output, args, scans) in [
+        ("split", "List<Text>", vec![input("s"), input("p")], true),
+        ("split_csv", "List<Text>", vec![input("s")], true),
+        ("contains", "Boolean", vec![input("s"), input("p")], false),
+        ("trim", "Text", vec![input("s")], false),
+    ] {
+        let body = builtin(name, &args.iter().map(String::as_str).collect::<Vec<_>>());
+        let ir = goal_ir(&format!("s: Text, p: Text -> {output}"), &body);
+        let module = emit(&ir).expect("emits");
+        validate(module.bytes()).expect("valid import signatures");
+        assert_eq!(
+            interface(module.bytes()).0.contains(&"velme.scan_work".to_owned()),
+            scans,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn reasons_and_imports_keep_their_numbers() {
     // The host reads a reason by its code and links an import by its index's name (R-SBX-11, `runtime/31` §5).
     // 5 is an `apply` past `max_recursion_depth` and 6 a full scratch stack (D-184); 7 `split` by an empty separator
     // and 8 a list past `max_list_size` (D-198).
     let codes: Vec<i32> = Reason::ALL.iter().map(|reason| reason.code()).collect();
-    assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(codes, (0..=13).collect::<Vec<_>>());
     for reason in Reason::ALL {
         assert_eq!(Reason::from_code(reason.code()), Some(reason));
     }
-    for unknown in [-1, 9, i32::MAX] {
+    for unknown in [-1, 14, i32::MAX] {
         assert_eq!(Reason::from_code(unknown), None);
     }
     for (index, import) in Import::ALL.into_iter().enumerate() {
@@ -1085,7 +1107,7 @@ fn ac_blt_16_to_19_pow_backend_parity() {
 }
 
 #[test]
-fn text_addition_is_declined_until_the_wasm_backend_supports_it() {
+fn text_addition_emits() {
     let source = "language: velme/0.3\ngoal Join(a: Text, b: Text) -> Text:\n    plan: \"Join texts.\"\n";
     let program = program(source);
     let document = format!(
@@ -1095,17 +1117,17 @@ fn text_addition_is_declined_until_the_wasm_backend_supports_it() {
         binary("add", &input("a"), &input("b"))
     );
     let ir = valid_ir(&program, &document);
-    assert_eq!(emit(&ir), Err(EmitError::Declined("Text addition")));
+    assert_module("Text addition", &ir);
 }
 
 #[test]
-fn text_csv_goldens_are_declined_until_wasm_supports_them() {
+fn text_csv_goldens_emit() {
     let program = program(&read(&repo("tests/golden/ir/goals.velme")));
     for name in [
         "blt_37", "blt_38", "blt_39", "blt_40", "blt_41", "blt_42", "blt_43", "blt_44", "blt_45", "ir_34", "ir_35",
         "ir_36", "ir_37", "run_53", "run_54",
     ] {
         let ir = valid_ir(&program, &read(&repo(&format!("tests/golden/ir/text_csv/{name}.json"))));
-        assert!(matches!(emit(&ir), Err(EmitError::Declined(_))), "{name}");
+        assert_module(name, &ir);
     }
 }

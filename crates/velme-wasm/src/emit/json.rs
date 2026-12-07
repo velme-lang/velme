@@ -357,7 +357,7 @@ impl<'ir> Emitter<'ir> {
         self.step(count);
         self.f
             .ops([I::LocalGet(count), int(LIST_ITEMS), I::I32GtU, I::If(Empty)]);
-        self.f.ops([I::LocalGet(count), I::I64ExtendI32U]);
+        self.f.ops([I::LocalGet(count), I::I64ExtendI32U, I::I32Const(0)]);
         self.call(Rt::TooLong);
         self.f.ops([I::End, I::I32Const(ITEM_BYTES)]);
         self.call(Rt::Grow);

@@ -587,8 +587,8 @@ fn ac_sec_01_only_the_whitelist_is_linked() {
     ));
     assert_eq!(
         Import::ALL.len(),
-        23,
-        "fifteen scalar, seven effect, and one internal metering import"
+        24,
+        "fifteen scalar, seven effect, and two internal metering imports"
     );
 }
 
@@ -1120,9 +1120,9 @@ fn r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607() {
             }),
         ),
         (
-            "a reason outside 0..8",
+            "a reason outside 0..13",
             hostile(|f| {
-                claim(f, 9, 0);
+                claim(f, 14, 0);
                 f.op(I::Unreachable);
             }),
         ),
@@ -1312,7 +1312,7 @@ fn r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607() {
 
 /// AC-SBX-11: the host sets `velme_depth_left` to `max_recursion_depth` before `velme_run`; a trap with reason 5, an
 /// `apply` that found no frame left and so left the global at 0, is the interpreter's `VL0610`, as reason 6 is; a
-/// reason 5 with frames left, or a reason outside 0..8, is `VL0607` (R-SBX-03, R-SBX-11).
+/// reason 5 with frames left, or a reason outside 0..13, is `VL0607` (R-SBX-03, R-SBX-11).
 #[test]
 fn ac_sbx_11_the_host_gives_the_depth_and_reads_reasons_5_and_6_as_vl0610() {
     let like = goal("x: Number -> Number", "", &input("x"));
@@ -1356,7 +1356,7 @@ fn ac_sbx_11_the_host_gives_the_depth_and_reads_reasons_5_and_6_as_vl0610() {
         .result
         .expect_err("too deep");
     assert_eq!(failure.code(), Code::NestingTooDeep);
-    for unknown in [-1, 9, i32::MAX] {
+    for unknown in [-1, 14, i32::MAX] {
         let bytes = hostile(|f| {
             claim(f, unknown, 0);
             f.op(I::Unreachable);
@@ -1394,13 +1394,16 @@ fn ac_sbx_11_the_host_reads_reasons_7_and_8_as_the_interpreter_words_them() {
         Err(velme_builtins::Error::empty_separator().into())
     );
     assert_eq!(failure.code(), Code::ArithmeticError);
-    let too_long = |count: i64| {
+    let too_long = |count: i64, capped: i64| {
         hostile(move |f| {
             // No frame is open, so the top frame is the base frame at 0 (BASE_TOP holds 0).
             f.ops([
                 I::I32Const(0),
                 I::I64Const(count),
                 I::I64Store(mem(abi::FRAME_MARSHAL, 3)),
+                I::I32Const(0),
+                I::I64Const(capped),
+                I::I64Store(mem(abi::FRAME_MARSHAL + 8, 3)),
             ]);
             f.ops([
                 I::I32Const(Reason::ListTooLong.code()),
@@ -1410,7 +1413,7 @@ fn ac_sbx_11_the_host_reads_reasons_7_and_8_as_the_interpreter_words_them() {
         })
     };
     let past = i64::try_from(MAX_LIST_SIZE).expect("fits") + 1;
-    let failure = run_hostile(&too_long(past), &like, &[num(1)], limits)
+    let failure = run_hostile(&too_long(past, 0), &like, &[num(1)], limits)
         .result
         .expect_err("past the limit");
     assert_eq!(failure.code(), Code::SizeLimitExceeded);
@@ -1419,9 +1422,16 @@ fn ac_sbx_11_the_host_reads_reasons_7_and_8_as_the_interpreter_words_them() {
         Err::<Value, _>(failure),
         Err(velme_builtins::Error::ListTooLong { length }.into())
     );
-    for count in [past - 1, 0, -1] {
-        let done = run_hostile(&too_long(count), &like, &[num(1)], limits);
-        assert_eq!((done.result, done.backstop), (internal(), None), "{count}");
+    let failure = run_hostile(&too_long(past, 1), &like, &[num(1)], limits)
+        .result
+        .expect_err("capped count");
+    assert_eq!(
+        failure.error,
+        velme_builtins::execution::Error::Builtin(velme_builtins::Error::ListCountCapped)
+    );
+    for (count, capped) in [(past - 1, 0), (0, 0), (-1, 0), (past, 2), (past + 1, 1), (past, -1)] {
+        let done = run_hostile(&too_long(count, capped), &like, &[num(1)], limits);
+        assert_eq!((done.result, done.backstop), (internal(), None), "{count}, {capped}");
     }
 }
 
@@ -1799,7 +1809,28 @@ fn the_fuel_backstop_covers_every_runtime_function() {
             | Rt::JsonNumber
             | Rt::Skip
             | Rt::Extent
-            | Rt::Reverse => {}
+            | Rt::Reverse
+            | Rt::Search
+            | Rt::TrimBounds
+            | Rt::Trim
+            | Rt::Lower
+            | Rt::Upper
+            | Rt::Replace
+            | Rt::StartsWith
+            | Rt::EndsWith
+            | Rt::TextContains
+            | Rt::TextIdentity
+            | Rt::Join
+            | Rt::CsvScan
+            | Rt::SplitCsv
+            | Rt::LenientNumber
+            | Rt::ParseNumber
+            | Rt::Bound
+            | Rt::Index
+            | Rt::SliceBounds
+            | Rt::DivTen
+            | Rt::RoundPlaces
+            | Rt::ToFixed => {}
         }
     }
     // `decode`, `encode_json`, `split` and `to_number` run in each byte's unit what their worst texts make them: a
@@ -1810,6 +1841,7 @@ fn the_fuel_backstop_covers_every_runtime_function() {
         .into_iter()
         .chain(split_costs())
         .chain(encode_costs())
+        .chain(text_csv::costs())
         .collect();
     let worst = measured.iter().map(|(_, cost)| *cost).max().unwrap_or(0);
     assert!(worst <= BYTE_INSTRUCTIONS, "{measured:?}");
@@ -2734,3 +2766,5 @@ fn encode_costs() -> Vec<(&'static str, u64)> {
 }
 
 mod maps;
+
+mod text_csv;

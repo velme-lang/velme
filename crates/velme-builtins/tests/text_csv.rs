@@ -16,6 +16,27 @@ fn call(f: F, args: &[Value]) -> Value {
 }
 
 #[test]
+fn d_233_split_and_csv_count_only_to_the_first_item_past_the_cap() {
+    let cap = usize::try_from(velme_builtins::limits::MAX_LIST_SIZE).expect("cap fits");
+    for fields in [cap - 1, cap, cap + 1, cap + 17] {
+        for (f, args) in [
+            (F::Split, vec![t(&"é::".repeat(fields - 1)), t("é::")]),
+            (F::SplitCsv, vec![t(&vec!["\"é,λ\""; fields].join(","))]),
+        ] {
+            let result = f.call(&args, u64::MAX, u64::MAX);
+            if fields > cap {
+                assert_eq!(result, Err(Error::ListCountCapped));
+            } else {
+                let Value::List(items) = result.expect("within cap").value else {
+                    panic!("list result");
+                };
+                assert_eq!(items.len(), fields);
+            }
+        }
+    }
+}
+
+#[test]
 fn ac_blt_37_whitespace_and_ascii_case() {
     for c in [
         '\u{9}', '\u{a}', '\u{b}', '\u{c}', '\u{d}', ' ', '\u{85}', '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}',
@@ -221,7 +242,7 @@ fn entry_domain_output_fuel_and_memory_order() {
     .div_ceil(64);
     assert!(matches!(
         F::SplitCsv.call(&[csv], entry, 0),
-        Err(Error::ListTooLong { .. })
+        Err(Error::ListCountCapped)
     ));
 }
 

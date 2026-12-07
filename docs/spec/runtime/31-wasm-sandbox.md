@@ -133,7 +133,7 @@ failure (language/14 R-BLT-07, D-118); R-SBX-11 lists what it refuses.
 
 **R-SBX-05** The emitter instruments Velme fuel and memory explicitly: each IR node takes its cost from the shared cost
 table (30 R-RUN-04) off `velme_fuel_left`; each value creation takes the 30 §7.1 size off `velme_memory_left`, so
-memory used is the cumulative bytes allocated (30 §7.1, D-53). Map builders and readers use the shared map costs; the WASM backstop covers a 64-byte key comparison per fuel unit (D-214). Immediately before sorting, after scratch entry and all key/value evaluation, the emitter calls the internal `velme.map_work` metering import with the occurrence count and sum of key weights (D-222, §6). It changes no Velme counter and preserves size, memory, then remaining-fuel failure ordering. For `group_by`, `to_map` and `map_lit`, charge 1 fuel at entry; charge 1 per element as visited for the first two (none for `map_lit`), and `(L(n) + 1) × Σ w(kᵢ)` after result memory (R-RUN-04). Crossing a limit leaves that global at 0, sets
+memory used is the cumulative bytes allocated (30 §7.1, D-53). Map builders and readers use the shared map costs; the WASM backstop covers a 64-byte key comparison per fuel unit (D-214). Immediately before sorting, after scratch entry and all key/value evaluation, the emitter calls the internal `velme.map_work` metering import with the occurrence count and sum of key weights (D-222, §6). It changes no Velme counter and preserves size, memory, then remaining-fuel failure ordering. Immediately before the sizing pass of `split` and `split_csv`, `velme.scan_work` receives the input byte length (D-234, §6); for CSV the sizing prologue requests it before the existing prepaid input-byte charge, so a positive grant remains terminal. This preserves every Velme charge and counter. For `group_by`, `to_map` and `map_lit`, charge 1 fuel at entry; charge 1 per element as visited for the first two (none for `map_lit`), and `(L(n) + 1) × Σ w(kᵢ)` after result memory (R-RUN-04). Crossing a limit leaves that global at 0, sets
 `velme_reason` and traps; the host maps the reason to `VL0601`/`VL0604` (D-119). A total of bytes that would pass
 `u64::MAX` is past every limit, on both backends. The reasons are: 0, the module raised
 nothing; 1, out of fuel (`VL0601`); 2, out of memory (`VL0604`); 3, a state the emitted code rules out (`VL0607`); 4,
@@ -141,9 +141,15 @@ the host refused to grow the memory (the `StoreLimits` backstop, R-SBX-12); from
 `max_recursion_depth` (`VL0610`, §6), and 6, a scratch-stack push past its budget (`VL0610`, R-SBX-19) (D-184); 7,
 `split` by an empty separator (`VL0602`), and 8, a list past `max_list_size` (`VL0606`), whose item count the module
 writes as an `i64` into the top frame's marshalling bytes, the base frame's when none is open, before it traps (D-198).
+The following `i64` is 1 for `split`/`split_csv`, which stop counting at `max_list_size` + 1 and report "more than N
+items", with N = `max_list_size` (D-233, amending D-198); it is 0 for every other producer, whose exact-count message
+is unchanged. No scan of the remaining items precedes a capped size failure.
 From 0.4 Text/CSV (D-224–231), each `VL0602` message of `replace`, `at`, `slice`, `round` and `to_fixed` (`language/14`
-R-BLT-27–30) takes a further reason from 9 up, writing the operands its message names into the same marshalling
-bytes as reason 8 does, so the host renders the interpreter's message; P6t3 fixes the numbering here. Each Text/CSV
+R-BLT-27–30) uses reasons 9, replace an empty text; 10, a non-whole list index; 11, an out-of-range list index; 12, a
+non-whole slice bound; and 13, invalid places for `round` or `to_fixed`. Reason 11 writes the index's two `i64`
+Number words followed by the list length as an `i64`; reason 13 writes the input Number's two words followed by
+the places Number's two words. They use the same marshalling bytes as reason 8, so the host renders the
+interpreter's exact message. The other new reasons name no operands. Each Text/CSV
 builtin is a hand-written function of the runtime module charging the interpreter's fuel at the same points (R-RUN-04's
 Text/CSV order), and `replace`, Text `contains` and `split` share one linear-time text search within the fuel product.
 One
@@ -173,7 +179,7 @@ instantiated.
 **R-SBX-08** Host imports, under module `velme`, do scalar work only: each does a constant amount of host work per
 call, so Velme fuel stays a true bound on the run (D-112), except `velme.pow`, which does bounded, not constant, host
 work (|n| ≤ 1000, base under 2^96, worst case about 0.7 ms in release, D-168), so a loop of worst-case calls can reach
-the `max_wall_clock` watchdog (`VL0603`) before `VL0601`. Apart from the internal constant-work `velme.map_work` metering import (D-222), they are the imports of §5, implemented by `velme-builtins` —
+the `max_wall_clock` watchdog (`VL0603`) before `VL0601`. Apart from the internal constant-work `velme.map_work` and `velme.scan_work` metering imports (D-222, D-234), they are the imports of §5, implemented by `velme-builtins` —
 the same Rust code the interpreter calls — so their semantics cannot diverge. Everything that walks a `List` or a
 `Text` is emitted WASM: the list and text builtins, the character count of `length` included, equality on composite
 values, and the collection nodes (`map`,
@@ -205,8 +211,8 @@ function's return increments the global. Stack use is bounded as §6's WASM stac
 
 ## 5. Host imports (whitelist)
 
-The whitelist is this table and nothing else: 23 imports (D-112, D-184, D-222). `n` is a `Number` passed as two `i64`, `lo`
-then `hi` (§3). Every import since 0.1 is pure and deterministic, and is charged as the IR node or builtin that uses it. `map_work` is internal engine metering, not a language builtin.
+The whitelist is this table and nothing else: 24 imports (D-112, D-184, D-222, D-234). `n` is a `Number` passed as two `i64`, `lo`
+then `hi` (§3). Every import since 0.1 is pure and deterministic, and is charged as the IR node or builtin that uses it. `map_work` and `scan_work` are internal engine metering, not language builtins.
 The seven `effect_*` imports of 0.3 call the run's effect handler (§5.1).
 
 | Import | Signature | Since | Notes |
@@ -228,6 +234,7 @@ The seven `effect_*` imports of 0.3 call the run's effect handler (§5.1).
 | `velme.effect_fetch` | `(text: i32) -> i32` | 0.3 | stages an `HttpResponse`; returns its ABI size (`fetch`) |
 | `velme.effect_take` | `(dst: i32, size: i32) -> i32` | 0.3 | directly after its allocation, writes the staged result at `dst` in the §3 layout, size prefixes included; requires `dst + round8(size) == velme_heap`; returns the result's slot address |
 | `velme.map_work` | `(n: i32, weights: i64) -> ()` | 0.4 | internal terminal-work metering only (D-222, §6); no Velme fuel or memory charge |
+| `velme.scan_work` | `(bytes: i32) -> ()` | 0.4 | internal pre-size scan metering for `split` / `split_csv` only (D-234, §6); no Velme fuel or memory charge |
 | `velme.log` | — | Future | would be an effect |
 | `velme.call` | — | Future | composite goals stay host-scheduled |
 
@@ -241,7 +248,7 @@ handler checks the grant again at each call, including `clock` and `random` (R-S
 `effect_fetch`/`effect_fetch_text` → `fetch`; `effect_take` requires `read` or `fetch`. The scan runs on every load,
 before even a linked-cache lookup (the cache key is bytes alone); emitted modules import only the operations they
 use (D-204). The entry point that takes raw module bytes is private to
-`velme-wasm` and tested inside it; no public API runs bytes the emitter did not produce. `map_work` trusts the emitter's weight sum within the checked scalar bounds; it is not an execution API for arbitrary external WASM (D-222).
+`velme-wasm` and tested inside it; no public API runs bytes the emitter did not produce. `map_work` trusts the emitter's weight sum and `scan_work` its input byte bound within checked scalar bounds; neither is an execution API for arbitrary external WASM (D-222, D-234). Only IR using `split` or `split_csv` emits a `scan_work` import.
 **R-SBX-10** No WASI is linked: no filesystem, network, environment, clock or process (INV-4).
 
 ### 5.1 Effect imports (0.3, D-184)
@@ -301,7 +308,7 @@ performed, on either backend.
 
 | Setting | Value | Why |
 |---|---|---|
-| `consume_fuel` | On. Initially grant `B0 = max_fuel × K + A + 8 × m`, saturating, with K = 4 × the most instructions one paid Velme fuel unit covers, A = 4 × what runs unpaid (the one `sum` paid after its work, `velme_alloc` and storing the result), and m the run's `StoreLimits` memory figure. Immediately before map sorting, after all key/value evaluation, let `C = (L(n)+1) × Σw(kᵢ)` and `r` be remaining Velme fuel. For `n ≥ 2` and `C > r`, the whitelisted metering import adds `K × (C−r)` to remaining Wasmtime fuel, once per invocation. It changes no Velme counter. The invocation then performs the specified size, memory, and remaining-fuel checks and cannot return normally. Otherwise no allowance is added. Wasmtime instruction, bulk-memory, and growth costs remain unchanged. Total granted fuel includes the allowance. (D-115, D-120, D-222.) | backstop only; Velme fuel (R-SBX-05) is the deterministic limit, and a legal program never reaches the backstop |
+| `consume_fuel` | On. Initially grant `B0 = max_fuel × K + A + 8 × m`, saturating, with K = 4 × the most instructions one paid Velme fuel unit covers, A = 4 × what runs unpaid (the one `sum` paid after its work, `velme_alloc` and storing the result), and m the run's `StoreLimits` memory figure. Immediately before map sorting, after all key/value evaluation, let `C = (L(n)+1) × Σw(kᵢ)` and `r` be remaining Velme fuel. For `n ≥ 2` and `C > r`, the whitelisted metering import adds `K × (C−r)` to remaining Wasmtime fuel, once per invocation. It changes no Velme counter. The invocation then performs the specified size, memory, and remaining-fuel checks and cannot return normally. Otherwise no allowance is added. Wasmtime instruction, bulk-memory, and growth costs remain unchanged. For the `split` / `split_csv` sizing pass, `scan_work` adds `K × max(ceil(bytes/64)−r, 0)` engine fuel; CSV requests it before its prepaid input-byte charge. Total granted fuel includes the actual map-work and scan allowances. (D-115, D-120, D-222, D-234.) | backstop only; Velme fuel (R-SBX-05) is the deterministic limit, and a legal program never reaches the backstop |
 | `epoch_interruption` | on; ticker thread increments every 10 ms; the deadline is one tick, and at each deadline a callback asks the run's shared watchdog (30 §7), which reads the injected clock: it either allows one more tick or stops the module. The watchdog pauses while a fetch import's handler waits, so time inside a fetch is excluded, as on the interpreter (§5.1, D-184, 30 R-RUN-24). The first deadline is the call of `velme_run` itself, so a run that starts past its time is stopped before it runs; deadlines before it (instantiation, writing the inputs) only move on, and that setup is bounded by its own fuel (R-SBX-07) | wall-clock safety net → `VL0603` (D-10, D-51, D-115); tests drive it with the fake clock |
 | Wasm features | every feature off, then exactly the R-SBX-07 set on: threads, SIMD, floats, sign extension and saturating conversions are off in Wasmtime too | determinism (R-SBX-07, D-120) |
 | `StoreLimits` | memory ≤ `max_memory` + the ABI bytes of the invocation's inputs + the data-segment bytes + S (88 + `SCRATCH_STACK_BYTES`, R-SBX-19) + a fixed overhead of 1 MiB, rounded up to 64 KiB pages, and under 4 GiB; 1 memory, no table, 1 instance. Effect results are charged values and add no term (§5.1) | host-side backstop behind the deterministic memory counter → `VL0604` (D-53, D-90, D-113, D-120, D-184) |
@@ -317,18 +324,33 @@ For an allowance it adds `K × (C−r)` to the current remaining engine fuel, ne
 a legitimate grant. Only one positive allowance is permitted per invocation; any subsequent request or normal return
 is `VL0607`. No user expression or callback runs between that allowance and the existing final checks (D-222).
 
+The constant-work `scan_work` call checks `0 ≤ bytes ≤ h`, reads remaining Velme fuel `r`, and computes
+`S = ceil(bytes/64)`. Checked arithmetic adds `K × (S−r)` to current engine fuel only when `S > r`.
+The emitter requests once per sizing invocation, immediately before the `split` count/search pass; CSV requests
+in the sizing prologue before its input-byte charge. No other Text/CSV scan needs an allowance: text transforms,
+search/replace and parsing prepay byte work; `join` prepays each item before its sizing walk; list operations
+pay for visited items and numeric formatting has bounded scalar work. Successful `split` output fuel
+`1 + ceil(text_bytes × max(separator_bytes, 1)/64) + items` covers `S`, even for a long separator and few items.
+CSV input fuel covers `S` before scanning. With a positive grant, split therefore ends in `VL0606`, `VL0604` or the
+existing output-fuel failure, preserving its memory-before-fuel order (D-88); CSV ends at its input-fuel failure.
+Neither reaches a user expression or returns normally.
+Only one positive metering grant of either kind is permitted per invocation; any later metering request or normal
+return is `VL0607`. The grant changes no Velme counter or failure order (D-234).
+
 **R-SBX-11** A Wasmtime trap is classified in this order, the first that applies (D-119): (1) a failure an import kept
-(R-SBX-06), carried as the trap's own error payload → its `VL0602`/`VL0606` (or `VL0607` for invalid map-work metadata or a repeated terminal request, D-222), or, from an effect import (§5.1), any handler `Failure` unchanged (plus the
+(R-SBX-06), carried as the trap's own error payload → its `VL0602`/`VL0606` (or `VL0607` for invalid map-work or scan metadata or a repeated terminal request, D-222, D-234), or, from an effect import (§5.1), any handler `Failure` unchanged (plus the
 frame walk's item notes) or the host's result-charge `VL0601`/`VL0604`; (2) the watchdog's interrupt (the epoch
 deadline) → `VL0603`; (3) Wasmtime out of fuel → the backstop `VL0601`; (4) `unreachable` with `velme_reason` 1 →
 `VL0601`, 2 → `VL0604`, 3 → `VL0607`, 4 (`ResourceLimiter` denial) → the backstop `VL0604`, 5 or 6 → `VL0610` (§6,
-R-SBX-19), 7 → `VL0602` and 8 → `VL0606`, each with the interpreter's message, 8's naming the count the module wrote
-(D-198); (5) anything else — a
+R-SBX-19), 7 → `VL0602` and 8 → `VL0606`, each with the interpreter's message. Reason 8 writes the capped count
+`max_list_size` + 1 and a following `i64` flag of 1 for `split`/`split_csv`, rendered as "more than N items", with
+N = `max_list_size`; other producers write their exact count and flag 0 (D-198, D-233). Reasons 9–13 give the
+`VL0602` messages and operands in R-SBX-05; (5) anything else — a
 stack overflow, an out-of-bounds access, `unreachable` with reason 0 → `VL0607 InternalError` (and is a bug).
 The host also reports `VL0607` for: a `left` global above the limit it set, `velme_depth_left` below 0 among them; a
-normal return after a positive map-work allowance (D-222); a reason outside 0..8; a non-zero reason, or `velme_depth_left` other than `max_recursion_depth`, after a normal return;
+normal return after a positive map-work or scan allowance (D-222, D-234); a reason outside 0..13; a non-zero reason, or `velme_depth_left` other than `max_recursion_depth`, after a normal return;
 reason 1 or 2 with its global not 0, reason 5 with `velme_depth_left` not 0, or reason 8 with a count not above
-`max_list_size`; a visiting index, or a list length, above `max_list_size`;
+`max_list_size`, a flag outside 0..1, or flag 1 with a count other than `max_list_size` + 1; a visiting index, or a list length, above `max_list_size`;
 in the frame walk of R-SBX-19, a link outside the scratch region or not below its frame (D-184).
 Decoding the result stops, as `VL0607`, once it passes either of two budgets (D-120). Bytes: the logical size decoded
 passes `max_memory` plus what no run is charged for: the logical size of the inputs, the sum of the logical sizes of the
@@ -383,7 +405,15 @@ point; the generated differential (`many_generated`) and the typed valid-IR gene
 (shared by proptest and the `differential` fuzz target) runs on both backends. The gate compares exactly: the result
 value (canonical JSON), the full diagnostic of a failure (code, message and notes), Velme fuel used and Velme memory
 used (cumulative bytes allocated, D-53). It also asserts that no run uses over 25 % of its Wasmtime fuel backstop
-(§6, D-115, D-222). Engine fuel given is the initial budget plus the actual map-work allowance; used is that total minus final remaining engine fuel. The suite also checks the bound using spent Velme counters plus the actual allowance. Coverage includes payable maps without a grant, nested builders, terminal memory/fuel failures with one exact grant, malformed metadata and repeated requests. Any difference fails the gate (`delivery/51`, D-118).
+(§6, D-115, D-222, D-234). Engine fuel given is the initial budget plus the actual map-work and scan allowances;
+used is that total minus final remaining engine fuel. The suite also checks the bound using spent Velme counters
+plus the actual map allowance. For a sizing invocation ending terminally before its byte work is paid, add the full
+validated `K × S` scan-work bound instead of only its actual grant, including work covered by unused initial fuel.
+Record the last request's `S` and remaining Velme fuel; if at least `S` fuel has since been charged, its byte work is
+already covered by the spent counters. Successful calls and calls without `scan_work` keep their existing
+spent-counter bound. Coverage includes payable maps without a grant, nested builders, terminal memory/fuel failures
+with one exact grant, terminal scans at `r = 0, S−1, S, S+1`, malformed metadata and repeated requests.
+Any difference fails the gate (`delivery/51`, D-118).
 **R-SBX-16** A new IR node kind or builtin is not released for the WASM backend until it passes the differential suite;
 until then the emitter declines the goal and, as for any leaf the sandbox can't load and start, `auto` uses the
 interpreter and an explicit `wasm` is `VL0607` (R-SBX-02, D-121).
