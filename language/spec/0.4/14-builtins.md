@@ -2,7 +2,7 @@
 
 **Status:** v0.3 · **Area:** BLT
 **Read when:** adding or changing a built-in or an effect operation, implementing one in a backend, writing the builtins section of the synthesis prompt, or bumping `builtins_version`.
-**Depends on:** [SPEC](../SPEC.md), [11-types](11-types.md), [13-check-dsl](13-check-dsl.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-22, D-36, D-173, D-177, D-183)
+**Depends on:** [SPEC](../SPEC.md), [11-types](11-types.md), [13-check-dsl](13-check-dsl.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-22, D-36, D-173, D-177, D-183, D-236–245)
 
 ## 1. Purpose & boundaries
 
@@ -33,6 +33,7 @@ length of a `Text` argument (or the larger of input/output where noted). `⌈x�
 | `is_empty` | `(T?) / (List<T>) / (Text) -> Boolean` | ✓ | ✓ | 1 | surface `is empty` |
 | `maximum` | `(List<Number>) -> Number?` | ✓ | ✓ | 1 + n | `nothing` for `[]` |
 | `minimum` | `(List<Number>) -> Number?` | ✓ | ✓ | 1 + n | `nothing` for `[]` |
+| `maximum`, `minimum` | `(List<Date>) -> Date?` (`velme/0.4`) | ✓ | ✓ | 1 + n | latest, earliest; `nothing` for `[]`, which resolves to the `Number` overload (R-TYP-38) |
 | `sum` | `(List<Number>) -> Number` | ✓ | ✓ | 1 + n | `0` for `[]`; strict left-to-right addition; overflow `VL0602` |
 | `contains` | `(List<T>, T) -> Boolean` | ✓ | ✓ | 1 + for each item scanned up to and including the match (all n if none), what `item == x` costs: 1, plus, when either is a List, Record or Entry, 1 per pair of values visited, and the text blocks it compares (`runtime/30` R-RUN-04, D-83) | structural equality (R-TYP-20) |
 | `contains` | `(text: Text, needle: Text) -> Boolean` | ✓ | ✓ | 1 + ⌈text bytes × max(1, needle bytes)/64⌉, charged in full even on an early match (§2.2) | substring search; `""` is in every Text (D-224) |
@@ -45,6 +46,7 @@ length of a `Text` argument (or the larger of input/output where noted). `⌈x�
 | `concat` | `(Text, Text) -> Text` | ✓ | ✓ | 1 + ⌈(bytes of both inputs together)/64⌉, i.e. of the output | |
 | `to_text` | `(Number) -> Text` | ✓ | ✓ | 1 + ⌈output bytes/64⌉ | plain decimal rendering (R-TYP-08) |
 | `to_text` | `(Text) -> Text` | ✓ | ✓ | 1 + b(output) | identity, no new allocation; so an f-string piece always lowers to `to_text(e)` (D-231) |
+| `to_text` | `(Date) -> Text` (`velme/0.4`) | ✓ | ✓ | 1 + b(output) = 2 | `"YYYY-MM-DD"` (R-TYP-36) |
 | `range` | `(n: Number) -> List<Number>` | ✓ | ✓ | 1 + n | `[0, 1, …, n-1]`; `n` integer-valued and `≥ 0` else `VL0602`; `n` above the list limit → `VL0606` |
 | `random` | `(seed: Number, index: Number) -> Number` | ✓ | ✓ | 1 | §3 |
 | `decode_json` | `(text: Text, T) -> T?` | ✓ | ✓ | 1 + ⌈bytes/64⌉ + 1 per JSON value | R-BLT-13; IR node `decode` |
@@ -61,11 +63,24 @@ length of a `Text` argument (or the larger of input/output where noted). `⌈x�
 | `at` | `(List<T>, i: Number) -> T` | ✓ | ✓ | 1 | R-BLT-27 |
 | `slice` | `(List<T>, start: Number) -> List<T>`, `(List<T>, start: Number, end: Number) -> List<T>` | ✓ | ✓ | 1 + result length | R-BLT-28 |
 | `to_fixed` | `(x: Number, places: Number) -> Text` | ✓ | ✓ | 1 + b(output) | R-BLT-30 |
+| `date` | `(year: Number, month: Number, day: Number) -> Date` | ✓ | ✓ | 1 | R-BLT-32 (§2.3, `velme/0.4`, as every row to `end_of_month`) |
+| `parse_date` | `(Text) -> Date?` | ✓ | ✓ | 1 + b(input), on the untrimmed input | R-BLT-33 |
+| `parse_date` | `(text: Text, pattern: Text) -> Date?` | ✓ | ✓ | 1 + b(text) + b(pattern) | R-BLT-39; `pattern` a literal |
+| `format_date` | `(d: Date, pattern: Text) -> Text` | ✓ | ✓ | 1 + b(pattern) + b(output) | R-BLT-39; `pattern` a literal |
+| `add_days` | `(d: Date, days: Number) -> Date` | ✓ | ✓ | 1 | whole `days`; out of range `VL0602` (R-BLT-32) |
+| `add_months` | `(d: Date, months: Number) -> Date` | ✓ | ✓ | 1 | R-BLT-34: the day clamps to the target month's length |
+| `add_years` | `(d: Date, years: Number) -> Date` | ✓ | ✓ | 1 | `add_months(d, 12 × years)`: 2024-02-29 + 1 year is 2025-02-28 |
+| `days_between` | `(from: Date, to: Date) -> Number` | ✓ | ✓ | 1 | `to − from` in days, negative when `to` is earlier |
+| `months_between` | `(from: Date, to: Date) -> Number` | ✓ | ✓ | 1 | R-BLT-35: whole months, truncated toward zero |
+| `years_between` | `(from: Date, to: Date) -> Number` | ✓ | ✓ | 1 | `months_between ÷ 12` truncated toward zero: an age |
+| `weekday` | `(Date) -> Number` | ✓ | ✓ | 1 | R-BLT-36: Monday 0 … Sunday 6 |
+| `end_of_month` | `(Date) -> Date` | ✓ | ✓ | 1 | the last day of `d`'s month |
 | `header` | `(r: HttpResponse, name: Text) -> Text?` | ✓ | ✓ | 1 + ⌈name bytes/64⌉ (lowercasing) + for each header scanned up to and including the match (all if none), what Text `==` costs (D-83) | R-BLT-17 |
 
 **R-BLT-03** Remainder/modulo, transcendental functions (`sqrt`, `sin`, `log`), Text ordering, Text index and
 slice, regular expressions and locale-aware formatting are not in 0.4 (D-36). Text search (`contains`, `starts_with`,
-`ends_with`, `replace`), list index and list slice are, from 0.4 (§2.2, D-224, D-227; Q-39 closed). `pow(x, n)` computes x^n exactly and rounds half-to-even once (R-TYP-04, D-168); negative n is 1 / x^|n| rounded once, not the rounded x^|n| inverted. Adding another function is a `builtins_version` bump (§5), or an addition to a version no release has tagged yet (D-232), and, for any whose decimal
+`ends_with`, `replace`), list index and list slice are, from 0.4 (§2.2, D-224, D-227; Q-39 closed). `pow(x, n)` computes x^n exactly and rounds half-to-even once (R-TYP-04, D-168); negative n is 1 / x^|n| rounded once, not the rounded x^|n| inverted. Dates come from `velme/0.4` (§2.3, D-236); month and day names, two-digit years, time of day, ISO weeks,
+business-day calendars and layout guessing are not in 0.4 (D-245). Adding another function is a `builtins_version` bump (§5), or an addition to a version no release has tagged yet (D-232), and, for any whose decimal
 result must be rounded, a language decision on the rounding rule.
 
 ### 2.1 JSON and text (D-183)
@@ -205,6 +220,72 @@ to zero has no minus sign (`to_fixed(-0.001, 2) == "0.00"`, where Python prints 
 **R-BLT-31** IR `add` accepts two Text operands and means `concat`, with `concat`'s fuel and memory (D-230). Mixed Text
 and Number stays rejected (`types-15`, help: `to_text` or an f-string).
 
+### 2.3 Dates (`velme/0.4`, D-236–245, [RFC 0005](../../../rfc/0005-dates.md))
+
+Every row of §2 from `date` to `end_of_month`, the `Date` overloads of `maximum`, `minimum`, `to_text` and
+`sort_by`'s key (R-BLT-11), and `encode_json`/`decode_json` on Date values exist only under `language: velme/0.4`:
+they are in the catalog with a `language_version` gate (D-237), so under `velme/0.3` they are unknown names (`VL0204`
+in a check with help "Dates need `language: velme/0.4`", `VL0402` in IR). They are pure, deterministic and total
+except the listed errors, and callable from checks and IR (R-BLT-02). They are added to builtins `0.4` under D-232
+(D-244). "Out of range" means outside `language/11` R-TYP-35's range: `VL0602` "the date would be before
+0001-01-01" or "… after 9999-12-31". A Date result occupies a Number's memory (D-89); a Text result (`format_date`,
+`to_text`) is charged as a Text. Metering follows §2.2's order: entry fuel, then output fuel after the output is
+counted and before it is written. No new diagnostic code.
+
+**R-BLT-32** Argument order of errors. Each argument is checked for being whole first, then the result for range.
+`date(y, m, d)` checks the year (whole, 1–9999), then the month (whole, 1–12), then the day (whole, 1 to the month's
+length), each with its own `VL0602` message ("2026-02-30 isn't a date: February 2026 has 28 days"). `add_days`,
+`add_months` and `add_years` check their Number argument for being whole (`VL0602`), then the result's range. A whole
+argument too large for any result (`add_days(d, 10^20)`, `add_years(d, 10^27)`, where `12 × years` would leave the
+Number range) is the range error chosen by its sign, computed without overflow: compare against the range's span
+first.
+
+**R-BLT-33** `parse_date(s)` trims `s` as `trim` does, then accepts exactly `language/11` R-TYP-36's form (ASCII digits
+only) naming a real date in range, else `nothing`. Fuel is charged on the untrimmed input.
+
+**R-BLT-34** `add_months(d, n)`: `t = 12 × year + (month − 1) + n`, `year' = floor(t / 12)`, `month' = t mod 12 + 1`
+(non-negative mod); the year is range-checked **before** clamping; then `day' = min(day, length of month')`. So
+2026-01-31 + 1 → 2026-02-28, 2024-01-31 + 1 → 2024-02-29, 2026-03-31 − 1 → 2026-02-28 (D-238). Consequently
+`add_months(add_months(d, 1), -1)` may differ from `d`. `add_years(d, y)` is `add_months(d, 12 × y)`.
+
+**R-BLT-35** `months_between(a, b)` = `(b.year × 12 + b.month) − (a.year × 12 + a.month)`, then moved one toward zero
+when the day hasn't been reached: minus 1 if the total is positive and `b.day < a.day`, plus 1 if it is negative and
+`b.day > a.day` (Java's `ChronoUnit.MONTHS.between`, D-238). So 2026-01-31 → 2026-02-28 is 0 months; 2000-02-29 →
+2001-02-28 is 11 months and `years_between` gives 0 (the birthday is reached on 1 March); → 2001-03-01 is 1 year.
+`months_between(d, add_months(d, 1))` is 0 at 2026-01-31. `years_between(a, b)` is `months_between(a, b) ÷ 12`
+truncated toward zero.
+
+**R-BLT-36** `weekday(d)` = `(day_number + 3) mod 7` with a non-negative mod (1970-01-01 was a Thursday, 3; D-239).
+Python's `isoweekday()` is `weekday(d) + 1`.
+
+**R-BLT-37** The calendar arithmetic is the integer civil-from-days / days-from-civil algorithm (Hinnant), specified
+by its results: the day number of every date in range. Each backend tests the round trip over all 3 652 059 days
+(a unit test per backend, not a golden).
+
+**R-BLT-38** `today()` (§6) is the UTC calendar date of the run's single clock reading: `floor(now_ms / 86 400 000)`
+as a day number (D-240). A clock reading before 0001-01-01 or after 9999-12-31 is `VL0608`.
+
+**R-BLT-39** Patterns (D-245). The type's own format stays `YYYY-MM-DD` (JSON, literals, `to_text`, hashing); other
+layouts are read and written only with an explicit pattern, never guessed (`03/04/2026` is a different day in
+different countries, P-3). A pattern is a Text of at most 64 bytes made of directives, in Python's `strftime`
+spelling, and literal characters:
+
+| Directive | `format_date` | `parse_date` |
+|---|---|---|
+| `%Y` | four-digit year, zero-padded | exactly four ASCII digits |
+| `%m`, `%d` | two digits, zero-padded | one or two ASCII digits; exactly two when the next pattern item is another directive |
+| `%-m`, `%-d` | no padding | as `%m`, `%d` |
+| `%%` | `%` | a literal `%` |
+
+Any other character is literal and must match exactly (case-sensitive). Any other `%` sequence (`%b`, `%A`, `%H`,
+`%y`, a trailing `%`) makes the pattern invalid. `parse_date(text, pattern)` trims `text` as `trim` does, then needs
+the whole text to match a pattern holding `%Y`, one month directive and one day directive exactly once each, naming
+a real date in range; anything else is `nothing`. `format_date` may use any directive any number of times
+(`"%d.%m.%Y"`, `"%Y%m%d"`, `"%Y"`). The pattern must be a Text literal: in IR a `literal` node (stage 4 `VL0402`
+otherwise, help listing the directives), in a check a literal (`VL0204`). An invalid or over-long pattern is the same
+build error, never a run-time one. `parse_date("20/3/2026", "%d/%m/%Y")` is 2026-03-20,
+`parse_date("2026-03-20", "%d/%m/%Y")` is `nothing`, `format_date(d, "%-d.%-m.%Y")` gives `"20.3.2026"`.
+
 ## 3. `random` (D-22)
 
 **R-BLT-04** `random(seed, index)` is the `(index + 1)`-th output of SplitMix64 seeded with `seed`, mapped to `[0, 1)` with 18 decimal places.
@@ -268,7 +349,8 @@ primitive at the first failing element in that order. Every element visit consum
 **R-BLT-08** `group_by` builds a body-only map; counting remains `length(filter(…))`, with no separate `count` (D-213, D-216).
 
 **R-BLT-11** `sort_by`'s key lambda is evaluated exactly once per element, in list order, before any comparison; the
-sort itself is stable, and `descending` keeps elements with equal keys in their input-list order (D-59). Ordering by a
+sort itself is stable, and `descending` keeps elements with equal keys in their input-list order (D-59). The key
+is a `Number`, or under `velme/0.4` a `Date`, compared as day numbers with the same fuel formula (§2.3). Ordering by a
 `Text` key stays out of v0.1 until collation is decided (R-TYP-09, R-BLT-03) — it is deliberately deferred, not an
 oversight.
 
@@ -294,11 +376,14 @@ built-ins additive (R-BLT-09): a program never breaks because a later `builtins_
 **Pre-release additions (D-232).** A version that no release has tagged yet may still gain additions (built-ins,
 overloads, accepted IR forms) without a bump: additions change no accepted artifact's behaviour, and no released lock
 can name the untagged version. Its compatibility unit freezes at its release tag; from then on the table applies.
-Text/CSV (§2.2) lands in `0.4` this way.
+Text/CSV (§2.2) and Dates (§2.3) land in `0.4` this way; an added overload resolves an argument that
+doesn't decide between overloads (`[]`) to the existing one (D-244).
 
 **R-BLT-10** The synthesis prompt lists the "IR" built-ins of the current version, with signatures; notation lists `group_by` but spells map readers as methods, omitting `entries` and map overloads (R-SYNTH-75), and omits the names its reference lines spell as methods, subscripts or operators: `trim`, `lower`, `upper`, `replace`, `starts_with`, `ends_with`, `join`, `at`, `slice`, and the Text overloads of `contains` and `to_text` (R-SYNTH-81)
 ([22-spellbook-synthesis](../compiler/22-spellbook-synthesis.md)), and, only for a goal that declares effects, the
-operations of its declared capabilities (R-SYNTH-68).
+operations of its declared capabilities (R-SYNTH-68). Date built-ins and overloads appear only in a `velme/0.4`
+request whose goal's signature or reachable types mention `Date`, and `today()` only when the goal also declares
+`clock` (R-SYNTH-84).
 
 ## 6. Effect operations (D-173, D-177)
 
@@ -309,6 +394,7 @@ far it reaches. In the notation, operations are called by name like built-ins (R
 | Capability | Operation | Result | Notes |
 |---|---|---|---|
 | `clock` | `now_ms()` | `Number` | Milliseconds since the Unix epoch (UTC), read **once per run**; every call in the run returns that value. |
+| `clock` | `today()` (`velme/0.4`) | `Date` | R-BLT-38: the UTC date of the same once-per-run reading, so it always agrees with `now_ms()` in a run, a recording and a replay. A handler operation like `now_ms()`: the `clock` grant check, one step of the ordinal `k` (`runtime/30` R-RUN-05), 0 result bytes, no per-call event (D-240). |
 | `random` | `fresh_seed()` | `Number` | A whole number in [0, 2⁶³), derived from the run seed (below). Use it with `random(seed, index)` (§3). |
 | `read` | `read_text(path)` | `Text?` | `nothing` if the file doesn't exist. UTF-8 only. A file past `read_max_bytes` is `VL0608`, its reason naming `read_max_bytes` with help to raise it (`runtime/30` R-RUN-32). |
 | `read` | `list_files(dir)` | `List<Text>` | Regular files directly in `dir` (links as `read_follow_symlinks` says), as paths in the grant's form, in byte order. A missing or non-directory `dir` is `VL0608`, since `[]` would hide a typo (P-3); more than `max_list_size` entries is `VL0606`. |
@@ -380,3 +466,13 @@ R-SEC-14–15; fuel and memory for a result are `compiler/21` R-IR-28.
 | AC-BLT-43 | `to_fixed(2.5, 0) == "3"`, `to_fixed(1, 2) == "1.00"`, `to_fixed(-0.001, 2) == "0.00"`, `to_fixed(MAX, 28)` renders 58 characters (R-BLT-30). |
 | AC-BLT-44 | Each new builtin, including the Text overloads of `contains` and `to_text`, charges its §2 fuel in full in §2.2's metering order, with fuel, size and memory failure-counter goldens: Text `contains` charges the whole product on an early match (§2.2, R-RUN-04). |
 | AC-BLT-45 | The new builtins are check-callable: `starts_with(result.text, "Rank")` and `to_fixed(x, 2) == "7.50"` pass in a check; a check `round(x, 2, "nearest")` is a check type error (R-BLT-02, R-BLT-29). |
+| AC-BLT-46 | `date(2024, 2, 29)` is a Date; `date(2026, 2, 29)` yields `VL0602` with the month-length message; `date(0, 1, 1)`, `date(10000, 1, 1)`, `date(2026, 13, 1)`, `date(2026, 1, 0)` and `date(2026.5, 1, 1)` each yield `VL0602` with their own message, and `date(0, 13, 32)` reports the year (R-BLT-32). |
+| AC-BLT-47 | `parse_date(" 2026-03-20 ")` is 2026-03-20; `"2026-3-20"`, `"2026-02-30"`, `"2026-03-20T00:00:00Z"`, `"２０２６-03-20"` (non-ASCII digits) and `""` give `nothing`; fuel is `1 + b(input)` on the untrimmed text (R-BLT-33). |
+| AC-BLT-48 | `add_months` gives 2026-01-31 + 1 → 2026-02-28, 2024-01-31 + 1 → 2024-02-29, 2026-03-31 − 1 → 2026-02-28, and `add_months(add_months(2026-01-31, 1), -1)` is 2026-01-28; `add_years(2024-02-29, 1)` is 2025-02-28; `add_days(9999-12-31, 1)` and `add_days(0001-01-01, -1)` yield the "after"/"before" `VL0602`; `add_days(d, 10^20)`, `add_days(d, -10^20)` and `add_years(d, 10^27)` yield the range error by sign without overflow; `add_days(d, 1.5)` yields the whole-number `VL0602` (R-BLT-32, R-BLT-34). |
+| AC-BLT-49 | `days_between(2026-03-20, 2026-03-01)` is −19; `months_between` gives 0 for 2026-01-31 → 2026-02-28, 0 for 2026-02-28 → 2026-01-31, −1 for 2026-03-31 → 2026-02-28, 11 for 2000-02-29 → 2001-02-28, and 0 for `months_between(d, add_months(d, 1))` at 2026-01-31; `years_between` gives 0 for 2000-02-29 → 2001-02-28 and 1 for → 2001-03-01, and both signs truncate toward zero (R-BLT-35). |
+| AC-BLT-50 | `weekday(1970-01-01)` is 3, `weekday(2026-12-07)` is 0, `weekday(0001-01-01)` is 0; `end_of_month(2024-02-10)` is 2024-02-29 and `end_of_month(2100-02-01)` is 2100-02-28; `to_text(date(2026, 3, 20)) == "2026-03-20"` at fuel 2 (R-BLT-36). |
+| AC-BLT-51 | Every one of the 3 652 059 days in range round-trips day number → date → day number on each backend, with 0001-01-01 = −719 162 and 9999-12-31 = 2 932 896 (R-BLT-37). |
+| AC-BLT-52 | `parse_date("20/3/2026", "%d/%m/%Y")` is 2026-03-20; `parse_date("2026-03-20", "%d/%m/%Y")`, `parse_date("2026320", "%Y%m%d")` and a pattern lacking `%d` give `nothing`; `parse_date("20260320", "%Y%m%d")` is 2026-03-20; `format_date(d, "%-d.%-m.%Y")` gives `"20.3.2026"`, `"%Y%m%d"` gives `"20260320"`, `"100%%"` gives `"100%"`; a pattern with `%b`, `%y` or a trailing `%`, one over 64 bytes, or a non-literal pattern yields `VL0402` in IR and `VL0204` in a check (R-BLT-39). |
+| AC-BLT-53 | `minimum`/`maximum` of a `List<Date>` give the earliest/latest; `sort_by` with a Date key is stable, ascending and descending; `minimum([])` keeps the `Number` overload; `decode_json(encode_json(v), T) == v` for a record with a Date field, and `decode_json` of `{"due": "2026-02-30"}` gives `nothing` (R-BLT-11, R-TYP-36, R-TYP-38). |
+| AC-BLT-54 | Each Date builtin charges its §2 fuel on every backend, with failure-counter goldens for `parse_date` (untrimmed input) and `format_date` (pattern and output terms) (§2.3, `runtime/30` R-RUN-04). |
+| AC-BLT-55 | `today()` in a goal declaring `clock` gives the UTC date of `now_ms()`'s reading in the same run, live and in replay; without `clock` it is refused like `now_ms()`; a clock reading after 9999-12-31 yields `VL0608`; under `velme/0.3` `today` is not in the operation catalog (`VL0402` in IR) and the prompt of a 0.3 goal declaring `clock` has no `today()` row (R-BLT-38, D-237, D-240). |

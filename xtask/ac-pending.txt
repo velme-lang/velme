@@ -15,8 +15,42 @@
 # P4q2: replay (R-CLI-33, R-CLI-34, VL0904, AC-RUN-42); P4q1 built the events and the record.
 
 
-# Date/Duration (velme/0.4 header)
-AC-TYP-34 Date/Duration
+# Dates (RFC 0005): P6d1a header/gate/sema/JSON/literals, P6d1b IR/validator/builtins/today/generator,
+# P6d2 notation and prompt, P6d3 WASM, P6d4 measurement
+AC-TYP-34 P6d1a
+AC-SYN-27 P6d1a
+AC-TYP-35 P6d1a
+AC-TYP-36 P6d1a
+AC-TYP-37 P6d1a
+AC-TYP-38 P6d1b
+AC-CHK-20 P6d1b
+AC-GOAL-39 P6d1b
+AC-BLT-46 P6d1b
+AC-BLT-47 P6d1b
+AC-BLT-48 P6d1b
+AC-BLT-49 P6d1b
+AC-BLT-50 P6d1b
+AC-BLT-52 P6d1b
+AC-BLT-53 P6d1b
+AC-IR-38 P6d1b
+AC-IR-39 P6d1b
+AC-IR-40 P6d1b
+AC-RUN-55 P6d1b
+AC-SYNTH-116 P6d1b
+AC-BLT-55 P6d2
+AC-SYNTH-112 P6d2
+AC-SYNTH-113 P6d2
+AC-SYNTH-114 P6d2
+AC-SYNTH-115 P6d2
+AC-SYNTH-117 P6d2
+AC-SYNTH-118 P6d2
+AC-BLT-51 P6d3
+AC-BLT-54 P6d3
+AC-SBX-35 P6d3
+AC-SBX-36 P6d3
+AC-SBX-37 P6d3
+AC-SBX-38 P6d3
+AC-QA-15 P6d4
 
 
 # P6m3

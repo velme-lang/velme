@@ -267,9 +267,10 @@ is `3`. The twelve codes of 0.3 fall in the existing rows, so no exit code is ad
 
 ### 5.1 `velme.toml`
 
-R-CLI-29 also applies to `[project].language`: only `"velme/0.3"` is supported (the default, D-185). An older known
-setting, `"velme/0.1"` or `"velme/0.2"`, is `VL0902`, exit 64, with help "Change `project.language` to `velme/0.3` and
-rebuild the lock." This migration help is only for older known versions; newer or unknown settings report the
+R-CLI-29 also applies to `[project].language`: `"velme/0.3"` (the default, D-185) and `"velme/0.4"` are supported
+(D-237). An older
+known setting, `"velme/0.1"` or `"velme/0.2"`, is `VL0902`, exit 64, with help "Change `project.language` to
+`velme/0.4` and rebuild the lock." This migration help is only for older known versions; newer or unknown settings report the
 supported version without advice to downgrade (P-6). The header equivalent remains `VL0106` (R-SYN-15).
 
 ```toml
@@ -509,7 +510,7 @@ and `read` with only project entries need no approval.
 | AC-CLI-27 | Invalid nested JSON domain values exit 64 with `VL0902` and a domain/path/cause before body execution on both backends; valid base JSON values, including optional `null`, pass (R-CLI-29). Tested by D4. |
 | AC-CLI-28 | An invalid output domain exits 3 with `VL0504`, also in the JSON diagnostic envelope; membership budget failures keep their normal code and exit (R-CLI-29). Tested by D4. |
 | AC-CLI-29 | `velme check` reports `VL0210` and exits 1 without constructing a provider for a scarce domain (R-CLI-29). Tested by D5. |
-| AC-CLI-30 | `velme.toml` with `project.language = "velme/0.1"` or `"velme/0.2"` yields `VL0902`, exit 64, with help to change the setting to `velme/0.3` and rebuild the lock. Newer unsupported config versions and source headers receive no downgrade help; old headers use `VL0106` (R-CLI-29, R-SYN-15). Tested by D1; the 0.3 form by P4b. |
+| AC-CLI-30 | `velme.toml` with `project.language = "velme/0.1"` or `"velme/0.2"` yields `VL0902`, exit 64, with help to change the setting to `velme/0.4` and rebuild the lock (amended P6d1a); `"velme/0.4"` is accepted. Newer unsupported config versions and source headers receive no downgrade help; old headers use `VL0106` (R-CLI-29, R-SYN-15). Tested by D1; the 0.3 form by P4b. |
 | AC-CLI-31 | In `[effects.limits]`, a value above its ceiling, a limit below 1 byte or 1 ms after conversion (`"0ms"`), `fetch_retries = 6`, an unknown key, and a string with no unit or an unknown one (`"16MB"`) each fail with `VL0902`, exit 64, the last with help listing the units; `"16 MiB"`, `"500ms"`, `fetch_retries = 0` and bare numbers are accepted, bare numbers as bytes or seconds (R-CLI-30). |
 | AC-CLI-32 | An unknown key or option value in `[effects]`, `[effects.options]` or `[effects.record]`, and a granted path with a `..` component or inside `.velme`, each fail with `VL0902`, exit 64 (R-CLI-30). |
 | AC-CLI-33 | Changing any value in `[effects]`, `[effects.limits]`, `[effects.options]` or `[effects.record]` leaves every lock entry fresh: `velme run --locked` still runs (R-CLI-30). |

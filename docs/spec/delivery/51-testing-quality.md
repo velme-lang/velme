@@ -40,7 +40,10 @@ human and JSON rendering.
 **R-QA-06** Every bug fix adds a regression test named for the issue (`regression_gh_123_…`) or the AC it violated.
 **R-QA-09** Blessing fixtures with `VELME_BLESS_FIXTURES=1` takes a process-wide lock around the bless step, so tests running in parallel cannot race on the same files.
 
-From 0.4 the generated differential (`many_generated`) and typed valid-IR generator include `group_by`, `to_map`, `map_lit` and all map readers, repeated keys, numerically equal `2.5`/`2.50`, maps of maps and empty builder results ([RFC 0003](../../../rfc/0003-maps-and-group.md), D-219). They also include every Text/CSV builtin and overload (`language/14` §2.2), with texts holding quotes, commas, CR/LF and `White_Space` scalars, rounding ties of both signs, and in- and out-of-range list indices and bounds ([RFC 0004](../../../rfc/0004-text-and-csv.md)).
+From 0.4 the generated differential (`many_generated`) and typed valid-IR generator include `group_by`, `to_map`, `map_lit` and all map readers, repeated keys, numerically equal `2.5`/`2.50`, maps of maps and empty builder results ([RFC 0003](../../../rfc/0003-maps-and-group.md), D-219). They also include every Text/CSV builtin and overload (`language/14` §2.2), with texts holding quotes, commas, CR/LF and `White_Space` scalars, rounding ties of both signs, and in- and out-of-range list indices and bounds ([RFC 0004](../../../rfc/0004-text-and-csv.md)). Under `velme/0.4` they also include
+Date values, every Date builtin and overload and `today()`, at month ends, Feb 29, the range ends and both signs; the
+calendar conversion is tested over every day in range on each backend ([RFC 0005](../../../rfc/0005-dates.md),
+`language/14` R-BLT-37).
 
 ## 3. Determinism tests (INV-3)
 
@@ -127,3 +130,4 @@ numbers go in the gate report (D-132).
 | AC-QA-12 | Committed 0.4 copies of expenses, gradebook and renewals use `split_csv`, `at`, `parse_number`, `to_fixed` and f-strings with fewer goals; their hand-written probes are committed locks giving the 0.3 probes' outputs on the committed cases, run without provider calls (RFC 0004 §9). |
 | AC-QA-13 | The live report records three Haiku and Sonnet trials under a $3 cap for those three programs and customer_totals: built and held-out pass rates, goals and cost against P5 and B2, and the share of bodies using the new forms (RFC 0004 §9). |
 | AC-QA-14 | The P6 prompt-quality live set reports no regression after grammar 4, at most 10 % cost increase (RFC 0004 §9, R-SYNTH-81). |
+| AC-QA-15 | A 0.4 copy of renewals (`renewals_date`, with `DateToDay` and `ClockDay` gone, goals 8 → 6) and a new probe `invoice_due` (due date = issue date + term days, overdue days, the same day next month, an age discount rule) have hand-written committed locks, pass offline, and the live report records three Haiku and Sonnet trials under a $3 cap: built and held-out pass rates, goals and cost against P5 and B2, and the share of bodies using Date forms; the P6 prompt-quality set shows no regression (RFC 0005 §10 Q7, R-SYNTH-84). |

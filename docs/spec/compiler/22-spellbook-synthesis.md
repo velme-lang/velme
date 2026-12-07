@@ -364,7 +364,8 @@ node's schema summary line, which is never in the fixed prefix (R-SYNTH-34), the
 signatures, plus two rule lines, "tests give made-up results of these
 types: handle `nothing`, any text and any HTTP status" and "save a file by returning `OutputFile`". The `HttpResponse`
 and `HttpHeader` definitions appear only in the prompt of a goal that declares `fetch` or whose signature uses them
-(its Types section, R-IR-01). Operations the goal doesn't declare are never listed, and a pure goal's prompt is
+(its Types section, R-IR-01). A `velme/0.4` goal declaring `clock` also gets the `today()` row beside `now_ms()`; a
+`velme/0.3` goal never does (R-SYNTH-84, D-237). Operations the goal doesn't declare are never listed, and a pure goal's prompt is
 unchanged. In the notation, operations are called by name like builtins (R-SYNTH-52).
 
 ### 4.1 Token cost (D-44)
@@ -570,7 +571,8 @@ like `find` and `filter`. `join`'s list is `List<Text>` by R-SYNTH-58's existing
 as R-SYNTH-59's (the Text-receiver one by the validator's finding):
 - `float(s)`, and `int(s)` when lowering's own type knowledge sees a Text argument → "`parse_number(s)` gives a Number
   or None: `unwrap_or(parse_number(s), 0)`" (`notation-10`); `int(x)` on a Number keeps `floor(x)`; `Decimal(s)` gets
-  the same hint (`names-11`);
+  the same hint (`names-11`); from grammar 5, `str(e)` lowers to `to_text(e)` and one-argument `min`/`max` to
+`minimum`/`maximum` (R-SYNTH-82);
 - `csv.reader`, `csv.DictReader` → "`split_csv(line)` reads one CSV line" (`notation-8`);
 - `s.lstrip()`, `s.rstrip()` → "`s.strip()` trims both ends"; `s.capitalize()`, `s.title()`, `s.casefold()`,
   `s.find(…)`, `s.index(…)`, `s.zfill(…)`, `s.rjust(…)` → by form, the nearest supported spelling (`s.lower()`,
@@ -596,6 +598,76 @@ the names the reference spells as methods, subscripts or operators (`language/14
 its fixed prefix grows from 24,538 to 25,076 bytes (+538). The fixed prefix counts serialized system text and tool
 definitions plus the rendered prompt through the allowed builtins. AC-SYNTH-55's notation prefix bound rises by the
 measured 495 bytes, from 5,300 to 5,795 bytes. A new synthesis recipe id records the change.
+
+**R-SYNTH-82** Dates (grammar 5, [RFC 0005](../../../rfc/0005-dates.md), D-241). `GRAMMAR_VERSION` becomes `5`. New
+R-SYNTH-52 rows:
+
+| Notation (Python) | IR |
+|---|---|
+| `date(y, m, d)` | `date` |
+| `d.year`, `d.month`, `d.day` | `field` (an ordinary attribute read; the validator types it, R-IR-38) |
+| `d.weekday()` | `weekday(d)` |
+| `d + timedelta(days=n)`, `d - timedelta(days=n)` | `add_days(d, n)`, `add_days(d, neg(n))` |
+| `timedelta(weeks=w)` in the same places | `add_days(d, 7 * w)` (a `mul` node; `neg` of it for `-`) |
+| `d + relativedelta(months=n)`, `years=n`, and `-` | `add_months(d, ±n)`, `add_years(d, ±n)` |
+| `(b - a).days` | `days_between(a, b)` |
+| `date.today()` | `today()` (the goal must declare `clock`, as for `now_ms()`) |
+| `datetime.strptime(s, "P").date()` with a literal pattern | `parse_date(s, "P")` (optional result, hint `unwrap_or`) |
+| `d.strftime("P")`, `f"{d:P}"` with a literal pattern | `format_date(d, "P")` |
+| `str(e)` (any type), `d.isoformat()`, `f"{d}"` | `to_text(e)`; the validator picks the overload (a Boolean has none: `types-15`, as an f-string piece already is) |
+| `parse_date(s)`, `add_days`, `add_months`, `add_years`, `days_between`, `months_between`, `years_between`, `end_of_month` | the builtins by name |
+| `min(xs)`, `max(xs)` with **one** argument (formerly `notation-10`) | `minimum`, `maximum`: an optional result, hint "`unwrap_or(min(xs), …)`"; two or more arguments stay `notation-10` |
+| `sorted(ds)` on a Date list (D-59 extended), `sorted(xs, key=lambda x: x.due)` | `sort_by` with the identity or given key; the validator picks the Date key |
+
+Ambiguity rules. The `timedelta(…)`/`relativedelta(…)` forms are recognised **only** as the right operand of a binary
+`+` or `-`, and take exactly one keyword argument from `days`, `weeks` (`timedelta`) or `months`, `years`
+(`relativedelta`); those keyword names are new only inside these two calls. The lowering is syntactic and the
+validator judges the left operand's type (a Number left operand is `types-15`, "`add_days` takes a Date").
+`(a - b).days` is recognised only on a parenthesised binary `-` whose right operand is **not** a
+`timedelta`/`relativedelta` form; in `(d - timedelta(days=1)).days` the timedelta wins and `.days` is then a `field`
+the validator rejects on a Date. `date.today()` lowers to `today()` only when `date` is not a bound name (input,
+local, parameter); otherwise it is a method call on that value and is rejected as before. `date` and `Date` in a list
+or `def` annotation mean the Date type. An f-string format spec holding a `%` (`f"{d:%d.%m.%Y}"`) lowers to `format_date` with
+the spec as its literal pattern, syntactically; the validator rejects it on a non-Date piece (`types-15`). Any other
+spec but `:.Nf` stays `notation-8` (R-SYNTH-78). Every other use of
+`timedelta`, `relativedelta`, `datetime` or `date.` gets an R-SYNTH-83 hint. Under a `velme/0.3` goal the Date forms
+still lower (the grammar is per notation, not per language), and the validator rejects what they lower to (R-IR-38).
+
+**R-SYNTH-83** Date hints, chosen by form as R-SYNTH-59's:
+- `date.fromisoformat(s)`, `datetime.fromisoformat(s)`, `datetime.strptime(s, …)` without a usable pattern →
+  "`parse_date(s)` gives a Date or None: `unwrap_or(parse_date(s), …)`"; `datetime.strptime(s, P)` without `.date()`
+  → "add `.date()`: a Date has no time of day";
+- `datetime.now()`, `datetime.utcnow()`, `time.time()` → "`today()` for the date, `now_ms()` for the clock" (each
+  needs `clock`);
+- `timedelta(hours=…)` and the other time units, `.hour`, `.minute`, `datetime(…)` → "a Date has no time of day";
+- `d.isoweekday()` → "`weekday(d) + 1`"; `d.replace(day=1)` → "`date(d.year, d.month, 1)`";
+  `calendar.monthrange(y, m)` → "`end_of_month(date(y, m, 1)).day`"; `relativedelta(day=31)` → "`end_of_month(d)`";
+  `relativedelta(b, a).years`/`.months` → "`years_between(a, b)`" / "`months_between(a, b)`";
+- a `strftime`/`strptime` pattern that isn't a string literal, or uses a directive outside R-BLT-39 → "patterns take
+  `%Y`, `%m`, `%d`, `%-m`, `%-d` in a literal; month names and times aren't in Velme";
+- positional `timedelta(7)` → "`timedelta(days=7)`"; a `timedelta` outside `+`/`-` on a Date (`b - a > timedelta(days=14)`)
+  → "`days_between(a, b) > 14`";
+- a timestamp text (`"2026-03-20T10:00:00Z"`) given to `parse_date` → "`parse_date(s.split(\"T\")[0])`";
+- a bare `d1 - d2` on Dates (the validator's `sub` finding) → "`(d1 - d2).days` or `days_between(d2, d1)`".
+
+A `def` named like a new builtin (`date`, `parse_date`, `format_date`, `add_days`, `add_months`, `add_years`,
+`days_between`, `months_between`, `years_between`, `weekday`, `end_of_month`, `today`) is `notation-6` (R-SYNTH-70), a
+grammar-5 break no committed recording has.
+
+**R-SYNTH-84** Prompt and token cost (grammar 5). The Date block is rendered **after** the cache breakpoint, in the
+per-goal part of the request, never inside the shared fixed prefix that AC-SYNTH-25 holds byte-identical through the
+allowed builtins, so the cached prefix doesn't split. It appears only in a `velme/0.4` request whose goal's signature
+or reachable types mention `Date` (the full block), or whose goal declares `clock` (just the `today()` row, in the
+Effects section beside `now_ms()`, R-SYNTH-68). Every other `notation` request, and every `velme/0.3` request, is
+byte-identical to grammar 4's apart from the grammar and recipe ids (a regression golden, AC-SYNTH-117). The block: a
+Types line "`Date`: a calendar day, `\"YYYY-MM-DD\"` in JSON; `d.year`, `d.month`, `d.day`; compare with `<` and `==`";
+one reference line for the arithmetic ("`d + timedelta(days=n)`, `(b - a).days`, `add_months(d, n)` clamps to the
+month end, `years_between(a, b)` for an age, `d.weekday()` is 0 for Monday"); the signatures of `date`, `parse_date`,
+`end_of_month` and `months_between`; and the pattern line (`parse_date(s, "%d/%m/%Y")`, `format_date`,
+`d.strftime`). Estimate: ~130–170 input tokens on a Date `notation` request (+~20 for the `today()` row), 0 on any
+other `notation` request; `ir-json` Date requests ~150–180, and **every** `ir-json` request grows by the schema's new
+type-tag member. P6d2 measures all of these on complete serialized requests and records them here; AC-SYNTH-55's
+bound is raised by the measured amount for a Date request only. A new synthesis recipe id records the change.
 
 **R-SYNTH-51** Statements. A body is zero or more `def` functions (R-SYNTH-69), then a block: zero or more assignments and `if`s without `else` whose branches end in
 `return` (early returns), then one terminal statement (`return`, or an `if` with `else` all of whose branches end in
@@ -746,11 +818,11 @@ retry turn adds the hint.
 | `notation-3` | a malformed literal: an exponent, `_`, a hex, octal or binary number, a leading zero before another digit, `.5` or `5.`; a string prefix other than `f` (`rb"…"`, `b"…"`), triple quotes, a malformed f-string (an unmatched `{` or `}`, an empty `{}`, a nested f-string, R-SYNTH-78), an unknown escape, a `\u` escape naming a lone surrogate, an unterminated Text, two Text literals side by side | wrote a number or Text in a form the notation doesn't have | numbers are plain decimals such as `0.05`; Text is joined with `+` or an f-string `f"{name}: {amount:.2f}"`, a Number made Text with `to_text`; in an f-string, `{{` and `}}` are literal braces |
 | `notation-4` | a statement outside R-SYNTH-51 (R-SYNTH-57's steps): one starting `for`, or a reserved word not followed by `=` or `.` (`while`, a `def` not leading the body, `class`, `import`, `from`, `try`, `with`, `pass`, `break`, `continue`, `raise`, `assert`, `del`, `global`, `nonlocal`, `yield`, `async`, `await`, `match`, …); `;`; an augmented operator (`+=`); several, unpacked, dotted or annotated targets (`x = y = 1`, `a, b = …`, `x.y = 1`, `x: int = 1`); a bare expression that is not its block's last statement | had a statement the notation doesn't have | by form: `def`: put every `def` first, at the top of the body, before any other line, and only for recursion (R-SYNTH-70); `class`: write only the body, and inputs are read by their names; `import`, `from`: builtins need no import, write `floor(x)`, `reduce(…)`; any other: a loop is a comprehension, `sum`, `all`, `any`, `next`, `sorted` or `reduce`, and a name is assigned once with `=` |
 | `notation-5` | a block that doesn't end in a terminal statement (an empty block or branch, a bare expression that is its block's last statement, a header line with anything but `return e` after its colon, and an `if` with no `else` and nothing after it included), or a statement after a terminal one | had a block that doesn't end in `return` | end each block with `return <expression>` |
-| `notation-6` | a name bound twice (R-SYNTH-51), or bound in the reserved form `__v<n>` (R-SYNTH-52); a `def` named `get`, `keys`, `values`, `entries` or `group_by`, or like one of the notation's own call forms (`len`, `unwrap_or`, `sum`, `all`, `any`, `next`, `sorted`, `reduce`, `decode_json`) or like a builtin that reads as a call (`encode_json`, `split`, `to_number`, `header`, and from grammar 4 `trim`, `lower`, `upper`, `replace`, `starts_with`, `ends_with`, `join`, `split_csv`, `parse_number`, `at`, `slice`, `to_fixed`; R-SYNTH-70, R-SYNTH-80, D-195) or an effect operation (`language/14` §6) | bound a name that was already bound | use a new name; name the clashing binding (at most 40 characters, then `…` if truncated) and identify it when it is an input's name (D-210) |
+| `notation-6` | a name bound twice (R-SYNTH-51), or bound in the reserved form `__v<n>` (R-SYNTH-52); a `def` named `get`, `keys`, `values`, `entries` or `group_by`, or like one of the notation's own call forms (`len`, `unwrap_or`, `sum`, `all`, `any`, `next`, `sorted`, `reduce`, `decode_json`) or like a builtin that reads as a call (`encode_json`, `split`, `to_number`, `header`, and from grammar 4 `trim`, `lower`, `upper`, `replace`, `starts_with`, `ends_with`, `join`, `split_csv`, `parse_number`, `at`, `slice`, `to_fixed`, and from grammar 5 R-SYNTH-83's Date names; R-SYNTH-70, R-SYNTH-80, R-SYNTH-83, D-195) or an effect operation (`language/14` §6) | bound a name that was already bound | use a new name; name the clashing binding (at most 40 characters, then `…` if truncated) and identify it when it is an input's name (D-210) |
 | `notation-7` | an operator outside R-SYNTH-52: `**`, `%`, `//`, `@`, `&`, `\|`, `^`, `~`, `<<`, `>>`, unary `+`, `:=`, `is` or `is not` with anything but `None` on its right | used an operator the notation doesn't have | `a % b` is `a - b * floor(a / b)`; `a // b` is `floor(a / b)`; `**` is `pow(a, b)` |
-| `notation-8` | an expression form outside R-SYNTH-52 (R-SYNTH-57): a slice with a step, a format spec in an f-string other than `:.Nf` (`:>8`, `:,`, `!r`, `=`; R-SYNTH-78), `dict(…)`, an empty dict, a set or `**` inside braces, a tuple anywhere but as the whole right operand of `in` (`return a, b` and `for a, b in xs` except over `.items()` included), a call on anything but a name or an allowed method (`x.f(…)`, `math.floor(x)` otherwise), `*` or `**` arguments, a `lambda` or generator elsewhere than R-SYNTH-52 allows, a comprehension with more than one `for` or `if`, a keyword argument to a catalog builtin or a local function | used an expression form the notation doesn't have | by form: an empty dict, a set, `**m` or `dict(…)`: use dict forms (`{k: v, …}` or `{k: v for x in xs}`); a slice step: no step, write `xs[a:b]`; another f-string format: only `{x:.2f}`-style `.Nf` is supported, otherwise build the text with `to_fixed` and `+`; R-SYNTH-80's method and call hints by form; a tuple: write a list `[a, b]` (a record is `Type(field=value, …)`); a call on `collections.Counter`, `collections.defaultdict` or `itertools.groupby`: use `group_by(xs, lambda x: key)`; a call on `math.…` or `functools.…`: builtins need no import, write `floor(x)`, `reduce(…)`; a keyword argument: a builtin's arguments are positional, and for a local function, a function's arguments are positional; any other inside a call of a name `notation-10` gives a hint: that hint; any other: items are found with `next(…)` and picked with comprehensions |
+| `notation-8` | an expression form outside R-SYNTH-52 (R-SYNTH-57): a slice with a step, a format spec in an f-string other than `:.Nf` or, from grammar 5, a `%` pattern (`:>8`, `:,`, `!r`, `=`; R-SYNTH-78, R-SYNTH-82), `dict(…)`, an empty dict, a set or `**` inside braces, a tuple anywhere but as the whole right operand of `in` (`return a, b` and `for a, b in xs` except over `.items()` included), a call on anything but a name or an allowed method (`x.f(…)`, `math.floor(x)` otherwise), `*` or `**` arguments, a `lambda` or generator elsewhere than R-SYNTH-52 allows, a comprehension with more than one `for` or `if`, a keyword argument to a catalog builtin or a local function | used an expression form the notation doesn't have | by form: an empty dict, a set, `**m` or `dict(…)`: use dict forms (`{k: v, …}` or `{k: v for x in xs}`); a slice step: no step, write `xs[a:b]`; another f-string format: only `{x:.2f}`-style `.Nf` is supported, otherwise build the text with `to_fixed` and `+`; R-SYNTH-80's method and call hints by form; a tuple: write a list `[a, b]` (a record is `Type(field=value, …)`); a call on `collections.Counter`, `collections.defaultdict` or `itertools.groupby`: use `group_by(xs, lambda x: key)`; a call on `math.…` or `functools.…`: builtins need no import, write `floor(x)`, `reduce(…)`; a keyword argument: a builtin's arguments are positional, and for a local function, a function's arguments are positional; any other inside a call of a name `notation-10` gives a hint: that hint; any other: items are found with `next(…)` and picked with comprehensions |
 | `notation-9` | a form of R-SYNTH-52 in the wrong shape: `group_by` without a one-parameter lambda; `next` over a two-name items generator; `sorted` with other than one positional list, a keyword other than `key` and `reverse` or one of them twice (either order is fine), a `key` that is not a one-parameter `lambda` or a `reverse` that is not `True` or `False`; `reduce` other than a two-parameter `lambda`, a list and an `init`; `next` other than two arguments whose first is a parenthesised generator with an `if` whose item is its own variable (`next((x for x in xs), None)` and `next((x.a for x in xs if p), None)` included); `all` or `any` with other than one argument; `sum` with a generator and other than one argument, and any of these four with a bare generator beside other arguments (`sum(v for v in xs, 0)`, `next(x for x in xs if c, None)`); `decode_json` with other than two arguments (the second is a type, read as an annotation); `len` or `unwrap_or` with the wrong number of arguments, or any keyword argument to one of these forms but `sorted`; a record with a positional or repeated field | wrote a form in the wrong shape | that form's row: `sorted(xs, key=lambda x: k, reverse=True)`, `reduce(lambda acc, x: e, xs, init)`, `next((x for x in xs if c), None)`, `all(c for x in xs)`, `sum(e for x in xs)`, `len(x)`, `unwrap_or(x, default)`, `decode_json(text, Type)`, or `Type(field=value, …)` with each field once; `reduce`, `next` and `sum` add "count the brackets; bind parts to names first" (D-210); for a `next` generator without `if`, the D-211 hint replaces that advice, omits bracket advice, requires `if` and shows `next((x for x in xs if True), None)` (AC-SYNTH-93) |
-| `notation-10` | a call of a listed Python built-in that is not a callable built-in of the request's catalog: `max`, `min`, `int`, `float`, `str`, `bool`, `list`, `set`, `tuple`, `print`, `enumerate`, `zip`, `map`, `filter`, `pow`, `divmod`, `isinstance`, `type` | called a Python built-in that isn't one of Velme's | by name: `max`, `min`: `max(a, b)` is `a if a >= b else b`, and `maximum(xs)` is `None` for `[]`; `int`: `floor(x)` on a Number, and on a Text the `float` hint (R-SYNTH-80); `float`: `parse_number(s)` gives a Number or None: `unwrap_or(parse_number(s), 0)`; `str`: `to_text(x)` or an f-string; `pow`: `pow(a, b)`; `divmod`: as `notation-7`'s; `map`, `filter`, `enumerate`, `zip`: a comprehension; any other: none |
+| `notation-10` | a call of a listed Python built-in that is not a callable built-in of the request's catalog: `max` and `min` with two or more arguments, `int`, `float`, `str`, `bool`, `list`, `set`, `tuple`, `print`, `enumerate`, `zip`, `map`, `filter`, `pow`, `divmod`, `isinstance`, `type` | called a Python built-in that isn't one of Velme's | by name: `max`, `min`: `max(a, b)` is `a if a >= b else b`, and `maximum(xs)` is `None` for `[]`; `int`: `floor(x)` on a Number, and on a Text the `float` hint (R-SYNTH-80); `float`: `parse_number(s)` gives a Number or None: `unwrap_or(parse_number(s), 0)`; `str` (grammar 4 only; grammar 5 lowers it, R-SYNTH-82): `to_text(x)` or an f-string; `pow`: `pow(a, b)`; `divmod`: as `notation-7`'s; `map`, `filter`, `enumerate`, `zip`: a comprehension; any other: none |
 | `notation-11` | a list whose item type R-SYNTH-53 can't tell | had a list whose item type Velme couldn't tell | return the list, put it in a record field, or compare it with a typed value |
 | `notation-12` | a body over 64 KiB, or lowering to IR nested deeper than 128 or to more than 10 000 nodes (`compiler/21` §7): both counted on the lowered IR while lowering, so `elif` chains, early returns, comprehensions and chained comparisons count at their lowered depth, and a chain's middle operand twice (its copy counted before it is made, R-SYNTH-52); the parser also stops at forms, brackets or operator chains held in chains of another precedence nested deeper than 128 in the text (R-SYNTH-57), so neither it nor lowering recurses past the cap | was too large or nested too deeply | simplify it, or the plan may be too big for one goal |
 | `notation-13` | any other syntax error: an unbalanced bracket, a missing `:`, an unexpected token or end of text | had a syntax error | `List<` / `List[` in a `def` header: write `list[T]`; `NAME :` inside a call of a record type (a request type, else a capitalized name that is no `def`): records are `Type(field=value)`, never `Type(field: value)`; of a `def`, a name that is not a notation built-in or call form, or one not read yet: a function's arguments are positional; of a built-in or call form: a builtin's arguments are positional; of `sorted`: no hint (D-210) |
@@ -1074,7 +1146,10 @@ parameter name to its value (language/11 §10).
 same inputs on every machine (INV-3). So are a generated case's effect results, seeded by the operation and its
 canonical arguments, not the invocation path, except `fresh_seed` (R-SYNTH-73).
 **R-SYNTH-48** The generator — value sets, diagonal, pairwise algorithm, seed, streams, distributions, alphabet, slot
-split and caps, as this section defines them — is frozen per `language_version`. Any change to it is a breaking change
+split and caps, as this section defines them — is frozen per `language_version`. `velme/0.4` adds `Date` value
+sets and draws (§7.1, §7.3, D-243); `velme/0.3` draws are untouched. Until the `0.4.0-alpha.1` tag, language `0.4`'s
+generator is untagged and its Date sets may still change without a new `language_version`; it freezes at the tag
+(D-244). Any change to it is a breaking change
 that ships only with a new `language_version`, which enters `contract_key` (runtime/32 R-ART-23), so `test --locked`
 never re-verifies a lock against inputs it wasn't verified with (D-96).
 
@@ -1090,6 +1165,11 @@ Each set is an ordered list. `b`ᵢ is `B(T)[i mod |B(T)|]` and `s`ᵢ is `S(T)[
 | `T?` | `nothing`, then `B(T)` | `nothing`, then `S(T)` |
 | `List<T>` | `[]`, `[b₀]`, `[b₀, b₁, b₂]`, `[b₀, b₀]` | `[]`, `[s₀]`, `[s₀, s₁]` |
 | record | the diagonal of its fields' `B` sets | the diagonal of its fields' `S` sets |
+| `Date` (`velme/0.4`) | `1970-01-01, 2000-02-29, 2024-02-29, 2026-01-31, 2026-02-28, 2026-12-31, 1900-01-01, 2100-12-31` | `1970-01-01, 2024-02-29, 2026-12-31` |
+
+The Date range ends (0001-01-01, 9999-12-31) are not drawn: a `VL0602` on a generated case fails the attempt, so
+they would fail nearly every `add_days(issued, term)` goal, as Number's set stops at ±1 000 000 rather than its
+limits; AC and differential rows cover them (D-243).
 
 The **diagonal** of ordered sets X₀..X₍ₖ₋₁₎ (fields or parameters, in declaration order) has `m = max |Xⱼ|` rows;
 row `i` (0 ≤ i < m) takes `Xⱼ[i mod |Xⱼ|]` for each `j`. With k = 0 it is one empty row. Nested types apply the table
@@ -1127,6 +1207,10 @@ A value is drawn depth first: parameters and record fields in declaration order,
 | `T?` | `nothing` if `below(4) = 0`, else a `T` |
 | `List<T>` | length `below(9)`, then the items |
 | record | its fields |
+| `Date` (`velme/0.4`) | the day number `−25 567 + below(73 414)`: uniform over 1900-01-01–2100-12-31 |
+
+`today()` in a generated case derives from the drawn `now_ms` (stream key `op:"now_ms"`, D-203, R-BLT-38); no new
+stream exists.
 
 ### 7.4 Slots, order and de-duplication
 
@@ -1539,3 +1623,10 @@ leaves the machine (tooling/41).
 | AC-SYNTH-109 | Each R-SYNTH-80 hint is given for its form: `float(s)`, `int(s)` on a Text, `Decimal(s)`, `csv.reader`, `s.lstrip()`, `s.title()`, `format(x, ".2f")`, `Decimal(x).quantize(…)`, `s.split()`, and `int(x)` on a Number keeps `floor(x)` (R-SYNTH-80). |
 | AC-SYNTH-110 | Notation and `ir-json` requests include R-SYNTH-81's lines and builtins, omit R-BLT-10's method-spelled names from the notation builtin list, and their added bytes are measured on complete serialized requests and recorded in R-SYNTH-81; AC-SYNTH-55's bound holds at the raised value (R-SYNTH-81). |
 | AC-SYNTH-111 | The `notation` fuzz target and its corpus cover subscripts, slices, f-strings and text methods, and run clean (R-SYNTH-55, R-SYNTH-78–79). |
+| AC-SYNTH-112 | `GRAMMAR_VERSION` is `5`; each R-SYNTH-82 row has a golden notation body lowering to its canonical IR (`date(…)`, `.year`, `d.weekday()`, `d ± timedelta(days=n)`, `timedelta(weeks=w)`, `relativedelta(months=n)`/`years=n`, `(b - a).days`, `date.today()`, `strptime(…).date()`, `strftime`, `f"{d:%d.%m.%Y}"`, `str(e)`, `d.isoformat()`, one-argument `min`/`max`, `sorted(ds)`); an `external` notation request's `input_version` ends `notation@5` (R-SYNTH-82). |
+| AC-SYNTH-113 | Ambiguity rules: `timedelta(days=1)` outside a `+`/`-` right operand and positional `timedelta(7)` get their hints; `(d - timedelta(days=1)).days` lowers the timedelta and the validator rejects `.days`; `date.today()` with an input named `date` is a method call rejected as before; `max(a, b)` stays `notation-10`; a Number left operand of `+ timedelta(…)` is `types-15` (R-SYNTH-82). |
+| AC-SYNTH-114 | Each R-SYNTH-83 hint is given for its form, and a `def` named any of its twelve Date names is `notation-6` (R-SYNTH-83). |
+| AC-SYNTH-115 | Under `velme/0.4`, a goal whose signature reaches `Date` gets the Date block after the cache breakpoint and a goal declaring `clock` gets the `today()` row; the fixed prefix is byte-identical to a non-Date request's; the added bytes of `notation` and `ir-json` Date requests and of every `ir-json` request are measured on complete serialized requests and recorded in R-SYNTH-84, with AC-SYNTH-55's bound raised by that amount for Date requests only (R-SYNTH-84). |
+| AC-SYNTH-116 | Under `velme/0.4`, generated inputs for a `Date` parameter cover the boundary and small sets and draw within 1900-01-01–2100-12-31; the range ends are never drawn; `today()` in a generated case equals the date of the drawn `now_ms` (R-SYNTH-48, D-243). |
+| AC-SYNTH-117 | A `velme/0.3` project (renewals among them) keeps every goal's `contract_key`, its generated inputs and its `notation` request bytes apart from the grammar and recipe ids; a 0.3 goal declaring `clock` has no `today()` row (D-237, R-SYNTH-84). |
+| AC-SYNTH-118 | The `notation` fuzz target and its corpus cover the Date forms and run clean (R-SYNTH-55, R-SYNTH-82). |

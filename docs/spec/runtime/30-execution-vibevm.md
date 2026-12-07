@@ -83,6 +83,12 @@ reports "more than N items", with N = `max_list_size`, rather than scanning the 
 
 A bottom-up merge sort has at most `L(n)` levels. Each comparison is charged to the emitted key, bounding each level by `Σ w`; the extra `Σ w` pays the adjacent duplicate pass. Binary search needs at most `L(m)` comparisons of at most `w(k)` each. Implementations stay within these counts; the interpreter's BTreeMap constant factor is absorbed by the watchdog, and the WASM backstop covers a 64-byte comparison per fuel unit (D-214).
 
+**Dates (`language/14` §2.3).** Every Date builtin costs its catalog fuel: 1, except `parse_date` (`1 + b(input)`,
+or `1 + b(text) + b(pattern)`), `format_date` (`1 + b(pattern) + b(output)`), `to_text(Date)` (2) and `minimum`/
+`maximum` over Dates (`1 + n`), charged in `language/14` §2.2's order (entry, then output terms before the write); `field` on a
+Date costs the node's 1. A Date occupies a Number's memory (§7.1, D-89). The calls that can raise `VL0602`
+(R-BLT-32) have no output terms, so it follows only their entry charge.
+
 **R-RUN-05** No I/O, clock, randomness or global state is reachable from the interpreter except through an `effect`
 node (`compiler/21` R-IR-28), which the validator admits only for an operation of a capability the goal declares
 (INV-4). The interpreter performs it only by calling the `EffectHandler` the runtime passes in, with the invocation
@@ -93,7 +99,9 @@ index as a number after it, e.g. `["reports", 2, "weather"]`; a gate arm adds no
 names are otherwise unique in the goal (`language/12` R-GOAL-10, R-GOAL-28, `VL0306`). The **ordinal** `k` counts every effect operation of one invocation from 0, a failing
 one included. The same `P` and `k` key records and `effect` events; stubs answer by operation and arguments instead
 (`language/12` R-GOAL-31). `now_ms()` is read once per run, when execution starts (after any `--build`), and every
-call in the run returns that value.
+call in the run returns that value. Under `velme/0.4`, `today()` is the UTC date of that same reading
+(`language/14` R-BLT-38, D-240): a handler operation like `now_ms()`, with the `clock` grant check and one step of
+`k`, 0 result bytes and no per-call event (R-RUN-37), so a recording and a replay carry only `now_ms` as before.
 `fresh_seed()` is the first 8 bytes of the BLAKE3 of the canonical `{"n": k, "path": P, "run_seed": S}`, read as a
 little-endian u64 and shifted right by 1, `S` being the run seed (`--seed N` or the operating system's RNG masked to
 53 bits, so in [0, 2⁵³), and recorded, D-201), so
@@ -623,3 +631,4 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-52 | Map builder failure ordering follows entry fuel, operand, push, elements, size, memory and remaining fuel (D-88). |
 | AC-RUN-53 | Each Text/CSV builtin charges its full formula in R-RUN-04's Text/CSV order: a budget one short of the entry terms is `VL0601` before any work; a List result past `max_list_size` is `VL0606` before output fuel (a Text result has no size check); one short of the output terms is `VL0601` before memory; a memory budget one short is `VL0604` (R-RUN-04, D-88). |
 | AC-RUN-54 | `VL0602` from `replace`, `at`, `slice`, `round` and `to_fixed` wins over the size, output-fuel and memory failures of the same call; entry fuel still comes first (R-RUN-04). |
+| AC-RUN-55 | Under `velme/0.4`, `today()` and `now_ms()` in one run agree (the date of the reading); `today()` counts one ordinal step, so a later `read_text` in the same invocation records ordinal 1; a recording of a run calling `today()` holds `now_ms` and no `today` event, and its replay returns the same date; `format_date` one fuel short of its output terms is `VL0601` before memory is charged (R-RUN-04, R-RUN-05, D-240). |

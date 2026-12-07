@@ -2,7 +2,7 @@
 
 **Status:** v0.3 · **Area:** CHK
 **Read when:** changing check type rules, check evaluation, check failure reports, `when` conditions, or how checks are lowered for the runtime.
-**Depends on:** [SPEC](../SPEC.md), [10-syntax-grammar](10-syntax-grammar.md) §4, [11-types](11-types.md), [14-builtins](14-builtins.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-6, D-20, D-180)
+**Depends on:** [SPEC](../SPEC.md), [10-syntax-grammar](10-syntax-grammar.md) §4, [11-types](11-types.md), [14-builtins](14-builtins.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-6, D-20, D-180, D-236, D-237)
 
 ## 1. Purpose & boundaries
 
@@ -42,7 +42,11 @@ operation and its capability, since the name is in the catalog. From 0.4 the Tex
 §2.2) are check-callable by name, as `at(xs, 0)`, `lower(s)` or `to_fixed(x, 2) == "7.50"`: checks have no subscript,
 method, f-string or Text `+` syntax, and `round`'s `mode` must be a Text literal of R-BLT-29's seven names. `decode_json`'s second argument in a check is a type
 name, a record name or `Number`, `Text` or `Boolean`, read as a type in that position only; `List<T>`, `T?` and a
-Domain name can't be written there (`language/14` R-BLT-15).
+Domain name can't be written there (`language/14` R-BLT-15). Under `velme/0.4` the Date built-ins (`language/14`
+§2.3) are check-callable too, as `result.due == add_days(input.issued, input.term)` or `years_between(person.born,
+input.today) >= 18`; a `format_date` or two-argument `parse_date` pattern must be a Text literal (R-BLT-39, `VL0204`
+otherwise). `today()` is an effect operation like `now_ms()` and never callable from a check. Under `velme/0.3` a
+Date built-in named in a check is `VL0204` with help "Dates need `language: velme/0.4`" (D-237).
 
 ## 3. Constructs
 
@@ -54,10 +58,10 @@ Domain name can't be written there (`language/14` R-BLT-15).
 | `if a then b` | implication, ≡ `not a or b` | D-6; `b` not evaluated when `a` is false |
 | `x is empty`, `x is not empty` | emptiness of `T?`, `List`, `Text` | R-TYP-20 |
 | `x is whole`, `x is not whole` | Number has no fractional part, or its negation | R-TYP-07; domains use the base; nullable operands need narrowing |
-| `x.field` | field access | `VL0205` if unknown; `VL0207` on un-narrowed `T?` |
+| `x.field` | field access | `VL0205` if unknown; `VL0207` on un-narrowed `T?`; on a `Date`, `.year`, `.month`, `.day` (`language/11` R-TYP-35) |
 | `xs.field` | projection → `List<F>` | R-TYP-14 |
 | `xs.length`, `t.length` | length | |
-| `maximum(xs)`, `minimum(xs)`, `sum(xs)`, `contains(xs, v)` | collection helpers | `maximum`/`minimum` return `Number?` |
+| `maximum(xs)`, `minimum(xs)`, `sum(xs)`, `contains(xs, v)` | collection helpers | `maximum`/`minimum` return `Number?`, or `Date?` on a `List<Date>` |
 | `every x in xs has P` | all elements satisfy `P` (true for `[]`) | |
 | `some x in xs has P` | at least one element satisfies `P` (false for `[]`) | |
 | literals, record literals, list literals | values | R-TYP-17 |
@@ -207,3 +211,4 @@ condition being true, as R-TYP-22 narrows a `then` branch; an `otherwise` arm ge
 | AC-CHK-17 | A `when` condition `order.coupon.valid` with `coupon: Coupon?` yields `VL0207`, `when order.coupon is not empty and order.coupon.valid:` type-checks (R-CHK-16). |
 | AC-CHK-18 | A `when total / count > 1:` condition with `count` = 0 fails the parent with `VL0602`, not `VL0501`, and the block's bindings are `skipped` in the trace (R-CHK-16). |
 | AC-CHK-19 | A check calling `now_ms()` is rejected with `VL0202`, like any operation not marked "checks", with the help "`now_ms` uses the `clock` effect, and checks never use effects" (R-CHK-03, `language/14` R-BLT-01). |
+| AC-CHK-20 | Under `velme/0.4`, checks `result.due == add_days(input.issued, input.term)`, `result.due.month == 3`, `years_between(input.born, input.today) >= 18` and `every r in result: r.renews >= "2026-01-01"` type-check and evaluate; `format_date(result.due, p)` with a non-literal `p` yields `VL0204`; `today() == result.due` in a check yields `VL0202` with the `clock` help; under `velme/0.3` a check calling `add_days` yields `VL0204` with the "Dates need `language: velme/0.4`" help (R-CHK-03, D-237). |
