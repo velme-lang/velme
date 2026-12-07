@@ -16,7 +16,12 @@ fn date_source_literals_do_not_lower_as_ir_text() {
     );
     let goal = &program.goals[0];
     let scope = CheckScope::new(&program, goal).expect("a Date-free signature");
-    assert!(lower_check(&program, goal, &scope, &goal.checks[0]).is_err());
+    let lowered = lower_check(&program, goal, &scope, &goal.checks[0]).expect("lower a Date comparison");
+    let ir = serde_json::to_value(lowered.node.node()).expect("serialize the lowered check");
+    assert_eq!(
+        ir["left"],
+        serde_json::json!({"kind":"literal", "type":{"t":"Date"}, "value":"2026-01-01"})
+    );
 }
 
 const PROGRAM: &str = r#"language: velme/0.3

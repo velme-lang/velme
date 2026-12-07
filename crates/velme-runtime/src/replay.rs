@@ -451,8 +451,8 @@ impl EffectHandler for Replay {
                 return failed(Error::RunStopped);
             }
         }
-        if matches!(operation, "now_ms" | "fresh_seed") {
-            let number = if operation == "now_ms" {
+        if matches!(operation, "now_ms" | "today" | "fresh_seed") {
+            let number = if matches!(operation, "now_ms" | "today") {
                 self.record.document.get("now_ms").and_then(Json::as_u64)
             } else {
                 self.record
@@ -463,8 +463,14 @@ impl EffectHandler for Replay {
             };
             return EffectOutcome {
                 result: number
-                    .map(|n| Value::Number(n.into()))
-                    .ok_or_else(|| velme_builtins::Error::Internal.into()),
+                    .ok_or_else(|| Failure::from(velme_builtins::Error::Internal))
+                    .and_then(|n| {
+                        if operation == "today" {
+                            crate::effects::today(n.into())
+                        } else {
+                            Ok(Value::Number(n.into()))
+                        }
+                    }),
                 retries: 0,
                 proxied: false,
             };

@@ -29,12 +29,20 @@ impl EffectHandler for GivenHandler {
         let result = if stopped() {
             Err(Error::RunStopped.into())
         } else {
-            self.0
-                .iter()
-                .find(|s| s.op == op && s.args == args)
-                .map(|s| s.result.clone())
-                .ok_or_else(|| Failure::from(Error::EffectNotGiven { call: call(op, args) }))
-                .and_then(|v| sized(op, args, v))
+            let given = self.0.iter().find(|s| s.op == op && s.args == args);
+            if let Some(stub) = given {
+                sized(op, args, stub.result.clone())
+            } else if op == velme_builtins::TODAY
+                && let Some(Value::Number(reading)) = self
+                    .0
+                    .iter()
+                    .find(|s| s.op == velme_builtins::NOW_MS)
+                    .map(|s| &s.result)
+            {
+                crate::effects::today(*reading)
+            } else {
+                Err(Error::EffectNotGiven { call: call(op, args) }.into())
+            }
         };
         EffectOutcome {
             result,
@@ -53,6 +61,7 @@ struct GeneratedHandler {
 fn result_type(program: &Program, shape: Shape) -> Result<Type, Diagnostic> {
     Ok(match shape {
         Shape::Number => Type::Number,
+        Shape::Date => Type::Date,
         Shape::Text => Type::Text,
         Shape::Boolean => Type::Boolean,
         Shape::List(inner) => Type::List(Box::new(result_type(program, *inner)?)),
@@ -88,11 +97,21 @@ impl GeneratedHandler {
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(Diagnostic::internal_error)?;
+        let stream_op = if op == velme_builtins::TODAY {
+            velme_builtins::NOW_MS
+        } else {
+            op
+        };
         let mut stream = Stream::new(seed(
-            &json!({"args": args, "case": case, "contract_key": contract_key, "op": op}),
+            &json!({"args": args, "case": case, "contract_key": contract_key, "op": stream_op}),
         )?);
-        if op == "now_ms" {
-            return Ok(Value::Number(Number::from(stream.below(4_102_444_800_001))));
+        if stream_op == velme_builtins::NOW_MS {
+            let reading = Number::from(stream.below(4_102_444_800_001));
+            return if op == velme_builtins::TODAY {
+                crate::effects::today(reading).map_err(|_| Diagnostic::internal_error())
+            } else {
+                Ok(Value::Number(reading))
+            };
         }
         let operation = EFFECT_OPERATIONS
             .iter()
@@ -240,6 +259,22 @@ mod tests {
                 results: Arc::new(Mutex::new(Vec::new())),
             },
         }
+    }
+
+    #[test]
+    fn ac_synth_116_today_uses_the_generated_clock_reading() {
+        let handler = GeneratedHandler {
+            program: Arc::new(velme_test_support::program(
+                "language: velme/0.4\ngoal Draw() -> Date:\n    effects clock\n    plan: \"Draw a date.\"\n",
+            )),
+            ..generated()
+        };
+        let date = handler.perform(&[], 0, "today", &[]).expect("date draw");
+        let reading = handler.perform(&[], 1, "now_ms", &[]).expect("clock draw");
+        let Value::Number(reading) = reading else {
+            panic!("now_ms must return a Number");
+        };
+        assert_eq!(date, crate::effects::today(reading).expect("UTC day of reading"));
     }
 
     #[test]

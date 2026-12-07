@@ -17,7 +17,7 @@ use velme_ir::{
 use velme_sema::hir::{self, GoalId, GoalKind, Program, Type as HirType};
 
 use crate::options::ReplyFormat;
-use crate::schema::{reply_schema, reply_schema_for};
+use crate::schema::{ir_reply_schema, reply_schema_for};
 
 /// The version of the request document and of the external protocol (`compiler/22` §3.2). A change to either changes
 /// the `input_version` of `external` backends and so every synthesis key.
@@ -336,9 +336,9 @@ pub fn request_schema() -> Value {
 impl SynthRequest {
     /// This request as an `external` backend gets it for a reply in `format` (`compiler/22` §3.2, D-156): the format
     /// named unless it is `ir-json`, and `output_schema` that format's reply schema.
-    pub fn for_external(mut self, format: ReplyFormat) -> Self {
+    pub fn for_external(mut self, format: ReplyFormat, version: velme_sema::LanguageVersion) -> Self {
         self.reply_format = Some(format).filter(|f| *f != ReplyFormat::IrJson);
-        self.output_schema = reply_schema_for(format);
+        self.output_schema = reply_schema_for(format, version);
         self
     }
 
@@ -440,7 +440,7 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
         task,
         goal: hir.name.clone(),
         effects: hir.effects.clone(),
-        effect_operations: effect_operations(&hir.effects),
+        effect_operations: effect_operations(&hir.effects, program.version().features().dates),
         signature: signature(program, hir)?,
         types,
         domains,
@@ -458,9 +458,9 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
             max_list_size: caps::MAX_LIST_SIZE,
             max_output_bytes: caps::MAX_OUTPUT_BYTES,
         },
-        builtins: builtins(),
+        builtins: available_builtins(program.version().features().dates),
         attempts: Vec::new(),
-        output_schema: reply_schema(),
+        output_schema: ir_reply_schema(program.version()),
         reply_format: None,
     })
 }
@@ -570,6 +570,10 @@ fn one_line(text: &str) -> String {
 
 /// The builtins callable from synthesized IR, in catalog order (`compiler/22` §4, R-SYNTH-08).
 pub fn builtins() -> Vec<BuiltinSig> {
+    available_builtins(false)
+}
+
+fn available_builtins(dates: bool) -> Vec<BuiltinSig> {
     CATALOG
         .iter()
         .filter(|b| b.in_ir)
@@ -577,7 +581,7 @@ pub fn builtins() -> Vec<BuiltinSig> {
             let signatures: Vec<String> = b
                 .signatures
                 .iter()
-                .filter(|s| s.in_ir)
+                .filter(|s| s.in_ir && s.available(dates))
                 .map(|s| {
                     let params: Vec<String> = s.params.iter().map(shape).collect();
                     let line = format!("({}) -> {}", params.join(", "), shape(&s.output));
@@ -601,10 +605,10 @@ pub fn builtins() -> Vec<BuiltinSig> {
 
 /// The effect operations of the capabilities `effects`, in catalog order (`language/14` §6, D-199): `fetch_text` with
 /// the one signature `(Text) -> Text?`. A goal declaring only `write` has none.
-fn effect_operations(effects: &[String]) -> Vec<BuiltinSig> {
+fn effect_operations(effects: &[String], dates: bool) -> Vec<BuiltinSig> {
     velme_builtins::EFFECT_OPERATIONS
         .iter()
-        .filter(|op| effects.iter().any(|cap| cap == op.capability))
+        .filter(|op| op.signature.available(dates) && effects.iter().any(|cap| cap == op.capability))
         .map(|op| {
             let params: Vec<String> = op.signature.params.iter().map(shape).collect();
             BuiltinSig {
@@ -619,6 +623,7 @@ fn effect_operations(effects: &[String]) -> Vec<BuiltinSig> {
 pub(crate) fn shape(shape: &Shape) -> String {
     match shape {
         Shape::Number => "Number".to_owned(),
+        Shape::Date => "Date".to_owned(),
         Shape::Text => "Text".to_owned(),
         Shape::Boolean => "Boolean".to_owned(),
         Shape::T => "T".to_owned(),

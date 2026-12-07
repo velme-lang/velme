@@ -85,7 +85,7 @@ fn r_sbx_15_generated_goals_validate_and_cover_every_node_kind_operator_and_buil
     assert_eq!(operators.len(), 15, "{operators:?}");
     let catalog: BTreeSet<String> = CATALOG
         .iter()
-        .filter(|b| b.function.is_some())
+        .filter(|b| b.function.is_some() && b.available(velme_sema::LanguageVersion::V03.features().dates))
         // `header` takes an `HttpResponse`, a prelude record no generated signature reaches (R-IR-01); its parity is
         // `ac_blt_32_header_costs_and_results_match_on_wasm` in `tests/json_text.rs`.
         .filter(|b| b.name != "header")

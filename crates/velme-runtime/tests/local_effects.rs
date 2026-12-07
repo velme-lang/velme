@@ -2505,3 +2505,65 @@ fn replay_finding_3_rejects_inconsistent_outcome_shapes() {
         assert_eq!(refusal.code, Code::ReplayUnavailable);
     }
 }
+
+#[test]
+fn ac_run_55_today_shares_the_clock_reading_and_replays_with_ordinal_step() {
+    let (dir, _) = fixture("today_record");
+    std::fs::create_dir_all(dir.join("data")).expect("data");
+    std::fs::write(dir.join("data/clock.txt"), "read").expect("file");
+    let p = program(
+        r#"language: velme/0.4
+
+type ClockRead:
+    day: Date
+    file: Text?
+    ms: Number
+
+goal Clock() -> ClockRead:
+    effects clock, read
+    plan: "Read the current date and a local file."
+"#,
+    );
+    let clock_read = json!({"t":"Record","name":"ClockRead"});
+    let ir = json!({
+        "ir_version":IR_VERSION, "builtins_version":BUILTINS_VERSION, "goal":"Clock",
+        "effects":["clock","read"], "domains":{}, "inputs":[], "output":clock_read,
+        "types":{"ClockRead":{"fields":[["day",{"t":"Date"}],["file",{"t":"Optional","of":text_type()}],["ms",number()]]}},
+        "body":{"kind":"let","bind":[
+            ["day",effect("today",&[])],
+            ["file",effect("read_text",&[text("data/clock.txt")])],
+            ["ms",effect("now_ms",&[])]
+        ],"body":{"kind":"record","type":"ClockRead","fields":{"day":local("day"),"file":local("file"),"ms":local("ms")}}}
+    });
+    install(&dir, FILE, &p, &ir.to_string());
+    let toml = "[effects]\nclock = true\nread = [\"data\"]\n[effects.record]\nread = \"full\"\n";
+    let reading = 1_773_964_799_999;
+    let options = Options::default().with_effects(Arc::new(Grants::new(config(toml), dir.clone())), 7, reading);
+    let (original, record) = recorded(&dir, &p, "Clock", vec![], kept(options), toml);
+    let result = original.result().expect("reads the date and file");
+    let expected = json!({"day":"2026-03-19","file":"read","ms":reading});
+    assert_eq!(
+        serde_json::from_str::<Json>(&velme_ir::encode_value(&result).expect("JSON")).expect("value"),
+        expected
+    );
+    assert_eq!(record["now_ms"], reading);
+    assert_eq!(original.record_events.len(), 1);
+    assert_eq!(original.record_events[0].ordinal, 1);
+    assert!(!record.to_string().contains("\"today\""));
+    let (replay, checked) = replayed(&dir, &p, &record, "Clock", vec![], velme_runtime::Backend::Interp);
+    checked.expect("record consumed");
+    assert_eq!(replay.result().expect("replayed"), result);
+
+    let out_of_range =
+        Options::default().with_effects(Arc::new(Grants::new(config(toml), dir.clone())), 7, 253_402_300_800_000);
+    let stopped = run(&dir, &p, "Clock", vec![], out_of_range);
+    assert_eq!(
+        stopped
+            .result()
+            .expect_err("clock outside Date range")
+            .iter()
+            .map(|d| d.code)
+            .collect::<Vec<_>>(),
+        [Code::EffectFailed]
+    );
+}

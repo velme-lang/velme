@@ -310,3 +310,32 @@ fn effectful_test_runs_stubs_on_each_backend() {
         assert_eq!(tested.generated_inputs, 0);
     }
 }
+
+#[test]
+fn ac_goal_39_clock_stubs_answer_today_in_one_direction() {
+    for (op, ty, expected, given, works) in [
+        ("today", "Date", "\"2026-03-20\"", "today() == \"2026-03-20\"", true),
+        ("today", "Date", "\"2026-03-20\"", "now_ms() == 1773964800000", true),
+        // Finding 5: a pre-epoch fractional clock reading belongs to the previous UTC day.
+        ("today", "Date", "\"1969-12-31\"", "now_ms() == -0.1", true),
+        ("now_ms", "Number", "1773964800000", "today() == \"2026-03-20\"", false),
+    ] {
+        let source = format!(
+            "language: velme/0.4\ngoal Stamp() -> {ty}:\n    effects clock\n    plan: \"Time.\"\n    examples:\n        - Stamp() == {expected} given:\n            {given}\n"
+        );
+        let dir = directory().expect("directory");
+        let ir = json!({
+            "ir_version":"0.4", "builtins_version":"0.4", "goal":"Stamp", "effects":["clock"],
+            "types":{}, "domains":{}, "inputs":[], "output":{"t":ty}, "body":effect(op,vec![])
+        });
+        velme_test_support::install(dir.path(), "given.velme", &program(&source), &ir.to_string());
+        let result = test_at(dir.path(), &source, "Stamp", &options());
+        if works {
+            result.expect("stub answers today");
+        } else {
+            let diags = result.expect_err("the date cannot answer now_ms");
+            assert_eq!(diags[0].code, Code::EffectNotGiven);
+            assert!(diags[0].message.contains("now_ms()"));
+        }
+    }
+}

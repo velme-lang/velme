@@ -1642,7 +1642,10 @@ fn ac_ir_27_letfn_stands_at_the_root_and_its_names_are_its_own() {
             "/body/fns/0/name",
         );
     }
-    for op in velme_builtins::EFFECT_OPERATIONS {
+    for op in velme_builtins::EFFECT_OPERATIONS
+        .iter()
+        .filter(|op| op.signature.available(false))
+    {
         ways_rejects(
             root(op.name),
             &format!("the local function `{}` has the name of an effect operation", op.name),
@@ -2301,4 +2304,308 @@ fn ac_ir_37_text_overloads_and_subscript_hints() {
     let optional = call("to_number", vec![text]);
     let diag = invalid(&program, "ParseScores", &wrap(call("to_text", vec![optional])));
     assert!(diag.help.unwrap_or_default().contains("unwrap_or"));
+}
+
+fn date_literal(value: &str) -> Value {
+    json!({"kind":"literal", "type":{"t":"Date"}, "value":value})
+}
+
+fn date_document(output: Value, body: &Value) -> String {
+    document("Probe", json!([]), output, &body.to_string())
+}
+
+#[test]
+fn ac_ir_38_date_schema_and_literal_values() {
+    use velme_test_support::ir_json::builtin;
+
+    let schema = velme_ir::schema();
+    let date = json!({"t":"Date"});
+    let defs = &schema["$defs"];
+    let branch = |ty: &str, tag: &str, name: &str| {
+        defs[ty]["oneOf"]
+            .as_array()
+            .expect("schema alternatives")
+            .iter()
+            .find(|s| s["properties"][tag]["const"] == name)
+            .expect("schema branch")
+    };
+    let ref_at = |schema: &Value, path: &str, ty: &str| {
+        assert_eq!(schema.pointer(path), Some(&json!(format!("#/$defs/{ty}"))));
+        let leaf = branch(ty, "t", "Date");
+        assert!(velme_test_support::schema::violations(leaf, &date).is_empty());
+    };
+    ref_at(&schema, "/properties/inputs/items/prefixItems/1/$ref", "SignatureType");
+    ref_at(&schema, "/properties/output/$ref", "SignatureType");
+    ref_at(
+        &defs["RecordType"],
+        "/properties/fields/items/prefixItems/1/$ref",
+        "SignatureType",
+    );
+    ref_at(
+        branch("Node", "kind", "literal"),
+        "/properties/type/$ref",
+        "LiteralType",
+    );
+    ref_at(branch("Node", "kind", "decode"), "/properties/as/$ref", "LiteralType");
+    ref_at(branch("Node", "kind", "list"), "/properties/of/$ref", "BodyType");
+    ref_at(branch("BodyType", "t", "Map"), "/properties/key/$ref", "BodyType");
+
+    let text_literal = json!({"kind":"literal","type":{"t":"Text"},"value":"2026-03-20"});
+    let checked = program("language: velme/0.4\ngoal Probe() -> Date:\n    plan: \"Return a date.\"\n");
+    accepts(
+        &checked,
+        "Probe",
+        &date_document(date.clone(), &date_literal("2026-03-20")),
+    );
+    for bad in ["2026-02-30", "20260320"] {
+        invalid(&checked, "Probe", &date_document(date.clone(), &date_literal(bad)));
+    }
+    let checked = program("language: velme/0.4\ngoal Probe() -> Number:\n    plan: \"Return the weekday.\"\n");
+    let ir = date_document(json!({"t":"Number"}), &builtin("weekday", &[text_literal]));
+    let diags = run(&checked, "Probe", Origin::Complete, &ir).expect_err("Text is not a Date");
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == Code::IRInvalid && d.help.as_deref().is_some_and(|h| h.contains("date(2026, 3, 20)"))),
+        "{diags:#?}"
+    );
+}
+
+// AC-BLT-52: the IR validates the same literal pattern contract as check expressions.
+#[test]
+fn ac_ir_39_date_operators_fields_and_patterns() {
+    use velme_test_support::ir_json::{binary, builtin, literal};
+
+    let number = json!({"t":"Number"});
+    let boolean = json!({"t":"Boolean"});
+    let d = date_literal("2026-03-20");
+    let numbers = program("language: velme/0.4\ngoal Probe() -> Number:\n    plan: \"Return a number.\"\n");
+    let booleans = program("language: velme/0.4\ngoal Probe() -> Boolean:\n    plan: \"Compare two dates.\"\n");
+    for name in ["year", "month", "day", "hour"] {
+        let ir = date_document(number.clone(), &json!({"kind":"field","of":d,"field":name}));
+        if name == "hour" {
+            let diag = invalid(&numbers, "Probe", &ir);
+            assert!(diag.message.contains("hour"), "{diag:#?}");
+        } else {
+            accepts(&numbers, "Probe", &ir);
+        }
+    }
+    for op in ["lt", "eq"] {
+        accepts(
+            &booleans,
+            "Probe",
+            &date_document(boolean.clone(), &binary(op, d.clone(), d.clone())),
+        );
+        let raw_date = json!({"kind":"literal","type":{"t":"Text"},"value":"2026-03-20"});
+        let diag = invalid(
+            &booleans,
+            "Probe",
+            &date_document(boolean.clone(), &binary(op, d.clone(), raw_date)),
+        );
+        assert!(diag.help.as_deref().is_some_and(|h| h.contains("date(2026, 3, 20)")));
+    }
+    invalid(
+        &booleans,
+        "Probe",
+        &date_document(boolean, &binary("eq", d.clone(), literal(0))),
+    );
+    for (body, hint) in [
+        (binary("add", d.clone(), literal(1)), Some("add_days")),
+        (binary("sub", d.clone(), d.clone()), Some("days_between")),
+        (json!({"kind":"unary","op":"neg","arg":d}), None),
+    ] {
+        let diag = invalid(&numbers, "Probe", &date_document(number.clone(), &body));
+        if let Some(hint) = hint {
+            assert!(diag.help.as_deref().is_some_and(|h| h.contains(hint)), "{diag:#?}");
+        }
+    }
+
+    let texts = program("language: velme/0.4\ngoal Probe() -> Text:\n    plan: \"Return a string.\"\n");
+    let text = json!({"t":"Text"});
+    let string = |value: &str| json!({"kind":"literal","type":text,"value":value});
+    for bad in [
+        string("%b"),
+        string("%y"),
+        string("%"),
+        string(&"x".repeat(65)),
+        builtin("concat", &[string("%"), string("Y")]),
+    ] {
+        let diag = invalid(
+            &texts,
+            "Probe",
+            &date_document(text.clone(), &builtin("format_date", &[d.clone(), bad])),
+        );
+        assert!(diag.help.as_deref().is_some_and(|h| h.contains("%-d")), "{diag:#?}");
+    }
+    let date = json!({"t":"Optional","of":{"t":"Date"}});
+    let dates = program("language: velme/0.4\ngoal Probe() -> Date?:\n    plan: \"Parse a date.\"\n");
+    for bad in ["%Y-%m", "%Y-%m-%m-%d"] {
+        let diag = invalid(
+            &dates,
+            "Probe",
+            &date_document(
+                date.clone(),
+                &builtin("parse_date", &[string("2026-03-20"), string(bad)]),
+            ),
+        );
+        assert!(diag.help.as_deref().is_some_and(|h| h.contains("%-d")), "{diag:#?}");
+    }
+}
+
+#[test]
+fn ac_ir_40_date_tag_builtins_and_clock_require_source_04() {
+    use velme_test_support::ir_json::{binary, builtin, literal};
+
+    let source = "goal Probe() -> Boolean:\n    effects clock\n    plan: \"Return a flag.\"\n";
+    let legacy = program(source);
+    let current = program(&format!("language: velme/0.4\n{source}"));
+    let d = date_literal("2026-03-20");
+    let is_empty = |arg| json!({"kind":"unary","op":"is_empty","arg":arg});
+    let body_cases = [
+        binary("eq", d.clone(), d),
+        binary(
+            "eq",
+            builtin("date", &[literal(2026), literal(3), literal(20)]),
+            builtin("date", &[literal(2026), literal(3), literal(20)]),
+        ),
+        is_empty(builtin(
+            "minimum",
+            &[json!({"kind":"list","of":{"t":"Date"},"items":[]})],
+        )),
+        binary(
+            "eq",
+            json!({"kind":"effect","op":"today","args":[]}),
+            json!({"kind":"effect","op":"today","args":[]}),
+        ),
+    ];
+    for body in body_cases {
+        let text = date_document(json!({"t":"Boolean"}), &body).replace("\"effects\": []", "\"effects\":[\"clock\"]");
+        accepts(&current, "Probe", &text);
+        let diags = run(&legacy, "Probe", Origin::Complete, &text).expect_err("gated");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code == Code::IRInvalid && d.help.as_deref() == Some("Dates need `language: velme/0.4`")),
+            "{diags:#?}"
+        );
+    }
+}
+
+#[test]
+fn finding_1_local_date_names_are_reserved_only_when_available() {
+    use velme_test_support::ir_json::literal;
+
+    let source = "goal Probe() -> Number:\n    plan: \"Return a number.\"\n";
+    let legacy = program(source);
+    let modern = program(&format!("language: velme/0.4\n{source}"));
+    let request = Request {
+        program: &modern,
+        goal: goal_id(&modern, "Probe"),
+        calls: &[],
+        origin: Origin::Complete,
+    };
+    for name in ["weekday", "date", "today"] {
+        let body = group(name, local_k(), apply(name, vec![literal(1)]));
+        let ir = date_document(json!({"t":"Number"}), &body);
+        accepts(&legacy, "Probe", &ir);
+        let findings = validate_detailed(&ir, &request).expect_err("reserved name");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "names-16" && f.path == "/body/fns/0/name"),
+            "{findings:#?}"
+        );
+    }
+}
+
+#[test]
+fn finding_7_generic_date_argument_has_a_literal_hint() {
+    use velme_test_support::ir_json::builtin;
+
+    let p = program("language: velme/0.4\ngoal Probe() -> Boolean:\n    plan: \"Read the dates.\"\n");
+    let dates = json!({"kind":"list","of":{"t":"Date"},"items":[date_literal("2026-03-20")]});
+    let text = json!({"kind":"literal","type":{"t":"Text"},"value":"2026-03-20"});
+    let ir = date_document(json!({"t":"Boolean"}), &builtin("contains", &[dates, text]));
+    let diag = invalid(&p, "Probe", &ir);
+    assert!(diag.help.as_deref().is_some_and(|h| h.contains("date(2026, 3, 20)")));
+}
+
+#[test]
+fn f10_date_literal_and_sort_diagnostics() {
+    use velme_test_support::ir_json::{binary, builtin};
+
+    let p = program("language: velme/0.4\ngoal Probe() -> Boolean:\n    plan: \"Read the dates.\"\n");
+    let request = Request {
+        program: &p,
+        goal: goal_id(&p, "Probe"),
+        calls: &[],
+        origin: Origin::Complete,
+    };
+    let text = json!({"kind":"literal","type":{"t":"Text"},"value":"2026-03-20"});
+    let local = json!({"kind":"local","name":"x"});
+    let boolean = json!({"t":"Boolean"});
+    let list = json!({"kind":"list","of":{"t":"Date"},"items":[text]});
+    let wrap = |bind: Value| {
+        date_document(
+            boolean.clone(),
+            &json!({
+                "kind":"let","bind":[["xs",bind]],"body":{"kind":"literal","type":boolean,"value":true}
+            }),
+        )
+    };
+    let findings = validate_detailed(&wrap(list), &request).expect_err("Text is not a Date");
+    assert_eq!(
+        findings.iter().map(|f| f.rule).collect::<Vec<_>>(),
+        ["types-15"],
+        "{findings:#?}"
+    );
+
+    let compare = binary("eq", builtin("parse_date", std::slice::from_ref(&text)), text.clone());
+    let diag = invalid(&p, "Probe", &date_document(boolean.clone(), &compare));
+    assert!(diag.help.as_deref().is_some_and(|h| h.contains("date(2026, 3, 20)")));
+
+    let sorted = json!({
+        "kind":"sort_by","list":{"kind":"list","of":{"t":"Text"},"items":[text]},
+        "key":{"param":"x","body":local},"descending":false
+    });
+    let ir = wrap(sorted);
+    let legacy = program("goal Probe() -> Boolean:\n    plan: \"Read the dates.\"\n");
+    assert!(invalid(&p, "Probe", &ir).message.contains("a Number or a Date"));
+    assert!(!invalid(&legacy, "Probe", &ir).message.contains("a Number or a Date"));
+}
+
+#[test]
+fn f11_date_list_date_map_key_and_year_comparison_validate() {
+    let p = program("language: velme/0.4\ngoal Probe() -> Boolean:\n    plan: \"Read the dates.\"\n");
+    let dates = json!({"kind":"list","of":{"t":"Date"},"items":[date_literal("2026-03-20")]});
+    let map = json!({
+        "kind":"to_map","list":dates,"fn":{"param":"x","key":{"kind":"local","name":"x"},"value":{"kind":"local","name":"x"}}
+    });
+    let ir = date_document(
+        json!({"t":"Boolean"}),
+        &json!({
+            "kind":"let","bind":[["by_date",map]],"body":{"kind":"literal","type":{"t":"Boolean"},"value":true}
+        }),
+    );
+    accepts(&p, "Probe", &ir);
+    accepts(
+        &p,
+        "Probe",
+        include_str!("../../../tests/golden/ir/dates/date_year_before.json"),
+    );
+}
+
+#[test]
+fn f11_date_record_signature_keeps_canonical_fingerprint_bytes() {
+    let p = program(
+        "language: velme/0.4\ntype Event:\n    day: Date\ngoal Probe(event: Event) -> Date:\n    plan: \"Read the date.\"\n",
+    );
+    let id = goal_id(&p, "Probe");
+    let expected = r#"{"goal":"Probe","inputs":[["event",{"name":"Event","t":"Record"}]],"output":{"t":"Date"},"types":{"Event":{"fields":[["day",{"t":"Date"}]]}}}"#;
+    let doc = velme_ir::signature_document(&p, id).expect("signature document");
+    assert_eq!(velme_ir::to_canonical_string(&doc).expect("signature bytes"), expected);
+    assert_eq!(
+        signature(&p, id).expect("fingerprint"),
+        velme_ir::Fingerprint::of_bytes(expected.as_bytes())
+    );
 }

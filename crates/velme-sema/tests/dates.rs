@@ -71,7 +71,7 @@ fn ac_typ_35_date_types_fields_and_operators() {
 }
 
 #[test]
-fn dates_in_source_literals_and_conditions() {
+fn ac_typ_37_dates_in_source_literals_and_conditions() {
     let source = r#"language: velme/0.4
 type Schedule:
     due: Date?
@@ -113,7 +113,7 @@ goal ScheduleFor(input: Schedule, due: Date) -> Schedule:
     let later = program.goals.iter().find(|goal| goal.name == "Later").expect("Later");
     let example = later.examples.first().expect("example");
     assert_eq!(example.expected.ty, Type::Date);
-    assert!(matches!(&example.expected.kind, ExprKind::Text { value } if value == "2026-01-02"));
+    assert!(matches!(&example.expected.kind, ExprKind::Date { value, .. } if value == "2026-01-02"));
     for expr in [
         "a == \"2026-02-30\"",
         "\"2026-02-30\" <= a",
@@ -161,11 +161,10 @@ fn date_check_builtin_signatures_and_version_gate() {
         &check("parse_date(\"2026-01-01\", concat(\"%\", \"Y\")) == a"),
         Code::TypeMismatch,
     );
-    let diag = rejects(
+    rejects(
         "goal Check(a: Text) -> Boolean:\n    plan: \"Check.\"\n    check:\n        - add_days(a, 1) == a\n",
-        Code::TypeMismatch,
+        Code::UnknownName,
     );
-    assert_eq!(diag.help.as_deref(), Some("Dates need `language: velme/0.4`"));
 }
 
 #[test]
@@ -206,4 +205,122 @@ fn f4_legacy_goal_named_like_date_builtin_keeps_call_help() {
         diag.help.as_deref(),
         Some("a check looks at one run; list the call in `call:` and use its name here")
     );
+}
+
+#[test]
+fn ac_blt_52_bad_or_dynamic_patterns_are_rejected_in_checks() {
+    let dynamic =
+        check("format_date(a, pattern) == \"2026\"").replace("maybe_date: Date?", "maybe_date: Date?, pattern: Text");
+    let diag = rejects(&dynamic, Code::TypeMismatch);
+    assert!(diag.help.as_deref().is_some_and(|help| help.contains("%-m")));
+    for pattern in ["%b", "%y", "%", &"a".repeat(65)] {
+        let diag = rejects(
+            &check(&format!("format_date(a, \"{pattern}\") == \"\"")),
+            Code::TypeMismatch,
+        );
+        assert!(diag.help.as_deref().is_some_and(|help| help.contains("%-m")));
+    }
+    for pattern in ["%Y-%m", "%Y-%m-%m-%d"] {
+        rejects(
+            &check(&format!("parse_date(\"2026-03-20\", \"{pattern}\") == a")),
+            Code::TypeMismatch,
+        );
+    }
+}
+
+#[test]
+fn ac_chk_20_checks_reject_clock_effects_and_legacy_date_calls() {
+    let diag = rejects(&check("today() == a"), Code::UnknownName);
+    assert!(diag.help.as_deref().is_some_and(|help| help.contains("clock")));
+    for call in ["date(2026, 3, 20)", "today()", "add_days(1, 1)"] {
+        let source = format!("goal Check() -> Boolean:\n    plan: \"Check.\"\n    check:\n        - {call} == 0\n");
+        let diag = rejects(&source, Code::UnknownName);
+        assert!(!diag.help.as_deref().is_some_and(|help| help.contains("clock")));
+    }
+}
+
+#[test]
+fn ac_typ_38_date_domains_and_number_conversion_are_refused() {
+    let diag = rejects(
+        "language: velme/0.4\ntype Workday = Date where value.day < 6\n",
+        Code::InvalidDomain,
+    );
+    assert!(diag.help.as_deref().is_some_and(|help| help.contains("yet")));
+    rejects(&check("to_number(a) is empty"), Code::TypeMismatch);
+}
+
+#[test]
+fn ac_goal_39_givens_have_one_consistent_utc_date() {
+    let source = |givens: &str| {
+        format!(
+            "language: velme/0.4\ngoal Stamp() -> Date:\n    effects clock\n    plan: \"Time.\"\n    examples:\n        - Stamp() == \"2026-03-20\" given:\n{givens}"
+        )
+    };
+    let today = "            today() == \"2026-03-20\"\n";
+    let clock = "            now_ms() == 1774051200000\n";
+    // AC-TYP-37: given stubs contextualize Text literals as Dates.
+    let p = checked(&source(today));
+    assert!(matches!(
+        p.goals[0].examples[0].given[0].result.kind,
+        ExprKind::Date { .. }
+    ));
+    checked(&source(&format!("{today}            now_ms() == 1773964800000\n")));
+    // Finding 6: agreement uses the Velme Number literal syntax.
+    checked(&source(&format!("{today}            now_ms() == 01773964800000\n")));
+    // Finding 5: fractional readings agree with the UTC day before the epoch.
+    checked(&source(&format!("{today}            now_ms() == -0.1\n")).replace("2026-03-20", "1969-12-31"));
+    for stubs in [format!("{today}{clock}"), format!("{clock}{today}")] {
+        let source = source(&stubs);
+        let diag = rejects(&source, Code::TypeMismatch);
+        assert_eq!(
+            velme_diagnostics::render::LineIndex::new(&source)
+                .locate(diag.span)
+                .line,
+            8
+        );
+    }
+    rejects(&source(&today.replace("03-20", "02-30")), Code::TypeMismatch);
+    rejects(&source(&format!("{today}{today}")), Code::DuplicateDeclaration);
+}
+
+#[test]
+fn f9_legacy_date_names_keep_unknown_goal_and_invalid_effect_diagnostics() {
+    rejects(
+        r#"goal Probe() -> Number:
+    call:
+        x = weekday(1)
+    plan: "Return x."
+"#,
+        Code::UnknownGoal,
+    );
+    let diag = rejects(
+        r#"goal Probe() -> Number:
+    effects clock
+    plan: "Return the clock."
+    examples:
+        - Probe() == 1 given:
+            today() == 1
+"#,
+        Code::InvalidEffects,
+    );
+    assert!(!diag.help.as_deref().is_some_and(|help| help.contains("today")));
+}
+
+#[test]
+fn r_typ_37_date_arguments_use_fixed_or_previously_bound_types() {
+    for (source, index, expected) in [
+        (r#"weekday("2026-03-20") == 4"#, 0, Type::Date),
+        (r#"add_days("2026-01-31", 1) == a"#, 0, Type::Date),
+        (r#"to_text("2026-03-20") == "2026-03-20""#, 0, Type::Text),
+        (r#"contains([a], "2026-03-20") == true"#, 1, Type::Date),
+    ] {
+        let p = checked(&check(source));
+        let ExprKind::Binary { lhs, .. } = &p.goals[0].checks[0].kind else {
+            panic!("{source}");
+        };
+        let ExprKind::Builtin { args, .. } = &lhs.kind else {
+            panic!("{source}");
+        };
+        assert_eq!(args[index].ty, expected, "{source}");
+    }
 }

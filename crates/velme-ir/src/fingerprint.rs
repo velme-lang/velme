@@ -241,16 +241,7 @@ pub fn declaration_document(program: &Program, id: DomainId) -> Option<Json> {
 /// A type in a signature: exactly the IR's own serialization, a domain written `{"t": "Domain", "name": …}`
 /// (R-ART-26), so domain-free signatures keep their D1 bytes (R-ART-27).
 fn sig_type(program: &Program, ty: &HirType) -> Option<Json> {
-    if let Some(ty) = ir_type(program, ty) {
-        return serde_json::to_value(ty).ok();
-    }
-    // A source signature can contain Date before it is lowered to an IR signature (R-ART-26).
-    Some(match ty {
-        HirType::Date => json!({"t": "Date"}),
-        HirType::Optional(inner) => json!({"t": "Optional", "of": sig_type(program, inner)?}),
-        HirType::List(inner) => json!({"t": "List", "of": sig_type(program, inner)?}),
-        _ => return None,
-    })
+    serde_json::to_value(ir_type(program, ty)?).ok()
 }
 
 /// `[[name, type], …]` of `fields`.
@@ -487,6 +478,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
         ExprKind::Quantified { collection, body, .. } => vec![collection, body],
         ExprKind::Number { .. }
         | ExprKind::Text { .. }
+        | ExprKind::Date { .. }
         | ExprKind::Bool { .. }
         | ExprKind::Nothing
         | ExprKind::Input { .. }
@@ -644,7 +636,7 @@ impl<'p> Contract<'p> {
         let goal = self.goal;
         Some(match &expr.kind {
             ExprKind::Number { text } => json!({"kind": "number", "value": number(text)?}),
-            ExprKind::Text { value } => json!({"kind": "text", "value": value}),
+            ExprKind::Text { value } | ExprKind::Date { value, .. } => json!({"kind": "text", "value": value}),
             ExprKind::Bool { value } => json!({"kind": "bool", "value": value}),
             ExprKind::Nothing => json!({"kind": "nothing"}),
             ExprKind::Input { index } => json!({"kind": "input", "name": goal?.params.get(*index)?.name}),
@@ -856,8 +848,8 @@ goal Later(due: Date) -> List<Date?>:
         assert!(text.contains(r#""field":"year""#), "{text}");
         let sig = signature_document(&program, GoalId(0)).expect("a Date signature document");
         assert_eq!(
-            sig["output"],
-            json!({"t":"List", "of":{"t":"Optional", "of":{"t":"Date"}}})
+            to_canonical_string(&sig).expect("canonical signature"),
+            r#"{"goal":"Later","inputs":[["due",{"t":"Date"}]],"output":{"of":{"of":{"t":"Date"},"t":"Optional"},"t":"List"},"types":{}}"#
         );
     }
 }

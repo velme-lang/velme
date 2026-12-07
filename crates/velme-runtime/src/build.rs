@@ -565,7 +565,7 @@ impl<'a> Build<'a> {
         };
         if self.identity.is_none() {
             first_contact();
-            let identity = backend.identify().await;
+            let identity = backend.identify_for_language(program.version()).await;
             if let Err(error) = &identity
                 && reaches_no_further(error)
             {

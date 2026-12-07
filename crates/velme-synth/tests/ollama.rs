@@ -325,3 +325,15 @@ fn a_notation_format_allows_a_body_and_a_question() {
     assert!(any_of[0]["properties"].get(key).is_some());
     assert_eq!(any_of[1]["required"], json!(["question"]));
 }
+
+#[test]
+fn finding_4_ollama_uses_the_language_selected_envelope_for_identity() {
+    use velme_sema::LanguageVersion;
+
+    let tags = || MockResponse::ollama_tags(&[("llama3:latest", DIGEST)]);
+    let (backend, _server, _) = mock_in("llama3", ReplyFormat::IrJson, [tags(), tags()]);
+    let legacy = identify(&backend).expect("legacy identity");
+    let modern = block_on(backend.identify_for_language(LanguageVersion::V04)).expect("Date identity");
+    assert_eq!(modern.model, legacy.model);
+    assert_ne!(modern.input_version, legacy.input_version);
+}

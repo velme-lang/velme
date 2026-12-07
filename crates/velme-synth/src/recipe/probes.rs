@@ -127,8 +127,8 @@ fn renders() -> (Value, Value) {
                 ..SynthOptions::default()
             };
             let envelope = match provider {
-                "anthropic" => crate::anthropic::envelope(&options),
-                _ => crate::ollama::envelope(&options),
+                "anthropic" => crate::anthropic::envelope(&options, velme_sema::LanguageVersion::DEFAULT),
+                _ => crate::ollama::envelope(&options, velme_sema::LanguageVersion::DEFAULT),
             };
             let version = options.input_version_with_recipe(&envelope);
             let mut bodies = BTreeMap::new();
@@ -417,11 +417,62 @@ fn provider_token_limits_match_the_key_when_call_limits_differ() {
         config.options = options.clone();
         let body: Value =
             serde_json::from_str(&Anthropic::new(config).request_body(&request, &limits).expect("body")).expect("JSON");
-        assert_eq!(body["max_tokens"], crate::anthropic::envelope(&options)["max_tokens"]);
+        assert_eq!(
+            body["max_tokens"],
+            crate::anthropic::envelope(&options, velme_sema::LanguageVersion::DEFAULT)["max_tokens"]
+        );
         let mut config = OllamaConfig::new("probe-model");
         config.options = options.clone();
         let body: Value =
             serde_json::from_str(&Ollama::new(config).request_body(&request, &limits).expect("body")).expect("JSON");
-        assert_eq!(body["options"], crate::ollama::envelope(&options)["options"]);
+        assert_eq!(
+            body["options"],
+            crate::ollama::envelope(&options, velme_sema::LanguageVersion::DEFAULT)["options"]
+        );
     }
+}
+
+#[test]
+fn finding_4_date_reply_schema_is_in_the_provider_envelope_hash() {
+    use crate::SynthBackend;
+    use velme_sema::LanguageVersion;
+
+    let source = SOURCE.replacen("velme/0.3", "velme/0.4", 1);
+    let program = velme_test_support::program(&source);
+    let goal = velme_test_support::goal_id(&program, "Score");
+    let request = build_request(&program, goal, &source).expect("request");
+    let limits = SynthLimits::new(Fingerprint::of_bytes(b"date-envelope"));
+    let options = SynthOptions {
+        reply_format: ReplyFormat::IrJson,
+        ..SynthOptions::default()
+    };
+
+    let mut config = AnthropicConfig::new("test");
+    config.options = options.clone();
+    let anthropic = Anthropic::new(config);
+    let body: Value = serde_json::from_str(&anthropic.request_body(&request, &limits).expect("body")).expect("JSON");
+    let mut sent = crate::anthropic::envelope(&options, LanguageVersion::V03);
+    sent["tools"] = body["tools"].clone();
+    assert!(sent["tools"].to_string().contains(r#""const":"Date""#));
+    assert_eq!(sent, crate::anthropic::envelope(&options, program.version()));
+    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+    let identity = runtime
+        .block_on(anthropic.identify_for_language(program.version()))
+        .expect("identity");
+    let legacy = runtime.block_on(anthropic.identify()).expect("legacy identity");
+    assert_eq!(identity.input_version, options.input_version_with_recipe(&sent));
+    assert_ne!(identity.input_version, legacy.input_version);
+
+    let mut config = OllamaConfig::new("test");
+    config.options = options.clone();
+    let ollama = Ollama::new(config);
+    let body: Value = serde_json::from_str(&ollama.request_body(&request, &limits).expect("body")).expect("JSON");
+    let mut sent = crate::ollama::envelope(&options, LanguageVersion::V03);
+    sent["format"] = body["format"].clone();
+    assert!(sent["format"].to_string().contains(r#""const":"Date""#));
+    assert_eq!(sent, crate::ollama::envelope(&options, program.version()));
+    assert_ne!(
+        options.input_version_with_recipe(&sent),
+        options.input_version_with_recipe(&crate::ollama::envelope(&options, LanguageVersion::V03))
+    );
 }

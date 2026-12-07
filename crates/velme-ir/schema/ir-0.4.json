@@ -130,6 +130,20 @@
         },
         {
           "additionalProperties": false,
+          "description": "A calendar day; a literal's value is \"YYYY-MM-DD\".",
+          "properties": {
+            "t": {
+              "const": "Date",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Text.",
           "properties": {
             "t": {
@@ -492,6 +506,20 @@
           "properties": {
             "t": {
               "const": "Number",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A calendar day; a literal's value is \"YYYY-MM-DD\".",
+          "properties": {
+            "t": {
+              "const": "Date",
               "type": "string"
             }
           },
@@ -1519,6 +1547,20 @@
           "properties": {
             "t": {
               "const": "Number",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A calendar day; a literal's value is \"YYYY-MM-DD\".",
+          "properties": {
+            "t": {
+              "const": "Date",
               "type": "string"
             }
           },

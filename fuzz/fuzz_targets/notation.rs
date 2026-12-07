@@ -28,7 +28,7 @@ fuzz_target!(|data: &[u8]| {
             calls: &calls,
             origin: Origin::Candidate,
         };
-        if let Ok(mut fresh) = notation::lower_untyped(text, &request) {
+        if let Ok(mut fresh) = notation::lower_untyped(text, &request, program.version()) {
             assert_node_spans(&serde_json::to_value(&fresh.body).expect("body"), &fresh.spans);
             for pointer in velme_ir::infer_list_types(&mut fresh.body, &ir) {
                 assert!(fresh.spans.exact(&pointer).is_some(), "{pointer}");

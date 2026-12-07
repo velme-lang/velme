@@ -215,3 +215,81 @@ fn text_subscript_and_slice_contexts_use_validator_list_inference() {
     };
     assert_eq!(*of, Type::Text {});
 }
+
+// AC-BLT-53 and AC-TYP-38: Number still wins when the list supplies no evidence for the Date overload.
+#[test]
+fn date_overloads_keep_the_number_empty_list_golden() {
+    use velme_test_support::{program, valid_ir};
+
+    let golden = include_str!("../../../tests/golden/ir/dates/minimum_empty.json");
+    for version in ["0.3", "0.4"] {
+        let source = format!("language: velme/{version}\ngoal Empty() -> Number?:\n    plan: \"Find the minimum.\"\n");
+        let p = program(&source);
+        let ir: Value = serde_json::from_str(golden).expect("golden");
+        let mut body = ir["body"].clone();
+        body["args"][0] = empty();
+        let mut node = serde_json::from_value(body).expect("untyped body");
+        let request = Request {
+            program: &p,
+            goal: velme_sema::hir::GoalId(0),
+            calls: &[],
+            origin: Origin::Candidate,
+        };
+        assert!(infer_list_types(&mut node, &request).is_empty());
+        assert_eq!(serde_json::to_value(node).expect("typed minimum"), ir["body"]);
+        valid_ir(&p, golden);
+        // Finding 10: explicit List<Nothing> also resolves to Number in stage 4.
+        let mut nothing = ir.clone();
+        nothing["body"]["args"][0]["of"] = json!({"t":"Nothing"});
+        valid_ir(&p, &nothing.to_string());
+    }
+}
+
+// AC-TYP-38: the goal output cannot choose the Date overload for an identity key.
+#[test]
+fn finding_3_empty_sorted_identity_key_ignores_a_date_list_output() {
+    let p = velme_test_support::program(
+        "language: velme/0.4\ngoal Empty() -> List<Date>:\n    plan: \"Return a sorted list.\"\n",
+    );
+    let request = Request {
+        program: &p,
+        goal: velme_sema::hir::GoalId(0),
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let golden = include_str!("../../../tests/golden/ir/dates/minimum_empty.json");
+    let mut ir: Value = serde_json::from_str(golden).expect("golden");
+    ir["output"] = json!({"t":"List","of":{"t":"Date"}});
+    let mut node = serde_json::from_value(json!({
+        "kind":"sort_by", "list":empty(),
+        "key":{"param":"item","body":{"kind":"local","name":"item"}}, "descending":false
+    }))
+    .expect("untyped sort");
+    assert!(infer_list_types(&mut node, &request).is_empty());
+    ir["body"] = serde_json::to_value(node).expect("typed sort");
+    assert_eq!(ir["body"]["list"]["of"], json!({"t":"Number"}));
+    let findings = velme_ir::validate_detailed(&ir.to_string(), &request).expect_err("Date output mismatch");
+    assert!(findings.iter().any(|f| f.rule == "types-2"));
+}
+
+#[test]
+fn date_extrema_infer_the_type_of_a_nonempty_list() {
+    let p = velme_test_support::program(
+        "language: velme/0.4\ngoal First() -> Date?:\n    plan: \"Find the earliest date.\"\n",
+    );
+    let request = Request {
+        program: &p,
+        goal: velme_sema::hir::GoalId(0),
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let mut node = serde_json::from_value(json!({"kind":"builtin","name":"minimum","args":[
+        {"kind":"list","of":{"t":"Nothing"},"items":[
+            {"kind":"literal","type":{"t":"Date"},"value":"2026-03-20"}
+        ]}
+    ]}))
+    .expect("untyped Date list");
+    assert!(infer_list_types(&mut node, &request).is_empty());
+    let inferred = serde_json::to_value(&node).expect("typed body");
+    assert_eq!(inferred["args"][0]["of"], json!({"t":"Date"}));
+}

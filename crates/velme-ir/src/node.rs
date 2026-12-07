@@ -304,6 +304,8 @@ impl<'de> Deserialize<'de> for Domain {
 pub enum Type {
     /// Exact decimal number.
     Number {},
+    /// A calendar day; a literal's value is "YYYY-MM-DD".
+    Date {},
     /// Text.
     Text {},
     /// `true` or `false`.
@@ -354,6 +356,7 @@ impl Serialize for Type {
         use serde::ser::SerializeMap;
         let (tag, fields) = match self {
             Self::Number {} => ("Number", 1),
+            Self::Date {} => ("Date", 1),
             Self::Text {} => ("Text", 1),
             Self::Boolean {} => ("Boolean", 1),
             Self::Nothing {} => ("Nothing", 1),
@@ -392,6 +395,8 @@ impl Serialize for Type {
 pub enum SignatureType {
     /// Exact decimal number.
     Number {},
+    /// A calendar day; a literal's value is "YYYY-MM-DD".
+    Date {},
     /// Text.
     Text {},
     /// `true` or `false`.
@@ -424,6 +429,7 @@ impl From<SignatureType> for Type {
     fn from(ty: SignatureType) -> Type {
         match ty {
             SignatureType::Number {} => Type::Number {},
+            SignatureType::Date {} => Type::Date {},
             SignatureType::Text {} => Type::Text {},
             SignatureType::Boolean {} => Type::Boolean {},
             SignatureType::Nothing {} => Type::Nothing {},
@@ -457,6 +463,8 @@ fn signature_params<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<(S
 enum LiteralType {
     /// Exact decimal number.
     Number {},
+    /// A calendar day; a literal's value is "YYYY-MM-DD".
+    Date {},
     /// Text.
     Text {},
     /// `true` or `false`.
@@ -484,6 +492,7 @@ impl From<LiteralType> for Type {
     fn from(ty: LiteralType) -> Type {
         match ty {
             LiteralType::Number {} => Type::Number {},
+            LiteralType::Date {} => Type::Date {},
             LiteralType::Text {} => Type::Text {},
             LiteralType::Boolean {} => Type::Boolean {},
             LiteralType::Nothing {} => Type::Nothing {},
@@ -512,6 +521,8 @@ fn literal_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Type, D::E
 enum BodyType {
     /// Exact decimal number.
     Number {},
+    /// A calendar day; a literal's value is "YYYY-MM-DD".
+    Date {},
     /// Text.
     Text {},
     /// `true` or `false`.
@@ -543,6 +554,7 @@ impl From<BodyType> for Type {
     fn from(ty: BodyType) -> Type {
         match ty {
             BodyType::Number {} => Type::Number {},
+            BodyType::Date {} => Type::Date {},
             BodyType::Text {} => Type::Text {},
             BodyType::Boolean {} => Type::Boolean {},
             BodyType::Nothing {} => Type::Nothing {},

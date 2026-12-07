@@ -265,12 +265,7 @@ fn ac_typ_25_a_different_domain_never_fits_an_optional_domain() {
 /// node, not a catalog built-in, but unifies `T` through the same [`signature_output`] (R-TYP-30).
 fn unwrap_or(args: &[Type]) -> Option<Type> {
     use velme_builtins::{Shape, Signature};
-    const SIGNATURE: Signature = Signature {
-        params: &[Shape::Optional(&Shape::T), Shape::T],
-        output: Shape::T,
-        in_checks: false,
-        in_ir: true,
-    };
+    const SIGNATURE: Signature = Signature::new(&[Shape::Optional(&Shape::T), Shape::T], Shape::T, false, true);
     signature_output(&SIGNATURE, args, &[])
 }
 

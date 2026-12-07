@@ -150,7 +150,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
             Ollama::new(config).request_body(&request, &limits)
         }
         // The service gets the canonical request itself and no prompt (`compiler/22` §3.2).
-        "external" => to_canonical_string(&request.for_external(options.reply_format))
+        "external" => to_canonical_string(&request.for_external(options.reply_format, program.version()))
             .map_err(|_| velme_synth::ProviderError::Internal("the request could not be written".to_owned())),
         other => return Err(format!("--provider {other} isn't anthropic, ollama or external")),
     };

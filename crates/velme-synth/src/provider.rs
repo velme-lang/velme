@@ -33,6 +33,11 @@ pub trait SynthBackend: Send + Sync {
     /// `anthropic` and `scripted`.
     async fn identify(&self) -> Result<Identity, ProviderError>;
 
+    /// The identity for a goal's language version, when it changes the request recipe (R-SYNTH-40).
+    async fn identify_for_language(&self, _version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
+        self.identify().await
+    }
+
     /// Whether the providers it opens take a composite's call forms ([`SynthProvider::call_forms`]), as its identity
     /// step found: what a recording keeps in `replay.json` (R-SYNTH-43).
     fn call_forms(&self) -> bool {

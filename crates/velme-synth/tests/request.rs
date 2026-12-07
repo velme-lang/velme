@@ -48,6 +48,28 @@ fn request(goal: &str) -> SynthRequest {
     build_request(&program, goal_id(&program, goal), SOURCE).expect("a request")
 }
 
+#[test]
+fn date_reply_schema_and_catalog_follow_the_language_version() {
+    let source = SOURCE.replacen("velme/0.3", "velme/0.4", 1);
+    let program = program(&source);
+    let goal = goal_id(&program, "FindBadge");
+    let mut modern = build_request(&program, goal, &source).expect("request");
+    let legacy = request("FindBadge");
+    assert!(modern.builtins.iter().any(|builtin| builtin.name == "date"));
+    assert!(!legacy.builtins.iter().any(|builtin| builtin.name == "date"));
+    assert!(modern.output_schema.to_string().contains(r#""const":"Date""#));
+    assert!(!legacy.output_schema.to_string().contains(r#""const":"Date""#));
+    // F4: the type gate comes from the language version, even without advertised builtins.
+    modern.builtins.clear();
+    for (request, version) in [(legacy, velme_sema::LanguageVersion::V03), (modern, program.version())] {
+        let round_trip = request
+            .clone()
+            .for_external(velme_synth::ReplyFormat::Notation, version)
+            .for_external(velme_synth::ReplyFormat::IrJson, version);
+        assert_eq!(round_trip, request);
+    }
+}
+
 /// P6d1a: pin the 0.3 contract, the IR JSON request (which carries no notation or recipe id),
 /// and every generated input in order.
 #[test]
@@ -328,9 +350,15 @@ fn the_schema_summary_has_a_line_per_node_kind() {
 #[test]
 fn ac_synth_57_an_external_notation_request_carries_the_notation_reply_schema() {
     let base = request("FindBadge");
-    assert_eq!(base.clone().for_external(velme_synth::ReplyFormat::IrJson), base);
+    assert_eq!(
+        base.clone()
+            .for_external(velme_synth::ReplyFormat::IrJson, velme_sema::LanguageVersion::V03),
+        base
+    );
 
-    let notation = base.clone().for_external(velme_synth::ReplyFormat::Notation);
+    let notation = base
+        .clone()
+        .for_external(velme_synth::ReplyFormat::Notation, velme_sema::LanguageVersion::V03);
     let text = velme_ir::to_canonical_string(&notation).expect("canonical");
     assert!(text.contains(r#""reply_format":"notation""#), "{text}");
     let schema = &notation.output_schema;

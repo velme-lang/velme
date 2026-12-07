@@ -21,7 +21,7 @@ use crate::provider::{
     SynthProvider, SynthReply, Unread, Usage, unread,
 };
 use crate::request::SynthRequest;
-use crate::schema::reply_schema_for;
+use crate::schema::{notation_reply_schema, reply_schema_for};
 use crate::transport::{ENVELOPE_DEPTH, Sleeper, StdSleeper, with_generation_retries};
 
 /// Where the Messages API is, unless a test says otherwise (D-98).
@@ -182,7 +182,9 @@ impl Anthropic {
             Some(retry) => format!("{}+{retry}", config.model),
             None => config.model.clone(),
         };
-        let input_version = config.options.input_version_with_recipe(&envelope(&config.options));
+        let input_version = config
+            .options
+            .input_version_with_recipe(&envelope(&config.options, velme_sema::LanguageVersion::DEFAULT));
         Anthropic {
             config,
             model,
@@ -323,11 +325,11 @@ fn tool_choice() -> Value {
 }
 
 #[allow(clippy::expect_used)] // The built-in reply schema always defines both tools.
-pub(crate) fn envelope(options: &SynthOptions) -> Value {
+pub(crate) fn envelope(options: &SynthOptions, version: velme_sema::LanguageVersion) -> Value {
     json!({
         "api_version": API_VERSION,
         "system": SYSTEM,
-        "tools": tools_from_schema(&reply_schema_for(options.reply_format), options.reply_format)
+        "tools": tools_from_schema(&reply_schema_for(options.reply_format, version), options.reply_format)
             .expect("the built-in reply schema defines both tools"),
         "tool_choice": tool_choice(),
         "max_tokens": options.max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
@@ -356,7 +358,7 @@ fn tools_from_schema(schema: &Value, format: ReplyFormat) -> Result<Value, Provi
             goal.insert("$defs".to_owned(), Value::Object(defs));
             (Value::Object(goal), question)
         }
-        format => match reply_schema_for(format)
+        ReplyFormat::Notation => match notation_reply_schema()
             .get("anyOf")
             .and_then(Value::as_array)
             .map(Vec::as_slice)
@@ -450,8 +452,21 @@ impl SynthBackend for Anthropic {
         })
     }
 
-    fn open(&self, _identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
-        Ok(Box::new(self.clone()))
+    async fn identify_for_language(&self, version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
+        let mut identity = self.identify().await?;
+        if version != velme_sema::LanguageVersion::DEFAULT {
+            identity.input_version = self
+                .config
+                .options
+                .input_version_with_recipe(&envelope(&self.config.options, version));
+        }
+        Ok(identity)
+    }
+
+    fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
+        let mut provider = self.clone();
+        provider.input_version.clone_from(&identity.input_version);
+        Ok(Box::new(provider))
     }
 }
 
@@ -503,7 +518,7 @@ mod tests {
                 reply_format: format,
                 ..SynthOptions::default()
             };
-            let base = envelope(&options);
+            let base = envelope(&options, velme_sema::LanguageVersion::DEFAULT);
             let mut variants = Vec::new();
             for path in ["system", "max_tokens", "tool_choice", "api_version"] {
                 let mut changed = base.clone();
@@ -523,10 +538,13 @@ mod tests {
             crate::recipe::assert_construction_rekeys(&options, &base);
             assert_eq!(
                 base,
-                envelope(&SynthOptions {
-                    max_output_tokens: Some(DEFAULT_MAX_OUTPUT_TOKENS),
-                    ..options.clone()
-                })
+                envelope(
+                    &SynthOptions {
+                        max_output_tokens: Some(DEFAULT_MAX_OUTPUT_TOKENS),
+                        ..options.clone()
+                    },
+                    velme_sema::LanguageVersion::DEFAULT
+                )
             );
             let changed_options = SynthOptions {
                 max_output_tokens: Some(1234),

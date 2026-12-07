@@ -3,9 +3,8 @@
 
 use std::sync::LazyLock;
 
-use serde_json::{Map, Value, json};
-
 use crate::options::ReplyFormat;
+use serde_json::{Map, Value, json};
 
 /// The IR schema, generated once.
 static IR_SCHEMA: LazyLock<Value> = LazyLock::new(velme_ir::schema);
@@ -54,6 +53,11 @@ pub(crate) fn question_schema() -> Value {
 /// The JSON Schema a reply must satisfy: `{"body": <expression>}` or one question object (R-SYNTH-10, D-103). Only the
 /// definitions an expression reaches are kept, so the model is shown nothing of the envelope Velme writes itself.
 pub fn reply_schema() -> Value {
+    ir_reply_schema(velme_sema::LanguageVersion::DEFAULT)
+}
+
+pub(crate) fn ir_reply_schema(version: velme_sema::LanguageVersion) -> Value {
+    let unavailable = version.features().unavailable_ir_types;
     let all = match IR_SCHEMA.get("$defs") {
         Some(Value::Object(defs)) => defs.clone(),
         _ => Map::new(),
@@ -66,12 +70,15 @@ pub fn reply_schema() -> Value {
         }
         if let Some(def) = all.get(&name) {
             let mut def = def.clone();
-            if name == "Node" {
-                // A `call` node is valid only in the compiler's `calls` (R-IR-02): a body reads a call's result as a
-                // `local`, so the model is never offered it.
-                if let Some(Value::Array(variants)) = def.get_mut("oneOf") {
-                    variants.retain(|variant| !is_call(variant));
-                }
+            if let Some(Value::Array(variants)) = def.get_mut("oneOf") {
+                // Calls belong in the compiler's envelope (R-IR-02). Omit type tags unavailable to this goal.
+                variants.retain(|variant| {
+                    !is_call(variant)
+                        && !variant
+                            .pointer("/properties/t/const")
+                            .and_then(Value::as_str)
+                            .is_some_and(|tag| unavailable.contains(&tag))
+                });
             }
             refs(&def, &mut pending);
             defs.insert(name, def);
@@ -96,15 +103,16 @@ pub fn reply_schema() -> Value {
     })
 }
 
-/// The schema a reply in `format` must satisfy (R-SYNTH-36): [`reply_schema`] for `ir-json`; for `notation` a body string or a question.
-/// The question stays allowed: a grammar without it would forbid asking (R-SYNTH-05). It is what an
-/// LLM provider constrains its reply to and what an `external` request carries as `output_schema` (D-156).
-pub(crate) fn reply_schema_for(format: ReplyFormat) -> Value {
+/// A notation reply carries either a body string or a question (R-SYNTH-36, D-156).
+pub(crate) fn notation_reply_schema() -> Value {
+    json!({"anyOf": [{"type": "object", "properties": {"body": {"type": "string"}}, "required": ["body"]}, question_schema()]})
+}
+
+/// The reply schema sent to a provider and hashed in its recipe (R-SYNTH-40).
+pub(crate) fn reply_schema_for(format: ReplyFormat, version: velme_sema::LanguageVersion) -> Value {
     match format {
-        ReplyFormat::IrJson => reply_schema(),
-        ReplyFormat::Notation => {
-            json!({"anyOf": [{"type": "object", "properties": {"body": {"type": "string"}}, "required": ["body"]}, question_schema()]})
-        }
+        ReplyFormat::IrJson => ir_reply_schema(version),
+        ReplyFormat::Notation => notation_reply_schema(),
     }
 }
 

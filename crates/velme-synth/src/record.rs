@@ -51,10 +51,14 @@ fn write(dir: &Path, name: &str, text: &str) -> Result<(), ProviderError> {
 impl SynthBackend for Recorder {
     /// The inner identity, which `replay.json` then holds (R-SYNTH-43).
     async fn identify(&self) -> Result<Identity, ProviderError> {
+        self.identify_for_language(velme_sema::LanguageVersion::DEFAULT).await
+    }
+
+    async fn identify_for_language(&self, version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
         // The directory is looked at once, before anything is asked of the provider: a link or a file in its place is
         // `VL0901` at the start, not after a paid call (R-ART-09).
         check_dir(&self.dir).map_err(|e| file_error(&self.dir, &e))?;
-        let identity = self.inner.identify().await?;
+        let identity = self.inner.identify_for_language(version).await?;
         let recorded = ReplayIdentity {
             provider: identity.provider.clone(),
             model_version: identity.model.clone(),

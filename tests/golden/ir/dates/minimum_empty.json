@@ -1,0 +1,15 @@
+{
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "Empty",
+  "inputs": [],
+  "output": {"t": "Optional", "of": {"t": "Number"}},
+  "types": {},
+  "domains": {},
+  "effects": [],
+  "body": {
+    "kind": "builtin",
+    "name": "minimum",
+    "args": [{"kind": "list", "of": {"t": "Number"}, "items": []}]
+  }
+}

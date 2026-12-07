@@ -195,6 +195,8 @@ support for them (`reply_formats` is how a backend does it for `reply_format`), 
 `0.2` keeps working. The endpoints are relative to the base URL, so a service may live under a path prefix. A service may add fields to its
 replies (unknown keys are ignored, as in `describe`); a change that isn't compatible with this protocol goes to the next endpoint major version. `SynthRequest` carries its own
 `request_version` (`"0.2"`); the `/v2/` prefix versions the endpoints.
+A request with `ir_version` `0.4` may carry every type, builtin and operation of the untagged IR/builtins 0.4
+(D-232, D-244). `request_version` and `input_version` are unchanged.
 
 **R-SYNTH-26** `describe` runs once, on the first lock miss in a build (D-57), and is skipped entirely for a fully
 cached build; its `reply_formats`, when present, is a list of reply-format names (R-SYNTH-36) the backend answers in, and
@@ -626,12 +628,15 @@ validator judges the left operand's type (a Number left operand is `types-15`, "
 `(a - b).days` is recognised only on a parenthesised binary `-` whose right operand is **not** a
 `timedelta`/`relativedelta` form; in `(d - timedelta(days=1)).days` the timedelta wins and `.days` is then a `field`
 the validator rejects on a Date. `date.today()` lowers to `today()` only when `date` is not a bound name (input,
-local, parameter); otherwise it is a method call on that value and is rejected as before. `date` and `Date` in a list
-or `def` annotation mean the Date type. An f-string format spec holding a `%` (`f"{d:%d.%m.%Y}"`) lowers to `format_date` with
+local, parameter) and is available as a builtin name (D-248); otherwise it is an ordinary method call.
+`date` and `Date` in a list or `def` annotation resolve to a declared type first, then to the Date type when the
+language provides it. An f-string format spec holding a `%` (`f"{d:%d.%m.%Y}"`) lowers to `format_date` with
 the spec as its literal pattern, syntactically; the validator rejects it on a non-Date piece (`types-15`). Any other
 spec but `:.Nf` stays `notation-8` (R-SYNTH-78). Every other use of
-`timedelta`, `relativedelta`, `datetime` or `date.` gets an R-SYNTH-83 hint. Under a `velme/0.3` goal the Date forms
-still lower (the grammar is per notation, not per language), and the validator rejects what they lower to (R-IR-38).
+`timedelta`, `relativedelta`, `datetime` or an available `date.` gets an R-SYNTH-83 hint. Under a `velme/0.3` goal
+the new builtin and operation names are unavailable for call recognition and remain available as local names, including
+`def` names and bindings (D-248). The syntactic Python forms, including `timedelta`, `relativedelta`, `(b - a).days`,
+`strptime` and `strftime`, still lower per the grammar, and the validator rejects Date IR in a 0.3 goal (R-IR-38).
 
 **R-SYNTH-83** Date hints, chosen by form as R-SYNTH-59's:
 - `date.fromisoformat(s)`, `datetime.fromisoformat(s)`, `datetime.strptime(s, …)` without a usable pattern →
@@ -650,9 +655,8 @@ still lower (the grammar is per notation, not per language), and the validator r
 - a timestamp text (`"2026-03-20T10:00:00Z"`) given to `parse_date` → "`parse_date(s.split(\"T\")[0])`";
 - a bare `d1 - d2` on Dates (the validator's `sub` finding) → "`(d1 - d2).days` or `days_between(d2, d1)`".
 
-A `def` named like a new builtin (`date`, `parse_date`, `format_date`, `add_days`, `add_months`, `add_years`,
-`days_between`, `months_between`, `years_between`, `weekday`, `end_of_month`, `today`) is `notation-6` (R-SYNTH-70), a
-grammar-5 break no committed recording has.
+Under `velme/0.4`, a `def` or binding named like a new builtin (`date`, `parse_date`, `format_date`, `add_days`, `add_months`, `add_years`,
+`days_between`, `months_between`, `years_between`, `weekday`, `end_of_month`, `today`) is `notation-6` (R-SYNTH-70, D-248).
 
 **R-SYNTH-84** Prompt and token cost (grammar 5). The Date block is rendered **after** the cache breakpoint, in the
 per-goal part of the request, never inside the shared fixed prefix that AC-SYNTH-25 holds byte-identical through the
@@ -665,8 +669,8 @@ one reference line for the arithmetic ("`d + timedelta(days=n)`, `(b - a).days`,
 month end, `years_between(a, b)` for an age, `d.weekday()` is 0 for Monday"); the signatures of `date`, `parse_date`,
 `end_of_month` and `months_between`; and the pattern line (`parse_date(s, "%d/%m/%Y")`, `format_date`,
 `d.strftime`). Estimate: ~130–170 input tokens on a Date `notation` request (+~20 for the `today()` row), 0 on any
-other `notation` request; `ir-json` Date requests ~150–180, and **every** `ir-json` request grows by the schema's new
-type-tag member. P6d2 measures all of these on complete serialized requests and records them here; AC-SYNTH-55's
+other `notation` request; `ir-json` Date requests ~150–180. Every `velme/0.4` `ir-json` request grows by the schema's
+new type-tag members (about 320 canonical bytes, ~80–100 tokens). P6d2 measures all of these on complete serialized requests and records them here; AC-SYNTH-55's
 bound is raised by the measured amount for a Date request only. A new synthesis recipe id records the change.
 
 **R-SYNTH-51** Statements. A body is zero or more `def` functions (R-SYNTH-69), then a block: zero or more assignments and `if`s without `else` whose branches end in
@@ -1207,7 +1211,7 @@ A value is drawn depth first: parameters and record fields in declaration order,
 | `T?` | `nothing` if `below(4) = 0`, else a `T` |
 | `List<T>` | length `below(9)`, then the items |
 | record | its fields |
-| `Date` (`velme/0.4`) | the day number `−25 567 + below(73 414)`: uniform over 1900-01-01–2100-12-31 |
+| `Date` (`velme/0.4`) | the day number `−25 567 + below(73 414)`: uniform from 1900-01-01 through 2100-12-31 inclusive |
 
 `today()` in a generated case derives from the drawn `now_ms` (stream key `op:"now_ms"`, D-203, R-BLT-38); no new
 stream exists.
@@ -1625,8 +1629,8 @@ leaves the machine (tooling/41).
 | AC-SYNTH-111 | The `notation` fuzz target and its corpus cover subscripts, slices, f-strings and text methods, and run clean (R-SYNTH-55, R-SYNTH-78–79). |
 | AC-SYNTH-112 | `GRAMMAR_VERSION` is `5`; each R-SYNTH-82 row has a golden notation body lowering to its canonical IR (`date(…)`, `.year`, `d.weekday()`, `d ± timedelta(days=n)`, `timedelta(weeks=w)`, `relativedelta(months=n)`/`years=n`, `(b - a).days`, `date.today()`, `strptime(…).date()`, `strftime`, `f"{d:%d.%m.%Y}"`, `str(e)`, `d.isoformat()`, one-argument `min`/`max`, `sorted(ds)`); an `external` notation request's `input_version` ends `notation@5` (R-SYNTH-82). |
 | AC-SYNTH-113 | Ambiguity rules: `timedelta(days=1)` outside a `+`/`-` right operand and positional `timedelta(7)` get their hints; `(d - timedelta(days=1)).days` lowers the timedelta and the validator rejects `.days`; `date.today()` with an input named `date` is a method call rejected as before; `max(a, b)` stays `notation-10`; a Number left operand of `+ timedelta(…)` is `types-15` (R-SYNTH-82). |
-| AC-SYNTH-114 | Each R-SYNTH-83 hint is given for its form, and a `def` named any of its twelve Date names is `notation-6` (R-SYNTH-83). |
+| AC-SYNTH-114 | Each R-SYNTH-83 hint is given for its form. The twelve new Date names are reserved for `def` and bindings only under `velme/0.4` (`notation-6`). Under 0.3 a local `def today` and calls to a local `weekday` work as before. A declared type named `Date` or `date` takes precedence in an annotation (R-SYNTH-82, R-SYNTH-83, D-248). |
 | AC-SYNTH-115 | Under `velme/0.4`, a goal whose signature reaches `Date` gets the Date block after the cache breakpoint and a goal declaring `clock` gets the `today()` row; the fixed prefix is byte-identical to a non-Date request's; the added bytes of `notation` and `ir-json` Date requests and of every `ir-json` request are measured on complete serialized requests and recorded in R-SYNTH-84, with AC-SYNTH-55's bound raised by that amount for Date requests only (R-SYNTH-84). |
-| AC-SYNTH-116 | Under `velme/0.4`, generated inputs for a `Date` parameter cover the boundary and small sets and draw within 1900-01-01–2100-12-31; the range ends are never drawn; `today()` in a generated case equals the date of the drawn `now_ms` (R-SYNTH-48, D-243). |
+| AC-SYNTH-116 | Under `velme/0.4`, generated inputs for a `Date` parameter cover the boundary and small sets and draw within 1900-01-01–2100-12-31; the Date range ends (0001-01-01, 9999-12-31) are never drawn; `today()` in a generated case equals the date of the drawn `now_ms` (R-SYNTH-48, D-243). |
 | AC-SYNTH-117 | A `velme/0.3` project (renewals among them) keeps every goal's `contract_key`, its generated inputs and its `notation` request bytes apart from the grammar and recipe ids; a 0.3 goal declaring `clock` has no `today()` row (D-237, R-SYNTH-84). |
 | AC-SYNTH-118 | The `notation` fuzz target and its corpus cover the Date forms and run clean (R-SYNTH-55, R-SYNTH-82). |

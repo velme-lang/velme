@@ -146,6 +146,7 @@ pub fn goal_tables(program: &Program, goal: GoalId) -> Result<Tables, Diagnostic
 pub fn ir_type(program: &Program, ty: &HirType) -> Option<Type> {
     Some(match ty {
         HirType::Number => Type::Number {},
+        HirType::Date => Type::Date {},
         HirType::Text => Type::Text {},
         HirType::Boolean => Type::Boolean {},
         HirType::Nothing => Type::Nothing {},
@@ -169,7 +170,7 @@ pub fn ir_type(program: &Program, ty: &HirType) -> Option<Type> {
         HirType::Domain(id, _) => Type::Domain {
             name: program.domain(*id)?.name.clone(),
         },
-        HirType::Date | HirType::Error => return None,
+        HirType::Error => return None,
     })
 }
 
@@ -305,11 +306,14 @@ impl Args<'_> {
                 ty: Type::Number {},
                 value: serde_json::from_str::<serde_json::Value>(&number(text)?).ok()?.into(),
             },
-            ExprKind::Text { value } if e.ty != HirType::Date => Node::Literal {
+            ExprKind::Text { value } => Node::Literal {
                 ty: Type::Text {},
                 value: serde_json::Value::from(value.clone()).into(),
             },
-            ExprKind::Text { .. } => return None,
+            ExprKind::Date { date, .. } => Node::Literal {
+                ty: Type::Date {},
+                value: serde_json::Value::from(date.to_string()).into(),
+            },
             ExprKind::Bool { value } => Node::Literal {
                 ty: Type::Boolean {},
                 value: serde_json::Value::from(*value).into(),
@@ -376,6 +380,9 @@ impl Args<'_> {
 
     /// The name of field `index` of the record type `ty`.
     fn field_name(&self, ty: &HirType, index: usize) -> Option<String> {
+        if *ty == HirType::Date {
+            return hir::DATE_FIELDS.get(index).map(|field| (*field).to_owned());
+        }
         let HirType::Record(id) = ty else { return None };
         Some(self.program.record(*id)?.fields.get(index)?.name.clone())
     }
@@ -401,6 +408,7 @@ pub fn placeholder(program: &Program, ty: &HirType) -> Option<serde_json::Value>
                 .collect::<Option<_>>()?,
         ),
         HirType::Domain(_, base) => return placeholder(program, base),
-        HirType::Date | HirType::Error => return None,
+        HirType::Date => Json::from("1970-01-01"),
+        HirType::Error => return None,
     })
 }

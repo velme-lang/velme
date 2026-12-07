@@ -565,7 +565,7 @@ fn ac_sbx_06_every_node_kind_and_builtin_validates() {
         .collect();
     let catalog: BTreeSet<&str> = CATALOG
         .iter()
-        .filter(|b| b.function.is_some())
+        .filter(|b| b.function.is_some() && b.signatures.iter().any(|s| s.available(false)))
         // `header` takes an `HttpResponse`, a prelude record `EVERYTHING`'s signature doesn't reach (R-IR-01); it is
         // emitted in `r_sbx_08_the_json_and_text_nodes_are_emitted`.
         .filter(|b| {
@@ -836,6 +836,20 @@ pub(super) fn nothing_goal(output: &str, output_ir: &str, body: &str) -> ValidIr
             "domains": {{}}, "inputs": [["xs", {{"t": "List", "of": {{"t": "Number"}}}}]], "output": {output_ir}, "body": {body}}}"#
     );
     valid_ir(&program(&source), &document)
+}
+
+#[test]
+fn date_ir_declines_the_wasm_backend() {
+    let source = "language: velme/0.4\n\ngoal G() -> Date:\n    plan: \"Return a day.\"\n";
+    let document = format!(
+        r#"{{"ir_version":"{IR_VERSION}","builtins_version":"{BUILTINS_VERSION}","goal":"G",
+            "effects":[],"types":{{}},"domains":{{}},"inputs":[],"output":{{"t":"Date"}},
+            "body":{{"kind":"literal","type":{{"t":"Date"}},"value":"2026-03-20"}}}}"#
+    );
+    assert_eq!(
+        emit(&valid_ir(&program(source), &document)),
+        Err(EmitError::Declined("Date values"))
+    );
 }
 
 #[test]
