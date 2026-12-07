@@ -346,6 +346,22 @@ impl<'a> Generator<'a> {
                 .iter()
                 .map(|t| scalar(Json::String((*t).to_owned())))
                 .collect(),
+            Type::Date if self.program.version().features().dates => {
+                let dates: &[&str] = match kind {
+                    Kind::Boundary => &[
+                        "1970-01-01",
+                        "2000-02-29",
+                        "2024-02-29",
+                        "2026-01-31",
+                        "2026-02-28",
+                        "2026-12-31",
+                        "1900-01-01",
+                        "2100-12-31",
+                    ],
+                    Kind::Small => &["1970-01-01", "2024-02-29", "2026-12-31"],
+                };
+                dates.iter().map(|s| scalar(Json::String((*s).to_owned()))).collect()
+            }
             Type::Date | Type::Map(..) | Type::Entry(..) => Vec::new(),
             Type::Nothing | Type::Error => vec![scalar(Json::Null)],
             Type::Optional(inner) => {
@@ -804,6 +820,11 @@ impl Generator<'_> {
             Type::Text => {
                 let length = stream.points(17);
                 self.text(length, stream, room)
+            }
+            Type::Date if self.program.version().features().dates => {
+                let day = i64::try_from(stream.below(73_414)).unwrap_or_default() - 25_567;
+                let date = velme_builtins::Date::from_day_number(day).ok_or_else(Diagnostic::internal_error)?;
+                self.sized(Json::String(date.to_string()), room)
             }
             Type::Date | Type::Map(..) | Type::Entry(..) => None,
             Type::Nothing | Type::Error => self.sized(Json::Null, room),

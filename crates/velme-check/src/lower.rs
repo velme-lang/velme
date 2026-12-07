@@ -180,13 +180,11 @@ impl<'p> Lowering<'p> {
     }
 
     fn expr(&mut self, e: &'p Expr) -> Option<Tree> {
-        if matches!(e.ty, Type::Date) || matches!(&e.ty, Type::Optional(inner) if **inner == Type::Date) {
-            return None;
-        }
         let span = e.span;
         let tree = match &e.kind {
             ExprKind::Number { text } => Tree::leaf(span, literal(IrType::Number {}, number(text)?)),
             ExprKind::Text { value } => Tree::leaf(span, literal(IrType::Text {}, Json::String(value.clone()))),
+            ExprKind::Date { date, .. } => Tree::leaf(span, literal(IrType::Date {}, Json::String(date.to_string()))),
             ExprKind::Bool { value } => Tree::leaf(span, literal(IrType::Boolean {}, Json::Bool(*value))),
             ExprKind::Nothing => Tree::leaf(span, literal(IrType::Nothing {}, Json::Null)),
             ExprKind::Input { index } => Tree::leaf(
@@ -388,6 +386,11 @@ impl<'p> Lowering<'p> {
 
     /// The name and type of field `index` of the record type `record`.
     fn field(&self, record: &Type, index: usize) -> Option<(String, Type)> {
+        if record.widened() == &Type::Date {
+            return velme_sema::hir::DATE_FIELDS
+                .get(index)
+                .map(|name| ((*name).to_owned(), Type::Number));
+        }
         let Type::Record(id) = record.widened() else {
             return None;
         };

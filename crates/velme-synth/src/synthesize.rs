@@ -384,7 +384,7 @@ async fn run(
         }
         session.calls += 1;
         let mut request = if external {
-            base.clone().for_external(format)
+            base.clone().for_external(format, task.program.version())
         } else {
             base.clone()
         };

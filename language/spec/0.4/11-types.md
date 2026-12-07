@@ -98,9 +98,10 @@ writes the same text; canonical JSON and hashing use it too.
 list item, a `given:` stub value, a call argument, either operand of `==`, `!=`, `<`, `<=`, `>`, `>=` opposite a
 `Date`-typed expression in a check, a gate condition (`when`, normalized as checks are, R-ART-23) or a domain
 condition, and the items and fields of list and record literals
-opposite a `Date`-containing type (`result.dates == ["2026-01-01"]`). The expected type reaches a builtin argument
-only after earlier arguments have fixed its type variable (`contains(result.dates, "2026-01-01")`), and never
-selects an overload. R-TYP-31's expected-type pass reads the literal and reports a bad one as `VL0204`
+opposite a `Date`-containing type (`result.dates == ["2026-01-01"]`). A builtin parameter of fixed type `Date` or
+`Date?` supplies that expected type (`weekday("2026-03-20")`). A generic parameter supplies the expected type after
+earlier arguments fix its type variable (`contains(result.dates, "2026-01-01")`). The expected type never selects
+an overload, so `to_text("2026-03-20")` takes Text. R-TYP-31's expected-type pass reads the literal and reports a bad one as `VL0204`
 ("`"2026-02-30"` isn't a valid Date: February 2026 has 28 days"). Anywhere else a Text stays Text:
 `result.due == "2026-03-20"` is a Date comparison, `concat("2026", "-03-20")` is not a date. The source key keeps the
 Text-literal node as written. Domain-constraint extraction (D-164) ignores a Date comparison: it is residual only.

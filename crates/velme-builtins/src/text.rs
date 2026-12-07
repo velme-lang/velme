@@ -70,10 +70,25 @@ pub(crate) fn is_new(f: Function, args: &[Value]) -> bool {
     use Function::*;
     matches!(
         f,
-        Trim | Lower | Upper | Replace | StartsWith | EndsWith | Join | SplitCsv | ParseNumber | At | Slice | ToFixed
+        ParseDate
+            | FormatDate
+            | Trim
+            | Lower
+            | Upper
+            | Replace
+            | StartsWith
+            | EndsWith
+            | Join
+            | SplitCsv
+            | ParseNumber
+            | At
+            | Slice
+            | ToFixed
     ) || matches!(
         (f, args),
-        (Contains, [Value::Text(_), Value::Text(_)]) | (ToText, [Value::Text(_)]) | (Round, [_, _, ..])
+        (Contains, [Value::Text(_), Value::Text(_)])
+            | (ToText, [Value::Text(_) | Value::Date(_)])
+            | (Round, [_, _, ..])
     )
 }
 
@@ -88,6 +103,9 @@ pub(crate) fn entry(f: Function, args: &[Value]) -> u64 {
         }
         (StartsWith | EndsWith, [Text(_), Text(s)]) => 1 + blocks(s.len()),
         (Join, [List(xs), Text(_)]) => 1 + count(xs.len()),
+        (ParseDate, [Text(s)]) => 1 + blocks(s.len()),
+        (ParseDate, [Text(s), Text(pattern)]) => 1 + blocks(s.len()) + blocks(pattern.len()),
+        (FormatDate, [Value::Date(_), Text(pattern)]) => 1 + blocks(pattern.len()),
         (ToText, [Text(s)]) => 1 + blocks(s.len()),
         _ => 1,
     }
@@ -112,6 +130,31 @@ pub(crate) fn call(
     let entry = entry(f, args);
     m.charge(entry)?;
     match (f, args) {
+        (ParseDate, [Text(s)] | [Text(s), Text(_)]) => {
+            let input = s.trim_matches(crate::text_whitespace);
+            let date = match args.get(1) {
+                Some(Text(pattern)) => crate::DatePattern::new(pattern, true)
+                    .ok_or_else(|| m.fail(Error::Internal))?
+                    .parse_date(input),
+                _ => crate::Date::parse(input).ok(),
+            };
+            let value = date.map_or(Value::Nothing, Value::Date);
+            let bytes = crate::memory::charged_bytes(&value);
+            m.finish(0, bytes)?;
+            Ok(m.result(value, bytes))
+        }
+        (FormatDate, [Value::Date(date), Text(pattern)]) => {
+            let pattern = crate::DatePattern::new(pattern, false).ok_or_else(|| m.fail(Error::Internal))?;
+            let len = pattern.format_len(*date);
+            let bytes = text_bytes(len);
+            m.finish(blocks(len), bytes)?;
+            Ok(m.result(Text(pattern.format_date(*date, len).into()), bytes))
+        }
+        (ToText, [Value::Date(date)]) => {
+            let bytes = text_bytes(10);
+            m.finish(1, bytes)?;
+            Ok(m.result(Text(date.to_string().into()), bytes))
+        }
         (Trim | Lower | Upper, [Text(s)]) => {
             let input = if f == Trim {
                 s.trim_matches(crate::text_whitespace)

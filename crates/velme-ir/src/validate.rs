@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
-use velme_builtins::{BUILTINS_VERSION, Builtin, CATALOG, Shape};
+use velme_builtins::{BUILTINS_VERSION, Builtin, CATALOG, Shape, Signature};
 use velme_diagnostics::{Code, Diagnostic, Span, did_you_mean};
 use velme_sema::hir::{
     self, DomainId, DomainRule, GoalId, Keyword, Literal, Program, Type as HirType, TypeId, assignable, compat, join,
-    signature_output,
+    signature_output, signature_parameter,
 };
 
 use crate::fingerprint::{Declarations, Reachability, declarations, expression_tables};
@@ -254,9 +254,9 @@ impl<'p> CheckScope<'p> {
             // A wired goal's `result` binding is its output; a conditional block's name has the block's type.
             for (i, binding) in target.names().filter(|(_, b)| b.name != result) {
                 let ty = target.name_type(i).cloned().unwrap_or(HirType::Error);
-                v.scope.push((&binding.name, ty));
+                v.scope.push(LocalBinding::new(&binding.name, ty));
             }
-            v.scope.push((result, target.output.clone()));
+            v.scope.push(LocalBinding::new(result, target.output.clone()));
             let ty = v.expr(&holder.body, 1, 0);
             // An example's base literal stands for a domain value, as in source (R-IR-25).
             if !compat(&ty, expected) {
@@ -337,7 +337,7 @@ pub fn validate_condition(
         let mut v = Validator::new(program, &target, &holder, &[], Origin::Complete, Vec::new());
         v.compiler_names = true;
         v.placeholders = true;
-        v.scope.push((value, declared.base.clone()));
+        v.scope.push(LocalBinding::new(value, declared.base.clone()));
         let ty = v.expr(&holder.body, 1, 0);
         if !compat(&ty, &HirType::Boolean) {
             v.find(
@@ -602,6 +602,23 @@ impl Finding {
     }
 }
 
+struct LocalBinding<'a> {
+    name: &'a str,
+    ty: HirType,
+    // A List<Nothing> can contain items; only a known empty list gets the D-244 fallback.
+    empty_list: bool,
+}
+
+impl<'a> LocalBinding<'a> {
+    fn new(name: &'a str, ty: HirType) -> Self {
+        Self {
+            name,
+            ty,
+            empty_list: false,
+        }
+    }
+}
+
 /// The walk over one goal. Types are the HIR's, so IR is typed by the same rules as checks (`language/11`); a
 /// [`HirType::Error`] stands for a part that already has a finding and matches anything, so it doesn't cascade.
 struct Validator<'a> {
@@ -623,7 +640,7 @@ struct Validator<'a> {
     /// The goal's inputs, with their types resolved.
     inputs: Vec<(&'a str, HirType)>,
     /// Call bindings, `let` names and lambda parameters in scope, innermost last.
-    scope: Vec<(&'a str, HirType)>,
+    scope: Vec<LocalBinding<'a>>,
     /// The JSON path of the part being checked.
     path: Vec<String>,
     findings: Vec<Finding>,
@@ -1117,7 +1134,7 @@ impl<'a> Validator<'a> {
             }
             self.path.truncate(self.path.len().saturating_sub(2));
         }
-        let mut arms: Vec<Vec<(&'a str, HirType)>> = Vec::new();
+        let mut arms: Vec<Vec<LocalBinding<'a>>> = Vec::new();
         for (k, calls) in gate.arm_calls().enumerate() {
             let at: Vec<String> = match gate.arms.get(k) {
                 Some(_) => vec!["arms".to_owned(), k.to_string(), "calls".to_owned()],
@@ -1139,10 +1156,11 @@ impl<'a> Validator<'a> {
         let Some((first, others)) = arms.split_first() else {
             return;
         };
-        for (name, ty) in first {
-            let joined = others.iter().try_fold(ty.clone(), |joined, arm| {
-                let (_, ty) = arm.iter().find(|(n, _)| n == name)?;
-                join(&joined, ty)
+        for binding in first {
+            let name = binding.name;
+            let joined = others.iter().try_fold(binding.ty.clone(), |joined, arm| {
+                let other = arm.iter().find(|local| local.name == name)?;
+                join(&joined, &other.ty)
             });
             let joined = match joined {
                 Some(ty) if gate.otherwise.is_none() && !matches!(ty, HirType::Optional(_)) => {
@@ -1278,10 +1296,28 @@ impl<'a> Validator<'a> {
         self.path.pop();
     }
 
+    fn dates_available(&self) -> bool {
+        self.program.version().features().dates
+    }
+
+    fn require_dates(&mut self, subject: &str) {
+        self.help(
+            Stage::Types,
+            "types-date-version",
+            format!("{subject} isn't available here"),
+            Some(velme_sema::LanguageVersion::dates_help()),
+        );
+    }
+
     /// `ty` with its record names resolved against `types` and the program (R-IR-13).
     fn resolve(&mut self, ty: &Type) -> HirType {
         match ty {
             Type::Number {} => HirType::Number,
+            Type::Date {} if self.dates_available() => HirType::Date,
+            Type::Date {} => {
+                self.require_dates("Date");
+                HirType::Error
+            }
             Type::Text {} => HirType::Text,
             Type::Boolean {} => HirType::Boolean,
             Type::Nothing {} => HirType::Nothing,
@@ -1369,6 +1405,11 @@ impl<'a> Validator<'a> {
 
     /// Binds a local; no local may shadow another (R-IR-12).
     fn bind(&mut self, name: &'a str, ty: HirType) {
+        self.bind_local(LocalBinding::new(name, ty));
+    }
+
+    fn bind_local(&mut self, binding: LocalBinding<'a>) {
+        let name = binding.name;
         if self.group.iter().any(|(n, ..)| *n == name) {
             self.help(
                 Stage::Structure,
@@ -1376,7 +1417,7 @@ impl<'a> Validator<'a> {
                 format!("the name `{name}` is already the name of a local function"),
                 Some("give it a name of its own".to_owned()),
             );
-        } else if self.scope.iter().any(|(n, _)| *n == name) {
+        } else if self.local_binding(name).is_some() {
             self.help(
                 Stage::Structure,
                 "structure-5",
@@ -1384,7 +1425,7 @@ impl<'a> Validator<'a> {
                 Some("give it a name of its own".to_owned()),
             );
         }
-        self.scope.push((name, ty));
+        self.scope.push(binding);
     }
 
     /// Counts `n` more nodes toward the §7 limit.
@@ -1663,6 +1704,15 @@ impl<'a> Validator<'a> {
     /// the node, so a back end never decodes it again (D-83).
     fn literal(&mut self, ty: &Type, value: &LiteralValue) -> HirType {
         let ty = self.resolve_at("type", ty);
+        let text_as_date = ty == HirType::Text && self.expected().is_some_and(|ty| expects_date(&ty));
+        if text_as_date {
+            self.help(
+                Stage::Types,
+                "types-15",
+                "a Text literal cannot be used as a Date".to_owned(),
+                Some(TEXT_AS_DATE_HELP.to_owned()),
+            );
+        }
         self.path.push("value".to_owned());
         match decode_value(value.json(), &ty, self.program) {
             Ok(decoded) => value.set_decoded(decoded),
@@ -1679,7 +1729,7 @@ impl<'a> Validator<'a> {
         }
         self.literal_sizes(value.json());
         self.path.pop();
-        ty
+        if text_as_date { HirType::Error } else { ty }
     }
 
     /// §7 limits on a literal's arrays and texts.
@@ -1748,10 +1798,10 @@ impl<'a> Validator<'a> {
     }
 
     fn local(&mut self, name: &str) -> HirType {
-        if let Some((_, ty)) = self.scope.iter().rev().find(|(n, _)| *n == name) {
-            return ty.clone();
+        if let Some(binding) = self.local_binding(name) {
+            return binding.ty.clone();
         }
-        let help = did_you_mean(name, self.scope.iter().map(|(n, _)| *n));
+        let help = did_you_mean(name, self.scope.iter().map(|binding| binding.name));
         self.find_at(
             &["name"],
             Stage::Names,
@@ -1761,6 +1811,21 @@ impl<'a> Validator<'a> {
         );
         self.about(Subject::Name(name.to_owned()));
         HirType::Error
+    }
+
+    fn local_binding(&self, name: &str) -> Option<&LocalBinding<'a>> {
+        self.scope.iter().rev().find(|binding| binding.name == name)
+    }
+
+    fn is_empty_list(&self, node: &Node) -> bool {
+        match node {
+            Node::List { items, .. } => items.is_empty(),
+            Node::Literal { value, .. } => {
+                matches!(value.decoded(), Some(velme_builtins::Value::List(items)) if items.is_empty())
+            }
+            Node::Local { name } => self.local_binding(name).is_some_and(|binding| binding.empty_list),
+            _ => false,
+        }
     }
 
     /// Exactly the declared fields, each assignable (R-TYP-20).
@@ -1954,6 +2019,18 @@ impl<'a> Validator<'a> {
         let base = self.child("of", of, depth, nesting);
         // A record domain's fields are its underlying record's (R-TYP-30).
         match base.widened() {
+            HirType::Date => {
+                if hir::DATE_FIELDS.contains(&field) {
+                    return HirType::Number;
+                }
+                self.find_at(
+                    &["field"],
+                    Stage::Types,
+                    "types-13",
+                    format!("Date has no field `{field}`"),
+                    Some("use `year`, `month` or `day`".to_owned()),
+                );
+            }
             HirType::Entry(key, _) if field == "key" => return (**key).clone(),
             HirType::Entry(_, value) if field == "value" => return (**value).clone(),
             HirType::Record(id) => {
@@ -2025,8 +2102,37 @@ impl<'a> Validator<'a> {
         }
         // Operators see bases: distinct Number domains compare as Numbers (R-TYP-30, R-IR-25).
         let (l, r) = (l.erased(), r.erased());
+        if matches!(
+            op,
+            BinaryOperator::Eq
+                | BinaryOperator::Ne
+                | BinaryOperator::Lt
+                | BinaryOperator::Le
+                | BinaryOperator::Gt
+                | BinaryOperator::Ge
+        ) {
+            let is_text_literal = |node: &Node| matches!(node, Node::Literal { ty: Type::Text {}, .. });
+            if (expects_date(&l) && is_text_literal(right)) || (expects_date(&r) && is_text_literal(left)) {
+                self.help(
+                    Stage::Types,
+                    "types-15",
+                    "a Text literal cannot be used as a Date".to_owned(),
+                    Some(TEXT_AS_DATE_HELP.to_owned()),
+                );
+                return HirType::Boolean;
+            }
+        }
         if op == BinaryOperator::Add && l == HirType::Text && r == HirType::Text {
             return HirType::Text;
+        }
+        if l == HirType::Date
+            && r == HirType::Date
+            && matches!(
+                op,
+                BinaryOperator::Lt | BinaryOperator::Le | BinaryOperator::Gt | BinaryOperator::Ge
+            )
+        {
+            return HirType::Boolean;
         }
         let (operand, result) = match op {
             BinaryOperator::Add | BinaryOperator::Sub | BinaryOperator::Mul | BinaryOperator::Div => {
@@ -2057,7 +2163,13 @@ impl<'a> Validator<'a> {
                 Stage::Types,
                 "types-15",
                 rule,
-                text_add.then(|| "use `to_text` or an f-string".to_owned()),
+                if l == HirType::Date && r == HirType::Date && op == BinaryOperator::Sub {
+                    Some("use `(d1 - d2).days` or `days_between(d2, d1)`".to_owned())
+                } else if (l == HirType::Date || r == HirType::Date) && op == BinaryOperator::Add {
+                    Some("use `add_days(d, n)`".to_owned())
+                } else {
+                    text_add.then(|| "use `to_text` or an f-string".to_owned())
+                },
             );
             let arithmetic = matches!(
                 op,
@@ -2105,7 +2217,9 @@ impl<'a> Validator<'a> {
                         .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())) =>
             {
                 match args.as_slice() {
-                    [_, Node::Local { name: local }] if local == name => fixed_parameter(builtin, args.len(), 1),
+                    [_, Node::Local { name: local }] if local == name => {
+                        fixed_builtin_parameter(builtin, args.len(), 1, self.dates_available())
+                    }
                     _ => None,
                 }
             }
@@ -2116,8 +2230,9 @@ impl<'a> Validator<'a> {
         for (i, (name, value)) in bind.iter().enumerate() {
             self.path.push(i.to_string());
             let ty = self.expected_child("1", value, depth, nesting, receiver_type.clone());
+            let empty_list = matches!(&ty, HirType::List(of) if **of == HirType::Nothing) && self.is_empty_list(value);
             self.path.push("0".to_owned());
-            self.bind(name, ty);
+            self.bind_local(LocalBinding { name, ty, empty_list });
             self.path.pop();
             self.path.pop();
         }
@@ -2227,7 +2342,20 @@ impl<'a> Validator<'a> {
                 ),
             );
         }
-        let found = self.child("list", list, depth, nesting);
+        let expected = match node {
+            Node::Sort { key, .. }
+                if self.inference.is_some() && matches!(list, Node::List { items, .. } if items.is_empty()) =>
+            {
+                let identity = matches!(&*key.body, Node::Local { name } if *name == key.param);
+                match (identity, self.expected()) {
+                    // An expected type cannot select the overload of an identity key (D-244).
+                    (false, Some(ty @ HirType::List(_))) => Some(ty),
+                    _ => Some(HirType::List(Box::new(HirType::Number))),
+                }
+            }
+            _ => None,
+        };
+        let found = self.expected_child("list", list, depth, nesting, expected);
         let element = match found {
             HirType::List(element) => *element,
             HirType::Error => HirType::Error,
@@ -2261,11 +2389,22 @@ impl<'a> Validator<'a> {
     }
 
     fn map_key(&mut self, key: &HirType) {
-        if !matches!(key.widened(), HirType::Number | HirType::Text | HirType::Error) {
+        if !matches!(
+            key.widened(),
+            HirType::Number | HirType::Text | HirType::Date | HirType::Error
+        ) {
             self.find(
                 Stage::Types,
                 "types-map-key",
-                format!("a map key must be Number or Text, not {}", self.name(key)),
+                format!(
+                    "a map key must be {}, not {}",
+                    if self.dates_available() {
+                        "Number, Text or Date"
+                    } else {
+                        "Number or Text"
+                    },
+                    self.name(key)
+                ),
             );
         }
     }
@@ -2409,19 +2548,33 @@ impl<'a> Validator<'a> {
         acc
     }
 
-    /// A `Number` key only (R-IR-07, D-59).
+    /// A `Number` key, or a `Date` key where Dates are available (R-IR-07, D-244).
     fn sort(&mut self, node: &Node, list: &'a Node, key: &'a Lambda, depth: usize, nesting: usize) -> HirType {
         let (element, nesting) = self.list_of(node, list, depth, nesting);
         let ty = self.lambda("key", key, element.clone(), depth, nesting);
-        if !is(&ty, &HirType::Number) {
+        if ty == HirType::Date && !self.dates_available() {
+            self.require_dates("`sort_by` with a Date key");
+        } else if ty != HirType::Date && !is(&ty, &HirType::Number) {
+            let wanted = if self.dates_available() {
+                "a Number or a Date"
+            } else {
+                "a Number"
+            };
             let (rule, help) = if *ty.widened() == HirType::Text {
                 (
-                    "`sort_by` can't sort by text yet; its key must give a Number".to_owned(),
-                    Some("sort by a number instead".to_owned()),
+                    format!("`sort_by` can't sort by text yet; its key must give {wanted}"),
+                    Some(
+                        if self.dates_available() {
+                            "sort by a number or date instead"
+                        } else {
+                            "sort by a number instead"
+                        }
+                        .to_owned(),
+                    ),
                 )
             } else {
                 (
-                    format!("the key of `sort_by` must give a Number, not {}", self.name(&ty)),
+                    format!("the key of `sort_by` must give {wanted}, not {}", self.name(&ty)),
                     None,
                 )
             };
@@ -2519,11 +2672,14 @@ impl<'a> Validator<'a> {
         };
         let what = if taken {
             Some("an input")
-        } else if self.scope.iter().any(|(n, _)| *n == name) {
+        } else if self.local_binding(name).is_some() {
             Some("a call's result")
-        } else if Builtin::find(name).is_some() {
+        } else if Builtin::find(name).is_some_and(|b| b.available(self.dates_available())) {
             Some("a built-in")
-        } else if velme_builtins::EFFECT_OPERATIONS.iter().any(|op| op.name == name) {
+        } else if velme_builtins::EFFECT_OPERATIONS
+            .iter()
+            .any(|op| op.name == name && op.signature.available(self.dates_available()))
+        {
             Some("an effect operation")
         } else {
             None
@@ -2637,6 +2793,10 @@ impl<'a> Validator<'a> {
             );
             return HirType::Error;
         };
+        if !op.signature.available(self.dates_available()) {
+            self.require_dates(&format!("`{name}`"));
+            return HirType::Error;
+        }
         let Some(result) = signature_output(&op.signature, &found, &self.program.types) else {
             self.find(Stage::Types, "types-36", format!("`{name}` can't take those inputs"));
             return HirType::Error;
@@ -2659,26 +2819,50 @@ impl<'a> Validator<'a> {
 
     /// A built-in of the catalog, matched against its signatures in order (`language/14`, D-63).
     fn builtin(&mut self, name: &str, args: &'a [Node], depth: usize, nesting: usize) -> HirType {
+        let dates = self.dates_available();
         self.path.push("args".to_owned());
         let mut found: Vec<HirType> = Vec::new();
         for (i, arg) in args.iter().enumerate() {
-            let expected = self.inference.as_ref().and_then(|_| {
-                if name == "get"
-                    && i == 2
-                    && let Some(HirType::Map(_, value)) = found.first()
-                {
-                    return Some((**value).clone());
-                }
-                if i == 0 {
-                    match (name, self.expected()) {
-                        ("at", Some(ty)) => return Some(HirType::List(Box::new(ty))),
-                        ("slice", Some(ty @ HirType::List(_))) => return Some(ty),
-                        _ => {}
+            let expected = self
+                .inference
+                .as_ref()
+                .and_then(|_| {
+                    if name == "get"
+                        && i == 2
+                        && let Some(HirType::Map(_, value)) = found.first()
+                    {
+                        return Some((**value).clone());
                     }
-                }
-                fixed_parameter(name, args.len(), i)
-            });
-            found.push(self.expected_child(&i.to_string(), arg, depth, nesting, expected));
+                    if i == 0 {
+                        match (name, self.expected()) {
+                            ("at", Some(ty)) => return Some(HirType::List(Box::new(ty))),
+                            ("slice", Some(ty @ HirType::List(_))) => return Some(ty),
+                            ("minimum" | "maximum", _) if matches!(arg, Node::List { items, .. } if items.is_empty()) =>
+                            {
+                                // An empty list has no evidence for the Date overload (D-244).
+                                return Some(HirType::List(Box::new(HirType::Number)));
+                            }
+                            _ => {}
+                        }
+                    }
+                    fixed_builtin_parameter(name, args.len(), i, dates)
+                })
+                .or_else(|| {
+                    if self.checking() && dates {
+                        signature_parameter(builtin_signatures(name, args.len(), dates), &found).filter(expects_date)
+                    } else {
+                        None
+                    }
+                });
+            let ty = self.expected_child(&i.to_string(), arg, depth, nesting, expected);
+            if matches!(name, "minimum" | "maximum")
+                && matches!(&ty, HirType::List(of) if **of == HirType::Nothing)
+                && self.is_empty_list(arg)
+            {
+                found.push(HirType::List(Box::new(HirType::Number)));
+            } else {
+                found.push(ty);
+            }
         }
         self.path.pop();
         if name == "encode_json" && found.iter().any(contains_map_or_entry) {
@@ -2739,6 +2923,23 @@ impl<'a> Validator<'a> {
             self.about(Subject::Builtin(name.to_owned()));
             return HirType::Error;
         };
+        if !builtin.signatures.iter().any(|s| s.in_ir && s.available(dates)) {
+            self.require_dates(&format!("`{name}`"));
+            return HirType::Error;
+        }
+        if let Some(parsing) = builtin.function.and_then(|f| f.date_pattern(args.len()))
+            && !matches!(args.get(1), Some(Node::Literal { ty: Type::Text {}, value })
+                if value.json().as_str().is_some_and(|pattern| velme_builtins::DatePattern::new(pattern, parsing).is_some()))
+        {
+            self.find_at(
+                &["args", "1"],
+                Stage::Types,
+                "types-26",
+                format!("`{name}` needs a valid literal Text pattern"),
+                Some(velme_builtins::DatePattern::HELP.to_owned()),
+            );
+            return HirType::Error;
+        }
         if name == "decode_json" {
             let rule = "`decode_json` is written as a `decode` node, not a built-in call".to_owned();
             self.find_at(&["name"], Stage::Types, "types-25", rule, None);
@@ -2758,7 +2959,7 @@ impl<'a> Validator<'a> {
         if let Some(ty) = builtin
             .signatures
             .iter()
-            .filter(|s| s.in_ir)
+            .filter(|s| s.in_ir && s.available(dates))
             .find_map(|s| signature_output(s, &found, &self.program.types))
         {
             return ty;
@@ -2858,7 +3059,7 @@ fn infer_types(body: &Node, request: &Request<'_>) -> Inference {
         validator.compiler_names = true;
         for (i, binding) in target.names() {
             let ty = target.name_type(i).cloned().unwrap_or(HirType::Error);
-            validator.scope.push((&binding.name, ty));
+            validator.scope.push(LocalBinding::new(&binding.name, ty));
         }
         validator.expected = Some(target.output.clone());
         validator.inference = Some(Inference::default());
@@ -3058,10 +3259,19 @@ fn list_pointers(body: &Node) -> Vec<String> {
     out
 }
 
-fn fixed_parameter(name: &str, arity: usize, index: usize) -> Option<HirType> {
+fn builtin_signatures(name: &str, arity: usize, dates: bool) -> impl Iterator<Item = &'static Signature> {
+    Builtin::find(name)
+        .into_iter()
+        .flat_map(|builtin| builtin.signatures.iter())
+        .filter(move |s| s.in_ir && s.available(dates) && s.params.len() == arity)
+}
+
+/// Grammar 4 only infers list types from parameters that are fixed across overloads (R-SYNTH-58).
+fn fixed_builtin_parameter(name: &str, arity: usize, index: usize, dates: bool) -> Option<HirType> {
     fn fixed(shape: &Shape) -> Option<HirType> {
         match shape {
             Shape::Number => Some(HirType::Number),
+            Shape::Date => Some(HirType::Date),
             Shape::Text => Some(HirType::Text),
             Shape::Boolean => Some(HirType::Boolean),
             Shape::List(of) => Some(HirType::List(Box::new(fixed(of)?))),
@@ -3076,13 +3286,18 @@ fn fixed_parameter(name: &str, arity: usize, index: usize) -> Option<HirType> {
             | Shape::Entry(..) => None,
         }
     }
-    let builtin = Builtin::find(name)?;
-    let mut signatures = builtin.signatures.iter().filter(|s| s.in_ir && s.params.len() == arity);
+    let mut signatures = builtin_signatures(name, arity, dates);
     let first = fixed(signatures.next()?.params.get(index)?)?;
     signatures
         .all(|s| s.params.get(index).and_then(fixed).as_ref() == Some(&first))
         .then_some(first)
 }
+
+fn expects_date(ty: &HirType) -> bool {
+    *ty == HirType::Date || matches!(ty, HirType::Optional(inner) if **inner == HirType::Date)
+}
+
+const TEXT_AS_DATE_HELP: &str = "write a Date such as `date(2026, 3, 20)`";
 
 /// The record types in `ty`, a record domain's underlying record included, each once, in the order first met.
 fn records_in(ty: &HirType, out: &mut Vec<TypeId>) {

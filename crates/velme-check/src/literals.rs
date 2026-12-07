@@ -173,7 +173,11 @@ impl Pass<'_, '_> {
 /// Whether `e` is a constant of `language/10` §4's literal grammar, nested records and lists included.
 fn constant(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Number { .. } | ExprKind::Text { .. } | ExprKind::Bool { .. } | ExprKind::Nothing => true,
+        ExprKind::Number { .. }
+        | ExprKind::Text { .. }
+        | ExprKind::Date { .. }
+        | ExprKind::Bool { .. }
+        | ExprKind::Nothing => true,
         ExprKind::Unary {
             op: UnaryOp::Neg,
             operand,

@@ -693,7 +693,11 @@ impl<'r> Report<'r> {
 fn is_literal(e: &Expr) -> bool {
     matches!(
         e.kind,
-        ExprKind::Number { .. } | ExprKind::Text { .. } | ExprKind::Bool { .. } | ExprKind::Nothing
+        ExprKind::Number { .. }
+            | ExprKind::Text { .. }
+            | ExprKind::Date { .. }
+            | ExprKind::Bool { .. }
+            | ExprKind::Nothing
     )
 }
 

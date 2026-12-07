@@ -142,12 +142,43 @@ pub enum Function {
     ToNumber,
     /// `header`
     Header,
+    /// Construct a calendar day.
+    Date,
+    /// Parse a date, with an optional pattern.
+    ParseDate,
+    /// Format a date with a pattern.
+    FormatDate,
+    /// Shift by whole days.
+    AddDays,
+    /// Shift by whole calendar months.
+    AddMonths,
+    /// Shift by whole calendar years.
+    AddYears,
+    /// Count signed days.
+    DaysBetween,
+    /// Count signed whole calendar months.
+    MonthsBetween,
+    /// Count signed whole calendar years.
+    YearsBetween,
+    /// Monday-based weekday.
+    Weekday,
+    /// Last day of the month.
+    EndOfMonth,
     /// `encode_json`: its rendering is the canonical encoder's, which lives with the IR's JSON (`velme-ir`), so a back
     /// end calls that and [`Function::call`] never sees this one.
     EncodeJson,
 }
 
 impl Function {
+    /// Whether this call needs a literal pattern and must name each field once (R-BLT-39).
+    pub fn date_pattern(self, arity: usize) -> Option<bool> {
+        match (self, arity) {
+            (Self::ParseDate, 2) => Some(true),
+            (Self::FormatDate, 2) => Some(false),
+            _ => None,
+        }
+    }
+
     /// Calls a Text/CSV overload using its staged fuel order, returning the fuel reached on failure.
     pub fn call_text_order(self, args: &[Value], fuel: u64, memory: u64) -> Option<Result<Output, (Error, u64)>> {
         self.call_text_order_before_write(args, fuel, memory, &mut |_, _| true)
@@ -246,6 +277,20 @@ impl Function {
                 };
                 (Boolean(empty), 1)
             }
+            (Function::Maximum | Function::Minimum, [List(items)]) if matches!(items.first(), Some(Value::Date(_))) => {
+                let dates = items.iter().map(|item| match item {
+                    Value::Date(date) => Ok(*date),
+                    _ => Err(Error::Internal),
+                });
+                let value = dates
+                    .reduce(|a, b| {
+                        let (a, b) = (a?, b?);
+                        Ok(if self == Function::Minimum { a.min(b) } else { a.max(b) })
+                    })
+                    .transpose()?
+                    .map_or(Nothing, Value::Date);
+                (value, 1 + n(items.len()))
+            }
             (Function::Maximum, [List(items)]) => (optional(numbers(items)?.into_iter().max()), 1 + n(items.len())),
             (Function::Minimum, [List(items)]) => (optional(numbers(items)?.into_iter().min()), 1 + n(items.len())),
             (Function::Sum, [List(items)]) => {
@@ -289,6 +334,20 @@ impl Function {
                 let cost = afford(text_bytes(length), 1 + blocks(length))?;
                 (Text(format!("{a}{b}").into()), cost)
             }
+            (Function::Date, [Value::Number(y), Value::Number(m), Value::Number(d)]) => {
+                (Value::Date(crate::date::construct(*y, *m, *d)?), 1)
+            }
+            (Function::AddDays | Function::AddMonths | Function::AddYears, [Value::Date(date), Value::Number(n)]) => {
+                (Value::Date(crate::date::shift(self, *date, *n)?), 1)
+            }
+            (
+                Function::DaysBetween | Function::MonthsBetween | Function::YearsBetween,
+                [Value::Date(a), Value::Date(b)],
+            ) => (Value::Number(crate::date::between(self, *a, *b)), 1),
+            (Function::Weekday, [Value::Date(date)]) => {
+                (Number::from(i64::from((date.day_number() + 3).rem_euclid(7))).into(), 1)
+            }
+            (Function::EndOfMonth, [Value::Date(date)]) => (Value::Date(date.end_of_month()), 1),
             (Function::ToText, [Value::Number(x)]) => {
                 let text = x.to_string();
                 let cost = 1 + blocks(text.len());
@@ -434,7 +493,7 @@ pub fn equals(a: &Value, b: &Value, budget: u64) -> Result<Output, Error> {
 /// Weight of a map key for lookup and builder fuel (D-214).
 pub fn map_key_weight(key: &Value) -> Result<u64, Error> {
     match key {
-        Value::Number(_) => Ok(1),
+        Value::Number(_) | Value::Date(_) => Ok(1),
         Value::Text(text) => Ok(1 + blocks(text.len())),
         _ => Err(Error::Internal),
     }

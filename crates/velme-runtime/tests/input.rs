@@ -19,7 +19,7 @@ fn add() -> Program {
 }
 
 #[test]
-fn date_input_round_trips_and_invalid_json_names_the_field() {
+fn ac_typ_36_date_input_round_trips_and_invalid_json_names_the_field() {
     let program = program(
         "language: velme/0.4\ntype Schedule:\n    due: Date\ngoal Read(schedule: Schedule) -> Date:\n    plan: \"Read.\"\n",
     );
@@ -62,7 +62,7 @@ fn date_input_round_trips_and_invalid_json_names_the_field() {
 }
 
 #[test]
-fn invalid_nested_date_input_names_leaf_type_and_calendar_reason() {
+fn ac_typ_36_invalid_nested_date_input_names_leaf_type_and_calendar_reason() {
     let program = program(
         "language: velme/0.4\ntype Schedule:\n    due: Date\ngoal Read(schedule: Schedule) -> Date:\n    plan: \"Read.\"\n",
     );

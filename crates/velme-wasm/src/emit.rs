@@ -1452,6 +1452,17 @@ impl<'ir> Emitter<'ir> {
             Function::Header => self.header(&first.ok_or_else(internal)?)?,
             Function::ToNumber => self.call(Rt::ToNumber),
             Function::Split => self.call(Rt::Split),
+            Function::Date
+            | Function::ParseDate
+            | Function::FormatDate
+            | Function::AddDays
+            | Function::AddMonths
+            | Function::AddYears
+            | Function::DaysBetween
+            | Function::MonthsBetween
+            | Function::YearsBetween
+            | Function::Weekday
+            | Function::EndOfMonth => return Err(EmitError::Declined("Date values")),
             Function::EncodeJson => self.encode_json(&first.ok_or_else(internal)?)?,
             Function::Get | Function::Keys | Function::Values | Function::Entries => {
                 return Err(internal());

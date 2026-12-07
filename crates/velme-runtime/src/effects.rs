@@ -153,6 +153,21 @@ impl RealEffectHandler {
 #[cfg(feature = "fetch")]
 pub use fetch::{FetchClock, FetchResolver};
 
+/// Interpret the run's single clock reading as a UTC calendar date (R-BLT-38).
+pub(crate) fn today(now_ms: velme_builtins::Number) -> Result<Value, Failure> {
+    velme_builtins::Date::from_clock_ms(now_ms)
+        .map(Value::Date)
+        .ok_or_else(|| {
+            velme_builtins::execution::Error::effect_failed(
+                "read",
+                "the UTC date",
+                "the clock is outside the Date range 0001 through 9999",
+                None,
+            )
+            .into()
+        })
+}
+
 /// `fresh_seed()` at `path` and `ordinal` in a run seeded with `run_seed` (`runtime/30` R-RUN-05, `language/14` §6): the
 /// first 8 bytes of the BLAKE3 of the canonical `{"n": k, "path": P, "run_seed": S}`, read as a little-endian `u64` and
 /// shifted right by 1, so a whole number in [0, 2⁶³).
@@ -254,8 +269,8 @@ impl EffectHandler for RealEffectHandler {
                 Some(Value::Text(text)) => Ok(text.clone()),
                 _ => Err(Failure::from(velme_builtins::Error::Internal)),
             };
-            if matches!(operation, "now_ms" | "fresh_seed") {
-                let (capability, granted) = if operation == "now_ms" {
+            if matches!(operation, "now_ms" | "today" | "fresh_seed") {
+                let (capability, granted) = if matches!(operation, "now_ms" | "today") {
                     ("clock", self.grants.config.clock)
                 } else {
                     ("random", self.grants.config.random)
@@ -272,6 +287,7 @@ impl EffectHandler for RealEffectHandler {
             }
             match operation {
                 "now_ms" => Ok(Value::Number(self.now_ms.into())),
+                "today" => today(self.now_ms.into()),
                 "fresh_seed" => fresh_seed(self.run_seed, path, ordinal)
                     .map(|seed| Value::Number(seed.into()))
                     .ok_or_else(|| Failure::from(velme_builtins::Error::Internal)),

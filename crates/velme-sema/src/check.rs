@@ -13,7 +13,7 @@ use crate::domain::{self, not_a_member};
 use crate::hir::{
     ArmLine, Binding, Constraints, DATE_FIELDS, DomainRule, DomainType, Example, Expr, ExprKind, ForEach, Gate,
     GateForm, Goal, GoalId, GoalKind, RecordType, Type, TypeId, Vars, assignable, compat, domain_mismatch, join,
-    signature_output,
+    signature_output, signature_parameter,
 };
 use crate::resolve::{Declared, DomainSource, Rule, Scope};
 
@@ -806,8 +806,10 @@ impl<'f, 'a> Body<'f, 'a> {
             Some(Declared::Type(_) | Declared::Domain(..)) => invalid(format!("`{name}` is a type, not a goal."))
                 .with_help("a `call:` line runs a goal; its inputs can be values of this type"),
             None if self.file.scope.is_failed(name) => return None,
-            None if Builtin::find(name).is_some() => invalid(format!("`{name}` is a built-in, not a goal."))
-                .with_help("a `call:` line runs a goal declared in this file"),
+            None if Builtin::find(name).is_some_and(|b| b.available(self.file.scope.features.dates)) => {
+                invalid(format!("`{name}` is a built-in, not a goal."))
+                    .with_help("a `call:` line runs a goal declared in this file")
+            }
             None => {
                 let goals = self.file.scope.names.iter().filter_map(|(n, d)| match d {
                     Declared::Goal(_) => Some(*n),
@@ -1079,9 +1081,13 @@ impl<'f, 'a> Body<'f, 'a> {
         let mut out: Vec<crate::hir::GivenStub> = Vec::new();
         for stub in stubs {
             let name = &stub.op.name;
-            let Some(op) = velme_builtins::EFFECT_OPERATIONS.iter().find(|op| op.name == name) else {
+            let Some(op) = velme_builtins::EFFECT_OPERATIONS
+                .iter()
+                .find(|op| op.name == name && op.signature.available(self.file.scope.features.dates))
+            else {
                 let operations = velme_builtins::EFFECT_OPERATIONS
                     .iter()
+                    .filter(|op| op.signature.available(self.file.scope.features.dates))
                     .map(|op| op.name)
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -1149,6 +1155,28 @@ impl<'f, 'a> Body<'f, 'a> {
                     format!("`{name}` is already given on line {line}."),
                 ));
                 continue;
+            }
+            let now = velme_builtins::NOW_MS;
+            let today = velme_builtins::TODAY;
+            if let Some(previous) = out
+                .iter()
+                .find(|s| (name == now && s.op == today) || (name == today && s.op == now))
+            {
+                let (clock, date) = if name == now {
+                    (&result, &previous.result)
+                } else {
+                    (&previous.result, &result)
+                };
+                if let (ExprKind::Number { text }, ExprKind::Date { date, .. }) = (&clock.kind, &date.kind)
+                    && crate::number(text).and_then(Date::from_clock_ms) != Some(*date)
+                {
+                    self.diags.push(Diagnostic::new(
+                        Code::TypeMismatch,
+                        stub.span,
+                        "`today()` and `now_ms()` must give the same UTC date.",
+                    ));
+                    continue;
+                }
             }
             out.push(crate::hir::GivenStub {
                 op: name.clone(),
@@ -1252,7 +1280,15 @@ impl<'f, 'a> Body<'f, 'a> {
         };
         let ty = if expected == Some(&Type::Date) {
             match Date::parse(value) {
-                Ok(_) => Type::Date,
+                Ok(date) => {
+                    return (
+                        ExprKind::Date {
+                            value: value.to_owned(),
+                            date,
+                        },
+                        Type::Date,
+                    );
+                }
                 Err(error) => {
                     self.diags.push(Diagnostic::new(
                         Code::TypeMismatch,
@@ -1453,16 +1489,14 @@ impl<'f, 'a> Body<'f, 'a> {
         // A check never calls a goal, so a built-in's name calls the built-in even if a goal has it; a type of that
         // name is a record literal only with named fields (R-BLT-12, D-64).
         let named = !args.is_empty() && args.iter().all(|a| a.name.is_some());
-        if let Some(builtin) = Builtin::find(name).filter(|b| b.in_checks)
-            && !(named && declared.and_then(Declared::record).is_some())
-        {
-            return self.builtin(builtin, args, span);
-        }
-        if (self.file.scope.features.dates || (declared.is_none() && !self.file.scope.is_failed(name)))
-            && !(named && declared.and_then(Declared::record).is_some())
-            && let Some(call) = self.date_builtin(callee, args, span)
-        {
-            return call;
+        let dates = self.file.scope.features.dates;
+        if !(named && declared.and_then(Declared::record).is_some()) {
+            let builtin = Builtin::find(name).filter(|b| b.in_checks);
+            if let Some(builtin) = builtin
+                && builtin.signatures.iter().any(|s| s.in_checks && s.available(dates))
+            {
+                return self.builtin(builtin, args, span);
+            }
         }
         match declared {
             Some(Declared::Domain(_, None)) => {
@@ -1501,7 +1535,7 @@ impl<'f, 'a> Body<'f, 'a> {
                 (ExprKind::Nothing, Type::Error)
             }
             None => {
-                match Builtin::find(name) {
+                match Builtin::find(name).filter(|b| b.available(dates)) {
                     _ if self.file.scope.is_failed(name) => {
                         self.skip(args.iter().map(|a| &a.value));
                         (ExprKind::Nothing, Type::Error)
@@ -1512,7 +1546,10 @@ impl<'f, 'a> Body<'f, 'a> {
                             callee.span,
                             format!("I don't know what `{name}` is here."),
                         );
-                        if let Some(op) = velme_builtins::EFFECT_OPERATIONS.iter().find(|op| op.name == name) {
+                        if let Some(op) = velme_builtins::EFFECT_OPERATIONS
+                            .iter()
+                            .find(|op| op.name == name && op.signature.available(dates))
+                        {
                             let capability = op.capability;
                             diag = diag.with_help(if self.in_condition {
                             format!(
@@ -1532,7 +1569,7 @@ impl<'f, 'a> Body<'f, 'a> {
                         } else {
                             let candidates = velme_builtins::CATALOG
                                 .iter()
-                                .filter(|b| b.in_checks)
+                                .filter(|b| b.signatures.iter().any(|s| s.in_checks && s.available(dates)))
                                 .map(|b| b.name)
                                 .chain(self.type_names());
                             if let Some(help) = did_you_mean(name, candidates) {
@@ -1660,73 +1697,6 @@ impl<'f, 'a> Body<'f, 'a> {
         }
     }
 
-    /// Date call signatures used by source checks and conditions (R-CHK-03).
-    fn date_builtin(&mut self, callee: &'a ast::Ident, args: &'a [ast::Arg], span: Span) -> Option<(ExprKind, Type)> {
-        use Type::{Date, Number, Text};
-        let (name, params, output, pattern): (&'static str, &[Type], _, _) = match callee.name.as_str() {
-            "date" => ("date", &[Number, Number, Number], Date, None),
-            "parse_date" if args.len() == 2 => ("parse_date", &[Text, Text], Type::Optional(Box::new(Date)), Some(1)),
-            "parse_date" => ("parse_date", &[Text], Type::Optional(Box::new(Date)), None),
-            "format_date" => ("format_date", &[Date, Text], Text, Some(1)),
-            "add_days" => ("add_days", &[Date, Number], Date, None),
-            "add_months" => ("add_months", &[Date, Number], Date, None),
-            "add_years" => ("add_years", &[Date, Number], Date, None),
-            "days_between" => ("days_between", &[Date, Date], Number, None),
-            "months_between" => ("months_between", &[Date, Date], Number, None),
-            "years_between" => ("years_between", &[Date, Date], Number, None),
-            "weekday" => ("weekday", &[Date], Number, None),
-            "end_of_month" => ("end_of_month", &[Date], Date, None),
-            _ => return None,
-        };
-        if !self.file.scope.features.dates {
-            self.diags.push(
-                Diagnostic::new(
-                    Code::TypeMismatch,
-                    callee.span,
-                    format!("`{name}` isn't available here."),
-                )
-                .with_help(LanguageVersion::dates_help()),
-            );
-            self.skip(args.iter().map(|arg| &arg.value));
-            return Some((ExprKind::Nothing, Type::Error));
-        }
-        if let Some(named) = args.iter().find_map(|arg| arg.name.as_ref()) {
-            self.diags.push(
-                Diagnostic::new(
-                    Code::UnexpectedToken,
-                    named.span,
-                    format!("`{name}` takes its inputs without names."),
-                )
-                .with_help(format!("remove `{}:`", named.name)),
-            );
-        }
-        if args.len() != params.len() {
-            self.diags.push(arity(name, params.len(), args.len(), span));
-            self.skip(args.iter().map(|arg| &arg.value));
-            return Some((ExprKind::Nothing, Type::Error));
-        }
-        let typed = args
-            .iter()
-            .zip(params)
-            .enumerate()
-            .map(|(index, (arg, ty))| {
-                let e = self.expr(&arg.value, Some(ty));
-                if !assignable(&e.ty, ty) {
-                    let diag = self.mismatch(&e, &[self.type_name(ty)]);
-                    self.diags.push(diag);
-                } else if pattern == Some(index) && !matches!(arg.value.kind, Ast::Text { .. }) && e.ty != Type::Error {
-                    self.diags.push(Diagnostic::new(
-                        Code::TypeMismatch,
-                        e.span,
-                        format!("`{name}` needs a literal Text pattern."),
-                    ));
-                }
-                e
-            })
-            .collect();
-        Some((ExprKind::Builtin { name, args: typed }, output))
-    }
-
     /// A call to a built-in allowed in checks (`language/14` §2), matched against its signatures in order.
     fn builtin(&mut self, builtin: &'static Builtin, args: &'a [ast::Arg], span: Span) -> (ExprKind, Type) {
         if builtin.name == "decode_json" {
@@ -1745,13 +1715,13 @@ impl<'f, 'a> Body<'f, 'a> {
         let candidates: Vec<_> = builtin
             .signatures
             .iter()
-            .filter(|s| s.in_checks && s.params.len() == args.len())
+            .filter(|s| s.in_checks && s.available(self.file.scope.features.dates) && s.params.len() == args.len())
             .collect();
         let Some(first) = candidates.first() else {
             let expected = builtin
                 .signatures
                 .iter()
-                .find(|s| s.in_checks)
+                .find(|s| s.in_checks && s.available(self.file.scope.features.dates))
                 .map_or(0, |s| s.params.len());
             self.diags.push(arity(builtin.name, expected, args.len(), span));
             self.skip(args.iter().map(|a| &a.value));
@@ -1759,16 +1729,23 @@ impl<'f, 'a> Body<'f, 'a> {
         };
         // Arguments are checked once, in order; an earlier one fixes `T` for a later one, as in `contains(xs, [])`.
         let mut vars = Vars::default();
+        let mut arg_types = Vec::with_capacity(args.len());
         let args: Vec<Expr> = args
             .iter()
             .zip(first.params)
             .map(|(arg, shape)| {
-                let e = self.expr(&arg.value, vars.instantiate(shape).as_ref());
+                let date_type =
+                    |ty: &Type| *ty == Type::Date || matches!(ty, Type::Optional(inner) if **inner == Type::Date);
+                // Reading Text as a Date cannot decide a contest between overloads.
+                let expected = signature_parameter(candidates.iter().copied(), &arg_types)
+                    .filter(date_type)
+                    .or_else(|| vars.instantiate(shape).filter(|ty| !date_type(ty)));
+                let e = self.expr(&arg.value, expected.as_ref());
                 vars.unify(shape, &e.ty);
+                arg_types.push(e.ty.clone());
                 e
             })
             .collect();
-        let arg_types: Vec<Type> = args.iter().map(|a| a.ty.clone()).collect();
         if let Some(mode) = args.get(2).filter(|_| builtin.name == "round" && args.len() == 3)
             && !matches!(&mode.kind, ExprKind::Text { value } if velme_builtins::ROUND_MODES.contains(&value.as_str()))
         {
@@ -1783,6 +1760,21 @@ impl<'f, 'a> Body<'f, 'a> {
                 },
                 Type::Error,
             );
+        }
+        if let Some(parsing) = builtin.function.and_then(|f| f.date_pattern(args.len()))
+            && let Some(pattern) = args.get(1)
+            && pattern.ty != Type::Error
+            && !matches!(&pattern.kind, ExprKind::Text { value } if velme_builtins::DatePattern::new(value, parsing).is_some())
+        {
+            self.diags.push(
+                Diagnostic::new(
+                    Code::TypeMismatch,
+                    pattern.span,
+                    format!("`{}` needs a valid literal Text pattern.", builtin.name),
+                )
+                .with_help(velme_builtins::DatePattern::HELP),
+            );
+            return (ExprKind::Nothing, Type::Error);
         }
         for signature in &candidates {
             if let Some(ty) = signature_output(signature, &arg_types, self.file.types) {

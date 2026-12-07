@@ -15,25 +15,7 @@
 # P4q2: replay (R-CLI-33, R-CLI-34, VL0904, AC-RUN-42); P4q1 built the events and the record.
 
 
-# Dates (RFC 0005): P6d1a header/gate/sema/JSON/literals, P6d1b IR/validator/builtins/today/generator,
-# P6d2 notation and prompt, P6d3 WASM, P6d4 measurement
-AC-TYP-36 P6d1b (decode_json part; JSON input done P6d1a)
-AC-TYP-37 P6d1b (given: stub needs today(); other positions done P6d1a)
-AC-TYP-38 P6d1b
-AC-CHK-20 P6d1b
-AC-GOAL-39 P6d1b
-AC-BLT-46 P6d1b
-AC-BLT-47 P6d1b
-AC-BLT-48 P6d1b
-AC-BLT-49 P6d1b
-AC-BLT-50 P6d1b
-AC-BLT-52 P6d1b
-AC-BLT-53 P6d1b
-AC-IR-38 P6d1b
-AC-IR-39 P6d1b
-AC-IR-40 P6d1b
-AC-RUN-55 P6d1b
-AC-SYNTH-116 P6d1b
+# Dates (RFC 0005): P6d2 notation and prompt, P6d3 WASM, P6d4 measurement
 AC-BLT-55 P6d2
 AC-SYNTH-112 P6d2
 AC-SYNTH-113 P6d2

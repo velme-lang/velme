@@ -18,7 +18,7 @@ use crate::provider::{
     Unread, Usage, unread,
 };
 use crate::request::SynthRequest;
-use crate::schema::reply_schema_for;
+use crate::schema::{notation_reply_schema, reply_schema_for};
 use crate::transport::{ENVELOPE_DEPTH, Sleeper, StdSleeper, with_generation_retries, with_transport_retries};
 use crate::url::{ExternalUrl, LocalResolver};
 
@@ -115,7 +115,9 @@ fn for_attempt<'a>(first: &'a str, retry: Option<&'a str>, attempt: u32) -> &'a 
 impl Ollama {
     /// The backend for `config`.
     pub fn new(config: OllamaConfig) -> Self {
-        let input_version = config.options.input_version_with_recipe(&envelope(&config.options));
+        let input_version = config
+            .options
+            .input_version_with_recipe(&envelope(&config.options, velme_sema::LanguageVersion::DEFAULT));
         Ollama {
             model: normalize_model(config.model.trim()),
             retry_model: config.retry_model.as_deref().map(|m| normalize_model(m.trim())),
@@ -223,7 +225,7 @@ impl Ollama {
         }
         let format = match self.config.options.reply_format {
             ReplyFormat::IrJson => request.output_schema.clone(),
-            format => reply_schema_for(format),
+            ReplyFormat::Notation => notation_reply_schema(),
         };
         let body = json!({
             "model": self.model_for(limits.attempt),
@@ -240,9 +242,9 @@ fn generation_options(max_output_tokens: u32) -> Value {
     json!({"temperature": 0, "num_predict": max_output_tokens})
 }
 
-pub(crate) fn envelope(options: &SynthOptions) -> Value {
+pub(crate) fn envelope(options: &SynthOptions, version: velme_sema::LanguageVersion) -> Value {
     json!({
-        "format": reply_schema_for(options.reply_format),
+        "format": reply_schema_for(options.reply_format, version),
         "options": generation_options(options.max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS)),
     })
 }
@@ -338,6 +340,17 @@ impl SynthBackend for Ollama {
         })
     }
 
+    async fn identify_for_language(&self, version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
+        let mut identity = self.identify().await?;
+        if version != velme_sema::LanguageVersion::DEFAULT {
+            identity.input_version = self
+                .config
+                .options
+                .input_version_with_recipe(&envelope(&self.config.options, version));
+        }
+        Ok(identity)
+    }
+
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
         Ok(Box::new(OllamaProvider {
             server: self.clone(),
@@ -402,7 +415,7 @@ mod tests {
                 reply_format: format,
                 ..SynthOptions::default()
             };
-            let base = envelope(&options);
+            let base = envelope(&options, velme_sema::LanguageVersion::DEFAULT);
             assert!(base.get("system").is_none());
             assert!(base.get("tools").is_none());
             let mut variants = Vec::new();
@@ -418,10 +431,13 @@ mod tests {
             crate::recipe::assert_construction_rekeys(&options, &base);
             assert_eq!(
                 base,
-                envelope(&SynthOptions {
-                    max_output_tokens: Some(DEFAULT_MAX_OUTPUT_TOKENS),
-                    ..options.clone()
-                })
+                envelope(
+                    &SynthOptions {
+                        max_output_tokens: Some(DEFAULT_MAX_OUTPUT_TOKENS),
+                        ..options.clone()
+                    },
+                    velme_sema::LanguageVersion::DEFAULT
+                )
             );
             let backend = |options| {
                 let mut config = OllamaConfig::new("test");

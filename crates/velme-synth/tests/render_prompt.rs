@@ -177,7 +177,7 @@ fn p0c_render_prompt_external_default_names_notation() {
     let program = program(SOURCE);
     let request = build_request(&program, goal_id(&program, "FindBadge"), SOURCE)
         .expect("a request")
-        .for_external(ReplyFormat::Notation);
+        .for_external(ReplyFormat::Notation, program.version());
     let expected = velme_ir::to_canonical_string(&request).expect("canonical");
     assert_eq!(rendered("external", &["--provider", "external"]), expected);
 }
@@ -203,7 +203,7 @@ fn p0c_render_prompt_external_names_a_format_other_than_ir_json() {
     let program = program(SOURCE);
     let request = build_request(&program, goal_id(&program, "FindBadge"), SOURCE)
         .expect("a request")
-        .for_external(ReplyFormat::Notation);
+        .for_external(ReplyFormat::Notation, program.version());
     let expected = velme_ir::to_canonical_string(&request).expect("canonical");
     assert_eq!(
         rendered(

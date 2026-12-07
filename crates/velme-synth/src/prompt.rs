@@ -11,7 +11,7 @@ use velme_ir::{Fingerprint, Type, to_canonical_string};
 
 use crate::options::{PromptOptions, ReplyFormat, SchemaInPrompt};
 use crate::request::{AttemptDiagnostic, Gate, GateForm, LocalBinding, RecordType, Signature, SynthRequest, TaskKind};
-use crate::schema::{operators, reply_schema_for, schema_summary};
+use crate::schema::{notation_reply_schema, operators, schema_summary};
 
 /// A template's id: the task kind and the template's own version. Editing a template's text keeps its id and changes
 /// its bytes, which `prompt_version` hashes.
@@ -275,7 +275,10 @@ fn fields(request: &SynthRequest, options: &PromptOptions) -> Result<BTreeMap<&'
     let mut fields = BTreeMap::new();
     let mut notes = String::new();
     if options.schema_in_prompt == SchemaInPrompt::Full {
-        let schema = canonical(&reply_schema_for(options.reply_format))?;
+        let schema = match options.reply_format {
+            ReplyFormat::IrJson => canonical(&request.output_schema)?,
+            ReplyFormat::Notation => canonical(&notation_reply_schema())?,
+        };
         notes.push_str(&format!("\nThe reply schema, as JSON Schema:\n{schema}"));
     }
     fields.insert("format_notes", notes);
@@ -552,6 +555,7 @@ fn record(record: &RecordType) -> String {
 pub(crate) fn type_name(ty: &Type) -> String {
     match ty {
         Type::Number {} => "Number".to_owned(),
+        Type::Date {} => "Date".to_owned(),
         Type::Text {} => "Text".to_owned(),
         Type::Boolean {} => "Boolean".to_owned(),
         Type::Nothing {} => "Nothing".to_owned(),

@@ -148,7 +148,7 @@ fn ac_synth_83_effects_require_the_flag_and_pure_requests_omit_all_effect_member
     let request = serde_json::to_value(
         build_request(&p, goal, &src)
             .expect("request")
-            .for_external(velme_synth::ReplyFormat::Notation),
+            .for_external(velme_synth::ReplyFormat::Notation, p.version()),
     )
     .expect("json");
     assert_eq!(request["effects"], json!(["fetch"]));
@@ -193,7 +193,7 @@ fn ac_synth_83_effects_require_the_flag_and_pure_requests_omit_all_effect_member
     let plain = serde_json::to_value(
         build_request(&p, goal_id(&p, "Read"), &pure)
             .expect("request")
-            .for_external(velme_synth::ReplyFormat::Notation),
+            .for_external(velme_synth::ReplyFormat::Notation, p.version()),
     )
     .expect("json");
     assert!(plain.get("effects").is_none() && plain.get("effect_operations").is_none());

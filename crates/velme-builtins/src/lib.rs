@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod date;
+mod date_pattern;
 pub mod effect;
 pub mod execution;
 mod function;
@@ -13,6 +14,7 @@ mod text;
 mod value;
 
 pub use date::{Date, DateError};
+pub use date_pattern::DatePattern;
 pub use function::{
     Error, Function, Output, TEXT_BLOCK_BYTES, equals, map_key_weight, map_levels, range_length, sort_by_fuel,
     sort_order,
@@ -37,12 +39,22 @@ pub struct EffectOperation {
     pub signature: Signature,
 }
 
+/// The frozen clock's millisecond operation (R-RUN-05).
+pub const NOW_MS: &str = "now_ms";
+/// The frozen clock's UTC Date operation (R-BLT-38).
+pub const TODAY: &str = "today";
+
 /// The effect operation catalog (`language/14` §6).
 pub const EFFECT_OPERATIONS: &[EffectOperation] = &[
     EffectOperation {
-        name: "now_ms",
+        name: NOW_MS,
         capability: "clock",
         signature: sig(&[], NUMBER),
+    },
+    EffectOperation {
+        name: TODAY,
+        capability: "clock",
+        signature: date_sig(&[], DATE),
     },
     EffectOperation {
         name: "fresh_seed",
@@ -79,6 +91,8 @@ pub enum Shape {
     Number,
     /// `Text`
     Text,
+    /// `Date`
+    Date,
     /// `Boolean`
     Boolean,
     /// `T`
@@ -115,6 +129,33 @@ pub struct Signature {
     pub in_checks: bool,
     /// Callable from IR.
     pub in_ir: bool,
+    feature: Option<Feature>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Feature {
+    Dates,
+}
+
+impl Signature {
+    /// A signature that is available in every language version.
+    pub const fn new(params: &'static [Shape], output: Shape, in_checks: bool, in_ir: bool) -> Self {
+        Self {
+            params,
+            output,
+            in_checks,
+            in_ir,
+            feature: None,
+        }
+    }
+
+    /// Whether this signature is available with the source language's Date feature (D-237).
+    pub fn available(&self, dates: bool) -> bool {
+        match self.feature {
+            None => true,
+            Some(Feature::Dates) => dates,
+        }
+    }
 }
 
 /// A built-in function (`language/14` §2, §4).
@@ -138,6 +179,11 @@ impl Builtin {
     pub fn find(name: &str) -> Option<&'static Builtin> {
         CATALOG.iter().find(|b| b.name == name)
     }
+
+    /// Whether this name exists in the goal's language version (D-248).
+    pub fn available(&self, dates: bool) -> bool {
+        self.signatures.iter().any(|signature| signature.available(dates))
+    }
 }
 
 /// The accepted literal names for decimal rounding modes (R-BLT-29).
@@ -150,6 +196,9 @@ pub fn text_whitespace(ch: char) -> bool {
 
 const NUMBER: Shape = Shape::Number;
 const TEXT: Shape = Shape::Text;
+const DATE: Shape = Shape::Date;
+const OPTIONAL_DATE: Shape = Shape::Optional(&DATE);
+const LIST_DATE: Shape = Shape::List(&DATE);
 const BOOLEAN: Shape = Shape::Boolean;
 const T: Shape = Shape::T;
 const U: Shape = Shape::U;
@@ -162,12 +211,7 @@ const LIST_TEXT: Shape = Shape::List(&TEXT);
 const MAP_T_U: Shape = Shape::Map(&T, &U);
 
 const fn sig(params: &'static [Shape], output: Shape) -> Signature {
-    Signature {
-        params,
-        output,
-        in_checks: true,
-        in_ir: true,
-    }
+    Signature::new(params, output, true, true)
 }
 
 const fn ir_sig(params: &'static [Shape], output: Shape) -> Signature {
@@ -176,6 +220,14 @@ const fn ir_sig(params: &'static [Shape], output: Shape) -> Signature {
         output,
         in_checks: false,
         in_ir: true,
+        feature: None,
+    }
+}
+
+const fn date_sig(params: &'static [Shape], output: Shape) -> Signature {
+    Signature {
+        feature: Some(Feature::Dates),
+        ..sig(params, output)
     }
 }
 
@@ -230,12 +282,18 @@ pub const CATALOG: &[Builtin] = &[
     value(
         "maximum",
         Function::Maximum,
-        &[sig(&[LIST_NUMBER], Shape::Optional(&NUMBER))],
+        &[
+            sig(&[LIST_NUMBER], Shape::Optional(&NUMBER)),
+            date_sig(&[LIST_DATE], OPTIONAL_DATE),
+        ],
     ),
     value(
         "minimum",
         Function::Minimum,
-        &[sig(&[LIST_NUMBER], Shape::Optional(&NUMBER))],
+        &[
+            sig(&[LIST_NUMBER], Shape::Optional(&NUMBER)),
+            date_sig(&[LIST_DATE], OPTIONAL_DATE),
+        ],
     ),
     value("sum", Function::Sum, &[sig(&[LIST_NUMBER], NUMBER)]),
     value(
@@ -274,7 +332,11 @@ pub const CATALOG: &[Builtin] = &[
     value("clamp", Function::Clamp, &[sig(&[NUMBER, NUMBER, NUMBER], NUMBER)]),
     value("pow", Function::Pow, &[sig(&[NUMBER, NUMBER], NUMBER)]),
     value("concat", Function::Concat, &[sig(&[TEXT, TEXT], TEXT)]),
-    value("to_text", Function::ToText, &[sig(&[NUMBER], TEXT), sig(&[TEXT], TEXT)]),
+    value(
+        "to_text",
+        Function::ToText,
+        &[sig(&[NUMBER], TEXT), sig(&[TEXT], TEXT), date_sig(&[DATE], TEXT)],
+    ),
     value("trim", Function::Trim, &[sig(&[TEXT], TEXT)]),
     value("lower", Function::Lower, &[sig(&[TEXT], TEXT)]),
     value("upper", Function::Upper, &[sig(&[TEXT], TEXT)]),
@@ -318,6 +380,33 @@ pub const CATALOG: &[Builtin] = &[
         Function::Header,
         &[sig(&[Shape::Record(HTTP_RESPONSE), TEXT], Shape::Optional(&TEXT))],
     ),
+    value("date", Function::Date, &[date_sig(&[NUMBER, NUMBER, NUMBER], DATE)]),
+    value(
+        "parse_date",
+        Function::ParseDate,
+        &[date_sig(&[TEXT], OPTIONAL_DATE), date_sig(&[TEXT, TEXT], OPTIONAL_DATE)],
+    ),
+    value("format_date", Function::FormatDate, &[date_sig(&[DATE, TEXT], TEXT)]),
+    value("add_days", Function::AddDays, &[date_sig(&[DATE, NUMBER], DATE)]),
+    value("add_months", Function::AddMonths, &[date_sig(&[DATE, NUMBER], DATE)]),
+    value("add_years", Function::AddYears, &[date_sig(&[DATE, NUMBER], DATE)]),
+    value(
+        "days_between",
+        Function::DaysBetween,
+        &[date_sig(&[DATE, DATE], NUMBER)],
+    ),
+    value(
+        "months_between",
+        Function::MonthsBetween,
+        &[date_sig(&[DATE, DATE], NUMBER)],
+    ),
+    value(
+        "years_between",
+        Function::YearsBetween,
+        &[date_sig(&[DATE, DATE], NUMBER)],
+    ),
+    value("weekday", Function::Weekday, &[date_sig(&[DATE], NUMBER)]),
+    value("end_of_month", Function::EndOfMonth, &[date_sig(&[DATE], DATE)]),
     primitive(
         "group_by",
         &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &U)], Shape::Map(&U, &LIST_T))],
@@ -335,7 +424,13 @@ pub const CATALOG: &[Builtin] = &[
     primitive("reduce", &[ir_sig(&[LIST_T, U, Shape::Lambda(&[U, T], &U)], U)]),
     primitive(
         "sort_by",
-        &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &NUMBER), BOOLEAN], LIST_T)],
+        &[
+            ir_sig(&[LIST_T, Shape::Lambda(&[T], &NUMBER), BOOLEAN], LIST_T),
+            Signature {
+                feature: Some(Feature::Dates),
+                ..ir_sig(&[LIST_T, Shape::Lambda(&[T], &DATE), BOOLEAN], LIST_T)
+            },
+        ],
     ),
     primitive("all", &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], BOOLEAN)]),
     primitive("any", &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], BOOLEAN)]),

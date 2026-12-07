@@ -19,6 +19,8 @@ pub enum LanguageVersion {
 pub struct Features {
     /// Date types, literals and operations (R-TYP-35–37).
     pub dates: bool,
+    /// IR type tags that the shared IR version defines but this language version does not admit.
+    pub unavailable_ir_types: &'static [&'static str],
     /// Reservation of the Map and Date names (R-TYP-19).
     pub reserve_map_and_date: bool,
 }
@@ -90,10 +92,12 @@ impl LanguageVersion {
         match self {
             Self::V03 => Features {
                 dates: false,
+                unavailable_ir_types: &["Date"],
                 reserve_map_and_date: false,
             },
             Self::V04 => Features {
                 dates: true,
+                unavailable_ir_types: &[],
                 reserve_map_and_date: true,
             },
         }

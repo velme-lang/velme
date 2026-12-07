@@ -59,6 +59,7 @@ impl Scope {
 
 struct Lower<'r> {
     request: &'r SynthRequest,
+    dates: bool,
     scope: Scope,
     counter: usize,
     nodes: usize,
@@ -103,9 +104,10 @@ const FORM_NAMES: [&str; 30] = [
     "to_fixed",
 ];
 
-pub(super) fn body(body: &Body, request: &SynthRequest) -> Result<Lowered, Rejected> {
+pub(super) fn body(body: &Body, request: &SynthRequest, dates: bool) -> Result<Lowered, Rejected> {
     let mut lower = Lower {
         request,
+        dates,
         scope: Scope::default(),
         counter: 0,
         nodes: 0,
@@ -231,7 +233,10 @@ impl Lower<'_> {
         } else {
             Form::Other
         };
-        let node = if velme_builtins::EFFECT_OPERATIONS.iter().any(|op| op.name == name) {
+        let node = if velme_builtins::EFFECT_OPERATIONS
+            .iter()
+            .any(|op| op.name == name && op.signature.available(self.dates))
+        {
             Node::Effect {
                 op: name.to_owned(),
                 args: nodes,
@@ -281,6 +286,7 @@ impl Lower<'_> {
             .strip_prefix("__v")
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
         if reserved
+            || self.date_name(name)
             || self.scope.contains(name)
             || self.functions.contains_key(name)
             || self.request.signature.params.iter().any(|p| p.name == name)
@@ -290,11 +296,22 @@ impl Lower<'_> {
         }
         Ok(())
     }
+    fn date_name(&self, name: &str) -> bool {
+        self.dates
+            && (velme_builtins::Builtin::find(name).is_some_and(|builtin| !builtin.available(false))
+                || velme_builtins::EFFECT_OPERATIONS
+                    .iter()
+                    .any(|op| op.name == name && !op.signature.available(false)))
+    }
+
     /// A `def`'s name: no call form, no earlier function, and nothing `fresh_name` refuses besides the group itself.
     fn def_name(&self, function: &Function, earlier: &[Function]) -> Result<(), Rejected> {
         let name = word(&function.name);
         if FORM_NAMES.contains(&name)
-            || velme_builtins::EFFECT_OPERATIONS.iter().any(|op| op.name == name)
+            || self.date_name(name)
+            || velme_builtins::EFFECT_OPERATIONS
+                .iter()
+                .any(|op| op.name == name && op.signature.available(self.dates))
             || earlier.iter().any(|f| word(&f.name) == name)
         {
             return Err(self.binding_rejection(&function.name));
@@ -1138,19 +1155,16 @@ impl Lower<'_> {
             return self.record(name, args, span);
         }
 
-        if !self
-            .request
-            .builtins
-            .iter()
-            .any(|b| b.name == name && velme_builtins::Builtin::find(name).is_some_and(|b| b.function.is_some()))
-            && let Some(rejection) = python_builtin(
-                name,
-                Span {
-                    start: span.start,
-                    end: span.start + name.len(),
-                },
-            )
-        {
+        if !self.request.builtins.iter().any(|b| {
+            b.name == name
+                && velme_builtins::Builtin::find(name).is_some_and(|b| b.function.is_some() && b.available(self.dates))
+        }) && let Some(rejection) = python_builtin(
+            name,
+            Span {
+                start: span.start,
+                end: span.start + name.len(),
+            },
+        ) {
             if name == "int"
                 && args
                     .first()

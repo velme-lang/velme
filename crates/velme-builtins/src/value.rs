@@ -51,6 +51,8 @@ pub enum MapKey {
     Number(Number),
     /// A text key.
     Text(Arc<str>),
+    /// A calendar day key (R-IR-33).
+    Date(Date),
 }
 
 impl MapKey {
@@ -59,6 +61,7 @@ impl MapKey {
         match value {
             Value::Number(n) => Ok(Self::Number(*n)),
             Value::Text(s) => Ok(Self::Text(s.clone())),
+            Value::Date(d) => Ok(Self::Date(*d)),
             _ => Err(Error::Internal),
         }
     }

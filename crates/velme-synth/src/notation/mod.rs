@@ -148,7 +148,7 @@ pub struct Lowered {
 
 /// Lowers one notation body deterministically, within the parser and IR caps (R-SYNTH-55).
 pub fn lower(text: &str, request: &SynthRequest, ir: &Request<'_>) -> Result<Lowered, Rejected> {
-    let mut lowered = lower_untyped(text, request)?;
+    let mut lowered = lower_untyped(text, request, ir.program.version())?;
     let untyped = velme_ir::infer_list_types(&mut lowered.body, ir);
     // Pre-order is the tie breaker, including equal spans of copied chain operands.
     if let Some(span) = untyped
@@ -162,12 +162,17 @@ pub fn lower(text: &str, request: &SynthRequest, ir: &Request<'_>) -> Result<Low
 }
 
 /// Lowers before contextual list inference, for checking inference and source-map coverage (R-SYNTH-55).
-pub fn lower_untyped(text: &str, request: &SynthRequest) -> Result<Lowered, Rejected> {
+pub fn lower_untyped(
+    text: &str,
+    request: &SynthRequest,
+    version: velme_sema::LanguageVersion,
+) -> Result<Lowered, Rejected> {
     if text.len() > MAX_BYTES {
         return Err(Rule::Limit.reject(Span::default()));
     }
-    parse::body(text, request.types.iter().map(|t| t.name.clone()).collect())
-        .and_then(|body| lower::body(&body, request))
+    let dates = version.features().dates;
+    parse::body(text, request.types.iter().map(|t| t.name.clone()).collect(), dates)
+        .and_then(|body| lower::body(&body, request, dates))
         .map_err(|rejected| double_escaped(text, rejected))
 }
 

@@ -565,7 +565,7 @@ fn ac_synth_53_replay_the_notation_fuzz_corpus_on_stable() {
                 calls: &calls,
                 origin: Origin::Candidate,
             };
-            if let Ok(mut fresh) = notation::lower_untyped(text, &request) {
+            if let Ok(mut fresh) = notation::lower_untyped(text, &request, ir.program.version()) {
                 assert_node_spans(&serde_json::to_value(&fresh.body).expect("body"), &fresh.spans);
                 for pointer in velme_ir::infer_list_types(&mut fresh.body, &ir) {
                     assert!(fresh.spans.exact(&pointer).is_some(), "{pointer}");
@@ -758,7 +758,7 @@ fn ac_synth_50_keyword_followed_by_text_is_not_a_string_prefix() {
 fn ac_synth_61_exact_spans_include_untyped_lists_and_each_node() {
     let program = program(SOURCE);
     let request = build_request(&program, goal_id(&program, "N"), SOURCE).expect("request");
-    let fresh = notation::lower_untyped("return a == [] == b", &request).expect("raw lowering");
+    let fresh = notation::lower_untyped("return a == [] == b", &request, program.version()).expect("raw lowering");
     assert_node_spans(&serde_json::to_value(&fresh.body).expect("body"), &fresh.spans);
     assert!(fresh.spans.exact("/body/missing").is_none());
     let ir = Request {
@@ -784,7 +784,7 @@ fn ac_synth_53_comprehension_scope_growth_is_linear() {
         let mut times = Vec::new();
         for _ in 0..5 {
             let start = std::time::Instant::now();
-            let result = notation::lower_untyped(&text, &request).expect("lowered");
+            let result = notation::lower_untyped(&text, &request, program.version()).expect("lowered");
             times.push(start.elapsed());
             drop(result);
         }
@@ -1105,7 +1105,10 @@ fn ac_synth_76_a_def_named_like_a_call_form_is_notation_6_at_its_name() {
 
 #[test]
 fn effect_operation_names_are_reserved_for_notation_calls() {
-    for op in velme_builtins::EFFECT_OPERATIONS {
+    for op in velme_builtins::EFFECT_OPERATIONS
+        .iter()
+        .filter(|op| op.signature.available(false))
+    {
         let text = format!("def {}() -> Number:\n    return 1\nreturn x", op.name);
         let error = lowered(&text, "N").expect_err(op.name);
         assert_eq!(error.rule.id(), "notation-6", "{}", op.name);
@@ -2445,5 +2448,92 @@ fn ac_synth_111_text_csv_fuzz_seeds_and_dictionary_replay() {
     }
     for form in [".strip()", "[0]", "[1:]", "f\\\""] {
         assert!(dictionary.contains(form), "{form}");
+    }
+}
+
+#[test]
+fn f1b_date_names_follow_the_language_in_grammar_4() {
+    let lower = |version: &str, text: &str| {
+        let source = format!("language: velme/{version}\ngoal Probe() -> Number:\n    plan: \"Return a number.\"\n");
+        let program = program(&source);
+        let goal = goal_id(&program, "Probe");
+        let request = build_request(&program, goal, &source).expect("request");
+        notation::lower(
+            text,
+            &request,
+            &Request {
+                program: &program,
+                goal,
+                calls: &[],
+                origin: Origin::Candidate,
+            },
+        )
+    };
+    let text = "def today() -> Number:\n    return 1\ndef weekday(x: Number) -> Number:\n    return x\nreturn weekday(today())";
+    let legacy = lower("0.3", text).expect("legacy local functions");
+    let body = serde_json::to_value(&legacy.body).expect("lowered body");
+    assert_eq!(
+        body["body"],
+        json!({"kind":"apply","fn":"weekday","args":[{"kind":"apply","fn":"today","args":[]}]})
+    );
+    for name in ["date", "today", "weekday"] {
+        for text in [
+            format!("def {name}() -> Number:\n    return 1\nreturn 1"),
+            format!("{name} = 1\nreturn {name}"),
+        ] {
+            lower("0.3", &text).expect("name available in 0.3");
+            assert_eq!(lower("0.4", &text).expect_err("reserved").rule.id(), "notation-6");
+        }
+    }
+    let call = "return weekday(day: 1)";
+    let legacy = lower("0.3", call).expect_err("positional function arguments");
+    let modern = lower("0.4", call).expect_err("positional builtin arguments");
+    assert!(legacy.hint.expect("function hint").contains("function's"));
+    assert!(modern.hint.expect("builtin hint").contains("positional"));
+    let legacy = lower("0.3", "return today()").expect("unrecognized call");
+    let modern = lower("0.4", "return today()").expect("effect call");
+    assert!(matches!(legacy.body, Node::Builtin { name, .. } if name == "today"));
+    assert!(matches!(modern.body, Node::Effect { op, .. } if op == "today"));
+}
+
+#[test]
+fn finding_1_grammar_4_keeps_a_generic_list_untyped_in_velme_03() {
+    let source = "language: velme/0.3\ngoal Probe() -> Boolean:\n    plan: \"Search the list.\"\n";
+    let program = program(source);
+    let goal = goal_id(&program, "Probe");
+    let request = build_request(&program, goal, source).expect("request");
+    let ir = Request {
+        program: &program,
+        goal,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let error = notation::lower("return contains([[1]], [])", &request, &ir).expect_err("untyped list");
+    assert_eq!(error.rule.id(), "notation-11");
+}
+
+#[test]
+fn finding_3_empty_sorted_identity_key_infers_numbers_without_an_expected_list() {
+    for version in ["0.3", "0.4"] {
+        let source =
+            format!("language: velme/{version}\ngoal Probe() -> Boolean:\n    plan: \"Search the sorted list.\"\n");
+        let program = program(&source);
+        let goal = goal_id(&program, "Probe");
+        let request = build_request(&program, goal, &source).expect("request");
+        let ir = Request {
+            program: &program,
+            goal,
+            calls: &[],
+            origin: Origin::Candidate,
+        };
+        let lowered =
+            notation::lower("return contains(sorted([], key=lambda item: item), 1)", &request, &ir).expect("lower");
+        let body = serde_json::to_value(&lowered.body).expect("body");
+        assert_eq!(
+            body["args"][0]["list"],
+            json!({"kind":"list","of":{"t":"Number"},"items":[]})
+        );
+        let assembled = request.assemble(&body).expect("assembly");
+        validate_detailed(&assembled, &ir).expect("the inferred Number key validates");
     }
 }

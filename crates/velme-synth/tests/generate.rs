@@ -175,3 +175,47 @@ fn verification_effect_seed_golden_vector() {
         (14647412506361276524, 1375361261932710, 3897956077843, 11)
     );
 }
+
+#[test]
+fn ac_synth_116_f2_date_sets_and_inclusive_random_draws() {
+    use velme_builtins::Date;
+    use velme_sema::hir::Type;
+    use velme_synth::{Stream, draw_value, value_sets};
+
+    let source = "language: velme/0.4\ngoal Visit(day: Date) -> Number:\n    plan: \"Choose the day.\"\n";
+    let p = program(source);
+    let (boundary, small) = value_sets(&p, source, &Type::Date).expect("Date sets");
+    let quoted = |date: &str| format!("\"{date}\"");
+    assert_eq!(
+        boundary,
+        [
+            "1970-01-01",
+            "2000-02-29",
+            "2024-02-29",
+            "2026-01-31",
+            "2026-02-28",
+            "2026-12-31",
+            "1900-01-01",
+            "2100-12-31",
+        ]
+        .map(quoted)
+    );
+    assert_eq!(small, ["1970-01-01", "2024-02-29", "2026-12-31"].map(quoted));
+
+    let start = Date::parse("1900-01-01").expect("start").day_number();
+    let end = Date::parse("2100-12-31").expect("end").day_number();
+    let mut draws = Stream::new(42);
+    let mut expected = Stream::new(42);
+    for _ in 0..256 {
+        let offset = i32::try_from(expected.below(u64::try_from(end - start + 1).expect("span"))).expect("offset");
+        let day = Date::from_day_number(i64::from(start + offset)).expect("inside range");
+        assert_eq!(draw_value(&p, &Type::Date, &mut draws).expect("draw"), day.to_string());
+    }
+    let legacy = "goal Visit(day: Number) -> Number:\n    plan: \"Choose the day.\"\n";
+    let old = program(legacy);
+    assert_eq!(
+        value_sets(&old, legacy, &Type::Date).expect("ungated sets"),
+        (vec![], vec![])
+    );
+    assert!(draw_value(&old, &Type::Date, &mut draws).is_err());
+}

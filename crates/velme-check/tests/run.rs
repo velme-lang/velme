@@ -462,3 +462,47 @@ fn an_input_named_only_as_not_evaluated_keeps_its_value_note() {
         ]
     );
 }
+
+#[test]
+fn ac_chk_20_dates_evaluate_in_checks() {
+    let source = r#"language: velme/0.4
+
+type Dates:
+    issued: Date
+    term: Number
+    born: Date
+    today: Date
+
+type Invoice:
+    due: Date
+    renews: Date
+
+goal Bill(input: Dates) -> Invoice:
+    plan: "Bill the customer."
+    check:
+        - result.due == add_days(input.issued, input.term)
+        - result.due.month == 3
+        - years_between(input.born, input.today) >= 18
+
+goal Renewals() -> List<Invoice>:
+    plan: "Find renewals."
+    check:
+        - every r in result has r.renews >= "2026-01-01"
+"#;
+    let p = program(source);
+    let dates = r#"{"issued":"2026-03-19","term":1,"born":"2008-03-20","today":"2026-03-20"}"#;
+    let invoice = r#"{"due":"2026-03-20","renews":"2026-01-01"}"#;
+    for (goal, inputs, result) in [
+        ("Bill", vec![dates], invoice.to_owned()),
+        ("Renewals", vec![], format!("[{invoice}]")),
+    ] {
+        let checks = GoalChecks::new(&p, goal_id(&p, goal), source).expect("lowered");
+        let passing = invocation(&p, goal, &inputs, &[], &result);
+        assert!(checks.run(&passing).expect("checks run").failures().is_empty());
+        let too_early = result
+            .replace("2026-01-01", "2025-12-31")
+            .replace("2026-03-20", "2026-02-20");
+        let failing = invocation(&p, goal, &inputs, &[], &too_early);
+        assert!(!checks.run(&failing).expect("checks run").failures().is_empty());
+    }
+}

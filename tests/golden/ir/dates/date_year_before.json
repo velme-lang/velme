@@ -1,0 +1,20 @@
+{
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "Probe",
+  "inputs": [],
+  "output": {"t": "Boolean"},
+  "types": {},
+  "domains": {},
+  "effects": [],
+  "body": {
+    "kind": "binary",
+    "op": "lt",
+    "left": {
+      "kind": "field",
+      "of": {"kind": "literal", "type": {"t": "Date"}, "value": "2026-03-20"},
+      "field": "year"
+    },
+    "right": {"kind": "literal", "type": {"t": "Number"}, "value": 2027}
+  }
+}

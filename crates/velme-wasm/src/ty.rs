@@ -132,6 +132,7 @@ impl Types {
             Type::Map { key, value } => Ty::Map(Box::new(self.resolve(key)?), Box::new(self.resolve(value)?)),
             Type::Entry { key, value } => Ty::Entry(Box::new(self.resolve(key)?), Box::new(self.resolve(value)?)),
             Type::Number {} => Ty::Number,
+            Type::Date {} => return Err(EmitError::Declined("Date values")),
             Type::Text {} => Ty::Text,
             Type::Boolean {} => Ty::Boolean,
             Type::Nothing {} => Ty::Nothing,
@@ -471,6 +472,9 @@ impl<'a> Typer<'a> {
                 function.map(|(_, _, output)| output.clone()).ok_or_else(untyped)?
             }
             Node::Effect { op, args } => {
+                if op == velme_builtins::TODAY {
+                    return Err(EmitError::Declined("Date values"));
+                }
                 for arg in args {
                     self.node(arg)?;
                 }
@@ -546,6 +550,17 @@ impl<'a> Typer<'a> {
         }
         let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(untyped)?;
         Ok(match function {
+            Function::Date
+            | Function::ParseDate
+            | Function::FormatDate
+            | Function::AddDays
+            | Function::AddMonths
+            | Function::AddYears
+            | Function::DaysBetween
+            | Function::MonthsBetween
+            | Function::YearsBetween
+            | Function::Weekday
+            | Function::EndOfMonth => return Err(EmitError::Declined("Date values")),
             Function::Length
             | Function::Sum
             | Function::Abs

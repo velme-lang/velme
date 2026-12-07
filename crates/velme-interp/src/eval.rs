@@ -468,6 +468,16 @@ impl<'ir> Evaluator<'ir> {
     fn field<P: Probe>(&mut self, of: &'ir Node, field: &str, probe: &mut P) -> Eval {
         match self.probed(of, probe)? {
             Value::Record(record) => record.get(field).cloned().ok_or_else(internal),
+            Value::Date(date) => {
+                let (year, month, day) = date.parts();
+                let part = match field {
+                    "year" => year,
+                    "month" => month,
+                    "day" => day,
+                    _ => return Err(internal()),
+                };
+                Ok(Value::Number(i64::from(part).into()))
+            }
             Value::Entry(entry) => match field {
                 "key" => Ok(entry.key.clone()),
                 "value" => Ok(entry.value.clone()),
@@ -856,6 +866,15 @@ impl<'ir> Evaluator<'ir> {
         if op == BinaryOperator::Add && matches!((&left, &right), (Value::Text(_), Value::Text(_))) {
             return self.call(Function::Concat, &[left, right]);
         }
+        if let (Value::Date(a), Value::Date(b)) = (&left, &right) {
+            return Ok(Value::Boolean(match op {
+                BinaryOperator::Lt => a < b,
+                BinaryOperator::Le => a <= b,
+                BinaryOperator::Gt => a > b,
+                BinaryOperator::Ge => a >= b,
+                _ => return Err(internal()),
+            }));
+        }
         let (Value::Number(a), Value::Number(b)) = (left, right) else {
             return Err(internal());
         };
@@ -951,6 +970,7 @@ impl<'ir> Evaluator<'ir> {
                 // `visit` charges the key evaluation's unit.
                 match this.visit(node, key, i, element, probe)? {
                     Value::Number(k) => keys.push(k),
+                    Value::Date(k) => keys.push(i64::from(k.day_number()).into()),
                     _ => return Err(internal()),
                 }
             }

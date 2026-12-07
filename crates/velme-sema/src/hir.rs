@@ -34,6 +34,11 @@ pub struct Program {
 }
 
 impl Program {
+    /// The parsed language version, which controls feature availability.
+    pub fn version(&self) -> crate::LanguageVersion {
+        crate::LanguageVersion::parse("velme", &self.language_version).unwrap_or(crate::LanguageVersion::DEFAULT)
+    }
+
     /// The record type `id`.
     pub fn record(&self, id: TypeId) -> Option<&RecordType> {
         self.types.get(id.0)
@@ -508,6 +513,7 @@ impl Expr {
         match &self.kind {
             ExprKind::Number { .. }
             | ExprKind::Text { .. }
+            | ExprKind::Date { .. }
             | ExprKind::Bool { .. }
             | ExprKind::Nothing
             | ExprKind::Input { .. }
@@ -544,6 +550,14 @@ pub enum ExprKind {
     Text {
         /// The text.
         value: String,
+    },
+    /// A source Text literal interpreted as a Date (R-TYP-37).
+    Date {
+        /// The original decoded Text used in source fingerprints.
+        value: String,
+        /// The calendar value checked at the source position.
+        #[serde(skip_serializing)]
+        date: velme_builtins::Date,
     },
     /// `true` or `false`.
     Bool {
@@ -776,6 +790,22 @@ pub fn signature_output(signature: &Signature, args: &[Type], types: &[RecordTyp
     .then(|| vars.instantiate(&signature.output).unwrap_or(Type::Error))
 }
 
+/// The next parameter's type shared by signatures that accept the arguments before it (R-TYP-37).
+pub fn signature_parameter<'a>(signatures: impl Iterator<Item = &'a Signature>, earlier: &[Type]) -> Option<Type> {
+    let mut viable = signatures.filter_map(|signature| {
+        let shape = signature.params.get(earlier.len())?;
+        let mut vars = Vars::default();
+        signature
+            .params
+            .iter()
+            .zip(earlier)
+            .all(|(shape, ty)| vars.unify(shape, ty))
+            .then(|| vars.instantiate(shape))
+    });
+    let first = viable.next()??;
+    viable.all(|ty| ty.as_ref() == Some(&first)).then_some(first)
+}
+
 /// What `T` and `U` stand for in one call of a built-in.
 #[derive(Default)]
 pub(crate) struct Vars {
@@ -798,6 +828,7 @@ impl Vars {
     pub(crate) fn instantiate(&self, shape: &Shape) -> Option<Type> {
         Some(match shape {
             Shape::Number => Type::Number,
+            Shape::Date => Type::Date,
             Shape::Text => Type::Text,
             Shape::Boolean => Type::Boolean,
             Shape::T => self.t.clone()?,
@@ -843,6 +874,7 @@ impl Vars {
             }
             (_, Type::Error)
             | (Shape::Number, Type::Number)
+            | (Shape::Date, Type::Date)
             | (Shape::Text, Type::Text)
             | (Shape::Boolean, Type::Boolean)
             // Which record it is isn't known here; the caller holding the program checks the name.

@@ -248,6 +248,11 @@ impl<'ir> Evaluator<'ir> {
                 // An inexact number is `nothing` (R-BLT-13); `-0` is `0`.
                 Ok(Number::parse(number).map(Value::Number))
             }
+            Type::Date {} => {
+                let Some(text) = r.string() else { return Ok(None) };
+                self.started()?;
+                Ok(velme_builtins::Date::parse(&text).ok().map(Value::Date))
+            }
             Type::Text {} => {
                 let Some(text) = r.string() else { return Ok(None) };
                 self.started()?;
