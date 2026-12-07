@@ -1,0 +1,291 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "RenderRanking",
+  "types": {
+    "Graded": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "quiz",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "homework",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "exam",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "final",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "letter",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Ranked": {
+      "fields": [
+        [
+          "rank",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "size",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "graded",
+          {
+            "t": "Record",
+            "name": "Graded"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "ranked",
+      {
+        "t": "List",
+        "of": {
+          "t": "Record",
+          "name": "Ranked"
+        }
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "record",
+    "type": "OutputFile",
+    "fields": {
+      "path": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "out/ranking.txt"
+      },
+      "text": {
+        "kind": "reduce",
+        "list": {
+          "kind": "input",
+          "name": "ranked"
+        },
+        "init": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        },
+        "fn": {
+          "acc": "acc",
+          "param": "e",
+          "body": {
+            "kind": "builtin",
+            "name": "concat",
+            "args": [
+              {
+                "kind": "builtin",
+                "name": "concat",
+                "args": [
+                  {
+                    "kind": "builtin",
+                    "name": "concat",
+                    "args": [
+                      {
+                        "kind": "builtin",
+                        "name": "concat",
+                        "args": [
+                          {
+                            "kind": "builtin",
+                            "name": "concat",
+                            "args": [
+                              {
+                                "kind": "builtin",
+                                "name": "concat",
+                                "args": [
+                                  {
+                                    "kind": "builtin",
+                                    "name": "concat",
+                                    "args": [
+                                      {
+                                        "kind": "builtin",
+                                        "name": "concat",
+                                        "args": [
+                                          {
+                                            "kind": "local",
+                                            "name": "acc"
+                                          },
+                                          {
+                                            "kind": "builtin",
+                                            "name": "to_fixed",
+                                            "args": [
+                                              {
+                                                "kind": "field",
+                                                "of": {
+                                                  "kind": "local",
+                                                  "name": "e"
+                                                },
+                                                "field": "rank"
+                                              },
+                                              {
+                                                "kind": "literal",
+                                                "type": {
+                                                  "t": "Number"
+                                                },
+                                                "value": 0
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "kind": "literal",
+                                        "type": {
+                                          "t": "Text"
+                                        },
+                                        "value": " "
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "kind": "field",
+                                    "of": {
+                                      "kind": "field",
+                                      "of": {
+                                        "kind": "local",
+                                        "name": "e"
+                                      },
+                                      "field": "graded"
+                                    },
+                                    "field": "name"
+                                  }
+                                ]
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": " "
+                              }
+                            ]
+                          },
+                          {
+                            "kind": "builtin",
+                            "name": "to_fixed",
+                            "args": [
+                              {
+                                "kind": "field",
+                                "of": {
+                                  "kind": "field",
+                                  "of": {
+                                    "kind": "local",
+                                    "name": "e"
+                                  },
+                                  "field": "graded"
+                                },
+                                "field": "final"
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Number"
+                                },
+                                "value": 0
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": " "
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "field",
+                    "of": {
+                      "kind": "field",
+                      "of": {
+                        "kind": "local",
+                        "name": "e"
+                      },
+                      "field": "graded"
+                    },
+                    "field": "letter"
+                  }
+                ]
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "\n"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

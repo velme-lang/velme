@@ -24,6 +24,3 @@ AC-TYP-34 Date/Duration
 # P6m4
 
 # Text/CSV (RFC 0004): P6t1 catalog/validator/interpreter, P6t2 notation, P6t3 WASM, P6t4 measurement
-AC-QA-12 P6t4
-AC-QA-13 P6t4
-AC-QA-14 P6t4

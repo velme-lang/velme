@@ -114,9 +114,15 @@ fn replies(ir: &str, name: &str) -> PathBuf {
     dir
 }
 
-/// Identical BOM contracts deliberately have different hand-written implementations.
+/// Alternate probes share contracts but deliberately use different hand-written implementations.
 fn fixture_prefix(example: &str) -> &'static str {
-    if stem(example) == "bom_rollup_map" {
+    if stem(example) == "expenses_text" {
+        "expenses_text/"
+    } else if stem(example) == "gradebook_text" {
+        "gradebook_text/"
+    } else if stem(example) == "renewals_text" {
+        "renewals_text/"
+    } else if stem(example) == "bom_rollup_map" {
         "bom_rollup_map/"
     } else {
         ""

@@ -1,0 +1,4 @@
+[effects]
+clock = true
+read = ["data"]
+write = ["out"]

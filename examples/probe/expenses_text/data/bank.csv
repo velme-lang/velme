@@ -1,0 +1,22 @@
+date,description,category,amount
+2026-03-01,Oak Street Rent,rent,-1200.00
+2026-03-01,Employer Payroll,income,3150.00
+2026-03-02,Green Grocer,groceries,-64.35
+2026-03-03,City Transit Pass,transport,-45.00
+2026-03-04,"Hardware Store, Main St",other,-87.20
+2026-03-05,Electric Company,utilities,-92.10
+2026-03-06,Corner Cafe,dining,-14.75
+2026-03-08,Green Grocer,groceries,-71.80
+2026-03-09,Water Works,utilities,-38.40
+2026-03-10,"Pasta Place, Downtown",dining,-52.00
+2026-03-11,Ride Share,transport,-18.60
+2026-03-12,Farmers Market,groceries,-33.15
+2026-03-14,Streaming Service,entertainment,-12.99
+2026-03-15,Freelance Invoice,income,420.50
+2026-03-16,Corner Cafe,dining,-9.25
+2026-03-18,Green Grocer,groceries,-58.90
+2026-03-20,Fuel Station,transport,-47.30
+2026-03-22,"Garden Centre, Spring Sale",other,-26.45
+2026-03-25,Internet Provider,utilities,-60.00
+2026-03-28,Green Grocer,groceries,-69.05
+2026-03-29,Refund,income,+2.50

@@ -11,11 +11,11 @@ from pathlib import Path
 from b2_exec import GLUE_EXIT
 from casefs import materialize, snapshot
 from fixture_http import FixtureServer
-from harness import HERE, NAMES, b2, cases, clean_env, metadata, p1, program
+from harness import HERE, PROGRAM_NAMES, data_folder, b2, cases, clean_env, metadata, p1, program
 
 
 def build_system(name):
-    folder = HERE / name
+    folder = data_folder(name)
     sections = "\n\n".join(f"<{tag}>\n{(folder / filename).read_text()}</{tag}>"
                              for tag, filename in [("requirements", "requirements.md"),
                                                    ("signatures", "signatures.py"), ("examples", "examples.json")])
@@ -86,7 +86,7 @@ def model_loop(args, descriptor, system):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--program", choices=NAMES, required=True)
+    parser.add_argument("--program", choices=PROGRAM_NAMES, required=True)
     parser.add_argument("--model", required=True)
     parser.add_argument("--trials", type=int, default=1)
     parser.add_argument("--out", type=Path, required=True)

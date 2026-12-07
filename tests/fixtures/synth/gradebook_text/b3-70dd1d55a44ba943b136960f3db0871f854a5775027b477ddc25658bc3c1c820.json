@@ -1,0 +1,1 @@
+[{"reply":"{\"body\":{\"fields\":{\"ranking\":{\"kind\":\"local\",\"name\":\"ranking\"},\"reports\":{\"kind\":\"local\",\"name\":\"reports\"}},\"kind\":\"record\",\"type\":\"Book\"}}","request":"b3:6e293a948c2bf4be4911a996e861648df5346ebdb16ce79600679312f44b712c","usage":{"cache_read_tokens":0,"cache_write_tokens":0,"input_tokens":0,"output_tokens":0}}]

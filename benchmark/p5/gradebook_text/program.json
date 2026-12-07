@@ -1,0 +1,11 @@
+{
+  "id": "gradebook_text",
+  "title": "Grade book",
+  "probe": "examples/probe/gradebook_text",
+  "source": "gradebook_text.velme",
+  "goal": "Gradebook",
+  "args": {},
+  "entry": "run",
+  "compare": "tree",
+  "base_program": "gradebook"
+}

@@ -1,0 +1,434 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "RenderReport",
+  "types": {
+    "Graded": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "quiz",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "homework",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "exam",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "final",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "letter",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Ranked": {
+      "fields": [
+        [
+          "rank",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "size",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "graded",
+          {
+            "t": "Record",
+            "name": "Graded"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "entry",
+      {
+        "t": "Record",
+        "name": "Ranked"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "record",
+    "type": "OutputFile",
+    "fields": {
+      "path": {
+        "kind": "builtin",
+        "name": "concat",
+        "args": [
+          {
+            "kind": "builtin",
+            "name": "concat",
+            "args": [
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "out/reports/"
+              },
+              {
+                "kind": "field",
+                "of": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "input",
+                    "name": "entry"
+                  },
+                  "field": "graded"
+                },
+                "field": "id"
+              }
+            ]
+          },
+          {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ".txt"
+          }
+        ]
+      },
+      "text": {
+        "kind": "builtin",
+        "name": "concat",
+        "args": [
+          {
+            "kind": "builtin",
+            "name": "concat",
+            "args": [
+              {
+                "kind": "builtin",
+                "name": "concat",
+                "args": [
+                  {
+                    "kind": "builtin",
+                    "name": "concat",
+                    "args": [
+                      {
+                        "kind": "builtin",
+                        "name": "concat",
+                        "args": [
+                          {
+                            "kind": "builtin",
+                            "name": "concat",
+                            "args": [
+                              {
+                                "kind": "builtin",
+                                "name": "concat",
+                                "args": [
+                                  {
+                                    "kind": "builtin",
+                                    "name": "concat",
+                                    "args": [
+                                      {
+                                        "kind": "builtin",
+                                        "name": "concat",
+                                        "args": [
+                                          {
+                                            "kind": "builtin",
+                                            "name": "concat",
+                                            "args": [
+                                              {
+                                                "kind": "builtin",
+                                                "name": "concat",
+                                                "args": [
+                                                  {
+                                                    "kind": "builtin",
+                                                    "name": "concat",
+                                                    "args": [
+                                                      {
+                                                        "kind": "builtin",
+                                                        "name": "concat",
+                                                        "args": [
+                                                          {
+                                                            "kind": "builtin",
+                                                            "name": "concat",
+                                                            "args": [
+                                                              {
+                                                                "kind": "builtin",
+                                                                "name": "concat",
+                                                                "args": [
+                                                                  {
+                                                                    "kind": "builtin",
+                                                                    "name": "concat",
+                                                                    "args": [
+                                                                      {
+                                                                        "kind": "literal",
+                                                                        "type": {
+                                                                          "t": "Text"
+                                                                        },
+                                                                        "value": "Name: "
+                                                                      },
+                                                                      {
+                                                                        "kind": "field",
+                                                                        "of": {
+                                                                          "kind": "field",
+                                                                          "of": {
+                                                                            "kind": "input",
+                                                                            "name": "entry"
+                                                                          },
+                                                                          "field": "graded"
+                                                                        },
+                                                                        "field": "name"
+                                                                      }
+                                                                    ]
+                                                                  },
+                                                                  {
+                                                                    "kind": "literal",
+                                                                    "type": {
+                                                                      "t": "Text"
+                                                                    },
+                                                                    "value": "\nQuiz: "
+                                                                  }
+                                                                ]
+                                                              },
+                                                              {
+                                                                "kind": "builtin",
+                                                                "name": "to_text",
+                                                                "args": [
+                                                                  {
+                                                                    "kind": "field",
+                                                                    "of": {
+                                                                      "kind": "field",
+                                                                      "of": {
+                                                                        "kind": "input",
+                                                                        "name": "entry"
+                                                                      },
+                                                                      "field": "graded"
+                                                                    },
+                                                                    "field": "quiz"
+                                                                  }
+                                                                ]
+                                                              }
+                                                            ]
+                                                          },
+                                                          {
+                                                            "kind": "literal",
+                                                            "type": {
+                                                              "t": "Text"
+                                                            },
+                                                            "value": "\nHomework: "
+                                                          }
+                                                        ]
+                                                      },
+                                                      {
+                                                        "kind": "builtin",
+                                                        "name": "to_text",
+                                                        "args": [
+                                                          {
+                                                            "kind": "field",
+                                                            "of": {
+                                                              "kind": "field",
+                                                              "of": {
+                                                                "kind": "input",
+                                                                "name": "entry"
+                                                              },
+                                                              "field": "graded"
+                                                            },
+                                                            "field": "homework"
+                                                          }
+                                                        ]
+                                                      }
+                                                    ]
+                                                  },
+                                                  {
+                                                    "kind": "literal",
+                                                    "type": {
+                                                      "t": "Text"
+                                                    },
+                                                    "value": "\nExam: "
+                                                  }
+                                                ]
+                                              },
+                                              {
+                                                "kind": "builtin",
+                                                "name": "to_text",
+                                                "args": [
+                                                  {
+                                                    "kind": "field",
+                                                    "of": {
+                                                      "kind": "field",
+                                                      "of": {
+                                                        "kind": "input",
+                                                        "name": "entry"
+                                                      },
+                                                      "field": "graded"
+                                                    },
+                                                    "field": "exam"
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "kind": "literal",
+                                            "type": {
+                                              "t": "Text"
+                                            },
+                                            "value": "\nFinal: "
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "kind": "builtin",
+                                        "name": "to_text",
+                                        "args": [
+                                          {
+                                            "kind": "field",
+                                            "of": {
+                                              "kind": "field",
+                                              "of": {
+                                                "kind": "input",
+                                                "name": "entry"
+                                              },
+                                              "field": "graded"
+                                            },
+                                            "field": "final"
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "kind": "literal",
+                                    "type": {
+                                      "t": "Text"
+                                    },
+                                    "value": " ("
+                                  }
+                                ]
+                              },
+                              {
+                                "kind": "field",
+                                "of": {
+                                  "kind": "field",
+                                  "of": {
+                                    "kind": "input",
+                                    "name": "entry"
+                                  },
+                                  "field": "graded"
+                                },
+                                "field": "letter"
+                              }
+                            ]
+                          },
+                          {
+                            "kind": "literal",
+                            "type": {
+                              "t": "Text"
+                            },
+                            "value": ")\nRank: "
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "builtin",
+                        "name": "to_text",
+                        "args": [
+                          {
+                            "kind": "field",
+                            "of": {
+                              "kind": "input",
+                              "name": "entry"
+                            },
+                            "field": "rank"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Text"
+                    },
+                    "value": " of "
+                  }
+                ]
+              },
+              {
+                "kind": "builtin",
+                "name": "to_text",
+                "args": [
+                  {
+                    "kind": "field",
+                    "of": {
+                      "kind": "input",
+                      "name": "entry"
+                    },
+                    "field": "size"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "\n"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,63 @@
+language: velme/0.3
+
+type Row:
+    date: Text
+    description: Text
+    category: Text
+    amount: Number
+
+type Total:
+    category: Text
+    amount: Number
+
+goal ReadLines() -> List<Text>:
+    effects read
+    plan: |
+        Read data/bank.csv and split it at newlines. Leave out empty lines and the header line
+        "date,description,category,amount". An empty list if the file is missing.
+    examples:
+        - ReadLines() == ["2026-03-01,Rent,rent,-5"] given:
+            read_text("data/bank.csv") == "date,description,category,amount\n2026-03-01,Rent,rent,-5\n"
+        - ReadLines() == [] given:
+            read_text("data/bank.csv") == nothing
+
+goal ParseRow(line: Text) -> Row:
+    plan: |
+        Use split_csv(line) and fields[i] for date, description, category and amount.
+        Use parse_number for the amount, defaulting to 0 when missing or invalid.
+    examples:
+        - ParseRow("2026-03-01,Oak Street Rent,rent,-1200.00") == Row(date: "2026-03-01", description: "Oak Street Rent", category: "rent", amount: -1200)
+        - ParseRow("2026-03-04,\"Hardware Store, Main St\",other,-87.20") == Row(date: "2026-03-04", description: "Hardware Store, Main St", category: "other", amount: -87.2)
+        - ParseRow("2026-03-05,Refund,income,+2.50") == Row(date: "2026-03-05", description: "Refund", category: "income", amount: 2.5)
+        - ParseRow("2026-03-05,Refund,income,\"+2.50\"") == Row(date: "2026-03-05", description: "Refund", category: "income", amount: 2.5)
+        - ParseRow("2026-03-05,Bad,income,+-2") == Row(date: "2026-03-05", description: "Bad", category: "income", amount: 0)
+
+goal RenderSummary(rows: List<Row>) -> OutputFile:
+    plan: |
+        Sum the amounts by category. Use groceries, rent, transport, dining, utilities, income and other,
+        in that order. Count any category outside the first six as other. Start each total at zero.
+        Return an OutputFile with path out/summary.txt. Write each total as "category: amount", then
+        "Net: amount" for the sum of all the category totals. Use to_fixed(amount, 2) to print two
+        decimal places and keep the minus sign for negative amounts.
+        Find the row with the most negative amount, using the first row in input order on ties.
+        Write "Biggest spend: <amount> <description> on <date> (<category>)" using that row's
+        description, date and original category. Print the amount without its minus sign and with
+        two decimal places. If no amount is below zero, write "Biggest spend: none".
+        End every line with a newline.
+    examples:
+        - RenderSummary([]) == OutputFile(path: "out/summary.txt", text: "groceries: 0.00\nrent: 0.00\ntransport: 0.00\ndining: 0.00\nutilities: 0.00\nincome: 0.00\nother: 0.00\nNet: 0.00\nBiggest spend: none\n")
+        - RenderSummary([Row(date: "d1", description: "x", category: "rent", amount: -5), Row(date: "d2", description: "y", category: "dining", amount: -7.5), Row(date: "d3", description: "z", category: "dining", amount: -7.5)]) == OutputFile(path: "out/summary.txt", text: "groceries: 0.00\nrent: -5.00\ntransport: 0.00\ndining: -15.00\nutilities: 0.00\nincome: 0.00\nother: 0.00\nNet: -20.00\nBiggest spend: 7.50 y on d2 (dining)\n")
+        - RenderSummary([Row(date: "d", description: "x", category: "rent", amount: -5), Row(date: "d", description: "y", category: "pets", amount: -2.5), Row(date: "d", description: "z", category: "rent", amount: -1)]) == OutputFile(path: "out/summary.txt", text: "groceries: 0.00\nrent: -6.00\ntransport: 0.00\ndining: 0.00\nutilities: 0.00\nincome: 0.00\nother: -2.50\nNet: -8.50\nBiggest spend: 5.00 x on d (rent)\n")
+        - RenderSummary([Row(date: "d", description: "x", category: "pets", amount: -5), Row(date: "d", description: "y", category: "income", amount: 5.5)]) == OutputFile(path: "out/summary.txt", text: "groceries: 0.00\nrent: 0.00\ntransport: 0.00\ndining: 0.00\nutilities: 0.00\nincome: 5.50\nother: -5.00\nNet: 0.50\nBiggest spend: 5.00 x on d (pets)\n")
+        - RenderSummary([Row(date: "d", description: "x", category: "income", amount: 5.5), Row(date: "d", description: "y", category: "rent", amount: 0)]) == OutputFile(path: "out/summary.txt", text: "groceries: 0.00\nrent: 0.00\ntransport: 0.00\ndining: 0.00\nutilities: 0.00\nincome: 5.50\nother: 0.00\nNet: 5.50\nBiggest spend: none\n")
+
+goal Expenses() -> OutputFile:
+    effects read, write
+    call:
+        lines = ReadLines()
+        rows = for line in lines: ParseRow(line)
+        result = RenderSummary(rows)
+    plan: "Read the bank file, parse every line, total each category, find the biggest spend and save the summary."
+    examples:
+        - Expenses() == OutputFile(path: "out/summary.txt", text: "groceries: 0.00\nrent: -5.00\ntransport: 0.00\ndining: 0.00\nutilities: 0.00\nincome: 0.00\nother: 0.00\nNet: -5.00\nBiggest spend: 5.00 Rent on 2026-03-01 (rent)\n") given:
+            read_text("data/bank.csv") == "date,description,category,amount\n2026-03-01,Rent,rent,-5\n"

@@ -53,7 +53,19 @@ pub const EXAMPLES: [(&str, &str); 8] = [
 /// The probe programs of `examples/probe/` (P5), each with where its hand-written IR is. They declare effects, which the
 /// suites that read [`EXAMPLES`] run without a handler, so they have their own list: the examples test of `velme-cli`
 /// builds and tests both.
-pub const PROBES: [(&str, &str); 8] = [
+pub const PROBES: [(&str, &str); 11] = [
+    (
+        "examples/probe/expenses_text/expenses_text.velme",
+        "tests/fixtures/run/probe_expenses_text.ir",
+    ),
+    (
+        "examples/probe/gradebook_text/gradebook_text.velme",
+        "tests/fixtures/run/probe_gradebook_text.ir",
+    ),
+    (
+        "examples/probe/renewals_text/renewals_text.velme",
+        "tests/fixtures/run/probe_renewals_text.ir",
+    ),
     (
         "examples/probe/bom_rollup_map/bom_rollup_map.velme",
         "tests/fixtures/run/probe_bom_rollup_map.ir",

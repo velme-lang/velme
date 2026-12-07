@@ -1,0 +1,37 @@
+{
+  "effects": [
+    "read",
+    "write"
+  ],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "Expenses",
+  "types": {
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "local",
+    "name": "result"
+  }
+}
