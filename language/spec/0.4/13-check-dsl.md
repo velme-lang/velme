@@ -38,7 +38,9 @@ A quantifier variable that repeats a visible name is `VL0306 DuplicateBinding`. 
 `VL0303 InvalidCall`: a check observes one execution, it never starts another. Effect operations (`language/14` §6)
 are never callable from a check, which therefore never performs an effect (INV-2, D-173). One named in a check is
 `VL0202` with the help "`now_ms` uses the `clock` effect, and checks never use effects (R-CHK-03)", naming the
-operation and its capability, since the name is in the catalog. `decode_json`'s second argument in a check is a type
+operation and its capability, since the name is in the catalog. From 0.4 the Text/CSV built-ins (`language/14`
+§2.2) are check-callable by name, as `at(xs, 0)`, `lower(s)` or `to_fixed(x, 2) == "7.50"`: checks have no subscript,
+method, f-string or Text `+` syntax, and `round`'s `mode` must be a Text literal of R-BLT-29's seven names. `decode_json`'s second argument in a check is a type
 name, a record name or `Number`, `Text` or `Boolean`, read as a type in that position only; `List<T>`, `T?` and a
 Domain name can't be written there (`language/14` R-BLT-15).
 

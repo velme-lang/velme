@@ -24,7 +24,8 @@ their capability, as `effect` nodes (`compiler/21` R-IR-28), and never from chec
 ## 2. Value built-ins
 
 Fuel costs are size-proportional, not flat (D-52): `n` is the length of a `List` argument, `bytes` the UTF-8 byte
-length of a `Text` argument (or the larger of input/output where noted). `⌈x⌉` is the ceiling function.
+length of a `Text` argument (or the larger of input/output where noted). `⌈x⌉` is the ceiling function, and
+`b(t)` = ⌈UTF-8 bytes of `t`/64⌉, D-83's Text rule.
 
 | Name | Signature | checks | IR | Fuel | Behaviour / errors |
 |---|---|---|---|---|---|
@@ -34,23 +35,37 @@ length of a `Text` argument (or the larger of input/output where noted). `⌈x�
 | `minimum` | `(List<Number>) -> Number?` | ✓ | ✓ | 1 + n | `nothing` for `[]` |
 | `sum` | `(List<Number>) -> Number` | ✓ | ✓ | 1 + n | `0` for `[]`; strict left-to-right addition; overflow `VL0602` |
 | `contains` | `(List<T>, T) -> Boolean` | ✓ | ✓ | 1 + for each item scanned up to and including the match (all n if none), what `item == x` costs: 1, plus, when either is a List, Record or Entry, 1 per pair of values visited, and the text blocks it compares (`runtime/30` R-RUN-04, D-83) | structural equality (R-TYP-20) |
+| `contains` | `(text: Text, needle: Text) -> Boolean` | ✓ | ✓ | 1 + ⌈text bytes × max(1, needle bytes)/64⌉, charged in full even on an early match (§2.2) | substring search; `""` is in every Text (D-224) |
 | `abs` | `(Number) -> Number` | ✓ | ✓ | 1 | |
 | `floor`, `ceil` | `(Number) -> Number` | ✓ | ✓ | 1 | |
 | `round` | `(Number) -> Number` | ✓ | ✓ | 1 | ties away from zero (`2.5 → 3`, `-2.5 → -3`) |
+| `round` | `(x: Number, places: Number) -> Number`, `(x: Number, places: Number, mode: Text) -> Number` | ✓ | ✓ | 1 | R-BLT-29 |
 | `clamp` | `(x: Number, low: Number, high: Number) -> Number` | ✓ | ✓ | 1 | `low > high` → `VL0602` |
 | `pow` | `(x: Number, n: Number) -> Number` | ✓ | ✓ | 1 + bit length of \|n\| (D-168) | `n` integer-valued, \|n\| ≤ 1000; rounded once half-to-even (R-BLT-03); 0^-k and overflow `VL0602`; `pow(0, 0) == 1` |
 | `concat` | `(Text, Text) -> Text` | ✓ | ✓ | 1 + ⌈(bytes of both inputs together)/64⌉, i.e. of the output | |
 | `to_text` | `(Number) -> Text` | ✓ | ✓ | 1 + ⌈output bytes/64⌉ | plain decimal rendering (R-TYP-08) |
+| `to_text` | `(Text) -> Text` | ✓ | ✓ | 1 + b(output) | identity, no new allocation; so an f-string piece always lowers to `to_text(e)` (D-231) |
 | `range` | `(n: Number) -> List<Number>` | ✓ | ✓ | 1 + n | `[0, 1, …, n-1]`; `n` integer-valued and `≥ 0` else `VL0602`; `n` above the list limit → `VL0606` |
 | `random` | `(seed: Number, index: Number) -> Number` | ✓ | ✓ | 1 | §3 |
 | `decode_json` | `(text: Text, T) -> T?` | ✓ | ✓ | 1 + ⌈bytes/64⌉ + 1 per JSON value | R-BLT-13; IR node `decode` |
 | `encode_json` | `(T) -> Text` | ✓ | ✓ | 1 + ⌈output bytes/64⌉ + 1 per value | R-BLT-14 |
 | `split` | `(text: Text, sep: Text) -> List<Text>` | ✓ | ✓ | 1 + ⌈text bytes × max(1, sep bytes)/64⌉ + 1 per result item; the product covers a naive search, and both backends search in linear time within it (R-SBX-05) and equals the plain Text rule for a one-byte separator (D-52, D-83) | R-BLT-16 |
 | `to_number` | `(Text) -> Number?` | ✓ | ✓ | 1 + ⌈bytes/64⌉ (D-83) | R-BLT-16 |
+| `trim` | `(Text) -> Text` | ✓ | ✓ | 1 + b(input) | R-BLT-23 |
+| `lower`, `upper` | `(Text) -> Text` | ✓ | ✓ | 1 + b(input) | ASCII letters only (R-BLT-24) |
+| `replace` | `(text: Text, old: Text, new: Text) -> Text` | ✓ | ✓ | 1 + ⌈text bytes × max(1, old bytes)/64⌉ + b(output) | every non-overlapping `old`, left to right (Python's `str.replace`); empty `old` → `VL0602` |
+| `starts_with`, `ends_with` | `(Text, Text) -> Boolean` | ✓ | ✓ | 1 + b(second argument) | `""` is a prefix and suffix of every Text |
+| `join` | `(List<Text>, sep: Text) -> Text` | ✓ | ✓ | 1 + n + b(output) | items with `sep` between them; `join([], s) == ""` |
+| `split_csv` | `(Text) -> List<Text>` | ✓ | ✓ | 1 + b(input) + 1 per result item | one CSV record, R-BLT-25 |
+| `parse_number` | `(Text) -> Number?` | ✓ | ✓ | 1 + b(input) | lenient parse, R-BLT-26 |
+| `at` | `(List<T>, i: Number) -> T` | ✓ | ✓ | 1 | R-BLT-27 |
+| `slice` | `(List<T>, start: Number) -> List<T>`, `(List<T>, start: Number, end: Number) -> List<T>` | ✓ | ✓ | 1 + result length | R-BLT-28 |
+| `to_fixed` | `(x: Number, places: Number) -> Text` | ✓ | ✓ | 1 + b(output) | R-BLT-30 |
 | `header` | `(r: HttpResponse, name: Text) -> Text?` | ✓ | ✓ | 1 + ⌈name bytes/64⌉ (lowercasing) + for each header scanned up to and including the match (all if none), what Text `==` costs (D-83) | R-BLT-17 |
 
-**R-BLT-03** Remainder/modulo, transcendental functions (`sqrt`, `sin`, `log`), Text ordering and Text searching
-other than `split` are not in 0.3 (D-36; list index, slice and text search are Q-39). `pow(x, n)` computes x^n exactly and rounds half-to-even once (R-TYP-04, D-168); negative n is 1 / x^|n| rounded once, not the rounded x^|n| inverted. Adding another function is a `builtins_version` bump (§5) and, for any whose decimal
+**R-BLT-03** Remainder/modulo, transcendental functions (`sqrt`, `sin`, `log`), Text ordering, Text index and
+slice, regular expressions and locale-aware formatting are not in 0.4 (D-36). Text search (`contains`, `starts_with`,
+`ends_with`, `replace`), list index and list slice are, from 0.4 (§2.2, D-224, D-227; Q-39 closed). `pow(x, n)` computes x^n exactly and rounds half-to-even once (R-TYP-04, D-168); negative n is 1 / x^|n| rounded once, not the rounded x^|n| inverted. Adding another function is a `builtins_version` bump (§5), or an addition to a version no release has tagged yet (D-232), and, for any whose decimal
 result must be rounded, a language decision on the rounding rule.
 
 ### 2.1 JSON and text (D-183)
@@ -104,6 +119,85 @@ lowercased, or `nothing`. Header names in an `HttpResponse` are already lowercas
 **R-BLT-21** Keys are base `Text` or `Number`, equal by R-TYP-08–09: `2.50` equals `2.5`, and Text equality uses scalar values without normalization (D-219).
 
 **R-BLT-22** `encode_json` rejects an argument containing `Map` or `Entry` at stage 4 (`VL0402`); `decode` excludes them recursively from `as` (`VL0401`, R-IR-33).
+
+### 2.2 Text, CSV, list index and rounding (D-224–231)
+
+All of §2's rows from `trim` to `to_fixed`, the Text overloads of `contains` and `to_text`, and the `round` overloads
+are pure, deterministic and total except the listed errors, and callable from checks and from IR (R-BLT-02). Checks
+call them by name (`at(xs, 0)`, `lower(s)`): the check DSL has no subscript or method syntax. The notation spells most
+of them as Python methods, subscripts, f-strings and `+` (`compiler/22` R-SYNTH-78–80).
+
+**Metering and memory (`runtime/30` R-RUN-04, D-88, D-89).** Every fuel formula in §2 for these builtins is charged in
+full, never progressively: the input terms at entry before any work, the output terms after the output's size is
+counted and before it is written (count, then write, so no partial result is ever allocated). So Text `contains`
+costs its whole product even on an early match, unlike list `contains`. Order per call: entry fuel, size check
+(`VL0606`), output fuel, memory charge (`VL0604`), write. A new Text or List result (`trim`, `lower`, `upper`,
+`replace`, `join`, `split_csv`, `slice`, `to_fixed`, and `parse_number`'s Number) is charged by the existing rules;
+`slice` charges its items at full logical size like `filter`. `at` borrows and charges no memory, like `find`; so do
+`starts_with`, `ends_with`, Text `contains`, `round` and `to_text(Text)`. None pushes a scratch frame (R-RUN-39
+unchanged); `split_csv`, `join` and `replace` build their result in place like `split`.
+
+**R-BLT-23** `trim(t)` removes leading and trailing Unicode `White_Space` scalars from this fixed list, named here so
+no table version can drift between backends: U+0009–U+000D, U+0020, U+0085, U+00A0, U+1680, U+2000–U+200A, U+2028,
+U+2029, U+202F, U+205F, U+3000. Python's `str.strip()` also strips U+001C–U+001F; Velme doesn't.
+
+**R-BLT-24** `lower` maps `A`–`Z` to `a`–`z` and `upper` the reverse; every other scalar is unchanged, so
+`lower("ÉCOLE") == "École"` (D-224). Byte length never changes.
+
+**R-BLT-25** `split_csv(t)` reads `t` as one record of RFC 4180 fields separated by `,`, following Python's
+`next(csv.reader([t]))` with the default dialect where that is total, and is itself **total**: it never fails except
+`VL0606` past `max_list_size`. First **one** terminal line ending (`\r\n`, `\n` or `\r`) is removed; any other CR or
+LF is an ordinary character wherever it is (Python raises "new-line character seen in unquoted field" for an unquoted
+one; Velme keeps it, D-225). Then a scanner with four states, starting in START with an empty field:
+
+| State | `,` | `"` | any other scalar | end of text |
+|---|---|---|---|---|
+| START (field begins) | emit, stay | → QUOTED | append, → PLAIN | emit, stop |
+| PLAIN | emit, → START | append | append | emit, stop |
+| QUOTED | append | → QUOTE_SEEN | append | emit, stop (unterminated) |
+| QUOTE_SEEN | emit, → START | append `"`, → QUOTED | append, → PLAIN | emit, stop |
+
+"Emit" ends the current field and starts an empty one. So `split_csv("") == split_csv("\n") == [""]`, `"a,"` gives
+`["a", ""]`, `"a,b\n"` gives `["a", "b"]`, `"a\nb"` gives `["a\nb"]`, `"\"ab\"cd"` gives `["abcd"]`, `"\"ab"` gives
+`["ab"]`, and `split_csv("a,\"b, c\",\"say \"\"hi\"\"\",") == ["a", "b, c", "say \"hi\"", ""]`. No whitespace is
+trimmed.
+
+**R-BLT-26** `parse_number(t)` trims `t` as `trim` does, then accepts
+`[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]{1,4})?` and returns its exact value, or `nothing` when the text
+doesn't match or the value isn't a Velme Number exactly. Exactness is decided **after** applying the exponent and
+dropping trailing fractional zeros: at most 28 fractional digits and a coefficient at most 2⁹⁶ − 1 (D-113). So `0e9999`
+is `0`, `1e-9999` is `nothing`, and a 1 followed by 40 zeros then `e-40` is `1`. Parsing is linear in the text with
+bounded state (digit counts and the 4-digit exponent, never arbitrary-precision growth), within its fuel (INV-5). `_`,
+`,`, `inf` and `nan` are `nothing`; `-0` gives `0`. `to_number` keeps R-BLT-16's strict grammar, so a plan can ask for
+either (D-226).
+
+**R-BLT-27** `at(xs, i)` is Python's `xs[i]`: `i` integer-valued, `0 ≤ i < n` from the front, `-n ≤ i < 0` from the
+back. Anything else is `VL0602` ("list index 4 is out of range for a list of 4 items"; "a list index must be a whole
+number"). `at` is partial like `div`: a body that reads `fields[3]` guards it (`if len(fields) < 4: return …`), and
+the prompt's CSV line shows the guard (D-227). Its result keeps the element type with its domain identity, like
+`find` (R-TYP-30).
+
+**R-BLT-28** `slice(xs, start)` and `slice(xs, start, end)` are Python's `xs[start:]` and `xs[start:end]`: integer-
+valued bounds (else `VL0602`), negative bounds counted from the back, then clamped to `[0, n]`; `start ≥ end` gives
+`[]`. It never fails otherwise, and has no step. Its result keeps the element type like `filter`.
+
+**R-BLT-29** `round(x, places)` and `round(x, places, mode)` round to `places` fractional digits, `places` an integer
+in `[0, 28]` (else `VL0602`). `mode` is one of Python's `decimal` rounding names in lowercase without the prefix:
+`"half_up"` (ties away from zero, the default and the 1-argument `round`'s rule), `"half_even"`, `"half_down"`, `"up"`
+(away from zero), `"down"` (toward zero), `"ceiling"`, `"floor"` (D-228). In IR `mode` must be a Text `literal` from
+that set (stage 4, `VL0402`, `compiler/21`); in a check, a Text literal from that set (else the check type error a
+mismatched builtin argument gets). A result past the Number range is `VL0602`; rounding is exact integer arithmetic on
+the coefficient with no ambient decimal context and no intermediate overflow, so `round(MAX, 28) == MAX` for the
+largest Number. The 2-argument form is **not** Python's `round(x, 2)` (half-even on binary floats); the prompt says so
+(`compiler/22` R-SYNTH-81).
+
+**R-BLT-30** `to_fixed(x, places)` rounds as `round(x, places)` (half_up) and renders the plain decimal (R-TYP-08)
+with exactly `places` fractional digits, no `.` when `places` is 0, no exponent and no grouping; a result that rounds
+to zero has no minus sign (`to_fixed(-0.001, 2) == "0.00"`, where Python prints `-0.00`; D-229). `places` as R-BLT-29.
+`to_fixed(MAX, 28)` renders all 58 characters without overflow.
+
+**R-BLT-31** IR `add` accepts two Text operands and means `concat`, with `concat`'s fuel and memory (D-230). Mixed Text
+and Number stays rejected (`types-15`, help: `to_text` or an f-string).
 
 ## 3. `random` (D-22)
 
@@ -191,7 +285,12 @@ built-ins additive (R-BLT-09): a program never breaks because a later `builtins_
 | remove a built-in | only with a new language version (P-1) |
 | fix an implementation bug so a backend matches this spec | no bump; differential tests ([51-testing-quality](../delivery/51-testing-quality.md)) must catch the mismatch first |
 
-**R-BLT-10** The synthesis prompt lists the "IR" built-ins of the current version, with signatures; notation lists `group_by` but spells map readers as methods, omitting `entries` and map overloads (R-SYNTH-75)
+**Pre-release additions (D-232).** A version that no release has tagged yet may still gain additions (built-ins,
+overloads, accepted IR forms) without a bump: additions change no accepted artifact's behaviour, and no released lock
+can name the untagged version. Its compatibility unit freezes at its release tag; from then on the table applies.
+Text/CSV (§2.2) lands in `0.4` this way.
+
+**R-BLT-10** The synthesis prompt lists the "IR" built-ins of the current version, with signatures; notation lists `group_by` but spells map readers as methods, omitting `entries` and map overloads (R-SYNTH-75), and omits the names its reference lines spell as methods, subscripts or operators: `trim`, `lower`, `upper`, `replace`, `starts_with`, `ends_with`, `join`, `at`, `slice`, and the Text overloads of `contains` and `to_text` (R-SYNTH-81)
 ([22-spellbook-synthesis](../compiler/22-spellbook-synthesis.md)), and, only for a goal that declares effects, the
 operations of its declared capabilities (R-SYNTH-68).
 
@@ -266,3 +365,12 @@ R-SEC-14–15; fuel and memory for a result are `compiler/21` R-IR-28.
 | AC-BLT-34 | Both get overloads distinguish absence from stored nothing as specified and eagerly evaluate the default (R-BLT-18). |
 | AC-BLT-35 | Catalog overload flags reject map readers in checks while list and Text overloads remain callable (R-BLT-01–02, R-BLT-18). |
 | AC-BLT-36 | Map keys use Number and Text equality, including 2.50 equal to 2.5 and no Text normalization (R-BLT-21). |
+| AC-BLT-37 | `trim` removes exactly R-BLT-23's scalars from both ends (each listed scalar, U+001C and U+200B kept); `lower("ÉCOLE") == "École"`, `upper("straße") == "STRAßE"` and byte length is unchanged (R-BLT-23–24). |
+| AC-BLT-38 | `replace("aaa", "aa", "b") == "ba"`, `replace("abc", "", "x")` yields `VL0602`; `starts_with`/`ends_with` with `""` are true; Text `contains("abc", "bc")` is true and `contains("abc", "")` is true; `join(["a", "b"], ", ") == "a, b"` and `join([], ",") == ""` (R-BLT-02, D-224). |
+| AC-BLT-39 | `split_csv` gives every R-BLT-25 example and covers every cell of its state table, including an unterminated quote, a quote inside a plain field, CR/LF inside a field, and `\r\n`, `\n`, `\r` terminal endings (R-BLT-25). |
+| AC-BLT-40 | `parse_number` accepts `" +1.5 "`, `".5"`, `"5."`, `"1e3"`, `"0e9999"`, a 1 followed by 40 zeros then `e-40`, and `"-0"` (= `0`), and gives `nothing` for `"1e-9999"`, `"1e12345"`, `"1_000"`, `"1,000"`, `"inf"`, `"nan"`, `""` and a value with 29 fractional digits; `to_number` still rejects `"+1"` (R-BLT-16, R-BLT-26). |
+| AC-BLT-41 | `at` and `slice` follow Python on empty and short lists, index `-n`, `-n - 1`, `n - 1`, `n`, a non-integer index (`VL0602` with R-BLT-27's messages), negative and out-of-range slice bounds and `start ≥ end` (R-BLT-27–28). |
+| AC-BLT-42 | `round(x, places, mode)` gives each of the seven modes' results at ties of both signs; `round(2.345, 2) == 2.35`; `places` of `-1`, `29` or `1.5` yields `VL0602`; `round(MAX, 28) == MAX`; a result past the Number range yields `VL0602` (R-BLT-29). |
+| AC-BLT-43 | `to_fixed(2.5, 0) == "3"`, `to_fixed(1, 2) == "1.00"`, `to_fixed(-0.001, 2) == "0.00"`, `to_fixed(MAX, 28)` renders 58 characters (R-BLT-30). |
+| AC-BLT-44 | Each new builtin, including the Text overloads of `contains` and `to_text`, charges its §2 fuel in full in §2.2's metering order, with fuel, size and memory failure-counter goldens: Text `contains` charges the whole product on an early match (§2.2, R-RUN-04). |
+| AC-BLT-45 | The new builtins are check-callable: `starts_with(result.text, "Rank")` and `to_fixed(x, 2) == "7.50"` pass in a check; a check `round(x, 2, "nearest")` is a check type error (R-BLT-02, R-BLT-29). |

@@ -136,7 +136,7 @@ break (RFC 0002, D-185): it accepts only `velme/0.3`, IR `0.3`, builtins `0.3` a
 provider calls, invalidates `0.2` locks once, and gets `language/spec/0.3/`, created in P4a (`0.2/` stays frozen as released). Its CHANGELOG entry says
 **invalidates locks: yes** and links RFC 0002.
 
-**R-REL-15** Release `0.4.0-alpha.1` uses IR `0.4`, builtins `0.4`, notation grammar `3` and a new synthesis recipe. It invalidates locks: yes; stale-lock diagnostics name the IR/builtins change even before the header changes. Re-bless fixtures without provider calls. The CHANGELOG links [RFC 0003](../../../rfc/0003-maps-and-group.md). The source header becomes `velme/0.4` with Date/Duration in the same release (D-217).
+**R-REL-15** Release `0.4.0-alpha.1` uses IR `0.4`, builtins `0.4` (Text/CSV included, added before the tag per D-232), notation grammar `4` and a new synthesis recipe. It invalidates locks: yes; stale-lock diagnostics name the IR/builtins change even before the header changes. Re-bless fixtures without provider calls. The CHANGELOG links [RFC 0003](../../../rfc/0003-maps-and-group.md) and [RFC 0004](../../../rfc/0004-text-and-csv.md). The source header becomes `velme/0.4` with Date/Duration in the same release (D-217).
 
 ## 6. Distribution and docs
 

@@ -67,6 +67,15 @@ The additional membership traversal cost is part of this same cost model (R-RUN-
 
 Map costs ([RFC 0003](../../../rfc/0003-maps-and-group.md), D-214): let `w(k) = 1 + ⌈UTF-8 bytes/64⌉` for Text and 1 for Number, and `L(m) = ⌈log2(m + 1)⌉`. Excluding lambda bodies, `group_by` and `to_map` cost `1 + n + (L(n)+1) × Σ w(kᵢ)`; `map_lit` costs `1 + (L(n)+1) × Σ w(kᵢ)`; `get` and map `contains` cost `1 + L(m) × w(k)`; `keys`, `values`, `entries` cost `1 + m`; map `length` costs 1. Entry equality is structured pair-visit equality (R-IR-34).
 
+Text/CSV costs ([RFC 0004](../../../rfc/0004-text-and-csv.md), D-224–231) are their `language/14` §2 entries, with
+`b(t) = ⌈UTF-8 bytes of t/64⌉`, charged in full, never progressively: the input terms at entry before any work, the
+output terms after the output's size is counted and before it is written, so no partial result is ever allocated and
+Text `contains` pays its whole product even on an early match. The order per call is entry fuel (`VL0601`), size check
+(`VL0606`), output fuel (`VL0601`), memory charge (`VL0604`), write; `VL0602` (an empty `replace` pattern, a bad index,
+bound, `places` or a result past the Number range) is raised before the size check. `at`, `starts_with`, `ends_with`,
+Text `contains`, `round` and `to_text(Text)` allocate nothing; IR `add` on Texts costs what `concat` costs. None pushes
+a scratch frame (R-RUN-39 unchanged).
+
 A bottom-up merge sort has at most `L(n)` levels. Each comparison is charged to the emitted key, bounding each level by `Σ w`; the extra `Σ w` pays the adjacent duplicate pass. Binary search needs at most `L(m)` comparisons of at most `w(k)` each. Implementations stay within these counts; the interpreter's BTreeMap constant factor is absorbed by the watchdog, and the WASM backstop covers a 64-byte comparison per fuel unit (D-214).
 
 **R-RUN-05** No I/O, clock, randomness or global state is reachable from the interpreter except through an `effect`
@@ -607,3 +616,5 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-50 | With sufficient budget, `group_by` and `to_map` over a 10 000-item list build; a `map_lit` of 1 000 pairs is accepted and one of 1 001 pairs is rejected at validation (R-RUN-04, R-IR-36). |
 | AC-RUN-51 | Each map builder pushes its specified scratch frame; overflow is VL0610 after entry fuel and list operand, before element failures (R-RUN-39). |
 | AC-RUN-52 | Map builder failure ordering follows entry fuel, operand, push, elements, size, memory and remaining fuel (D-88). |
+| AC-RUN-53 | Each Text/CSV builtin charges its full formula in R-RUN-04's Text/CSV order: a budget one short of the entry terms is `VL0601` before any work; a result past `max_list_size` or `max_output_bytes` is `VL0606` before output fuel; one short of the output terms is `VL0601` before memory; a memory budget one short is `VL0604` (R-RUN-04, D-88). |
+| AC-RUN-54 | `VL0602` from `replace`, `at`, `slice`, `round` and `to_fixed` wins over the size, output-fuel and memory failures of the same call; entry fuel still comes first (R-RUN-04). |

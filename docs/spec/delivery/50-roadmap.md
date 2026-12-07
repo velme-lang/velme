@@ -49,6 +49,7 @@ Leaf execution comes before the DAG runtime (F-15, D-16).
 | Compiler | call graph, cycle detection | M2 | v0.1 |
 | Compiler | Velme IR, IR validation | M3 | v0.1 |
 | Compiler | body-only maps and `group_by` on interpreter and WASM | P6 | v0.4 (D-213; [RFC 0003](../../../rfc/0003-maps-and-group.md)) |
+| Compiler | text builtins, `split_csv`, `parse_number`, list `at`/`slice`, `round` places and modes, `to_fixed`; notation grammar 4 (text methods, subscripts, f-strings, `+` on Text) on interpreter and WASM | P6 | v0.4 (D-224–232; [RFC 0004](../../../rfc/0004-text-and-csv.md)) |
 | AI | real providers `anthropic` + `ollama` (D-41), structured IR output, retry with diagnostics | M5 | v0.1 |
 | AI | `external` backend protocol for human/tool-written IR (D-42) | M5 | v0.1 |
 | AI | replay + scripted providers (D-13) | M5 | v0.1 |
@@ -77,6 +78,7 @@ Leaf execution comes before the DAG runtime (F-15, D-16).
 | Mathematical proof of checks | Future | checks are properties, not proofs |
 | Maps in signatures, record fields, examples, checks and JSON I/O; map JSON encode/decode | Future | D-213, Q-36 |
 | Map update, merge, `count_by`, sorting, composite/Boolean/optional keys, local-function memoization | Future | D-216, D-219; use `concat` for composite Text keys |
+| Text index and slice, padding and alignment, thousands grouping, locale formats, Unicode case mapping and normalization, regular expressions, a CSV writer, multi-line CSV records, other delimiters, `parse_number` with grouping | Future | R-BLT-03, RFC 0004 §8 |
 | Enums, tuples, generics, binary `Float` | Future | D-36 |
 | `Date`, `DateTime`, `Instant`, `Duration` | Future | design: Q-18 |
 | Untyped beginner parameters | Future | D-3 |

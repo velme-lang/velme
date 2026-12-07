@@ -89,7 +89,7 @@ did `0.1` locks; do not accept an old pin as a fresh `0.3` artifact or silently 
 P4b re-blesses in-repo fixtures without provider calls. Subsequent unchanged `0.3` builds retain their keys and pins;
 this is one coordinated compatibility break, not a separate invalidation for each effects, loops or recursion slice.
 
-The move to IR `0.4`, builtins `0.4` and notation grammar `3` in release `0.4.0-alpha.1` invalidates `0.3` locks once, even while the source header remains `velme/0.3`; the stale-lock diagnostic names the IR and builtins changes. Re-bless in-repo fixtures without provider calls, and never silently upgrade a lock on `run` (D-217, R-REL-15).
+The move to IR `0.4`, builtins `0.4` and notation grammar `3` (now `4`) in release `0.4.0-alpha.1` invalidates `0.3` locks once, even while the source header remains `velme/0.3`; the stale-lock diagnostic names the IR and builtins changes. Re-bless in-repo fixtures without provider calls, and never silently upgrade a lock on `run` (D-217, R-REL-15). Text/CSV's additions entered `0.4` before its tag and invalidate no `0.4` lock (D-232); the grammar move re-keys only `synthesis_key`.
 
 ## 3. Artifact document & manifest
 
