@@ -126,6 +126,86 @@ impl Number {
         }
     }
 
+    /// Parses R-BLT-26's decimal syntax with bounded coefficient storage.
+    pub fn parse_lenient(text: &str) -> Option<Number> {
+        let text = text.trim_matches(crate::text_whitespace);
+        let (negative, raw) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text.strip_prefix('+').unwrap_or(text)),
+        };
+        let (mantissa, exponent) = match raw.find(['e', 'E']) {
+            Some(index) => (raw.get(..index)?, raw.get(index + 1..)?),
+            None => (raw, "0"),
+        };
+        let exponent_digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        if exponent_digits.is_empty()
+            || exponent_digits.len() > 4
+            || !exponent_digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let exponent: i64 = exponent.parse().ok()?;
+        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        if (whole.is_empty() && fraction.is_empty())
+            || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let mut coefficient = 0u128;
+        let mut zeros = 0u32;
+        for digit in whole.bytes().chain(fraction.bytes()) {
+            let digit = u128::from(digit - b'0');
+            if digit == 0 {
+                if coefficient != 0 {
+                    zeros = zeros.saturating_add(1);
+                }
+            } else {
+                if coefficient != 0 {
+                    coefficient = coefficient.checked_mul(10u128.checked_pow(zeros)?)?;
+                }
+                coefficient = coefficient.checked_mul(10)?.checked_add(digit)?;
+                zeros = 0;
+            }
+        }
+        if coefficient == 0 {
+            return Some(Number::ZERO);
+        }
+        let power = exponent
+            .checked_sub(i64::try_from(fraction.len()).ok()?)?
+            .checked_add(i64::from(zeros))?;
+        if power >= 0 {
+            let zeros = u32::try_from(power).ok().filter(|z| *z <= MAX_SCALE)?;
+            Number::new(negative, coefficient.checked_mul(pow10(zeros))?, 0)
+        } else {
+            Number::new(negative, coefficient, u32::try_from(power.unsigned_abs()).ok()?)
+        }
+    }
+
+    /// Rounds to fractional `places` using one of R-BLT-29's seven modes.
+    pub fn round_places(self, places: u32, mode: &str) -> Result<Number, Error> {
+        let error = || Error::arithmetic(format!("round {self} to {places} places"));
+        if places > MAX_SCALE || !crate::ROUND_MODES.contains(&mode) {
+            return Err(error());
+        }
+        if self.scale <= places {
+            return Ok(self);
+        }
+        let divisor = pow10(self.scale - places);
+        let quotient = self.magnitude() / divisor;
+        let remainder = self.magnitude() % divisor;
+        let increment = match mode {
+            "half_up" => remainder * 2 >= divisor,
+            "half_even" => remainder * 2 > divisor || (remainder * 2 == divisor && quotient % 2 == 1),
+            "half_down" => remainder * 2 > divisor,
+            "up" => remainder != 0,
+            "down" => false,
+            "ceiling" => !self.is_negative() && remainder != 0,
+            "floor" => self.is_negative() && remainder != 0,
+            _ => return Err(error()),
+        };
+        Number::new(self.is_negative(), quotient + u128::from(increment), places).ok_or_else(error)
+    }
+
     /// `self + other`, rounded half-to-even to the largest scale that fits (R-TYP-04); `VL0602` if the integer part
     /// doesn't fit (R-TYP-05).
     pub fn checked_add(self, other: Number) -> Result<Number, Error> {

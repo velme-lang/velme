@@ -131,7 +131,7 @@ of them as Python methods, subscripts, f-strings and `+` (`compiler/22` R-SYNTH-
 full, never progressively: the input terms at entry before any work, the output terms after the output's size is
 counted and before it is written (count, then write, so no partial result is ever allocated). So Text `contains`
 costs its whole product even on an early match, unlike list `contains`. Order per call: entry fuel, size check
-(`VL0606`), output fuel, memory charge (`VL0604`), write. A new Text or List result (`trim`, `lower`, `upper`,
+(`VL0606`, `max_list_size` for a List result; a Text result is bounded by memory alone, like `concat`), output fuel, memory charge (`VL0604`), write. A new Text or List result (`trim`, `lower`, `upper`,
 `replace`, `join`, `split_csv`, `slice`, `to_fixed`, and `parse_number`'s Number) is charged by the existing rules;
 `slice` charges its items at full logical size like `filter`. `at` borrows and charges no memory, like `find`; so do
 `starts_with`, `ends_with`, Text `contains`, `round` and `to_text(Text)`. None pushes a scratch frame (R-RUN-39
@@ -186,7 +186,8 @@ in `[0, 28]` (else `VL0602`). `mode` is one of Python's `decimal` rounding names
 `"half_up"` (ties away from zero, the default and the 1-argument `round`'s rule), `"half_even"`, `"half_down"`, `"up"`
 (away from zero), `"down"` (toward zero), `"ceiling"`, `"floor"` (D-228). In IR `mode` must be a Text `literal` from
 that set (stage 4, `VL0402`, `compiler/21`); in a check, a Text literal from that set (else the check type error a
-mismatched builtin argument gets). A result past the Number range is `VL0602`; rounding is exact integer arithmetic on
+mismatched builtin argument gets). Rounding cannot leave the Number range (dropping a digit at least divides the
+coefficient by 10 before the one-unit carry); rounding is exact integer arithmetic on
 the coefficient with no ambient decimal context and no intermediate overflow, so `round(MAX, 28) == MAX` for the
 largest Number. The 2-argument form is **not** Python's `round(x, 2)` (half-even on binary floats); the prompt says so
 (`compiler/22` R-SYNTH-81).
@@ -370,7 +371,7 @@ R-SEC-14–15; fuel and memory for a result are `compiler/21` R-IR-28.
 | AC-BLT-39 | `split_csv` gives every R-BLT-25 example and covers every cell of its state table, including an unterminated quote, a quote inside a plain field, CR/LF inside a field, and `\r\n`, `\n`, `\r` terminal endings (R-BLT-25). |
 | AC-BLT-40 | `parse_number` accepts `" +1.5 "`, `".5"`, `"5."`, `"1e3"`, `"0e9999"`, a 1 followed by 40 zeros then `e-40`, and `"-0"` (= `0`), and gives `nothing` for `"1e-9999"`, `"1e12345"`, `"1_000"`, `"1,000"`, `"inf"`, `"nan"`, `""` and a value with 29 fractional digits; `to_number` still rejects `"+1"` (R-BLT-16, R-BLT-26). |
 | AC-BLT-41 | `at` and `slice` follow Python on empty and short lists, index `-n`, `-n - 1`, `n - 1`, `n`, a non-integer index (`VL0602` with R-BLT-27's messages), negative and out-of-range slice bounds and `start ≥ end` (R-BLT-27–28). |
-| AC-BLT-42 | `round(x, places, mode)` gives each of the seven modes' results at ties of both signs; `round(2.345, 2) == 2.35`; `places` of `-1`, `29` or `1.5` yields `VL0602`; `round(MAX, 28) == MAX`; a result past the Number range yields `VL0602` (R-BLT-29). |
+| AC-BLT-42 | `round(x, places, mode)` gives each of the seven modes' results at ties of both signs; `round(2.345, 2) == 2.35`; `places` of `-1`, `29` or `1.5` yields `VL0602`; `round(MAX, 28) == MAX` (R-BLT-29). |
 | AC-BLT-43 | `to_fixed(2.5, 0) == "3"`, `to_fixed(1, 2) == "1.00"`, `to_fixed(-0.001, 2) == "0.00"`, `to_fixed(MAX, 28)` renders 58 characters (R-BLT-30). |
 | AC-BLT-44 | Each new builtin, including the Text overloads of `contains` and `to_text`, charges its §2 fuel in full in §2.2's metering order, with fuel, size and memory failure-counter goldens: Text `contains` charges the whole product on an early match (§2.2, R-RUN-04). |
 | AC-BLT-45 | The new builtins are check-callable: `starts_with(result.text, "Rank")` and `to_fixed(x, 2) == "7.50"` pass in a check; a check `round(x, 2, "nearest")` is a check type error (R-BLT-02, R-BLT-29). |

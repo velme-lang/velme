@@ -2209,3 +2209,96 @@ fn map_collection_nodes_bind_their_lambdas() {
         accepts(&program, "ParseScores", &doc.to_string());
     }
 }
+
+#[test]
+fn ac_ir_34_text_add_is_valid_and_mixed_add_has_conversion_help() {
+    let program = goals();
+    let base = golden("parse_scores");
+    let text = json!({"kind":"literal", "type":{"t":"Text"}, "value":"a"});
+    let number = json!({"kind":"literal", "type":{"t":"Number"}, "value":1});
+    let body = |right: Value| json!({"kind":"let", "bind":[["joined", {"kind":"binary", "op":"add", "left":text, "right":right}]], "body":base["body"]});
+    accepts(
+        &program,
+        "ParseScores",
+        &edit(base.clone(), "/body", body(text.clone())),
+    );
+    let diag = invalid(&program, "ParseScores", &edit(base.clone(), "/body", body(number)));
+    assert!(
+        diag.help
+            .as_deref()
+            .is_some_and(|help| help.contains("to_text") && help.contains("f-string"))
+    );
+}
+
+#[test]
+fn ac_ir_35_round_modes_are_literals_and_listed_in_help() {
+    let program = goals();
+    let base = golden("parse_scores");
+    let num = json!({"kind":"literal", "type":{"t":"Number"}, "value":1});
+    let text = |s: &str| json!({"kind":"literal", "type":{"t":"Text"}, "value":s});
+    let call = |mode: Value| json!({"kind":"builtin", "name":"round", "args":[num,num,mode]});
+    let wrap = |node: Value| {
+        edit(
+            base.clone(),
+            "/body",
+            json!({"kind":"let", "bind":[["rounded",node]], "body":base["body"]}),
+        )
+    };
+    for mode in velme_builtins::ROUND_MODES {
+        accepts(&program, "ParseScores", &wrap(call(text(mode))));
+    }
+    for mode in [text("nearest"), json!({"kind":"input", "name":"raw"})] {
+        let diag = invalid(&program, "ParseScores", &wrap(call(mode)));
+        let help = diag.help.unwrap_or_default();
+        for mode in velme_builtins::ROUND_MODES {
+            assert!(help.contains(mode), "{help}");
+        }
+    }
+}
+
+#[test]
+fn ac_ir_37_text_overloads_and_subscript_hints() {
+    let program = goals();
+    let base = golden("parse_scores");
+    let text = json!({"kind":"literal", "type":{"t":"Text"}, "value":"abc"});
+    let boolean = json!({"kind":"literal", "type":{"t":"Boolean"}, "value":true});
+    let num = json!({"kind":"literal", "type":{"t":"Number"}, "value":0});
+    let map =
+        json!({"kind":"map_lit", "key":{"t":"Number"}, "value":{"t":"Number"}, "entries":[[num.clone(),num.clone()]]});
+    let list = json!({"kind":"list", "of":{"t":"Text"}, "items":[text.clone()]});
+    let call = |name: &str, args: Vec<Value>| json!({"kind":"builtin", "name":name, "args":args});
+    let wrap = |node: Value| {
+        edit(
+            base.clone(),
+            "/body",
+            json!({"kind":"let", "bind":[["test",node]], "body":base["body"]}),
+        )
+    };
+    for node in [
+        call("to_text", vec![text.clone()]),
+        call("contains", vec![text.clone(), text.clone()]),
+        call("contains", vec![list, text.clone()]),
+        call("contains", vec![map.clone(), num.clone()]),
+    ] {
+        accepts(&program, "ParseScores", &wrap(node));
+    }
+    for name in ["at", "slice"] {
+        let diag = invalid(
+            &program,
+            "ParseScores",
+            &wrap(call(name, vec![text.clone(), num.clone()])),
+        );
+        assert!(diag.help.unwrap_or_default().contains("Text can't be indexed"));
+        let diag = invalid(
+            &program,
+            "ParseScores",
+            &wrap(call(name, vec![map.clone(), num.clone()])),
+        );
+        assert!(diag.help.unwrap_or_default().contains("use `m.get(k)`"));
+    }
+    let diag = invalid(&program, "ParseScores", &wrap(call("to_text", vec![boolean])));
+    assert!(diag.help.unwrap_or_default().contains("if"));
+    let optional = call("to_number", vec![text]);
+    let diag = invalid(&program, "ParseScores", &wrap(call("to_text", vec![optional])));
+    assert!(diag.help.unwrap_or_default().contains("unwrap_or"));
+}

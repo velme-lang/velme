@@ -37,6 +37,15 @@ goal Pieces(raw: Text) -> List<Text>:
         - to_number(raw) == nothing
         - split(raw, "") == []
 
+type Summary:
+    text: Text
+
+goal Format(x: Number) -> Summary:
+    plan: "Format the rank."
+    check:
+        - starts_with(result.text, "Rank")
+        - to_fixed(x, 2) == "7.50"
+
 goal Pick(r: HttpResponse) -> Text?:
     plan: "The content type."
     check:
@@ -105,4 +114,10 @@ fn ac_blt_28_header_runs_in_a_check() {
     let checked = run("Pick", &[response], "null");
     assert_eq!(checked.failures().len(), 1);
     let _ = Value::Nothing;
+}
+
+#[test]
+fn ac_blt_45_text_and_fixed_calls_run_in_checks() {
+    let checked = run("Format", &["7.5"], r#"{"text":"Rank 1"}"#);
+    assert!(checked.failures().is_empty(), "{:#?}", checked.failures());
 }

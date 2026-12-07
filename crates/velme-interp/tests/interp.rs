@@ -23,6 +23,9 @@ type Player:
     score: Number
     name: Text
 
+goal JoinText(a: Text, b: Text) -> Text:
+    plan: "Join two texts."
+
 goal FirstBig(xs: List<Number>) -> Number?:
     plan: "The first number over 10."
 
@@ -64,6 +67,11 @@ const FUEL_ONLY: Limits = Limits {
 /// The IR document of a [`GOALS`] goal with `body`.
 fn document(goal: &str, body: &str) -> String {
     let (types, inputs, output) = match goal {
+        "JoinText" => (
+            String::new(),
+            r#"[["a", {"t": "Text"}], ["b", {"t": "Text"}]]"#,
+            r#"{"t": "Text"}"#,
+        ),
         "FirstBig" => (
             String::new(),
             r#"[["xs", {"t": "List", "of": {"t": "Number"}}]]"#,
@@ -1044,4 +1052,156 @@ fn optional_items_and_fields_cost_eight_more() {
         eval("Maybes", &filter, &["[]"]).expect("runs").memory,
         64 + 3 * 48 + 72 + 72
     );
+}
+
+#[test]
+fn text_add_matches_concat_value_and_fuel() {
+    let add = binary("add", &input("a"), &input("b"));
+    let concat = builtin("concat", &[&input("a"), &input("b")]);
+    let add_result = eval("JoinText", &add, &["\"a\"", "\"bc\""]).expect("add succeeds");
+    let concat_result = eval("JoinText", &concat, &["\"a\"", "\"bc\""]).expect("concat succeeds");
+    assert_eq!(add_result.value, Value::text("abc"));
+    assert_eq!(add_result.fuel, concat_result.fuel);
+    assert_eq!(add_result.memory, concat_result.memory);
+}
+
+#[test]
+fn text_replace_failure_counters_preserve_staged_order() {
+    let program = program(GOALS);
+    let body = builtin("replace", &[&input("a"), &input("b"), &text("x")]);
+    let ir = valid_ir(&program, &document("JoinText", &body));
+    let attempt = |fuel, memory| {
+        run_measured(
+            &ir,
+            vec![Value::text("aaa"), Value::text("a")],
+            Vec::new(),
+            Budget::new(Limits { fuel, memory }),
+        )
+    };
+    for (fuel, memory, code, spent_fuel, spent_memory) in [
+        (4, 0, Code::BudgetExceeded, 4, 0),
+        (5, 0, Code::BudgetExceeded, 5, 0),
+        (6, 23, Code::MemoryLimitExceeded, 6, 23),
+    ] {
+        let (result, spent) = attempt(fuel, memory);
+        assert_eq!(result.expect_err("failure").code(), code);
+        assert_eq!((spent.fuel, spent.memory), (spent_fuel, spent_memory));
+    }
+    let (result, spent) = attempt(6, 24);
+    assert_eq!(result.expect("success"), Value::text("xxx"));
+    assert_eq!((spent.fuel, spent.memory), (6, 24));
+}
+
+#[test]
+fn output_fuel_watchdog_interrupts_before_result_memory_is_charged() {
+    use velme_interp::{Interrupt, POLL_FUEL};
+    let program = program(GOALS);
+    let body = builtin("replace", &[&input("a"), &input("b"), &text("x")]);
+    let ir = valid_ir(&program, &document("JoinText", &body));
+    let budget = Budget::new(Limits {
+        fuel: u64::MAX,
+        memory: u64::MAX,
+    })
+    .after(Spent {
+        fuel: POLL_FUEL - 6,
+        memory: 0,
+    })
+    .watched(Some(Interrupt::new(|| true)));
+    let (result, spent) = run_measured(&ir, vec![Value::text("aaa"), Value::text("a")], Vec::new(), budget);
+    assert_eq!(result.expect_err("interrupted").error, Error::Interrupted);
+    assert_eq!(spent.fuel, POLL_FUEL);
+    assert_eq!(spent.memory, 0);
+}
+
+#[test]
+fn list_index_diagnostics_are_the_specified_messages() {
+    let list = r#"{"kind":"list","of":{"t":"Text"},"items":[]}"#;
+    for (index, message) in [
+        ("0", "list index 0 is out of range for a list of 0 items"),
+        ("0.5", "a list index must be a whole number"),
+    ] {
+        let index = format!(r#"{{"kind":"literal","type":{{"t":"Number"}},"value":{index}}}"#);
+        let failure = eval("JoinText", &builtin("at", &[list, &index]), &["\"a\"", "\"b\""]).expect_err("bad index");
+        assert_eq!(failure.diagnostic("JoinText", Span::new(0, 4)).message, message);
+    }
+}
+
+#[test]
+fn text_csv_acceptance_golden_ir_executes() {
+    let program = program(&read(&repo("tests/golden/ir/goals.velme")));
+    for name in [
+        "blt_37", "blt_38", "blt_39", "blt_40", "blt_41", "blt_42", "blt_43", "blt_44", "blt_45", "ir_34", "ir_35",
+        "ir_36", "ir_37", "run_53", "run_54",
+    ] {
+        let ir = valid_ir(&program, &read(&repo(&format!("tests/golden/ir/text_csv/{name}.json"))));
+        let output = run(&ir, vec![Value::text("not json")], Vec::new(), Limits::SYSTEM)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert_eq!(output.value, Value::Nothing, "{name}");
+    }
+}
+
+#[test]
+fn text_csv_golden_failure_counters_cover_every_builtin() {
+    fn literal(node: &Json) -> Value {
+        match node["kind"].as_str().expect("kind") {
+            "list" => Value::list(node["items"].as_array().expect("items").iter().map(literal).collect()),
+            "literal" if node["type"]["t"] == "Text" => Value::text(node["value"].as_str().expect("text")),
+            "literal" => Value::Number(velme_builtins::Number::parse(&node["value"].to_string()).expect("number")),
+            kind => panic!("unexpected {kind}"),
+        }
+    }
+    let program = program(GOALS);
+    for fixture in [
+        "blt_37", "blt_38", "blt_39", "blt_40", "blt_41", "blt_42", "blt_43", "blt_44",
+    ] {
+        let doc: Json =
+            serde_json::from_str(&read(&repo(&format!("tests/golden/ir/text_csv/{fixture}.json")))).expect("fixture");
+        for binding in doc["body"]["bind"].as_array().expect("bindings") {
+            let node = &binding[1];
+            let name = node["name"].as_str().expect("name");
+            let args: Vec<_> = node["args"].as_array().expect("args").iter().map(literal).collect();
+            let f = velme_builtins::Builtin::find(name)
+                .and_then(|b| b.function)
+                .expect("function");
+            let entry = f.text_entry_fuel(&args).expect("text order");
+            let output = f.call(&args, u64::MAX, u64::MAX).expect("builtin");
+            let body = serde_json::json!({"kind":"let", "bind":[["test",node]], "body":{"kind":"input", "name":"a"}});
+            let ir = valid_ir(&program, &document("JoinText", &body.to_string()));
+            let attempt = |fuel, memory| {
+                run_measured(
+                    &ir,
+                    vec![Value::text("a"), Value::text("b")],
+                    Vec::new(),
+                    Budget::new(Limits { fuel, memory }),
+                )
+            };
+            let (result, success) = attempt(u64::MAX, u64::MAX);
+            assert_eq!(result.expect("success"), Value::text("a"), "{name}");
+            let output_fuel = output.fuel - entry;
+            let through_entry = success.fuel - output_fuel - 1;
+            let prior_memory = success.memory - output.bytes;
+            let (result, spent) = attempt(through_entry - 1, u64::MAX);
+            assert_eq!(result.expect_err("entry fuel").code(), Code::BudgetExceeded, "{name}");
+            assert_eq!(spent.fuel, through_entry - 1, "{name}");
+            assert_eq!(spent.memory, prior_memory, "{name}");
+            if output_fuel > 0 {
+                let (result, spent) = attempt(through_entry + output_fuel - 1, prior_memory);
+                assert_eq!(result.expect_err("output fuel").code(), Code::BudgetExceeded, "{name}");
+                assert_eq!(
+                    (spent.fuel, spent.memory),
+                    (through_entry + output_fuel - 1, prior_memory),
+                    "{name}"
+                );
+            }
+            if output.bytes > 0 {
+                let (result, spent) = attempt(success.fuel, success.memory - 1);
+                assert_eq!(result.expect_err("memory").code(), Code::MemoryLimitExceeded, "{name}");
+                assert_eq!(
+                    (spent.fuel, spent.memory),
+                    (success.fuel - 1, success.memory - 1),
+                    "{name}"
+                );
+            }
+        }
+    }
 }

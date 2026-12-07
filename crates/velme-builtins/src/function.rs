@@ -106,6 +106,30 @@ pub enum Function {
     Concat,
     /// `to_text`
     ToText,
+    /// Fixed-whitespace trim.
+    Trim,
+    /// ASCII lowercase.
+    Lower,
+    /// ASCII uppercase.
+    Upper,
+    /// Nonoverlapping text replacement.
+    Replace,
+    /// Text prefix predicate.
+    StartsWith,
+    /// Text suffix predicate.
+    EndsWith,
+    /// Join a list of texts.
+    Join,
+    /// Parse a CSV record.
+    SplitCsv,
+    /// Parse a lenient decimal.
+    ParseNumber,
+    /// Index a list.
+    At,
+    /// Slice a list.
+    Slice,
+    /// Format a fixed decimal.
+    ToFixed,
     /// `range`
     Range,
     /// `random`
@@ -122,6 +146,26 @@ pub enum Function {
 }
 
 impl Function {
+    /// Calls a Text/CSV overload using its staged fuel order, returning the fuel reached on failure.
+    pub fn call_text_order(self, args: &[Value], fuel: u64, memory: u64) -> Option<Result<Output, (Error, u64)>> {
+        self.call_text_order_before_write(args, fuel, memory, &mut |_, _| true)
+    }
+    /// As `call_text_order`, settling output fuel and memory before constructing an allocated result.
+    pub fn call_text_order_before_write(
+        self,
+        args: &[Value],
+        fuel: u64,
+        memory: u64,
+        before_write: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Option<Result<Output, (Error, u64)>> {
+        crate::text::is_new(self, args).then(|| {
+            crate::text::call(self, args, fuel, memory, before_write).map_err(|stopped| (stopped.error, stopped.fuel))
+        })
+    }
+    /// Entry charge for calls using the Text/CSV order, before their scan begins.
+    pub fn text_entry_fuel(self, args: &[Value]) -> Option<u64> {
+        crate::text::is_new(self, args).then(|| crate::text::entry(self, args))
+    }
     /// Calls the built-in on `args`, which the validator has checked against its signature, with at most `fuel` fuel
     /// to spend, its own unit included, and `memory` bytes to allocate. A call whose cost follows from its arguments'
     /// sizes alone (`length` of a text, `contains`, `concat`, `range`) stops before doing work it can't pay for: with
@@ -129,6 +173,9 @@ impl Function {
     /// fuel would pass `fuel` (D-88); a failure it can raise still wins over both. Any other returns its cost and
     /// the bytes of its result, which may pass either budget, for the caller to charge.
     pub fn call(self, args: &[Value], fuel: u64, memory: u64) -> Result<Output, Error> {
+        if let Some(result) = self.call_text_order(args, fuel, memory) {
+            return result.map_err(|(error, _)| error);
+        }
         use Value::{Boolean, List, Nothing, Text};
         let n = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
         // Allocating the result is part of computing it, so memory is checked before the rest of the fuel.

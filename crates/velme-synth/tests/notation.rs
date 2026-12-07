@@ -390,7 +390,6 @@ fn ac_synth_53_validator_feedback_has_notation_places_and_hints() {
             [1, 8],
         ),
         ("N", "return opt or 0", "types-15", "unwrap_or", [1, 8]),
-        ("N", "return round(x, 2)", "types-26", "round(x * 100) / 100", [1, 8]),
         ("Composite", "return Child(x)", "names-11", "`child`", [1, 8]),
     ] {
         let (_, provider, mut session) = run(goal, vec![json!({"body":text}), json!({"body":"return 1"})]);

@@ -1452,6 +1452,18 @@ impl<'ir> Emitter<'ir> {
                 return Err(internal());
             }
             Function::Contains => return Err(internal()),
+            Function::Trim
+            | Function::Lower
+            | Function::Upper
+            | Function::Replace
+            | Function::StartsWith
+            | Function::EndsWith
+            | Function::Join
+            | Function::SplitCsv
+            | Function::ParseNumber
+            | Function::At
+            | Function::Slice
+            | Function::ToFixed => return Err(internal()),
         }
         Ok(())
     }

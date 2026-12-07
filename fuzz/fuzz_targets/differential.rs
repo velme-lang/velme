@@ -8,13 +8,13 @@ use std::sync::{Arc, LazyLock};
 use libfuzzer_sys::arbitrary::Unstructured;
 use libfuzzer_sys::fuzz_target;
 use velme_runtime::Wasm;
-use velme_test_support::generate::{check, generate};
+use velme_test_support::generate::{check, generate_for_wasm};
 
 /// One backend for the whole run, with no disk cache; it keeps only the modules it compiled last in memory.
 static WASM: LazyLock<Arc<Wasm>> = LazyLock::new(|| Arc::new(Wasm::new(None)));
 
 fuzz_target!(|data: &[u8]| {
-    let generated = generate(&mut Unstructured::new(data));
+    let generated = generate_for_wasm(&mut Unstructured::new(data));
     if let Err(mismatch) = check(&WASM, &generated) {
         panic!("the backends differ: {mismatch}");
     }

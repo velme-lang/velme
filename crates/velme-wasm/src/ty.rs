@@ -364,8 +364,11 @@ impl<'a> Typer<'a> {
                 _ => return Err(untyped()),
             },
             Node::BinaryOp { op, left, right } => {
-                self.node(left)?;
+                let left_ty = self.node(left)?;
                 self.node(right)?;
+                if *op == BinaryOperator::Add && left_ty == Ty::Text {
+                    return Err(EmitError::Declined("Text addition"));
+                }
                 match op {
                     BinaryOperator::Add | BinaryOperator::Sub | BinaryOperator::Mul | BinaryOperator::Div => Ty::Number,
                     BinaryOperator::Lt
@@ -448,6 +451,12 @@ impl<'a> Typer<'a> {
                     self.node(arg)?;
                 }
                 let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(untyped)?;
+                if (function == Function::Round && args.len() > 1)
+                    || (matches!(function, Function::Contains | Function::ToText)
+                        && args.first().and_then(|arg| self.of.get(&(arg as *const Node))) == Some(&Ty::Text))
+                {
+                    return Err(EmitError::Declined("Text/CSV builtins"));
+                }
                 match function {
                     Function::Length
                     | Function::Sum
@@ -481,6 +490,20 @@ impl<'a> Typer<'a> {
                         }
                     }
                     Function::Split => Ty::List(Box::new(Ty::Text)),
+                    Function::Trim
+                    | Function::Lower
+                    | Function::Upper
+                    | Function::Replace
+                    | Function::StartsWith
+                    | Function::EndsWith
+                    | Function::Join
+                    | Function::SplitCsv
+                    | Function::ParseNumber
+                    | Function::At
+                    | Function::Slice
+                    | Function::ToFixed => {
+                        return Err(EmitError::Declined("Text/CSV builtins"));
+                    }
                 }
             }
             Node::LetFn { fns, body } => {

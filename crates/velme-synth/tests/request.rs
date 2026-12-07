@@ -94,6 +94,56 @@ fn the_request_hash_follows_the_request() {
     assert!(first.hash().expect("hash").to_string().starts_with("b3:"));
 }
 
+#[test]
+fn text_csv_prompt_growth_is_deferred_until_p6t2() {
+    use velme_builtins::{CATALOG, Function};
+
+    let request = request("FindBadge");
+    for function in [
+        Function::Trim,
+        Function::Lower,
+        Function::Upper,
+        Function::Replace,
+        Function::StartsWith,
+        Function::EndsWith,
+        Function::Join,
+        Function::SplitCsv,
+        Function::ParseNumber,
+        Function::At,
+        Function::Slice,
+        Function::ToFixed,
+    ] {
+        let builtin = CATALOG
+            .iter()
+            .find(|b| b.function == Some(function))
+            .expect("catalog entry");
+        assert!(
+            request.builtins.iter().all(|b| b.name != builtin.name),
+            "{} must wait for P6t2 (R-SYNTH-81)",
+            builtin.name
+        );
+    }
+    for (function, signatures) in [
+        (
+            Function::Contains,
+            vec!["(List<T>, T) -> Boolean", "(Map<T, U>, T) -> Boolean"],
+        ),
+        (Function::Round, vec!["(Number) -> Number"]),
+        (Function::ToText, vec!["(Number) -> Text"]),
+    ] {
+        let builtin = CATALOG
+            .iter()
+            .find(|b| b.function == Some(function))
+            .expect("catalog entry");
+        let prompted = request
+            .builtins
+            .iter()
+            .find(|b| b.name == builtin.name)
+            .expect("old builtin");
+        assert_eq!(prompted.signatures, signatures, "{} overloads", builtin.name);
+    }
+}
+
 /// The committed `velme-synth-request` schema is the generated one (`compiler/22` §3.2, like AC-IR-01), and a message
 /// round-trips through it.
 #[test]
