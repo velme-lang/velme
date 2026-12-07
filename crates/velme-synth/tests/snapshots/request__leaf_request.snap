@@ -51,6 +51,7 @@ expression: "pretty(&request(\"FindBadge\"))"
       "name": "contains",
       "signatures": [
         "(List<T>, T) -> Boolean",
+        "(Text, Text) -> Boolean",
         "(Map<T, U>, T) -> Boolean"
       ]
     },
@@ -100,7 +101,9 @@ expression: "pretty(&request(\"FindBadge\"))"
     {
       "name": "round",
       "signatures": [
-        "(Number) -> Number"
+        "(Number) -> Number",
+        "(Number, Number) -> Number",
+        "(Number, Number, Text) -> Number"
       ]
     },
     {
@@ -124,7 +127,81 @@ expression: "pretty(&request(\"FindBadge\"))"
     {
       "name": "to_text",
       "signatures": [
-        "(Number) -> Text"
+        "(Number) -> Text",
+        "(Text) -> Text"
+      ]
+    },
+    {
+      "name": "trim",
+      "signatures": [
+        "(Text) -> Text"
+      ]
+    },
+    {
+      "name": "lower",
+      "signatures": [
+        "(Text) -> Text"
+      ]
+    },
+    {
+      "name": "upper",
+      "signatures": [
+        "(Text) -> Text"
+      ]
+    },
+    {
+      "name": "replace",
+      "signatures": [
+        "(Text, Text, Text) -> Text"
+      ]
+    },
+    {
+      "name": "starts_with",
+      "signatures": [
+        "(Text, Text) -> Boolean"
+      ]
+    },
+    {
+      "name": "ends_with",
+      "signatures": [
+        "(Text, Text) -> Boolean"
+      ]
+    },
+    {
+      "name": "join",
+      "signatures": [
+        "(List<Text>, Text) -> Text"
+      ]
+    },
+    {
+      "name": "split_csv",
+      "signatures": [
+        "(Text) -> List<Text>"
+      ]
+    },
+    {
+      "name": "parse_number",
+      "signatures": [
+        "(Text) -> Number?"
+      ]
+    },
+    {
+      "name": "at",
+      "signatures": [
+        "(List<T>, Number) -> T"
+      ]
+    },
+    {
+      "name": "slice",
+      "signatures": [
+        "(List<T>, Number) -> List<T>",
+        "(List<T>, Number, Number) -> List<T>"
+      ]
+    },
+    {
+      "name": "to_fixed",
+      "signatures": [
+        "(Number, Number) -> Text"
       ]
     },
     {

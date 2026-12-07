@@ -1,0 +1,1 @@
+return len(','.join(' A,B '.strip().lower().upper().replace('A','a').split(',')))

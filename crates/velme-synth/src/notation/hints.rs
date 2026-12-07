@@ -9,6 +9,15 @@ macro_rules! hints {
 }
 
 hints! {
+SLICE_STEP_HINT = "no step, write `xs[a:b]`";
+FSTRING_FORMAT_HINT = "only `{x:.2f}`-style `.Nf` is supported, otherwise build the text with `to_fixed` and `+`";
+CSV_HINT = "`split_csv(line)` reads one CSV line";
+STRIP_HINT = "`s.strip()` trims both ends";
+LOWER_HINT = "use `s.lower()`";
+FIND_HINT = "use `p in s` or `s.startswith(p)`";
+TEXT_PADDING_HINT = "not in Velme";
+QUANTIZE_HINT = "use `round(x, places, \"half_even\")`";
+
 DEF_LIST_HINT = "write `list[T]`, never `List<T>` or `List[T]`, in a `def` header. Types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name; annotate every parameter and the result.";
 RECORD_COLON_HINT = "records are `Type(field=value)`, never `Type(field: value)`. Put `=` between each field name and its value, separate fields with commas, and supply every field exactly once; do not copy the source language's record spelling.";
 BINDING_HINT = "use a new name: `{name}` is already bound or reserved. Rename this binding and its uses; each name may be assigned only once, and function parameters must also have fresh names.";
@@ -34,7 +43,8 @@ BUILTIN_ARGUMENTS_HINT = "a builtin's arguments are positional";
 RECORD_HINT = "Type(field=value, …) with each field once";
 MIN_MAX_HINT = "`max(a, b)` is `a if a >= b else b`, and `maximum(xs)` is `None` for `[]`";
 INT_HINT = "floor(x)";
-STR_HINT = "to_text(x)";
+STR_HINT = "to_text(x) or an f-string";
+PARSE_NUMBER_HINT = "`parse_number(s)` gives a Number or None: `unwrap_or(parse_number(s), 0)`";
 POW_HINT = "pow(a, b)";
 COMPREHENSION_HINT = "write a comprehension";
 }
@@ -85,7 +95,7 @@ impl Rule {
             Self::Character => "names are ASCII letters, digits and `_`; indent with spaces; no Markdown fences",
             Self::Indentation => "indent a block's lines alike, deeper than its `if`, `elif` or `else` line",
             Self::Literal => {
-                "numbers are plain decimals such as `0.05`; Text is joined with `concat`, a Number made Text with `to_text`"
+                "numbers are plain decimals such as `0.05`; Text is joined with `+` or an f-string `f\"{name}: {amount:.2f}\"`, a Number made Text with `to_text`; in an f-string, `{{` and `}}` are literal braces"
             }
             Self::Statement => {
                 "a loop is a comprehension, `sum`, `all`, `any`, `next`, `sorted` or `reduce`, and a name is assigned once with `=`"

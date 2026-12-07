@@ -70,7 +70,7 @@ struct Lower<'r> {
 }
 
 /// The notation's own call forms (R-SYNTH-52), which a `def` may not take the name of (R-SYNTH-70, D-195).
-const FORM_NAMES: [&str; 18] = [
+const FORM_NAMES: [&str; 30] = [
     "len",
     "unwrap_or",
     "sum",
@@ -89,6 +89,18 @@ const FORM_NAMES: [&str; 18] = [
     "values",
     "entries",
     "group_by",
+    "trim",
+    "lower",
+    "upper",
+    "replace",
+    "starts_with",
+    "ends_with",
+    "join",
+    "split_csv",
+    "parse_number",
+    "at",
+    "slice",
+    "to_fixed",
 ];
 
 pub(super) fn body(body: &Body, request: &SynthRequest) -> Result<Lowered, Rejected> {
@@ -214,8 +226,8 @@ impl Lower<'_> {
             .enumerate()
             .map(|(i, b)| (b.node, (format!("args/{i}"), b.places)))
             .unzip();
-        let form = if name == "round" {
-            Form::Round(nodes.len())
+        let form = if name == "split" {
+            Form::Split(nodes.len())
         } else {
             Form::Other
         };
@@ -542,6 +554,7 @@ impl Lower<'_> {
                         })
                 }
             }),
+            ExprKind::Text(_) | ExprKind::FString(_) => Some(Type::Text {}),
             ExprKind::Field(base, fields) => {
                 let mut ty = self.expr_type(base)?;
                 for (field, _) in fields {
@@ -614,6 +627,24 @@ impl Lower<'_> {
         }
     }
 
+    // Keep the accumulator out of `expr`'s frame so nested calls fit the 2 MiB debug stack.
+    #[inline(never)]
+    fn fstring(&mut self, pieces: &[Expr], span: Span) -> Result<Built, Rejected> {
+        let mut built = None;
+        for piece in pieces {
+            let next = self.expr(piece)?;
+            built = Some(if let Some(previous) = built {
+                self.builtin("concat", vec![previous, next], span)?
+            } else {
+                next
+            });
+        }
+        match built {
+            Some(built) => Ok(built),
+            None => self.literal(Type::Text {}, Value::String(String::new()), span),
+        }
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<Built, Rejected> {
         let span = expr.span;
         match expr.kind.as_ref() {
@@ -624,6 +655,7 @@ impl Lower<'_> {
                 self.literal(Type::Number {}, value, span)
             }
             ExprKind::Text(text) => self.literal(Type::Text {}, Value::String(text.clone()), span),
+            ExprKind::FString(pieces) => self.fstring(pieces, span),
             ExprKind::Boolean(value) => self.literal(Type::Boolean {}, Value::Bool(*value), span),
             ExprKind::Nothing => self.literal(Type::Nothing {}, Value::Null, span),
             ExprKind::Name(name) => {
@@ -1137,6 +1169,14 @@ impl Lower<'_> {
                 },
             )
         {
+            if name == "int"
+                && args
+                    .first()
+                    .and_then(|a| self.expr_type(&a.value))
+                    .is_some_and(|ty| matches!(ty, Type::Text {}))
+            {
+                return Err(rejection.hint(hints::PARSE_NUMBER_HINT));
+            }
             return Err(rejection);
         }
         let mut built = Vec::new();
@@ -1339,6 +1379,7 @@ pub(super) fn python_builtin(name: &str, span: Span) -> Option<Rejected> {
     Some(match name {
         "max" | "min" => rejection.hint(hints::MIN_MAX_HINT),
         "int" => rejection.hint(hints::INT_HINT),
+        "float" => rejection.hint(hints::PARSE_NUMBER_HINT),
         "str" => rejection.hint(hints::STR_HINT),
         "pow" => rejection.hint(hints::POW_HINT),
         "divmod" => rejection.hint(Rule::Operator.reject(span).hint.as_deref().unwrap_or_default()),

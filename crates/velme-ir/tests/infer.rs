@@ -175,3 +175,43 @@ fn map_pair_and_get_default_contexts_type_lists() {
         }
     }
 }
+
+#[test]
+fn text_subscript_and_slice_contexts_use_validator_list_inference() {
+    for value in [
+        json!({"kind":"builtin", "name":"at", "args":[empty(), number()]}),
+        json!({"kind":"builtin", "name":"slice", "args":[empty(), number()]}),
+        json!({"kind":"builtin", "name":"slice", "args":[empty(), number(), number()]}),
+    ] {
+        let (node, untyped) = infer(value.clone(), 0);
+        assert!(untyped.is_empty(), "{value}: {untyped:?}");
+        let Node::Builtin { name, args } = node else {
+            panic!("builtin")
+        };
+        let Node::List { of, .. } = &args[0] else {
+            panic!("list")
+        };
+        assert_eq!(
+            *of,
+            if name == "at" {
+                Type::List {
+                    of: Box::new(Type::Number {}),
+                }
+            } else {
+                Type::Number {}
+            }
+        );
+    }
+    let (node, untyped) = infer(
+        json!({"kind":"builtin", "name":"join", "args":[empty(), {"kind":"literal", "type":{"t":"Text"}, "value":","}]}),
+        0,
+    );
+    assert!(untyped.is_empty());
+    let Node::Builtin { args, .. } = node else {
+        panic!("builtin")
+    };
+    let Node::List { of, .. } = &args[0] else {
+        panic!("list")
+    };
+    assert_eq!(*of, Type::Text {});
+}

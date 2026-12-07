@@ -14,7 +14,7 @@ Notation: a small Python subset that Velme translates; it never runs as Python.
 - Names: an input or call result by its name, a field as `x.field`, a record as `Type(field=expr, ...)` with every
   field; use `Type(field=value)`, never `field: value`.
 - Values: numbers such as `12` and `0.05` are exact decimals; Text "..."; `True`, `False`, `None`; lists `[a, b]`.
-- Operators: `+ - * /` on Numbers only (`/` is decimal, never integer or float division), comparisons (chains too),
+- Operators: `+ - * /` on Numbers, `+` also on Texts (`/` is decimal, never integer or float division), comparisons (chains too),
   `and`, `or`, `not`, `a if c else b`, `x in xs`, `x is None` for an optional `x` (it doesn't narrow `x`: read
   `unwrap_or(x, d).f`). No `**`, `%` or `//`. Conditions are Booleans, with no truthiness: test a list with
   `len(xs) == 0`.
@@ -25,9 +25,12 @@ Notation: a small Python subset that Velme translates; it never runs as Python.
   `group_by(xs, lambda x: key)`.
 - `len(m)` and `k in m` work on dicts; build a dict once with `group_by` or a comprehension and pass it to a `def`
   as a parameter instead of filtering inside recursion.
-- Calls: only the builtins below, with positional arguments. No other methods, f-strings, subscripts, sets
-  or tuples, except `x in (a, b)`. `round(x)` gives a whole number, halves away from zero; to cents
-  `round(x * 100) / 100`. Join Text with `concat`; make a Number Text with `to_text`.
+- Text: `s.strip()`, `s.lower()`, `s.upper()`, `s.replace(a, b)`, `s.startswith(p)`, `s.endswith(p)`, `s.split(sep)`,
+  `sep.join(xs)`; `p in s` tests a substring. Calls use the builtins below, with positional arguments.
+- Lists: `xs[i]`, `xs[a:b]`, `xs[a:]`, `xs[:b]`, `xs[:]` (no step). `split_csv(line)` reads one CSV line;
+  guard its fields: `if len(fields) < 4: return …`. `parse_number(s)` gives Number or None; `unwrap_or` it.
+- Text: `f"{name}: {x:.2f}"`, `{{` and `}}` for braces, or `+` and `to_text(x)`. `round(x, 2)` rounds ties away
+  from zero; pass `"half_even"` and the other `decimal` names for other modes. No sets or tuples, except `x in (a, b)`.
   Read JSON with `decode_json(text, T)`: `T` a record name or `list[T]`, the result `T | None`.
 
 Worked example, for a made-up goal that is not yours:

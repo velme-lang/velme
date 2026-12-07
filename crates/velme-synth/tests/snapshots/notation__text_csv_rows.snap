@@ -1,0 +1,480 @@
+---
+source: crates/velme-synth/tests/notation.rs
+expression: "serde_json::to_string_pretty(&golden).expect(\"golden\")"
+---
+[
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": " A "
+        }
+      ],
+      "kind": "builtin",
+      "name": "trim"
+    },
+    "notation": "return ' A '.strip()"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "A"
+        }
+      ],
+      "kind": "builtin",
+      "name": "lower"
+    },
+    "notation": "return 'A'.lower()"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "a"
+        }
+      ],
+      "kind": "builtin",
+      "name": "upper"
+    },
+    "notation": "return 'a'.upper()"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "a"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "a"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "b"
+        }
+      ],
+      "kind": "builtin",
+      "name": "replace"
+    },
+    "notation": "return 'a'.replace('a', 'b')"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "abc"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "a"
+        }
+      ],
+      "kind": "builtin",
+      "name": "starts_with"
+    },
+    "notation": "return 'abc'.startswith('a')"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "abc"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "c"
+        }
+      ],
+      "kind": "builtin",
+      "name": "ends_with"
+    },
+    "notation": "return 'abc'.endswith('c')"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "args": [
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "a,b"
+            },
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": ","
+            }
+          ],
+          "kind": "builtin",
+          "name": "split"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ","
+        }
+      ],
+      "kind": "builtin",
+      "name": "join"
+    },
+    "notation": "return ','.join('a,b'.split(','))"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "abc"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "b"
+        }
+      ],
+      "kind": "builtin",
+      "name": "contains"
+    },
+    "notation": "return 'b' in 'abc'"
+  },
+  {
+    "body": {
+      "arg": {
+        "args": [
+          {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "abc"
+          },
+          {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "z"
+          }
+        ],
+        "kind": "builtin",
+        "name": "contains"
+      },
+      "kind": "unary",
+      "op": "not"
+    },
+    "notation": "return 'z' not in 'abc'"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "xs"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        }
+      ],
+      "kind": "builtin",
+      "name": "at"
+    },
+    "notation": "return xs[0]"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "xs"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 1
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 2
+        }
+      ],
+      "kind": "builtin",
+      "name": "slice"
+    },
+    "notation": "return xs[1:2]"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "xs"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 1
+        }
+      ],
+      "kind": "builtin",
+      "name": "slice"
+    },
+    "notation": "return xs[1:]"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "xs"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 2
+        }
+      ],
+      "kind": "builtin",
+      "name": "slice"
+    },
+    "notation": "return xs[:2]"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "xs"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        }
+      ],
+      "kind": "builtin",
+      "name": "slice"
+    },
+    "notation": "return xs[:]"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "cond": {
+            "kind": "input",
+            "name": "c"
+          },
+          "else": {
+            "items": [
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              }
+            ],
+            "kind": "list",
+            "of": {
+              "t": "Number"
+            }
+          },
+          "kind": "if",
+          "then": {
+            "kind": "input",
+            "name": "xs"
+          }
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        }
+      ],
+      "kind": "builtin",
+      "name": "at"
+    },
+    "notation": "return (xs if c else [1])[0]"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "descending": false,
+          "key": {
+            "body": {
+              "kind": "local",
+              "name": "__v0"
+            },
+            "param": "__v0"
+          },
+          "kind": "sort_by",
+          "list": {
+            "kind": "input",
+            "name": "xs"
+          }
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        }
+      ],
+      "kind": "builtin",
+      "name": "at"
+    },
+    "notation": "return sorted(xs)[0]"
+  },
+  {
+    "body": {
+      "kind": "binary",
+      "left": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "a"
+      },
+      "op": "add",
+      "right": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "b"
+      }
+    },
+    "notation": "return 'a' + 'b'"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "x"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 2
+        }
+      ],
+      "kind": "builtin",
+      "name": "round"
+    },
+    "notation": "return round(x, 2)"
+  },
+  {
+    "body": {
+      "args": [
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "name: "
+        },
+        {
+          "args": [
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            },
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 2
+            }
+          ],
+          "kind": "builtin",
+          "name": "to_fixed"
+        }
+      ],
+      "kind": "builtin",
+      "name": "concat"
+    },
+    "notation": "return f'name: {1:.2f}'"
+  }
+]

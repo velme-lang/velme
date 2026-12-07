@@ -41,15 +41,15 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(first, second);
 
             let body = serde_json::to_value(&lowered.body).expect("IR");
-            if let Ok(assembled) = request.assemble(&body) {
-                if let Err(found) = validate_detailed(&assembled, &ir) {
+            if let Ok(assembled) = request.assemble(&body)
+                && let Err(found) = validate_detailed(&assembled, &ir)
+            {
                     for finding in found {
                         // R-SYNTH-59 leaves envelope findings (such as the whole-document byte cap) without a place.
                         if finding.path.starts_with("/body") {
                             assert!(lowered.spans.at(&finding.path).is_some(), "{}", finding.path);
                         }
                     }
-                }
             }
         }
     }
