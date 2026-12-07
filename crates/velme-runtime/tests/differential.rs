@@ -20,7 +20,7 @@ use velme_ir::{IR_VERSION, Node, ValidIr, decode_str, encode_value, to_canonical
 use velme_runtime::{Backend, Wasm, eval_leaf};
 use velme_sema::hir::{GoalId, Program};
 use velme_test_support::differential::{Outcome, differential};
-use velme_test_support::generate::{check, generate};
+use velme_test_support::generate::{check, generate, generate_for_wasm};
 use velme_test_support::ir_json::{binary, builtin, input};
 use velme_test_support::{goal_id, program, read, repo, valid_ir};
 
@@ -144,9 +144,15 @@ proptest::proptest! {
     /// each, with no run near a quarter of its Wasmtime backstop (AC-QA-05, R-SBX-15, D-118).
     #[test]
     fn ac_qa_05_generated_leaves_are_the_same_on_both_backends(bytes in proptest::collection::vec(any::<u8>(), 0..1536)) {
-        let generated = generate(&mut Unstructured::new(&bytes));
+        let generated = generate_for_wasm(&mut Unstructured::new(&bytes));
         check(&WASM, &generated).map_err(TestCaseError::fail)?;
     }
+}
+
+#[test]
+fn regression_text_csv_generator_declines_on_wasm_seed_118() {
+    let generated = generate_for_wasm(&mut Unstructured::new(&entropy(118, 1024)));
+    check(&WASM, &generated).expect("seed 118 parity");
 }
 
 /// A longer run of the same, for a gate or a change to either backend: `cargo test --release -p velme-runtime --test
@@ -155,7 +161,7 @@ proptest::proptest! {
 #[ignore = "a soak run, some twelve minutes in release"]
 fn r_sbx_15_many_generated_leaves_are_the_same_on_both_backends() {
     for seed in 0..20_000 {
-        let generated = generate(&mut Unstructured::new(&entropy(seed, 1024)));
+        let generated = generate_for_wasm(&mut Unstructured::new(&entropy(seed, 1024)));
         check(&WASM, &generated).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
     }
 }
@@ -189,7 +195,7 @@ fn ac_qa_06_the_differential_corpus_replays_and_ci_fuzzes_every_target() {
     for entry in std::fs::read_dir(repo("fuzz/corpus/differential")).expect("the corpus") {
         let path = entry.expect("an entry").path();
         let bytes = std::fs::read(&path).expect("a corpus file");
-        let generated = generate(&mut Unstructured::new(&bytes));
+        let generated = generate_for_wasm(&mut Unstructured::new(&bytes));
         check(&WASM, &generated).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         replayed += 1;
     }
@@ -362,7 +368,7 @@ fn p4p_generated_fetch_preserves_prelude_field_order() {
     let goal = goal_id(&p, "G");
     let (types, domains) = velme_ir::goal_tables(&p, goal).expect("tables");
     for (seed, field) in [(1, "status"), (8, "body"), (33, "headers")] {
-        let generated = generate(&mut Unstructured::new(&entropy(seed, 1024))).leaf();
+        let generated = generate_for_wasm(&mut Unstructured::new(&entropy(seed, 1024))).leaf();
         let fields: Vec<_> = generated.ir.goal().types["HttpResponse"]
             .fields
             .iter()

@@ -1074,3 +1074,42 @@ fn map_reader_budgets_and_shared_get_results() {
     assert!(Value::map_of(vec![(Value::Boolean(true), n("1"))], false).is_err());
     assert!(Value::map_of(vec![(n("1"), n("1")), (Value::text("x"), n("2"))], false).is_err());
 }
+
+#[test]
+fn lenient_decimal_parsing_and_rounding_modes() {
+    for (input, output) in [
+        (" +1.5 ", "1.5"),
+        (".5", "0.5"),
+        ("5.", "5"),
+        ("1e3", "1000"),
+        ("0e9999", "0"),
+        ("-0", "0"),
+        ("10000000000000000000000000000000000000000e-40", "1"),
+    ] {
+        assert_eq!(Number::parse_lenient(input), Some(num(output)), "{input}");
+    }
+    for input in [
+        "1e-9999",
+        "1e12345",
+        "1_000",
+        "1,000",
+        "inf",
+        "nan",
+        "",
+        "0.12345678901234567890123456789",
+    ] {
+        assert_eq!(Number::parse_lenient(input), None, "{input}");
+    }
+    for (mode, positive, negative) in [
+        ("half_up", "3", "-3"),
+        ("half_even", "2", "-2"),
+        ("half_down", "2", "-2"),
+        ("up", "3", "-3"),
+        ("down", "2", "-2"),
+        ("ceiling", "3", "-2"),
+        ("floor", "2", "-3"),
+    ] {
+        assert_eq!(num("2.5").round_places(0, mode), Ok(num(positive)));
+        assert_eq!(num("-2.5").round_places(0, mode), Ok(num(negative)));
+    }
+}

@@ -374,8 +374,8 @@ goal Twice(n: Number) -> Number:
             reply(&local("SENTINEL.score")),
             reply(&field("SENTINEL")),
             reply(&json!({"kind": "input", "name": "SENTINEL"})),
-            // `add` on Text points to `concat`; `gt` on Text says nothing of the kind.
-            reply(&binary("add", &text("a"), &text("b"))),
+            // Mixed Text/Number `add` gets the concat hint; `gt` on Text says nothing of the kind.
+            reply(&binary("add", &text("a"), &literal(1))),
             reply(&binary("gt", &text("a"), &literal(1))),
             // Two unknown inputs in one reply: the list is said once.
             reply(&binary(

@@ -2008,6 +2008,9 @@ impl<'a> Validator<'a> {
         }
         // Operators see bases: distinct Number domains compare as Numbers (R-TYP-30, R-IR-25).
         let (l, r) = (l.erased(), r.erased());
+        if op == BinaryOperator::Add && l == HirType::Text && r == HirType::Text {
+            return HirType::Text;
+        }
         let (operand, result) = match op {
             BinaryOperator::Add | BinaryOperator::Sub | BinaryOperator::Mul | BinaryOperator::Div => {
                 (HirType::Number, HirType::Number)
@@ -2032,7 +2035,13 @@ impl<'a> Validator<'a> {
                 self.name(&l),
                 self.name(&r)
             );
-            self.find(Stage::Types, "types-15", rule);
+            let text_add = op == BinaryOperator::Add && (matches!(l, HirType::Text) || matches!(r, HirType::Text));
+            self.help(
+                Stage::Types,
+                "types-15",
+                rule,
+                text_add.then(|| "use `to_text` or an f-string".to_owned()),
+            );
             let arithmetic = matches!(
                 op,
                 BinaryOperator::Add | BinaryOperator::Sub | BinaryOperator::Mul | BinaryOperator::Div
@@ -2648,6 +2657,35 @@ impl<'a> Validator<'a> {
             );
             return HirType::Error;
         }
+        if matches!(name, "at" | "slice") {
+            let help = match found.first() {
+                Some(HirType::Map(..)) => Some("use `m.get(k)`"),
+                Some(HirType::Text) => Some("Text can't be indexed: use `split`, `startswith` or `replace`"),
+                _ => None,
+            };
+            if let Some(help) = help {
+                self.help(
+                    Stage::Types,
+                    "types-26",
+                    format!("`{name}` requires a list"),
+                    Some(help.to_owned()),
+                );
+                return HirType::Error;
+            }
+        }
+        if let Some(mode) = args.get(2).filter(|_| name == "round" && args.len() == 3) {
+            let valid = matches!(mode, Node::Literal { value, .. }
+                if matches!(value.decoded(), Some(velme_builtins::Value::Text(mode)) if velme_builtins::ROUND_MODES.contains(&mode.as_ref())));
+            if !valid {
+                self.help(
+                    Stage::Types,
+                    "types-26",
+                    "`round` needs a literal rounding mode".to_owned(),
+                    Some(format!("use one of: {}", velme_builtins::ROUND_MODES.join(", "))),
+                );
+                return HirType::Error;
+            }
+        }
         let Some(builtin) = Builtin::find(name).filter(|b| b.in_ir) else {
             let help = did_you_mean(name, CATALOG.iter().filter(|b| b.in_ir).map(|b| b.name));
             self.find_at(
@@ -2700,7 +2738,16 @@ impl<'a> Validator<'a> {
                 .collect();
             format!("`{name}` takes {} inputs, not {}", arities.join(" or "), found.len())
         };
-        self.find(Stage::Types, "types-26", rule);
+        let help = if name == "to_text" {
+            match found.first() {
+                Some(HirType::Optional(_)) => Some("`unwrap_or` it first".to_owned()),
+                Some(HirType::Boolean) => Some("`to_text` takes a Number or Text; pick the text with `if`".to_owned()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.help(Stage::Types, "types-26", rule, help);
         HirType::Error
     }
 }

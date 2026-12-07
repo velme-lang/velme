@@ -164,8 +164,18 @@ pub fn check(wasm: &Arc<Wasm>, generated: &Generated) -> Result<(), String> {
 
 /// A leaf goal made from `u`'s bytes; fewer bytes make a smaller one, and none a literal of a scalar.
 pub fn generate(u: &mut Unstructured<'_>) -> Generated {
+    generate_with_text_csv(u, true)
+}
+
+/// Generate only builtins supported by both backends until P6t3.
+pub fn generate_for_wasm(u: &mut Unstructured<'_>) -> Generated {
+    generate_with_text_csv(u, false)
+}
+
+fn generate_with_text_csv(u: &mut Unstructured<'_>, text_csv: bool) -> Generated {
     let mut g = Generator {
         u,
+        text_csv,
         records: Vec::new(),
         usable: Vec::new(),
         inputs: Vec::new(),
@@ -597,6 +607,7 @@ enum Move {
 
 struct Generator<'u, 'd> {
     u: &'u mut Unstructured<'d>,
+    text_csv: bool,
     /// Each record type's fields; `R<n>` refers only to records before it.
     records: Vec<Vec<(String, Ty)>>,
     /// The records the goal's signature reaches, which alone its body may use (R-IR-01).
@@ -962,6 +973,9 @@ impl Generator<'_, '_> {
 
     fn moves(&mut self, ty: &Ty) -> Vec<Move> {
         let mut moves = vec![Move::Leaf, Move::If, Move::Let];
+        if self.text_csv {
+            moves.push(Move::Builtin("at"));
+        }
         match ty {
             Ty::Number => moves.extend([
                 Move::Effect("now_ms"),
@@ -1006,14 +1020,28 @@ impl Generator<'_, '_> {
                 moves.extend([Lt, Le, Gt, Ge, And, Or].map(Move::Binary));
                 moves.extend([Eq, Ne].map(Move::Equal));
                 moves.extend([UnaryOperator::Not, UnaryOperator::IsEmpty].map(Move::Unary));
-                moves.extend(["is_empty", "contains"].map(Move::Builtin));
+                moves.extend(["is_empty", "contains", "starts_with", "ends_with"].map(Move::Builtin));
                 if collections {
                     moves.extend([Move::All, Move::Any]);
                 }
             }
-            Ty::Text => moves.extend(["concat", "to_text", "encode_json"].map(Move::Builtin)),
+            Ty::Text => moves.extend(
+                [
+                    "concat",
+                    "to_text",
+                    "encode_json",
+                    "trim",
+                    "lower",
+                    "upper",
+                    "replace",
+                    "join",
+                    "to_fixed",
+                ]
+                .map(Move::Builtin),
+            ),
             Ty::List(of) => {
                 moves.push(Move::List);
+                moves.push(Move::Builtin("slice"));
                 if collections {
                     moves.extend([Move::Map, Move::Filter, Move::Sort]);
                 }
@@ -1021,7 +1049,7 @@ impl Generator<'_, '_> {
                     moves.push(Move::Builtin("range"));
                 }
                 if **of == Ty::Text {
-                    moves.push(Move::Builtin("split"));
+                    moves.extend(["split", "split_csv"].map(Move::Builtin));
                 }
             }
             Ty::Record(_) => moves.push(Move::Record),
@@ -1031,9 +1059,29 @@ impl Generator<'_, '_> {
                     moves.push(Move::Find);
                 }
                 if **of == Ty::Number {
-                    moves.extend(["maximum", "minimum", "to_number"].map(Move::Builtin));
+                    moves.extend(["maximum", "minimum", "to_number", "parse_number"].map(Move::Builtin));
                 }
             }
+        }
+        if !self.text_csv {
+            moves.retain(|m| {
+                !matches!(
+                    m,
+                    Move::Builtin(
+                        "at" | "slice"
+                            | "trim"
+                            | "lower"
+                            | "upper"
+                            | "replace"
+                            | "starts_with"
+                            | "ends_with"
+                            | "join"
+                            | "split_csv"
+                            | "parse_number"
+                            | "to_fixed"
+                    )
+                )
+            });
         }
         moves
     }
@@ -1172,7 +1220,7 @@ impl Generator<'_, '_> {
                 Node::UnaryOp { op, arg: Box::new(arg) }
             }
             Move::Builtin(name) => {
-                let args = self.args(name);
+                let args = self.args(name, ty);
                 Node::Builtin {
                     name: name.to_owned(),
                     args,
@@ -1308,7 +1356,7 @@ impl Generator<'_, '_> {
     }
 
     /// Arguments for the value built-in `name`, in the types of one of its signatures (`language/14`).
-    fn args(&mut self, name: &str) -> Vec<Node> {
+    fn args(&mut self, name: &str, output: &Ty) -> Vec<Node> {
         let numbers = Ty::Number.list();
         match name {
             "length" => {
@@ -1321,9 +1369,23 @@ impl Generator<'_, '_> {
             }
             "sum" | "maximum" | "minimum" => vec![self.expr(&numbers)],
             "contains" => {
+                if self.text_csv && self.coin() {
+                    return vec![self.expr(&Ty::Text), self.expr(&Ty::Text)];
+                }
                 let element = self.local_ty();
                 vec![self.expr(&element.clone().list()), self.expr(&element)]
             }
+            "at" => vec![self.expr(&output.clone().list()), Self::whole(0)],
+            "slice" => vec![self.expr(output), Self::whole(-1), Self::whole(3)],
+            "trim" | "lower" | "upper" | "split_csv" | "parse_number" => vec![self.expr(&Ty::Text)],
+            "starts_with" | "ends_with" => vec![self.expr(&Ty::Text), self.expr(&Ty::Text)],
+            "replace" => vec![self.expr(&Ty::Text), self.expr(&Ty::Text), self.expr(&Ty::Text)],
+            "join" => vec![self.expr(&Ty::Text.list()), self.expr(&Ty::Text)],
+            "to_fixed" => vec![self.expr(&Ty::Number), Self::whole(2)],
+            "round" if self.text_csv && self.coin() => {
+                vec![self.expr(&Ty::Number), Self::whole(2), Self::text("half_even")]
+            }
+            "to_text" if self.text_csv && self.coin() => vec![self.expr(&Ty::Text)],
             "concat" => (0..2).map(|_| self.expr(&Ty::Text)).collect(),
             "encode_json" => {
                 let arg = self.local_ty();

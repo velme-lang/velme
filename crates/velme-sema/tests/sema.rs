@@ -1369,3 +1369,16 @@ fn ac_blt_35_overload_flags_keep_list_and_text_checks_callable() {
         "language: velme/0.3\n\ngoal G(xs: List<Number>, t: Text) -> Number:\n    plan: \"x\"\n    check:\n        - length(xs) >= 0\n        - length(t) >= 0\n        - contains(xs, 1) or not contains(xs, 1)\n",
     );
 }
+
+#[test]
+fn check_round_mode_must_be_a_valid_literal() {
+    let d = only(&check_item("x: Number", "Number", "round(x, 2, \"nearest\") == 1"));
+    assert_eq!(d.code, Code::TypeMismatch);
+    for mode in ["half_up", "half_even", "half_down", "up", "down", "ceiling", "floor"] {
+        program(&check_item(
+            "x: Number",
+            "Number",
+            &format!("round(x, 2, \"{mode}\") == 1"),
+        ));
+    }
+}

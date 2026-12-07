@@ -71,7 +71,8 @@ Text/CSV costs ([RFC 0004](../../../rfc/0004-text-and-csv.md), D-224–231) are 
 `b(t) = ⌈UTF-8 bytes of t/64⌉`, charged in full, never progressively: the input terms at entry before any work, the
 output terms after the output's size is counted and before it is written, so no partial result is ever allocated and
 Text `contains` pays its whole product even on an early match. The order per call is entry fuel (`VL0601`), size check
-(`VL0606`), output fuel (`VL0601`), memory charge (`VL0604`), write; `VL0602` (an empty `replace` pattern, a bad index,
+(`VL0606`: `max_list_size` for a List result; a Text result is bounded by memory alone, like `concat`, and
+`max_output_bytes` applies only to a goal's result), output fuel (`VL0601`), memory charge (`VL0604`), write; `VL0602` (an empty `replace` pattern, a bad index,
 bound, `places` or a result past the Number range) is raised before the size check. `at`, `starts_with`, `ends_with`,
 Text `contains`, `round` and `to_text(Text)` allocate nothing; IR `add` on Texts costs what `concat` costs. None pushes
 a scratch frame (R-RUN-39 unchanged).
@@ -616,5 +617,5 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-50 | With sufficient budget, `group_by` and `to_map` over a 10 000-item list build; a `map_lit` of 1 000 pairs is accepted and one of 1 001 pairs is rejected at validation (R-RUN-04, R-IR-36). |
 | AC-RUN-51 | Each map builder pushes its specified scratch frame; overflow is VL0610 after entry fuel and list operand, before element failures (R-RUN-39). |
 | AC-RUN-52 | Map builder failure ordering follows entry fuel, operand, push, elements, size, memory and remaining fuel (D-88). |
-| AC-RUN-53 | Each Text/CSV builtin charges its full formula in R-RUN-04's Text/CSV order: a budget one short of the entry terms is `VL0601` before any work; a result past `max_list_size` or `max_output_bytes` is `VL0606` before output fuel; one short of the output terms is `VL0601` before memory; a memory budget one short is `VL0604` (R-RUN-04, D-88). |
+| AC-RUN-53 | Each Text/CSV builtin charges its full formula in R-RUN-04's Text/CSV order: a budget one short of the entry terms is `VL0601` before any work; a List result past `max_list_size` is `VL0606` before output fuel (a Text result has no size check); one short of the output terms is `VL0601` before memory; a memory budget one short is `VL0604` (R-RUN-04, D-88). |
 | AC-RUN-54 | `VL0602` from `replace`, `at`, `slice`, `round` and `to_fixed` wins over the size, output-fuel and memory failures of the same call; entry fuel still comes first (R-RUN-04). |

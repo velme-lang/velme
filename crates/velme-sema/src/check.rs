@@ -1662,6 +1662,21 @@ impl<'f, 'a> Body<'f, 'a> {
             })
             .collect();
         let arg_types: Vec<Type> = args.iter().map(|a| a.ty.clone()).collect();
+        if let Some(mode) = args.get(2).filter(|_| builtin.name == "round" && args.len() == 3)
+            && !matches!(&mode.kind, ExprKind::Text { value } if velme_builtins::ROUND_MODES.contains(&value.as_str()))
+        {
+            self.diags.push(
+                Diagnostic::new(Code::TypeMismatch, mode.span, "`round` needs a literal rounding mode.")
+                    .with_help(format!("use one of: {}", velme_builtins::ROUND_MODES.join(", "))),
+            );
+            return (
+                ExprKind::Builtin {
+                    name: builtin.name,
+                    args,
+                },
+                Type::Error,
+            );
+        }
         for signature in &candidates {
             if let Some(ty) = signature_output(signature, &arg_types, self.file.types) {
                 return (

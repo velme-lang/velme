@@ -568,7 +568,24 @@ fn ac_sbx_06_every_node_kind_and_builtin_validates() {
         .filter(|b| b.function.is_some())
         // `header` takes an `HttpResponse`, a prelude record `EVERYTHING`'s signature doesn't reach (R-IR-01); it is
         // emitted in `r_sbx_08_the_json_and_text_nodes_are_emitted`.
-        .filter(|b| b.name != "header")
+        .filter(|b| {
+            !matches!(
+                b.name,
+                "header"
+                    | "trim"
+                    | "lower"
+                    | "upper"
+                    | "replace"
+                    | "starts_with"
+                    | "ends_with"
+                    | "join"
+                    | "split_csv"
+                    | "parse_number"
+                    | "at"
+                    | "slice"
+                    | "to_fixed"
+            )
+        })
         .map(|b| b.name)
         .collect();
     assert_eq!(called, catalog);
@@ -1065,4 +1082,30 @@ fn ac_blt_16_to_19_pow_backend_parity() {
     check_error("10", "29");
     check_error("2", "-9223372036854775808");
     check_error("2", "1000");
+}
+
+#[test]
+fn text_addition_is_declined_until_the_wasm_backend_supports_it() {
+    let source = "language: velme/0.3\ngoal Join(a: Text, b: Text) -> Text:\n    plan: \"Join texts.\"\n";
+    let program = program(source);
+    let document = format!(
+        r#"{{"effects":[],"ir_version":"{}","builtins_version":"{}","goal":"Join","types":{{}},"domains":{{}},"inputs":[["a",{{"t":"Text"}}],["b",{{"t":"Text"}}]],"output":{{"t":"Text"}},"body":{}}}"#,
+        velme_ir::IR_VERSION,
+        velme_builtins::BUILTINS_VERSION,
+        binary("add", &input("a"), &input("b"))
+    );
+    let ir = valid_ir(&program, &document);
+    assert_eq!(emit(&ir), Err(EmitError::Declined("Text addition")));
+}
+
+#[test]
+fn text_csv_goldens_are_declined_until_wasm_supports_them() {
+    let program = program(&read(&repo("tests/golden/ir/goals.velme")));
+    for name in [
+        "blt_37", "blt_38", "blt_39", "blt_40", "blt_41", "blt_42", "blt_43", "blt_44", "blt_45", "ir_34", "ir_35",
+        "ir_36", "ir_37", "run_53", "run_54",
+    ] {
+        let ir = valid_ir(&program, &read(&repo(&format!("tests/golden/ir/text_csv/{name}.json"))));
+        assert!(matches!(emit(&ir), Err(EmitError::Declined(_))), "{name}");
+    }
 }

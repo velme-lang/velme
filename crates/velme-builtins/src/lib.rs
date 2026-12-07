@@ -8,6 +8,7 @@ mod function;
 pub mod limits;
 pub mod memory;
 mod number;
+mod text;
 mod value;
 
 pub use function::{
@@ -137,6 +138,14 @@ impl Builtin {
     }
 }
 
+/// The accepted literal names for decimal rounding modes (R-BLT-29).
+pub const ROUND_MODES: &[&str] = &["half_up", "half_even", "half_down", "up", "down", "ceiling", "floor"];
+
+/// The fixed Unicode White_Space set used by Text operations (R-BLT-23).
+pub fn text_whitespace(ch: char) -> bool {
+    matches!(ch, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{0085}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}')
+}
+
 const NUMBER: Shape = Shape::Number;
 const TEXT: Shape = Shape::Text;
 const BOOLEAN: Shape = Shape::Boolean;
@@ -230,7 +239,11 @@ pub const CATALOG: &[Builtin] = &[
     value(
         "contains",
         Function::Contains,
-        &[sig(&[LIST_T, T], BOOLEAN), ir_sig(&[MAP_T_U, T], BOOLEAN)],
+        &[
+            sig(&[LIST_T, T], BOOLEAN),
+            sig(&[TEXT, TEXT], BOOLEAN),
+            ir_sig(&[MAP_T_U, T], BOOLEAN),
+        ],
     ),
     value(
         "get",
@@ -247,11 +260,39 @@ pub const CATALOG: &[Builtin] = &[
     value("abs", Function::Abs, &[sig(&[NUMBER], NUMBER)]),
     value("floor", Function::Floor, &[sig(&[NUMBER], NUMBER)]),
     value("ceil", Function::Ceil, &[sig(&[NUMBER], NUMBER)]),
-    value("round", Function::Round, &[sig(&[NUMBER], NUMBER)]),
+    value(
+        "round",
+        Function::Round,
+        &[
+            sig(&[NUMBER], NUMBER),
+            sig(&[NUMBER, NUMBER], NUMBER),
+            sig(&[NUMBER, NUMBER, TEXT], NUMBER),
+        ],
+    ),
     value("clamp", Function::Clamp, &[sig(&[NUMBER, NUMBER, NUMBER], NUMBER)]),
     value("pow", Function::Pow, &[sig(&[NUMBER, NUMBER], NUMBER)]),
     value("concat", Function::Concat, &[sig(&[TEXT, TEXT], TEXT)]),
-    value("to_text", Function::ToText, &[sig(&[NUMBER], TEXT)]),
+    value("to_text", Function::ToText, &[sig(&[NUMBER], TEXT), sig(&[TEXT], TEXT)]),
+    value("trim", Function::Trim, &[sig(&[TEXT], TEXT)]),
+    value("lower", Function::Lower, &[sig(&[TEXT], TEXT)]),
+    value("upper", Function::Upper, &[sig(&[TEXT], TEXT)]),
+    value("replace", Function::Replace, &[sig(&[TEXT, TEXT, TEXT], TEXT)]),
+    value("starts_with", Function::StartsWith, &[sig(&[TEXT, TEXT], BOOLEAN)]),
+    value("ends_with", Function::EndsWith, &[sig(&[TEXT, TEXT], BOOLEAN)]),
+    value("join", Function::Join, &[sig(&[LIST_TEXT, TEXT], TEXT)]),
+    value("split_csv", Function::SplitCsv, &[sig(&[TEXT], LIST_TEXT)]),
+    value(
+        "parse_number",
+        Function::ParseNumber,
+        &[sig(&[TEXT], Shape::Optional(&NUMBER))],
+    ),
+    value("at", Function::At, &[sig(&[LIST_T, NUMBER], T)]),
+    value(
+        "slice",
+        Function::Slice,
+        &[sig(&[LIST_T, NUMBER], LIST_T), sig(&[LIST_T, NUMBER, NUMBER], LIST_T)],
+    ),
+    value("to_fixed", Function::ToFixed, &[sig(&[NUMBER, NUMBER], TEXT)]),
     value("range", Function::Range, &[sig(&[NUMBER], LIST_NUMBER)]),
     value("random", Function::Random, &[sig(&[NUMBER, NUMBER], NUMBER)]),
     // An IR `decode` node (`compiler/21`), so its type argument is no value: the checker and the validator read it

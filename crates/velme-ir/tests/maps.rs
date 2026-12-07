@@ -89,6 +89,20 @@ fn check(name: &str, body: Value, expected: Option<Code>) {
 }
 
 #[test]
+fn ac_ir_36_at_and_slice_preserve_domain_identity() {
+    check(
+        "Maybe",
+        call("at", vec![input("ages"), number()]),
+        Some(Code::IRInvalid),
+    );
+    check(
+        "Scores",
+        call("slice", vec![input("ages"), number()]),
+        Some(Code::IRInvalid),
+    );
+}
+
+#[test]
 fn ac_ir_31_invalid_keys_and_recursive_json_encoding_are_stage_four_errors() {
     for key in [
         ty("Boolean"),

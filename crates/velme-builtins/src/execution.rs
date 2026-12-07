@@ -333,6 +333,11 @@ impl Failure {
                 span,
                 "This run went past a whole-run limit and was stopped.",
             ),
+            Error::Builtin(crate::Error::Arithmetic { op })
+                if op.starts_with("list index ") || op == "a list index must be a whole number" =>
+            {
+                Diagnostic::new(Code::ArithmeticError, span, op.clone())
+            }
             Error::Builtin(crate::Error::Arithmetic { op }) => Diagnostic::new(
                 Code::ArithmeticError,
                 span,

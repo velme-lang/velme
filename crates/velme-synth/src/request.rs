@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use velme_builtins::{BUILTINS_VERSION, CATALOG, Shape, limits as caps};
+use velme_builtins::{BUILTINS_VERSION, CATALOG, Function, Shape, limits as caps};
 use velme_check::{GoalChecks, lower_check};
 use velme_diagnostics::{Diagnostic, Span};
 use velme_ir::{
@@ -22,6 +22,9 @@ use crate::schema::{reply_schema, reply_schema_for};
 /// The version of the request document and of the external protocol (`compiler/22` §3.2). A change to either changes
 /// the `input_version` of `external` backends and so every synthesis key.
 pub const REQUEST_VERSION: &str = "0.2";
+
+// P6t2 turns this on (R-SYNTH-81).
+const TEXT_CSV_PROMPTED: bool = false;
 
 /// What is synthesized (`compiler/22` §2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -573,12 +576,34 @@ pub fn builtins() -> Vec<BuiltinSig> {
     CATALOG
         .iter()
         .filter(|b| b.in_ir)
-        .map(|b| BuiltinSig {
-            name: b.name.to_owned(),
-            signatures: b
+        .filter_map(|b| {
+            let signatures: Vec<String> = b
                 .signatures
                 .iter()
                 .filter(|s| s.in_ir)
+                .filter(|s| {
+                    TEXT_CSV_PROMPTED
+                        || match b.function {
+                            Some(
+                                Function::Trim
+                                | Function::Lower
+                                | Function::Upper
+                                | Function::Replace
+                                | Function::StartsWith
+                                | Function::EndsWith
+                                | Function::Join
+                                | Function::SplitCsv
+                                | Function::ParseNumber
+                                | Function::At
+                                | Function::Slice
+                                | Function::ToFixed,
+                            ) => false,
+                            Some(Function::Contains) => s.params != [Shape::Text, Shape::Text],
+                            Some(Function::Round) => s.params.len() == 1,
+                            Some(Function::ToText) => s.params == [Shape::Number],
+                            _ => true,
+                        }
+                })
                 .map(|s| {
                     let params: Vec<String> = s.params.iter().map(shape).collect();
                     let line = format!("({}) -> {}", params.join(", "), shape(&s.output));
@@ -591,7 +616,11 @@ pub fn builtins() -> Vec<BuiltinSig> {
                         line
                     }
                 })
-                .collect(),
+                .collect();
+            (!signatures.is_empty()).then(|| BuiltinSig {
+                name: b.name.to_owned(),
+                signatures,
+            })
         })
         .collect()
 }

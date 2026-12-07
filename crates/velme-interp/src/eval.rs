@@ -714,6 +714,39 @@ impl<'ir> Evaluator<'ir> {
 
     /// `function` on `args`: the catalog cost already counts the node's unit (D-52).
     fn call(&mut self, function: Function, args: &[Value]) -> Eval {
+        if let Some(entry) = function.text_entry_fuel(args) {
+            self.charge(entry.saturating_sub(1))?;
+            let fuel = self.left().saturating_add(entry);
+            let memory = self.memory_left();
+            let mut rejected = None;
+            let output =
+                function.call_text_order_before_write(args, fuel, memory, &mut |output_fuel, bytes| match self
+                    .charge(output_fuel)
+                    .and_then(|()| self.allocate(bytes))
+                {
+                    Ok(()) => true,
+                    Err(error) => {
+                        rejected = Some(error);
+                        false
+                    }
+                });
+            if let Some(error) = rejected {
+                return Err(error);
+            }
+            return match output {
+                Some(Ok(output)) => Ok(output.value),
+                Some(Err((error, spent))) => {
+                    self.charge(spent.saturating_sub(entry))?;
+                    if error == velme_builtins::Error::OutOfMemory {
+                        self.memory = self.max_memory.saturating_add(1);
+                        Err(self.out_of_memory())
+                    } else {
+                        Err(error.into())
+                    }
+                }
+                None => Err(velme_builtins::Error::Internal.into()),
+            };
+        }
         let output = function.call(args, self.left().saturating_add(1), self.memory_left());
         self.settle(output, 1)
     }
@@ -819,6 +852,9 @@ impl<'ir> Evaluator<'ir> {
             let output = equals(&left, &right, self.left());
             let equal = truth(self.settle(output, 0)?)?;
             return Ok(Value::Boolean(equal == (op == BinaryOperator::Eq)));
+        }
+        if op == BinaryOperator::Add && matches!((&left, &right), (Value::Text(_), Value::Text(_))) {
+            return self.call(Function::Concat, &[left, right]);
         }
         let (Value::Number(a), Value::Number(b)) = (left, right) else {
             return Err(internal());
