@@ -4,8 +4,10 @@
 
 use std::io::Read;
 
+use velme_builtins::{Date, Value};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::limits::MAX_DEPTH;
+use velme_ir::{display_value, encode_canonical, encode_value};
 use velme_runtime::{MAX_INPUT_BYTES, decode_inputs, read_input};
 use velme_sema::hir::Program;
 use velme_test_support::{goal_id, program};
@@ -14,6 +16,65 @@ const SOURCE: &str = "language: velme/0.3\n\ngoal Add(a: Number, b: Number) -> N
 
 fn add() -> Program {
     program(SOURCE)
+}
+
+#[test]
+fn date_input_round_trips_and_invalid_json_names_the_field() {
+    let program = program(
+        "language: velme/0.4\ntype Schedule:\n    due: Date\ngoal Read(schedule: Schedule) -> Date:\n    plan: \"Read.\"\n",
+    );
+    let goal = goal_id(&program, "Read");
+    for date in ["2026-02-28", "2024-02-29", "0001-01-01", "9999-12-31"] {
+        let json = format!(r#"{{"schedule":{{"due":"{date}"}}}}"#);
+        let inputs = decode_inputs(&program, goal, Some(&json), &[]).expect("valid date input");
+        assert_eq!(
+            encode_value(&inputs[0]).expect("date JSON"),
+            format!(r#"{{"due":"{date}"}}"#)
+        );
+        let Value::Record(record) = &inputs[0] else {
+            panic!("expected a record");
+        };
+        let due = record.get("due").expect("due");
+        assert_eq!(*due, Value::Date(Date::parse(date).expect("date")));
+        assert_eq!(
+            encode_canonical(due, 12).expect("canonical date").text,
+            format!(r#""{date}""#)
+        );
+        assert_eq!(display_value(due), format!(r#""{date}""#));
+    }
+    for bad in [
+        r#""2026-2-3""#,
+        r#""2026-02-30""#,
+        r#""2025-02-29""#,
+        r#""2026-02-03T00:00:00Z""#,
+        r#""0000-12-31""#,
+        r#""10000-01-01""#,
+        r#"" 2026-02-03""#,
+        r#""２０２６-02-03""#,
+        "20260203",
+    ] {
+        let json = format!(r#"{{"schedule":{{"due":{bad}}}}}"#);
+        let diags = decode_inputs(&program, goal, Some(&json), &[]).expect_err("invalid date input");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code, Code::InvalidInput);
+        assert!(diags[0].notes.iter().any(|note| note.contains("/due")), "{diags:#?}");
+    }
+}
+
+#[test]
+fn invalid_nested_date_input_names_leaf_type_and_calendar_reason() {
+    let program = program(
+        "language: velme/0.4\ntype Schedule:\n    due: Date\ngoal Read(schedule: Schedule) -> Date:\n    plan: \"Read.\"\n",
+    );
+    let args = [("schedule".to_owned(), r#"{"due":"2026-02-30"}"#.to_owned())];
+    let diags = decode_inputs(&program, goal_id(&program, "Read"), None, &args).expect_err("invalid date input");
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0].code, Code::InvalidInput);
+    assert_eq!(
+        diags[0].message,
+        "Input `schedule` should be Date, but got text that isn't a Date (February 2026 has 28 days)."
+    );
+    assert_eq!(diags[0].notes, ["at `/due`"]);
 }
 
 fn decode(input: Option<&str>, args: &[(&str, &str)]) -> Vec<Diagnostic> {

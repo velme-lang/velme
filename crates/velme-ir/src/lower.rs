@@ -169,7 +169,7 @@ pub fn ir_type(program: &Program, ty: &HirType) -> Option<Type> {
         HirType::Domain(id, _) => Type::Domain {
             name: program.domain(*id)?.name.clone(),
         },
-        HirType::Error => return None,
+        HirType::Date | HirType::Error => return None,
     })
 }
 
@@ -305,10 +305,11 @@ impl Args<'_> {
                 ty: Type::Number {},
                 value: serde_json::from_str::<serde_json::Value>(&number(text)?).ok()?.into(),
             },
-            ExprKind::Text { value } => Node::Literal {
+            ExprKind::Text { value } if e.ty != HirType::Date => Node::Literal {
                 ty: Type::Text {},
                 value: serde_json::Value::from(value.clone()).into(),
             },
+            ExprKind::Text { .. } => return None,
             ExprKind::Bool { value } => Node::Literal {
                 ty: Type::Boolean {},
                 value: serde_json::Value::from(*value).into(),
@@ -400,6 +401,6 @@ pub fn placeholder(program: &Program, ty: &HirType) -> Option<serde_json::Value>
                 .collect::<Option<_>>()?,
         ),
         HirType::Domain(_, base) => return placeholder(program, base),
-        HirType::Error => return None,
+        HirType::Date | HirType::Error => return None,
     })
 }

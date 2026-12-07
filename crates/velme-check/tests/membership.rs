@@ -490,6 +490,35 @@ goal Swap(p: Pair) -> Pair:
     );
 }
 
+#[test]
+fn eager_domain_validation_keeps_constructor_and_transitive_decode_types() {
+    let text = r#"language: velme/0.4
+
+type Rank = Text one of "high"
+type Inner:
+    rank: Rank
+type Criterion:
+    detail: Inner
+type Accepted = Text where Inner(rank: "high").rank == "high" and decode_json(value, Criterion) is not empty
+type Schedule:
+    due: Date
+
+goal Keep(n: Accepted) -> Accepted:
+    plan: "Keep it."
+"#;
+    let program = program(text);
+    assert_eq!(check_literals(&program, text), Vec::new());
+    let membership = Membership::new(&program, text).expect("membership");
+    let result = |rank_json| {
+        let value = Value::text(&format!(r#"{{"detail":{{"rank":{rank_json}}}}}"#));
+        membership
+            .output(goal(&program, "Keep"), &value, Budget::new(Limits::SYSTEM))
+            .0
+    };
+    assert!(result(r#""high""#).is_ok());
+    assert!(matches!(result("123"), Err(Refused::Outside(_))));
+}
+
 /// Gate F1: whatever sema accepts lowers. For every accepted golden and example, every goal's checks and every
 /// domain's condition lower and validate, so `velme check`\'s "valid" can\'t precede a VL0607 in `velme build`.
 #[allow(clippy::disallowed_methods)] // test-only fixture reads, as in tests/lower.rs

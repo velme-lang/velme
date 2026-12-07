@@ -8,9 +8,9 @@ input_file: tests/golden/diagnostics/vl0106.velme
     {
       "code": "VL0106",
       "file": "vl0106.velme",
-      "help": "Change the header to `language: velme/0.3` and rebuild the lock.",
+      "help": "Change the header to `language: velme/0.4` and rebuild the lock.",
       "labels": [],
-      "message": "This file is written for `velme/0.1`, but this Velme understands `velme/0.3`.",
+      "message": "This file is written for `velme/0.1`, but this Velme understands `velme/0.3` and `velme/0.4`.",
       "notes": [],
       "severity": "error",
       "span": {

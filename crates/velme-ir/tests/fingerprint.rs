@@ -44,6 +44,24 @@ fn key(program: &Program, goal: &str) -> Fingerprint {
     contract_key(program, goal_id(program, goal)).expect("contract key")
 }
 
+#[test]
+fn ac_syn_27_contract_key_includes_the_language_version() {
+    let source = "goal Read(day: Number) -> Number:\n    plan: \"Read.\"\n";
+    let headerless = program(source);
+    let v03 = program(&format!("language: velme/0.3\n{source}"));
+    let v04 = program(&format!("language: velme/0.4\n{source}"));
+    assert_eq!(
+        (
+            &*headerless.language_version,
+            &*v03.language_version,
+            &*v04.language_version
+        ),
+        ("0.3", "0.3", "0.4")
+    );
+    assert_eq!(key(&headerless, "Read"), key(&v03, "Read"));
+    assert_ne!(key(&v03, "Read"), key(&v04, "Read"));
+}
+
 const SUMMARY: &str = r#"language: velme/0.3
 
 type Badge:

@@ -34,6 +34,7 @@ impl Serialize for OrderedValue<'_> {
                 number.serialize(serializer)
             }
             Value::Text(text) => serializer.serialize_str(text),
+            Value::Date(date) => serializer.collect_str(date),
             Value::Boolean(b) => serializer.serialize_bool(*b),
             Value::Nothing => serializer.serialize_none(),
             Value::Map(_) | Value::Entry(_) => Err(S::Error::custom("body-only map values have no JSON mapping")),
@@ -588,6 +589,17 @@ mod tests {
     use crate::sched::{CallRun, GoalRun, Timing};
     use serde_json::json;
     use velme_builtins::Value;
+
+    #[test]
+    fn dates_use_the_same_json_in_a_trace() {
+        let date = Value::Date(velme_builtins::Date::parse("0001-01-01").expect("date"));
+        assert_eq!(
+            serde_json::to_string(&super::OrderedValue(&date)).expect("trace JSON"),
+            velme_ir::encode_canonical(&date, usize::MAX)
+                .expect("canonical JSON")
+                .text,
+        );
+    }
     use velme_sema::hir::GoalKind;
 
     #[test]

@@ -19,7 +19,7 @@ use velme_diagnostics::Diagnostic;
 use velme_sema::hir::{self, DomainId, DomainRule, Expr, ExprKind, GoalId, Program, Type as HirType, TypeId};
 
 use crate::lower::{Tables, domain_entry, ir_type, number};
-use crate::node::RecordType;
+use crate::node::{Node, RecordType, Type};
 use crate::{CanonicalError, IR_VERSION, to_canonical_string};
 
 /// How a fingerprint is written: `b3:` then 64 lowercase hex digits (`runtime/32` §2).
@@ -241,7 +241,16 @@ pub fn declaration_document(program: &Program, id: DomainId) -> Option<Json> {
 /// A type in a signature: exactly the IR's own serialization, a domain written `{"t": "Domain", "name": …}`
 /// (R-ART-26), so domain-free signatures keep their D1 bytes (R-ART-27).
 fn sig_type(program: &Program, ty: &HirType) -> Option<Json> {
-    serde_json::to_value(ir_type(program, ty)?).ok()
+    if let Some(ty) = ir_type(program, ty) {
+        return serde_json::to_value(ty).ok();
+    }
+    // A source signature can contain Date before it is lowered to an IR signature (R-ART-26).
+    Some(match ty {
+        HirType::Date => json!({"t": "Date"}),
+        HirType::Optional(inner) => json!({"t": "Optional", "of": sig_type(program, inner)?}),
+        HirType::List(inner) => json!({"t": "List", "of": sig_type(program, inner)?}),
+        _ => return None,
+    })
 }
 
 /// `[[name, type], …]` of `fields`.
@@ -322,10 +331,7 @@ pub fn declarations<'p>(
     for ty in roots {
         reach.ty(program, ty)?;
     }
-    Some(Declarations {
-        records: reach.records,
-        domains: reach.domains,
-    })
+    Some(reach.into_declarations())
 }
 
 /// The declarations a signature, a declaration or an IR goal reaches (R-ART-26, R-IR-01): records through fields, and
@@ -343,6 +349,13 @@ impl Reach {
             reachability,
             records: BTreeSet::new(),
             domains: BTreeSet::new(),
+        }
+    }
+
+    fn into_declarations(self) -> Declarations {
+        Declarations {
+            records: self.records,
+            domains: self.domains,
         }
     }
 
@@ -407,6 +420,28 @@ impl Reach {
         Some(())
     }
 
+    fn named_record(&mut self, program: &Program, name: &str) -> Option<()> {
+        let id = program.types.iter().position(|record| record.name == name)?;
+        self.record(program, TypeId(id))
+    }
+
+    fn decode_type(&mut self, program: &Program, ty: &Type) -> Option<()> {
+        match ty {
+            Type::Record { name } => self.named_record(program, name)?,
+            Type::Domain { name } => {
+                let id = program.domains.iter().position(|domain| domain.name == *name)?;
+                self.domain(program, DomainId(id))?;
+            }
+            Type::Optional { of } | Type::List { of } => self.decode_type(program, of)?,
+            Type::Map { key, value } | Type::Entry { key, value } => {
+                self.decode_type(program, key)?;
+                self.decode_type(program, value)?;
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
     /// The `types` member: each plain record as `{"fields": …}`, by name.
     fn types(&self, program: &Program) -> Option<BTreeMap<String, Json>> {
         self.records
@@ -467,6 +502,23 @@ fn children(e: &Expr) -> Vec<&Expr> {
 /// (`compiler/21` R-IR-01, R-IR-24).
 pub(crate) fn tables<'p>(program: &'p Program, roots: impl IntoIterator<Item = &'p HirType>) -> Option<Tables> {
     let reached = declarations(program, roots, Reachability::Ir)?;
+    declaration_tables(program, reached)
+}
+
+/// Tables for an expression in the source domain pass. Its constructors and decoders need declarations at runtime.
+pub(crate) fn expression_tables(program: &Program, node: &Node) -> Option<Tables> {
+    let mut reach = Reach::new(Reachability::Ir);
+    for node in node.preorder() {
+        match node {
+            Node::Record { ty, .. } => reach.named_record(program, ty)?,
+            Node::Decode { ty, .. } => reach.decode_type(program, ty)?,
+            _ => {}
+        }
+    }
+    declaration_tables(program, reach.into_declarations())
+}
+
+fn declaration_tables(program: &Program, reached: Declarations) -> Option<Tables> {
     let types = reached
         .records
         .iter()
@@ -659,12 +711,13 @@ impl<'p> Contract<'p> {
         })
     }
 
-    /// The name of field `index` of the record type `ty` holds.
+    /// The name of field `index` of the record or Date that `ty` holds.
     fn field_name(&self, ty: &HirType, index: usize) -> Option<&'p str> {
-        let HirType::Record(id) = strip_optional(ty).widened() else {
-            return None;
-        };
-        Some(self.program.record(*id)?.fields.get(index)?.name.as_str())
+        match strip_optional(ty).widened() {
+            HirType::Date => hir::DATE_FIELDS.get(index).copied(),
+            HirType::Record(id) => Some(self.program.record(*id)?.fields.get(index)?.name.as_str()),
+            _ => None,
+        }
     }
 }
 
@@ -774,5 +827,37 @@ goal Each(ns: List<Number>?) -> List<Number>?:
             "{text}"
         );
         assert!(!text.contains("unwrap_or") && !text.contains("\"c\""), "{text}");
+    }
+
+    #[test]
+    fn dates_keep_a_text_literal_in_the_contract_document() {
+        let source = r#"language: velme/0.4
+goal Later(due: Date) -> List<Date?>:
+    plan: "Read the date."
+    check:
+        - due.year >= 2026
+        - due >= "2026-01-01"
+    examples:
+        - Later("2026-01-01") == ["2026-01-02", nothing]
+"#;
+        let (program, diags) = analyze(&SourceFile::new("test.velme", source));
+        let program = program.unwrap_or_else(|| panic!("{diags:#?}"));
+        let doc = Contract {
+            program: &program,
+            goal: program.goals.first(),
+        }
+        .document()
+        .expect("a Date contract document");
+        let text = doc.to_string();
+        assert_eq!(
+            doc["examples"][0]["args"][0],
+            json!({"kind":"text", "value":"2026-01-01"})
+        );
+        assert!(text.contains(r#""field":"year""#), "{text}");
+        let sig = signature_document(&program, GoalId(0)).expect("a Date signature document");
+        assert_eq!(
+            sig["output"],
+            json!({"t":"List", "of":{"t":"Optional", "of":{"t":"Date"}}})
+        );
     }
 }

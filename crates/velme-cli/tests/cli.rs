@@ -431,6 +431,7 @@ fn ac_run_45_golden_traces_have_no_truncation_or_stop() {
         match ty {
             Type::Number => serde_json::json!(1),
             Type::Text => serde_json::json!("Lina"),
+            Type::Date => serde_json::json!("2024-02-29"),
             Type::Boolean => serde_json::json!(true),
             Type::Nothing | Type::Optional(_) => Value::Null,
             Type::List(_) => serde_json::json!([]),
@@ -1154,67 +1155,68 @@ fn ac_blt_10_an_artifact_built_on_an_older_compatibility_unit_is_stale() {
     assert_eq!(tree(&dir), before, "nothing is written");
 }
 
-/// AC-CLI-30: `velme.toml` with `project.language = "velme/0.1"` yields `VL0902`, exit 64, with help to change the
-/// setting and rebuild the lock. Newer unsupported config versions and source headers receive no downgrade help;
-/// old headers use `VL0106` (R-CLI-29, R-SYN-15).
+/// AC-CLI-30: `project.language` accepts 0.3 and 0.4; old settings get VL0902 with help to migrate to 0.4 (R-CLI-29).
 #[test]
 fn ac_cli_30_project_language_validation() {
-    let dir = copy("add", "ac_cli_30");
-    // 0.1 gets VL0902, exit 64, with migration help
-    write_project_config(&dir, "[project]\nlanguage = \"velme/0.1\"\n");
-    let run = velme(&dir, &["check", ADD]);
-    assert_eq!(run.code, 64, "{}", run.stderr);
-    assert!(run.stderr.contains("[VL0902]"), "{}", run.stderr);
-    assert!(
-        run.stderr
-            .contains("Change `project.language` to `velme/0.3` and rebuild the lock."),
-        "{}",
-        run.stderr
-    );
+    project_language_and_header_migration("ac_cli_30");
+}
 
-    // 0.2 gets VL0902, exit 64, with migration help
-    write_project_config(&dir, "[project]\nlanguage = \"velme/0.2\"\n");
-    let run = velme(&dir, &["check", ADD]);
-    assert_eq!(run.code, 64, "{}", run.stderr);
-    assert!(run.stderr.contains("[VL0902]"), "{}", run.stderr);
-    assert!(
-        run.stderr
-            .contains("Change `project.language` to `velme/0.3` and rebuild the lock."),
-        "{}",
-        run.stderr
-    );
+/// AC-ERR-06: old source headers get VL0106 with help to migrate to 0.4; newer unsupported versions have no
+/// downgrade help (R-SYN-15). Shares its cases with AC-CLI-30, since ac-audit reads one AC id per test.
+#[test]
+fn ac_err_06_legacy_headers_get_migration_help() {
+    project_language_and_header_migration("ac_err_06");
+}
 
-    // Newer unsupported version gets VL0902, exit 64, with no downgrade help
-    write_project_config(&dir, "[project]\nlanguage = \"velme/0.4\"\n");
-    let run = velme(&dir, &["check", ADD]);
-    assert_eq!(run.code, 64, "{}", run.stderr);
-    assert!(run.stderr.contains("[VL0902]"), "{}", run.stderr);
-    assert!(
-        !run.stderr.contains("rebuild the lock"),
-        "no downgrade help: {}",
-        run.stderr
-    );
+/// Old config settings and source headers get distinct codes and help to migrate to 0.4; newer unsupported
+/// versions have no downgrade help (R-CLI-29, R-SYN-15).
+fn project_language_and_header_migration(test: &str) {
+    let dir = copy("add", test);
+    for version in ["0.1", "0.2", "0.5"] {
+        write_project_config(&dir, &format!("[project]\nlanguage = \"velme/{version}\"\n"));
+        let run = velme(&dir, &["check", ADD, "--json"]);
+        assert_eq!(run.code, 64, "{}", run.stderr);
+        let envelope = parsed(&run);
+        assert_eq!(codes(&envelope), ["VL0902"]);
+        assert_eq!(
+            envelope["diagnostics"][0]["help"].as_str(),
+            (version != "0.5").then_some("Change `project.language` to `velme/0.4` and rebuild the lock.")
+        );
 
-    // Current version 0.3 succeeds
-    write_project_config(&dir, "[project]\nlanguage = \"velme/0.3\"\n");
-    let run = velme(&dir, &["check", ADD]);
+        write_project_config(&dir, "[project]\nlanguage = \"velme/0.4\"\n");
+        fs::write(dir.join("header.velme"), format!("language: velme/{version}\n")).expect("source");
+        let run = velme(&dir, &["check", "header.velme", "--json"]);
+        let envelope = parsed(&run);
+        assert_eq!(codes(&envelope), ["VL0106"]);
+        assert_eq!(
+            envelope["diagnostics"][0]["help"].as_str(),
+            (version != "0.5").then_some("Change the header to `language: velme/0.4` and rebuild the lock.")
+        );
+    }
+
+    // Both settings accept the original 0.3 source and its unchanged lock.
+    for version in ["0.3", "0.4"] {
+        write_project_config(&dir, &format!("[project]\nlanguage = \"velme/{version}\"\n"));
+        let run = velme(&dir, &["check", ADD, "--locked"]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+    }
+    let source = fs::read_to_string(dir.join(ADD)).expect("source");
+    let headerless = source.strip_prefix("language: velme/0.3\n").expect("0.3 header");
+    fs::write(dir.join(ADD), headerless).expect("headerless source");
+    let run = velme(&dir, &["check", ADD, "--locked"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
 }
 
-/// AC-ERR-06: Config `project.language` uses `VL0902` and the same migration wording for the setting (R-SYN-15, R-CLI-29).
 #[test]
-fn ac_err_06_config_migration_help() {
-    let dir = copy("add", "ac_err_06");
-    write_project_config(&dir, "[project]\nlanguage = \"velme/0.2\"\n");
-    let run = velme(&dir, &["check", ADD, "--json"]);
-    assert_eq!(run.code, 64, "{}", run.stderr);
-    let envelope = parsed(&run);
-    assert_eq!(codes(&envelope), ["VL0902"]);
-    let diag = &envelope["diagnostics"][0];
-    assert_eq!(
-        diag["help"].as_str(),
-        Some("Change `project.language` to `velme/0.3` and rebuild the lock.")
-    );
+fn eager_domain_validation_ignores_an_unrelated_date_record() {
+    let dir = copy("add", "eager_domain_validation");
+    fs::write(
+        dir.join("schedule.velme"),
+        "language: velme/0.4\ntype Positive = Number where value > 0\ntype Schedule:\n    due: Date\n",
+    )
+    .expect("source");
+    let run = velme(&dir, &["check", "schedule.velme"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
 }
 
 /// AC-REL-06: The `0.3.x` release reports source language `0.3` and current IR/builtins versions, publishes the `language/spec/0.3/` mirror,

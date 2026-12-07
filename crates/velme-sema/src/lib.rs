@@ -11,9 +11,9 @@ mod resolve;
 pub use check::reissued;
 pub use domain::{not_a_member, not_a_member_text, number};
 use velme_diagnostics::Diagnostic;
-pub use velme_syntax::LANGUAGE_VERSION;
 /// The input of [`analyze`], so its callers need not depend on `velme-syntax`.
 pub use velme_syntax::SourceFile;
+pub use velme_syntax::{LANGUAGE_VERSION, LanguageVersion};
 
 /// Parses and checks a whole file (`compiler/20` §6): phases 1–6, never touching the network, the store or the clock
 /// (R-CMP-05). The program is returned only when there is no error; warnings don't count (D-69). Diagnostics are
@@ -45,16 +45,14 @@ pub fn analyze_parsed(
         max_goal_calls: defaults.max_goal_calls.min(system.max_goal_calls),
         max_call_depth: defaults.max_call_depth.min(system.max_call_depth),
     };
-    let (types, mut goals, scope) = resolve::resolve(ast, &file.text, &mut diags);
+    let version = LanguageVersion::of(ast);
+    let (types, mut goals, scope) = resolve::resolve(ast, version.features(), &file.text, &mut diags);
     let domains = check::check_domains(&types, &scope, &file.text, &mut diags);
     check::check_bodies(&types, &domains, &mut goals, &scope, &file.text, defaults, &mut diags);
     graph::check_graph(&goals, &scope.goals, &mut diags);
     velme_diagnostics::sort(&mut diags);
     let program = hir::Program {
-        language_version: ast
-            .header
-            .as_ref()
-            .map_or_else(|| LANGUAGE_VERSION.to_owned(), |h| h.version.text.clone()),
+        language_version: version.as_str().to_owned(),
         types,
         domains,
         goals,

@@ -2,6 +2,7 @@
 //! Rust implementations over the value model (`Number`, D-36), and the budget caps every layer checks against (D-77).
 #![forbid(unsafe_code)]
 
+mod date;
 pub mod effect;
 pub mod execution;
 mod function;
@@ -11,6 +12,7 @@ mod number;
 mod text;
 mod value;
 
+pub use date::{Date, DateError};
 pub use function::{
     Error, Function, Output, TEXT_BLOCK_BYTES, equals, map_key_weight, map_levels, range_length, sort_by_fuel,
     sort_order,

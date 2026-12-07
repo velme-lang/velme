@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use velme_diagnostics::render::LineIndex;
 use velme_diagnostics::{Code, Diagnostic, Span, did_you_mean};
-use velme_syntax::BuiltinType;
 use velme_syntax::ast::{self, BaseType, Decl, TypeExpr};
+use velme_syntax::{BuiltinType, Features, LanguageVersion};
 
 use crate::graph::shortest_cycle;
 use crate::hir::{Budget, DomainId, FieldDef, Goal, GoalId, GoalKind, Param, RecordType, Type, TypeId};
@@ -50,6 +50,7 @@ pub(crate) enum Rule<'a> {
 
 /// The file's declarations after resolving, for the later phases.
 pub(crate) struct Scope<'a> {
+    pub features: Features,
     /// Type and goal names (R-TYP-19); a name declared twice keeps its first declaration.
     pub names: BTreeMap<&'a str, Declared>,
     /// Each domain, by [`DomainId`].
@@ -67,6 +68,10 @@ pub(crate) struct Scope<'a> {
 }
 
 impl Scope<'_> {
+    pub fn builtin_type(&self, name: &str) -> Option<BuiltinType> {
+        BuiltinType::from_name(name).filter(|ty| *ty != BuiltinType::Date || self.features.dates)
+    }
+
     /// Whether `name` belongs to a declaration that already has an error.
     pub fn is_failed(&self, name: &str) -> bool {
         self.failed.contains(name)
@@ -80,11 +85,13 @@ impl Scope<'_> {
 /// naming warning, whose suggested name doesn't collide (R-SYN-06).
 pub(crate) fn resolve<'a>(
     program: &'a ast::Program,
+    features: Features,
     text: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> (Vec<RecordType>, Vec<Goal>, Scope<'a>) {
     let lines = LineIndex::new(text);
     let mut scope = Scope {
+        features,
         names: BTreeMap::new(),
         domains: Vec::new(),
         failed: program
@@ -115,12 +122,17 @@ pub(crate) fn resolve<'a>(
             unnamed.push(decl);
             continue;
         }
-        if let Some(builtin) = BuiltinType::from_name(&name.name) {
+        let reserved = if scope.features.reserve_map_and_date && name.name == "Map" {
+            Some("Map")
+        } else {
+            scope.builtin_type(&name.name).map(BuiltinType::as_str)
+        };
+        if let Some(reserved) = reserved {
             diags.push(
                 Diagnostic::new(
                     Code::DuplicateDeclaration,
                     name.span,
-                    format!("`{}` is already the name of a built-in type.", builtin.as_str()),
+                    format!("`{reserved}` is already the name of a built-in type."),
                 )
                 .with_help("choose a different name"),
             );
@@ -275,9 +287,13 @@ fn domain_source<'a>(decl: &'a Decl, scope: &Scope<'a>, diags: &mut Vec<Diagnost
     let ty = match &base.base {
         _ if base.optional => Err(invalid("its base can't be optional".to_owned(), plain)),
         BaseType::List { .. } => Err(invalid("its base can't be a list".to_owned(), plain)),
-        BaseType::Named { name: base_name } => match BuiltinType::from_name(&base_name.name) {
+        BaseType::Named { name: base_name } => match scope.builtin_type(&base_name.name) {
             Some(BuiltinType::Number) => Ok(Type::Number),
             Some(BuiltinType::Text) => Ok(Type::Text),
+            Some(BuiltinType::Date) => Err(invalid(
+                "its base can't be `Date`".to_owned(),
+                "Date domains aren't in Velme yet",
+            )),
             Some(other) => Err(invalid(
                 format!("its base can't be `{}`", other.as_str()),
                 "a domain's base is `Number` or `Text`, or it is a record with its own fields",
@@ -434,9 +450,10 @@ pub(crate) fn resolve_type(expr: &TypeExpr, scope: &Scope<'_>, diags: &mut Vec<D
 }
 
 fn named_type(name: &ast::Ident, scope: &Scope<'_>, diags: &mut Vec<Diagnostic>) -> Type {
-    match BuiltinType::from_name(&name.name) {
+    match scope.builtin_type(&name.name) {
         Some(BuiltinType::Number) => return Type::Number,
         Some(BuiltinType::Text) => return Type::Text,
+        Some(BuiltinType::Date) => return Type::Date,
         Some(BuiltinType::Boolean) => return Type::Boolean,
         Some(BuiltinType::Nothing) => return Type::Nothing,
         Some(BuiltinType::List) => {
@@ -469,6 +486,7 @@ fn named_type(name: &ast::Ident, scope: &Scope<'_>, diags: &mut Vec<Diagnostic>)
         None => {
             let types = BuiltinType::ALL
                 .iter()
+                .filter(|ty| **ty != BuiltinType::Date || scope.features.dates)
                 .map(|t| t.as_str())
                 .chain(scope.names.iter().filter_map(|(n, d)| match d {
                     Declared::Type(_) | Declared::Domain(..) => Some(*n),
@@ -479,8 +497,12 @@ fn named_type(name: &ast::Ident, scope: &Scope<'_>, diags: &mut Vec<Diagnostic>)
                 name.span,
                 format!("I don't know a type called `{}`.", name.name),
             );
-            let help = did_you_mean(&name.name, types)
-                .unwrap_or_else(|| "declare it with `type`, or use `Number`, `Text` or `Boolean`".to_owned());
+            let help = if name.name == "Date" {
+                LanguageVersion::dates_help()
+            } else {
+                did_you_mean(&name.name, types)
+                    .unwrap_or_else(|| "declare it with `type`, or use `Number`, `Text` or `Boolean`".to_owned())
+            };
             diags.push(diag.with_help(help));
             Type::Error
         }
@@ -496,7 +518,7 @@ fn mentioned_records(ty: &Type, out: &mut Vec<TypeId>) {
             mentioned_records(key, out);
             mentioned_records(value, out);
         }
-        Type::Number | Type::Text | Type::Boolean | Type::Nothing | Type::Error => {}
+        Type::Number | Type::Text | Type::Date | Type::Boolean | Type::Nothing | Type::Error => {}
     }
 }
 

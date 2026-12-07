@@ -48,6 +48,32 @@ fn request(goal: &str) -> SynthRequest {
     build_request(&program, goal_id(&program, goal), SOURCE).expect("a request")
 }
 
+/// P6d1a: pin the 0.3 contract, the IR JSON request (which carries no notation or recipe id),
+/// and every generated input in order.
+#[test]
+fn velme_03_stability() {
+    let program = program(SOURCE);
+    let goal = goal_id(&program, "FindBadge");
+    let key = velme_ir::contract_key(&program, goal).expect("contract key");
+    let request = build_request(&program, goal, SOURCE).expect("request");
+    let request = serde_json::to_vec(&request).expect("request bytes");
+    let generated = velme_synth::test_inputs(&program, goal, SOURCE, key, &[]).expect("generated inputs");
+    let inputs: Vec<_> = generated.inputs.iter().map(|input| &input.json).collect();
+    let inputs = serde_json::to_vec(&inputs).expect("input bytes");
+    assert_eq!(
+        [
+            key.to_string(),
+            blake3::hash(&request).to_hex().to_string(),
+            blake3::hash(&inputs).to_hex().to_string(),
+        ],
+        [
+            "b3:1313faaff8237c34eb9122c7e84f9ef2ae7cec2e34009e2d1f86c5821272f4ec",
+            "45213a1cc22801da35a85dbd19555a57a7950ee63cbec87cb8cb8e1cad4db8de",
+            "f6ff9a7fde243c6622dd7fd7b4a0722a3ecaeb29e6aefb31a576915b20d1c362",
+        ],
+    );
+}
+
 /// The request, with the reply schema (checked on its own) left out of the snapshot.
 fn shown(request: &SynthRequest) -> Value {
     let mut shown = serde_json::to_value(request).expect("serializes");

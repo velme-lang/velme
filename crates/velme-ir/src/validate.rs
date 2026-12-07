@@ -16,7 +16,7 @@ use velme_sema::hir::{
     signature_output,
 };
 
-use crate::fingerprint::{Declarations, Reachability, declarations};
+use crate::fingerprint::{Declarations, Reachability, declarations, expression_tables};
 use crate::json::pointer;
 use crate::limits::{
     MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_FN_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_MAP_PAIRS, MAX_NODES,
@@ -210,6 +210,23 @@ impl<'p> CheckScope<'p> {
         })
     }
 
+    /// Validates the single lowered literal the domain pass will evaluate, with its own declaration tables.
+    pub fn validate_literal(
+        program: &'p Program,
+        goal: &'p hir::Goal,
+        node: Node,
+        expected: &HirType,
+    ) -> Result<TrustedExpr, Vec<Diagnostic>> {
+        let (types, domains) = expression_tables(program, &node).ok_or_else(|| vec![Diagnostic::internal_error()])?;
+        CheckScope {
+            program,
+            goal,
+            types: Arc::new(types),
+            domains: Arc::new(domains),
+        }
+        .validate(node, expected)
+    }
+
     /// `node`, an expression lowered from the goal's checks or examples, validated at stages 2–5 (`compiler/21` §6)
     /// in this scope, with a type assignable to `expected`: no `call` node, reused name or `effect` node either. A finding is a
     /// lowering bug: the source was checked.
@@ -302,7 +319,6 @@ pub fn validate_condition(
 ) -> Result<TrustedExpr, Vec<Diagnostic>> {
     let internal = || vec![Diagnostic::internal_error()];
     let declared = program.domain(domain).ok_or_else(internal)?;
-    let types = check_types(program).ok_or_else(internal)?;
     // The goal a condition is walked as: no inputs, no calls, and the declaration's place for any finding.
     let target = hir::Goal::condition_holder(&declared.name, HirType::Boolean, declared.span);
     let holder = Goal {
@@ -341,10 +357,11 @@ pub fn validate_condition(
         velme_diagnostics::sort(&mut diags);
         return Err(diags);
     }
+    let (types, domains) = expression_tables(program, &holder.body).ok_or_else(internal)?;
     Ok(TrustedExpr {
         node: holder.body,
         types: Arc::new(types),
-        domains: Arc::new(check_domains(program).ok_or_else(internal)?),
+        domains: Arc::new(domains),
     })
 }
 
