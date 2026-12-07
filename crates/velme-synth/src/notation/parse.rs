@@ -65,7 +65,7 @@ impl ExprKind {
                     .unwrap_or(0)
             }
             Self::Conditional(value, cond, other) => value.depth.max(1 + cond.depth.max(other.depth)),
-            Self::Call(_, args) => 1 + deepest(&mut args.iter().map(|a| &a.value)),
+            Self::Call(_, args) | Self::BuiltinCall(_, args) => 1 + deepest(&mut args.iter().map(|a| &a.value)),
             Self::Generator {
                 item, list, predicate, ..
             } => deepest(
@@ -96,6 +96,7 @@ pub(super) enum ExprKind {
     Compare(Box<Expr>, Vec<(String, Expr)>),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     Call(String, Vec<Argument>),
+    BuiltinCall(String, Vec<Argument>),
     /// `decode_json(e, T)`: the second argument is a type, read as an annotation (R-SYNTH-52).
     Decode(Box<Expr>, Annotation),
     Lambda(Vec<Token>, Box<Expr>),
@@ -962,7 +963,7 @@ impl Parser<'_> {
         };
         let end = self.want("]")?.span;
         self.nesting -= 1;
-        let value = Expr::new(ExprKind::Call(builtin.to_owned(), args), start.through(end));
+        let value = Expr::new(ExprKind::BuiltinCall(builtin.to_owned(), args), start.through(end));
         if self.nesting + value.depth > velme_ir::limits::MAX_DEPTH {
             return Err(Rule::Limit.reject(start));
         }
@@ -996,7 +997,7 @@ impl Parser<'_> {
             };
         if direct_join {
             args.push(Argument { name: None, value });
-            return Ok(Expr::new(ExprKind::Call(name.to_owned(), args), span));
+            return Ok(Expr::new(ExprKind::BuiltinCall(name.to_owned(), args), span));
         }
         args.insert(0, Argument { name: None, value });
         let builtin = match name {
@@ -1007,7 +1008,7 @@ impl Parser<'_> {
             "endswith" => "ends_with",
             _ => name,
         };
-        Ok(Expr::new(ExprKind::Call(builtin.to_owned(), args), span))
+        Ok(Expr::new(ExprKind::BuiltinCall(builtin.to_owned(), args), span))
     }
 
     fn fstring(&mut self, parts: &[FPart], span: Span) -> Result<Expr, Rejected> {
@@ -1084,7 +1085,7 @@ impl Parser<'_> {
                     } else {
                         "to_text"
                     };
-                    Expr::new(ExprKind::Call(name.to_owned(), args), span)
+                    Expr::new(ExprKind::BuiltinCall(name.to_owned(), args), span)
                 }
             };
             pieces.push(piece);
@@ -1230,7 +1231,7 @@ impl Parser<'_> {
         self.want("in")?;
         let list = self.disjunction(false)?;
         if let Some(target) = &target
-            && !matches!(list.kind.as_ref(), ExprKind::Call(name, args) if name == "$items" && args.len() == 1)
+            && !matches!(list.kind.as_ref(), ExprKind::BuiltinCall(name, args) if name == "$items" && args.len() == 1)
         {
             return Err(Rule::Expression.reject(target.1).hint(hints::TUPLE_HINT));
         }

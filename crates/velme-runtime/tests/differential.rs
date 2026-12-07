@@ -20,7 +20,7 @@ use velme_ir::{IR_VERSION, Node, ValidIr, decode_str, encode_value, to_canonical
 use velme_runtime::{Backend, Wasm, eval_leaf};
 use velme_sema::hir::{GoalId, Program};
 use velme_test_support::differential::{Outcome, compare, differential};
-use velme_test_support::generate::{check, generate, generate_for_wasm};
+use velme_test_support::generate::{check, generate};
 use velme_test_support::ir_json::{binary, builtin, input};
 use velme_test_support::{goal_id, program, read, repo, valid_ir};
 
@@ -144,14 +144,14 @@ proptest::proptest! {
     /// each, with no run near a quarter of its Wasmtime backstop (AC-QA-05, R-SBX-15, D-118).
     #[test]
     fn ac_qa_05_generated_leaves_are_the_same_on_both_backends(bytes in proptest::collection::vec(any::<u8>(), 0..1536)) {
-        let generated = generate_for_wasm(&mut Unstructured::new(&bytes));
+        let generated = generate(&mut Unstructured::new(&bytes));
         check(&WASM, &generated).map_err(TestCaseError::fail)?;
     }
 }
 
 #[test]
 fn regression_text_csv_generator_seed_118_has_backend_parity() {
-    let generated = generate_for_wasm(&mut Unstructured::new(&entropy(118, 1024)));
+    let generated = generate(&mut Unstructured::new(&entropy(118, 1024)));
     check(&WASM, &generated).expect("seed 118 parity");
 }
 
@@ -187,7 +187,7 @@ fn d_234_terminal_scan_bound_and_legacy_split_memory_precedence() {
 #[ignore = "a soak run, some twelve minutes in release"]
 fn r_sbx_15_many_generated_leaves_are_the_same_on_both_backends() {
     for seed in 0..20_000 {
-        let generated = generate_for_wasm(&mut Unstructured::new(&entropy(seed, 1024)));
+        let generated = generate(&mut Unstructured::new(&entropy(seed, 1024)));
         check(&WASM, &generated).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
     }
 }
@@ -221,7 +221,7 @@ fn ac_qa_06_the_differential_corpus_replays_and_ci_fuzzes_every_target() {
     for entry in std::fs::read_dir(repo("fuzz/corpus/differential")).expect("the corpus") {
         let path = entry.expect("an entry").path();
         let bytes = std::fs::read(&path).expect("a corpus file");
-        let generated = generate_for_wasm(&mut Unstructured::new(&bytes));
+        let generated = generate(&mut Unstructured::new(&bytes));
         check(&WASM, &generated).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         replayed += 1;
     }
@@ -398,7 +398,7 @@ fn p4p_generated_fetch_preserves_prelude_field_order() {
         // relying on three old seeds. Every required field must still be observed and executed below.
         let projection = (0..512)
             .find_map(|seed| {
-                let generated = generate_for_wasm(&mut Unstructured::new(&entropy(seed, 1024))).leaf();
+                let generated = generate(&mut Unstructured::new(&entropy(seed, 1024))).leaf();
                 let projection = generated.ir.goal().body.preorder().into_iter().find(|node| {
                     matches!(node, Node::FieldGet { of, field: name }
                     if name == field && matches!(&**of, Node::Effect { op, args }

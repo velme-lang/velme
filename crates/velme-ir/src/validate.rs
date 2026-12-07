@@ -2683,7 +2683,7 @@ impl<'a> Validator<'a> {
         }
         if matches!(name, "at" | "slice") {
             let help = match found.first().map(HirType::widened) {
-                Some(HirType::Map(..)) => Some("use `m.get(k)`"),
+                Some(HirType::Map(..)) => Some("use `m.get(k)` or `m.get(k, default)`"),
                 Some(HirType::Text) => Some("Text can't be indexed: use `split`, `startswith` or `replace`"),
                 _ => None,
             };

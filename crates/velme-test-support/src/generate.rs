@@ -204,11 +204,6 @@ pub fn generate(u: &mut Unstructured<'_>) -> Generated {
     }
 }
 
-/// The typed generator has the same builtin coverage on both execution backends.
-pub fn generate_for_wasm(u: &mut Unstructured<'_>) -> Generated {
-    generate(u)
-}
-
 /// Body-only dictionary types and nodes, for validator fuzzing before backend execution support (P6m2/P6m4).
 /// This companion to [`generate`] always includes all readers and samples each construction and value type.
 /// Callers validate it; they must not pass it to [`check`] until both backends implement these nodes.
@@ -1348,14 +1343,25 @@ impl Generator<'_, '_> {
                 vec![self.expr(&element.clone().list()), self.expr(&element)]
             }
             "at" => vec![self.expr(&output.clone().list()), Self::whole(0)],
-            "slice" => vec![self.expr(output), Self::whole(-1), Self::whole(3)],
+            "slice" => {
+                // Vary the arity without shifting the bytes used to generate the list expression.
+                let with_end = self.u.peek_bytes(1).is_none_or(|bytes| bytes[0].is_multiple_of(2));
+                let mut args = vec![self.expr(output), Self::whole(-1)];
+                if with_end {
+                    args.push(Self::whole(3));
+                }
+                args
+            }
             "trim" | "lower" | "upper" | "split_csv" | "parse_number" => vec![self.expr(&Ty::Text)],
             "starts_with" | "ends_with" => vec![self.expr(&Ty::Text), self.expr(&Ty::Text)],
             "replace" => vec![self.expr(&Ty::Text), self.expr(&Ty::Text), self.expr(&Ty::Text)],
             "join" => vec![self.expr(&Ty::Text.list()), self.expr(&Ty::Text)],
             "to_fixed" => vec![self.expr(&Ty::Number), Self::whole(2)],
-            "round" if self.coin() => {
-                vec![self.expr(&Ty::Number), Self::whole(2), Self::text("half_even")]
+            "round" => {
+                let extra = self.pick(3);
+                let mut args = vec![self.expr(&Ty::Number)];
+                args.extend([Self::whole(2), Self::text("half_even")].into_iter().take(extra));
+                args
             }
             "to_text" if self.coin() => vec![self.expr(&Ty::Text)],
             "concat" => (0..2).map(|_| self.expr(&Ty::Text)).collect(),
@@ -1400,7 +1406,7 @@ impl Generator<'_, '_> {
                 }]
             }
             "range" if !self.rarely(4) => vec![Self::whole(self.small(0, 8))],
-            // `abs`, `floor`, `ceil`, `round`, `to_text` and a small `range`.
+            // `abs`, `floor`, `ceil`, `to_text` and a small `range`.
             _ => vec![self.expr(&Ty::Number)],
         }
     }
@@ -1513,36 +1519,39 @@ mod tests {
                     (state >> 32) as u8
                 })
                 .collect();
-            let generated = generate_for_wasm(&mut Unstructured::new(&bytes));
-            let shared = generate(&mut Unstructured::new(&bytes));
-            assert_eq!(generated.document, shared.document);
+            let generated = generate(&mut Unstructured::new(&bytes));
             for node in generated.leaf().ir.goal().body.preorder() {
-                if let Node::Builtin { name, .. } = node {
-                    seen.insert(name.clone());
+                if let Node::Builtin { name, args } = node {
+                    seen.insert((name.clone(), args.len()));
                 }
             }
             check(&wasm, &generated).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
         }
         let required = [
-            "trim",
-            "lower",
-            "upper",
-            "replace",
-            "starts_with",
-            "ends_with",
-            "contains",
-            "to_text",
-            "join",
-            "split_csv",
-            "parse_number",
-            "at",
-            "slice",
-            "round",
-            "to_fixed",
+            ("trim", 1),
+            ("lower", 1),
+            ("upper", 1),
+            ("replace", 3),
+            ("starts_with", 2),
+            ("ends_with", 2),
+            ("contains", 2),
+            ("to_text", 1),
+            ("join", 2),
+            ("split_csv", 1),
+            ("parse_number", 1),
+            ("at", 2),
+            ("slice", 2),
+            ("slice", 3),
+            ("round", 1),
+            ("round", 2),
+            ("round", 3),
+            ("to_fixed", 2),
         ];
-        for name in required {
-            assert!(seen.contains(name), "missing {name}: {seen:?}");
-        }
+        let missing: Vec<_> = required
+            .into_iter()
+            .filter(|&(name, arity)| !seen.contains(&(name.to_owned(), arity)))
+            .collect();
+        assert!(missing.is_empty(), "missing builtin arities: {missing:?}");
     }
 
     // Gate arch P2: compare the encoded observations with an independent last-value-wins model.

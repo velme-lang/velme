@@ -92,12 +92,20 @@ pub fn interpret(
     inputs: Vec<velme_builtins::Value>,
     limits: velme_builtins::execution::Limits,
 ) -> Result<(velme_builtins::Value, velme_builtins::execution::Spent), velme_builtins::execution::Failure> {
-    let output = velme_interp::run(ir, inputs, Vec::new(), limits)?;
-    let spent = velme_builtins::execution::Spent {
-        fuel: output.fuel,
-        memory: output.memory,
-    };
-    Ok((output.value, spent))
+    let (result, spent) = interpret_measured(ir, inputs, limits);
+    result.map(|value| (value, spent))
+}
+
+/// What the interpreter gives for the leaf goal, including fuel and memory spent even on failure.
+pub fn interpret_measured(
+    ir: &ValidIr,
+    inputs: Vec<velme_builtins::Value>,
+    limits: velme_builtins::execution::Limits,
+) -> (
+    Result<velme_builtins::Value, velme_builtins::execution::Failure>,
+    velme_builtins::execution::Spent,
+) {
+    velme_interp::run_measured(ir, inputs, Vec::new(), velme_interp::Budget::new(limits))
 }
 
 /// Hand-written IR for a goal of `program`, validated as a whole goal: its `calls` must equal the compiler's

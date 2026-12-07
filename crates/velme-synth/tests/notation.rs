@@ -2206,12 +2206,90 @@ fn ac_synth_106_fstrings_literals_formats_rejections_and_caps() {
 }
 
 #[test]
+fn ac_synth_106_a_local_to_text_is_refused_before_interpolation_can_run() {
+    let program = program(SOURCE);
+    let goal = goal_id(&program, "TextValue");
+    let request = build_request(&program, goal, SOURCE).expect("request");
+    let context = Request {
+        program: &program,
+        goal,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let text = "def to_text(x: Number) -> Text:\n    return 'changed'\nreturn f\"{1}\"";
+    let lowered = notation::lower(text, &request, &context).expect("notation parses");
+    let body = serde_json::to_value(lowered.body).expect("body");
+    let assembled = request.assemble(&body).expect("assemble");
+    let found = validate_detailed(&assembled, &context).expect_err("builtin name is reserved in IR");
+    assert_eq!(found[0].rule, "names-16", "{found:?}");
+    assert!(found[0].diagnostic.message.contains("`to_text`"), "{found:?}");
+}
+
+#[test]
+fn ac_synth_106_interpolation_uses_builtins_when_records_have_the_converter_names() {
+    let source = "language: velme/0.3\n\ntype to_text:\n    value: Text\n\ntype to_fixed:\n    value: Text\n\ngoal G(plain: to_text, fixed: to_fixed) -> Text:\n    plan: \"p\"\n";
+    let program = program(source);
+    let goal = goal_id(&program, "G");
+    let request = build_request(&program, goal, source).expect("request");
+    for name in ["to_text", "to_fixed"] {
+        assert!(request.types.iter().any(|ty| ty.name == name), "missing type {name}");
+    }
+    let context = Request {
+        program: &program,
+        goal,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let text = "return f\"{1} and {2:.2f}\"";
+    let actual = notation::lower(text, &request, &context).expect("interpolation");
+    let body = serde_json::to_value(actual.body).expect("body");
+    validate_detailed(&request.assemble(&body).expect("assemble"), &context).expect("valid body");
+    let expected = lowered(text, "TextValue").expect("interpolation without records");
+    assert_eq!(body, serde_json::to_value(expected.body).expect("body"));
+}
+
+#[test]
+fn ac_synth_107_methods_and_subscripts_use_builtins_when_a_record_has_that_name() {
+    for (name, params, output, text) in [
+        ("trim", "value: Text", "Text", "return value.strip()"),
+        ("join", "sep: Text, xs: List<Text>", "Text", "return sep.join(xs)"),
+        ("get", "value: Number", "Number", "return {'a': value}.get('a', 0)"),
+        ("at", "xs: List<Number>", "Number", "return xs[0]"),
+        ("slice", "xs: List<Number>", "List<Number>", "return xs[0:1]"),
+    ] {
+        let source = format!(
+            "language: velme/0.3\n\ntype {name}:\n    value: Text\n\ngoal G(record: {name}, {params}) -> {output}:\n    plan: \"p\"\n\ngoal Make() -> {name}:\n    plan: \"p\"\n"
+        );
+        let program = program(&source);
+        let lower = |goal, text| {
+            let goal = goal_id(&program, goal);
+            let request = build_request(&program, goal, &source).expect("request");
+            assert!(request.types.iter().any(|ty| ty.name == name), "missing type {name}");
+            let context = Request {
+                program: &program,
+                goal,
+                calls: &[],
+                origin: Origin::Candidate,
+            };
+            let lowered = notation::lower(text, &request, &context).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            let body = serde_json::to_value(&lowered.body).expect("body");
+            let assembled = request.assemble(&body).expect("assemble");
+            validate_detailed(&assembled, &context).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            lowered.body
+        };
+        assert!(matches!(lower("G", text), Node::Builtin { name: builtin, .. } if builtin == name));
+        let explicit = format!("return {name}(value='record')");
+        assert!(matches!(lower("Make", &explicit), Node::Record { ty, .. } if ty == name));
+    }
+}
+
+#[test]
 fn ac_synth_107_subscript_validation_places_steps_and_reserved_names() {
     let rejected = lowered("return xs[0:1:2]", "N").expect_err("step");
     assert_eq!(rejected.rule, notation::Rule::Expression);
     assert!(rejected.hint.expect("hint").contains("no step"));
     for (text, hint) in [
-        ("return {1:2}[1]", "use `m.get(k)`"),
+        ("return {1:2}[1]", "use `m.get(k)` or `m.get(k, default)`"),
         ("return text[0]", "Text can't be indexed"),
         ("return text[0:1]", "Text can't be indexed"),
     ] {
