@@ -141,6 +141,11 @@ the host refused to grow the memory (the `StoreLimits` backstop, R-SBX-12); from
 `max_recursion_depth` (`VL0610`, §6), and 6, a scratch-stack push past its budget (`VL0610`, R-SBX-19) (D-184); 7,
 `split` by an empty separator (`VL0602`), and 8, a list past `max_list_size` (`VL0606`), whose item count the module
 writes as an `i64` into the top frame's marshalling bytes, the base frame's when none is open, before it traps (D-198).
+From 0.4 Text/CSV (D-224–231), each `VL0602` message of `replace`, `at`, `slice`, `round` and `to_fixed` (`language/14`
+R-BLT-27–30) takes a further reason from 9 up, writing the operands its message names into the same marshalling
+bytes as reason 8 does, so the host renders the interpreter's message; P6t3 fixes the numbering here. Each Text/CSV
+builtin is a hand-written function of the runtime module charging the interpreter's fuel at the same points (R-RUN-04's
+Text/CSV order), and `replace`, Text `contains` and `split` share one linear-time text search within the fuel product.
 One
 paid fuel unit covers at most a
 constant number of emitted instructions, whatever the program's types (§6, D-115, D-119).
@@ -369,6 +374,11 @@ across a trust boundary (e.g. from a fork's PR onto a shared runner).
 
 From 0.4 differential cases cover every map node and reader, repeated keys, `2.5`/`2.50`, maps of maps, and empty `group_by`/`to_map` results, including fuel, memory and scratch failures (D-184, D-219).
 
+Text/CSV (0.4, D-224–231) adds cases for every new builtin and overload, every cell of `split_csv`'s state table
+(`language/14` R-BLT-25), every rounding mode at ties of both signs, `parse_number`'s exactness boundaries, negative
+and out-of-range `at` and `slice` bounds, `to_fixed(MAX, 28)`, and fuel, size and memory failures at each charge
+point; the generated differential (`many_generated`) and the typed valid-IR generator gain the new calls.
+
 **R-SBX-15** Every golden IR, every example and every IR from the typed valid-IR generator of `velme-test-support`
 (shared by proptest and the `differential` fuzz target) runs on both backends. The gate compares exactly: the result
 value (canonical JSON), the full diagnostic of a failure (code, message and notes), Velme fuel used and Velme memory
@@ -431,3 +441,7 @@ then, effects reach the host only through the effect imports of §5.1, a Velme-s
 | AC-SBX-28 | Map and Entry layouts fit their charged sizes and lookup uses the indexed representation (§3). |
 | AC-SBX-29 | Map sorting uses only the builder scratch frame and restores insertion order (R-SBX-19). |
 | AC-SBX-30 | The generated differential exercises map nodes and readers with repeated keys and empty results (§8). |
+| AC-SBX-31 | Every Text/CSV builtin and overload runs on WASM with the interpreter's value, fuel, memory and full diagnostic, including each `VL0602` message, `VL0606` and `VL0604` at each charge point (R-SBX-05, R-RUN-04). |
+| AC-SBX-32 | The differential covers every cell of `split_csv`'s state table, every rounding mode at ties of both signs, `parse_number` exactness boundaries and `at`/`slice` bounds on both backends (§8, R-BLT-25–29). |
+| AC-SBX-33 | `replace`, Text `contains` and `split` on a long text with a near-miss pattern finish within their fuel product on WASM, sharing one linear-time search, and use no more engine fuel than §6's backstop allows (R-SBX-05, R-SBX-15). |
+| AC-SBX-34 | The typed valid-IR generator and `many_generated` emit the new calls, and the generated differential passes (R-SBX-15). |
