@@ -2,12 +2,13 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use serde_json::{Value, json};
+use velme_builtins::{Value as RuntimeValue, execution::Limits};
 use velme_check::calls;
 use velme_ir::{Node, Origin, Request, Type, to_canonical_string, validate_detailed};
 use velme_synth::{
     Outcome, ReplyFormat, Scripted, Session, Step, SynthOptions, Task, build_request, notation, synthesize,
 };
-use velme_test_support::{goal_id, program, read, repo};
+use velme_test_support::{goal_id, interpret, program, read, repo};
 
 #[test]
 fn notation_pow_lowers_to_builtin_call_under_request_0_2() {
@@ -2023,6 +2024,7 @@ fn ac_synth_105_text_rows_have_canonical_golden_ir() {
             "','.join('a,b'.split(','))",
             "join(split('a,b', ','), ',')",
         ),
+        ("JoinOrder", "sep.join(rows[1])", "join(rows[1], sep)"),
         ("B", "'b' in 'abc'", "contains('abc', 'b')"),
         ("B", "'z' not in 'abc'", "not contains('abc', 'z')"),
         ("N", "xs[0]", "at(xs, 0)"),
@@ -2045,7 +2047,102 @@ fn ac_synth_105_text_rows_have_canonical_golden_ir() {
         );
         golden.push(json!({"notation": text, "body": actual}));
     }
+    let program = program(SOURCE);
+    let goal = goal_id(&program, "JoinOrder");
+    let request = build_request(&program, goal, SOURCE).expect("request");
+    let context = Request {
+        program: &program,
+        goal,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    for (notation, index) in [
+        ("return seps[0].join(rows[1])", 0),
+        ("return join(rows[1], seps[0])", 1),
+    ] {
+        let body = text_csv_valid(notation, "JoinOrder");
+        let ir = validate_detailed(&request.assemble(&body).expect("assemble"), &context).expect("valid IR");
+        let failure = interpret(
+            &ir,
+            vec![
+                RuntimeValue::list(vec![]),
+                RuntimeValue::list(vec![]),
+                RuntimeValue::text(","),
+            ],
+            Limits::SYSTEM,
+        )
+        .expect_err("index out of range");
+        let diagnostic = failure.diagnostic("JoinOrder", velme_diagnostics::Span::default());
+        assert_eq!(diagnostic.code, velme_diagnostics::Code::ArithmeticError);
+        assert!(
+            diagnostic
+                .message
+                .contains(&format!("list index {index} is out of range")),
+            "{diagnostic:?}"
+        );
+        if index == 0 {
+            golden.push(json!({"notation": notation, "body": body}));
+        }
+    }
+    let run = |notation| {
+        let body = text_csv_valid(notation, "JoinOrder");
+        let ir = validate_detailed(&request.assemble(&body).expect("assemble"), &context).expect("valid IR");
+        interpret(
+            &ir,
+            vec![
+                RuntimeValue::list(vec![]),
+                RuntimeValue::list(vec![RuntimeValue::list(vec![
+                    RuntimeValue::text("a"),
+                    RuntimeValue::text("b"),
+                ])]),
+                RuntimeValue::text("X"),
+            ],
+            Limits::SYSTEM,
+        )
+        .expect("joins the row")
+    };
+    let (direct, direct_spent) = run("return join(rows[0], sep.lower())");
+    let (ordered, ordered_spent) = run("return sep.lower().join(rows[0])");
+    assert_eq!(direct, RuntimeValue::text("axb"));
+    assert_eq!(ordered, direct);
+    assert_eq!(ordered_spent.fuel, direct_spent.fuel + 2);
+    assert_eq!(ordered_spent.memory, direct_spent.memory);
+
+    let Node::Let { bind, .. } = body("return ''.lower().join(__v0)", "TextValue") else {
+        panic!("computed receiver needs a binding");
+    };
+    assert_ne!(bind[0].0, "__v0");
+    assert_eq!(
+        body("sep = ','\nreturn sep.join([])", "TextValue"),
+        body("sep = ','\nreturn join([], sep)", "TextValue"),
+    );
+    assert_eq!(
+        body("return f','.join([])", "TextValue"),
+        body("return join([], ',')", "TextValue"),
+    );
+    assert_eq!(
+        body(
+            "def f(sep: Text) -> Text:\n    return sep.join([])\nreturn f(',')",
+            "TextValue"
+        ),
+        body(
+            "def f(sep: Text) -> Text:\n    return join([], sep)\nreturn f(',')",
+            "TextValue"
+        ),
+    );
     insta::assert_snapshot!("text_csv_rows", serde_json::to_string_pretty(&golden).expect("golden"));
+}
+
+#[test]
+fn fstring_expression_errors_use_lexical_spans_and_parser_precedence() {
+    for (text, code, token) in [
+        (r#"return f"{x $ y}""#, "notation-1", "$"),
+        (r#"return f"{trim(*x) $ y}""#, "notation-8", "*"),
+    ] {
+        let rejected = lowered(text, "TextValue").expect_err(text);
+        assert_eq!(rejected.rule.id(), code);
+        assert_eq!(&text[rejected.span.start..rejected.span.end], token);
+    }
 }
 
 #[test]
@@ -2149,6 +2246,25 @@ fn ac_synth_107_subscript_validation_places_steps_and_reserved_names() {
 }
 
 #[test]
+fn text_arithmetic_retry_preserves_the_operator() {
+    for (operator, hint) in [
+        ("+", "`+` joins two Texts; use `to_text` or an f-string for a Number"),
+        ("-", "`-` is for Numbers only"),
+        ("*", "`*` is for Numbers only"),
+        ("/", "`/` is for Numbers only"),
+    ] {
+        let text = format!("return '4' {operator} 1");
+        let (_, provider, _) = run("N", vec![json!({"body":text}), json!({"body":"return 1"})]);
+        let requests = provider.requests();
+        let detail = requests[1].attempts[0].diagnostics[0]
+            .detail
+            .as_deref()
+            .expect("detail");
+        assert!(detail.contains(hint), "{detail}");
+    }
+}
+
+#[test]
 fn ac_synth_108_subscripts_slices_join_infer_empty_lists() {
     for (goal, text) in [
         ("N", "return [][0]"),
@@ -2156,8 +2272,19 @@ fn ac_synth_108_subscripts_slices_join_infer_empty_lists() {
         ("L", "return [][:]"),
         ("L", "return [][0:1] if c else []"),
         ("TextValue", "return ', '.join([])"),
+        ("TextValue", "return [][0].join([])"),
+        ("TextValue", "return ([][0] if True else [][1]).join([])"),
     ] {
         text_csv_valid(text, goal);
+    }
+    for text in [
+        "__value = [][0]\nreturn join([], __value)",
+        "__value = [][0]\nreturn __value.join([])",
+    ] {
+        assert_eq!(
+            lowered(text, "TextValue").expect_err(text).rule,
+            notation::Rule::ListType
+        );
     }
     let source = "language: velme/0.3\n\ntype Money = Number where value >= 0\n\ngoal G(xs: List<Money>, c: Boolean) -> List<Money>:\n    plan: \"p\"\n";
     let program = program(source);

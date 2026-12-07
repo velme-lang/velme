@@ -51,6 +51,9 @@ goal Flags(x: Boolean, y: Boolean, c: Boolean) -> Boolean:
 goal TextValue() -> Text:
     plan: "Return Text."
 
+goal JoinOrder(seps: List<Text>, rows: List<List<Text>>, sep: Text) -> Text:
+    plan: "p"
+
 goal OptionalValue() -> Number?:
     plan: "Return nothing."
 

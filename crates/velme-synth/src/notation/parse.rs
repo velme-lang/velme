@@ -980,18 +980,34 @@ impl Parser<'_> {
         let mut args = self.arguments(name)?;
         let end = self.want(")")?.span;
         self.nesting -= 1;
-        args.insert(0, Argument { name: None, value });
-        if name == "join" {
-            args.rotate_left(1);
+        let span = start.through(end);
+        let direct_join = name == "join"
+            && match value.kind.as_ref() {
+                ExprKind::Number(_)
+                | ExprKind::Text(_)
+                | ExprKind::Boolean(_)
+                | ExprKind::Nothing
+                | ExprKind::Name(_) => true,
+                ExprKind::FString(pieces) => {
+                    pieces.is_empty()
+                        || matches!(pieces.as_slice(), [piece] if matches!(piece.kind.as_ref(), ExprKind::Text(_)))
+                }
+                _ => false,
+            };
+        if direct_join {
+            args.push(Argument { name: None, value });
+            return Ok(Expr::new(ExprKind::Call(name.to_owned(), args), span));
         }
+        args.insert(0, Argument { name: None, value });
         let builtin = match name {
+            "join" => "$join",
             "items" => "$items",
             "strip" => "trim",
             "startswith" => "starts_with",
             "endswith" => "ends_with",
             _ => name,
         };
-        Ok(Expr::new(ExprKind::Call(builtin.to_owned(), args), start.through(end)))
+        Ok(Expr::new(ExprKind::Call(builtin.to_owned(), args), span))
     }
 
     fn fstring(&mut self, parts: &[FPart], span: Span) -> Result<Expr, Rejected> {
@@ -1004,7 +1020,15 @@ impl Parser<'_> {
                     let mut lexer = Lexer::new(text);
                     let mut tokens = Vec::new();
                     loop {
-                        let mut token = lexer.next().map_err(|_| Rule::Literal.reject(span))?;
+                        let mut token = match lexer.next() {
+                            Ok(token) => token,
+                            Err(mut rejected) => {
+                                rejected.span.start += offset;
+                                rejected.span.end += offset;
+                                tokens.push(Err(rejected));
+                                break;
+                            }
+                        };
                         if matches!(token.kind, Kind::FString(_)) {
                             return Err(Rule::Literal.reject(span));
                         }

@@ -69,13 +69,15 @@ Map costs ([RFC 0003](../../../rfc/0003-maps-and-group.md), D-214): let `w(k) = 
 
 Text/CSV costs ([RFC 0004](../../../rfc/0004-text-and-csv.md), D-224–231) are their `language/14` §2 entries, with
 `b(t) = ⌈UTF-8 bytes of t/64⌉`, charged in full, never progressively: the input terms at entry before any work, the
-output terms after the output's size is counted and before it is written, so no partial result is ever allocated and
+output terms after the output's size is counted (with the `slice` rule below) and before it is written, so no partial result is ever allocated and
 Text `contains` pays its whole product even on an early match. For the RFC 0004 builtins, the order per call is entry fuel (`VL0601`), size check
 (`VL0606`: `max_list_size` for a List result; a Text result is bounded by memory alone, like `concat`, and
 `max_output_bytes` applies only to a goal's result), output fuel (`VL0601`), memory charge (`VL0604`), write; `VL0602` (an empty `replace` pattern, a bad index,
 bound, `places` or a result past the Number range) is raised before the size check. `at`, `starts_with`, `ends_with`,
 Text `contains`, `round` and `to_text(Text)` allocate nothing; IR `add` on Texts costs what `concat` costs. None pushes
 a scratch frame (R-RUN-39 unchanged). Legacy `split` retains D-88's order: size, memory, then output fuel.
+For `slice`, the bounds determine the output item count. After checking the bounds and item count limit, charge
+that known output fuel before walking the items to size their logical bytes for the memory charge.
 For `split` and `split_csv`, the size pass stops counting at `max_list_size` + 1, before output fuel; `VL0606`
 reports "more than N items", with N = `max_list_size`, rather than scanning the rest for an exact count (D-233).
 

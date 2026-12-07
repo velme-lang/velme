@@ -11,10 +11,12 @@ use velme_test_support::program;
 const SOURCE: &str = "language: velme/0.3\n\n\
     type Age = Number where value >= 0\n\
     type Score = Number where value >= 0\n\n\
+    type Label = Text where value.length >= 1\n\n\
     goal G(age: Age, score: Score, ages: List<Age>, c: Boolean) -> Number:\n    plan: \"x\"\n\n\
     goal Scores(age: Age, score: Score, ages: List<Age>, c: Boolean) -> List<Score>:\n    plan: \"x\"\n\n\
     goal Groups(age: Age, score: Score, ages: List<Age>, c: Boolean) -> List<List<Score>>:\n    plan: \"x\"\n\n\
-    goal Maybe(age: Age, score: Score, ages: List<Age>, c: Boolean) -> Score?:\n    plan: \"x\"\n";
+    goal Maybe(age: Age, score: Score, ages: List<Age>, c: Boolean) -> Score?:\n    plan: \"x\"\n\n\
+    goal LabelLength(label: Label) -> Number:\n    plan: \"x\"\n";
 
 fn ty(name: &str) -> Value {
     json!({"t":name})
@@ -100,6 +102,31 @@ fn ac_ir_36_at_and_slice_preserve_domain_identity() {
         call("slice", vec![input("ages"), number()]),
         Some(Code::IRInvalid),
     );
+}
+
+#[test]
+fn text_domain_subscripts_use_the_text_hint() {
+    let program = program(SOURCE);
+    let name = "LabelLength";
+    let goal = velme_test_support::goal_id(&program, name);
+    for builtin in ["at", "slice"] {
+        let body = call(builtin, vec![input("label"), number()]);
+        let errors = validate(
+            &document(&program, name, body).to_string(),
+            &Request {
+                program: &program,
+                goal,
+                calls: &[],
+                origin: Origin::Complete,
+            },
+        )
+        .expect_err("Text domain subscript");
+        assert!(
+            errors.iter().any(|d| d.code == Code::IRInvalid
+                && d.help.as_deref() == Some("Text can't be indexed: use `split`, `startswith` or `replace`")),
+            "{errors:#?}"
+        );
+    }
 }
 
 #[test]

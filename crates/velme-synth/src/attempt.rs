@@ -4,7 +4,7 @@
 //! provider never reaches it (R-SYNTH-22).
 
 use velme_diagnostics::{Code, Diagnostic};
-use velme_ir::{Invalid, ParseError, Subject};
+use velme_ir::{BinaryOperator, Invalid, ParseError, Subject};
 
 use crate::options::ReplyFormat;
 use crate::prompt::type_name;
@@ -116,6 +116,7 @@ const NOTATION_LOCALS: &str = "; call results: {}";
 const NOTATION_NARROW: &str = "Velme doesn't narrow after `x is None`: read it as `unwrap_or(x, d).f`";
 const NOTATION_NONE: &str = "only an optional `T?` can be `None`; test a list or Text with `len(x) == 0`";
 const NOTATION_TEXT: &str = "`+` joins two Texts; use `to_text` or an f-string for a Number";
+const NOTATION_NUMBERS: &str = "`{}` is for Numbers only";
 const NOTATION_DEFAULT: &str = "a default is `unwrap_or(x, d)`, not `x or d`";
 const NOTATION_SPLIT: &str = "`s.split(\" \")`, or `s.strip()` first";
 const NOTATION_CALLED: &str = "that goal is already called: its result is the name `{}`";
@@ -159,6 +160,7 @@ pub(crate) const NOTATION_VALIDATION_HINTS: &[&str] = &[
     NOTATION_NARROW,
     NOTATION_NONE,
     NOTATION_TEXT,
+    NOTATION_NUMBERS,
     NOTATION_DEFAULT,
     NOTATION_SPLIT,
     NOTATION_CALLED,
@@ -619,7 +621,7 @@ fn hint(found: &Invalid, request: &SynthRequest) -> Option<String> {
                 ))
             }
         }
-        ("types-15", Subject::TextArithmetic) => Some(IR_TEXT.to_owned()),
+        ("types-15", Subject::TextArithmetic(_)) => Some(IR_TEXT.to_owned()),
         _ => None,
     }
 }
@@ -662,7 +664,16 @@ fn notation_hint(found: &Invalid, request: &SynthRequest, spans: &crate::notatio
         }
         ("types-12", _, _) => NOTATION_NARROW,
         ("types-14", _, Some(Form::NoneTest)) => NOTATION_NONE,
-        ("types-15", Subject::TextArithmetic, _) => NOTATION_TEXT,
+        ("types-15", Subject::TextArithmetic(BinaryOperator::Add), _) => NOTATION_TEXT,
+        ("types-15", Subject::TextArithmetic(op), _) => {
+            let symbol = match op {
+                BinaryOperator::Sub => "-",
+                BinaryOperator::Mul => "*",
+                BinaryOperator::Div => "/",
+                _ => return None,
+            };
+            return Some(fill_text(NOTATION_NUMBERS, &[symbol]));
+        }
         ("types-15", _, Some(Form::Or)) => NOTATION_DEFAULT,
         ("types-26", _, Some(Form::Split(1))) => NOTATION_SPLIT,
         ("types-26", _, _) if found.diagnostic.help.is_some() => {
