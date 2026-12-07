@@ -278,9 +278,10 @@ spelling, and literal characters:
 | `%%` | `%` | a literal `%` |
 
 Any other character is literal and must match exactly (case-sensitive). Any other `%` sequence (`%b`, `%A`, `%H`,
-`%y`, a trailing `%`) makes the pattern invalid. `parse_date(text, pattern)` trims `text` as `trim` does, then needs
-the whole text to match a pattern holding `%Y`, one month directive and one day directive exactly once each, naming
-a real date in range; anything else is `nothing`. `format_date` may use any directive any number of times
+`%y`, a trailing `%`) makes the pattern invalid. A `parse_date` pattern must hold `%Y`, one month directive
+(`%m` or `%-m`) and one day directive (`%d` or `%-d`) exactly once each; one lacking or repeating any of them is
+invalid (D-247). `parse_date(text, pattern)` trims `text` as `trim` does, then needs the whole text to match the
+pattern, naming a real date in range; anything else is `nothing`. `format_date` may use any directive any number of times
 (`"%d.%m.%Y"`, `"%Y%m%d"`, `"%Y"`). The pattern must be a Text literal: in IR a `literal` node (stage 4 `VL0402`
 otherwise, help listing the directives), in a check a literal (`VL0204`). An invalid or over-long pattern is the same
 build error, never a run-time one. `parse_date("20/3/2026", "%d/%m/%Y")` is 2026-03-20,
@@ -472,7 +473,7 @@ R-SEC-14–15; fuel and memory for a result are `compiler/21` R-IR-28.
 | AC-BLT-49 | `days_between(2026-03-20, 2026-03-01)` is −19; `months_between` gives 0 for 2026-01-31 → 2026-02-28, 0 for 2026-02-28 → 2026-01-31, −1 for 2026-03-31 → 2026-02-28, 11 for 2000-02-29 → 2001-02-28, and 0 for `months_between(d, add_months(d, 1))` at 2026-01-31; `years_between` gives 0 for 2000-02-29 → 2001-02-28 and 1 for → 2001-03-01, and both signs truncate toward zero (R-BLT-35). |
 | AC-BLT-50 | `weekday(1970-01-01)` is 3, `weekday(2026-12-07)` is 0, `weekday(0001-01-01)` is 0; `end_of_month(2024-02-10)` is 2024-02-29 and `end_of_month(2100-02-01)` is 2100-02-28; `to_text(date(2026, 3, 20)) == "2026-03-20"` at fuel 2 (R-BLT-36). |
 | AC-BLT-51 | Every one of the 3 652 059 days in range round-trips day number → date → day number on each backend, with 0001-01-01 = −719 162 and 9999-12-31 = 2 932 896 (R-BLT-37). |
-| AC-BLT-52 | `parse_date("20/3/2026", "%d/%m/%Y")` is 2026-03-20; `parse_date("2026-03-20", "%d/%m/%Y")`, `parse_date("2026320", "%Y%m%d")` and a pattern lacking `%d` give `nothing`; `parse_date("20260320", "%Y%m%d")` is 2026-03-20; `format_date(d, "%-d.%-m.%Y")` gives `"20.3.2026"`, `"%Y%m%d"` gives `"20260320"`, `"100%%"` gives `"100%"`; a pattern with `%b`, `%y` or a trailing `%`, one over 64 bytes, or a non-literal pattern yields `VL0402` in IR and `VL0204` in a check (R-BLT-39). |
+| AC-BLT-52 | `parse_date("20/3/2026", "%d/%m/%Y")` is 2026-03-20; `parse_date("2026-03-20", "%d/%m/%Y")`, and `parse_date("2026320", "%Y%m%d")` give `nothing`; `parse_date("20260320", "%Y%m%d")` is 2026-03-20; `format_date(d, "%-d.%-m.%Y")` gives `"20.3.2026"`, `"%Y%m%d"` gives `"20260320"`, `"100%%"` gives `"100%"`; a pattern with `%b`, `%y` or a trailing `%`, a `parse_date` pattern lacking `%d` or repeating `%m`, one over 64 bytes, or a non-literal pattern yields `VL0402` in IR and `VL0204` in a check (R-BLT-39). |
 | AC-BLT-53 | `minimum`/`maximum` of a `List<Date>` give the earliest/latest; `sort_by` with a Date key is stable, ascending and descending; `minimum([])` keeps the `Number` overload; `decode_json(encode_json(v), T) == v` for a record with a Date field, and `decode_json` of `{"due": "2026-02-30"}` gives `nothing` (R-BLT-11, R-TYP-36, R-TYP-38). |
 | AC-BLT-54 | Each Date builtin charges its §2 fuel on every backend, with failure-counter goldens for `parse_date` (untrimmed input) and `format_date` (pattern and output terms) (§2.3, `runtime/30` R-RUN-04). |
 | AC-BLT-55 | `today()` in a goal declaring `clock` gives the UTC date of `now_ms()`'s reading in the same run, live and in replay; without `clock` it is refused like `now_ms()`; a clock reading after 9999-12-31 yields `VL0608`; under `velme/0.3` `today` is not in the operation catalog (`VL0402` in IR) and the prompt of a 0.3 goal declaring `clock` has no `today()` row (R-BLT-38, D-237, D-240). |

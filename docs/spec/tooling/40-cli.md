@@ -271,11 +271,13 @@ R-CLI-29 also applies to `[project].language`: `"velme/0.3"` (the default, D-185
 (D-237). An older
 known setting, `"velme/0.1"` or `"velme/0.2"`, is `VL0902`, exit 64, with help "Change `project.language` to
 `velme/0.4` and rebuild the lock." This migration help is only for older known versions; newer or unknown settings report the
-supported version without advice to downgrade (P-6). The header equivalent remains `VL0106` (R-SYN-15).
+supported version without advice to downgrade (P-6). The header equivalent remains `VL0106` (R-SYN-15). The setting
+is checked only: it never changes how a file is read, so a file without a header is `velme/0.3` under either setting
+and a project wanting 0.4 writes the header in each file (D-246).
 
 ```toml
 [project]
-language = "velme/0.3"          # default when the file has no header (language/10)
+language = "velme/0.3"          # checked only; a file without a header is always 0.3 (D-246)
 
 [synthesis]
 provider = "anthropic"          # anthropic | ollama | external | replay (`scripted` is flag-only, D-111)
