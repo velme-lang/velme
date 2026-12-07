@@ -9,6 +9,16 @@ use velme_check::{Lowered, lower_check, lower_example};
 use velme_ir::CheckScope;
 use velme_test_support::{program, read, repo};
 
+#[test]
+fn date_source_literals_do_not_lower_as_ir_text() {
+    let program = program(
+        "language: velme/0.4\ngoal DateCheck() -> Boolean:\n    plan: \"Check the date.\"\n    check:\n        - \"2026-01-01\" == date(2026, 1, 1)\n",
+    );
+    let goal = &program.goals[0];
+    let scope = CheckScope::new(&program, goal).expect("a Date-free signature");
+    assert!(lower_check(&program, goal, &scope, &goal.checks[0]).is_err());
+}
+
 const PROGRAM: &str = r#"language: velme/0.3
 
 type Ball:

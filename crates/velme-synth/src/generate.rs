@@ -346,7 +346,7 @@ impl<'a> Generator<'a> {
                 .iter()
                 .map(|t| scalar(Json::String((*t).to_owned())))
                 .collect(),
-            Type::Map(..) | Type::Entry(..) => Vec::new(),
+            Type::Date | Type::Map(..) | Type::Entry(..) => Vec::new(),
             Type::Nothing | Type::Error => vec![scalar(Json::Null)],
             Type::Optional(inner) => {
                 let mut all = vec![scalar(Json::Null)];
@@ -805,7 +805,7 @@ impl Generator<'_> {
                 let length = stream.points(17);
                 self.text(length, stream, room)
             }
-            Type::Map(..) | Type::Entry(..) => None,
+            Type::Date | Type::Map(..) | Type::Entry(..) => None,
             Type::Nothing | Type::Error => self.sized(Json::Null, room),
             Type::Optional(inner) => {
                 if stream.below(4) == 0 {

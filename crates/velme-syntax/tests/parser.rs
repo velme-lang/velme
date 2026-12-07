@@ -11,7 +11,7 @@ use velme_diagnostics::{Code, Diagnostic};
 use velme_syntax::ast::{
     CallItem, Decl, DomainRule, Expr, ExprKind, GateBlock, GateForm, GoalDecl, LiteralKind, Program,
 };
-use velme_syntax::{Keyword, SourceFile, parse};
+use velme_syntax::{Keyword, LanguageVersion, SourceFile, parse};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -312,21 +312,26 @@ fn ac_syn_07_three_errors_in_source_order() {
 fn ac_syn_08_header_version() {
     let (program, diags) = parse_str("language: velme/0.3\n");
     assert!(diags.is_empty() && program.header.is_some());
+    assert_eq!(LanguageVersion::of(&program), LanguageVersion::V03);
     let (program, diags) = parse_str("type A:\n    x: Number\n");
     assert!(diags.is_empty() && program.header.is_none());
+    assert_eq!(LanguageVersion::of(&program), LanguageVersion::V03);
+    let (program, diags) = parse_str("language: velme/0.4\n");
+    assert!(diags.is_empty() && program.header.is_some());
+    assert_eq!(LanguageVersion::of(&program), LanguageVersion::V04);
     let (_, diags) = parse_str("language: velme/0.1\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(
         diags[0].help.as_deref(),
-        Some("Change the header to `language: velme/0.3` and rebuild the lock.")
+        Some("Change the header to `language: velme/0.4` and rebuild the lock.")
     );
     let (_, diags) = parse_str("language: velme/0.2\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(
         diags[0].help.as_deref(),
-        Some("Change the header to `language: velme/0.3` and rebuild the lock.")
+        Some("Change the header to `language: velme/0.4` and rebuild the lock.")
     );
-    let (_, diags) = parse_str("language: velme/0.4\n");
+    let (_, diags) = parse_str("language: velme/0.5\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
 }
@@ -576,23 +581,23 @@ fn ac_syn_17_double_optional_and_version_text() {
 }
 
 #[test]
-fn ac_err_06_header_migration_help() {
+fn legacy_header_migration_help() {
     let (_, diags) = parse_str("language: velme/0.1\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(
         diags[0].help.as_deref(),
-        Some("Change the header to `language: velme/0.3` and rebuild the lock.")
+        Some("Change the header to `language: velme/0.4` and rebuild the lock.")
     );
     let (_, diags) = parse_str("language: velme/0.2\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(
         diags[0].help.as_deref(),
-        Some("Change the header to `language: velme/0.3` and rebuild the lock.")
+        Some("Change the header to `language: velme/0.4` and rebuild the lock.")
     );
     let (_, diags) = parse_str("language: velme/0.30\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
-    let (_, diags) = parse_str("language: velme/0.4\n");
+    let (_, diags) = parse_str("language: velme/0.5\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
 }

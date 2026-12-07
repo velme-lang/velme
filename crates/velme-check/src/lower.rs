@@ -94,19 +94,27 @@ pub(crate) fn lower_condition(program: &Program, domain: DomainId) -> Result<Opt
     }))
 }
 
-/// The source literal `literal`, expected as `ty` at a call argument or example of `goal`, lowered and validated in
-/// `scope` as an example's value is (`language/11` R-TYP-31).
+/// The source literal `literal`, expected as `ty` at a call argument or example of `goal` (`language/11` R-TYP-31).
+/// Without a supplied scope, validation uses the declarations needed to evaluate this literal.
 pub(crate) fn lower_literal(
     program: &Program,
     goal: &Goal,
-    scope: &CheckScope<'_>,
+    scope: Option<&CheckScope<'_>>,
     literal: &Expr,
     ty: &Type,
 ) -> Result<Lowered, Diagnostic> {
-    Lowering::new(program, Some(goal))
+    let tree = Lowering::new(program, Some(goal))
         .expr(literal)
-        .ok_or_else(Diagnostic::internal_error)?
-        .lowered(scope, ty)
+        .ok_or_else(Diagnostic::internal_error)?;
+    let Some(scope) = scope else {
+        let node =
+            CheckScope::validate_literal(program, goal, tree.node, ty).map_err(|_| Diagnostic::internal_error())?;
+        return Ok(Lowered {
+            node,
+            spans: tree.spans,
+        });
+    };
+    tree.lowered(scope, ty)
 }
 
 /// A node being built, with its spans in [`Node::preorder`].
@@ -172,6 +180,9 @@ impl<'p> Lowering<'p> {
     }
 
     fn expr(&mut self, e: &'p Expr) -> Option<Tree> {
+        if matches!(e.ty, Type::Date) || matches!(&e.ty, Type::Optional(inner) if **inner == Type::Date) {
+            return None;
+        }
         let span = e.span;
         let tree = match &e.kind {
             ExprKind::Number { text } => Tree::leaf(span, literal(IrType::Number {}, number(text)?)),

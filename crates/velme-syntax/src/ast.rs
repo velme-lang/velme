@@ -28,7 +28,7 @@ pub struct Program {
     pub span: Span,
 }
 
-/// `language: velme/0.2` (§4).
+/// An explicit source language header (R-SYN-15).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Header {
     /// The language name; must be `velme`.

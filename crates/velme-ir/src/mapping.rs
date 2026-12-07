@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde_json::Value as Json;
 use velme_builtins::limits::{MAX_LIST_SIZE, MAX_OUTPUT_BYTES};
-use velme_builtins::{Number, Value};
+use velme_builtins::{Date, DateError, Number, Value};
 use velme_diagnostics::{Code, did_you_mean};
 use velme_sema::hir::{Program, RecordType, Type};
 
@@ -58,6 +58,8 @@ pub enum DecodeProblem {
         /// The number as written.
         number: String,
     },
+    /// Text that does not name a calendar day (R-TYP-36).
+    InvalidDate(DateError),
     /// An object key the record doesn't declare; the path ends at that key.
     UnknownField {
         /// The record type.
@@ -89,6 +91,7 @@ impl fmt::Display for DecodeProblem {
             DecodeProblem::NumberOutOfRange { number } => {
                 write!(f, "the number {number} is outside the range of Number")
             }
+            DecodeProblem::InvalidDate(error) => write!(f, "this value isn't a Date: {error}"),
             DecodeProblem::UnknownField { record, field, .. } => write!(f, "`{record}` has no field `{field}`"),
             DecodeProblem::MissingField { record, field } => write!(f, "a `{record}` needs the field `{field}`"),
             DecodeProblem::TooManyItems { items } => {
@@ -149,6 +152,7 @@ fn decode_at(json: &Json, ty: &Type, program: &Program, path: &mut Vec<String>) 
                 .ok_or(DecodeProblem::NumberOutOfRange { number: text })
         }
         (Type::Text, Json::String(s)) => Ok(Value::text(s)),
+        (Type::Date, Json::String(s)) => Date::parse(s).map(Value::Date).map_err(DecodeProblem::InvalidDate),
         (Type::Boolean, Json::Bool(b)) => Ok(Value::Boolean(*b)),
         (Type::Nothing | Type::Optional(_), Json::Null) => Ok(Value::Nothing),
         (Type::Optional(inner), _) => decode_at(json, inner, program, path),
@@ -375,6 +379,7 @@ fn encode_into(value: &Value, out: &mut Sink) -> Result<(), Full> {
     match value {
         Value::Number(n) => out.push(&n.to_string()),
         Value::Text(t) => out.string(t),
+        Value::Date(d) => out.string(&d.to_string()),
         Value::Boolean(b) => out.push(if *b { "true" } else { "false" }),
         Value::Nothing => out.push("null"),
         Value::List(items) => {

@@ -1037,7 +1037,13 @@ fn output_files(value: &Value, files: &mut Vec<(Arc<str>, Arc<str>)>) {
         }
         Value::Record(record) => record.fields.iter().for_each(|(_, field)| output_files(field, files)),
         Value::List(items) => items.iter().for_each(|item| output_files(item, files)),
-        Value::Number(_) | Value::Text(_) | Value::Boolean(_) | Value::Nothing | Value::Map(_) | Value::Entry(_) => {}
+        Value::Number(_)
+        | Value::Text(_)
+        | Value::Date(_)
+        | Value::Boolean(_)
+        | Value::Nothing
+        | Value::Map(_)
+        | Value::Entry(_) => {}
     }
 }
 

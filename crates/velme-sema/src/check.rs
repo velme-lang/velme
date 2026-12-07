@@ -3,16 +3,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use velme_builtins::Builtin;
+use velme_builtins::{Builtin, Date};
 use velme_diagnostics::{Code, Diagnostic, Span, closest, did_you_mean};
-use velme_syntax::Keyword;
 use velme_syntax::ast::{self, BinaryOp, CallArg, ExprKind as Ast, LiteralKind, UnaryOp};
+use velme_syntax::{BuiltinType, Keyword, LanguageVersion};
 
 use crate::budget::budget;
 use crate::domain::{self, not_a_member};
 use crate::hir::{
-    ArmLine, Binding, Constraints, DomainRule, DomainType, Example, Expr, ExprKind, ForEach, Gate, GateForm, Goal,
-    GoalId, GoalKind, RecordType, Type, TypeId, Vars, assignable, compat, domain_mismatch, join, signature_output,
+    ArmLine, Binding, Constraints, DATE_FIELDS, DomainRule, DomainType, Example, Expr, ExprKind, ForEach, Gate,
+    GateForm, Goal, GoalId, GoalKind, RecordType, Type, TypeId, Vars, assignable, compat, domain_mismatch, join,
+    signature_output,
 };
 use crate::resolve::{Declared, DomainSource, Rule, Scope};
 
@@ -1192,7 +1193,7 @@ impl<'f, 'a> Body<'f, 'a> {
     fn literal(&mut self, literal: &'a ast::Literal, expected: Option<&Type>) -> Expr {
         let (kind, ty) = match &literal.kind {
             LiteralKind::Number { text } => (ExprKind::Number { text: text.clone() }, Type::Number),
-            LiteralKind::Text { value } => (ExprKind::Text { value: value.clone() }, Type::Text),
+            LiteralKind::Text { value } => self.text_literal(value, expected, literal.span),
             LiteralKind::Bool { value } => (ExprKind::Bool { value: *value }, Type::Boolean),
             LiteralKind::Nothing => (ExprKind::Nothing, Type::Nothing),
             LiteralKind::List { items } => self.list(items, expected, literal.span),
@@ -1243,12 +1244,41 @@ impl<'f, 'a> Body<'f, 'a> {
         self.expr_narrowed(e, expected, true)
     }
 
+    /// Read a source Text literal as a Date only when its position expects one (R-TYP-37).
+    fn text_literal(&mut self, value: &str, expected: Option<&Type>, span: Span) -> (ExprKind, Type) {
+        let expected = match expected {
+            Some(Type::Optional(inner)) => Some(inner.as_ref()),
+            other => other,
+        };
+        let ty = if expected == Some(&Type::Date) {
+            match Date::parse(value) {
+                Ok(_) => Type::Date,
+                Err(error) => {
+                    self.diags.push(Diagnostic::new(
+                        Code::TypeMismatch,
+                        span,
+                        format!("`{}` isn't a valid Date: {error}", self.source(span)),
+                    ));
+                    Type::Error
+                }
+            }
+        } else {
+            Type::Text
+        };
+        (
+            ExprKind::Text {
+                value: value.to_owned(),
+            },
+            ty,
+        )
+    }
+
     /// `e`, narrowed only if `narrow`: `==`, `!=` and `is empty` see a path's declared type, so they can test it
     /// again.
     fn expr_narrowed(&mut self, e: &'a ast::Expr, expected: Option<&Type>, narrow: bool) -> Expr {
         let (kind, ty) = match &e.kind {
             Ast::Number { text } => (ExprKind::Number { text: text.clone() }, Type::Number),
-            Ast::Text { value } => (ExprKind::Text { value: value.clone() }, Type::Text),
+            Ast::Text { value } => self.text_literal(value, expected, e.span),
             Ast::Bool { value } => (ExprKind::Bool { value: *value }, Type::Boolean),
             Ast::Nothing => (ExprKind::Nothing, Type::Nothing),
             Ast::Result if self.value.is_some() => {
@@ -1428,6 +1458,12 @@ impl<'f, 'a> Body<'f, 'a> {
         {
             return self.builtin(builtin, args, span);
         }
+        if (self.file.scope.features.dates || (declared.is_none() && !self.file.scope.is_failed(name)))
+            && !(named && declared.and_then(Declared::record).is_some())
+            && let Some(call) = self.date_builtin(callee, args, span)
+        {
+            return call;
+        }
         match declared {
             Some(Declared::Domain(_, None)) => {
                 let diag = self.not_a_record(callee);
@@ -1564,11 +1600,12 @@ impl<'f, 'a> Body<'f, 'a> {
             );
             return None;
         };
-        match velme_syntax::BuiltinType::from_name(name) {
-            Some(velme_syntax::BuiltinType::Number) => return Some(Type::Number),
-            Some(velme_syntax::BuiltinType::Text) => return Some(Type::Text),
-            Some(velme_syntax::BuiltinType::Boolean) => return Some(Type::Boolean),
-            Some(velme_syntax::BuiltinType::List | velme_syntax::BuiltinType::Nothing) => {
+        match self.file.scope.builtin_type(name) {
+            Some(BuiltinType::Number) => return Some(Type::Number),
+            Some(BuiltinType::Text) => return Some(Type::Text),
+            Some(BuiltinType::Boolean) => return Some(Type::Boolean),
+            Some(BuiltinType::Date) => return Some(Type::Date),
+            Some(BuiltinType::List | BuiltinType::Nothing) => {
                 self.diags.push(
                     Diagnostic::new(
                         Code::TypeMismatch,
@@ -1611,13 +1648,83 @@ impl<'f, 'a> Body<'f, 'a> {
                     .iter()
                     .filter(|(_, d)| matches!(d, Declared::Type(_)))
                     .map(|(n, _)| *n);
-                if let Some(help) = did_you_mean(name, ["Number", "Text", "Boolean"].into_iter().chain(records)) {
+                if name == "Date" {
+                    diag = diag.with_help(LanguageVersion::dates_help());
+                } else if let Some(help) = did_you_mean(name, ["Number", "Text", "Boolean"].into_iter().chain(records))
+                {
                     diag = diag.with_help(help);
                 }
                 self.diags.push(diag);
                 None
             }
         }
+    }
+
+    /// Date call signatures used by source checks and conditions (R-CHK-03).
+    fn date_builtin(&mut self, callee: &'a ast::Ident, args: &'a [ast::Arg], span: Span) -> Option<(ExprKind, Type)> {
+        use Type::{Date, Number, Text};
+        let (name, params, output, pattern): (&'static str, &[Type], _, _) = match callee.name.as_str() {
+            "date" => ("date", &[Number, Number, Number], Date, None),
+            "parse_date" if args.len() == 2 => ("parse_date", &[Text, Text], Type::Optional(Box::new(Date)), Some(1)),
+            "parse_date" => ("parse_date", &[Text], Type::Optional(Box::new(Date)), None),
+            "format_date" => ("format_date", &[Date, Text], Text, Some(1)),
+            "add_days" => ("add_days", &[Date, Number], Date, None),
+            "add_months" => ("add_months", &[Date, Number], Date, None),
+            "add_years" => ("add_years", &[Date, Number], Date, None),
+            "days_between" => ("days_between", &[Date, Date], Number, None),
+            "months_between" => ("months_between", &[Date, Date], Number, None),
+            "years_between" => ("years_between", &[Date, Date], Number, None),
+            "weekday" => ("weekday", &[Date], Number, None),
+            "end_of_month" => ("end_of_month", &[Date], Date, None),
+            _ => return None,
+        };
+        if !self.file.scope.features.dates {
+            self.diags.push(
+                Diagnostic::new(
+                    Code::TypeMismatch,
+                    callee.span,
+                    format!("`{name}` isn't available here."),
+                )
+                .with_help(LanguageVersion::dates_help()),
+            );
+            self.skip(args.iter().map(|arg| &arg.value));
+            return Some((ExprKind::Nothing, Type::Error));
+        }
+        if let Some(named) = args.iter().find_map(|arg| arg.name.as_ref()) {
+            self.diags.push(
+                Diagnostic::new(
+                    Code::UnexpectedToken,
+                    named.span,
+                    format!("`{name}` takes its inputs without names."),
+                )
+                .with_help(format!("remove `{}:`", named.name)),
+            );
+        }
+        if args.len() != params.len() {
+            self.diags.push(arity(name, params.len(), args.len(), span));
+            self.skip(args.iter().map(|arg| &arg.value));
+            return Some((ExprKind::Nothing, Type::Error));
+        }
+        let typed = args
+            .iter()
+            .zip(params)
+            .enumerate()
+            .map(|(index, (arg, ty))| {
+                let e = self.expr(&arg.value, Some(ty));
+                if !assignable(&e.ty, ty) {
+                    let diag = self.mismatch(&e, &[self.type_name(ty)]);
+                    self.diags.push(diag);
+                } else if pattern == Some(index) && !matches!(arg.value.kind, Ast::Text { .. }) && e.ty != Type::Error {
+                    self.diags.push(Diagnostic::new(
+                        Code::TypeMismatch,
+                        e.span,
+                        format!("`{name}` needs a literal Text pattern."),
+                    ));
+                }
+                e
+            })
+            .collect();
+        Some((ExprKind::Builtin { name, args: typed }, output))
     }
 
     /// A call to a built-in allowed in checks (`language/14` §2), matched against its signatures in order.
@@ -1871,6 +1978,20 @@ impl<'f, 'a> Body<'f, 'a> {
                 (ExprKind::Nothing, Type::Error)
             }
             Type::Text | Type::List(_) if name == "length" => length(base_e),
+            Type::Date => match DATE_FIELDS.iter().position(|field| *field == name) {
+                Some(index) => (
+                    ExprKind::Field {
+                        base: Box::new(base_e),
+                        field: index,
+                    },
+                    Type::Number,
+                ),
+                None => {
+                    let diag = self.unknown_field("Date", field, DATE_FIELDS);
+                    self.diags.push(diag);
+                    (ExprKind::Nothing, Type::Error)
+                }
+            },
             Type::Record(id) => match self.record_field(*id, field) {
                 Some((index, ty)) => (
                     ExprKind::Field {
@@ -1975,16 +2096,7 @@ impl<'f, 'a> Body<'f, 'a> {
                 (l, r, Type::Boolean)
             }
             BinaryOp::Eq | BinaryOp::NotEq => {
-                // `[]` takes its type from the other side, so that side is checked first. It gets the other side's
-                // erased type: an operand of `==` isn't a domain position, so only R-TYP-32 checks literals here.
-                let (l, r) = if matches!(lhs.kind, Ast::List { .. }) && !matches!(rhs.kind, Ast::List { .. }) {
-                    let r = self.expr_narrowed(rhs, None, false);
-                    (self.expr_narrowed(lhs, Some(&r.ty.erased()), false), r)
-                } else {
-                    let l = self.expr_narrowed(lhs, None, false);
-                    let r = self.expr_narrowed(rhs, Some(&l.ty.erased()), false);
-                    (l, r)
-                };
+                let (l, r) = self.comparison_operands(lhs, rhs, false);
                 // Both sides widen first, so distinct domains compare as their bases (R-TYP-30).
                 let (lw, rw) = (l.ty.erased(), r.ty.erased());
                 if !assignable(&lw, &rw) && !assignable(&rw, &lw) {
@@ -2016,10 +2128,41 @@ impl<'f, 'a> Body<'f, 'a> {
         )
     }
 
-    /// Operands of an arithmetic or ordering operator: `Number`s (R-TYP-20 table, R-TYP-12). `false` if they aren't.
+    /// A list or Date literal takes its expected type from the other operand (R-TYP-37).
+    fn comparison_operands(&mut self, lhs: &'a ast::Expr, rhs: &'a ast::Expr, narrow: bool) -> (Expr, Expr) {
+        let right_first = matches!(lhs.kind, Ast::List { .. }) && !matches!(rhs.kind, Ast::List { .. })
+            || self.file.scope.features.dates && date_context_literal(lhs) && !date_context_literal(rhs);
+        if right_first {
+            let r = self.expr_narrowed(rhs, None, narrow);
+            (self.expr_narrowed(lhs, Some(&r.ty.erased()), narrow), r)
+        } else {
+            let l = self.expr_narrowed(lhs, None, narrow);
+            let r = self.expr_narrowed(rhs, Some(&l.ty.erased()), narrow);
+            (l, r)
+        }
+    }
+
+    /// Arithmetic takes Numbers. Ordering also accepts two Dates (R-TYP-20, R-TYP-35).
     fn numeric(&mut self, op: BinaryOp, lhs: &'a ast::Expr, rhs: &'a ast::Expr) -> (Expr, Expr, bool) {
-        let l = self.expr(lhs, None);
-        let r = self.expr(rhs, None);
+        let ordering = matches!(op, BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq);
+        let (l, r) = if ordering && self.file.scope.features.dates {
+            self.comparison_operands(lhs, rhs, true)
+        } else {
+            (self.expr(lhs, None), self.expr(rhs, None))
+        };
+        let date = |t: &Type| *t == Type::Date || matches!(t, Type::Optional(inner) if **inner == Type::Date);
+        if ordering
+            && (date(&l.ty) || date(&r.ty))
+            && (date(&l.ty) || l.ty == Type::Error)
+            && (date(&r.ty) || r.ty == Type::Error)
+        {
+            for e in [&l, &r] {
+                if matches!(e.ty, Type::Optional(_)) {
+                    self.nullable(e.span);
+                }
+            }
+            return (l, r, true);
+        }
         let optional_number = |t: &Type| matches!(t, Type::Optional(inner) if *inner.widened() == Type::Number);
         let fits = |t: &Type| is(t.widened(), &Type::Number) || optional_number(t);
         if !fits(&l.ty) || !fits(&r.ty) {
@@ -2029,6 +2172,10 @@ impl<'f, 'a> Body<'f, 'a> {
                     BinaryOp::Add => "use `concat(a, b)` to join text",
                     _ => "text can only be compared with `==` and `!=`",
                 });
+            } else if op == BinaryOp::Add && (date(&l.ty) || date(&r.ty)) {
+                diag = diag.with_help("use `add_days(date, number)` to move a date");
+            } else if op == BinaryOp::Sub && date(&l.ty) && date(&r.ty) {
+                diag = diag.with_help("use `days_between(a, b)` to subtract dates");
             }
             self.diags.push(diag);
             return (l, r, false);
@@ -2290,6 +2437,15 @@ impl<'f, 'a> Body<'f, 'a> {
 
     fn source(&self, span: Span) -> &'f str {
         self.file.text.get(span.start..span.end).unwrap_or_default()
+    }
+}
+
+/// A literal that can take its Date type from the other operand (R-TYP-37).
+fn date_context_literal(expr: &ast::Expr) -> bool {
+    match &expr.kind {
+        Ast::Text { .. } | Ast::Nothing => true,
+        Ast::List { items } => items.iter().all(date_context_literal),
+        _ => false,
     }
 }
 

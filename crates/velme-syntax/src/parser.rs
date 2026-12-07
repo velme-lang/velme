@@ -19,7 +19,7 @@ use crate::ast::{
     Quantifier, TypeDecl, TypeExpr, UnaryOp, UnitLit, Version, WhenArm,
 };
 use crate::token::{Punct, Token, TokenKind as Tok};
-use crate::{Keyword, LANGUAGE_VERSION, SourceFile, lex};
+use crate::{Keyword, LanguageVersion, SourceFile, lex};
 
 type Error<'t> = Rich<'t, Tok>;
 type Extra<'t> = extra::Err<Error<'t>>;
@@ -347,20 +347,23 @@ fn too_deep(chunk: &[(Tok, SimpleSpan)]) -> Option<(SimpleSpan, &'static str)> {
 
 /// R-SYN-15, R-SYN-21: the header names `velme` and a supported version, compared as text.
 fn check_header(header: &Header, diags: &mut Vec<Diagnostic>) {
-    if header.language.name == "velme" && header.version.text == LANGUAGE_VERSION {
+    if LanguageVersion::parse(&header.language.name, &header.version.text).is_some() {
         return;
     }
     let mut diag = Diagnostic::new(
         Code::UnsupportedLanguageVersion,
         header.language.span.to(header.version.span),
         format!(
-            "This file is written for `{}/{}`, but this Velme understands `velme/{LANGUAGE_VERSION}`.",
-            header.language.name, header.version.text
+            "This file is written for `{}/{}`, but this Velme understands {}.",
+            header.language.name,
+            header.version.text,
+            LanguageVersion::supported_headers()
         ),
     );
-    if header.language.name == "velme" && (header.version.text == "0.1" || header.version.text == "0.2") {
+    if LanguageVersion::is_legacy(&header.language.name, &header.version.text) {
         diag = diag.with_help(format!(
-            "Change the header to `language: velme/{LANGUAGE_VERSION}` and rebuild the lock."
+            "Change the header to `language: velme/{}` and rebuild the lock.",
+            LanguageVersion::LATEST.as_str()
         ));
     }
     diags.push(diag);

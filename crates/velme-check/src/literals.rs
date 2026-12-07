@@ -7,7 +7,6 @@
 
 use velme_diagnostics::{Code, Diagnostic};
 use velme_interp::{Evaluator, Limits};
-use velme_ir::CheckScope;
 use velme_sema::hir::{DomainId, DomainRule, Expr, ExprKind, Goal, Program, Type, UnaryOp};
 use velme_sema::{not_a_member, reissued};
 
@@ -27,15 +26,10 @@ pub fn check_literals(program: &Program, source: &str) -> Vec<Diagnostic> {
     };
     let mut found = Vec::new();
     for goal in &program.goals {
-        let scope = match CheckScope::new(program, goal) {
-            Ok(scope) => scope,
-            Err(diagnostic) => return vec![diagnostic],
-        };
         let pass = Pass {
             program,
             source,
             goal,
-            scope: &scope,
             membership: &membership,
         };
         for binding in &goal.bindings {
@@ -62,15 +56,10 @@ pub fn check_literals(program: &Program, source: &str) -> Vec<Diagnostic> {
         };
         // A condition belongs to no goal: its constants are walked as a goal of no inputs, as the lowering does.
         let holder = Goal::condition_holder(&declared.name, Type::Boolean, declared.span);
-        let scope = match CheckScope::new(program, &holder) {
-            Ok(scope) => scope,
-            Err(diagnostic) => return vec![diagnostic],
-        };
         let pass = Pass {
             program,
             source,
             goal: &holder,
-            scope: &scope,
             membership: &membership,
         };
         let mut inside = Vec::new();
@@ -89,7 +78,6 @@ struct Pass<'a, 'p> {
     program: &'p Program,
     source: &'p str,
     goal: &'p Goal,
-    scope: &'a CheckScope<'p>,
     membership: &'a Membership,
 }
 
@@ -164,7 +152,7 @@ impl Pass<'_, '_> {
 
     /// The diagnostic of `e`, a constant at the domain `ty` (`id`), if it isn't a member.
     fn test(&self, e: &Expr, ty: &Type, id: DomainId) -> Option<Diagnostic> {
-        let value = match lower_literal(self.program, self.goal, self.scope, e, ty) {
+        let value = match lower_literal(self.program, self.goal, None, e, ty) {
             Ok(lowered) => match Evaluator::new(Limits::SYSTEM).eval(lowered.node.trusted()) {
                 Ok(value) => value,
                 Err(failure) => return Some(failure.diagnostic(&self.goal.name, e.span)),

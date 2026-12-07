@@ -138,8 +138,9 @@ pub fn decode_inputs(
                         at.as_ref().map_or(String::new(), |at| format!(" {at}"))
                     )),
                     problem => {
-                        let expected = match problem {
+                        let expected: &str = match problem {
                             DecodeProblem::Mismatch { expected, .. } => expected,
+                            DecodeProblem::InvalidDate(_) => "Date",
                             _ => &ty,
                         };
                         let message = format!("Input `{}` should be {expected}, but got {}.", param.name, got(problem));
@@ -171,6 +172,7 @@ fn got(problem: &DecodeProblem) -> String {
         DecodeProblem::InvalidJson { .. } => "something that isn't valid JSON".to_owned(),
         DecodeProblem::Mismatch { found, .. } => (*found).to_owned(),
         DecodeProblem::NumberOutOfRange { number } => format!("{number}, which no Number holds exactly"),
+        DecodeProblem::InvalidDate(error) => format!("text that isn't a Date ({error})"),
         DecodeProblem::UnknownField { record, field, .. } => format!("a field `{field}` that `{record}` doesn't have"),
         DecodeProblem::MissingField { record, field } => format!("a `{record}` without the field `{field}`"),
         DecodeProblem::TooManyItems { items } => format!("a list of {items} items"),

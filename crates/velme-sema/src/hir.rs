@@ -160,6 +160,8 @@ pub enum Type {
     Number,
     /// `Text`
     Text,
+    /// `Date`
+    Date,
     /// `Boolean`
     Boolean,
     /// `Nothing`, the type of the literal `nothing`.
@@ -182,12 +184,16 @@ pub enum Type {
     Error,
 }
 
+/// Fields of a Date, in their HIR field index order.
+pub const DATE_FIELDS: [&str; 3] = ["year", "month", "day"];
+
 impl Type {
     /// `self` as a learner writes it, naming records from `types` and domains from `domains`.
     pub fn display(&self, types: &[RecordType], domains: &[DomainType]) -> String {
         match self {
             Type::Number => "Number".to_owned(),
             Type::Text => "Text".to_owned(),
+            Type::Date => "Date".to_owned(),
             Type::Boolean => "Boolean".to_owned(),
             Type::Nothing => "Nothing".to_owned(),
             Type::Optional(inner) => format!("{}?", inner.display(types, domains)),

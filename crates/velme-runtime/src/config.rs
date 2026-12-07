@@ -3,7 +3,7 @@
 //! composed here (R-CLI-09) and names the key, the file, what was expected and what was found.
 
 use velme_diagnostics::{Code, Diagnostic, Span};
-use velme_sema::LANGUAGE_VERSION;
+use velme_sema::LanguageVersion;
 use velme_synth::{ReplyFormat, RetryHistory, SchemaInPrompt};
 
 /// The file name a project's configuration has (`tooling/40` §5.1), which also marks the project root.
@@ -190,14 +190,18 @@ impl ProjectConfig {
             ..ProjectConfig::default()
         };
         let mut project = r.table("project")?;
-        let expected = format!("velme/{LANGUAGE_VERSION}");
         if let Some(lang) = r.string(&mut project, "project", "language")?
-            && lang != expected
+            && LanguageVersion::parse_setting(&lang).is_none()
         {
-            let mut diag = r.bad("project.language", &format!("{expected:?}"), &format!("{lang:?}"));
-            if lang == "velme/0.1" || lang == "velme/0.2" {
+            let mut diag = r.bad(
+                "project.language",
+                &format!("one of {}", LanguageVersion::supported_headers()),
+                &format!("{lang:?}"),
+            );
+            if LanguageVersion::is_legacy_setting(&lang) {
                 diag = diag.with_help(format!(
-                    "Change `project.language` to `{expected}` and rebuild the lock."
+                    "Change `project.language` to `velme/{}` and rebuild the lock.",
+                    LanguageVersion::LATEST.as_str()
                 ));
             }
             return Err(diag);

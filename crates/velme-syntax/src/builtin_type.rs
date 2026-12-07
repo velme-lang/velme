@@ -13,16 +13,19 @@ pub enum BuiltinType {
     Nothing,
     /// `List`
     List,
+    /// `Date`, available from velme/0.4.
+    Date,
 }
 
 impl BuiltinType {
     /// Every built-in type name.
-    pub const ALL: [BuiltinType; 5] = [
+    pub const ALL: [BuiltinType; 6] = [
         BuiltinType::Number,
         BuiltinType::Text,
         BuiltinType::Boolean,
         BuiltinType::Nothing,
         BuiltinType::List,
+        BuiltinType::Date,
     ];
 
     /// The name as written in source.
@@ -33,6 +36,7 @@ impl BuiltinType {
             BuiltinType::Boolean => "Boolean",
             BuiltinType::Nothing => "Nothing",
             BuiltinType::List => "List",
+            BuiltinType::Date => "Date",
         }
     }
 

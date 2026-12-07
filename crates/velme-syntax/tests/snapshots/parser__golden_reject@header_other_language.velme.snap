@@ -7,7 +7,7 @@ input_file: tests/golden/parser/reject/header_other_language.velme
   {
     "code": "VL0106",
     "help": null,
-    "message": "This file is written for `python/0.1`, but this Velme understands `velme/0.3`.",
+    "message": "This file is written for `python/0.1`, but this Velme understands `velme/0.3` and `velme/0.4`.",
     "severity": "error",
     "span": [
       74,

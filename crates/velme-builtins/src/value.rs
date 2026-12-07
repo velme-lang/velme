@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::memory::{HEADER_BYTES, SLOT_BYTES, list_bytes, record_bytes, slot_bytes};
-use crate::{Error, Number};
+use crate::{Date, Error, Number};
 
 /// A Velme value (R-RUN-01). A present value of a `T?` is the `T` value itself; `nothing` is [`Value::Nothing`].
 ///
@@ -16,6 +16,8 @@ pub enum Value {
     Number(Number),
     /// A `Text`.
     Text(Arc<str>),
+    /// A calendar date.
+    Date(Date),
     /// A `Boolean`.
     Boolean(bool),
     /// `nothing`.

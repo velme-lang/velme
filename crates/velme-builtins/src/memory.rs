@@ -35,7 +35,7 @@ pub fn number_list_bytes(length: u64) -> u64 {
 /// List 16 + Σ items, record 16 + Σ fields, an item or field of optional type 8 more, saturating at `u64::MAX`. Constant time: a list or record knows its size.
 pub fn value_bytes(value: &Value) -> u64 {
     match value {
-        Value::Number(_) => NUMBER_BYTES,
+        Value::Number(_) | Value::Date(_) => NUMBER_BYTES,
         Value::Boolean(_) => BOOLEAN_BYTES,
         Value::Nothing => 0,
         Value::Text(text) => text_bytes(text.len()),
@@ -50,7 +50,7 @@ pub fn value_bytes(value: &Value) -> u64 {
 /// scalar, which lives in no linear memory of its own. A scalar inside a List or Record is part of that value's size.
 pub fn charged_bytes(value: &Value) -> u64 {
     match value {
-        Value::Number(_) | Value::Boolean(_) | Value::Nothing => 0,
+        Value::Number(_) | Value::Date(_) | Value::Boolean(_) | Value::Nothing => 0,
         Value::Text(_) | Value::List(_) | Value::Record(_) | Value::Map(_) | Value::Entry(_) => value_bytes(value),
     }
 }
