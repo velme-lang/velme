@@ -9,6 +9,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 NAMES = ("expenses", "invoices", "price_alert", "bom_rollup", "gradebook", "renewals", "customer_totals")
 
+TEXT_PROGRAMS = ("expenses_text", "gradebook_text", "renewals_text")
+PROGRAM_NAMES = NAMES + TEXT_PROGRAMS
+
 
 def module(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -32,13 +35,19 @@ finally:
 
 
 def program(name):
-    if name not in NAMES:
+    if name not in PROGRAM_NAMES:
         raise ValueError(f"unknown program: {name}")
     return json.loads((HERE / name / "program.json").read_text())
 
 
+def data_folder(name):
+    """Text probes share their base program's requirements, oracle and held-out bytes."""
+    descriptor = program(name)
+    return HERE / descriptor.get("base_program", name)
+
+
 def cases(name, filename="inputs.jsonl"):
-    return p1.read_jsonl(HERE / name / "heldout" / filename)
+    return p1.read_jsonl(data_folder(name) / "heldout" / filename)
 
 
 def clean_env():

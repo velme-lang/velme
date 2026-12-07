@@ -1,0 +1,738 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "RenderSummary",
+  "types": {
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Row": {
+      "fields": [
+        [
+          "date",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "description",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "category",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "rows",
+      {
+        "t": "List",
+        "of": {
+          "t": "Record",
+          "name": "Row"
+        }
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "OutputFile"
+  },
+  "body": {
+    "kind": "let",
+    "bind": [
+      [
+        "biggest",
+        {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "op": "ge",
+            "left": {
+              "kind": "unwrap_or",
+              "of": {
+                "kind": "builtin",
+                "name": "minimum",
+                "args": [
+                  {
+                    "kind": "map",
+                    "list": {
+                      "kind": "input",
+                      "name": "rows"
+                    },
+                    "fn": {
+                      "param": "m",
+                      "body": {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "m"
+                        },
+                        "field": "amount"
+                      }
+                    }
+                  }
+                ]
+              },
+              "default": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            }
+          },
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "Biggest spend: none\n"
+          },
+          "else": {
+            "kind": "let",
+            "bind": [
+              [
+                "r",
+                {
+                  "kind": "unwrap_or",
+                  "of": {
+                    "kind": "find",
+                    "list": {
+                      "kind": "input",
+                      "name": "rows"
+                    },
+                    "fn": {
+                      "param": "r",
+                      "body": {
+                        "kind": "binary",
+                        "op": "eq",
+                        "left": {
+                          "kind": "field",
+                          "of": {
+                            "kind": "local",
+                            "name": "r"
+                          },
+                          "field": "amount"
+                        },
+                        "right": {
+                          "kind": "unwrap_or",
+                          "of": {
+                            "kind": "builtin",
+                            "name": "minimum",
+                            "args": [
+                              {
+                                "kind": "map",
+                                "list": {
+                                  "kind": "input",
+                                  "name": "rows"
+                                },
+                                "fn": {
+                                  "param": "m",
+                                  "body": {
+                                    "kind": "field",
+                                    "of": {
+                                      "kind": "local",
+                                      "name": "m"
+                                    },
+                                    "field": "amount"
+                                  }
+                                }
+                              }
+                            ]
+                          },
+                          "default": {
+                            "kind": "literal",
+                            "type": {
+                              "t": "Number"
+                            },
+                            "value": 0
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "default": {
+                    "kind": "record",
+                    "type": "Row",
+                    "fields": {
+                      "date": {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": ""
+                      },
+                      "description": {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": ""
+                      },
+                      "category": {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": ""
+                      },
+                      "amount": {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Number"
+                        },
+                        "value": 0
+                      }
+                    }
+                  }
+                }
+              ]
+            ],
+            "body": {
+              "kind": "builtin",
+              "name": "concat",
+              "args": [
+                {
+                  "kind": "builtin",
+                  "name": "concat",
+                  "args": [
+                    {
+                      "kind": "builtin",
+                      "name": "concat",
+                      "args": [
+                        {
+                          "kind": "builtin",
+                          "name": "concat",
+                          "args": [
+                            {
+                              "kind": "builtin",
+                              "name": "concat",
+                              "args": [
+                                {
+                                  "kind": "builtin",
+                                  "name": "concat",
+                                  "args": [
+                                    {
+                                      "kind": "builtin",
+                                      "name": "concat",
+                                      "args": [
+                                        {
+                                          "kind": "builtin",
+                                          "name": "concat",
+                                          "args": [
+                                            {
+                                              "kind": "literal",
+                                              "type": {
+                                                "t": "Text"
+                                              },
+                                              "value": "Biggest spend: "
+                                            },
+                                            {
+                                              "kind": "builtin",
+                                              "name": "to_fixed",
+                                              "args": [
+                                                {
+                                                  "kind": "binary",
+                                                  "op": "sub",
+                                                  "left": {
+                                                    "kind": "literal",
+                                                    "type": {
+                                                      "t": "Number"
+                                                    },
+                                                    "value": 0
+                                                  },
+                                                  "right": {
+                                                    "kind": "field",
+                                                    "of": {
+                                                      "kind": "local",
+                                                      "name": "r"
+                                                    },
+                                                    "field": "amount"
+                                                  }
+                                                },
+                                                {
+                                                  "kind": "literal",
+                                                  "type": {
+                                                    "t": "Number"
+                                                  },
+                                                  "value": 2
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "kind": "literal",
+                                          "type": {
+                                            "t": "Text"
+                                          },
+                                          "value": " "
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "kind": "field",
+                                      "of": {
+                                        "kind": "local",
+                                        "name": "r"
+                                      },
+                                      "field": "description"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": " on "
+                                }
+                              ]
+                            },
+                            {
+                              "kind": "field",
+                              "of": {
+                                "kind": "local",
+                                "name": "r"
+                              },
+                              "field": "date"
+                            }
+                          ]
+                        },
+                        {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": " ("
+                        }
+                      ]
+                    },
+                    {
+                      "kind": "field",
+                      "of": {
+                        "kind": "local",
+                        "name": "r"
+                      },
+                      "field": "category"
+                    }
+                  ]
+                },
+                {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ")\n"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "record",
+      "type": "OutputFile",
+      "fields": {
+        "path": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "out/summary.txt"
+        },
+        "text": {
+          "kind": "builtin",
+          "name": "concat",
+          "args": [
+            {
+              "kind": "builtin",
+              "name": "concat",
+              "args": [
+                {
+                  "kind": "builtin",
+                  "name": "concat",
+                  "args": [
+                    {
+                      "kind": "builtin",
+                      "name": "concat",
+                      "args": [
+                        {
+                          "kind": "reduce",
+                          "list": {
+                            "kind": "list",
+                            "of": {
+                              "t": "Text"
+                            },
+                            "items": [
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "groceries"
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "rent"
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "transport"
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "dining"
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "utilities"
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "income"
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "other"
+                              }
+                            ]
+                          },
+                          "init": {
+                            "kind": "literal",
+                            "type": {
+                              "t": "Text"
+                            },
+                            "value": ""
+                          },
+                          "fn": {
+                            "acc": "out",
+                            "param": "c",
+                            "body": {
+                              "kind": "builtin",
+                              "name": "concat",
+                              "args": [
+                                {
+                                  "kind": "builtin",
+                                  "name": "concat",
+                                  "args": [
+                                    {
+                                      "kind": "builtin",
+                                      "name": "concat",
+                                      "args": [
+                                        {
+                                          "kind": "builtin",
+                                          "name": "concat",
+                                          "args": [
+                                            {
+                                              "kind": "local",
+                                              "name": "out"
+                                            },
+                                            {
+                                              "kind": "local",
+                                              "name": "c"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "kind": "literal",
+                                          "type": {
+                                            "t": "Text"
+                                          },
+                                          "value": ": "
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "kind": "builtin",
+                                      "name": "to_fixed",
+                                      "args": [
+                                        {
+                                          "kind": "reduce",
+                                          "list": {
+                                            "kind": "input",
+                                            "name": "rows"
+                                          },
+                                          "init": {
+                                            "kind": "literal",
+                                            "type": {
+                                              "t": "Number"
+                                            },
+                                            "value": 0
+                                          },
+                                          "fn": {
+                                            "acc": "total",
+                                            "param": "r",
+                                            "body": {
+                                              "kind": "binary",
+                                              "op": "add",
+                                              "left": {
+                                                "kind": "local",
+                                                "name": "total"
+                                              },
+                                              "right": {
+                                                "kind": "if",
+                                                "cond": {
+                                                  "kind": "binary",
+                                                  "op": "eq",
+                                                  "left": {
+                                                    "kind": "if",
+                                                    "cond": {
+                                                      "kind": "builtin",
+                                                      "name": "contains",
+                                                      "args": [
+                                                        {
+                                                          "kind": "list",
+                                                          "of": {
+                                                            "t": "Text"
+                                                          },
+                                                          "items": [
+                                                            {
+                                                              "kind": "literal",
+                                                              "type": {
+                                                                "t": "Text"
+                                                              },
+                                                              "value": "groceries"
+                                                            },
+                                                            {
+                                                              "kind": "literal",
+                                                              "type": {
+                                                                "t": "Text"
+                                                              },
+                                                              "value": "rent"
+                                                            },
+                                                            {
+                                                              "kind": "literal",
+                                                              "type": {
+                                                                "t": "Text"
+                                                              },
+                                                              "value": "transport"
+                                                            },
+                                                            {
+                                                              "kind": "literal",
+                                                              "type": {
+                                                                "t": "Text"
+                                                              },
+                                                              "value": "dining"
+                                                            },
+                                                            {
+                                                              "kind": "literal",
+                                                              "type": {
+                                                                "t": "Text"
+                                                              },
+                                                              "value": "utilities"
+                                                            },
+                                                            {
+                                                              "kind": "literal",
+                                                              "type": {
+                                                                "t": "Text"
+                                                              },
+                                                              "value": "income"
+                                                            }
+                                                          ]
+                                                        },
+                                                        {
+                                                          "kind": "field",
+                                                          "of": {
+                                                            "kind": "local",
+                                                            "name": "r"
+                                                          },
+                                                          "field": "category"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "then": {
+                                                      "kind": "field",
+                                                      "of": {
+                                                        "kind": "local",
+                                                        "name": "r"
+                                                      },
+                                                      "field": "category"
+                                                    },
+                                                    "else": {
+                                                      "kind": "literal",
+                                                      "type": {
+                                                        "t": "Text"
+                                                      },
+                                                      "value": "other"
+                                                    }
+                                                  },
+                                                  "right": {
+                                                    "kind": "local",
+                                                    "name": "c"
+                                                  }
+                                                },
+                                                "then": {
+                                                  "kind": "field",
+                                                  "of": {
+                                                    "kind": "local",
+                                                    "name": "r"
+                                                  },
+                                                  "field": "amount"
+                                                },
+                                                "else": {
+                                                  "kind": "literal",
+                                                  "type": {
+                                                    "t": "Number"
+                                                  },
+                                                  "value": 0
+                                                }
+                                              }
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "kind": "literal",
+                                          "type": {
+                                            "t": "Number"
+                                          },
+                                          "value": 2
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": "\n"
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": "Net: "
+                        }
+                      ]
+                    },
+                    {
+                      "kind": "builtin",
+                      "name": "to_fixed",
+                      "args": [
+                        {
+                          "kind": "reduce",
+                          "list": {
+                            "kind": "input",
+                            "name": "rows"
+                          },
+                          "init": {
+                            "kind": "literal",
+                            "type": {
+                              "t": "Number"
+                            },
+                            "value": 0
+                          },
+                          "fn": {
+                            "acc": "total",
+                            "param": "r",
+                            "body": {
+                              "kind": "binary",
+                              "op": "add",
+                              "left": {
+                                "kind": "local",
+                                "name": "total"
+                              },
+                              "right": {
+                                "kind": "field",
+                                "of": {
+                                  "kind": "local",
+                                  "name": "r"
+                                },
+                                "field": "amount"
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Number"
+                          },
+                          "value": 2
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": "\n"
+                }
+              ]
+            },
+            {
+              "kind": "local",
+              "name": "biggest"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

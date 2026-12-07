@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from casefs import materialize, snapshot
 from fixture_http import FixtureServer
-from harness import NAMES, ROOT, cases, clean_env, metadata, p1, program, velme
+from harness import PROGRAM_NAMES, ROOT, cases, clean_env, metadata, p1, program, velme
 
 
 def grant(project, url):
@@ -133,7 +133,7 @@ def trial(args, descriptor, k):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--program", choices=NAMES, required=True)
+    parser.add_argument("--program", choices=PROGRAM_NAMES, required=True)
     parser.add_argument("--model")
     parser.add_argument("--trials", type=int, default=1)
     parser.add_argument("--record", action="store_true",

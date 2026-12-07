@@ -1,0 +1,569 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "DateToDay",
+  "types": {},
+  "domains": {},
+  "inputs": [
+    [
+      "date",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Number"
+  },
+  "body": {
+    "kind": "let",
+    "bind": [
+      [
+        "fields",
+        {
+          "kind": "builtin",
+          "name": "split",
+          "args": [
+            {
+              "kind": "input",
+              "name": "date"
+            },
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "-"
+            }
+          ]
+        }
+      ],
+      [
+        "year",
+        {
+          "kind": "unwrap_or",
+          "of": {
+            "kind": "builtin",
+            "name": "parse_number",
+            "args": [
+              {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "gt",
+                  "left": {
+                    "kind": "builtin",
+                    "name": "length",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "fields"
+                      }
+                    ]
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 0
+                  }
+                },
+                "then": {
+                  "kind": "builtin",
+                  "name": "at",
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "fields"
+                    },
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 0
+                    }
+                  ]
+                },
+                "else": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                }
+              }
+            ]
+          },
+          "default": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 0
+          }
+        }
+      ],
+      [
+        "month",
+        {
+          "kind": "unwrap_or",
+          "of": {
+            "kind": "builtin",
+            "name": "parse_number",
+            "args": [
+              {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "gt",
+                  "left": {
+                    "kind": "builtin",
+                    "name": "length",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "fields"
+                      }
+                    ]
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 1
+                  }
+                },
+                "then": {
+                  "kind": "builtin",
+                  "name": "at",
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "fields"
+                    },
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 1
+                    }
+                  ]
+                },
+                "else": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                }
+              }
+            ]
+          },
+          "default": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 0
+          }
+        }
+      ],
+      [
+        "day",
+        {
+          "kind": "unwrap_or",
+          "of": {
+            "kind": "builtin",
+            "name": "parse_number",
+            "args": [
+              {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "gt",
+                  "left": {
+                    "kind": "builtin",
+                    "name": "length",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "fields"
+                      }
+                    ]
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 2
+                  }
+                },
+                "then": {
+                  "kind": "builtin",
+                  "name": "at",
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "fields"
+                    },
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 2
+                    }
+                  ]
+                },
+                "else": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                }
+              }
+            ]
+          },
+          "default": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 0
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "let",
+      "bind": [
+        [
+          "y",
+          {
+            "kind": "binary",
+            "op": "sub",
+            "left": {
+              "kind": "local",
+              "name": "year"
+            },
+            "right": {
+              "kind": "if",
+              "cond": {
+                "kind": "binary",
+                "op": "le",
+                "left": {
+                  "kind": "local",
+                  "name": "month"
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 2
+                }
+              },
+              "then": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              },
+              "else": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            }
+          }
+        ],
+        [
+          "era",
+          {
+            "kind": "builtin",
+            "name": "floor",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "div",
+                "left": {
+                  "kind": "local",
+                  "name": "y"
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 400
+                }
+              }
+            ]
+          }
+        ],
+        [
+          "yoe",
+          {
+            "kind": "binary",
+            "op": "sub",
+            "left": {
+              "kind": "local",
+              "name": "y"
+            },
+            "right": {
+              "kind": "binary",
+              "op": "mul",
+              "left": {
+                "kind": "local",
+                "name": "era"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 400
+              }
+            }
+          }
+        ],
+        [
+          "mp",
+          {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "gt",
+              "left": {
+                "kind": "local",
+                "name": "month"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 2
+              }
+            },
+            "then": {
+              "kind": "binary",
+              "op": "sub",
+              "left": {
+                "kind": "local",
+                "name": "month"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 3
+              }
+            },
+            "else": {
+              "kind": "binary",
+              "op": "add",
+              "left": {
+                "kind": "local",
+                "name": "month"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 9
+              }
+            }
+          }
+        ],
+        [
+          "doy",
+          {
+            "kind": "binary",
+            "op": "add",
+            "left": {
+              "kind": "builtin",
+              "name": "floor",
+              "args": [
+                {
+                  "kind": "binary",
+                  "op": "div",
+                  "left": {
+                    "kind": "binary",
+                    "op": "add",
+                    "left": {
+                      "kind": "binary",
+                      "op": "mul",
+                      "left": {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Number"
+                        },
+                        "value": 153
+                      },
+                      "right": {
+                        "kind": "local",
+                        "name": "mp"
+                      }
+                    },
+                    "right": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 2
+                    }
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 5
+                  }
+                }
+              ]
+            },
+            "right": {
+              "kind": "binary",
+              "op": "sub",
+              "left": {
+                "kind": "local",
+                "name": "day"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              }
+            }
+          }
+        ],
+        [
+          "doe",
+          {
+            "kind": "binary",
+            "op": "sub",
+            "left": {
+              "kind": "binary",
+              "op": "add",
+              "left": {
+                "kind": "binary",
+                "op": "add",
+                "left": {
+                  "kind": "binary",
+                  "op": "mul",
+                  "left": {
+                    "kind": "local",
+                    "name": "yoe"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 365
+                  }
+                },
+                "right": {
+                  "kind": "builtin",
+                  "name": "floor",
+                  "args": [
+                    {
+                      "kind": "binary",
+                      "op": "div",
+                      "left": {
+                        "kind": "local",
+                        "name": "yoe"
+                      },
+                      "right": {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Number"
+                        },
+                        "value": 4
+                      }
+                    }
+                  ]
+                }
+              },
+              "right": {
+                "kind": "local",
+                "name": "doy"
+              }
+            },
+            "right": {
+              "kind": "builtin",
+              "name": "floor",
+              "args": [
+                {
+                  "kind": "binary",
+                  "op": "div",
+                  "left": {
+                    "kind": "local",
+                    "name": "yoe"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 100
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      ],
+      "body": {
+        "kind": "binary",
+        "op": "sub",
+        "left": {
+          "kind": "binary",
+          "op": "add",
+          "left": {
+            "kind": "binary",
+            "op": "mul",
+            "left": {
+              "kind": "local",
+              "name": "era"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 146097
+            }
+          },
+          "right": {
+            "kind": "local",
+            "name": "doe"
+          }
+        },
+        "right": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 719468
+        }
+      }
+    }
+  }
+}

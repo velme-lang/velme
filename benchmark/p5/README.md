@@ -98,3 +98,13 @@ Readings and limits:
   before `to_number`: this records the measured 0.3 strict-number parsing gap (R-BLT-16).
 - Generated Python runs as a local process, not an OS security sandbox. Trial inputs are trusted harness
   fixtures; use a disposable environment for untrusted model code. Only localhost is used by offline checks.
+
+The selectable `expenses_text`, `gradebook_text` and `renewals_text` descriptors name
+`base_program`: requirements, visible examples, oracle and seed-1 held-out sidecars come from
+that original program, without copied data. Their committed probes use text/CSV builtins and
+smaller goal graphs; live Velme builds select those rewritten sources with the same entry goals,
+header and effect grants. B2's prompt is identical to the base program's. Reports also show
+**New-forms share**, `k/n` lock-selected goal bodies using any text/CSV form (including Text
+`contains`/`add` and `round` with places), counting each body once, and **Goals/build**, the mean
+locked goal count. Both metrics use successful builds with complete locked artifacts.
+Groups without those builds and B2 show `n/a`.

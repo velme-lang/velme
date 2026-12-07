@@ -1,0 +1,9 @@
+groceries: -297.25
+rent: -1200.00
+transport: -110.90
+dining: -76.00
+utilities: -190.50
+income: 3573.00
+other: -126.64
+Net: 1571.71
+Biggest spend: 1200.00 Oak Street Rent on 2026-03-01 (rent)

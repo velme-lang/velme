@@ -1,0 +1,6 @@
+Name: Lena Novak
+Quiz: 75
+Homework: 90
+Exam: 60
+Final: 72 (C)
+Rank: 9 of 12

@@ -369,3 +369,126 @@ fn customer_totals_accepts_decimal_domain_boundary_at_the_row_cap() {
         "Ada: 1000 orders, total 999999999999.999\n"
     );
 }
+
+fn has_formatted_interpolation(body: &serde_json::Value) -> bool {
+    fn concat_formats_number(node: &serde_json::Value) -> bool {
+        node["kind"] == "builtin"
+            && node["name"] == "concat"
+            && node["args"].as_array().is_some_and(|args| {
+                args.iter()
+                    .any(|arg| (arg["kind"] == "builtin" && arg["name"] == "to_fixed") || concat_formats_number(arg))
+            })
+    }
+
+    concat_formats_number(body)
+        || match body {
+            serde_json::Value::Object(fields) => fields.values().any(has_formatted_interpolation),
+            serde_json::Value::Array(items) => items.iter().any(has_formatted_interpolation),
+            _ => false,
+        }
+}
+
+#[test]
+fn unrelated_concat_and_to_fixed_do_not_count_as_formatted_interpolation() {
+    use serde_json::json;
+
+    let fixed = json!({"kind": "builtin", "name": "to_fixed", "args": []});
+    let concat = json!({"kind": "builtin", "name": "concat", "args": []});
+    let unrelated = json!({"kind": "let", "bind": [["formatted", fixed]], "body": concat});
+    assert!(!has_formatted_interpolation(&unrelated));
+
+    let nested = json!({"kind": "builtin", "name": "concat", "args": [fixed]});
+    let render = json!({"kind": "record", "fields": {"text": {
+        "kind": "builtin", "name": "concat", "args": [nested]
+    }}});
+    assert!(has_formatted_interpolation(&render));
+}
+
+/// Text probes preserve the old outputs with smaller graphs and modern locked bodies.
+#[test]
+fn ac_qa_12_text_locks_build_twice_without_provider_calls_and_preserve_outputs_with_fewer_goals() {
+    let mut forms = std::collections::BTreeSet::new();
+    let mut formatted_interpolation = false;
+    fn inspect(node: &serde_json::Value, forms: &mut std::collections::BTreeSet<String>) {
+        match node {
+            serde_json::Value::Object(fields) => {
+                if node["kind"] == "builtin"
+                    && let Some(name) = node["name"].as_str()
+                {
+                    forms.insert(name.to_owned());
+                }
+                for value in fields.values() {
+                    inspect(value, forms);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    inspect(item, forms);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (base, goal, args) in [
+        ("expenses", "Expenses", &[][..]),
+        ("gradebook", "Gradebook", &[][..]),
+        ("renewals", "Reminders", &["--arg", "today=\"2026-02-20\""][..]),
+    ] {
+        let name = format!("{base}_text");
+        let dir = scratch(&name, &format!("{name}-locked-twice"));
+        let old: toml::Value =
+            toml::from_str(&fs::read_to_string(repo(&format!("examples/probe/{base}/velme.lock"))).expect("old lock"))
+                .expect("old lock TOML");
+        let lock: toml::Value =
+            toml::from_str(&fs::read_to_string(dir.join("velme.lock")).expect("lock")).expect("lock TOML");
+        let goals = lock["goal"].as_array().expect("goals");
+        assert!(goals.len() < old["goal"].as_array().expect("old goals").len(), "{name}");
+        for entry in goals {
+            let file = format!(
+                "{}.json",
+                entry["artifact"].as_str().expect("artifact").replace(':', "-")
+            );
+            let artifact: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.join(".velme/artifacts").join(file)).expect("artifact bytes"))
+                    .expect("artifact JSON");
+            let body = &artifact["ir"]["body"];
+            inspect(body, &mut forms);
+            if entry["name"].as_str().is_some_and(|name| name.starts_with("Render")) {
+                formatted_interpolation |= has_formatted_interpolation(body);
+            }
+        }
+        let before = (
+            fs::read(dir.join("velme.lock")).expect("lock"),
+            tree(&dir.join(".velme")),
+        );
+        for _ in 0..2 {
+            let out = velme_command(env!("CARGO_BIN_EXE_velme"), env!("CARGO_TARGET_TMPDIR"))
+                .args(["build", &format!("{name}.velme"), "--provider", "replay"])
+                .current_dir(&dir)
+                .output()
+                .expect("build");
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(String::from_utf8_lossy(&out.stdout).contains("0 provider calls"));
+            assert_eq!(
+                (
+                    fs::read(dir.join("velme.lock")).expect("lock"),
+                    tree(&dir.join(".velme"))
+                ),
+                before
+            );
+        }
+        assert_eq!(
+            tree(&dir.join("data")),
+            tree(&repo(&format!("examples/probe/{base}/data")))
+        );
+        assert_eq!(expected(&name), expected(base));
+        assert_eq!(run(&name, goal, args), expected(base));
+    }
+    for form in ["split_csv", "at", "parse_number", "to_fixed"] {
+        assert!(forms.contains(form), "missing {form}");
+    }
+    assert!(
+        formatted_interpolation,
+        "missing lowered interpolation in locked renderers"
+    );
+}

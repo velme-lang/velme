@@ -1,0 +1,367 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "ParseStudent",
+  "types": {
+    "Student": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "quiz",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "homework",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "exam",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "line",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "Student"
+  },
+  "body": {
+    "kind": "let",
+    "bind": [
+      [
+        "fields",
+        {
+          "kind": "builtin",
+          "name": "split_csv",
+          "args": [
+            {
+              "kind": "input",
+              "name": "line"
+            }
+          ]
+        }
+      ]
+    ],
+    "body": {
+      "kind": "record",
+      "type": "Student",
+      "fields": {
+        "id": {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "op": "gt",
+            "left": {
+              "kind": "builtin",
+              "name": "length",
+              "args": [
+                {
+                  "kind": "local",
+                  "name": "fields"
+                }
+              ]
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            }
+          },
+          "then": {
+            "kind": "builtin",
+            "name": "at",
+            "args": [
+              {
+                "kind": "local",
+                "name": "fields"
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            ]
+          },
+          "else": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          }
+        },
+        "name": {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "op": "gt",
+            "left": {
+              "kind": "builtin",
+              "name": "length",
+              "args": [
+                {
+                  "kind": "local",
+                  "name": "fields"
+                }
+              ]
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            }
+          },
+          "then": {
+            "kind": "builtin",
+            "name": "at",
+            "args": [
+              {
+                "kind": "local",
+                "name": "fields"
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              }
+            ]
+          },
+          "else": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          }
+        },
+        "quiz": {
+          "kind": "unwrap_or",
+          "of": {
+            "kind": "builtin",
+            "name": "parse_number",
+            "args": [
+              {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "gt",
+                  "left": {
+                    "kind": "builtin",
+                    "name": "length",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "fields"
+                      }
+                    ]
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 2
+                  }
+                },
+                "then": {
+                  "kind": "builtin",
+                  "name": "at",
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "fields"
+                    },
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 2
+                    }
+                  ]
+                },
+                "else": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                }
+              }
+            ]
+          },
+          "default": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 0
+          }
+        },
+        "homework": {
+          "kind": "unwrap_or",
+          "of": {
+            "kind": "builtin",
+            "name": "parse_number",
+            "args": [
+              {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "gt",
+                  "left": {
+                    "kind": "builtin",
+                    "name": "length",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "fields"
+                      }
+                    ]
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 3
+                  }
+                },
+                "then": {
+                  "kind": "builtin",
+                  "name": "at",
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "fields"
+                    },
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 3
+                    }
+                  ]
+                },
+                "else": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                }
+              }
+            ]
+          },
+          "default": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 0
+          }
+        },
+        "exam": {
+          "kind": "unwrap_or",
+          "of": {
+            "kind": "builtin",
+            "name": "parse_number",
+            "args": [
+              {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "gt",
+                  "left": {
+                    "kind": "builtin",
+                    "name": "length",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "fields"
+                      }
+                    ]
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 4
+                  }
+                },
+                "then": {
+                  "kind": "builtin",
+                  "name": "at",
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "fields"
+                    },
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 4
+                    }
+                  ]
+                },
+                "else": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                }
+              }
+            ]
+          },
+          "default": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 0
+          }
+        }
+      }
+    }
+  }
+}

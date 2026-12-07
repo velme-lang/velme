@@ -1,0 +1,345 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "GradeStudent",
+  "types": {
+    "Graded": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "quiz",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "homework",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "exam",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "final",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "letter",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Student": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "quiz",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "homework",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "exam",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "student",
+      {
+        "t": "Record",
+        "name": "Student"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "Graded"
+  },
+  "body": {
+    "kind": "let",
+    "bind": [
+      [
+        "final",
+        {
+          "kind": "builtin",
+          "name": "round",
+          "args": [
+            {
+              "kind": "binary",
+              "op": "add",
+              "left": {
+                "kind": "binary",
+                "op": "add",
+                "left": {
+                  "kind": "binary",
+                  "op": "mul",
+                  "left": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "input",
+                      "name": "student"
+                    },
+                    "field": "quiz"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 0.2
+                  }
+                },
+                "right": {
+                  "kind": "binary",
+                  "op": "mul",
+                  "left": {
+                    "kind": "field",
+                    "of": {
+                      "kind": "input",
+                      "name": "student"
+                    },
+                    "field": "homework"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 0.3
+                  }
+                }
+              },
+              "right": {
+                "kind": "binary",
+                "op": "mul",
+                "left": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "input",
+                    "name": "student"
+                  },
+                  "field": "exam"
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 0.5
+                }
+              }
+            }
+          ]
+        }
+      ],
+      [
+        "letter",
+        {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "op": "ge",
+            "left": {
+              "kind": "local",
+              "name": "final"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 90
+            }
+          },
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "A"
+          },
+          "else": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "ge",
+              "left": {
+                "kind": "local",
+                "name": "final"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 80
+              }
+            },
+            "then": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "B"
+            },
+            "else": {
+              "kind": "if",
+              "cond": {
+                "kind": "binary",
+                "op": "ge",
+                "left": {
+                  "kind": "local",
+                  "name": "final"
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 70
+                }
+              },
+              "then": {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "C"
+              },
+              "else": {
+                "kind": "if",
+                "cond": {
+                  "kind": "binary",
+                  "op": "ge",
+                  "left": {
+                    "kind": "local",
+                    "name": "final"
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 60
+                  }
+                },
+                "then": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": "D"
+                },
+                "else": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": "F"
+                }
+              }
+            }
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "record",
+      "type": "Graded",
+      "fields": {
+        "id": {
+          "kind": "field",
+          "of": {
+            "kind": "input",
+            "name": "student"
+          },
+          "field": "id"
+        },
+        "name": {
+          "kind": "field",
+          "of": {
+            "kind": "input",
+            "name": "student"
+          },
+          "field": "name"
+        },
+        "quiz": {
+          "kind": "field",
+          "of": {
+            "kind": "input",
+            "name": "student"
+          },
+          "field": "quiz"
+        },
+        "homework": {
+          "kind": "field",
+          "of": {
+            "kind": "input",
+            "name": "student"
+          },
+          "field": "homework"
+        },
+        "exam": {
+          "kind": "field",
+          "of": {
+            "kind": "input",
+            "name": "student"
+          },
+          "field": "exam"
+        },
+        "final": {
+          "kind": "local",
+          "name": "final"
+        },
+        "letter": {
+          "kind": "local",
+          "name": "letter"
+        }
+      }
+    }
+  }
+}

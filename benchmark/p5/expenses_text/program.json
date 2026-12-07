@@ -1,0 +1,11 @@
+{
+  "id": "expenses_text",
+  "title": "Household expenses summary",
+  "probe": "examples/probe/expenses_text",
+  "source": "expenses_text.velme",
+  "goal": "Expenses",
+  "args": {},
+  "entry": "run",
+  "compare": "tree",
+  "base_program": "expenses"
+}

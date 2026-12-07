@@ -1,0 +1,36 @@
+{
+  "effects": [
+    "clock"
+  ],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "ClockDay",
+  "types": {},
+  "domains": {},
+  "inputs": [],
+  "output": {
+    "t": "Number"
+  },
+  "body": {
+    "kind": "builtin",
+    "name": "floor",
+    "args": [
+      {
+        "kind": "binary",
+        "op": "div",
+        "left": {
+          "kind": "effect",
+          "op": "now_ms",
+          "args": []
+        },
+        "right": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 86400000
+        }
+      }
+    ]
+  }
+}

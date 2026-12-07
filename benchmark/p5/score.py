@@ -35,23 +35,170 @@ def fuel_exhausted(row):
     return carries(diagnostic)
 
 
-def map_share(build):
+def body_share(build, predicate):
     """Only lock-selected goal bodies count; stale artifacts and manifests do not."""
     lock = build / "velme.lock"
     if not lock.exists() or not (build / ".velme/artifacts").is_dir():
         return None, None
     goals = tomllib.loads(lock.read_text()).get("goal", [])
-    def uses_map(node):
-        if isinstance(node, dict):
-            return (node.get("kind") == "group_by"
-                    or (node.get("kind") == "builtin" and node.get("name") == "get")
-                    or any(uses_map(v) for v in node.values()))
-        return isinstance(node, list) and any(uses_map(v) for v in node)
-    used = 0
+    if not goals:
+        return None, None
+    selected = {}
     for goal in goals:
         artifact = build / ".velme/artifacts" / (goal["artifact"].replace(":", "-") + ".json")
-        used += uses_map(json.loads(artifact.read_text())["ir"]["body"])
+        try:
+            selected[goal["name"]] = json.loads(artifact.read_text())["ir"]
+        except FileNotFoundError:
+            return None, None
+
+    def bind(call, locals_, types, optional=False):
+        target = selected[call["goal"]]
+        output = target["output"]
+        if "for" in call:
+            output = {"t": "List", "of": output}
+        if optional and output["t"] != "Optional":
+            output = {"t": "Optional", "of": output}
+        name = call["binding"]
+        if locals_.get(name, {}).get("t") != "Optional":
+            locals_[name] = output
+        types.update(target.get("types", {}))
+
+    used = 0
+    for ir in selected.values():
+        locals_, types = {}, dict(ir.get("types", {}))
+        for call in ir.get("calls", []):
+            if call["kind"] == "call":
+                bind(call, locals_, types)
+            elif call["kind"] == "gate":
+                for arm in call["arms"]:
+                    for child in arm["calls"]:
+                        bind(child, locals_, types, optional="otherwise" not in call)
+                for child in call.get("otherwise", []):
+                    bind(child, locals_, types)
+        used += predicate(dict(ir, types=types, call_locals=locals_))
     return used, len(goals)
+
+
+def any_node(node, predicate):
+    if isinstance(node, dict):
+        return predicate(node) or any(any_node(v, predicate) for v in node.values())
+    return isinstance(node, list) and any(any_node(v, predicate) for v in node)
+
+
+def map_share(build):
+    return body_share(build, lambda ir: any_node(ir["body"], lambda node:
+        node.get("kind") == "group_by"
+        or (node.get("kind") == "builtin" and node.get("name") == "get")))
+
+
+def new_forms_share(build):
+    """Count each selected body once, including nested local functions.
+
+    Use locked signatures and lexical scopes to distinguish Text overloads from
+    numeric add and list contains.
+    """
+    text_calls = {"to_fixed", "trim", "lower", "upper", "replace", "join", "concat", "to_text"}
+    forms = {"split_csv", "at", "slice", "parse_number", "to_fixed", "trim", "lower", "upper",
+             "replace", "starts_with", "ends_with", "join"}
+
+    def uses(ir):
+        types = ir.get("types", {})
+
+        def function_scope(node, env):
+            # Local values and functions have separate namespaces.
+            return env | {("fn", fn["name"]): fn["output"] for fn in node.get("fns", [])
+                          if "name" in fn and "output" in fn}
+
+        def infer(node, env):
+            if not isinstance(node, dict):
+                return {}
+            kind = node.get("kind")
+            if kind == "literal":
+                return node.get("type", {})
+            if kind in ("input", "local"):
+                return env.get(node.get("name"), {})
+            if kind == "letfn":
+                return infer(node.get("body"), function_scope(node, env))
+            if kind == "apply":
+                return env.get(("fn", node.get("fn")), {})
+            if kind == "record":
+                return {"t": "Record", "name": node.get("type")}
+            if kind == "field":
+                owner = infer(node.get("of"), env)
+                return dict(types.get(owner.get("name"), {}).get("fields", [])).get(node.get("field"), {})
+            if kind == "list":
+                return {"t": "List", "of": node.get("of", {})}
+            if kind == "builtin":
+                name, args = node.get("name"), node.get("args", [])
+                if name in text_calls:
+                    return {"t": "Text"}
+                if name in ("split", "split_csv"):
+                    return {"t": "List", "of": {"t": "Text"}}
+                if name in ("at", "find") and args:
+                    return infer(args[0], env).get("of", {})
+                if name == "slice" and args:
+                    return infer(args[0], env)
+            if kind == "binary" and node.get("op") == "add":
+                return infer(node.get("left"), env)
+            if kind == "if":
+                return infer(node.get("then"), env)
+            if kind == "unwrap_or":
+                return infer(node.get("default"), env)
+            if kind == "let":
+                nested = dict(env)
+                for name, value in node.get("bind", []):
+                    nested[name] = infer(value, nested)
+                return infer(node.get("body"), nested)
+            if kind in ("filter", "sort_by"):
+                return infer(node.get("list"), env)
+            if kind == "reduce":
+                return infer(node.get("init"), env)
+            if kind == "map":
+                nested = dict(env)
+                nested[node["fn"]["param"]] = infer(node.get("list"), env).get("of", {})
+                return {"t": "List", "of": infer(node["fn"].get("body"), nested)}
+            return {}
+
+        def visit(node, env):
+            if isinstance(node, list):
+                return any(visit(v, env) for v in node)
+            if not isinstance(node, dict):
+                return False
+            kind = node.get("kind")
+            if kind == "let":
+                env = dict(env)
+                for name, value in node.get("bind", []):
+                    if visit(value, env):
+                        return True
+                    env[name] = infer(value, env)
+                return visit(node.get("body"), env)
+            if kind in ("map", "filter", "sort_by", "reduce", "group_by"):
+                nested = dict(env)
+                function = node.get("fn", {})
+                nested[function.get("param")] = infer(node.get("list"), env).get("of", {})
+                if kind == "reduce":
+                    nested[function.get("acc")] = infer(node.get("init"), env)
+                return (visit(node.get("list"), env) or visit(node.get("init"), env)
+                        or visit(function.get("body"), nested))
+            if kind == "letfn":
+                env = function_scope(node, env)
+                for function in node.get("fns", []):
+                    nested = dict(env)
+                    nested.update(function.get("params", []))
+                    if visit(function.get("body"), nested):
+                        return True
+                return visit(node.get("body"), env)
+            if kind == "builtin":
+                name, args = node.get("name"), node.get("args", [])
+                if (name in forms or (name == "round" and len(args) >= 2)
+                        or (name == "contains" and args and infer(args[0], env).get("t") == "Text")):
+                    return True
+            if (kind == "binary" and node.get("op") == "add"
+                    and infer(node, env).get("t") == "Text"):
+                return True
+            return any(visit(v, env) for v in node.values())
+        return visit(ir["body"], dict(ir.get("inputs", [])) | ir.get("call_locals", {}))
+    return body_share(build, uses)
 
 
 def score_trial(path):
@@ -86,16 +233,18 @@ def score_trial(path):
     billed = uncached = 0
     if meta.get("calls", 0) and meta["model"] != "probe-lock":
         billed, uncached = p1.cost(meta, meta["model"]), p1.cost_uncached(meta, meta["model"])
-    maps, bodies = map_share(path / "build") if meta["arm"] == "velme" else (None, None)
+    locked_build = meta["arm"] == "velme" and meta["build_ok"]
+    maps, bodies = map_share(path / "build") if locked_build else (None, None)
+    forms, _ = new_forms_share(path / "build") if locked_build else (None, None)
     return dict(path=str(path), **meta, **counts, failures=failures, harness_errors=harness_errors,
-                vl0601=sum(fuel_exhausted(row) for row in rows), map_goals=maps, goals=bodies,
+                vl0601=sum(fuel_exhausted(row) for row in rows), map_goals=maps, new_forms_goals=forms, goals=bodies,
                 cost_usd=billed, cost_uncached_usd=uncached)
 
 
 def aggregate(records):
     keys = ("total", "passed", "boundary", "boundary_passed", "random", "random_passed", "calls",
             "tokens_in", "tokens_out", "cache_read", "cache_write", "wall_s", "cost_usd", "cost_uncached_usd",
-            "vl0601", "map_goals", "goals")
+            "vl0601", "map_goals", "new_forms_goals", "goals")
     return {key: sum(row.get(key, 0) or 0 for row in records) for key in keys} | {
         "built": sum(bool(row["build_ok"]) for row in records), "trials": len(records)}
 
@@ -108,19 +257,22 @@ def report(roots):
     lines = ["# P5 file-program results", "", "Outcome and every regular output file must match exactly; empty directories are ignored.",
              "All metrics are info only; there is no go/no-go bar.", ""]
     for title, group_keys in [("Pooled", ("model", "arm")), ("Per program", ("program", "model", "arm"))]:
-        lines += [f"## {title}", "", "| Group | Built | Pass | Boundary | Random | Calls | Tokens in/out | Cache read/write | Cost $ | Uncached $ | Wall s | VL0601 | group_by/get share |",
-                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        lines += [f"## {title}", "", "| Group | Built | Pass | Boundary | Random | Calls | Tokens in/out | Cache read/write | Cost $ | Uncached $ | Wall s | VL0601 | group_by/get share | New-forms share | Goals/build |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         groups = defaultdict(list)
         for row in records:
             groups[tuple(row[key] for key in group_keys)].append(row)
         for key, values in sorted(groups.items()):
             m = aggregate(values)
             share = "n/a" if any(r["goals"] is None for r in values) else f"{m['map_goals']}/{m['goals']}"
+            builds = [r for r in values if r["goals"] is not None]
+            form_share = f"{m['new_forms_goals']}/{m['goals']}" if builds else "n/a"
+            mean_goals = f"{sum(r['goals'] for r in builds) / len(builds):.2f}" if builds else "n/a"
             lines.append(f"| {' / '.join(key)} | {m['built']}/{m['trials']} | {m['passed']}/{m['total']} | "
                          f"{m['boundary_passed']}/{m['boundary']} | {m['random_passed']}/{m['random']} | {m['calls']} | "
                          f"{m['tokens_in']}/{m['tokens_out']} | {m['cache_read']}/{m['cache_write']} | "
                          f"{m['cost_usd']:.6f} | {m['cost_uncached_usd']:.6f} | {m['wall_s']:.3f} | "
-                         f"{m['vl0601']} | {share} |")
+                         f"{m['vl0601']} | {share} | {form_share} | {mean_goals} |")
         lines.append("")
     lines += ["## Failing cases by trial", ""]
     for row in records:
