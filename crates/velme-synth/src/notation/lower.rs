@@ -603,7 +603,7 @@ impl Lower<'_> {
 
     fn iteration_types(&self, list: &Expr, second: bool) -> (Option<Type>, Option<Type>) {
         if second {
-            if let ExprKind::Call(name, args) = list.kind.as_ref()
+            if let ExprKind::BuiltinCall(name, args) = list.kind.as_ref()
                 && name == "$items"
                 && let Some(Type::Map { key, value }) = args.first().and_then(|arg| self.expr_type(&arg.value))
             {
@@ -681,7 +681,9 @@ impl Lower<'_> {
             ExprKind::Chain(first, rest) => self.chain(first, rest, span),
             ExprKind::Compare(first, rest) => self.comparison(first, rest, span),
             ExprKind::Conditional(then, cond, other) => self.conditional_expr(then, cond, other, span),
-            ExprKind::Call(name, args) if name == "$join" => self.join_method(args, span),
+            ExprKind::BuiltinCall(name, args) if name == "$join" => self.join_method(args, span),
+            ExprKind::BuiltinCall(name, args) if name == "$items" => self.items_method(args, span),
+            ExprKind::BuiltinCall(name, args) => self.builtin_call(name, args, span),
             ExprKind::Call(name, args) => self.call(name, args, span),
             ExprKind::Decode(text, target) => self.decode(text, target, span),
             ExprKind::Comprehension(generator) => self.comprehension(generator),
@@ -1048,27 +1050,6 @@ impl Lower<'_> {
     }
 
     fn call(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {
-        if name == "$items" {
-            let record_items = args
-                .first()
-                .and_then(|arg| self.expr_type(&arg.value))
-                .is_some_and(|ty| match ty {
-                    Type::Record { name } => self
-                        .request
-                        .types
-                        .iter()
-                        .any(|t| t.name == name && t.fields.iter().any(|f| f.name == "items")),
-                    _ => false,
-                });
-            let mut result = self.catalog_call("entries", args, span)?;
-            if record_items {
-                result.places.form = Form::RecordItems;
-                if let Some((_, arg)) = result.places.children.first_mut() {
-                    arg.form = Form::RecordItems;
-                }
-            }
-            return Ok(result);
-        }
         if self.functions.contains_key(name) {
             return self.apply(name, args, span);
         }
@@ -1180,6 +1161,10 @@ impl Lower<'_> {
             }
             return Err(rejection);
         }
+        self.builtin_call(name, args, span)
+    }
+
+    fn builtin_call(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {
         let mut built = Vec::new();
         for arg in args {
             if let Some(name) = &arg.name {
@@ -1188,6 +1173,28 @@ impl Lower<'_> {
             built.push(self.expr(&arg.value)?);
         }
         self.builtin(name, built, span)
+    }
+
+    fn items_method(&mut self, args: &[Argument], span: Span) -> Result<Built, Rejected> {
+        let record_items = args
+            .first()
+            .and_then(|arg| self.expr_type(&arg.value))
+            .is_some_and(|ty| match ty {
+                Type::Record { name } => self
+                    .request
+                    .types
+                    .iter()
+                    .any(|t| t.name == name && t.fields.iter().any(|f| f.name == "items")),
+                _ => false,
+            });
+        let mut result = self.builtin_call("entries", args, span)?;
+        if record_items {
+            result.places.form = Form::RecordItems;
+            if let Some((_, arg)) = result.places.children.first_mut() {
+                arg.form = Form::RecordItems;
+            }
+        }
+        Ok(result)
     }
 
     fn join_method(&mut self, args: &[Argument], span: Span) -> Result<Built, Rejected> {

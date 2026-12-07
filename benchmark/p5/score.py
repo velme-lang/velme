@@ -97,7 +97,7 @@ def new_forms_share(build):
     Use locked signatures and lexical scopes to distinguish Text overloads from
     numeric add and list contains.
     """
-    text_calls = {"to_fixed", "trim", "lower", "upper", "replace", "join", "concat", "to_text"}
+    text_calls = {"to_fixed", "trim", "lower", "upper", "replace", "join", "concat", "to_text", "encode_json"}
     forms = {"split_csv", "at", "slice", "parse_number", "to_fixed", "trim", "lower", "upper",
              "replace", "starts_with", "ends_with", "join"}
 
@@ -193,6 +193,11 @@ def new_forms_share(build):
                     nested[function.get("acc")] = infer(node.get("init"), env)
                 return (visit(node.get("list"), env) or visit(node.get("init"), env)
                         or visit(function.get("body"), nested))
+            if kind == "to_map":
+                function = node.get("fn", {})
+                nested = env | {function.get("param"): infer(node.get("list"), env).get("of", {})}
+                return (visit(node.get("list"), env) or visit(function.get("key"), nested)
+                        or visit(function.get("value"), nested))
             if kind == "letfn":
                 env = function_scope(node, env)
                 for function in node.get("fns", []):

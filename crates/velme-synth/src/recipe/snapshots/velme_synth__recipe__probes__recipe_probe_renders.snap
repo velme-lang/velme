@@ -2452,7 +2452,7 @@ expression: shown
       {
         "content": [
           {
-            "content": "Your previous reply was not accepted. What Velme found:\n- VL0402 at line 1, column 8: The generated program broke a rule: `at` requires a list.\n  | return {1: 2}[1]\n  use `m.get(k)`\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n",
+            "content": "Your previous reply was not accepted. What Velme found:\n- VL0402 at line 1, column 8: The generated program broke a rule: `at` requires a list.\n  | return {1: 2}[1]\n  use `m.get(k)` or `m.get(k, default)`\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n",
             "tool_use_id": "toolu_retry_0",
             "type": "tool_result"
           }
@@ -4102,7 +4102,7 @@ expression: shown
       {
         "content": [
           {
-            "content": "Your previous reply was not accepted. What Velme found:\n- VL0402 at line 1, column 8: The generated program broke a rule: `at` requires a list.\n  | return {1: 2}[1]\n  use `m.get(k)`\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n",
+            "content": "Your previous reply was not accepted. What Velme found:\n- VL0402 at line 1, column 8: The generated program broke a rule: `at` requires a list.\n  | return {1: 2}[1]\n  use `m.get(k)` or `m.get(k, default)`\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n",
             "tool_use_id": "toolu_retry_0",
             "type": "tool_result"
           }
@@ -7617,7 +7617,7 @@ expression: shown
         "role": "assistant"
       },
       {
-        "content": "Your previous reply was not accepted. What Velme found:\n- VL0402 at line 1, column 8: The generated program broke a rule: `at` requires a list.\n  | return {1: 2}[1]\n  use `m.get(k)`\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n",
+        "content": "Your previous reply was not accepted. What Velme found:\n- VL0402 at line 1, column 8: The generated program broke a rule: `at` requires a list.\n  | return {1: 2}[1]\n  use `m.get(k)` or `m.get(k, default)`\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n",
         "role": "user"
       }
     ],
@@ -8215,7 +8215,7 @@ expression: shown
         "role": "assistant"
       },
       {
-        "content": "Your previous reply was not accepted. What Velme found:\n- VL0402 at line 1, column 8: The generated program broke a rule: `at` requires a list.\n  | return {1: 2}[1]\n  use `m.get(k)`\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n",
+        "content": "Your previous reply was not accepted. What Velme found:\n- VL0402 at line 1, column 8: The generated program broke a rule: `at` requires a list.\n  | return {1: 2}[1]\n  use `m.get(k)` or `m.get(k, default)`\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n",
         "role": "user"
       }
     ],

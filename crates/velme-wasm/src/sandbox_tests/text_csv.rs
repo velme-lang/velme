@@ -2,6 +2,7 @@
 
 use super::*;
 use velme_builtins::memory::charged_bytes;
+use velme_test_support::interpret_measured;
 
 fn text(s: &str) -> String {
     serde_json::json!({"kind":"literal","type":{"t":"Text"},"value":s}).to_string()
@@ -15,7 +16,7 @@ fn parity(signature: &str, body: &str, inputs: &[Value], sweep: bool) -> Run {
     let loaded = sandbox().load(&emit(&ir).expect("emits")).expect("loads");
     let check = |limits| {
         let actual = loaded.run(inputs, limits, &unwatched());
-        let expected = interpret(&ir, inputs.to_vec(), limits);
+        let (expected, expected_spent) = interpret_measured(&ir, inputs.to_vec(), limits);
         assert_eq!(actual.backstop, None, "{body}: {actual:?}");
         assert!(actual.wasmtime_fuel.within_a_quarter(), "{body}: {actual:?}");
         if actual.result.is_ok() || actual.imports[Import::ScanWork.index() as usize] == 0 {
@@ -30,20 +31,16 @@ fn parity(signature: &str, body: &str, inputs: &[Value], sweep: bool) -> Run {
             actual.wasmtime_fuel,
             actual.spent
         );
-        match expected {
-            Ok((value, spent)) => assert_eq!(
-                (actual.result.clone(), actual.spent),
-                (Ok(value), spent),
-                "{signature}: {body}, {inputs:?}, {limits:?}"
-            ),
-            Err(expected) => {
-                let failure = actual.result.as_ref().expect_err("interpreter failed");
-                assert_eq!(failure, &expected, "{body}: {inputs:?}, {limits:?}");
-                assert_eq!(
-                    failure.diagnostic("G", Span::new(0, 1)),
-                    expected.diagnostic("G", Span::new(0, 1))
-                );
-            }
+        assert_eq!(actual.result, expected, "{signature}: {body}, {inputs:?}, {limits:?}");
+        assert_eq!(
+            actual.spent, expected_spent,
+            "{signature}: {body}, {inputs:?}, {limits:?}"
+        );
+        if let (Err(actual), Err(expected)) = (&actual.result, &expected) {
+            assert_eq!(
+                actual.diagnostic("G", Span::new(0, 1)),
+                expected.diagnostic("G", Span::new(0, 1))
+            );
         }
         actual
     };

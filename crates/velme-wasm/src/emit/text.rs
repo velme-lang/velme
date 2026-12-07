@@ -31,7 +31,7 @@ impl<'ir> Emitter<'ir> {
                 let Some(Node::Literal { value, .. }) = args.get(2) else {
                     return Err(internal());
                 };
-                ["half_up", "half_even", "half_down", "up", "down", "ceiling", "floor"]
+                velme_builtins::ROUND_MODES
                     .iter()
                     .position(
                         |m| matches!(value.decoded(), Some(velme_builtins::Value::Text(text)) if text.as_ref() == *m),

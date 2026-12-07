@@ -229,7 +229,11 @@ fn renders() -> (Value, Value) {
                                     "m = {1: 2}\nreturn sum(i for i in m)",
                                     "iterate `m.keys()`",
                                 ),
-                                ("map-subscript", "return {1: 2}[1]", "use `m.get(k)`"),
+                                (
+                                    "map-subscript",
+                                    "return {1: 2}[1]",
+                                    "use `m.get(k)` or `m.get(k, default)`",
+                                ),
                                 ("text-subscript", "return 'a'[0]", "Text can't be indexed"),
                                 ("split-arity", "return 'a'.split()", "s.split"),
                                 ("decimal-text", "return Decimal('1')", "parse_number"),

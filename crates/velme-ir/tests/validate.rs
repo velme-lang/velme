@@ -2294,7 +2294,7 @@ fn ac_ir_37_text_overloads_and_subscript_hints() {
             "ParseScores",
             &wrap(call(name, vec![map.clone(), num.clone()])),
         );
-        assert!(diag.help.unwrap_or_default().contains("use `m.get(k)`"));
+        assert_eq!(diag.help.as_deref(), Some("use `m.get(k)` or `m.get(k, default)`"));
     }
     let diag = invalid(&program, "ParseScores", &wrap(call("to_text", vec![boolean])));
     assert!(diag.help.unwrap_or_default().contains("if"));

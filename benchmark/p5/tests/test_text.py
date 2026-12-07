@@ -75,6 +75,26 @@ def test_text_overloads_and_round_places_are_distinguished(tmp_path, body, input
     assert scorer.new_forms_share(tmp_path) == (used, 1)
 
 
+def test_encode_json_counts_only_through_text_overloads(tmp_path):
+    encoded = builtin("encode_json", literal("Number", 42))
+    contains = builtin("contains", encoded, literal("Text", "4"))
+    add = dict(kind="binary", op="add", left=encoded, right=literal("Text", "!"))
+    store(tmp_path, [dict(body=body) for body in (contains, add, encoded)])
+    assert scorer.new_forms_share(tmp_path) == (2, 3)
+
+
+@pytest.mark.parametrize("position", ["key", "value"])
+@pytest.mark.parametrize("element_type,element,suffix,count", [("Text", "x", "!", 1), ("Number", 1, 2, 0)])
+def test_dict_comprehension_binds_the_element_when_scoring(tmp_path, position, element_type, element, suffix, count):
+    ref = dict(kind="local", name="v")
+    add = dict(kind="binary", op="add", left=ref, right=literal(element_type, suffix))
+    source = dict(kind="list", of=dict(t=element_type), items=[literal(element_type, element)])
+    function = dict(param="v", key=ref, value=ref)
+    function[position] = add
+    store(tmp_path, [dict(body=dict(kind="to_map", list=source, fn=function))])
+    assert scorer.new_forms_share(tmp_path) == (count, 1)
+
+
 @pytest.mark.parametrize("source", ["literal", "input", "default", "to_map", "group_by"])
 @pytest.mark.parametrize("operator", ["contains", "add"])
 def test_text_overloads_behind_map_get(tmp_path, source, operator):
