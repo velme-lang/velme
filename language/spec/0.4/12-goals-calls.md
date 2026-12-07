@@ -2,7 +2,7 @@
 
 **Status:** v0.3 · **Area:** GOAL
 **Read when:** changing goal declarations, `effects`, call-block checking, `for`/`when`/`choose`, the call graph, cycle detection, `budget` or `examples`, deciding what gets synthesized, or writing a plan (§8.4).
-**Depends on:** [SPEC](../SPEC.md), [10-syntax-grammar](10-syntax-grammar.md), [11-types](11-types.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-4, D-5, D-7, D-8, D-9, D-18, D-173, D-178, D-180, D-181)
+**Depends on:** [SPEC](../SPEC.md), [10-syntax-grammar](10-syntax-grammar.md), [11-types](11-types.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-4, D-5, D-7, D-8, D-9, D-18, D-173, D-178, D-180, D-181, D-240)
 
 ## 1. Purpose & boundaries
 
@@ -215,6 +215,10 @@ A stub naming an effect outside the goal's subtree is `VL0310`. Stubs answer by
 too (P-3). Unused stubs are not an error. Stubs are part of the examples, so they enter `contract_key`. One
 `fresh_seed()` stub answers every call in the example's tree, so an example sees equal seeds where a real run sees
 distinct ones; a goal that needs one value per item derives it with `random(seed, index)` (`language/14` §3).
+Under `velme/0.4`, `today() == "2026-03-20"` stubs `today()` (its literal is a Date by `language/11` R-TYP-37). A
+`now_ms()` stub alone also answers `today()`, derived by R-BLT-38; a `today()` stub alone does not answer `now_ms()`
+(`VL0505` as before). An example stubbing both must make them agree: checked after the duplicate check and reported
+as `VL0204` at the later stub ("`today()` is 2026-03-20 but `now_ms()` says 2026-03-21") (D-240).
 
 ## 8. Worked examples
 
@@ -502,3 +506,4 @@ threshold make them verified. When `VL0407` asks a question, an example like the
 | AC-GOAL-36 | `for c in total: Score(c)` with `total: Number` yields `VL0204` "Expected a list, but got Number"; a `for` over a `List<City>?` bound by a `when` block with no `otherwise` yields `VL0204` with help suggesting `otherwise:` (R-GOAL-29). |
 | AC-GOAL-37 | `result` bound in the arm of a `when` block with no `otherwise` yields `VL0101` ("`result` needs an `otherwise:` arm that binds it too"); `result` in a `when` condition yields `VL0101` (R-GOAL-23, R-GOAL-28). |
 | AC-GOAL-38 | With `order: Order` holding `coupon: Coupon?` and `Redeem(c: Coupon)`, `when order.coupon is not empty: c = Redeem(order.coupon)` type-checks, as does `for` over `order.lines` (`List<Line>?`) in an arm whose condition is `order.lines is not empty`; the same call in that block's `otherwise` arm, or in a `choose` arm whose own condition doesn't narrow `order.coupon` though an earlier arm's `order.coupon is empty` is false, yields `VL0204` (R-GOAL-27, R-TYP-22). |
+| AC-GOAL-39 | Under `velme/0.4`, an example with `given: today() == "2026-03-20"` runs a goal calling `today()` and sees that date; a `now_ms()` stub alone answers `today()` with its UTC day; a `today()` stub alone leaves a `now_ms()` call `VL0505`; stubs `now_ms() == 1774051200000` and `today() == "2026-03-20"` together (1774051200000 is 2026-03-21 UTC) yield `VL0204` at the later stub; `today() == "2026-02-30"` yields `VL0204` (R-GOAL-31, D-240). |

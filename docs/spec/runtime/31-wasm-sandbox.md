@@ -128,6 +128,16 @@ After a trap the host walks the frames from the top through their links, innermo
 failure (language/14 R-BLT-07, D-118); R-SBX-11 lists what it refuses.
 **R-SBX-04** The host validates every pointer/length it reads back against memory bounds; an out-of-range result, or a
 `Number` that is not in its canonical form (D-113), is `VL0607` (a backend bug, never user-visible data corruption).
+A `Date` slot (an integer Number holding the day number, below) is read back type-directed: scale 0 and a value
+within −719 162…2 932 896, else `VL0607`.
+
+**Dates (`velme/0.4`, D-236, INV-3, D-184).** `Date` is erased to an integer Number holding the day number, as a
+Domain is erased to its base: equality, ordering, `sort_by` keys and Map keys (insertion-ordered, R-IR-33) reuse the
+Number paths unchanged. `field` on a Date, every Date builtin, `to_text(Date)` (`velme.to_text` stays Number-only),
+JSON encoding and `decode` are emitted code working on the integer, not host imports, with the interpreter's
+value, fuel, memory and full diagnostic at the interpreter's charge points (`runtime/30` R-RUN-04). `today()` is the
+one new import, `velme.effect_today` (§5.1): a module converting `now_ms` in its own code would bypass a `today()`
+stub. Output bytes are measured host-side on canonical JSON, so erasure is invisible there.
 
 ## 4. Code generation & validation
 
@@ -227,6 +237,7 @@ The seven `effect_*` imports of 0.3 call the run's effect handler (§5.1).
 | `velme.to_text` | `(n, ptr: i32) -> i32` | 0.1 | writes the text, at most 48 bytes, into the scratch frame at `ptr`, returns its byte length |
 | `velme.range_len` | `(n) -> i32` | 0.1 | checks the argument of `range` (`VL0602`, `VL0606`) and returns the length; the list is built by emitted code |
 | `velme.effect_now_ms` | `() -> n` | 0.3 | the run's frozen clock (`clock`) |
+| `velme.effect_today` | `() -> n` | 0.4 | the UTC day number of the run's frozen clock, an integer Number (`clock`, R-BLT-38) |
 | `velme.effect_fresh_seed` | `() -> n` | 0.3 | derived from the run seed, invocation path and ordinal (`random`, D-173) |
 | `velme.effect_read_text` | `(text: i32) -> i32` | 0.3 | stages the result; returns its ABI size in bytes, or -1 for `nothing` (`read`) |
 | `velme.effect_list_files` | `(text: i32) -> i32` | 0.3 | stages a `List<Text>`; returns its ABI size (`read`) |
@@ -239,12 +250,12 @@ The seven `effect_*` imports of 0.3 call the run's effect handler (§5.1).
 | `velme.call` | — | Future | composite goals stay host-scheduled |
 
 **R-SBX-09** `random` is a pure builtin (D-22); the only effectful host functions are the seven `effect_*` imports of
-0.3 (§5.1). The `Linker` defines only the imports of this table. After `wasmparser` validation (R-SBX-07) and before
+0.3 and `effect_today` of 0.4 (§5.1). The `Linker` defines only the imports of this table. After `wasmparser` validation (R-SBX-07) and before
 Wasmtime compiles a module, the host scans the module's imports against the whitelist: an import outside it is `VL0801`
 naming the import, and so is an effect import whose capability isn't in the goal's IR `effects`, so a module can't
 import more than its validated IR declares; the module is neither compiled nor run (INV-4, D-116, D-184). The effect
 handler checks the grant again at each call, including `clock` and `random` (R-SEC-16). The mapping is
-`effect_now_ms` → `clock`, `effect_fresh_seed` → `random`, `effect_read_text`/`effect_list_files` → `read`,
+`effect_now_ms` and `effect_today` → `clock`, `effect_fresh_seed` → `random`, `effect_read_text`/`effect_list_files` → `read`,
 `effect_fetch`/`effect_fetch_text` → `fetch`; `effect_take` requires `read` or `fetch`. The scan runs on every load,
 before even a linked-cache lookup (the cache key is bytes alone); emitted modules import only the operations they
 use (D-204). The entry point that takes raw module bytes is private to
@@ -475,3 +486,7 @@ then, effects reach the host only through the effect imports of §5.1, a Velme-s
 | AC-SBX-32 | The differential covers every cell of `split_csv`'s state table, every rounding mode at ties of both signs, `parse_number` exactness boundaries and `at`/`slice` bounds on both backends (§8, R-BLT-25–29). |
 | AC-SBX-33 | `replace`, Text `contains` and `split` on a long text with a near-miss pattern finish within their fuel product on WASM, sharing one linear-time search, and use no more engine fuel than §6's backstop allows (R-SBX-05, R-SBX-15). |
 | AC-SBX-34 | The typed valid-IR generator and `many_generated` emit the new calls, and the generated differential passes (R-SBX-15). |
+| AC-SBX-35 | Every Date builtin and overload, `field` on a Date, ordering, equality, `sort_by` Date keys, Date Map keys, JSON encoding and `decode` run on WASM with the interpreter's value, fuel, memory and full diagnostic, at month ends, Feb 29, the range ends and both signs; the all-days round trip passes on WASM (R-BLT-37) (Dates, R-SBX-05). |
+| AC-SBX-36 | A module importing `velme.effect_today` for a goal without `clock` is `VL0801` before compilation; with `clock` its result equals the interpreter's `today()` under the same clock, live, stubbed and generated (R-SBX-09, D-184). |
+| AC-SBX-37 | A Date slot read back with a non-zero scale or a day number outside the range is `VL0607` (R-SBX-04). |
+| AC-SBX-38 | The typed valid-IR generator and the generated differential emit Date values, Date builtins and `today()`, and pass (§8, R-SBX-15). |

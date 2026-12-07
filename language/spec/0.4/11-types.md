@@ -2,7 +2,7 @@
 
 **Status:** v0.3 · **Area:** TYP
 **Read when:** changing type checking, assignability, equality, `Number` arithmetic, narrowing, or the JSON value mapping.
-**Depends on:** [SPEC](../SPEC.md), [10-syntax-grammar](10-syntax-grammar.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-3, D-6, D-23, D-36, D-174, D-177, D-183)
+**Depends on:** [SPEC](../SPEC.md), [10-syntax-grammar](10-syntax-grammar.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-3, D-6, D-23, D-36, D-174, D-177, D-183, D-236, D-237)
 
 ## 1. Purpose & boundaries
 
@@ -26,9 +26,12 @@ the grammar requires them); the help line shows the fix using the author's own n
 | `List<T>` | ordered, finite, immutable | `[1, 2]`, `List<Player>` |
 | record | named, fixed set of typed fields | `Player(name: "Lina", jump_height: 3, score: 820)` |
 | domain | named subset of Text, Number, or a declared record (§7.1) | `Age`, `Risk`, `Offer` |
+| `Date` (`velme/0.4`) | one calendar day, 0001-01-01 to 9999-12-31 (§4.1) | `"2026-03-20"` where a `Date` is expected (R-TYP-37), `date(2026, 3, 20)` |
 
 **R-TYP-02** Not in v0.1 (P-5): source generics beyond `List`, source-level maps, enums, tuples, user ADTs, inheritance, interfaces,
-function types, a binary-float `Float` type (D-36). The names are not reserved except where D-24 and D-221 say so.
+function types, a binary-float `Float` type (D-36), and the time types `DateTime`, `Instant` and `Duration` (designed
+and deferred, D-242, Q-42). `Date` arrives with `velme/0.4` (§4.1). The names are not reserved except where D-24,
+D-221 and D-237 say so.
 
 **R-TYP-03** `Nothing` alone as a parameter, field or output type, and `Nothing?`, are `VL0204 TypeMismatch` ("a value
 that can only be `nothing` carries no information").
@@ -63,6 +66,52 @@ compares scalar values.
 
 **R-TYP-10** `Boolean` supports `==`, `!=`, `and`, `or`, `not`. There is no truthiness: `if score then …` is
 `VL0204`.
+
+### 4.1 `Date` (`velme/0.4`, D-236, [RFC 0005](../../../rfc/0005-dates.md))
+
+**R-TYP-35** `Date` is a built-in source type available only under `language: velme/0.4`: one day of the proleptic
+Gregorian calendar, from `0001-01-01` to `9999-12-31`, with no time of day and no zone. Its one representation is
+the day number, days since 1970-01-01 (a whole number from −719 162 to 2 932 896), so every backend agrees exactly
+(INV-3). Language features are gated by one `language_version` feature table (D-237), consulted by sema, check, the
+IR validator, the prompt catalog and the generator: under `velme/0.3` (or no header) `Date`, its builtins and
+overloads and `today()` don't exist. An undeclared `Date` there is `VL0201` with help "Dates need `language:
+velme/0.4`", and a 0.3 program's own `type Date:` keeps compiling.
+
+| Operation | Rule |
+|---|---|
+| `==`, `!=` | the same day |
+| `<`, `<=`, `>`, `>=` | the earlier or later day (§8's table) |
+| `d.year`, `d.month`, `d.day` | `Number` (1–9999, 1–12, 1–31); read-only, like a record's fields; any other name is `VL0205` |
+| `+`, `-`, unary `-`, `*`, `/` | `VL0206` (R-TYP-21's hints: "`add_days(d, n)`", "`days_between(a, b)`") |
+| `is empty` | `VL0206` like any non-optional value; `Date?` works as every `T?` |
+
+A `Date` may be a record field, a list item, optional, a goal input or output, and a `Map` key in IR (R-IR-33). The
+arithmetic is in builtins (`language/14` R-BLT-32–39).
+
+**R-TYP-36** JSON: a `Date` is a JSON string of exactly `YYYY-MM-DD`: four ASCII digits, `-`, two, `-`, two, naming a
+real date in R-TYP-35's range. Anything else (`"2026-2-3"`, `"2026-02-30"`, `"2026-02-03T00:00:00Z"`,
+`"0000-12-31"`, a number) is `VL0902` naming the field; `decode_json` gives `nothing` instead (D-183). Encoding
+writes the same text; canonical JSON and hashing use it too.
+
+**R-TYP-37** Source has no date token. A Text literal in a **source** position whose expected type is `Date` or
+`Date?` **is** that date, read by R-TYP-36's rule: an example's argument or expected value, a record-literal field, a
+list item, a `given:` stub value, a call argument, either operand of `==`, `!=`, `<`, `<=`, `>`, `>=` opposite a
+`Date`-typed expression in a check, a gate condition (`when`, normalized as checks are, R-ART-23) or a domain
+condition, an `if` branch whose other branch is a `Date`, and the items and fields of list and record literals
+opposite a `Date`-containing type (`result.dates == ["2026-01-01"]`). The expected type reaches a builtin argument
+only after earlier arguments have fixed its type variable (`contains(result.dates, "2026-01-01")`), and never
+selects an overload. R-TYP-31's expected-type pass reads the literal and reports a bad one as `VL0204`
+("`"2026-02-30"` isn't a valid Date: February 2026 has 28 days"). Anywhere else a Text stays Text:
+`result.due == "2026-03-20"` is a Date comparison, `concat("2026", "-03-20")` is not a date. The source key keeps the
+Text-literal node as written. Domain-constraint extraction (D-164) ignores a Date comparison: it is residual only.
+**In IR bodies a Text literal is never a Date**: an IR `literal` carries its type (R-IR-38), and a Text where a Date
+is expected is `VL0402` (`types-15` in notation, hint "`date(2026, 3, 20)`").
+
+**R-TYP-38** `Date` is not a domain base in 0.4 (`type Workday = Date where …` is `VL0209` with help "Date domains
+aren't in Velme yet"), not an argument to `to_number` or `parse_number`, and not a `Number`. `minimum`, `maximum`
+and `sort_by` gain explicit `Date` overloads (`language/14`) rather than a widening. Where an argument doesn't decide
+between overloads (`[]`, a `List<Nothing>`), the existing `Number` overload is chosen exactly as before, so no
+accepted artifact changes behaviour (D-244).
 
 ## 5. Nullable types and `Nothing`
 
@@ -107,7 +156,7 @@ missing names. Nullable fields are not implicitly `nothing` (P-3).
 are `VL0208 RecursiveType`, reporting the cycle path.
 
 **R-TYP-19** Type and goal names share one declaration namespace per file and may not shadow built-in type names
-or the prelude record types of R-TYP-34 (`VL0203`). From `velme/0.4`, `Map` is a reserved built-in type name: a declaration using it is `VL0203` with a rename hint; `Entry` stays free (D-221). `Map` and `Entry` are IR-only tags, not source types (D-213; [RFC 0003](../../../rfc/0003-maps-and-group.md)). Unknown type names are `VL0201 UnknownType`.
+or the prelude record types of R-TYP-34 (`VL0203`). From `velme/0.4`, `Map` and `Date` are reserved built-in type names: a declaration using either is `VL0203` with a rename hint; `Entry` stays free (D-221, D-237). Under `velme/0.3` neither is reserved. `Map` and `Entry` are IR-only tags, not source types (D-213; [RFC 0003](../../../rfc/0003-maps-and-group.md)). Unknown type names are `VL0201 UnknownType`.
 
 **R-TYP-34** Three **prelude record types** are always visible, with no declaration (D-174, D-177, D-183):
 
@@ -184,7 +233,7 @@ record-domain constructor there still yields its underlying record and asserts n
 A list item that is a direct value of a different domain than the list's element is `VL0204` ("Expected Age, but got
 Score."), never widened to the base by a join (R-TYP-30, D-163).
 The source expected-type traversal supplies each constant to the predicate evaluator; it does not invoke the
-runtime membership walk (R-RUN-27).
+runtime membership walk (R-RUN-27). The same pass reads a Text literal in a `Date` position as a date (R-TYP-37).
 
 **R-TYP-32** In `==` or `!=`, a closed-set domain compared with a Text literal outside its members is rejected,
 in either operand order: `VL0204` in source, `VL0402` in IR. A member literal is accepted and uses ordinary Text
@@ -193,13 +242,14 @@ equality. Comparing to a computed Text remains ordinary base equality; this rule
 | Operator | Operands | Result |
 |---|---|---|
 | `==` `!=` | widen domain operands to their bases first; then same type, or one assignable to the other (R-TYP-32 still rejects non-member literals) | `Boolean`; structural for lists (length + elementwise) and records (fieldwise); `nothing == nothing`; a present value compared with `nothing` is `false` for `==`, `true` for `!=` (D-61) |
-| `<` `<=` `>` `>=` | `Number`, `Number` | `Boolean` |
+| `<` `<=` `>` `>=` | `Number`, `Number`; `Date`, `Date` (`velme/0.4`, R-TYP-35) | `Boolean` |
 | `+ - * /`, unary `-` | `Number` | `Number` (R-TYP-04..06) |
 | `and` `or` `not` | `Boolean` | `Boolean`, short-circuit |
 | `is empty` / `is not empty` | `T?`, `List<T>`, `Text` | `Boolean` — `nothing`, `[]`, `""` are empty |
 
 **R-TYP-21** Any other operand combination is `VL0206 InvalidOperandType`, with a hint where one exists (`+` on
-`Text` → "use `concat`"; `is empty` on `Player` → "a `Player` is never empty — did you mean `Player?`").
+`Text` → "use `concat`"; `is empty` on `Player` → "a `Player` is never empty — did you mean `Player?`"; `+` on a
+`Date` → "`add_days(d, n)`"; `-` on two Dates → "`days_between(a, b)`").
 
 ## 9. Narrowing (D-6)
 
@@ -234,6 +284,7 @@ One mapping is used by `velme run` input/output, `examples`, fixtures and IR lit
 | `List<T>` | array | each element decoded as `T` |
 | record | object | exactly the declared fields; unknown or missing keys → `VL0902` naming them |
 | domain | its base's JSON | no tag or wrapper; membership checked on input (R-CLI-29) and output (R-RUN-26) |
+| `Date` | string `"YYYY-MM-DD"` | exactly R-TYP-36's form and a real date in range, else `VL0902` naming the field |
 
 `decode_json` (`language/14` R-BLT-13) follows this mapping with two differences: unknown object members are
 ignored, and a value that doesn't decode gives `nothing` instead of `VL0902` (D-183).
@@ -292,4 +343,8 @@ size is distinct from the 16-member generated coverage guarantee.
 | AC-TYP-31 | A record-domain constructor in a check/condition has the underlying record type and is not membership-checked there; the same value at an input/output/source-literal position is checked (R-TYP-28). Tested by D2 (typing), D4 (membership). |
 | AC-TYP-32 | `type Adult = Person where …`, for a named record `Person`, is `VL0209`; a record domain uses `type Adult where …:` with its own indented fields (R-TYP-28–29). Tested by D2. |
 | AC-TYP-33 | A check `- result == OutputFile(path: "out/a.txt", text: "x")` type-checks with no `OutputFile` declared in the file; `type HttpResponse:` declared by the user yields `VL0203` with a rename hint (R-TYP-34). |
-| AC-TYP-34 | From `velme/0.4`, declaring `Map` yields `VL0203` with a rename hint while declaring `Entry` is legal (R-TYP-19). |
+| AC-TYP-34 | From `velme/0.4`, declaring `Map` or `Date` yields `VL0203` with a rename hint while declaring `Entry` is legal; under `velme/0.3` a `type Date:` declaration compiles (R-TYP-19, D-237). |
+| AC-TYP-35 | Under `velme/0.4`, `Date` inputs compare with `==`, `!=`, `<`, `<=`, `>`, `>=` in checks; `d.year`, `d.month`, `d.day` type as `Number` and `d.hour` is `VL0205`; `d + 1` is `VL0206` with the `add_days` hint, `a - b` on Dates with the `days_between` hint; `d is empty` on a non-optional `Date` is `VL0206`. Under `velme/0.3` an undeclared `Date` is `VL0201` with the "Dates need `language: velme/0.4`" help (R-TYP-35). |
+| AC-TYP-36 | `"2026-02-28"` and `"2024-02-29"` decode as Dates and encode back to the same text; `"2026-2-3"`, `"2026-02-30"`, `"2025-02-29"`, `"2026-02-03T00:00:00Z"`, `"0000-12-31"`, `"10000-01-01"`, `" 2026-02-03"` and `20260203` each yield `VL0902` naming the field; `decode_json` gives `nothing` for each; `0001-01-01` and `9999-12-31` round-trip (R-TYP-36). |
+| AC-TYP-37 | A Text literal is read as a Date in each position R-TYP-37 lists (example argument and expected value, record field, list item, `given:` stub, call argument, either operand of a check comparison, a `when` condition, an `if` branch, `result.dates == ["2026-01-01"]`, `contains(result.dates, "2026-01-01")`); `"2026-02-30"` there is `VL0204` with the month-length reason; `concat("2026", "-03-20")` stays Text; the source key holds the literal as written (R-TYP-37). |
+| AC-TYP-38 | `type Workday = Date where …` is `VL0209` with the "not yet" help; `to_number(d)` on a Date is `VL0204`; `minimum([])` and `sort_by([], …)` under `velme/0.4` resolve to the `Number` overload exactly as under 0.3 (R-TYP-38, D-244). |

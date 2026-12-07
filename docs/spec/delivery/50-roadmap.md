@@ -50,6 +50,7 @@ Leaf execution comes before the DAG runtime (F-15, D-16).
 | Compiler | Velme IR, IR validation | M3 | v0.1 |
 | Compiler | body-only maps and `group_by` on interpreter and WASM | P6 | v0.4 (D-213; [RFC 0003](../../../rfc/0003-maps-and-group.md)) |
 | Compiler | text builtins, `split_csv`, `parse_number`, list `at`/`slice`, `round` places and modes, `to_fixed`; notation grammar 4 (text methods, subscripts, f-strings, `+` on Text) on interpreter and WASM | P6 | v0.4 (D-224–232; [RFC 0004](../../../rfc/0004-text-and-csv.md)) |
+| Compiler | `language: velme/0.4` beside `velme/0.3` with one `language_version` feature gate; `Date` (JSON, source literals by expected type, `.year`/`.month`/`.day`, ordering), Date builtins with explicit numeric patterns, `today()`; notation grammar 5 (`timedelta`, `relativedelta`, `(b - a).days`, `strptime`/`strftime`) on interpreter and WASM | P6 | v0.4 (D-236–245; [RFC 0005](../../../rfc/0005-dates.md)) |
 | AI | real providers `anthropic` + `ollama` (D-41), structured IR output, retry with diagnostics | M5 | v0.1 |
 | AI | `external` backend protocol for human/tool-written IR (D-42) | M5 | v0.1 |
 | AI | replay + scripted providers (D-13) | M5 | v0.1 |
@@ -80,7 +81,7 @@ Leaf execution comes before the DAG runtime (F-15, D-16).
 | Map update, merge, `count_by`, sorting, composite/Boolean/optional keys, local-function memoization | Future | D-216, D-219; use `concat` for composite Text keys |
 | Text index and slice, padding and alignment, thousands grouping, locale formats, Unicode case mapping and normalization, regular expressions, a CSV writer, multi-line CSV records, other delimiters, `parse_number` with grouping | Future | R-BLT-03, RFC 0004 §8 |
 | Enums, tuples, generics, binary `Float` | Future | D-36 |
-| `Date`, `DateTime`, `Instant`, `Duration` | Future | design: Q-18 |
+| `DateTime`, `Instant`, `Duration`, named time zones, Date domains, month and day names, two-digit years, ISO weeks, business calendars, layout guessing | Future | D-242, D-245, Q-42; design in RFC 0005 §9 |
 | Untyped beginner parameters | Future | D-3 |
 
 ## 5. MVP success criteria

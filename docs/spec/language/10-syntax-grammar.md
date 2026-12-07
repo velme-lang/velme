@@ -2,7 +2,7 @@
 
 **Status:** v0.3 · **Area:** SYN
 **Read when:** writing or changing the lexer or parser, adding syntax, reading a parse diagnostic, or adding golden parser tests.
-**Depends on:** [SPEC](../SPEC.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-7, D-8, D-18, D-19, D-24, D-25, D-173, D-178, D-180, D-181, D-185)
+**Depends on:** [SPEC](../SPEC.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-7, D-8, D-18, D-19, D-24, D-25, D-173, D-178, D-180, D-181, D-185, D-237)
 
 ## 1. Purpose & boundaries
 
@@ -44,7 +44,7 @@ where `#` is ordinary text.
 | Keywords (velme/0.3) | `language type goal call plan check examples budget effects for when choose otherwise where and or not if then every some in has is empty nothing true false result` |
 | Contextual words | `value` binds the tested value in a domain condition; `one of` follows a domain's base type; `whole` follows `is` (optionally `not`); the capability names `clock random read fetch write` follow `effects` (R-SYN-25); `given` follows an example's expected value (R-SYN-28). Elsewhere these remain names. |
 | Reserved (D-24, D-87) | `pure import module fallback retry optional assume sample` |
-| Built-in type names | `Number Text Boolean Nothing List` (and `Map` from `velme/0.4`, D-221) — ordinary names resolved by sema, not keywords; `Entry` remains free ([RFC 0003](../../../rfc/0003-maps-and-group.md)) |
+| Built-in type names | `Number Text Boolean Nothing List` (and `Map` and `Date` from `velme/0.4`, D-221, D-237) — ordinary names resolved by sema, not keywords; `Entry` remains free ([RFC 0003](../../../rfc/0003-maps-and-group.md)). Under `velme/0.3` neither `Map` nor `Date` is reserved: a 0.3 program's own `type Date:` keeps compiling ([RFC 0005](../../../rfc/0005-dates.md) §8) |
 
 **R-SYN-05** Using a reserved word as a name, or as a block/modifier, is `VL0104 ReservedWord` with the message
 "`optional` is coming in a later Velme version". Using a keyword as a name is `VL0101`. `effects`, `for`, `when`,
@@ -182,10 +182,13 @@ arg            = [ NAME ":" ] expr ;          (* named ⇒ record literal; sema 
 `examples` (D-173). A block out of order or repeated is `VL0101` with a hint naming the expected order.
 
 **R-SYN-15** `T??` is `VL0101`. A header naming another language or a version this compiler doesn't support is
-`VL0106 UnsupportedLanguageVersion`, and so is a version written in another form, such as `velme/1`. The only accepted
-header is `language: velme/0.3`; no header means 0.3, recorded in the artifact (INV-8). Every older known header,
-`velme/0.1` and `velme/0.2`, is `VL0106` with help "Change the header to `language: velme/0.3` and rebuild the lock."
-(D-185, the D-160 pattern). That migration help applies only to older known versions; newer or unknown versions
+`VL0106 UnsupportedLanguageVersion`, and so is a version written in another form, such as `velme/1`. The accepted
+headers are `language: velme/0.3` and `language: velme/0.4` (D-237); no header means 0.3, recorded in the artifact
+(INV-8). The header selects the language version's feature set through one `language_version` feature gate
+(`language/11` R-TYP-35, D-237): `Date`, its builtins, `today()` and the `Map`/`Date` reservations exist only under
+`velme/0.4`. The header enters `contract_key` (R-ART-23), so moving a program from `velme/0.3` to `velme/0.4` re-keys
+every goal and needs a rebuild. Every older known header, `velme/0.1` and `velme/0.2`, is `VL0106` with help "Change
+the header to `language: velme/0.4` and rebuild the lock." (D-185, the D-160 pattern). That migration help applies only to older known versions; newer or unknown versions
 retain the version diagnostic without advice to downgrade (P-6).
 
 **R-SYN-21** The header's `VERSION` is compared to the compiler's supported versions as text, never decoded as a
@@ -306,7 +309,7 @@ outcome on the whole corpus (D-25).
 | AC-SYN-05 | `goal A(optional: Number) -> Number:` yields `VL0104` whose message says the word is coming in a later version. |
 | AC-SYN-06 | `"abc` followed by a newline yields `VL0105`; `"\q"` yields `VL0101`. |
 | AC-SYN-07 | A file with three unrelated syntax errors reports all three, in source order, and no cascaded `VL0301`. |
-| AC-SYN-08 | `language: velme/0.3` and no header both compile as 0.3; `language: velme/0.1` and `language: velme/0.2` each yield `VL0106` with help to change the header to `velme/0.3` and rebuild the lock; newer unsupported headers do not receive that migration help (P4b). |
+| AC-SYN-08 | `language: velme/0.3` and no header both compile as 0.3, and `language: velme/0.4` compiles as 0.4; `language: velme/0.1` and `language: velme/0.2` each yield `VL0106` with help to change the header to `velme/0.4` and rebuild the lock; newer unsupported headers (`velme/0.5`) do not receive that migration help (P4b, amended P6d1a). |
 | AC-SYN-09 | `a < b < c` in a check yields `VL0101`; `not a and b` parses as `(not a) and b`; `a or b and c` as `a or (b and c)`. |
 | AC-SYN-10 | `if a then b or c` parses as `if a then (b or c)`; `every x in xs has x > 0 and x < 9` quantifies the whole conjunction. |
 | AC-SYN-11 | A parameter list split across lines inside `( )` parses as if written on one line. |
@@ -325,3 +328,4 @@ outcome on the whole corpus (D-25).
 | AC-SYN-24 | A `when` block inside a `when` arm yields `VL0101`; an `otherwise:` with no `when` arm before it yields `VL0101` (R-SYN-26). |
 | AC-SYN-25 | `reports = for c in cities: CityReport(c)` parses as a `for` binding; `x = for a in xs: for b in ys: F(b)` yields `VL0101` (R-SYN-27). |
 | AC-SYN-26 | The R-SYN-28 example parses with one stub; a stub whose argument is a path instead of a literal yields `VL0101`. |
+| AC-SYN-27 | The same goal under `velme/0.3` and under `velme/0.4` gets different `contract_key`s; a headerless program and the same program with `language: velme/0.3` get the same key (R-SYN-15, D-237, P6d1a). |
