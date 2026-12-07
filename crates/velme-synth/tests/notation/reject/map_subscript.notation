@@ -1,1 +1,1 @@
-return x[id]
+return x[id:1:2]

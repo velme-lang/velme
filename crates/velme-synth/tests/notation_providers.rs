@@ -64,7 +64,7 @@ fn ac_synth_79_the_notation_prompt_carries_the_def_lines_and_keeps_the_budgets()
     let body = anthropic(SchemaInPrompt::Summary);
     assert!(body.to_string().len() <= 7_168);
     let fixed = body["system"].to_string().len() + body["tools"].to_string().len() + prompt.prefix.len();
-    assert!(fixed <= 5_300, "{fixed}");
+    assert!(fixed <= 5_795, "{fixed}");
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn ac_synth_55_leaf_prompt_and_fixed_prefix_meet_the_byte_budgets() {
     };
     let prompt = render_with(&request, &options.prompt()).expect("prompt");
     let fixed = body["system"].to_string().len() + body["tools"].to_string().len() + prompt.prefix.len();
-    assert!(fixed <= 5_300, "{fixed}");
+    assert!(fixed <= 5_795, "{fixed}");
     insta::assert_snapshot!(
         "notation_leaf_prompt",
         prompt
@@ -145,7 +145,7 @@ fn ac_synth_60_external_notation_requires_advertising_and_uses_the_grammar_versi
         config.reply_format = ReplyFormat::Notation;
         let identity = block_on(External::new(config).identify());
         if supported {
-            assert_eq!(identity.expect("identity").input_version, "0.2+reply_format=notation@3");
+            assert_eq!(identity.expect("identity").input_version, "0.2+reply_format=notation@4");
         } else {
             let error = identity.expect_err("unlisted");
             assert_eq!(
@@ -183,23 +183,16 @@ fn ac_synth_100_map_prompt_lines_and_token_measure() {
             .lines()
             .any(|line| line.starts_with("- ") && line.contains(" | "))
     );
-    // review_p6m3b: task and retry text must not affect the reference measurement.
-    // The pre-slice reference was 1,780 bytes; 308 added bytes are about 77 tokens.
-    let reference_len = |text: &str| {
-        text.split_once("Notation: a small Python subset")
-            .expect("reference start")
-            .1
-            .split_once("\n\nWorked example")
-            .expect("reference end")
-            .0
-            .len()
-    };
+    // Isolate the grammar-3 map additions so later grammar revisions do not change this measurement.
     let text = include_str!("../prompts/notation.txt");
-    assert_eq!(reference_len(text) - 1780, 308);
-    assert_eq!(
-        reference_len(&format!("{text}\nadditional task and retry text")) - 1780,
-        308
-    );
+    let annotation = "`dict[K, V]`, ";
+    let start = text.find("- Dicts:").expect("map start");
+    let end = text[start..].find("- Text:").expect("map end") + start;
+    let added = annotation.len() + text[start..end].len();
+    // Grammar 3 also shortened the former no-methods restriction.
+    let removed = "No methods (`x.f()`), f-strings, subscripts, dicts, sets".len()
+        - "No other methods, f-strings, subscripts, sets".len();
+    assert_eq!(added - removed, 308);
 }
 
 #[test]
@@ -223,4 +216,111 @@ fn ac_synth_101_added_ir_schema_token_measure() {
     bytes += defs["MapLambda"].to_string().len();
     // The five variants and their new MapLambda definition are 2,070 bytes, about 518 tokens.
     assert_eq!(bytes, 2070);
+}
+
+#[test]
+fn ac_synth_110_text_csv_prompt_lines_builtins_and_byte_costs() {
+    let program = program(SOURCE);
+    let request = build_request(&program, goal_id(&program, "FindBadge"), SOURCE).expect("request");
+    for (reply_format, before, after, prefix_before, prefix_after) in [
+        (ReplyFormat::Notation, 6309, 6814, 5184, 5679),
+        (ReplyFormat::IrJson, 25936, 26486, 24538, 25076),
+    ] {
+        let mut config = AnthropicConfig::new("test");
+        config.options.reply_format = reply_format;
+        let prompt = render_with(&request, &config.options.prompt()).expect("prompt");
+        let flat = prompt.prefix.split_whitespace().collect::<Vec<_>>().join(" ");
+        let body = Anthropic::new(config)
+            .request_body(&request, &SynthLimits::new(velme_ir::Fingerprint::of_bytes(b"test")))
+            .expect("body");
+        let json: Value = serde_json::from_str(&body).expect("json");
+        let fixed = json["system"].to_string().len() + json["tools"].to_string().len() + prompt.prefix.len();
+        assert_eq!(json.to_string().len(), after);
+        assert_eq!(fixed, prefix_after);
+        assert_eq!(
+            after - before,
+            if reply_format == ReplyFormat::Notation {
+                505
+            } else {
+                550
+            }
+        );
+        assert_eq!(
+            prefix_after - prefix_before,
+            if reply_format == ReplyFormat::Notation {
+                495
+            } else {
+                538
+            }
+        );
+        let builtins = prompt.prefix.split_once("Allowed builtins:\n").expect("builtins").1;
+        for name in ["split_csv", "parse_number", "to_fixed"] {
+            assert!(builtins.contains(&format!("- {name}:")), "{name}");
+        }
+        let methods = [
+            "trim",
+            "lower",
+            "upper",
+            "replace",
+            "starts_with",
+            "ends_with",
+            "join",
+            "at",
+            "slice",
+        ];
+        if reply_format == ReplyFormat::Notation {
+            for line in [
+                "`s.strip()`",
+                "`s.lower()`",
+                "`s.upper()`",
+                "`s.replace(a, b)`",
+                "`s.startswith(p)`",
+                "`s.endswith(p)`",
+                "`s.split(sep)`",
+                "`sep.join(xs)`",
+                "`p in s`",
+                "`xs[i]`",
+                "`xs[a:b]`",
+                "`xs[a:]`",
+                "`xs[:b]`",
+                "`xs[:]`",
+                "`if len(fields) < 4: return …`",
+                "`parse_number(s)` gives Number or None",
+                "`f\"{name}: {x:.2f}\"`",
+                "`{{` and `}}`",
+                "`round(x, 2)` rounds ties away from zero",
+                "`\"half_even\"` and the other `decimal` names",
+            ] {
+                assert!(flat.contains(line), "{line}");
+            }
+            for name in methods {
+                assert!(!builtins.contains(&format!("- {name}:")), "{name}");
+            }
+            assert!(
+                !builtins
+                    .lines()
+                    .any(|line| line.starts_with("- contains:") && line.contains("(Text"))
+            );
+            assert!(
+                !builtins
+                    .lines()
+                    .any(|line| line.starts_with("- to_text:") && line.contains("(Text"))
+            );
+            assert!(fixed <= 5795);
+        } else {
+            for name in methods {
+                assert!(builtins.contains(&format!("- {name}:")), "{name}");
+            }
+            assert!(
+                builtins
+                    .lines()
+                    .any(|line| line.starts_with("- contains:") && line.contains("Text"))
+            );
+            assert!(
+                builtins
+                    .lines()
+                    .any(|line| line.starts_with("- to_text:") && line.contains("Text"))
+            );
+        }
+    }
 }

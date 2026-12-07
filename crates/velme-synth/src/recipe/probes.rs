@@ -34,7 +34,7 @@ goal Summary(player: Player) -> Text:
 
 /// One rejected notation body per hint-selection branch of P6 (D-210, D-211): the golden covers the selection
 /// logic, not only the hint texts, so an edit to a branch changes a render digest and asks for a bump (P6 gate F1).
-const NOTATION_PROBES: [(&str, &str); 19] = [
+const NOTATION_PROBES: [(&str, &str); 29] = [
     (
         "notation-def-list",
         "def f(items: List<Number>) -> Number:\n    return 0\nreturn f(player)",
@@ -45,6 +45,16 @@ const NOTATION_PROBES: [(&str, &str); 19] = [
         "def f(n: Number) -> Number:\n    return n\nreturn f(n: 1)",
     ),
     ("notation-builtin-colon", "return floor(n: 1)"),
+    ("notation-float-text", "return float(player.name)"),
+    ("notation-int-text", "s = '1'\nreturn int(s)"),
+    ("notation-csv-reader", "return csv.reader(player.name)"),
+    ("notation-text-strip", "return player.name.lstrip()"),
+    ("notation-text-lower", "return player.name.title()"),
+    ("notation-text-find", "return player.name.find('a')"),
+    ("notation-text-padding", "return player.name.zfill(2)"),
+    ("notation-decimal-quantize", "return Decimal(player.score).quantize(2)"),
+    ("notation-slice-step", "return [1][0:1:2]"),
+    ("notation-fstring-format", "return f\"{player.score:>8}\""),
     ("notation-counter", "return collections.Counter(player)"),
     ("notation-dotted-defaultdict", "return collections.defaultdict(player)"),
     ("notation-groupby", "return itertools.groupby(player)"),
@@ -191,7 +201,7 @@ fn renders() -> (Value, Value) {
                         }
                         let mut feedback = vec![("validation", rejected.feedback())];
                         if format == ReplyFormat::Notation {
-                            let text = "return player[0]";
+                            let text = "return player[0:1:2]";
                             let rejected =
                                 crate::notation::lower(text, &request, &ir).expect_err("notation rejection probe");
                             feedback.push((
@@ -219,6 +229,12 @@ fn renders() -> (Value, Value) {
                                     "m = {1: 2}\nreturn sum(i for i in m)",
                                     "iterate `m.keys()`",
                                 ),
+                                ("map-subscript", "return {1: 2}[1]", "use `m.get(k)`"),
+                                ("text-subscript", "return 'a'[0]", "Text can't be indexed"),
+                                ("split-arity", "return 'a'.split()", "s.split"),
+                                ("decimal-text", "return Decimal('1')", "parse_number"),
+                                ("text-format", "return format(1, \".2f\")", "to_fixed"),
+                                ("text-plus-number", "return 'a' + 1", "to_text"),
                                 ("record-items", "return len(order.items())", "`items` is a field"),
                                 (
                                     "enclosing-name",
@@ -269,7 +285,7 @@ fn renders() -> (Value, Value) {
             assert_eq!(
                 bodies.len(),
                 if format == ReplyFormat::Notation {
-                    32 + 2 * (NOTATION_PROBES.len() + 3)
+                    44 + 2 * (NOTATION_PROBES.len() + 3)
                 } else {
                     30
                 },

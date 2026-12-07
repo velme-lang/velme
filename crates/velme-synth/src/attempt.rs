@@ -105,7 +105,7 @@ const RECORD_FIELDS: &str = "the fields of `{}` are: {}";
 const FIELD_TYPE: &str = "{}: {}";
 const IR_OPERATOR: &str = "`{}` is an operator, not a built-in: write a {} with `op` `{}`";
 const IR_BUILTIN: &str = "a {} names only a built-in of the list: {}";
-const IR_TEXT: &str = "`add`, `sub`, `mul` and `div` are for Numbers only; join Text with the `concat` builtin";
+const IR_TEXT: &str = "`add` joins two Texts or adds two Numbers; use `to_text` for a Number in Text; `sub`, `mul` and `div` need Numbers";
 const NOTATION_PROBLEM: &str = "Velme couldn't read the body: it {} ({}).";
 const NOTATION_MAP_ITERATION: &str = "iterate `m.keys()` or `m.items()`";
 const NOTATION_RECORD_ITEMS: &str = "`items` is a field; drop the `()`";
@@ -115,9 +115,9 @@ const NOTATION_INPUTS: &str = "; the goal's inputs are: {}";
 const NOTATION_LOCALS: &str = "; call results: {}";
 const NOTATION_NARROW: &str = "Velme doesn't narrow after `x is None`: read it as `unwrap_or(x, d).f`";
 const NOTATION_NONE: &str = "only an optional `T?` can be `None`; test a list or Text with `len(x) == 0`";
-const NOTATION_TEXT: &str = "`+ - * /` are for Numbers only; Text is joined with `concat`";
+const NOTATION_TEXT: &str = "`+` joins two Texts; use `to_text` or an f-string for a Number";
 const NOTATION_DEFAULT: &str = "a default is `unwrap_or(x, d)`, not `x or d`";
-const NOTATION_ROUND: &str = "to cents, `round(x, 2)` is `round(x * 100) / 100`";
+const NOTATION_SPLIT: &str = "`s.split(\" \")`, or `s.strip()` first";
 const NOTATION_CALLED: &str = "that goal is already called: its result is the name `{}`";
 const NOTATION_BUILTIN: &str = "call only a builtin from the allowed list";
 #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
@@ -160,11 +160,16 @@ pub(crate) const NOTATION_VALIDATION_HINTS: &[&str] = &[
     NOTATION_NONE,
     NOTATION_TEXT,
     NOTATION_DEFAULT,
-    NOTATION_ROUND,
+    NOTATION_SPLIT,
     NOTATION_CALLED,
     NOTATION_BUILTIN,
 ];
 pub(crate) const NOTATION_BUILTIN_HINTS: &[(&str, &str)] = &[
+    (
+        "Decimal",
+        "`parse_number(s)` gives a Number or None: `unwrap_or(parse_number(s), 0)`",
+    ),
+    ("format", "use `to_fixed(x, 2)` or `f\"{x:.2f}\"`"),
     ("defaultdict", "use `group_by(xs, lambda x: key)`"),
     ("add", "write `a + b`"),
     ("sub", "write `a - b`"),
@@ -659,7 +664,10 @@ fn notation_hint(found: &Invalid, request: &SynthRequest, spans: &crate::notatio
         ("types-14", _, Some(Form::NoneTest)) => NOTATION_NONE,
         ("types-15", Subject::TextArithmetic, _) => NOTATION_TEXT,
         ("types-15", _, Some(Form::Or)) => NOTATION_DEFAULT,
-        ("types-26", _, Some(Form::Round(2))) => NOTATION_ROUND,
+        ("types-26", _, Some(Form::Split(1))) => NOTATION_SPLIT,
+        ("types-26", _, _) if found.diagnostic.help.is_some() => {
+            return found.diagnostic.help.as_deref().map(str::to_owned);
+        }
         ("names-11", Subject::Builtin(name), _) => {
             if let Some(binding) = request.locals.iter().find(|b| b.child.name == *name) {
                 return Some(fill_text(NOTATION_CALLED, &[&binding.name]));

@@ -313,7 +313,7 @@
     "rule": "notation-8",
     "at": [
       1,
-      10
+      14
     ]
   },
   "tuple": {
@@ -577,7 +577,7 @@
       1,
       19
     ],
-    "hint": "concat"
+    "hint": "f-string"
   },
   "eof_after_newline": {
     "rule": "notation-13",
@@ -846,9 +846,9 @@
     "rule": "notation-8",
     "at": [
       1,
-      9
+      14
     ],
-    "hint": "m.get"
+    "hint": "no step"
   },
   "map_unpack": {
     "rule": "notation-8",

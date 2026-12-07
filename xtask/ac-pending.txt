@@ -24,13 +24,6 @@ AC-TYP-34 Date/Duration
 # P6m4
 
 # Text/CSV (RFC 0004): P6t1 catalog/validator/interpreter, P6t2 notation, P6t3 WASM, P6t4 measurement
-AC-SYNTH-105 P6t2
-AC-SYNTH-106 P6t2
-AC-SYNTH-107 P6t2
-AC-SYNTH-108 P6t2
-AC-SYNTH-109 P6t2
-AC-SYNTH-110 P6t2
-AC-SYNTH-111 P6t2
 AC-SBX-31 P6t3
 AC-SBX-32 P6t3
 AC-SBX-33 P6t3

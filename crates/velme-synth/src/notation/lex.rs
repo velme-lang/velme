@@ -7,11 +7,18 @@ pub(super) enum Kind {
     Word(String),
     Number(String),
     Text(String),
+    FString(Vec<FPart>),
     Symbol(String),
     Newline,
     Indent,
     Dedent,
     End,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FPart {
+    Text(String),
+    Expression(String, usize, Option<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +163,9 @@ impl<'t> Lexer<'t> {
                 if matches!(self.char(), Some('\'' | '"'))
                     && !super::parse::keyword(self.text.get(start..self.pos).unwrap_or_default())
                 {
+                    if self.text.get(start..self.pos) == Some("f") {
+                        return self.fstring(start, self.char().unwrap_or('"'));
+                    }
                     return Err(Rule::Literal.reject(self.span(start)));
                 }
                 return Ok(self.token(
@@ -286,6 +296,126 @@ impl<'t> Lexer<'t> {
             start,
             Kind::Number(self.text.get(start..self.pos).unwrap_or_default().to_owned()),
         ))
+    }
+
+    fn fstring(&mut self, start: usize, delimiter: char) -> Result<Token, Rejected> {
+        self.pos += 1;
+        if self.rest().starts_with(&delimiter.to_string().repeat(2)) {
+            return Err(Rule::Literal.reject(self.span(start)));
+        }
+        let mut parts = Vec::new();
+        let mut raw = String::new();
+        loop {
+            let Some(c) = self.char() else {
+                return Err(Rule::Literal.reject(self.span(start)));
+            };
+            self.pos += c.len_utf8();
+            if c == delimiter || c == '{' {
+                if c == '{' && self.char() == Some('{') {
+                    self.pos += 1;
+                    raw.push('{');
+                    continue;
+                }
+                if !raw.is_empty() {
+                    let quoted = format!("{delimiter}{raw}{delimiter}");
+                    let mut lexer = Lexer::new(&quoted);
+                    if let Kind::Text(text) = lexer
+                        .string(0, delimiter)
+                        .map_err(|_| Rule::Literal.reject(self.span(start)))?
+                        .kind
+                    {
+                        parts.push(FPart::Text(text));
+                    }
+                    raw.clear();
+                }
+                if c == delimiter {
+                    return Ok(self.token(start, Kind::FString(parts)));
+                }
+                let at = self.pos;
+                while let Some(ch) = self.char() {
+                    if ch == '}' {
+                        break;
+                    }
+                    if ch == '{' || ch == delimiter || ch == '\n' || ch == '\r' {
+                        return Err(Rule::Literal.reject(self.span(start)));
+                    }
+                    self.pos += ch.len_utf8();
+                }
+                if self.char() != Some('}') {
+                    return Err(Rule::Literal.reject(self.span(start)));
+                }
+                let expression = self.text.get(at..self.pos).unwrap_or_default();
+                if expression.trim().is_empty() {
+                    return Err(Rule::Literal.reject(self.span(start)));
+                }
+                // Colons inside the other quote kind or brackets belong to the expression.
+                let mut quote = None;
+                let mut depth = 0usize;
+                let mut format_at = None;
+                let mut escaped = false;
+                for (i, ch) in expression.char_indices() {
+                    if escaped {
+                        escaped = false;
+                        continue;
+                    }
+                    if ch == '\\' {
+                        escaped = true;
+                        continue;
+                    }
+                    if quote == Some(ch) {
+                        quote = None;
+                        continue;
+                    }
+                    if quote.is_some() {
+                        continue;
+                    }
+                    if ch == '\'' || ch == '"' {
+                        quote = Some(ch);
+                        continue;
+                    }
+                    match ch {
+                        '(' | '[' => depth += 1,
+                        ')' | ']' => depth = depth.saturating_sub(1),
+                        ':' | '!' | '='
+                            if depth == 0
+                                && (ch != '!' || !expression[i..].starts_with("!="))
+                                && (ch != '='
+                                    || (!expression[i..].starts_with("==")
+                                        && !expression[..i].ends_with(['=', '!', '<', '>']))) =>
+                        {
+                            format_at = Some(i);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let (expr, spec) = format_at.map_or((expression, None), |i| {
+                    (&expression[..i], Some(expression[i..].to_owned()))
+                });
+                if expr.trim().is_empty() {
+                    return Err(Rule::Literal.reject(self.span(start)));
+                }
+                parts.push(FPart::Expression(expr.to_owned(), at, spec));
+                self.pos += 1;
+            } else if c == '}' {
+                if self.char() != Some('}') {
+                    return Err(Rule::Literal.reject(self.span(start)));
+                }
+                self.pos += 1;
+                raw.push('}');
+            } else if c == '\\' {
+                raw.push(c);
+                let Some(next) = self.char() else {
+                    return Err(Rule::Literal.reject(self.span(start)));
+                };
+                raw.push(next);
+                self.pos += next.len_utf8();
+            } else if c == '\n' || c == '\r' {
+                return Err(Rule::Literal.reject(self.span(start)));
+            } else {
+                raw.push(c);
+            }
+        }
     }
 
     fn string(&mut self, start: usize, delimiter: char) -> Result<Token, Rejected> {

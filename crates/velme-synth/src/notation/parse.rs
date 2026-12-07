@@ -1,5 +1,5 @@
 use super::hints;
-use super::lex::{Kind, Lexer, Token};
+use super::lex::{FPart, Kind, Lexer, Token};
 use super::{Rejected, Rule, Span};
 
 #[derive(Debug)]
@@ -45,6 +45,7 @@ impl ExprKind {
         let deepest = |items: &mut dyn Iterator<Item = &Expr>| items.map(|e| e.depth).max().unwrap_or(0);
         match self {
             Self::Number(_) | Self::Text(_) | Self::Boolean(_) | Self::Nothing | Self::Name(_) => 0,
+            Self::FString(items) => 1 + deepest(&mut items.iter()),
             Self::Field(of, _) => of.depth,
             Self::List(items) | Self::Tuple(items) => 1 + deepest(&mut items.iter()),
             Self::Map(items) => 1 + items.iter().map(|(k, v)| k.depth.max(v.depth)).max().unwrap_or(0),
@@ -80,6 +81,7 @@ impl ExprKind {
 pub(super) enum ExprKind {
     Number(String),
     Text(String),
+    FString(Vec<Expr>),
     Boolean(bool),
     Nothing,
     Name(String),
@@ -671,7 +673,7 @@ impl Parser<'_> {
                 operators.push(("not".to_owned(), 3, token.span));
             }
             values.push(self.primary(generator && values.is_empty() && operators.is_empty(), tuple)?);
-            if matches!(self.token()?.kind, Kind::Text(_)) {
+            if matches!(self.token()?.kind, Kind::Text(_) | Kind::FString(_)) {
                 return Err(Rule::Literal.reject(self.token()?.span));
             }
             let Some((operator, precedence)) = self.operator()? else {
@@ -837,7 +839,18 @@ impl Parser<'_> {
     }
 
     fn postfix(&mut self, mut value: Expr, tuple: bool) -> Result<Expr, Rejected> {
-        while self.eat(".")? {
+        loop {
+            if self.eat("[")? {
+                if matches!(value.kind.as_ref(), ExprKind::Tuple(_)) {
+                    return Err(Rule::Expression.reject(value.span).hint(hints::TUPLE_HINT));
+                }
+                value = self.subscript(value)?;
+                continue;
+            }
+            if !self.eat(".")? {
+                break;
+            }
+
             let field = self.take()?;
             let Kind::Word(name) = field.kind else {
                 return Err(self.unexpected(&field));
@@ -845,7 +858,23 @@ impl Parser<'_> {
             if matches!(value.kind.as_ref(), ExprKind::Tuple(_)) {
                 return Err(Rule::Expression.reject(value.span).hint(hints::TUPLE_HINT));
             }
-            if self.is("(")? && matches!(name.as_str(), "get" | "keys" | "values" | "items") {
+            if self.is("(")?
+                && matches!(
+                    name.as_str(),
+                    "get"
+                        | "keys"
+                        | "values"
+                        | "items"
+                        | "strip"
+                        | "lower"
+                        | "upper"
+                        | "replace"
+                        | "startswith"
+                        | "endswith"
+                        | "split"
+                        | "join"
+                )
+            {
                 value = self.map_method(value, &name)?;
                 continue;
             }
@@ -859,8 +888,24 @@ impl Parser<'_> {
         }
         if self.is("[")? || self.is("(")? {
             let mut rejected = Rule::Expression.reject(self.token()?.span);
-            if self.is("[")? && self.map_subscript() {
-                rejected = rejected.hint("use `m.get(k)` or `m.get(k, default)`");
+            if let ExprKind::Field(base, fields) = value.kind.as_ref() {
+                let name = fields.last().map_or("", |(name, _)| name.as_str());
+                let hint = match name {
+                    "reader" | "DictReader" if matches!(base.kind.as_ref(), ExprKind::Name(n) if n == "csv") => {
+                        Some(hints::CSV_HINT)
+                    }
+                    "lstrip" | "rstrip" => Some(hints::STRIP_HINT),
+                    "capitalize" | "title" | "casefold" => Some(hints::LOWER_HINT),
+                    "find" | "index" => Some(hints::FIND_HINT),
+                    "zfill" | "rjust" => Some(hints::TEXT_PADDING_HINT),
+                    "quantize" if matches!(base.kind.as_ref(), ExprKind::Call(n, _) if n == "Decimal") => {
+                        Some(hints::QUANTIZE_HINT)
+                    }
+                    _ => None,
+                };
+                if let Some(hint) = hint {
+                    rejected = rejected.hint(hint);
+                }
             }
             if matches!(value.kind.as_ref(), ExprKind::Field(base, _) if matches!(base.kind.as_ref(), ExprKind::Name(s) if s == "math" || s == "functools"))
             {
@@ -878,40 +923,50 @@ impl Parser<'_> {
         Ok(value)
     }
 
-    fn map_subscript(&mut self) -> bool {
-        let first = self.peek(1);
-        let numeric = matches!(
-            &first,
-            Ok(Token {
-                kind: Kind::Number(_),
-                ..
-            })
-        ) && self.peek(2).is_ok_and(|t| t.is("]"))
-            || first.is_ok_and(|t| t.is("-"))
-                && self.peek(2).is_ok_and(|t| matches!(t.kind, Kind::Number(_)))
-                && self.peek(3).is_ok_and(|t| t.is("]"));
-        if numeric {
-            return false;
+    #[inline(never)]
+    fn subscript(&mut self, value: Expr) -> Result<Expr, Rejected> {
+        let start = value.span;
+        self.enter(start)?;
+        let first = if self.is(":")? {
+            None
+        } else {
+            Some(self.expr(false, false)?)
+        };
+        let mut args = vec![Argument { name: None, value }];
+        let builtin = if self.eat(":")? {
+            let bound = first.unwrap_or_else(|| Expr::new(ExprKind::Number("0".to_owned()), start));
+            args.push(Argument {
+                name: None,
+                value: bound,
+            });
+            if !self.is("]")? && !self.is(":")? {
+                args.push(Argument {
+                    name: None,
+                    value: self.expr(false, false)?,
+                });
+            }
+            if self.is(":")? {
+                return Err(Rule::Expression.reject(self.token()?.span).hint(hints::SLICE_STEP_HINT));
+            }
+            "slice"
+        } else {
+            let Some(index) = first else {
+                let token = self.token()?;
+                return Err(self.unexpected(&token));
+            };
+            args.push(Argument {
+                name: None,
+                value: index,
+            });
+            "at"
+        };
+        let end = self.want("]")?.span;
+        self.nesting -= 1;
+        let value = Expr::new(ExprKind::Call(builtin.to_owned(), args), start.through(end));
+        if self.nesting + value.depth > velme_ir::limits::MAX_DEPTH {
+            return Err(Rule::Limit.reject(start));
         }
-        let mut depth = 0usize;
-        for i in 1..=super::MAX_BYTES {
-            let Ok(t) = self.peek(i) else { return false };
-            if t.kind == Kind::End {
-                break;
-            }
-            if depth == 0 && t.is(":") {
-                return false;
-            }
-            if t.is("]") && depth == 0 {
-                return true;
-            }
-            if t.is("(") || t.is("[") || t.is("{") {
-                depth += 1;
-            } else if t.is(")") || t.is("]") || t.is("}") {
-                depth = depth.saturating_sub(1);
-            }
-        }
-        false
+        Ok(value)
     }
 
     #[inline(never)]
@@ -926,8 +981,92 @@ impl Parser<'_> {
         let end = self.want(")")?.span;
         self.nesting -= 1;
         args.insert(0, Argument { name: None, value });
-        let builtin = if name == "items" { "$items" } else { name };
+        if name == "join" {
+            args.rotate_left(1);
+        }
+        let builtin = match name {
+            "items" => "$items",
+            "strip" => "trim",
+            "startswith" => "starts_with",
+            "endswith" => "ends_with",
+            _ => name,
+        };
         Ok(Expr::new(ExprKind::Call(builtin.to_owned(), args), start.through(end)))
+    }
+
+    fn fstring(&mut self, parts: &[FPart], span: Span) -> Result<Expr, Rejected> {
+        self.enter(span)?;
+        let mut pieces = Vec::new();
+        for part in parts {
+            let piece = match part {
+                FPart::Text(text) => Expr::new(ExprKind::Text(text.clone()), span),
+                FPart::Expression(text, offset, spec) => {
+                    let mut lexer = Lexer::new(text);
+                    let mut tokens = Vec::new();
+                    loop {
+                        let mut token = lexer.next().map_err(|_| Rule::Literal.reject(span))?;
+                        if matches!(token.kind, Kind::FString(_)) {
+                            return Err(Rule::Literal.reject(span));
+                        }
+                        token.span.start += offset;
+                        token.span.end += offset;
+                        let end = token.kind == Kind::End;
+                        tokens.push(Ok(token));
+                        if end {
+                            break;
+                        }
+                    }
+                    let mut parser = Parser {
+                        types: self.types.clone(),
+                        defs: self.defs.clone(),
+                        lexer: Lexer::new(""),
+                        tokens,
+                        pos: 0,
+                        nesting: self.nesting,
+                        braces: 0,
+                        settled: false,
+                        end: span.end,
+                    };
+                    let expr = parser.expr(false, false).map_err(|rejected| {
+                        if rejected.rule == Rule::Syntax {
+                            Rule::Literal.reject(span)
+                        } else {
+                            rejected
+                        }
+                    })?;
+                    if !matches!(parser.token()?.kind, Kind::Newline | Kind::End) {
+                        return Err(Rule::Literal.reject(span));
+                    }
+                    let mut args = vec![Argument {
+                        name: None,
+                        value: expr,
+                    }];
+                    let name = if let Some(spec) = spec {
+                        let digits = spec
+                            .strip_prefix(":.")
+                            .and_then(|s| s.strip_suffix('f'))
+                            .filter(|s| (1..=2).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()));
+                        let Some(digits) = digits else {
+                            return Err(Rule::Expression.reject(span).hint(hints::FSTRING_FORMAT_HINT));
+                        };
+                        args.push(Argument {
+                            name: None,
+                            value: Expr::new(
+                                ExprKind::Number(digits.parse::<u8>().unwrap_or_default().to_string()),
+                                span,
+                            ),
+                        });
+                        "to_fixed"
+                    } else {
+                        "to_text"
+                    };
+                    Expr::new(ExprKind::Call(name.to_owned(), args), span)
+                }
+            };
+            pieces.push(piece);
+        }
+        self.nesting -= 1;
+        Ok(Expr::new(ExprKind::FString(pieces), span))
     }
 
     fn atom(&mut self, generator: bool, tuple: bool) -> Result<Expr, Rejected> {
@@ -935,6 +1074,7 @@ impl Parser<'_> {
         let kind = match &t.kind {
             Kind::Number(s) => ExprKind::Number(s.clone()),
             Kind::Text(s) => ExprKind::Text(s.clone()),
+            Kind::FString(parts) => return self.fstring(parts, t.span),
             Kind::Word(s) if s == "True" || s == "False" => ExprKind::Boolean(s == "True"),
             Kind::Word(s) if s == "None" => ExprKind::Nothing,
             Kind::Word(s) if !keyword(s) => {

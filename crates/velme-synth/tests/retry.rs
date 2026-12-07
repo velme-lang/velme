@@ -374,7 +374,7 @@ goal Twice(n: Number) -> Number:
             reply(&local("SENTINEL.score")),
             reply(&field("SENTINEL")),
             reply(&json!({"kind": "input", "name": "SENTINEL"})),
-            // Mixed Text/Number `add` gets the concat hint; `gt` on Text says nothing of the kind.
+            // Mixed Text/Number `add` gets the `to_text` hint; `gt` on Text says nothing of the kind.
             reply(&binary("add", &text("a"), &literal(1))),
             reply(&binary("gt", &text("a"), &literal(1))),
             // Two unknown inputs in one reply: the list is said once.
@@ -405,7 +405,7 @@ goal Twice(n: Number) -> Number:
         assert!(!detail(&leaf, n).contains("SENTINEL"), "{}", detail(&leaf, n));
     }
     assert!(
-        detail(&leaf, 4).contains("join Text with the `concat` builtin"),
+        detail(&leaf, 4).contains("use `to_text` for a Number in Text"),
         "{}",
         detail(&leaf, 4)
     );
@@ -451,7 +451,8 @@ goal Twice(n: Number) -> Number:
         Some(
             "a `builtin` node names only a built-in of the list: length, is_empty, maximum, minimum, sum, contains, \
              get, keys, values, entries, \
-             abs, floor, ceil, round, clamp, pow, concat, to_text, range, random, encode_json, split, to_number, header"
+             abs, floor, ceil, round, clamp, pow, concat, to_text, trim, lower, upper, replace, starts_with, ends_with, \
+             join, split_csv, parse_number, at, slice, to_fixed, range, random, encode_json, split, to_number, header"
         )
     );
     assert!(

@@ -2635,6 +2635,13 @@ impl<'a> Validator<'a> {
                 {
                     return Some((**value).clone());
                 }
+                if i == 0 {
+                    match (name, self.expected()) {
+                        ("at", Some(ty)) => return Some(HirType::List(Box::new(ty))),
+                        ("slice", Some(ty @ HirType::List(_))) => return Some(ty),
+                        _ => {}
+                    }
+                }
                 fixed_parameter(name, args.len(), i)
             });
             found.push(self.expected_child(&i.to_string(), arg, depth, nesting, expected));

@@ -380,7 +380,7 @@ fn ac_synth_61_caps_are_exact_and_lowered_chains_are_bounded() {
 fn ac_synth_53_validator_feedback_has_notation_places_and_hints() {
     for (goal, text, rule, hint, place) in [
         ("N", "return unknown", "names-8", "by its name", [1, 8]),
-        ("N", "return text + 1", "types-15", "concat", [1, 8]),
+        ("N", "return text + 1", "types-15", "to_text", [1, 8]),
         ("N", "return x is None", "types-14", "only an optional", [1, 8]),
         (
             "OptionalRecord",
@@ -683,7 +683,7 @@ fn ac_synth_51_review_rejections_keep_phase_order_places_and_hints() {
         ),
         ("return [max(1) for xs in xs]", "notation-10", (1, 9), "maximum"),
         ("return all(max(1) for xs in xs)", "notation-10", (1, 12), "maximum"),
-        ("return concat(\"a\" \"b\")", "notation-3", (1, 19), "concat"),
+        ("return concat(\"a\" \"b\")", "notation-3", (1, 19), "f-string"),
         ("return f(1,\n", "notation-13", (1, 12), ""),
         (
             "return [a for a, b in xs]",
@@ -713,7 +713,12 @@ fn ac_synth_51_review_rejections_keep_phase_order_places_and_hints() {
         ("return max(v.a for v in xs)", "notation-8", (1, 16), "maximum"),
         ("return max(xs, key=lambda v: v)", "notation-8", (1, 20), "maximum"),
         ("return int(xs, key=lambda v: v)", "notation-8", (1, 20), "floor(x)"),
-        ("return float(xs, key=lambda v: v)", "notation-8", (1, 22), "next(…)"),
+        (
+            "return float(xs, key=lambda v: v)",
+            "notation-8",
+            (1, 22),
+            "parse_number",
+        ),
         ("return f(v for v in xs)", "notation-8", (1, 12), "next(…)"),
         // A nested non-built-in call settled the rejection first: the outer built-in's hint doesn't replace it.
         ("return max(f(v for v in xs))", "notation-8", (1, 16), "next(…)"),
@@ -1587,7 +1592,7 @@ fn ac_synth_98_map_shape_errors_and_rejected_places() {
         ("return {1: 2 ** 3}", "notation-8", 14, "dict forms"),
         ("return {1: max(**x)}", "notation-8", 16, "dict forms"),
         ("return x.foo()", "notation-8", 13, ""),
-        ("return x[0]", "notation-8", 9, "items are found"),
+        ("return x[0:1:2]", "notation-8", 13, "no step"),
         ("return [a for a,b in xs]", "notation-8", 16, "list"),
         ("return group_by(xs, x)", "notation-9", 8, "group_by"),
         ("return group_by(xs, lambda: x)", "notation-9", 8, "group_by"),
@@ -1647,6 +1652,17 @@ fn review_p6m3a_tuple_receiver_cannot_use_map_methods() {
 }
 
 #[test]
+fn review_p6t2_tuple_receiver_cannot_use_subscripts() {
+    // P6t2 review: tuple receiver of a subscript
+    for source in ["return 1 in (1, 2)[0]", "return 1 in (1, 2)[0:1]"] {
+        let rejected = lowered(source, "N").expect_err("tuple receiver");
+        assert_eq!(rejected.rule, notation::Rule::Expression);
+        assert_eq!(notation::locate(source, rejected.span.start), (1, 13));
+        assert!(rejected.hint.unwrap().contains("write a list"));
+    }
+}
+
+#[test]
 fn review_p6m3a_fuzz_workflow_passes_notation_dictionary() {
     let workflow = include_str!("../../../.github/workflows/ci.yml");
     assert!(workflow.contains("if [ \"$target\" = notation ]; then set -- -dict=fuzz/notation.dict; else set --; fi"));
@@ -1655,18 +1671,16 @@ fn review_p6m3a_fuzz_workflow_passes_notation_dictionary() {
 }
 
 #[test]
-fn review_p6m3a_subscript_hint_distinguishes_numeric_indices_and_slices() {
-    for (source, hint) in [
-        ("return x[0]", "items are found"),
-        ("return x[-1]", "items are found"),
-        ("return x[1:]", "items are found"),
-        ("return x[id:]", "items are found"),
-        ("return x[id]", "m.get(k)"),
-        ("return x[f(1)]", "m.get(k)"),
+fn review_p6m3a_subscripts_lower_without_guessing_the_receiver_type() {
+    for source in [
+        "return x[0]",
+        "return x[-1]",
+        "return x[1:]",
+        "return x[id:]",
+        "return x[id]",
+        "return x[f(1)]",
     ] {
-        let rejected = lowered(source, "N").expect_err(source);
-        assert_eq!(rejected.rule, notation::Rule::Expression);
-        assert!(rejected.hint.unwrap().contains(hint), "{source}");
+        assert!(lowered(source, "N").is_ok(), "{source}");
     }
 }
 
@@ -1972,5 +1986,259 @@ fn review_p6m3b_record_ctor_not_map() {
         if let Some(expected) = expected {
             assert!(detail.contains(expected), "{body}: {detail}");
         }
+    }
+}
+
+fn text_csv_valid(text: &str, goal: &str) -> Value {
+    let lowered = lowered(text, goal).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+    let program = program(SOURCE);
+    let id = goal_id(&program, goal);
+    let request = build_request(&program, id, SOURCE).expect("request");
+    let body = serde_json::to_value(lowered.body).expect("body");
+    validate_detailed(
+        &request.assemble(&body).expect("assemble"),
+        &Request {
+            program: &program,
+            goal: id,
+            calls: &[],
+            origin: Origin::Candidate,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+    body
+}
+
+#[test]
+fn ac_synth_105_text_rows_have_canonical_golden_ir() {
+    let mut golden = Vec::new();
+    for (goal, expression, canonical) in [
+        ("TextValue", "' A '.strip()", "trim(' A ')"),
+        ("TextValue", "'A'.lower()", "lower('A')"),
+        ("TextValue", "'a'.upper()", "upper('a')"),
+        ("TextValue", "'a'.replace('a', 'b')", "replace('a', 'a', 'b')"),
+        ("B", "'abc'.startswith('a')", "starts_with('abc', 'a')"),
+        ("B", "'abc'.endswith('c')", "ends_with('abc', 'c')"),
+        (
+            "TextValue",
+            "','.join('a,b'.split(','))",
+            "join(split('a,b', ','), ',')",
+        ),
+        ("B", "'b' in 'abc'", "contains('abc', 'b')"),
+        ("B", "'z' not in 'abc'", "not contains('abc', 'z')"),
+        ("N", "xs[0]", "at(xs, 0)"),
+        ("L", "xs[1:2]", "slice(xs, 1, 2)"),
+        ("L", "xs[1:]", "slice(xs, 1)"),
+        ("L", "xs[:2]", "slice(xs, 0, 2)"),
+        ("L", "xs[:]", "slice(xs, 0)"),
+        ("N", "(xs if c else [1])[0]", "at(xs if c else [1], 0)"),
+        ("N", "sorted(xs)[0]", "at(sorted(xs), 0)"),
+        ("TextValue", "'a' + 'b'", "'a' + 'b'"),
+        ("N", "round(x, 2)", "round(x, 2)"),
+        ("TextValue", "f'name: {1:.2f}'", "concat('name: ', to_fixed(1, 2))"),
+    ] {
+        let text = format!("return {expression}");
+        let actual = text_csv_valid(&text, goal);
+        assert_eq!(
+            actual,
+            serde_json::to_value(body(&format!("return {canonical}"), goal)).expect("canonical"),
+            "{text}"
+        );
+        golden.push(json!({"notation": text, "body": actual}));
+    }
+    insta::assert_snapshot!("text_csv_rows", serde_json::to_string_pretty(&golden).expect("golden"));
+}
+
+#[test]
+fn ac_synth_106_fstrings_literals_formats_rejections_and_caps() {
+    for (expression, canonical) in [
+        (r#"f"""#, "''"),
+        (r#"f"{{}}""#, "'{}'"),
+        (r#"f"\u007b""#, "'{'"),
+        (r#"f"{1}""#, "to_text(1)"),
+        (r#"f"{1 if 1 != 2 else 2}""#, "to_text(1 if 1 != 2 else 2)"),
+        (r#"f"{'text'}""#, "to_text('text')"),
+        (r#"f"{1:.2f}""#, "to_fixed(1, 2)"),
+        (r#"f"{1:.00f}""#, "to_fixed(1, 0)"),
+        (
+            r#"f"a{1}b{2:.2f}""#,
+            "concat(concat(concat('a', to_text(1)), 'b'), to_fixed(2, 2))",
+        ),
+        (r#"f"{1 if 1 == 1 else 2}""#, "to_text(1 if 1 == 1 else 2)"),
+    ] {
+        assert_eq!(
+            text_csv_valid(&format!("return {expression}"), "TextValue"),
+            serde_json::to_value(body(&format!("return {canonical}"), "TextValue")).expect("canonical")
+        );
+    }
+    for expression in [
+        r#"f"{""#,
+        r#"f"}""#,
+        r#"f"{}""#,
+        r#"f"{:.2f}""#,
+        r#"f"{1 +}""#,
+        r#"f"{f'x'}""#,
+        r#"rb"x""#,
+    ] {
+        assert_eq!(
+            lowered(&format!("return {expression}"), "TextValue")
+                .expect_err(expression)
+                .rule,
+            notation::Rule::Literal
+        );
+    }
+    for spec in [":>8", ":,", "!r", "=", ":.100f", ":.f"] {
+        let text = format!("return f\"{{1{spec}}}\"");
+        let rejected = lowered(&text, "TextValue").expect_err(&text);
+        assert_eq!(rejected.rule, notation::Rule::Expression);
+        assert!(rejected.hint.expect("hint").contains(".Nf"));
+    }
+    for text in [
+        format!("return f\"{}\"", "{1}".repeat(130)),
+        format!("return [{}]", vec!["f'{1}'"; 5001].join(",")),
+        format!("return f\"{{{}1{}}}\"", "[".repeat(129), "]".repeat(129)),
+    ] {
+        assert_eq!(
+            lowered(&text, "TextValue").expect_err("cap").rule,
+            notation::Rule::Limit
+        );
+    }
+    let lowered = lowered("return f'a{1:.2f}'", "TextValue").expect("fstring");
+    for path in ["/body", "/body/args/0", "/body/args/1", "/body/args/1/args/1"] {
+        assert_eq!(lowered.spans.exact(path).expect(path).start, 7);
+    }
+}
+
+#[test]
+fn ac_synth_107_subscript_validation_places_steps_and_reserved_names() {
+    let rejected = lowered("return xs[0:1:2]", "N").expect_err("step");
+    assert_eq!(rejected.rule, notation::Rule::Expression);
+    assert!(rejected.hint.expect("hint").contains("no step"));
+    for (text, hint) in [
+        ("return {1:2}[1]", "use `m.get(k)`"),
+        ("return text[0]", "Text can't be indexed"),
+        ("return text[0:1]", "Text can't be indexed"),
+    ] {
+        let (_, provider, _) = run("N", vec![json!({"body":text}), json!({"body":"return 1"})]);
+        let requests = provider.requests();
+        let diagnostic = &requests[1].attempts[0].diagnostics[0];
+        let at = diagnostic.at.as_ref().expect("place");
+        assert_eq!((at.line, at.column), (1, 8), "{diagnostic:?}");
+        assert!(
+            diagnostic.detail.as_deref().unwrap_or_default().contains(hint),
+            "{diagnostic:?}"
+        );
+    }
+    for name in [
+        "trim",
+        "lower",
+        "upper",
+        "replace",
+        "starts_with",
+        "ends_with",
+        "join",
+        "split_csv",
+        "parse_number",
+        "at",
+        "slice",
+        "to_fixed",
+    ] {
+        let text = format!("def {name}(n: Number) -> Number:\n    return n\nreturn 1");
+        assert_eq!(lowered(&text, "N").expect_err(name).rule, notation::Rule::Binding);
+    }
+    text_csv_valid("def strip(n: Number) -> Number:\n    return n\nreturn strip(x)", "N");
+}
+
+#[test]
+fn ac_synth_108_subscripts_slices_join_infer_empty_lists() {
+    for (goal, text) in [
+        ("N", "return [][0]"),
+        ("L", "return [][0] if c else []"),
+        ("L", "return [][:]"),
+        ("L", "return [][0:1] if c else []"),
+        ("TextValue", "return ', '.join([])"),
+    ] {
+        text_csv_valid(text, goal);
+    }
+    let source = "language: velme/0.3\n\ntype Money = Number where value >= 0\n\ngoal G(xs: List<Money>, c: Boolean) -> List<Money>:\n    plan: \"p\"\n";
+    let program = program(source);
+    let id = goal_id(&program, "G");
+    let request = build_request(&program, id, source).expect("request");
+    for text in [
+        "return [][0] if c else []",
+        "return [][:]",
+        "return [xs[0]]",
+        "return xs[:]",
+    ] {
+        let lowered = notation::lower(
+            text,
+            &request,
+            &Request {
+                program: &program,
+                goal: id,
+                calls: &[],
+                origin: Origin::Candidate,
+            },
+        )
+        .expect("lower");
+        let body = serde_json::to_value(lowered.body).expect("body");
+        validate_detailed(
+            &request.assemble(&body).expect("assemble"),
+            &Request {
+                program: &program,
+                goal: id,
+                calls: &[],
+                origin: Origin::Candidate,
+            },
+        )
+        .expect("valid");
+    }
+}
+
+#[test]
+fn ac_synth_109_text_csv_hints_by_form() {
+    for (text, hint) in [
+        ("return float(text)", "parse_number(s)"),
+        ("return int(text)", "parse_number(s)"),
+        ("s = '1'\nreturn int(s)", "parse_number(s)"),
+        ("return int(x)", "floor(x)"),
+        ("return Decimal(text)", "parse_number(s)"),
+        ("return csv.reader(text)", "split_csv(line)"),
+        ("return csv.DictReader(text)", "split_csv(line)"),
+        ("return text.lstrip()", "s.strip()"),
+        ("return text.rstrip()", "s.strip()"),
+        ("return text.title()", "s.lower()"),
+        ("return text.capitalize()", "s.lower()"),
+        ("return text.casefold()", "s.lower()"),
+        ("return text.find('a')", "p in s"),
+        ("return text.index('a')", "p in s"),
+        ("return text.zfill(2)", "not in Velme"),
+        ("return text.rjust(2)", "not in Velme"),
+        ("return format(x, '.2f')", "to_fixed(x, 2)"),
+        ("return Decimal(x).quantize(2)", "half_even"),
+        ("return text.split()", "s.split(\" \")"),
+    ] {
+        let (_, provider, _) = run("N", vec![json!({"body":text}), json!({"body":"return 1"})]);
+        let requests = provider.requests();
+        let detail = requests[1].attempts[0].diagnostics[0]
+            .detail
+            .as_deref()
+            .unwrap_or_default();
+        assert!(detail.contains(hint), "{text}: {detail}");
+    }
+}
+
+#[test]
+fn ac_synth_111_text_csv_fuzz_seeds_and_dictionary_replay() {
+    let dictionary = read(&repo("fuzz/notation.dict"));
+    for name in ["text_methods", "subscripts", "slices", "fstrings"] {
+        let text = read(&repo(&format!("fuzz/corpus/notation/{name}")));
+        assert!(!text.is_empty());
+        assert_eq!(
+            serde_json::to_value(body(&text, "N")).expect("first"),
+            serde_json::to_value(body(&text, "N")).expect("second")
+        );
+    }
+    for form in [".strip()", "[0]", "[1:]", "f\\\""] {
+        assert!(dictionary.contains(form), "{form}");
     }
 }

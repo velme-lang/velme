@@ -162,6 +162,7 @@ pub fn render_with(request: &SynthRequest, options: &PromptOptions) -> Result<Pr
         TaskKind::Composite => COMPOSITE,
     };
     let notation_template;
+    let mut notation_reference = None;
     let template = if options.reply_format == ReplyFormat::Notation {
         let (reference, rest) = crate::notation::PROMPT
             .split_once("--- composite task ---\n")
@@ -186,9 +187,9 @@ pub fn render_with(request: &SynthRequest, options: &PromptOptions) -> Result<Pr
         let (retry_header, _) = old_retry
             .rsplit_once("Return the corrected")
             .ok_or_else(Diagnostic::internal_error)?;
+        notation_reference = Some(reference.trim_end().to_owned());
         notation_template = format!(
-            "{header}{}{{{{format_notes}}}}\n\nAllowed builtins:\n{front}{RETRY_MARK}{retry_header}{retry}",
-            reference.trim_end()
+            "{header}{{{{notation_reference}}}}{{{{format_notes}}}}\n\nAllowed builtins:\n{front}{RETRY_MARK}{retry_header}{retry}"
         );
         &notation_template
     } else {
@@ -196,7 +197,10 @@ pub fn render_with(request: &SynthRequest, options: &PromptOptions) -> Result<Pr
     };
     let (front, retry) = template.split_once(RETRY_MARK).ok_or_else(Diagnostic::internal_error)?;
     let (prefix, task) = front.split_once(TASK_MARK).ok_or_else(Diagnostic::internal_error)?;
-    let fields = fields(request, options)?;
+    let mut fields = fields(request, options)?;
+    if let Some(reference) = notation_reference {
+        fields.insert("notation_reference", reference);
+    }
     let prefix = format!("{}\n", fill(prefix, &fields)?);
     let task = format!("{}\n", fill(task, &fields)?);
     let mut retries = Vec::new();
@@ -300,8 +304,22 @@ fn fields(request: &SynthRequest, options: &PromptOptions) -> Result<BTreeMap<&'
             .filter(|b| {
                 options.reply_format != ReplyFormat::Notation
                     || (b.name == "group_by"
-                        || (!matches!(b.name.as_str(), "get" | "keys" | "values" | "entries")
-                            && velme_builtins::Builtin::find(&b.name).is_some_and(|b| b.function.is_some())))
+                        || (!matches!(
+                            b.name.as_str(),
+                            "get"
+                                | "keys"
+                                | "values"
+                                | "entries"
+                                | "trim"
+                                | "lower"
+                                | "upper"
+                                | "replace"
+                                | "starts_with"
+                                | "ends_with"
+                                | "join"
+                                | "at"
+                                | "slice"
+                        ) && velme_builtins::Builtin::find(&b.name).is_some_and(|b| b.function.is_some())))
             })
             .map(|b| {
                 if options.reply_format == ReplyFormat::Notation && b.name == "group_by" {

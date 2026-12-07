@@ -70,7 +70,7 @@ Allowed builtins:
 - maximum: (List<Number>) -> Number?
 - minimum: (List<Number>) -> Number?
 - sum: (List<Number>) -> Number
-- contains: (List<T>, T) -> Boolean | (Map<T, U>, T) -> Boolean
+- contains: (List<T>, T) -> Boolean | (Text, Text) -> Boolean | (Map<T, U>, T) -> Boolean
 - get: (Map<T, U>, T) -> U? | (Map<T, U>, T, U) -> U
 - keys: (Map<T, U>) -> List<T>
 - values: (Map<T, U>) -> List<U>
@@ -78,11 +78,23 @@ Allowed builtins:
 - abs: (Number) -> Number
 - floor: (Number) -> Number
 - ceil: (Number) -> Number
-- round: (Number) -> Number
+- round: (Number) -> Number | (Number, Number) -> Number | (Number, Number, Text) -> Number
 - clamp: (Number, Number, Number) -> Number
 - pow: (Number, Number) -> Number
 - concat: (Text, Text) -> Text
-- to_text: (Number) -> Text
+- to_text: (Number) -> Text | (Text) -> Text
+- trim: (Text) -> Text
+- lower: (Text) -> Text
+- upper: (Text) -> Text
+- replace: (Text, Text, Text) -> Text
+- starts_with: (Text, Text) -> Boolean
+- ends_with: (Text, Text) -> Boolean
+- join: (List<Text>, Text) -> Text
+- split_csv: (Text) -> List<Text>
+- parse_number: (Text) -> Number?
+- at: (List<T>, Number) -> T
+- slice: (List<T>, Number) -> List<T> | (List<T>, Number, Number) -> List<T>
+- to_fixed: (Number, Number) -> Text
 - range: (Number) -> List<Number>
 - random: (Number, Number) -> Number
 - decode_json: (Text, T) -> T? (write as a `decode` node, not a builtin call)
