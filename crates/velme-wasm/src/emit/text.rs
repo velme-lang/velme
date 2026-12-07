@@ -107,6 +107,9 @@ impl<'ir> Emitter<'ir> {
                         I::End,
                         I::LocalSet(n),
                     ]);
+                    // Bounds can only reduce an already valid list, so its size cannot exceed max_list_size.
+                    this.f.ops([I::LocalGet(n), I::I64ExtendI32U]);
+                    this.call(Rt::ChargeFuel);
                     this.f.ops([
                         I::LocalGet(a),
                         int(slot),
@@ -132,9 +135,6 @@ impl<'ir> Emitter<'ir> {
                     this.add_bytes(total, &of, &vals)?;
                     this.f.release(&vals);
                     runtime::close_loop(&mut this.f, i);
-                    // Bounds can only reduce an already valid list, so its size cannot exceed max_list_size.
-                    this.f.ops([I::LocalGet(n), I::I64ExtendI32U]);
-                    this.call(Rt::ChargeFuel);
                     this.f.op(I::LocalGet(total));
                     this.call(Rt::ChargeMemory);
                     let out = this.new_list(I::LocalGet(n), slot, total);

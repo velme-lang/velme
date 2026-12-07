@@ -75,6 +75,37 @@ def test_text_overloads_and_round_places_are_distinguished(tmp_path, body, input
     assert scorer.new_forms_share(tmp_path) == (used, 1)
 
 
+@pytest.mark.parametrize("source", ["literal", "input", "default", "to_map", "group_by"])
+@pytest.mark.parametrize("operator", ["contains", "add"])
+def test_text_overloads_behind_map_get(tmp_path, source, operator):
+    key, value = literal("Text", "k"), literal("Text", "value")
+    mapping = dict(kind="map_lit", key=dict(t="Text"), value=dict(t="Text"), entries=[[key, value]])
+    fallback = builtin("encode_json", value)
+    inputs = []
+    if source in ("input", "default"):
+        mapping = dict(kind="input", name="m")
+    if source == "input":
+        inputs = [["m", dict(t="Map", key=dict(t="Text"), value=dict(t="Text"))]]
+    if source == "default":
+        fallback = literal("Text", "")
+    items = dict(kind="list", of=dict(t="Text"), items=[value])
+    if source == "to_map":
+        mapping = dict(kind="to_map", list=items, fn=dict(param="item", key=key, value=dict(kind="local", name="item")))
+    if source == "group_by":
+        fallback = builtin("keys", mapping)
+        mapping = dict(kind="group_by", list=items, fn=dict(param="item", body=key))
+    found = builtin("get", mapping, key, fallback)
+    if source == "group_by":
+        found, grouped = dict(kind="local", name="item"), found
+    needle = literal("Text", "a")
+    body = (builtin("contains", found, needle) if operator == "contains"
+            else dict(kind="binary", op="add", left=found, right=needle))
+    if source == "group_by":
+        body = dict(kind="map", list=grouped, fn=dict(param="item", body=body))
+    store(tmp_path, [dict(body=body, inputs=inputs)])
+    assert scorer.new_forms_share(tmp_path) == (1, 1)
+
+
 def test_new_forms_missing_stores_and_report_means_across_builds(tmp_path):
     assert scorer.new_forms_share(tmp_path / "missing") == (None, None)
     root = tmp_path / "runs"

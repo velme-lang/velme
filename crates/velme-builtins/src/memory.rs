@@ -66,9 +66,16 @@ pub(crate) fn slot_bytes(value: &Value, optional: bool) -> u64 {
     value_bytes(value).saturating_add(if optional { OPTIONAL_BYTES } else { 0 })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LIST_BYTE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The size of a list of `items`, of an optional item type if `optional`: 16 + Σ items.
 pub fn list_bytes(items: &[Value], optional: bool) -> u64 {
     items.iter().fold(HEADER_BYTES, |total, item| {
+        #[cfg(test)]
+        LIST_BYTE_VISITS.with(|visits| visits.set(visits.get() + 1));
         total.saturating_add(slot_bytes(item, optional))
     })
 }

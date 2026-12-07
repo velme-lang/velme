@@ -369,7 +369,7 @@ pub enum Subject {
     /// The built-in name that isn't there (`names-11`).
     Builtin(String),
     /// `add`, `sub`, `mul` or `div` given a Text operand (`types-15`).
-    TextArithmetic,
+    TextArithmetic(BinaryOperator),
     /// The capability an `effect` node needs that the goal doesn't declare (`capabilities-1`): a catalog name
     /// (`language/14` §6), never the document's text.
     Capability(&'static str),
@@ -2047,7 +2047,7 @@ impl<'a> Validator<'a> {
                 BinaryOperator::Add | BinaryOperator::Sub | BinaryOperator::Mul | BinaryOperator::Div
             );
             if arithmetic && (matches!(l, HirType::Text) || matches!(r, HirType::Text)) {
-                self.about(Subject::TextArithmetic);
+                self.about(Subject::TextArithmetic(op));
             }
         }
         result
@@ -2077,11 +2077,28 @@ impl<'a> Validator<'a> {
 
     /// Sequential bindings, each visible to the later ones and the body (R-IR-12: no shadowing).
     fn let_in(&mut self, bind: &'a [(String, Node)], body: &'a Node, depth: usize, nesting: usize) -> HirType {
+        // Notation saves a computed join receiver in a synthetic binding (D-235).
+        // Infer it with the same expectation as a direct separator argument.
+        let receiver_type = match (bind, body) {
+            ([(name, _)], Node::Builtin { name: builtin, args })
+                if self.inference.is_some()
+                    && builtin == "join"
+                    && name
+                        .strip_prefix("__v")
+                        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())) =>
+            {
+                match args.as_slice() {
+                    [_, Node::Local { name: local }] if local == name => fixed_parameter(builtin, args.len(), 1),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         let mark = self.scope.len();
         self.path.push("bind".to_owned());
         for (i, (name, value)) in bind.iter().enumerate() {
             self.path.push(i.to_string());
-            let ty = self.child("1", value, depth, nesting);
+            let ty = self.expected_child("1", value, depth, nesting, receiver_type.clone());
             self.path.push("0".to_owned());
             self.bind(name, ty);
             self.path.pop();
@@ -2665,7 +2682,7 @@ impl<'a> Validator<'a> {
             return HirType::Error;
         }
         if matches!(name, "at" | "slice") {
-            let help = match found.first() {
+            let help = match found.first().map(HirType::widened) {
                 Some(HirType::Map(..)) => Some("use `m.get(k)`"),
                 Some(HirType::Text) => Some("Text can't be indexed: use `split`, `startswith` or `replace`"),
                 _ => None,

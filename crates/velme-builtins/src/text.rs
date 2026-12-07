@@ -43,14 +43,18 @@ impl Meter<'_> {
         }
     }
     fn finish(&mut self, output: u64, bytes: u64) -> Result<(), Stopped> {
+        self.finish_sized(output, || bytes).map(drop)
+    }
+    fn finish_sized(&mut self, output: u64, measure: impl FnOnce() -> u64) -> Result<u64, Stopped> {
         self.charge(output)?;
+        let bytes = measure();
         if bytes > self.memory {
             return Err(self.fail(Error::OutOfMemory));
         }
         if !(self.before_write)(output, bytes) {
             return Err(self.fail(Error::Internal));
         }
-        Ok(())
+        Ok(bytes)
     }
     fn result(&self, value: Value, bytes: u64) -> Output {
         Output {
@@ -218,13 +222,13 @@ pub(crate) fn call(
             let a = bound(*start);
             let b = end.map_or(xs.len(), bound).max(a);
             let part = xs.get(a..b).ok_or_else(|| m.fail(Error::Internal))?;
-            if count(part.len()) > MAX_LIST_SIZE {
+            let length = count(part.len());
+            if length > MAX_LIST_SIZE {
                 return Err(m.fail(Error::ListTooLong {
-                    length: Number::from(count(part.len())),
+                    length: Number::from(length),
                 }));
             }
-            let size = list_bytes(part, xs.optional_items());
-            m.finish(count(part.len()), size)?;
+            let size = m.finish_sized(length, || list_bytes(part, xs.optional_items()))?;
             Ok(m.result(Value::list_of(part.to_vec(), xs.optional_items()), size))
         }
         (Round | ToFixed, [Value::Number(x), Value::Number(places)])
@@ -345,5 +349,33 @@ impl std::fmt::Write for FixedBuffer {
             .copy_from_slice(s.as_bytes());
         self.len = end;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::LIST_BYTE_VISITS;
+
+    #[test]
+    fn slice_output_fuel_failure_skips_the_size_walk() {
+        let xs = Value::list(vec![Value::text("text"); 10_000]);
+        for end in [None, Some(10_000_u64)] {
+            let mut args = vec![xs.clone(), Value::Number(Number::ZERO)];
+            if let Some(end) = end {
+                args.push(Value::Number(end.into()));
+            }
+            LIST_BYTE_VISITS.set(0);
+            assert_eq!(
+                Function::Slice.call_text_order(&args, 10_000, 0),
+                Some(Err((Error::OutOfFuel, 10_001)))
+            );
+            assert_eq!(LIST_BYTE_VISITS.get(), 0);
+            assert_eq!(
+                Function::Slice.call_text_order(&args, 10_001, 0),
+                Some(Err((Error::OutOfMemory, 10_001))),
+            );
+            assert_eq!(LIST_BYTE_VISITS.get(), 10_000);
+        }
     }
 }

@@ -87,6 +87,48 @@ fn parity(signature: &str, body: &str, inputs: &[Value], sweep: bool) -> Run {
 }
 
 #[test]
+fn slice_output_fuel_failure_skips_the_size_walk() {
+    let xs = Value::list(vec![Value::text("text"); 10_000]);
+    let limits = Limits {
+        fuel: 20,
+        ..Limits::SYSTEM
+    };
+    for end in [None, Some(number("10000"))] {
+        let mut args = vec![input("xs"), input("start")];
+        args.extend(end);
+        let ir = goal_ir(
+            "xs: List<Text>, start: Number -> List<Text>",
+            &builtin("slice", &args.iter().map(String::as_str).collect::<Vec<_>>()),
+        );
+        let loaded = sandbox().load(&emit(&ir).expect("emits")).expect("loads");
+        let run = |start| {
+            let inputs = [xs.clone(), decimal(start)];
+            let actual = loaded.run(&inputs, limits, &unwatched());
+            let expected = interpret(&ir, inputs.to_vec(), limits).expect_err("interpreter failed");
+            assert_eq!(actual.result, Err(expected));
+            assert_eq!(actual.backstop, None);
+            actual
+        };
+        let bad_bound = run("0.5");
+        let underfunded = run("0");
+        assert_eq!(
+            bad_bound.result.expect_err("invalid bound").code(),
+            velme_diagnostics::Code::ArithmeticError
+        );
+        assert_eq!(
+            underfunded.result.expect_err("fuel exhausted").code(),
+            velme_diagnostics::Code::BudgetExceeded
+        );
+        assert!(
+            underfunded.wasmtime_fuel.used <= bad_bound.wasmtime_fuel.used + 1_000,
+            "underfunded: {:?}, bad bound: {:?}",
+            underfunded.wasmtime_fuel,
+            bad_bound.wasmtime_fuel,
+        );
+    }
+}
+
+#[test]
 fn nested_slices_do_not_rewalk_typed_arguments() {
     let mut body = input("xs");
     for _ in 0..32 {

@@ -681,6 +681,7 @@ impl Lower<'_> {
             ExprKind::Chain(first, rest) => self.chain(first, rest, span),
             ExprKind::Compare(first, rest) => self.comparison(first, rest, span),
             ExprKind::Conditional(then, cond, other) => self.conditional_expr(then, cond, other, span),
+            ExprKind::Call(name, args) if name == "$join" => self.join_method(args, span),
             ExprKind::Call(name, args) => self.call(name, args, span),
             ExprKind::Decode(text, target) => self.decode(text, target, span),
             ExprKind::Comprehension(generator) => self.comprehension(generator),
@@ -1187,6 +1188,45 @@ impl Lower<'_> {
             built.push(self.expr(&arg.value)?);
         }
         self.builtin(name, built, span)
+    }
+
+    fn join_method(&mut self, args: &[Argument], span: Span) -> Result<Built, Rejected> {
+        let (receiver, args) = args.split_first().ok_or_else(|| Rule::Shape.reject(span))?;
+        let receiver = self.expr(&receiver.value)?;
+        let mut name = self.fresh();
+        let mut built = Vec::new();
+        for arg in args {
+            if let Some(name) = &arg.name {
+                return Err(Rule::Expression.reject(name.span).hint(hints::BUILTIN_ARGUMENTS_HINT));
+            }
+            built.push(self.expr(&arg.value)?);
+        }
+        // The synthetic binding must not turn an unbound source name into a reference to the receiver.
+        let names = built
+            .iter()
+            .flat_map(|arg| arg.node.preorder())
+            .filter_map(|node| match node {
+                Node::Local { name } => Some(name),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        while names.contains(&name) {
+            name = self.fresh();
+        }
+        built.push(self.plain(Node::Local { name: name.clone() }, span)?);
+        let body = self.builtin("join", built, span)?;
+        self.make(
+            Node::Let {
+                bind: vec![(name, receiver.node)],
+                body: Box::new(body.node),
+            },
+            span,
+            Form::Other,
+            vec![
+                ("bind/0/1".to_owned(), receiver.places),
+                ("body".to_owned(), body.places),
+            ],
+        )
     }
 
     fn record(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {

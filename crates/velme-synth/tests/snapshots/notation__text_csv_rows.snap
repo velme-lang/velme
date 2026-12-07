@@ -167,6 +167,36 @@ expression: "serde_json::to_string_pretty(&golden).expect(\"golden\")"
     "body": {
       "args": [
         {
+          "args": [
+            {
+              "kind": "input",
+              "name": "rows"
+            },
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            }
+          ],
+          "kind": "builtin",
+          "name": "at"
+        },
+        {
+          "kind": "input",
+          "name": "sep"
+        }
+      ],
+      "kind": "builtin",
+      "name": "join"
+    },
+    "notation": "return sep.join(rows[1])"
+  },
+  {
+    "body": {
+      "args": [
+        {
           "kind": "literal",
           "type": {
             "t": "Text"
@@ -476,5 +506,60 @@ expression: "serde_json::to_string_pretty(&golden).expect(\"golden\")"
       "name": "concat"
     },
     "notation": "return f'name: {1:.2f}'"
+  },
+  {
+    "body": {
+      "bind": [
+        [
+          "__v0",
+          {
+            "args": [
+              {
+                "kind": "input",
+                "name": "seps"
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            ],
+            "kind": "builtin",
+            "name": "at"
+          }
+        ]
+      ],
+      "body": {
+        "args": [
+          {
+            "args": [
+              {
+                "kind": "input",
+                "name": "rows"
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              }
+            ],
+            "kind": "builtin",
+            "name": "at"
+          },
+          {
+            "kind": "local",
+            "name": "__v0"
+          }
+        ],
+        "kind": "builtin",
+        "name": "join"
+      },
+      "kind": "let"
+    },
+    "notation": "return seps[0].join(rows[1])"
   }
 ]

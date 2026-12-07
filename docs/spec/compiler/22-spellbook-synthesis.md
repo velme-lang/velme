@@ -537,20 +537,27 @@ its place lowers exactly as the list `[a, b]` would (R-SYNTH-52). A function's b
 
 **R-SYNTH-78** F-strings (grammar 4, [RFC 0004](../../../rfc/0004-text-and-csv.md), D-229, D-231). The `f` prefix is
 no longer `notation-3`. Lexing, in order: braces are recognized in the **raw** source text first (`{{` and `}}` are
-literal braces; an escape is never a brace, so `f"{"` is a literal `{`); then each literal piece's escapes are
+literal braces; an escape is never a brace, so `f"\u007b"` is a literal `{`); then each literal piece's escapes are
 decoded as an ordinary Text's. A `{…}` holds one notation expression containing no `{`, `}`, newline or quote of the
 enclosing kind (the other quote kind is fine), optionally followed by `:.Nf` with `N` one or two digits. An unmatched
 `{` or `}`, an empty `{}`, or a nested f-string is `notation-3`; any other format spec (`:>8`, `:,`, `!r`, `=`) is
-`notation-8`. `rb`/`b` prefixes and triple quotes stay `notation-3`. Canonical lowering, so fuel and allocation are
+`notation-8`. These f-string errors span the whole literal. A lexical error inside an expression retains its
+ordinary diagnostic and source span, subject to ordinary parser error precedence. `rb`/`b` prefixes and triple quotes
+stay `notation-3`. Canonical lowering, so fuel and allocation are
 fixed: empty literal pieces are dropped; each `{e}` is `to_text(e)` (the validator picks the Number or Text overload,
 R-IR-37) and each `{e:.Nf}` is `to_fixed(e, N)`; zero pieces lower to the literal `""`, one piece to itself, more to a
 **left-nested** `concat` in source order. The expression inside counts toward R-SYNTH-57's depth and node caps, and so
 does every inserted node; each inserted node has the span of the f-string.
 
-**R-SYNTH-79** Text methods and subscripts (grammar 4, D-224, D-227, D-230). `primary` allows a call after `.WORD` for
+**R-SYNTH-79** Text methods and subscripts (grammar 4, D-224, D-227, D-230, D-235). `primary` allows a call after `.WORD` for
 `strip`, `lower`, `upper`, `replace`, `startswith`, `endswith`, `split` and `join` besides the map methods: the method
-name decides the builtin (R-SYNTH-52's rows), the receiver becomes the first argument (`join`'s receiver its second),
-and the receiver's type is the validator's business, as for `.get`. Every subscript `[e]` and slice `[a:b]`, `[a:]`,
+name decides the builtin (R-SYNTH-52's rows), and the validator types the receiver. The observable evaluation order
+is the receiver once, then the explicit arguments in source order. The receiver is the first builtin argument
+except for `join`, where it is the second. A literal (including an f-string that lowers to one literal) or variable
+read lowers directly as that argument. For any other `join` receiver, an IR `let` evaluates it before the arguments
+and passes the saved value in builtin parameter
+order. The binding inherits the fixed parameter's type expectation for inference. Bare builtin calls evaluate
+their arguments in written order. Every subscript `[e]` and slice `[a:b]`, `[a:]`,
 `[:b]` and `[:]` after any primary lowers to `at`/`slice`, whatever the receiver (a name, alias, call or `if`
 expression); the validator judges Map and Text receivers (R-IR-37). There is no step: `[a:b:c]` is `notation-8`.
 `a + b` lowers to `add` whatever its operands; the validator types it (R-IR-37).
@@ -632,9 +639,9 @@ first: `lambda`, `a if c else b`, `or`, `and`, `not`, comparisons (with `in`, `n
 | `m.get(k)`, `m.get(k, d)` | corresponding `get` overload (R-SYNTH-76) |
 | `m.keys()`, `m.values()`, `m.items()` | `keys`, `values`, `entries` (R-SYNTH-76) |
 | comprehension or `sum`/`all`/`any` generator over `a, b in m.items()` | over `entries(m)`, with reserved parameter and `let` bindings (R-SYNTH-76) |
-| `a + b`, `a - b`, `a * b`, `a / b` | `binary` `add` `sub` `mul` `div`; Numbers, and for `add` also two Texts, meaning `concat` (R-IR-37); Text with Number fails the validator (`types-15`) with the hint to use `to_text` or an f-string (R-SYNTH-49) |
+| `a + b`, `a - b`, `a * b`, `a / b` | `binary` `add` `sub` `mul` `div`; Numbers, and for `add` also two Texts, meaning `concat` (R-IR-37). For a Text operand the validator's `types-15` hint suggests `to_text` or an f-string for mixed `+` and states that `-`, `*` and `/` are Numbers only (R-SYNTH-49). |
 | `s.strip()`, `s.lower()`, `s.upper()`; `s.replace(a, b)`, `s.startswith(p)`, `s.endswith(p)`; `s.split(sep)` | `builtin` `trim`, `lower`, `upper`; `replace`, `starts_with`, `ends_with`; `split`, the receiver first (R-SYNTH-79) |
-| `sep.join(xs)` | `builtin` `join(xs, sep)` (R-SYNTH-79) |
+| `sep.join(xs)` | `builtin` `join(xs, sep)`, with an IR `let` for a receiver other than a literal or variable read (R-SYNTH-79) |
 | `a in s`, `a not in s` with `s` a Text | `builtin` `contains(s, a)`, the Text overload chosen by the validator's types, as the list row above (R-IR-37) |
 | `xs[i]`; `xs[a:]`, `xs[a:b]`, `xs[:b]`, `xs[:]` | `builtin` `at(xs, i)`; `slice(xs, a)`, `slice(xs, a, b)`, `slice(xs, 0, b)`, `slice(xs, 0)`, whatever the receiver; the validator judges a Map or Text one (R-SYNTH-79, R-IR-37) |
 | `f"text {e} text {x:.2f}"` | a left-nested `concat` of the pieces: Text as `literal`, `{e}` as `to_text(e)`, `{x:.Nf}` as `to_fixed(x, N)` (R-SYNTH-78) |

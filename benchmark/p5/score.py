@@ -128,6 +128,14 @@ def new_forms_share(build):
                 return dict(types.get(owner.get("name"), {}).get("fields", [])).get(node.get("field"), {})
             if kind == "list":
                 return {"t": "List", "of": node.get("of", {})}
+            if kind == "map_lit":
+                return {"t": "Map", "key": node.get("key", {}), "value": node.get("value", {})}
+            if kind == "group_by":
+                return {"t": "Map", "value": infer(node.get("list"), env)}
+            if kind == "to_map":
+                function = node.get("fn", {})
+                nested = env | {function.get("param"): infer(node.get("list"), env).get("of", {})}
+                return {"t": "Map", "value": infer(function.get("value"), nested)}
             if kind == "builtin":
                 name, args = node.get("name"), node.get("args", [])
                 if name in text_calls:
@@ -136,6 +144,11 @@ def new_forms_share(build):
                     return {"t": "List", "of": {"t": "Text"}}
                 if name in ("at", "find") and args:
                     return infer(args[0], env).get("of", {})
+                if name == "get" and len(args) in (2, 3):
+                    value = infer(args[0], env).get("value", {})
+                    if len(args) == 3:
+                        return value or infer(args[2], env)
+                    return {"t": "Optional", "of": value}
                 if name == "slice" and args:
                     return infer(args[0], env)
             if kind == "binary" and node.get("op") == "add":
