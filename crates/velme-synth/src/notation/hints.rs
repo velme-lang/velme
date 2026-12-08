@@ -47,6 +47,25 @@ STR_HINT = "to_text(x) or an f-string";
 PARSE_NUMBER_HINT = "`parse_number(s)` gives a Number or None: `unwrap_or(parse_number(s), 0)`";
 POW_HINT = "pow(a, b)";
 COMPREHENSION_HINT = "write a comprehension";
+DATE_NEEDS_04_HINT = "Dates need `language: velme/0.4`; this goal is velme/0.3";
+DATE_CLOCK_03_HINT = "use `now_ms()` for the clock (it needs `clock`)";
+DATE_DELTA_ORDER_HINT = "write the date first: `d + timedelta(days=n)`";
+DATE_PARSE_HINT = "`parse_date(s)` gives a Date or None: `unwrap_or(parse_date(s), …)`";
+DATE_CLOCK_HINT = "use `today()` for the date, `now_ms()` for the clock (both need `clock`)";
+DATE_NO_TIME_HINT = "a Date has no time of day";
+DATE_ISOWEEKDAY_HINT = "use `weekday(d) + 1`";
+DATE_REPLACE_HINT = "use `date(d.year, d.month, 1)`";
+DATE_MONTHRANGE_HINT = "use `end_of_month(date(y, m, 1)).day`";
+DATE_MONTH_END_HINT = "use `end_of_month(d)`";
+DATE_YEARS_BETWEEN_HINT = "use `years_between(a, b)`";
+DATE_MONTHS_BETWEEN_HINT = "use `months_between(a, b)`";
+DATE_PATTERN_HINT = "patterns take `%Y`, `%m`, `%d`, `%-m`, `%-d` in a literal; month names and times aren't in Velme";
+DATE_STRPTIME_HINT = "add `.date()`: a Date has no time of day";
+DATE_DELTA_POSITIONAL_HINT = "use `timedelta(days=7)`";
+DATE_DELTA_COMPARE_HINT = "use `days_between(a, b) > 14`";
+DATE_DELTA_SHAPE_HINT = "use one keyword: `timedelta(days=n)`, `timedelta(weeks=n)`, `relativedelta(months=n)` or `relativedelta(years=n)`";
+DATE_TIMESTAMP_HINT = "use `parse_date(s.split(\"T\")[0])`";
+
 }
 
 impl Rule {

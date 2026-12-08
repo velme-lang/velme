@@ -11,7 +11,7 @@ use velme_synth::{
     Anthropic, AnthropicConfig, External, ExternalConfig, ExternalUrl, Ollama, OllamaConfig, ReplyFormat,
     SchemaInPrompt, SynthBackend, SynthLimits, SynthOptions, build_request, render_with,
 };
-use velme_test_support::{goal_id, program};
+use velme_test_support::{goal_id, program, read, repo};
 
 const SOURCE: &str = include_str!("notation/prompt.velme");
 
@@ -145,7 +145,7 @@ fn ac_synth_60_external_notation_requires_advertising_and_uses_the_grammar_versi
         config.reply_format = ReplyFormat::Notation;
         let identity = block_on(External::new(config).identify());
         if supported {
-            assert_eq!(identity.expect("identity").input_version, "0.2+reply_format=notation@4");
+            assert_eq!(identity.expect("identity").input_version, "0.2+reply_format=notation@5");
         } else {
             let error = identity.expect_err("unlisted");
             assert_eq!(
@@ -323,4 +323,198 @@ fn ac_synth_110_text_csv_prompt_lines_builtins_and_byte_costs() {
             );
         }
     }
+}
+
+#[test]
+fn ac_synth_115_date_reference_and_clock_row_are_uncached_and_bounded() {
+    const MODERN: &str = "language: velme/0.4
+
+type Event:
+    due: Date
+
+goal Plain(x: Number) -> Number:
+    plan: \"Return x.\"
+
+goal Dates(xs: List<Event>) -> Text:
+    plan: \"Return a label.\"
+
+goal NextDay() -> Date:
+    plan: \"Return a date.\"
+
+goal DateLabel() -> Text:
+    call:
+        next_day = NextDay()
+    plan: \"Return the date's label.\"
+
+goal Clock() -> Number:
+    effects clock
+    plan: \"Read the clock.\"
+
+goal DateAndClock(d: Date) -> Date:
+    effects clock
+    plan: \"Read the clock and compare with d.\"
+";
+    let modern = program(MODERN);
+    let legacy_source = "language: velme/0.3\n\ngoal Plain(x: Number) -> Number:\n    plan: \"Return x.\"\n\ngoal Clock() -> Number:\n    effects clock\n    plan: \"Read the clock.\"\n";
+    let legacy = program(legacy_source);
+    let limits = SynthLimits::new(velme_ir::Fingerprint::of_bytes(b"date-prompt"));
+    for format in [ReplyFormat::Notation, ReplyFormat::IrJson] {
+        let mut config = AnthropicConfig::new("test");
+        config.options.reply_format = format;
+        let backend = Anthropic::new(config);
+        let render = |program, source, goal| {
+            let request = build_request(program, goal_id(program, goal), source).expect("request");
+            let serialized = backend.request_body(&request, &limits).expect("body");
+            let json: Value = serde_json::from_str(&serialized).expect("JSON");
+            assert_eq!(json.to_string().len(), serialized.len());
+            json
+        };
+        let dated = render(&modern, MODERN, "Dates");
+        let plain = render(&modern, MODERN, "Plain");
+        let old_plain = render(&legacy, legacy_source, "Plain");
+        let clock = render(&modern, MODERN, "Clock");
+        let old_clock = render(&legacy, legacy_source, "Clock");
+        let child_date = render(&modern, MODERN, "DateLabel");
+        let date_and_clock = render(&modern, MODERN, "DateAndClock");
+        let content = |envelope: &Value| envelope["messages"][0]["content"].clone();
+        for body in [
+            &plain,
+            &old_plain,
+            &clock,
+            &old_clock,
+            &dated,
+            &child_date,
+            &date_and_clock,
+        ] {
+            assert_eq!(content(body)[0], content(&dated)[0]);
+            assert!(content(body)[0].get("cache_control").is_some());
+            assert!(content(body)[1].get("cache_control").is_none());
+        }
+        let date_content = content(&dated);
+        let task = date_content[1]["text"].as_str().expect("Date task");
+        let first = task.find("`Date`: a calendar day").expect("Date type line");
+        let block = task.get(first..).expect("Date block");
+        // The block is the last of the Types section, which a blank line ends.
+        let end = block.find("\n\n").expect("Types section end") + 1;
+        let block = block.get(..end).expect("Date block");
+        let shared: &[&str] = &["YYYY-MM-DD", "d.year", "d.month", "d.day", "<", "=="];
+        let by_format: &[&str] = match format {
+            ReplyFormat::Notation => &[
+                "timedelta(days=n)",
+                "(b - a).days",
+                "add_months(d, n)",
+                "years_between(a, b)",
+                "d.weekday()",
+                "- date:",
+                "- parse_date:",
+                "- end_of_month:",
+                "- months_between:",
+                "parse_date(s, \"%d/%m/%Y\")",
+                "format_date(d,",
+                "d.strftime(",
+            ],
+            // P6d2 fix 1: an `ir-json` goal gets every Date builtin by its IR signature, and none of the Python lines.
+            ReplyFormat::IrJson => &[
+                "- date: (Number, Number, Number) -> Date",
+                "- parse_date: (Text) -> Date? | (Text, Text) -> Date?",
+                "- format_date: (Date, Text) -> Text",
+                "- add_days: (Date, Number) -> Date",
+                "- add_months:",
+                "- add_years:",
+                "- days_between: (Date, Date) -> Number",
+                "- months_between:",
+                "- years_between:",
+                "- weekday: (Date) -> Number",
+                "- end_of_month: (Date) -> Date",
+                "- minimum: (List<Date>) -> Date?",
+                "- maximum: (List<Date>) -> Date?",
+                "- sort_by: (List<T>, (T) -> Date, Boolean)",
+                "- to_text: (Date) -> Text",
+            ],
+        };
+        for required in shared.iter().chain(by_format) {
+            assert!(block.contains(required), "{required}: {block}");
+        }
+        if format == ReplyFormat::IrJson {
+            for python in ["timedelta", "strftime", "(b - a).days"] {
+                assert!(!block.contains(python), "{python}: {block}");
+            }
+        }
+        let mut before = dated.clone();
+        before["messages"][0]["content"][1]["text"] = task.replacen(block, "", 1).into();
+        let block_bytes = dated.to_string().len() - before.to_string().len();
+        let schema_bytes = plain.to_string().len() - old_plain.to_string().len();
+        let clock_bytes = clock.to_string().len() - old_clock.to_string().len();
+        assert_eq!(content(&plain), content(&old_plain));
+        assert!(!content(&clock)[1]["text"].as_str().expect("task").contains(block));
+        assert!(content(&child_date)[1]["text"].as_str().expect("task").contains(block));
+        assert!(
+            content(&date_and_clock)[1]["text"]
+                .as_str()
+                .expect("task")
+                .contains(block)
+        );
+        assert!(
+            content(&date_and_clock)[1]["text"]
+                .as_str()
+                .expect("task")
+                .contains("- today() -> Date\n")
+        );
+        let clock_task = content(&clock);
+        let clock_task = clock_task[1]["text"].as_str().expect("clock task");
+        assert!(clock_task.contains("- now_ms() -> Number\n- today() -> Date\n"));
+        assert!(
+            !content(&old_clock)[1]["text"]
+                .as_str()
+                .expect("task")
+                .contains("today()")
+        );
+        assert_eq!(
+            block_bytes,
+            if format == ReplyFormat::Notation { 576 } else { 733 },
+            "{format:?} Date block"
+        );
+        assert_eq!(schema_bytes, if format == ReplyFormat::Notation { 0 } else { 370 });
+        assert_eq!(clock_bytes - schema_bytes, 19, "{format:?} clock row");
+        if format == ReplyFormat::Notation {
+            assert!(dated.to_string().len() <= 7_168 + 576);
+            assert!(clock.to_string().len() <= 7_168 + 19);
+            assert!(date_and_clock.to_string().len() <= 7_168 + 576 + 19);
+            let prefix = content(&dated)[0]["text"].as_str().expect("prefix").len();
+            assert!(dated["system"].to_string().len() + dated["tools"].to_string().len() + prefix <= 5_795);
+        }
+    }
+}
+
+#[test]
+fn ac_synth_117_renewals_notation_requests_and_generated_inputs_keep_their_bytes() {
+    let source = read(&repo("examples/probe/renewals/renewals.velme"));
+    let program = program(&source);
+    let mut config = AnthropicConfig::new("test");
+    config.options.reply_format = ReplyFormat::Notation;
+    let backend = Anthropic::new(config);
+    let mut observations = Vec::new();
+    for goal in &program.goals {
+        let id = goal_id(&program, &goal.name);
+        let key = velme_ir::contract_key(&program, id).expect("contract key");
+        let inputs = velme_synth::test_inputs(&program, id, &source, key, &[]).expect("generated inputs");
+        let inputs: Vec<_> = inputs.inputs.iter().map(|input| &input.json).collect();
+        let generated = blake3::hash(&serde_json::to_vec(&inputs).expect("input bytes"));
+        let notation = if goal.kind == velme_sema::hir::GoalKind::Wired {
+            "wired".to_owned()
+        } else {
+            let request = build_request(&program, id, &source).expect("request");
+            let body = backend.request_body(&request, &SynthLimits::new(key)).expect("body");
+            if goal.effects.iter().any(|effect| effect == "clock") {
+                assert!(body.contains("now_ms()"), "{}", goal.name);
+                assert!(!body.contains("today()"), "{}", goal.name);
+            }
+            blake3::hash(body.as_bytes()).to_string()
+        };
+        observations.push(format!("{} {key} {generated} {notation}", goal.name));
+    }
+    assert_eq!(
+        observations.join("\n"),
+        include_str!("notation/renewals-0.3.hashes").trim_end()
+    );
 }

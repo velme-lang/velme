@@ -1,0 +1,14 @@
+language: velme/0.4
+
+type Event:
+    due: Date
+
+goal Forms(a: Date, b: Date, n: Number, w: Number, s: Text, ds: List<Date>, xs: List<Event>) -> Text:
+    effects clock
+    plan: "Exercise Date notation."
+
+goal NumberResult(d: Date, a: Date, b: Date, n: Number, s: Text, ds: List<Date>, o: Date?) -> Number:
+    plan: "Exercise Date notation errors."
+
+goal Shadow(date: Date) -> Number:
+    plan: "Exercise a shadowed date name."

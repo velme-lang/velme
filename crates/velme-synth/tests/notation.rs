@@ -682,8 +682,8 @@ fn ac_synth_51_review_rejections_keep_phase_order_places_and_hints() {
             (1, 42),
             "",
         ),
-        ("return [max(1) for xs in xs]", "notation-10", (1, 9), "maximum"),
-        ("return all(max(1) for xs in xs)", "notation-10", (1, 12), "maximum"),
+        ("return [max(1, 2) for xs in xs]", "notation-10", (1, 9), "maximum"),
+        ("return all(max(1, 2) for xs in xs)", "notation-10", (1, 12), "maximum"),
         ("return concat(\"a\" \"b\")", "notation-3", (1, 19), "f-string"),
         ("return f(1,\n", "notation-13", (1, 12), ""),
         (
@@ -2452,7 +2452,7 @@ fn ac_synth_111_text_csv_fuzz_seeds_and_dictionary_replay() {
 }
 
 #[test]
-fn f1b_date_names_follow_the_language_in_grammar_4() {
+fn f1b_date_names_follow_the_language() {
     let lower = |version: &str, text: &str| {
         let source = format!("language: velme/{version}\ngoal Probe() -> Number:\n    plan: \"Return a number.\"\n");
         let program = program(&source);
@@ -2535,5 +2535,315 @@ fn finding_3_empty_sorted_identity_key_infers_numbers_without_an_expected_list()
         );
         let assembled = request.assemble(&body).expect("assembly");
         validate_detailed(&assembled, &ir).expect("the inferred Number key validates");
+    }
+}
+
+const DATE_SOURCE: &str = include_str!("notation/dates/goals.velme");
+
+#[test]
+fn ac_synth_118_date_fuzz_seeds_reach_the_lowerer() {
+    let seed = read(&repo("fuzz/corpus/notation/accept_dates"));
+    assert_eq!(seed, include_str!("notation/dates/forms.notation"));
+    let program = program(DATE_SOURCE);
+    let goal = goal_id(&program, "Forms");
+    let request = build_request(&program, goal, DATE_SOURCE).expect("request");
+    let ir = Request {
+        program: &program,
+        goal,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let accepted = notation::lower(&seed, &request, &ir).expect("accepted Date seed");
+    let again = notation::lower(&seed, &request, &ir).expect("deterministic Date seed");
+    assert_eq!(accepted.body, again.body);
+    for (name, hint) in [("reject_date_pattern", "%Y"), ("reject_date_delta", "timedelta(days=")] {
+        let seed = read(&repo(&format!("fuzz/corpus/notation/{name}")));
+        let rejected = notation::lower(&seed, &request, &ir).expect_err(name);
+        assert!(
+            rejected.hint.as_deref().is_some_and(|found| found.contains(hint)),
+            "{name}: {rejected:?}"
+        );
+    }
+}
+
+#[test]
+fn ac_synth_112_date_forms_lower_to_canonical_ir() {
+    assert_eq!(notation::GRAMMAR_VERSION, "5");
+    let program = program(DATE_SOURCE);
+    let id = goal_id(&program, "Forms");
+    let request = build_request(&program, id, DATE_SOURCE).expect("request");
+    let ir = Request {
+        program: &program,
+        goal: id,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let lowered = notation::lower(include_str!("notation/dates/forms.notation"), &request, &ir).expect("lower");
+    let body = serde_json::to_value(&lowered.body).expect("body");
+    let assembled = request.assemble(&body).expect("assembly");
+    assert!(
+        validate_detailed(&assembled, &ir).is_ok(),
+        "{:?}",
+        validate_detailed(&assembled, &ir).err()
+    );
+    let golden = include_str!("notation/dates/forms.json");
+    assert_eq!(
+        to_canonical_string(&json!([body["bind"], body["body"]])).expect("canonical"),
+        to_canonical_string(&serde_json::from_str::<serde_json::Value>(golden).expect("golden")).expect("canonical"),
+    );
+}
+
+#[test]
+fn ac_synth_113_date_ambiguities_keep_the_expected_precedence() {
+    for (goal, text, rule, hint) in [
+        (
+            "NumberResult",
+            "return timedelta(days=1)",
+            "notation-8",
+            "days_between(a, b)",
+        ),
+        (
+            "NumberResult",
+            "return d + timedelta(7)",
+            "notation-8",
+            "timedelta(days=7)",
+        ),
+        (
+            "NumberResult",
+            "return (d - timedelta(days=1)).days",
+            "types-13",
+            "Date has no field `days`",
+        ),
+        ("Shadow", "return date.today()", "notation-8", "items are found"),
+        ("NumberResult", "return max(n, 2)", "notation-10", "max(a, b)"),
+        (
+            "NumberResult",
+            "return n + timedelta(days=1)",
+            "types-15",
+            "`add_days` takes a Date",
+        ),
+    ] {
+        assert_date_rejection(goal, text, rule, hint);
+    }
+}
+
+fn assert_date_rejection(goal: &str, text: &str, rule: &str, hint: &str) {
+    let (_, provider, mut session) = run_source(
+        DATE_SOURCE,
+        goal,
+        vec![json!({"body":text}), json!({"body":"return 1"})],
+    );
+    let requests = provider.requests();
+    let diagnostic = &requests[1].attempts[0].diagnostics[0];
+    assert_eq!(
+        session.take_records()[0].cause.expect("cause").token(),
+        rule,
+        "{text}: {diagnostic:?}"
+    );
+    assert!(
+        diagnostic.message.contains(hint) || diagnostic.detail.as_deref().is_some_and(|d| d.contains(hint)),
+        "{text}: {diagnostic:?}",
+    );
+}
+
+#[test]
+fn ac_synth_114_date_hints_follow_the_form() {
+    for (text, rule, hint) in [
+        ("date.fromisoformat(s)", "notation-8", "unwrap_or(parse_date(s),"),
+        ("datetime.fromisoformat(s)", "notation-8", "unwrap_or(parse_date(s),"),
+        ("datetime.strptime(s)", "notation-8", "unwrap_or(parse_date(s),"),
+        ("datetime.strptime(s, '%Y-%m-%d')", "notation-8", "add `.date()`"),
+        ("datetime.now()", "notation-8", "`now_ms()` for the clock"),
+        ("datetime.utcnow()", "notation-8", "`now_ms()` for the clock"),
+        ("time.time()", "notation-8", "`now_ms()` for the clock"),
+        ("d + timedelta(hours=1)", "notation-8", "no time of day"),
+        ("d + timedelta(seconds=1)", "notation-8", "no time of day"),
+        ("d.hour", "types-13", "no time of day"),
+        ("d.minute", "types-13", "no time of day"),
+        ("datetime(2026, 3, 20)", "notation-8", "no time of day"),
+        ("d.isoweekday()", "notation-8", "weekday(d) + 1"),
+        ("d.replace(day=1)", "notation-8", "date(d.year, d.month, 1)"),
+        (
+            "calendar.monthrange(2026, 3)",
+            "notation-8",
+            "end_of_month(date(y, m, 1)).day",
+        ),
+        ("relativedelta(day=31)", "notation-8", "end_of_month(d)"),
+        ("relativedelta(b, a).years", "notation-8", "years_between(a, b)"),
+        ("relativedelta(b, a).months", "notation-8", "months_between(a, b)"),
+        ("d.strftime(s)", "notation-8", "patterns take"),
+        ("d.strftime('%B')", "notation-8", "patterns take"),
+        ("datetime.strptime(s, n).date()", "notation-8", "patterns take"),
+        ("datetime.strptime(s, '%Y/%m/%B').date()", "notation-8", "patterns take"),
+        ("f'{d:%H}'", "notation-8", "patterns take"),
+        ("f'{n:%Y}'", "types-15", "`format_date` takes a Date"),
+        // The validator's help reaches the retry (P6d2 fix 2).
+        ("str(True)", "types-15", "pick the text with `if`"),
+        ("add_days(s, 1)", "types-15", "write `date(2026, 3, 20)`"),
+        // Every Date parameter, not four builtins (P6d2 fix 3), and a `Date?` is told to unwrap (fix 4).
+        ("weekday(s)", "types-15", "write `date(2026, 3, 20)`"),
+        ("days_between(s, d)", "types-15", "write `date(2026, 3, 20)`"),
+        ("(b - s).days", "types-15", "write `date(2026, 3, 20)`"),
+        (
+            "parse_date(s, '%d/%m/%Y') + timedelta(days=30)",
+            "types-15",
+            "`unwrap_or` it first",
+        ),
+        // A delta written first is not a form (P6d2 fix 8).
+        ("timedelta(days=7) + d", "notation-8", "write the date first"),
+        ("timedelta(7)", "notation-8", "timedelta(days=7)"),
+        ("b - a > timedelta(days=14)", "notation-8", "days_between(a, b) > 14"),
+        (
+            "parse_date('2026-03-20T10:00:00Z')",
+            "notation-8",
+            "parse_date(s.split(\"T\")[0])",
+        ),
+        ("b - a", "types-15", "(d1 - d2).days"),
+        ("min(ds)", "types-2", "unwrap_or(min(xs),"),
+        ("max(ds)", "types-2", "unwrap_or(min(xs),"),
+    ] {
+        assert_date_rejection("NumberResult", &format!("return {text}"), rule, hint);
+    }
+}
+
+/// P6d2 fix 7: a local `def timedelta` or `relativedelta` is an ordinary call everywhere, after `+` and `-` too.
+#[test]
+fn p6d2_fix7_a_local_def_named_like_a_delta_is_a_call() {
+    let legacy = "language: velme/0.3\n\ngoal Probe(x: Number) -> Number:\n    plan: \"p\"\n";
+    let program_03 = program(legacy);
+    let modern = program(DATE_SOURCE);
+    let legacy_request = build_request(&program_03, goal_id(&program_03, "Probe"), legacy).expect("request");
+    let modern_request = build_request(&modern, goal_id(&modern, "NumberResult"), DATE_SOURCE).expect("request");
+    for (request, version, input) in [
+        (&legacy_request, program_03.version(), "x"),
+        (&modern_request, modern.version(), "n"),
+    ] {
+        for name in ["timedelta", "relativedelta"] {
+            for operator in ["+", "-"] {
+                let body =
+                    format!("def {name}(k: Number) -> Number:\n    return k\nreturn {input} {operator} {name}(3)\n");
+                let lowered = notation::lower_untyped(&body, request, version).expect(&body);
+                let json = serde_json::to_string(&lowered.body).expect("body");
+                assert!(
+                    json.contains(r#""kind":"apply""#) && !json.contains("add_days"),
+                    "{body}: {json}"
+                );
+            }
+        }
+    }
+}
+
+/// P6d2 fix 9: under velme/0.3 a Date hint never names a builtin the language lacks (D-248).
+#[test]
+fn p6d2_fix9_date_hints_are_gated_by_the_language() {
+    let legacy = "language: velme/0.3\n\ngoal Probe(x: Number) -> Number:\n    plan: \"p\"\n";
+    let program_03 = program(legacy);
+    let request = build_request(&program_03, goal_id(&program_03, "Probe"), legacy).expect("request");
+    for text in [
+        "return datetime.now()",
+        "return datetime.utcnow()",
+        "return time.time()",
+        "return datetime.fromisoformat(s)",
+        "return datetime.strptime(s)",
+        "return datetime.strptime(s, '%Y-%m-%d')",
+        "return x.isoweekday()",
+        "return x.replace(day=1)",
+        "return calendar.monthrange(2026, 3)",
+        "return relativedelta(day=31)",
+        "return relativedelta(b, a).years",
+        "return relativedelta(b, a).months",
+        "return x - x > timedelta(days=14)",
+    ] {
+        let found = notation::lower_untyped(text, &request, program_03.version()).expect_err(text);
+        let hint = found.hint.as_deref().unwrap_or_default();
+        assert!(!hint.is_empty(), "{text}: {found:?}");
+        for name in [
+            "today(",
+            "parse_date",
+            "end_of_month",
+            "weekday(",
+            "date(",
+            "years_between",
+            "months_between",
+            "days_between",
+        ] {
+            assert!(!hint.contains(name), "{text}: {hint}");
+        }
+    }
+    let clock = notation::lower_untyped("return datetime.now()", &request, program_03.version()).expect_err("clock");
+    assert!(
+        clock.hint.as_deref().is_some_and(|h| h.contains("now_ms()")),
+        "{clock:?}"
+    );
+    let needs = notation::lower_untyped("return calendar.monthrange(2026, 3)", &request, program_03.version())
+        .expect_err("monthrange");
+    assert!(
+        needs.hint.as_deref().is_some_and(|h| h.contains("velme/0.4")),
+        "{needs:?}"
+    );
+}
+
+#[test]
+fn ac_synth_114_date_names_and_annotations_follow_the_language() {
+    let legacy = "language: velme/0.3\n\ngoal Probe(x: Number) -> Number:\n    plan: \"p\"\n";
+    let program_03 = program(legacy);
+    let modern = program(DATE_SOURCE);
+    let legacy_request = build_request(&program_03, goal_id(&program_03, "Probe"), legacy).expect("request");
+    let modern_request = build_request(&modern, goal_id(&modern, "NumberResult"), DATE_SOURCE).expect("request");
+    for name in [
+        "date",
+        "parse_date",
+        "format_date",
+        "add_days",
+        "add_months",
+        "add_years",
+        "days_between",
+        "months_between",
+        "years_between",
+        "weekday",
+        "end_of_month",
+        "today",
+    ] {
+        for body in [
+            format!("def {name}(value: Number) -> Number:\n    return value\nreturn {name}(1)"),
+            format!("{name} = 1\nreturn {name}"),
+        ] {
+            let found = notation::lower_untyped(&body, &modern_request, modern.version()).expect_err(name);
+            assert_eq!(found.rule.id(), "notation-6");
+            notation::lower_untyped(&body, &legacy_request, program_03.version()).expect(name);
+        }
+    }
+    for (version, types, name, field) in [
+        ("0.3", "type Date:\n    custom: Number\n\n", "Date", "custom"),
+        ("0.3", "type date:\n    custom: Number\n\n", "date", "custom"),
+        ("0.4", "", "Date", "day"),
+        ("0.4", "", "date", "day"),
+    ] {
+        let source = format!("language: velme/{version}\n\n{types}goal Probe(d: {name}) -> Number:\n    plan: \"p\"\n");
+        // A lowercase annotation is a notation alias, while the source language calls the primitive Date.
+        let source = if types.is_empty() {
+            source.replace("d: date", "d: Date")
+        } else {
+            source
+        };
+        let program = program(&source);
+        let id = goal_id(&program, "Probe");
+        let request = build_request(&program, id, &source).expect("request");
+        let ir = Request {
+            program: &program,
+            goal: id,
+            calls: &[],
+            origin: Origin::Candidate,
+        };
+        let text = format!("def f(xs: list[{name}]) -> Number:\n    v = [d]\n    return d.{field}\nreturn f([d])");
+        let body = notation::lower(&text, &request, &ir).expect("lower").body;
+        let assembled = request
+            .assemble(&serde_json::to_value(body).expect("body"))
+            .expect("assembly");
+        assert!(
+            validate_detailed(&assembled, &ir).is_ok(),
+            "{source}: {:?}",
+            validate_detailed(&assembled, &ir).err()
+        );
     }
 }

@@ -118,6 +118,7 @@ const NOTATION_NONE: &str = "only an optional `T?` can be `None`; test a list or
 const NOTATION_TEXT: &str = "`+` joins two Texts; use `to_text` or an f-string for a Number";
 const NOTATION_NUMBERS: &str = "`{}` is for Numbers only";
 const NOTATION_DEFAULT: &str = "a default is `unwrap_or(x, d)`, not `x or d`";
+const NOTATION_EXTREMUM: &str = "min(xs) and max(xs) give a value or None: use `unwrap_or(min(xs), …)`";
 const NOTATION_SPLIT: &str = "`s.split(\" \")`, or `s.strip()` first";
 const NOTATION_CALLED: &str = "that goal is already called: its result is the name `{}`";
 const NOTATION_BUILTIN: &str = "call only a builtin from the allowed list";
@@ -163,6 +164,7 @@ pub(crate) const NOTATION_VALIDATION_HINTS: &[&str] = &[
     NOTATION_NUMBERS,
     NOTATION_DEFAULT,
     NOTATION_SPLIT,
+    NOTATION_EXTREMUM,
     NOTATION_CALLED,
     NOTATION_BUILTIN,
 ];
@@ -646,6 +648,7 @@ fn notation_hint(found: &Invalid, request: &SynthRequest, spans: &crate::notatio
     use crate::notation::Form;
     let form = spans.entry(&found.path).map(|(_, form)| form);
     let hint = match (found.rule, &found.subject, form) {
+        ("types-2" | "types-12", _, Some(Form::Extremum)) => NOTATION_EXTREMUM,
         ("types-21", _, Some(Form::MapIteration)) => NOTATION_MAP_ITERATION,
         ("types-26", _, Some(Form::RecordItems)) => NOTATION_RECORD_ITEMS,
         ("names-8", _, Some(Form::EnclosingName)) => NOTATION_ENCLOSING_NAME,
@@ -675,6 +678,13 @@ fn notation_hint(found: &Invalid, request: &SynthRequest, spans: &crate::notatio
             return Some(fill_text(NOTATION_NUMBERS, &[symbol]));
         }
         ("types-15", _, Some(Form::Or)) => NOTATION_DEFAULT,
+        // The validator's own help (a Text where a Date goes, `to_text` of a Boolean) reaches the retry (P6d2 fix 2).
+        ("types-15", _, _) if found.diagnostic.help.is_some() => {
+            return found.diagnostic.help.as_deref().map(str::to_owned);
+        }
+        (_, Subject::DateTimeField | Subject::DateSubtraction, _) => {
+            return found.diagnostic.help.as_deref().map(str::to_owned);
+        }
         ("types-26", _, Some(Form::Split(1))) => NOTATION_SPLIT,
         ("types-26", _, _) if found.diagnostic.help.is_some() => {
             return found.diagnostic.help.as_deref().map(str::to_owned);

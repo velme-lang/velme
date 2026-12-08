@@ -32,9 +32,56 @@ goal Summary(player: Player) -> Text:
         - result != \"\"
 ";
 
+const DATE_SOURCE: &str = "language: velme/0.4
+
+goal DateLabel(day: Date) -> Text:
+    effects clock
+    plan: \"Label the calendar day.\"
+";
+
+const DATE_PROBE_SOURCE: &str = "language: velme/0.4
+
+goal DateProbe(d: Date, e: Date, s: Text, ds: List<Date>) -> Number:
+    plan: \"Probe the Date hints.\"
+";
+
+/// One rejected Date body per hint-selection branch of grammar 5 (P6d2 fix 5): lowering rejections (`delta_hint`,
+/// `unsupported_call`, the order hint) and validator findings (`Form::Extremum`, `DateTimeField`, `DateSubtraction`,
+/// the validator's own `types-15` help), with the hint each must carry.
+const DATE_PROBES: [(&str, &str, &str); 12] = [
+    ("date-delta-positional", "return timedelta(7)", "timedelta(days=7)"),
+    ("date-delta-no-time", "return d + timedelta(hours=1)", "no time of day"),
+    (
+        "date-delta-first",
+        "return timedelta(days=7) + d",
+        "write the date first",
+    ),
+    (
+        "date-delta-compare",
+        "return e - d > timedelta(days=14)",
+        "days_between(a, b) > 14",
+    ),
+    (
+        "date-delta-shape",
+        "return d + timedelta(days=1, weeks=1)",
+        "use one keyword",
+    ),
+    ("date-clock", "return datetime.now()", "`today()` for the date"),
+    ("date-isoweekday", "return d.isoweekday()", "weekday(d) + 1"),
+    ("date-extremum", "return min(ds)", "unwrap_or(min(xs),"),
+    ("date-time-field", "return d.hour", "no time of day"),
+    ("date-subtraction", "return d - e", "(d1 - d2).days"),
+    (
+        "date-text-argument",
+        "return add_days(s, 1)",
+        "write `date(2026, 3, 20)`",
+    ),
+    ("date-boolean-text", "return str(True)", "pick the text with `if`"),
+];
+
 /// One rejected notation body per hint-selection branch of P6 (D-210, D-211): the golden covers the selection
 /// logic, not only the hint texts, so an edit to a branch changes a render digest and asks for a bump (P6 gate F1).
-const NOTATION_PROBES: [(&str, &str); 29] = [
+const NOTATION_PROBES: [(&str, &str); 31] = [
     (
         "notation-def-list",
         "def f(items: List<Number>) -> Number:\n    return 0\nreturn f(player)",
@@ -73,6 +120,9 @@ const NOTATION_PROBES: [(&str, &str); 29] = [
     ("notation-generic-character", "x = 1\nreturn \\x"),
     ("notation-real-break-escape", "x = \"a\\n\"\nreturn $"),
     ("notation-comment-literal-newline", "# total\\nreturn 1"),
+    // Under velme/0.3 a Date hint never names a builtin the language lacks (P6d2 fix 9).
+    ("notation-date-clock-03", "return datetime.now()"),
+    ("notation-date-monthrange-03", "return calendar.monthrange(2026, 3)"),
 ];
 
 fn attempts(format: ReplyFormat) -> Vec<AttemptFeedback> {
@@ -117,6 +167,7 @@ fn attempts(format: ReplyFormat) -> Vec<AttemptFeedback> {
 
 fn renders() -> (Value, Value) {
     let program = velme_test_support::program(SOURCE);
+    let dates = velme_test_support::program(DATE_SOURCE);
     let mut versions = BTreeMap::new();
     let mut shown = BTreeMap::new();
     for provider in ["anthropic", "ollama"] {
@@ -286,12 +337,74 @@ fn renders() -> (Value, Value) {
                     bodies.insert(name, body);
                 }
             }
+            let mut request = build_request(&dates, velme_test_support::goal_id(&dates, "DateLabel"), DATE_SOURCE)
+                .expect("Date probe request");
+            let mut anthropic = AnthropicConfig::new("probe-model");
+            anthropic.options = options.clone();
+            let mut ollama = OllamaConfig::new("probe-model");
+            ollama.options = options.clone();
+            let limits = SynthLimits::new(Fingerprint::of_bytes(b"recipe-probe-date"));
+            for (name, attempts) in [
+                ("DateLabel/first", Vec::new()),
+                ("DateLabel/retry", attempts(format).into_iter().take(2).collect()),
+            ] {
+                request.attempts = attempts;
+                let body = match provider {
+                    "anthropic" => Anthropic::new(anthropic.clone()).request_body(&request, &limits),
+                    _ => Ollama::new(ollama.clone()).request_body(&request, &limits),
+                }
+                .expect("Date probe render");
+                let body: Value = serde_json::from_str(&body).expect("Date probe JSON");
+                readable.insert(name.to_owned(), body["messages"].clone());
+                bodies.insert(name.to_owned(), body);
+            }
+            if format == ReplyFormat::Notation {
+                let program = velme_test_support::program(DATE_PROBE_SOURCE);
+                let goal = velme_test_support::goal_id(&program, "DateProbe");
+                let mut request = build_request(&program, goal, DATE_PROBE_SOURCE).expect("Date probe request");
+                let ir = velme_ir::Request {
+                    program: &program,
+                    goal,
+                    calls: &[],
+                    origin: velme_ir::Origin::Candidate,
+                };
+                for (case, text, hint) in DATE_PROBES {
+                    let attempt = match crate::notation::lower(text, &request, &ir) {
+                        Err(rejected) => Rejection::notation("{}", text, &rejected).feedback(),
+                        Ok(lowered) => {
+                            let body = serde_json::to_value(&lowered.body).expect("Date probe body");
+                            let assembled = request.assemble(&body).expect("Date probe assembly");
+                            let found = velme_ir::validate_detailed(&assembled, &ir).expect_err(case);
+                            let mut rejected = Rejection::invalid("{}", &found, &request, format);
+                            rejected.notation_findings(text, &lowered.spans, &found, &request);
+                            rejected.feedback()
+                        }
+                    };
+                    assert!(format!("{attempt:?}").contains(hint), "{case}: {attempt:?}");
+                    request.attempts = vec![attempt];
+                    let limits = SynthLimits::new(Fingerprint::of_bytes(b"recipe-probe-date"));
+                    let body = match provider {
+                        "anthropic" => Anthropic::new(anthropic.clone()).request_body(&request, &limits),
+                        _ => Ollama::new(ollama.clone()).request_body(&request, &limits),
+                    }
+                    .expect("Date feedback render");
+                    let body: Value = serde_json::from_str(&body).expect("Date feedback JSON");
+                    let name = format!("DateProbe/{case}");
+                    readable.insert(name.clone(), body["messages"].clone());
+                    bodies.insert(name, body);
+                }
+            }
+            if format == ReplyFormat::IrJson {
+                // P6d2 fix 1: an `ir-json` Date goal names the Date builtins by their IR signatures.
+                let first = bodies["DateLabel/first"].to_string();
+                assert!(first.contains("add_days: (Date, Number) -> Date"), "{first}");
+            }
             assert_eq!(
                 bodies.len(),
                 if format == ReplyFormat::Notation {
-                    44 + 2 * (NOTATION_PROBES.len() + 3)
+                    46 + 2 * (NOTATION_PROBES.len() + 3) + DATE_PROBES.len()
                 } else {
-                    30
+                    32
                 },
                 "every probe must render"
             );
