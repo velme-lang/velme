@@ -10,7 +10,9 @@ use velme_diagnostics::Diagnostic;
 use velme_ir::{Fingerprint, Type, to_canonical_string};
 
 use crate::options::{PromptOptions, ReplyFormat, SchemaInPrompt};
-use crate::request::{AttemptDiagnostic, Gate, GateForm, LocalBinding, RecordType, Signature, SynthRequest, TaskKind};
+use crate::request::{
+    AttemptDiagnostic, BuiltinSig, Gate, GateForm, LocalBinding, RecordType, Signature, SynthRequest, TaskKind,
+};
 use crate::schema::{notation_reply_schema, operators, schema_summary};
 
 /// A template's id: the task kind and the template's own version. Editing a template's text keeps its id and changes
@@ -304,6 +306,7 @@ fn fields(request: &SynthRequest, options: &PromptOptions) -> Result<BTreeMap<&'
         request
             .builtins
             .iter()
+            .filter_map(|b| SHARED_BUILTINS.iter().find(|shared| shared.name == b.name))
             .filter(|b| {
                 options.reply_format != ReplyFormat::Notation
                     || (b.name == "group_by"
@@ -337,7 +340,7 @@ fn fields(request: &SynthRequest, options: &PromptOptions) -> Result<BTreeMap<&'
             .join("\n"),
     );
     fields.insert("signature", signature(&request.signature));
-    fields.insert("types", or_none(types(request)));
+    fields.insert("types", or_none(types(request, options.reply_format)));
     // Rendered from the request, so the prompt stays a function of it (D-166, D-199).
     let effects = if request.effects.is_empty() {
         String::new()
@@ -532,13 +535,86 @@ fn signature(signature: &Signature) -> String {
 /// The Types section (`compiler/22` R-SYNTH-60): each record as its fields, then each full declaration as written,
 /// comments stripped. A record domain is shown once, in declaration form, not again as its underlying record, which
 /// `domains` names (D-166).
-fn types(request: &SynthRequest) -> Vec<String> {
+// R-SYNTH-84: the Date reference is a per-goal addition, so the shared catalog stays at its grammar 4 shape.
+static SHARED_BUILTINS: LazyLock<Vec<BuiltinSig>> = LazyLock::new(|| crate::request::available_builtins(false));
+
+const DATE_TYPE: &str =
+    "`Date`: a calendar day, \"YYYY-MM-DD\" in JSON; `d.year`, `d.month`, `d.day`; compare with `<` and `==`.";
+const DATE_ARITHMETIC: &str = "`d + timedelta(days=n)`, `(b - a).days`; `add_months(d, n)` clamps to the month end, `years_between(a, b)` gives an age, and `d.weekday()` is 0 for Monday.";
+const DATE_PATTERNS: &str = "`parse_date(s, \"%d/%m/%Y\")` gives Date or None (use `unwrap_or`); `format_date(d, \"%d/%m/%Y\")` or `d.strftime(\"%d/%m/%Y\")` formats it.";
+
+fn mentions_date(ty: &Type) -> bool {
+    match ty {
+        Type::Date {} => true,
+        Type::List { of } | Type::Optional { of } => mentions_date(of),
+        Type::Map { key, value } | Type::Entry { key, value } => mentions_date(key) || mentions_date(value),
+        _ => false,
+    }
+}
+
+fn date_reference(request: &SynthRequest, format: ReplyFormat) -> impl Iterator<Item = String> + '_ {
+    let signature_has_date = |signature: &Signature| {
+        mentions_date(&signature.output) || signature.params.iter().any(|p| mentions_date(&p.ty))
+    };
+    let gate_bindings = request.gates.iter().flat_map(|gate| {
+        gate.arms
+            .iter()
+            .flat_map(|arm| &arm.locals)
+            .chain(gate.otherwise.iter().flatten())
+    });
+    let reachable = signature_has_date(&request.signature)
+        || request
+            .locals
+            .iter()
+            .chain(gate_bindings)
+            .any(|binding| signature_has_date(&binding.child))
+        || request
+            .types
+            .iter()
+            .flat_map(|r| &r.fields)
+            .any(|f| mentions_date(&f.ty))
+        || request.domains.values().any(|d| mentions_date(&d.base));
+    reachable
+        .then(|| match format {
+            ReplyFormat::Notation => {
+                let names = ["date", "parse_date", "end_of_month", "months_between"];
+                [DATE_TYPE, DATE_ARITHMETIC]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .chain(names.into_iter().filter_map(|name| {
+                        let builtin = request.builtins.iter().find(|b| b.name == name)?;
+                        Some(format!("- {name}: {}", builtin.signatures.join(" | ")))
+                    }))
+                    .chain([DATE_PATTERNS.to_owned()])
+                    .collect::<Vec<_>>()
+            }
+            // The shared builtins list is the velme/0.3 one: the Date builtins and the Date overloads of the others
+            // go here, after the cache breakpoint, in the IR's own signatures (P6d2 fix 1).
+            ReplyFormat::IrJson => std::iter::once(DATE_TYPE.to_owned())
+                .chain(request.builtins.iter().filter_map(|b| {
+                    let shared = SHARED_BUILTINS.iter().find(|shared| shared.name == b.name);
+                    let added: Vec<&str> = b
+                        .signatures
+                        .iter()
+                        .filter(|s| shared.is_none_or(|shared| !shared.signatures.contains(s)))
+                        .map(String::as_str)
+                        .collect();
+                    (!added.is_empty()).then(|| format!("- {}: {}", b.name, added.join(" | ")))
+                }))
+                .collect(),
+        })
+        .into_iter()
+        .flatten()
+}
+
+fn types(request: &SynthRequest, format: ReplyFormat) -> Vec<String> {
     request
         .types
         .iter()
         .filter(|r| !request.domains.contains_key(&r.name))
         .map(record)
         .chain(request.declarations.values().cloned())
+        .chain(date_reference(request, format))
         .collect()
 }
 

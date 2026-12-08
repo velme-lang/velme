@@ -2508,7 +2508,85 @@ fn replay_finding_3_rejects_inconsistent_outcome_shapes() {
 
 #[test]
 fn ac_run_55_today_shares_the_clock_reading_and_replays_with_ordinal_step() {
-    let (dir, _) = fixture("today_record");
+    today_shares_the_clock_reading_live_and_in_replay("today_record");
+}
+
+/// The whole of AC-BLT-55 (`language/14`, R-BLT-38, D-237, D-240): the live, replay and range cases run here; the
+/// capability and 0.3 catalog cases through the IR validator and the 0.3 prompt through the synth request, which this
+/// crate reaches (the IR and synth tests alone each hold only a part).
+#[test]
+fn ac_blt_55_today_is_the_clock_reading_gated_by_clock_and_language() {
+    use velme_ir::{Origin, Request, validate, wired_goal};
+    use velme_synth::{PromptOptions, ReplyFormat, build_request, render_with};
+
+    // Live, in replay, and a reading past 9999-12-31 is VL0608.
+    today_shares_the_clock_reading_live_and_in_replay("today_record_blt_55");
+
+    let document = |program: &Program, goal: &str, body: Json| {
+        let wired = wired_goal(program, goal_id(program, goal), Vec::new()).expect("compiler envelope");
+        let mut document = serde_json::to_value(wired).expect("JSON");
+        document["body"] = body;
+        document.to_string()
+    };
+    let check = |program: &Program, goal: &str, text: &str| {
+        let calls = velme_test_support::calls(program, goal_id(program, goal)).expect("a checked goal");
+        let request = Request {
+            program,
+            goal: goal_id(program, goal),
+            calls: &calls,
+            origin: Origin::Candidate,
+        };
+        validate(text, &request)
+    };
+
+    // Without `clock`, `today` is refused exactly as `now_ms` is.
+    let no_clock = program(
+        "language: velme/0.4\ngoal Day() -> Date:\n    plan: \"Return today.\"\ngoal Now() -> Number:\n    plan: \"Return the clock reading.\"\n",
+    );
+    for (goal, op) in [("Day", "today"), ("Now", "now_ms")] {
+        let text = document(&no_clock, goal, json!({"kind":"effect", "op":op, "args":[]}));
+        let found = check(&no_clock, goal, &text).expect_err("denied");
+        assert_eq!(
+            found.iter().map(|d| d.code).collect::<Vec<_>>(),
+            [Code::CapabilityDenied],
+            "{op}"
+        );
+    }
+
+    // Under velme/0.3 `today` is not in the operation catalog, even with `clock` declared (VL0402 in IR).
+    let legacy_source =
+        "language: velme/0.3\n\ngoal Probe() -> Number:\n    effects clock\n    plan: \"Read the clock.\"\n";
+    let legacy = program(legacy_source);
+    let text = document(&legacy, "Probe", json!({"kind":"effect", "op":"today", "args":[]}));
+    let found = check(&legacy, "Probe", &text).expect_err("not in the 0.3 catalog");
+    assert!(found.iter().any(|d| d.code == Code::IRInvalid), "{found:#?}");
+
+    // The prompt of a 0.3 goal declaring `clock` has no `today()` row; a 0.4 one does, in both reply formats.
+    let modern_source = legacy_source.replace("velme/0.3", "velme/0.4");
+    let modern = program(&modern_source);
+    for reply_format in [ReplyFormat::IrJson, ReplyFormat::Notation] {
+        let options = PromptOptions {
+            reply_format,
+            ..PromptOptions::default()
+        };
+        let prompt = |program: &Program, source: &str| {
+            let request = build_request(program, goal_id(program, "Probe"), source).expect("request");
+            render_with(&request, &options).expect("prompt").first_turn()
+        };
+        let old = prompt(&legacy, legacy_source);
+        assert!(
+            old.contains("now_ms()") && !old.contains("today"),
+            "{reply_format:?}: {old}"
+        );
+        assert!(
+            prompt(&modern, &modern_source).contains("- today() -> Date"),
+            "{reply_format:?}"
+        );
+    }
+}
+
+fn today_shares_the_clock_reading_live_and_in_replay(fixture_name: &str) {
+    let (dir, _) = fixture(fixture_name);
     std::fs::create_dir_all(dir.join("data")).expect("data");
     std::fs::write(dir.join("data/clock.txt"), "read").expect("file");
     let p = program(

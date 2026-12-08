@@ -387,6 +387,10 @@ pub enum Subject {
     Builtin(String),
     /// `add`, `sub`, `mul` or `div` given a Text operand (`types-15`).
     TextArithmetic(BinaryOperator),
+    /// Subtracting two Dates without selecting days (`types-15`).
+    DateSubtraction,
+    /// Reading an hour or minute from a Date (`types-13`).
+    DateTimeField,
     /// The capability an `effect` node needs that the goal doesn't declare (`capabilities-1`): a catalog name
     /// (`language/14` §6), never the document's text.
     Capability(&'static str),
@@ -2023,13 +2027,21 @@ impl<'a> Validator<'a> {
                 if hir::DATE_FIELDS.contains(&field) {
                     return HirType::Number;
                 }
+                let time_field = matches!(field, "hour" | "minute");
                 self.find_at(
                     &["field"],
                     Stage::Types,
                     "types-13",
                     format!("Date has no field `{field}`"),
-                    Some("use `year`, `month` or `day`".to_owned()),
+                    Some(if time_field {
+                        "a Date has no time of day; use `year`, `month` or `day`".to_owned()
+                    } else {
+                        "use `year`, `month` or `day`".to_owned()
+                    }),
                 );
+                if time_field {
+                    self.about(Subject::DateTimeField);
+                }
             }
             HirType::Entry(key, _) if field == "key" => return (**key).clone(),
             HirType::Entry(_, value) if field == "value" => return (**value).clone(),
@@ -2159,12 +2171,21 @@ impl<'a> Validator<'a> {
                 self.name(&r)
             );
             let text_add = op == BinaryOperator::Add && (matches!(l, HirType::Text) || matches!(r, HirType::Text));
+            let date_sub = l == HirType::Date && r == HirType::Date && op == BinaryOperator::Sub;
+            // `b - s` with `s: Text` (P6d2 fix 3): the Text is meant to be a Date (R-TYP-37).
+            let date_text_sub = op == BinaryOperator::Sub
+                && matches!(
+                    (&l, &r),
+                    (HirType::Date, HirType::Text) | (HirType::Text, HirType::Date)
+                );
             self.help(
                 Stage::Types,
                 "types-15",
                 rule,
-                if l == HirType::Date && r == HirType::Date && op == BinaryOperator::Sub {
+                if date_sub {
                     Some("use `(d1 - d2).days` or `days_between(d2, d1)`".to_owned())
+                } else if date_text_sub {
+                    Some("write the Text as `date(2026, 3, 20)`".to_owned())
                 } else if (l == HirType::Date || r == HirType::Date) && op == BinaryOperator::Add {
                     Some("use `add_days(d, n)`".to_owned())
                 } else {
@@ -2175,7 +2196,9 @@ impl<'a> Validator<'a> {
                 op,
                 BinaryOperator::Add | BinaryOperator::Sub | BinaryOperator::Mul | BinaryOperator::Div
             );
-            if arithmetic && (matches!(l, HirType::Text) || matches!(r, HirType::Text)) {
+            if date_sub || date_text_sub {
+                self.about(Subject::DateSubtraction);
+            } else if arithmetic && (matches!(l, HirType::Text) || matches!(r, HirType::Text)) {
                 self.about(Subject::TextArithmetic(op));
             }
         }
@@ -2964,6 +2987,32 @@ impl<'a> Validator<'a> {
         {
             return ty;
         }
+        // A parameter every signature of this arity fixes to Date takes a Date or nothing else (R-TYP-37): the catalog
+        // says which, so no name list (P6d2 fix 3).
+        let same_arity: Vec<_> = builtin
+            .signatures
+            .iter()
+            .filter(|s| s.in_ir && s.available(dates) && s.params.len() == found.len())
+            .collect();
+        if let Some(wrong) = (0..found.len()).find(|&i| {
+            !same_arity.is_empty()
+                && same_arity
+                    .iter()
+                    .all(|s| matches!(s.params.get(i), Some(velme_builtins::Shape::Date)))
+                && found.get(i).is_some_and(|ty| !is(ty, &HirType::Date))
+        }) {
+            let help = match found.get(wrong) {
+                Some(HirType::Text) => Some("write `date(2026, 3, 20)`".to_owned()),
+                // A `Date?` is a Date that may be missing (P6d2 fix 4).
+                Some(HirType::Optional(inner)) if matches!(**inner, HirType::Date) => Some(
+                    "`unwrap_or` it first (`unwrap_or(parse_date(…), date(2026, 3, 20))`) or check it for nothing"
+                        .to_owned(),
+                ),
+                _ => None,
+            };
+            self.help(Stage::Types, "types-15", format!("`{name}` takes a Date"), help);
+            return HirType::Error;
+        }
         let rule = if builtin
             .signatures
             .iter()
@@ -2983,13 +3032,21 @@ impl<'a> Validator<'a> {
         let help = if name == "to_text" {
             match found.first() {
                 Some(HirType::Optional(_)) => Some("`unwrap_or` it first".to_owned()),
-                Some(HirType::Boolean) => Some("`to_text` takes a Number or Text; pick the text with `if`".to_owned()),
+                Some(HirType::Boolean) => Some(format!(
+                    "`to_text` takes a Number{}; pick the text with `if`",
+                    if dates { ", Text or Date" } else { " or Text" }
+                )),
                 _ => None,
             }
         } else {
             None
         };
-        self.help(Stage::Types, "types-26", rule, help);
+        let code = if dates && name == "to_text" && matches!(found.as_slice(), [HirType::Boolean]) {
+            "types-15"
+        } else {
+            "types-26"
+        };
+        self.help(Stage::Types, code, rule, help);
         HirType::Error
     }
 }

@@ -1,3 +1,5 @@
+mod dates;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -228,10 +230,10 @@ impl Lower<'_> {
             .enumerate()
             .map(|(i, b)| (b.node, (format!("args/{i}"), b.places)))
             .unzip();
-        let form = if name == "split" {
-            Form::Split(nodes.len())
-        } else {
-            Form::Other
+        let form = match name {
+            "split" => Form::Split(nodes.len()),
+            "minimum" | "maximum" => Form::Extremum,
+            _ => Form::Other,
         };
         let node = if velme_builtins::EFFECT_OPERATIONS
             .iter()
@@ -457,11 +459,9 @@ impl Lower<'_> {
                 "Number" => Type::Number {},
                 "Text" => Type::Text {},
                 "Boolean" => Type::Boolean {},
-                _ => self
-                    .request
-                    .domains
-                    .get(name)
-                    .map_or_else(|| Type::Record { name: name.clone() }, |domain| domain.base.clone()),
+                _ if let Some(domain) = self.request.domains.get(name) => domain.base.clone(),
+                "Date" | "date" if self.dates && !self.request.types.iter().any(|ty| ty.name == *name) => Type::Date {},
+                _ => Type::Record { name: name.clone() },
             },
         }
     }
@@ -690,6 +690,7 @@ impl Lower<'_> {
                 self.make(node, span, form, Vec::new())
             }
             ExprKind::Field(of, fields) => self.fields(of, fields, span),
+            ExprKind::DateMethod(base, name, args, open) => self.date_method(base, name, args, *open, span),
             ExprKind::List(items) | ExprKind::Tuple(items) => self.list(items, span),
             ExprKind::Map(items) => self.map_literal(items, span),
             ExprKind::MapComprehension(generator) => self.map_comprehension(generator, span),
@@ -724,7 +725,13 @@ impl Lower<'_> {
     }
 
     fn fields(&mut self, of: &Expr, fields: &[(String, Span)], span: Span) -> Result<Built, Rejected> {
-        let mut value = self.expr(of)?;
+        let (mut value, fields) = if let Some(((field, end), rest)) = fields.split_first()
+            && let Some(value) = self.date_field(of, field, *end)?
+        {
+            (value, rest)
+        } else {
+            (self.expr(of)?, fields)
+        };
         for (field, end) in fields {
             let span = Span {
                 start: span.start,
@@ -791,6 +798,15 @@ impl Lower<'_> {
     }
 
     fn chain(&mut self, first: &Expr, rest: &[(String, Expr)], span: Span) -> Result<Built, Rejected> {
+        // R-SYNTH-82: a delta is recognised only as a right operand, so `timedelta(days=7) + d` gets the order hint
+        // (P6d2 fix 8).
+        if let Some((op, right)) = rest.first()
+            && op == "+"
+            && self.delta_call(first).is_some()
+            && self.delta_call(right).is_none()
+        {
+            return Err(Rule::Expression.reject(first.span).hint(hints::DATE_DELTA_ORDER_HINT));
+        }
         let mut value = self.expr(first)?;
         for (i, (op, right)) in rest.iter().enumerate() {
             let place = if i + 1 == rest.len() {
@@ -798,6 +814,12 @@ impl Lower<'_> {
             } else {
                 first.span.through(right.span)
             };
+            if matches!(op.as_str(), "+" | "-")
+                && let Some((name, args)) = self.delta_call(right)
+            {
+                value = self.add_delta(value, name, args, op == "-", right.span, place)?;
+                continue;
+            }
             let right = self.expr(right)?;
             value = self.binary(
                 binary(op),
@@ -1104,6 +1126,11 @@ impl Lower<'_> {
                 let default = self.expr(&args.get(1).ok_or_else(|| Rule::Shape.reject(span))?.value)?;
                 return self.narrow(first, default, span);
             }
+            "str" if matches!(args, [arg] if arg.name.is_none()) => return self.builtin_call("to_text", args, span),
+            "min" | "max" if matches!(args, [arg] if arg.name.is_none()) => {
+                return self.builtin_call(if name == "min" { "minimum" } else { "maximum" }, args, span);
+            }
+            "timedelta" | "relativedelta" | "datetime" => return Err(self.unsupported_call(name, args, span)),
             "sorted" => return self.sorted(args, span),
             "reduce" => return self.reduce(args, span),
             "next" => return self.find(args, span),
@@ -1179,6 +1206,7 @@ impl Lower<'_> {
     }
 
     fn builtin_call(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {
+        self.check_date_call(name, args, span)?;
         let mut built = Vec::new();
         for arg in args {
             if let Some(name) = &arg.name {

@@ -10,16 +10,27 @@ use velme_sema::hir::{GoalId, Program};
 use velme_synth::{build_request, notation};
 
 const SOURCE: &str = include_str!("../../tests/golden/ir/goals.velme");
+const DATE_SOURCE: &str = include_str!("../../crates/velme-synth/tests/notation/dates/goals.velme");
 static PROGRAM: LazyLock<Option<Program>> =
     LazyLock::new(|| velme_sema::analyze(&velme_sema::SourceFile::new("goals.velme", SOURCE)).0);
+static DATE_PROGRAM: LazyLock<Program> = LazyLock::new(|| {
+    velme_sema::analyze(&velme_sema::SourceFile::new("date-goals.velme", DATE_SOURCE))
+        .0
+        .expect("Date fuzz goals")
+});
 
 fuzz_target!(|data: &[u8]| {
-    let (Ok(text), Some(program)) = (std::str::from_utf8(data), PROGRAM.as_ref()) else {
+    let (Ok(text), Some(legacy)) = (std::str::from_utf8(data), PROGRAM.as_ref()) else {
         return;
     };
+    exercise(text, legacy, SOURCE);
+    exercise(text, &DATE_PROGRAM, DATE_SOURCE);
+});
+
+fn exercise(text: &str, program: &Program, source: &str) {
     for (i, _) in program.goals.iter().enumerate() {
         let id = GoalId(i);
-        let (Ok(request), Ok(calls)) = (build_request(program, id, SOURCE), calls(program, id)) else {
+        let (Ok(request), Ok(calls)) = (build_request(program, id, source), calls(program, id)) else {
             continue;
         };
         let ir = Request {
@@ -44,16 +55,16 @@ fuzz_target!(|data: &[u8]| {
             if let Ok(assembled) = request.assemble(&body)
                 && let Err(found) = validate_detailed(&assembled, &ir)
             {
-                    for finding in found {
-                        // R-SYNTH-59 leaves envelope findings (such as the whole-document byte cap) without a place.
-                        if finding.path.starts_with("/body") {
-                            assert!(lowered.spans.at(&finding.path).is_some(), "{}", finding.path);
-                        }
+                for finding in found {
+                    // R-SYNTH-59 leaves envelope findings (such as the whole-document byte cap) without a place.
+                    if finding.path.starts_with("/body") {
+                        assert!(lowered.spans.at(&finding.path).is_some(), "{}", finding.path);
                     }
+                }
             }
         }
     }
-});
+}
 
 fn assert_node_spans(body: &serde_json::Value, spans: &notation::Spans) {
     let mut pending = vec![("/body".to_owned(), body)];

@@ -573,7 +573,7 @@ pub fn builtins() -> Vec<BuiltinSig> {
     available_builtins(false)
 }
 
-fn available_builtins(dates: bool) -> Vec<BuiltinSig> {
+pub(crate) fn available_builtins(dates: bool) -> Vec<BuiltinSig> {
     CATALOG
         .iter()
         .filter(|b| b.in_ir)

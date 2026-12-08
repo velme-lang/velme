@@ -2452,6 +2452,87 @@ fn ac_ir_39_date_operators_fields_and_patterns() {
     }
 }
 
+/// P6d2 fix 3, 4 and 10: a Text where the catalog fixes a parameter to Date is `types-15` with the `date(…)` help for
+/// every such parameter (not a name list), a `Date?` is told to unwrap, `b - s` reads like the builtins, and
+/// `to_text`'s help names Date.
+#[test]
+fn p6d2_fix3_every_date_parameter_reads_a_text_as_a_date() {
+    use velme_test_support::ir_json::{binary, builtin, literal};
+
+    let p = program(
+        "language: velme/0.4\ngoal Probe(s: Text, d: Date, o: Date?, flag: Boolean) -> Number:\n    plan: \"Probe.\"\n",
+    );
+    let inputs = json!([["s", {"t":"Text"}], ["d", {"t":"Date"}], ["o", {"t":"Optional","of":{"t":"Date"}}], ["flag", {"t":"Boolean"}]]);
+    let input = |name: &str| json!({"kind":"input","name":name});
+    let check = |body: &Value| {
+        invalid(
+            &p,
+            "Probe",
+            &document("Probe", inputs.clone(), json!({"t":"Number"}), &body.to_string()),
+        )
+    };
+    for body in [
+        builtin("weekday", &[input("s")]),
+        builtin("end_of_month", &[input("s")]),
+        builtin("days_between", &[input("s"), input("d")]),
+        builtin("years_between", &[input("d"), input("s")]),
+        builtin("months_between", &[input("s"), input("s")]),
+        builtin("add_days", &[input("s"), literal(1)]),
+        builtin(
+            "format_date",
+            &[
+                input("s"),
+                json!({"kind":"literal","type":{"t":"Text"},"value":"%Y-%m-%d"}),
+            ],
+        ),
+        binary("sub", input("d"), input("s")),
+        binary("sub", input("s"), input("d")),
+    ] {
+        let diag = check(&body);
+        assert!(
+            diag.help.as_deref().is_some_and(|h| h.contains("date(2026, 3, 20)")),
+            "{body}: {diag:#?}"
+        );
+    }
+    // A `Date?` argument is told to unwrap it (finding 4), not only that the builtin "takes a Date".
+    for body in [
+        builtin("add_days", &[input("o"), literal(1)]),
+        builtin("weekday", &[input("o")]),
+        builtin("days_between", &[input("d"), input("o")]),
+    ] {
+        let diag = check(&body);
+        assert!(diag.message.contains("takes a Date"), "{diag:#?}");
+        assert!(
+            diag.help.as_deref().is_some_and(|h| h.contains("unwrap_or")),
+            "{diag:#?}"
+        );
+    }
+    // A Number is not a Text: no `date(…)` help, still one finding.
+    let diag = check(&builtin("weekday", &[literal(3)]));
+    assert!(diag.help.is_none(), "{diag:#?}");
+    // Finding 10: the `to_text` help names Date on 0.4 only.
+    let diag = check(&builtin("to_text", &[input("flag")]));
+    assert!(
+        diag.help.as_deref().is_some_and(|h| h.contains("Number, Text or Date")),
+        "{diag:#?}"
+    );
+    let old = program("language: velme/0.3\ngoal Probe(flag: Boolean) -> Text:\n    plan: \"Probe.\"\n");
+    let diag = invalid(
+        &old,
+        "Probe",
+        &document(
+            "Probe",
+            json!([["flag", {"t":"Boolean"}]]),
+            json!({"t":"Text"}),
+            &builtin("to_text", &[input("flag")]).to_string(),
+        ),
+    );
+    assert!(
+        diag.help.as_deref().is_some_and(|h| h.contains("a Number or Text")),
+        "{diag:#?}"
+    );
+}
+
 #[test]
 fn ac_ir_40_date_tag_builtins_and_clock_require_source_04() {
     use velme_test_support::ir_json::{binary, builtin, literal};
@@ -2488,6 +2569,20 @@ fn ac_ir_40_date_tag_builtins_and_clock_require_source_04() {
                 .any(|d| d.code == Code::IRInvalid && d.help.as_deref() == Some("Dates need `language: velme/0.4`")),
             "{diags:#?}"
         );
+    }
+}
+
+// AC-BLT-55's capability check. The live, replay and clock-range cases live in velme-runtime.
+#[test]
+fn today_without_clock_is_denied_like_now_ms() {
+    let p = program(
+        "language: velme/0.4\ngoal Day() -> Date:\n    plan: \"Return today.\"\ngoal Now() -> Number:\n    plan: \"Return the clock reading.\"\n",
+    );
+    for (goal, op) in [("Day", "today"), ("Now", "now_ms")] {
+        let body = json!({"kind":"effect", "op":op, "args":[]});
+        let doc = effect_document(&p, goal, body);
+        let diag = rejects(&p, goal, Origin::Candidate, &doc.to_string(), Code::CapabilityDenied);
+        at(&diag, "/body/op");
     }
 }
 

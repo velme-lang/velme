@@ -568,6 +568,9 @@ fn ac_synth_57_the_reply_format_enters_the_external_input_version() {
         )
     );
 
+    // AC-SYNTH-112 also checks the accepted notation bodies against their canonical IR.
+    assert!(identity.input_version.ends_with("notation@5"));
+
     // The list is part of no identity: asking for `ir-json` of a backend that lists more is the plain key.
     let (_server, listed) = serving_in(listing(), ReplyFormat::IrJson);
     assert_eq!(

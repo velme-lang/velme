@@ -6,7 +6,7 @@ use super::{Rejected, Rule, Span};
 pub(super) struct Expr {
     pub kind: Box<ExprKind>,
     pub span: Span,
-    grouped: bool,
+    pub grouped: bool,
     /// The parser's nesting inside this expression (R-SYNTH-57).
     depth: usize,
 }
@@ -53,6 +53,7 @@ impl ExprKind {
             Self::MapComprehension(value) => 1 + value.depth,
             Self::Unary(_, value) | Self::Lambda(_, value) | Self::Comprehension(value) => 1 + value.depth,
             Self::Decode(text, _) => 1 + text.depth,
+            Self::DateMethod(base, _, args, _) => 1 + base.depth.max(deepest(&mut args.iter().map(|a| &a.value))),
             Self::Chain(first, rest) | Self::Compare(first, rest) => {
                 let precedence = match self {
                     Self::Compare(_, _) => 4,
@@ -97,6 +98,7 @@ pub(super) enum ExprKind {
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     Call(String, Vec<Argument>),
     BuiltinCall(String, Vec<Argument>),
+    DateMethod(Box<Expr>, String, Vec<Argument>, Span),
     /// `decode_json(e, T)`: the second argument is a type, read as an annotation (R-SYNTH-52).
     Decode(Box<Expr>, Annotation),
     Lambda(Vec<Token>, Box<Expr>),
@@ -881,6 +883,21 @@ impl Parser<'_> {
                 value = self.map_method(value, &name)?;
                 continue;
             }
+            if self.is("(")?
+                && (matches!(name.as_str(), "weekday" | "isoformat" | "strftime" | "isoweekday")
+                    || matches!(value.kind.as_ref(), ExprKind::Name(base)
+                        if base == "datetime"
+                            || self.dates && base == "date"
+                            || base == "time" && name == "time"
+                            || base == "calendar" && name == "monthrange")
+                    || name == "date"
+                        && matches!(value.kind.as_ref(),
+                        ExprKind::DateMethod(base, method, ..)
+                            if method == "strptime" && matches!(base.kind.as_ref(), ExprKind::Name(n) if n == "datetime")))
+            {
+                value = self.date_method(value, name)?;
+                continue;
+            }
             let span = value.span.through(field.span);
             if let ExprKind::Field(_, fields) = value.kind.as_mut() {
                 fields.push((name, field.span));
@@ -924,6 +941,20 @@ impl Parser<'_> {
             return Err(Rule::Expression.reject(value.span).hint(hints::TUPLE_HINT));
         }
         Ok(value)
+    }
+
+    #[inline(never)]
+    fn date_method(&mut self, base: Expr, name: String) -> Result<Expr, Rejected> {
+        let start = self.want("(")?.span;
+        if self.nesting + base.depth + 1 > velme_ir::limits::MAX_DEPTH {
+            return Err(Rule::Limit.reject(start));
+        }
+        self.enter(start)?;
+        let args = self.arguments(&name)?;
+        let end = self.want(")")?.span;
+        self.nesting -= 1;
+        let span = base.span.through(end);
+        Ok(Expr::new(ExprKind::DateMethod(Box::new(base), name, args, start), span))
     }
 
     #[inline(never)]
@@ -1003,6 +1034,9 @@ impl Parser<'_> {
         }
         args.insert(0, Argument { name: None, value });
         let builtin = match name {
+            "replace" if matches!(args.as_slice(), [_, arg] if arg.name.as_ref().is_some_and(|t| t.is("day"))) => {
+                "$replace_day"
+            }
             "join" => "$join",
             "items" => "$items",
             "strip" => "trim",
@@ -1069,7 +1103,20 @@ impl Parser<'_> {
                         name: None,
                         value: expr,
                     }];
-                    let name = if let Some(spec) = spec {
+                    let name = if let Some(pattern) = spec
+                        .as_deref()
+                        .and_then(|spec| spec.strip_prefix(':'))
+                        .filter(|p| p.contains('%'))
+                    {
+                        if velme_builtins::DatePattern::new(pattern, false).is_none() {
+                            return Err(Rule::Expression.reject(span).hint(hints::DATE_PATTERN_HINT));
+                        }
+                        args.push(Argument {
+                            name: None,
+                            value: Expr::new(ExprKind::Text(pattern.to_owned()), span),
+                        });
+                        "format_date"
+                    } else if let Some(spec) = spec {
                         let digits = spec
                             .strip_prefix(":.")
                             .and_then(|s| s.strip_suffix('f'))

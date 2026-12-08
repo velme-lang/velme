@@ -1,0 +1,37 @@
+made = date(2026, 3, 20)
+yr = made.year
+mo = made.month
+dy = made.day
+dow = made.weekday()
+dp = made + timedelta(days=n)
+dm = made - timedelta(days=n)
+wp = made + timedelta(weeks=w)
+wm = made - timedelta(weeks=w)
+mp = made + relativedelta(months=n)
+mm = made - relativedelta(months=n)
+yp = made + relativedelta(years=n)
+ym = made - relativedelta(years=n)
+gap = (b - a).days
+chain_gap = (b + timedelta(days=n) - a).days
+current = date.today()
+parsed = datetime.strptime(s, "%d/%m/%Y").date()
+also_parsed = date.strptime(s, "%d/%m/%Y")
+iso_parsed = parse_date(s)
+explicit_days = add_days(a, n)
+explicit_months = add_months(a, n)
+explicit_years = add_years(a, n)
+explicit_day_gap = days_between(a, b)
+explicit_month_gap = months_between(a, b)
+explicit_year_gap = years_between(a, b)
+month_end = end_of_month(a)
+formatted = current.strftime("%Y-%m-%d")
+formatted_f = f"{current:%d.%m.%Y}"
+explicit_format = format_date(a, "%Y")
+rendered = str(n)
+iso = current.isoformat()
+f_iso = f"{current}"
+first_date = min(ds)
+last_date = max(ds)
+ordered = sorted(ds)
+ordered_events = sorted(xs, key=lambda x: x.due)
+return f_iso
