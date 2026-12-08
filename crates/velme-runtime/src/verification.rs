@@ -733,6 +733,76 @@ mod wasm_tests {
     use velme_test_support::{goal_id, program};
 
     #[test]
+    fn ac_sbx_36_today_matches_live_given_and_generated_clock_reads() {
+        // P6d3 R1: compare full Dates derived from the clock reading returned by the same run.
+        let source = r#"language: velme/0.4
+
+type ClockRead:
+    first: Date
+    ms: Number
+    last: Date
+
+goal Day(n: Number) -> ClockRead:
+    effects clock
+    plan: "Day."
+    check:
+        - result.first == result.last
+        - result.first == add_days(date(1970, 1, 1), floor(result.ms / 86400000))
+    examples:
+        - Day(1) == ClockRead(first: "1969-12-31", ms: -1, last: "1969-12-31") given:
+            now_ms() == -1
+"#;
+        let p = program(source);
+        let id = goal_id(&p, "Day");
+        let today = json!({"kind":"effect","op":"today","args":[]});
+        let now = json!({"kind":"effect","op":"now_ms","args":[]});
+        let local = |name: &str| json!({"kind":"local","name":name});
+        let body = json!({"kind":"let","bind":[["first",today],["reading",now],["last",today]],
+            "body":{"kind":"record","type":"ClockRead","fields":{
+                "first":local("first"),"ms":local("reading"),"last":local("last")}}});
+        let registry = super::tests::registry(&p, &[("Day", Some(body))]);
+        let wasm = Arc::new(Wasm::new(None));
+        let grants = Arc::new(crate::Grants::new(
+            crate::EffectConfig {
+                clock: true,
+                ..Default::default()
+            },
+            ".".into(),
+        ));
+        let reading = 1_773_964_799_999_u64;
+        let day_number = i64::try_from(reading / 86_400_000).expect("day number");
+        let expected = Value::Date(velme_builtins::Date::from_day_number(day_number).expect("UTC date"));
+        let mut results = Vec::new();
+        for backend in [Backend::Interp, Backend::Wasm(wasm.clone())] {
+            let options = Options {
+                backend,
+                ..Options::default()
+            }
+            .with_effects(grants.clone(), 7, reading);
+            let invocation =
+                crate::build::invoke_registry(&p, id, source, &registry, &options, vec![Value::Number(1_i64.into())])
+                    .expect("live clock");
+            assert_eq!(
+                invocation.result,
+                Value::record(
+                    "ClockRead",
+                    vec![
+                        ("first".into(), expected.clone()),
+                        ("ms".into(), Value::Number(reading.into())),
+                        ("last".into(), expected.clone()),
+                    ]
+                ),
+            );
+            let tested = test_goal(&p, id, source, &registry, &options).expect("given and generated clock");
+            assert_eq!(tested.examples, 1);
+            assert!(tested.generated_inputs > 0);
+            results.push(tested);
+        }
+        assert_eq!(results[0], results[1]);
+        assert!(wasm.cache_counts().1 > 0, "today compiled to WASM");
+    }
+
+    #[test]
     fn ac_sbx_23_examples_generated_cases_and_missing_stubs_match_on_wasm() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};

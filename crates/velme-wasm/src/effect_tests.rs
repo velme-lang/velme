@@ -21,13 +21,15 @@ use crate::{LoadError, Module, Sandbox, emit};
 fn leaf(op: &str, arg: &str) -> (velme_test_support::Program, ValidIr) {
     let operation = EFFECT_OPERATIONS.iter().find(|o| o.name == op).expect("catalog");
     let output = match op {
+        "today" => ("Date", json!({"t":"Date"})),
         "now_ms" | "fresh_seed" => ("Number", json!({"t":"Number"})),
         "list_files" => ("List<Text>", json!({"t":"List","of":{"t":"Text"}})),
         "fetch" => ("HttpResponse", json!({"t":"Record","name":"HttpResponse"})),
         _ => ("Text?", json!({"t":"Optional","of":{"t":"Text"}})),
     };
+    let language = if op == "today" { "language: velme/0.4\n\n" } else { "" };
     let p = program(&format!(
-        "goal G() -> {}:\n    effects {}\n    plan: \"Effect.\"\n",
+        "{language}goal G() -> {}:\n    effects {}\n    plan: \"Effect.\"\n",
         output.0, operation.capability
     ));
     let id = goal_id(&p, "G");
@@ -80,7 +82,15 @@ fn run(bytes: &[u8], like: &Module, handler: Arc<RecordingEffects>) -> crate::Ru
 #[test]
 fn backends_use_only_the_supplied_handler() {
     let wasm = effect_backend();
-    for op in ["now_ms", "fresh_seed", "read_text", "list_files", "fetch_text", "fetch"] {
+    for op in [
+        "now_ms",
+        "today",
+        "fresh_seed",
+        "read_text",
+        "list_files",
+        "fetch_text",
+        "fetch",
+    ] {
         let (p, ir) = leaf(op, "case:0");
         let _ = differential(&wasm, &p, goal_id(&p, "G"), &ir, &[]).expect(op);
     }
@@ -226,7 +236,16 @@ fn p4p_arch_finding_1_cache_hits_do_not_validate_again() {
 #[test]
 fn ac_sbx_16_import_capabilities_are_scanned_before_the_bytes_cache() {
     let sandbox = Sandbox::new(None).expect("sandbox");
-    for op in ["now_ms", "fresh_seed", "read_text", "list_files", "fetch_text", "fetch"] {
+    // P6d3 L2: today has the same capability gate as the other clock import.
+    for op in [
+        "now_ms",
+        "today",
+        "fresh_seed",
+        "read_text",
+        "list_files",
+        "fetch_text",
+        "fetch",
+    ] {
         let (_, ir) = leaf(op, "case:0");
         let mut module = emit(&ir).expect("emit");
         let mut denied = module.clone();
@@ -251,6 +270,38 @@ fn ac_sbx_16_import_capabilities_are_scanned_before_the_bytes_cache() {
     assert!(
         matches!(sandbox.load_bytes(&bytes, &module), Err(LoadError::Denied { import }) if import == "velme.effect_take")
     );
+}
+
+#[test]
+fn ac_sbx_36_today_requires_clock_before_wasm_compilation() {
+    let (_, ir) = leaf("today", "");
+    let mut module = emit(&ir).expect("emits");
+    let sandbox = Sandbox::new(None).expect("sandbox");
+    let counts = sandbox.cache_counts();
+    module.effects.clear();
+    let Err(denied) = sandbox.load(&module) else {
+        panic!("today without clock loaded");
+    };
+    assert!(matches!(&denied, LoadError::Denied { import } if import == "velme.effect_today"));
+    assert_eq!(
+        denied.diagnostic("G", velme_diagnostics::Span::new(0, 1)).code.as_str(),
+        "VL0801"
+    );
+    assert_eq!(sandbox.cache_counts(), counts);
+    module.effects.push("clock".into());
+    let loaded = sandbox.load(&module).expect("clock permits today");
+    let handler = Arc::new(RecordingEffects::default());
+    let (expected, spent) = interpreted_effects(&ir, &*handler);
+    assert!(matches!(expected, Ok(Value::Date(_))));
+    let outcome = loaded.run_with_effects(
+        &[],
+        Limits::SYSTEM,
+        &crate::sandbox_tests::unwatched(),
+        (Some(handler), Vec::new()),
+    );
+    assert_eq!(outcome.result, expected);
+    assert_eq!(outcome.spent, spent);
+    assert_eq!(outcome.imports[Import::EffectToday.index() as usize], 1);
 }
 
 #[derive(Debug)]
@@ -420,6 +471,9 @@ fn traced(
     } else {
         interpreted_within(&ir, &*handler, limits, &path).0
     };
+    if limits.fuel == 0 {
+        assert!(log.log().is_empty(), "{op}: handler reached without entry fuel");
+    }
     let result = result.map_err(|f| f.diagnostic(&target.name, target.span).code);
     let index = match policy {
         Policy::Full => 0,
@@ -432,7 +486,16 @@ fn traced(
 #[test]
 fn ac_sbx_17_read_and_fetch_events_are_identical_on_both_backends_for_every_operation() {
     for policy in [Policy::Full, Policy::Digest, Policy::None] {
-        for op in ["now_ms", "fresh_seed", "read_text", "list_files", "fetch_text", "fetch"] {
+        // P6d3 L2: today leaves the same empty event stream as now_ms under all policies.
+        for op in [
+            "now_ms",
+            "today",
+            "fresh_seed",
+            "read_text",
+            "list_files",
+            "fetch_text",
+            "fetch",
+        ] {
             // Selector 0 answers with a value, 4 with `nothing` for the operations that can.
             for selector in [0, 4] {
                 let interpreted = traced(false, op, selector, Limits::SYSTEM, policy);
@@ -440,7 +503,7 @@ fn ac_sbx_17_read_and_fetch_events_are_identical_on_both_backends_for_every_oper
                 assert_eq!(interpreted, compiled, "{op} case {selector} under {policy:?}");
                 // Clock and random have no events; every read and fetch has exactly one, at the leaf's path.
                 let events = &interpreted.1;
-                if matches!(op, "now_ms" | "fresh_seed") {
+                if matches!(op, "now_ms" | "today" | "fresh_seed") {
                     assert!(events.is_empty(), "{op}");
                 } else {
                     assert_eq!(events.len(), 1, "{op}");
@@ -503,14 +566,20 @@ fn ac_sbx_18_failures_mid_body_and_after_the_call_give_identical_events_on_both_
                 assert_eq!(interpreted.1.len(), 1, "{op} {limits:?}: the handler was called");
                 assert!(interpreted.1[0].get("failure").is_none());
             }
-            // Entry fuel too small for the call: the handler is never reached, so there is no event.
+        }
+        // P6d3 L2: entry fuel too small for the call, including today, leaves the handler untouched.
+        for op in ["read_text", "list_files", "fetch_text", "fetch", "today"] {
             let entry = Limits {
                 fuel: 0,
                 ..Limits::SYSTEM
             };
             let (interpreted, compiled) = (traced(false, op, 0, entry, policy), traced(true, op, 0, entry, policy));
             assert_eq!(interpreted, compiled);
-            assert!(interpreted.1.is_empty() && interpreted.0.is_err(), "{op}");
+            assert_eq!(
+                interpreted,
+                (Err(velme_diagnostics::Code::BudgetExceeded), vec![]),
+                "{op}"
+            );
         }
     }
 }

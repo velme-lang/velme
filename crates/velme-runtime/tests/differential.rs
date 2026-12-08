@@ -156,6 +156,50 @@ fn regression_text_csv_generator_seed_118_has_backend_parity() {
 }
 
 #[test]
+fn ac_sbx_38_generated_04_date_leaves_and_today_have_backend_parity() {
+    let mut called = BTreeSet::new();
+    let mut today = false;
+    for selector in 0..21 {
+        let mut bytes = b"Date".to_vec();
+        bytes.push(selector);
+        bytes.extend(entropy(u64::from(selector), 64));
+        let generated = generate(&mut Unstructured::new(&bytes));
+        assert!(generated.source.starts_with("language: velme/0.4\n"));
+        let leaf = generated.leaf();
+        for node in leaf.ir.goal().body.preorder() {
+            match node {
+                Node::Builtin { name, .. } => {
+                    called.insert(name.clone());
+                }
+                Node::Effect { op, .. } if op == "today" => today = true,
+                _ => {}
+            }
+        }
+        check(&WASM, &generated).unwrap_or_else(|e| panic!("Date selector {selector}: {e}"));
+    }
+    assert!(today);
+    for name in [
+        "date",
+        "parse_date",
+        "format_date",
+        "add_days",
+        "add_months",
+        "add_years",
+        "days_between",
+        "months_between",
+        "years_between",
+        "weekday",
+        "end_of_month",
+        "minimum",
+        "maximum",
+        "to_text",
+        "encode_json",
+    ] {
+        assert!(called.contains(name), "missing {name}");
+    }
+}
+
+#[test]
 fn d_234_terminal_scan_bound_and_legacy_split_memory_precedence() {
     let (program, goal, ir) = leaf(
         &[("s", "Text"), ("p", "Text")],

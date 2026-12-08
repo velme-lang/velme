@@ -587,8 +587,8 @@ fn ac_sec_01_only_the_whitelist_is_linked() {
     ));
     assert_eq!(
         Import::ALL.len(),
-        24,
-        "fifteen scalar, seven effect, and two internal metering imports"
+        25,
+        "fifteen scalar, eight effect, and two internal metering imports"
     );
 }
 
@@ -1120,9 +1120,9 @@ fn r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607() {
             }),
         ),
         (
-            "a reason outside 0..13",
+            "a reason outside 0..17",
             hostile(|f| {
-                claim(f, 14, 0);
+                claim(f, 18, 0);
                 f.op(I::Unreachable);
             }),
         ),
@@ -1312,7 +1312,7 @@ fn r_sbx_11_a_trap_the_module_does_not_explain_is_vl0607() {
 
 /// AC-SBX-11: the host sets `velme_depth_left` to `max_recursion_depth` before `velme_run`; a trap with reason 5, an
 /// `apply` that found no frame left and so left the global at 0, is the interpreter's `VL0610`, as reason 6 is; a
-/// reason 5 with frames left, or a reason outside 0..13, is `VL0607` (R-SBX-03, R-SBX-11).
+/// reason 5 with frames left, or a reason outside 0..17, is `VL0607` (R-SBX-03, R-SBX-11).
 #[test]
 fn ac_sbx_11_the_host_gives_the_depth_and_reads_reasons_5_and_6_as_vl0610() {
     let like = goal("x: Number -> Number", "", &input("x"));
@@ -1356,7 +1356,7 @@ fn ac_sbx_11_the_host_gives_the_depth_and_reads_reasons_5_and_6_as_vl0610() {
         .result
         .expect_err("too deep");
     assert_eq!(failure.code(), Code::NestingTooDeep);
-    for unknown in [-1, 14, i32::MAX] {
+    for unknown in [-1, 18, i32::MAX] {
         let bytes = hostile(|f| {
             claim(f, unknown, 0);
             f.op(I::Unreachable);
@@ -1366,6 +1366,38 @@ fn ac_sbx_11_the_host_gives_the_depth_and_reads_reasons_5_and_6_as_vl0610() {
             internal(),
             "{unknown}"
         );
+    }
+}
+
+#[test]
+fn ac_sbx_11_forged_date_traps_are_vl0607() {
+    // P6d3 M1: a Date reason requires well-formed operands that actually fail with an arithmetic error.
+    let like = goal("x: Number -> Number", "", &input("x"));
+    let limits = Limits {
+        fuel: 100,
+        memory: 1 << 16,
+    };
+    let cases: [(Reason, &[i64]); 5] = [
+        (Reason::InvalidDate, &[2000, 0, 2, 0, 29, 0]),
+        (Reason::InvalidAddDays, &[2_932_897, 0, 1, 0]),
+        (Reason::InvalidAddMonths, &[0, 0, 15, (1 << 62) | (1 << 32)]),
+        (Reason::InvalidAddYears, &[0, 0, 1, 0]),
+        (Reason::InvalidDate, &[]),
+    ];
+    for (reason, words) in cases {
+        let bytes = hostile(|f| {
+            if words.is_empty() {
+                top_frame(f, i32::MAX);
+            }
+            for (index, &word) in words.iter().enumerate() {
+                let offset = abi::FRAME_MARSHAL + u32::try_from(index * 8).expect("word offset fits");
+                f.ops([I::I32Const(0), I::I64Const(word), I::I64Store(mem(offset, 3))]);
+            }
+            claim(f, reason.code(), 0);
+            f.op(I::Unreachable);
+        });
+        let done = run_hostile(&bytes, &like, &[num(1)], limits);
+        assert_eq!((done.result, done.backstop), (internal(), None), "{reason:?} {words:?}");
     }
 }
 
@@ -1757,6 +1789,7 @@ fn the_fuel_backstop_covers_every_runtime_function() {
     let (add, cmp) = (Rt::NumAdd.instructions(), Rt::NumCmp.instructions());
     // The metering call adds two local gets and a call immediately before MapSort (D-222).
     let mut total = 3;
+    let mut date_total = 0;
     for rt in Rt::ALL {
         let body = rt.instructions();
         total += body;
@@ -1831,6 +1864,30 @@ fn the_fuel_backstop_covers_every_runtime_function() {
             | Rt::DivTen
             | Rt::RoundPlaces
             | Rt::ToFixed => {}
+            Rt::DateInteger
+            | Rt::DateNumber
+            | Rt::DateCivil
+            | Rt::DateDay
+            | Rt::DateMonthLength
+            | Rt::DateCheckedDay
+            | Rt::DateReadDigits
+            | Rt::DateReadIso
+            | Rt::DateWriteDigits
+            | Rt::DateWriteIso
+            | Rt::DateConstruct
+            | Rt::DateAddDays
+            | Rt::DateAddMonths
+            | Rt::DateAddYears
+            | Rt::DateMonthsBetween => {
+                // Track Date helper sizes with repetition for patterned parsing and ISO writes.
+                let calls = match rt {
+                    Rt::DateReadDigits => 4 * 3 * 4,
+                    Rt::DateWriteDigits => 10,
+                    _ => 4,
+                };
+                date_total += calls * body;
+                total -= body;
+            }
         }
     }
     // `decode`, `encode_json`, `split` and `to_number` run in each byte's unit what their worst texts make them: a
@@ -1847,8 +1904,10 @@ fn the_fuel_backstop_covers_every_runtime_function() {
     assert!(worst <= BYTE_INSTRUCTIONS, "{measured:?}");
     // Tight: the worst within 16 instructions a byte of the constant.
     assert!(worst + 16 > BYTE_INSTRUCTIONS, "{measured:?}");
-    // Every one of them together, once, is within one unit's instructions: what a node's own unit covers.
+    // The Date parity tests' per-run `check()` bounds actual emitted work, including a maximum-token format
+    // and fully escaped JSON. The separate subtotal here tracks the Date runtime helper bodies.
     assert!(total <= UNIT_INSTRUCTIONS, "{total}");
+    assert!(date_total <= UNIT_INSTRUCTIONS, "{date_total}");
     assert_eq!(UNIT_INSTRUCTIONS, TEXT_BLOCK_BYTES * BYTE_INSTRUCTIONS);
     assert_eq!(FUEL_FACTOR, 4 * UNIT_INSTRUCTIONS);
     assert_eq!(FUEL_ALLOWANCE, 4 * (MAX_LIST_SIZE * SUM_ITEM_INSTRUCTIONS + 1024));
@@ -2765,6 +2824,7 @@ fn encode_costs() -> Vec<(&'static str, u64)> {
     costs
 }
 
+mod dates;
 mod maps;
 
 mod text_csv;

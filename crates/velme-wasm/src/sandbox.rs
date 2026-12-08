@@ -655,11 +655,12 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<Host>> {
                     to_text(caller, lo, hi, ptr)
                 },
             ),
-            Import::EffectNowMs | Import::EffectFreshSeed => {
+            Import::EffectNowMs | Import::EffectToday | Import::EffectFreshSeed => {
                 linker.func_wrap(module, name, move |mut caller: Caller<'_, Host>| {
                     called(&mut caller, import);
-                    match effect(&mut caller, import, None)? {
-                        Value::Number(n) => Ok(bits(n)),
+                    match (import, effect(&mut caller, import, None)?) {
+                        (Import::EffectNowMs | Import::EffectFreshSeed, Value::Number(n)) => Ok(bits(n)),
+                        (Import::EffectToday, Value::Date(date)) => Ok(bits(i64::from(date.day_number()).into())),
                         _ => refused(),
                     }
                 })
@@ -1490,7 +1491,11 @@ fn classify(
             | Reason::FractionalIndex
             | Reason::IndexOutOfRange
             | Reason::FractionalBound
-            | Reason::InvalidPlaces => {
+            | Reason::InvalidPlaces
+            | Reason::InvalidDate
+            | Reason::InvalidAddDays
+            | Reason::InvalidAddMonths
+            | Reason::InvalidAddYears => {
                 let word = |index: usize| -> Option<u64> {
                     let top = u32::from_le_bytes(*memory.get(BASE_TOP as usize..)?.first_chunk::<4>()?) as usize;
                     let at = top.checked_add(FRAME_MARSHAL as usize)?.checked_add(index * 8)?;
@@ -1507,7 +1512,28 @@ fn classify(
                     ),
                     Reason::FractionalBound => "slice a list with a bound that is not a whole number".to_owned(),
                     Reason::InvalidPlaces => format!("round {} to {} places", number(0)?, number(2)?),
-                    _ => return None,
+                    date_reason => {
+                        // Only render a trapped arithmetic error. A successful or invalidly encoded call is corrupt.
+                        let (function, args) = match date_reason {
+                            Reason::InvalidDate => (
+                                Function::Date,
+                                vec![number(0)?.into(), number(2)?.into(), number(4)?.into()],
+                            ),
+                            Reason::InvalidAddDays | Reason::InvalidAddMonths | Reason::InvalidAddYears => {
+                                let function = match date_reason {
+                                    Reason::InvalidAddDays => Function::AddDays,
+                                    Reason::InvalidAddMonths => Function::AddMonths,
+                                    _ => Function::AddYears,
+                                };
+                                let date = velme_builtins::Date::from_day_number(number(0)?.to_i64()?)?;
+                                (function, vec![Value::Date(date), number(2)?.into()])
+                            }
+                            _ => return None,
+                        };
+                        let error = function.call(&args, u64::MAX, u64::MAX).err()?;
+                        return matches!(error, velme_builtins::Error::Arithmetic { .. })
+                            .then_some((Error::Builtin(error), None));
+                    }
                 };
                 Some((Error::Builtin(velme_builtins::Error::Arithmetic { op }), None))
             }

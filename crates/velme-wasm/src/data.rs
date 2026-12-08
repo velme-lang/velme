@@ -26,7 +26,7 @@ fn mismatch() -> EmitError {
 
 impl Data {
     /// Places `bytes` at the next 8-aligned address, which it returns.
-    fn place(&mut self, bytes: &[u8]) -> Result<u32, EmitError> {
+    pub(crate) fn place(&mut self, bytes: &[u8]) -> Result<u32, EmitError> {
         let at = self.bytes.len().next_multiple_of(8);
         self.bytes.resize(at, 0);
         self.bytes.extend_from_slice(bytes);
@@ -42,6 +42,10 @@ impl Data {
         Ok(match (ty, value) {
             (Ty::Number, Value::Number(x)) => {
                 let (lo, hi) = x.to_bits();
+                vec![Const::I64(lo.cast_signed()), Const::I64(hi.cast_signed())]
+            }
+            (Ty::Date, Value::Date(date)) => {
+                let (lo, hi) = velme_builtins::Number::from(i64::from(date.day_number())).to_bits();
                 vec![Const::I64(lo.cast_signed()), Const::I64(hi.cast_signed())]
             }
             (Ty::Boolean, Value::Boolean(b)) => vec![Const::I32(i32::from(*b))],

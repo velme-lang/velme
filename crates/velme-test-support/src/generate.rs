@@ -162,8 +162,18 @@ pub fn check(wasm: &Arc<Wasm>, generated: &Generated) -> Result<(), String> {
     Ok(())
 }
 
+/// A generated leaf goal from fuzz input or a saved corpus entry.
+pub fn generate_from_bytes(bytes: &[u8]) -> Generated {
+    generate(&mut Unstructured::new(bytes))
+}
+
 /// A leaf goal made from `u`'s bytes; fewer bytes make a smaller one, and none a literal of a scalar.
 pub fn generate(u: &mut Unstructured<'_>) -> Generated {
+    if u.peek_bytes(4) == Some(b"Date") {
+        u.bytes(4).expect("the prefix was present");
+        return generate_dates(u);
+    }
+
     let mut g = Generator {
         u,
         records: Vec::new(),
@@ -201,6 +211,118 @@ pub fn generate(u: &mut Unstructured<'_>) -> Generated {
         document: g.document(&output, body),
         inputs: cases,
         cuts,
+    }
+}
+
+/// Typed 0.4 leaves over Date inputs, literals, collections and effects.
+fn generate_dates(u: &mut Unstructured<'_>) -> Generated {
+    use serde_json::json;
+
+    let input = |name: &str| json!({"kind":"input","name":name});
+    let call = |name: &str, args: Vec<Json>| json!({"kind":"builtin","name":name,"args":args});
+    let text = |s: &str| json!({"kind":"literal","type":{"t":"Text"},"value":s});
+    let selector = u.arbitrary::<u8>().unwrap_or(0) % 21;
+    let patterns = ["%Y-%m-%d", "%d/%m/%Y", "%Y%-m%%%d", "%Y年%-m月%-d日"];
+    let pattern = *u.choose(&patterns).unwrap_or(&patterns[0]);
+    let a = input("a");
+    let b = input("b");
+    let n = input("n");
+    let s = input("s");
+    let days = json!({"kind":"list","of":{"t":"Date"},"items":[a,b]});
+    let (output, body) = match selector {
+        0 => ("Date", json!({"kind":"effect","op":"today","args":[]})),
+        1 => ("Date", call("date", vec![n, input("m"), input("d")])),
+        2 => ("Date?", call("parse_date", vec![s])),
+        3 => ("Date?", call("parse_date", vec![s, text(pattern)])),
+        4 => ("Text", call("format_date", vec![a, text(pattern)])),
+        5..=7 => (
+            "Date",
+            call(
+                ["add_days", "add_months", "add_years"][(selector - 5) as usize],
+                vec![a, n],
+            ),
+        ),
+        8..=10 => (
+            "Number",
+            call(
+                ["days_between", "months_between", "years_between"][(selector - 8) as usize],
+                vec![a, b],
+            ),
+        ),
+        11 => ("Number", call("weekday", vec![a])),
+        12 => ("Date", call("end_of_month", vec![a])),
+        13 => ("Date?", call("minimum", vec![days])),
+        14 => ("Date?", call("maximum", vec![days])),
+        15 => ("Text", call("to_text", vec![a])),
+        16 => ("Text", call("encode_json", vec![days])),
+        17 => ("Date?", json!({"kind":"decode","text":s,"as":{"t":"Date"}})),
+        18 => (
+            "List<Date>",
+            json!({"kind":"sort_by","list":days,"key":{"param":"x","body":{"kind":"local","name":"x"}},
+            "descending":u.arbitrary::<bool>().unwrap_or(false)}),
+        ),
+        19 => (
+            "Number",
+            json!({"kind":"field","of":a,"field":*u.choose(&["year","month","day"]).unwrap_or(&"year")}),
+        ),
+        _ => (
+            "Date",
+            json!({"kind":"literal","type":{"t":"Date"},"value":"2000-02-29"}),
+        ),
+    };
+    let (clock, effects) = if selector == 0 {
+        ("    effects clock\n", vec!["clock"])
+    } else {
+        ("", vec![])
+    };
+    let dates = [
+        "0001-01-01",
+        "1900-02-28",
+        "1969-12-31",
+        "1970-01-01",
+        "2000-02-29",
+        "2026-01-31",
+        "9999-12-31",
+    ];
+    let numbers = ["1", "-1", "0", "2.5", "2000", "1e27", "-1e27"];
+    let texts = [
+        "  2000-02-29  ",
+        "29/02/2000",
+        "200002%29",
+        "2000年2月29日",
+        "\"9999-12-31\"",
+        "1900-02-29",
+    ];
+    let choices = |values: &[&str], u: &mut Unstructured<'_>| u.choose(values).copied().unwrap_or(values[0]).to_owned();
+    let cases = (0..2)
+        .map(|_| {
+            vec![
+                json!(choices(&dates, u)).to_string(),
+                json!(choices(&dates, u)).to_string(),
+                choices(&numbers, u),
+                "2".into(),
+                "29".into(),
+                json!(choices(&texts, u)).to_string(),
+            ]
+        })
+        .collect();
+    let output_type = match output {
+        "Date?" => json!({"t":"Optional","of":{"t":"Date"}}),
+        "List<Date>" => json!({"t":"List","of":{"t":"Date"}}),
+        name => json!({"t":name}),
+    };
+    let document = json!({"ir_version":IR_VERSION,"builtins_version":BUILTINS_VERSION,"goal":GOAL,
+        "effects":effects,"types":{},"domains":{},"inputs":[["a",{"t":"Date"}],["b",{"t":"Date"}],
+        ["n",{"t":"Number"}],["m",{"t":"Number"}],["d",{"t":"Number"}],["s",{"t":"Text"}]],
+        "output":output_type,"body":body});
+    let source = format!(
+        "language: velme/0.4\n\ngoal {GOAL}(a: Date, b: Date, n: Number, m: Number, d: Number, s: Text) -> {output}:\n{clock}    plan: \"Dates.\"\n"
+    );
+    Generated {
+        source,
+        document: document.to_string(),
+        inputs: cases,
+        cuts: (3, 5),
     }
 }
 

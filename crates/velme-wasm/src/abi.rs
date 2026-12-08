@@ -74,11 +74,19 @@ pub enum Reason {
     FractionalBound,
     /// `VL0602`: invalid places for `round` or `to_fixed`; marshals both Numbers.
     InvalidPlaces,
+    /// `VL0602`: invalid `date` arguments; marshals year, month and day.
+    InvalidDate,
+    /// `VL0602`: invalid `add_days` shift; marshals the day number and shift.
+    InvalidAddDays,
+    /// `VL0602`: invalid `add_months` shift; marshals the day number and shift.
+    InvalidAddMonths,
+    /// `VL0602`: invalid `add_years` shift; marshals the day number and shift.
+    InvalidAddYears,
 }
 
 impl Reason {
     /// Every reason, in code order.
-    pub const ALL: [Reason; 14] = [
+    pub const ALL: [Reason; 18] = [
         Reason::None,
         Reason::OutOfFuel,
         Reason::OutOfMemory,
@@ -93,6 +101,10 @@ impl Reason {
         Reason::IndexOutOfRange,
         Reason::FractionalBound,
         Reason::InvalidPlaces,
+        Reason::InvalidDate,
+        Reason::InvalidAddDays,
+        Reason::InvalidAddMonths,
+        Reason::InvalidAddYears,
     ];
 
     /// The value of `velme_reason`.
@@ -112,6 +124,10 @@ impl Reason {
             Reason::IndexOutOfRange => 11,
             Reason::FractionalBound => 12,
             Reason::InvalidPlaces => 13,
+            Reason::InvalidDate => 14,
+            Reason::InvalidAddDays => 15,
+            Reason::InvalidAddMonths => 16,
+            Reason::InvalidAddYears => 17,
         }
     }
 
@@ -158,6 +174,8 @@ pub enum Import {
     RangeLen,
     /// The frozen clock: `() -> n`.
     EffectNowMs,
+    /// The frozen clock as a Date (R-BLT-38).
+    EffectToday,
     /// A derived seed: `() -> n`.
     EffectFreshSeed,
     /// Stage an optional Text: `(slot: i32) -> i32`.
@@ -182,7 +200,7 @@ const NNN: [V; 6] = [V::I64; 6];
 
 impl Import {
     /// Every import in emitter index order. Unused effect imports are removed when the module is encoded.
-    pub const ALL: [Import; 24] = [
+    pub const ALL: [Import; 25] = [
         Import::NumAdd,
         Import::NumSub,
         Import::NumMul,
@@ -199,6 +217,7 @@ impl Import {
         Import::ToText,
         Import::RangeLen,
         Import::EffectNowMs,
+        Import::EffectToday,
         Import::EffectFreshSeed,
         Import::EffectReadText,
         Import::EffectListFiles,
@@ -227,6 +246,7 @@ impl Import {
             Import::Random => "random",
             Import::ToText => "to_text",
             Import::RangeLen => "range_len",
+            Import::EffectToday => "effect_today",
             Import::EffectNowMs => "effect_now_ms",
             Import::EffectFreshSeed => "effect_fresh_seed",
             Import::EffectReadText => "effect_read_text",
@@ -266,7 +286,7 @@ impl Import {
             Import::Clamp => (&NNN, &N),
             Import::ToText => (&[V::I64, V::I64, V::I32], &[V::I32]),
             Import::RangeLen => (&N, &[V::I32]),
-            Import::EffectNowMs | Import::EffectFreshSeed => (&[], &N),
+            Import::EffectNowMs | Import::EffectToday | Import::EffectFreshSeed => (&[], &N),
             Import::EffectReadText | Import::EffectListFiles | Import::EffectFetchText | Import::EffectFetch => {
                 (&[V::I32], &[V::I32])
             }

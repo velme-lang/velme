@@ -21,6 +21,7 @@ use crate::runtime::{self, COPY, Rt};
 use crate::ty::{Signature, Ty, Types, Typing, join};
 use crate::{Literals, codec};
 
+mod dates;
 mod json;
 mod maps;
 mod text;
@@ -236,7 +237,7 @@ impl<'ir> Emitter<'ir> {
     /// scratch cell, which holds the flat value as it is: a record's pointer, an optional's tag and then its `T`.
     fn load(&mut self, ty: &Ty, base: u32, offset: u32, inline: bool) -> Result<(), EmitError> {
         match ty {
-            Ty::Number => {
+            Ty::Number | Ty::Date => {
                 self.f.ops([I::LocalGet(base), I::I64Load(mem(offset, 3))]);
                 self.f.ops([I::LocalGet(base), I::I64Load(mem(offset + 8, 3))]);
             }
@@ -279,7 +280,7 @@ impl<'ir> Emitter<'ir> {
     /// (`runtime/30` §7.1, R-SBX-19); a record is pointed at where it is.
     fn store(&mut self, ty: &Ty, base: u32, offset: u32, vals: &[u32], inline: bool) -> Result<(), EmitError> {
         match (ty, vals) {
-            (Ty::Number, &[lo, hi]) => {
+            (Ty::Number | Ty::Date, &[lo, hi]) => {
                 self.f
                     .ops([I::LocalGet(base), I::LocalGet(lo), I::I64Store(mem(offset, 3))]);
                 self.f
@@ -433,7 +434,7 @@ impl<'ir> Emitter<'ir> {
     fn equal(&mut self, ty: &Ty, a: &[u32], b: &[u32]) -> Result<(), EmitError> {
         match (ty, a, b) {
             // One canonical form per value (D-113), so equal numbers are equal bits.
-            (Ty::Number, &[a_lo, a_hi], &[b_lo, b_hi]) => {
+            (Ty::Number | Ty::Date, &[a_lo, a_hi], &[b_lo, b_hi]) => {
                 self.f.ops([I::LocalGet(a_lo), I::LocalGet(b_lo), I::I64Eq]);
                 self.f.ops([I::LocalGet(a_hi), I::LocalGet(b_hi), I::I64Eq, I::I32And]);
             }
@@ -606,7 +607,7 @@ impl<'ir> Emitter<'ir> {
         }
         self.import(import);
         let ty = self.typing.of(node)?.clone();
-        if ty == Ty::Number {
+        if matches!(ty, Ty::Number | Ty::Date) {
             return Ok(());
         }
         let size = self.f.local(V::I32);
@@ -759,6 +760,9 @@ impl<'ir> Emitter<'ir> {
 
     /// `Node::FieldGet`.
     fn field(&mut self, of: &'ir Node, field: &str) -> Result<(), EmitError> {
+        if self.ty(of)? == Ty::Date {
+            return self.date_field(of, field);
+        }
         if let Ty::Entry(key, value) = self.ty(of)? {
             let (ty, offset) = match field {
                 "key" => (*key, 8),
@@ -1442,6 +1446,7 @@ impl<'ir> Emitter<'ir> {
             Function::Random => self.import(Import::Random),
             Function::Concat => self.call(Rt::Concat),
             // The marshalling bytes of the top frame, the base frame's outside any collection node (R-SBX-19).
+            Function::ToText if first == Some(Ty::Date) => self.date_builtin(function, args)?,
             Function::ToText => {
                 self.f.ops([I::I32Const(0), I::I32Load(mem(BASE_TOP, 2))]);
                 self.f.ops([int(FRAME_MARSHAL), I::I32Add]);
@@ -1462,7 +1467,7 @@ impl<'ir> Emitter<'ir> {
             | Function::MonthsBetween
             | Function::YearsBetween
             | Function::Weekday
-            | Function::EndOfMonth => return Err(EmitError::Declined("Date values")),
+            | Function::EndOfMonth => self.date_builtin(function, args)?,
             Function::EncodeJson => self.encode_json(&first.ok_or_else(internal)?)?,
             Function::Get | Function::Keys | Function::Values | Function::Entries => {
                 return Err(internal());

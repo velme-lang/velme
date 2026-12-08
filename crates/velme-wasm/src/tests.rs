@@ -253,6 +253,11 @@ fn ac_ir_06_the_validate_corpus_emits_without_panic() {
         .flat_map(|dir| std::fs::read_dir(repo(dir)).expect("a corpus"))
     {
         let bytes = std::fs::read(path.expect("an entry").path()).expect("a corpus file");
+        if bytes.starts_with(b"Date") {
+            let generated = velme_test_support::generate::generate_from_bytes(&bytes).leaf();
+            emit(&generated.ir).expect("generated Date IR emits WASM");
+            emitted += 1;
+        }
         let text = String::from_utf8_lossy(&bytes);
         for ir in differential::validated(&program, &composite.calls, &text) {
             let module = emit(&ir);
@@ -839,17 +844,14 @@ pub(super) fn nothing_goal(output: &str, output_ir: &str, body: &str) -> ValidIr
 }
 
 #[test]
-fn date_ir_declines_the_wasm_backend() {
+fn date_literal_emits_a_wasm_module() {
     let source = "language: velme/0.4\n\ngoal G() -> Date:\n    plan: \"Return a day.\"\n";
     let document = format!(
         r#"{{"ir_version":"{IR_VERSION}","builtins_version":"{BUILTINS_VERSION}","goal":"G",
             "effects":[],"types":{{}},"domains":{{}},"inputs":[],"output":{{"t":"Date"}},
             "body":{{"kind":"literal","type":{{"t":"Date"}},"value":"2026-03-20"}}}}"#
     );
-    assert_eq!(
-        emit(&valid_ir(&program(source), &document)),
-        Err(EmitError::Declined("Date values"))
-    );
+    assert!(emit(&valid_ir(&program(source), &document)).is_ok());
 }
 
 #[test]
@@ -1042,11 +1044,11 @@ fn reasons_and_imports_keep_their_numbers() {
     // 5 is an `apply` past `max_recursion_depth` and 6 a full scratch stack (D-184); 7 `split` by an empty separator
     // and 8 a list past `max_list_size` (D-198).
     let codes: Vec<i32> = Reason::ALL.iter().map(|reason| reason.code()).collect();
-    assert_eq!(codes, (0..=13).collect::<Vec<_>>());
+    assert_eq!(codes, (0..=17).collect::<Vec<_>>());
     for reason in Reason::ALL {
         assert_eq!(Reason::from_code(reason.code()), Some(reason));
     }
-    for unknown in [-1, 14, i32::MAX] {
+    for unknown in [-1, 18, i32::MAX] {
         assert_eq!(Reason::from_code(unknown), None);
     }
     for (index, import) in Import::ALL.into_iter().enumerate() {

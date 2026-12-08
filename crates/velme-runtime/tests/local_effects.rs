@@ -2586,6 +2586,8 @@ fn ac_blt_55_today_is_the_clock_reading_gated_by_clock_and_language() {
 }
 
 fn today_shares_the_clock_reading_live_and_in_replay(fixture_name: &str) {
+    use velme_runtime::{Backend, Wasm};
+
     let (dir, _) = fixture(fixture_name);
     std::fs::create_dir_all(dir.join("data")).expect("data");
     std::fs::write(dir.join("data/clock.txt"), "read").expect("file");
@@ -2628,20 +2630,25 @@ goal Clock() -> ClockRead:
     assert_eq!(original.record_events.len(), 1);
     assert_eq!(original.record_events[0].ordinal, 1);
     assert!(!record.to_string().contains("\"today\""));
-    let (replay, checked) = replayed(&dir, &p, &record, "Clock", vec![], velme_runtime::Backend::Interp);
+    let (replay, checked) = replayed(&dir, &p, &record, "Clock", vec![], Backend::Interp);
     checked.expect("record consumed");
     assert_eq!(replay.result().expect("replayed"), result);
 
-    let out_of_range =
-        Options::default().with_effects(Arc::new(Grants::new(config(toml), dir.clone())), 7, 253_402_300_800_000);
-    let stopped = run(&dir, &p, "Clock", vec![], out_of_range);
-    assert_eq!(
-        stopped
-            .result()
-            .expect_err("clock outside Date range")
-            .iter()
-            .map(|d| d.code)
-            .collect::<Vec<_>>(),
-        [Code::EffectFailed]
-    );
+    // P6d3 L2: the same out-of-range clock reading fails before any read event, live and on replay.
+    let reading = 253_402_300_800_000_u64;
+    for backend in [Backend::Interp, Backend::Wasm(Arc::new(Wasm::new(None)))] {
+        let options = Options {
+            backend: backend.clone(),
+            ..Options::default()
+        }
+        .with_effects(Arc::new(Grants::new(config(toml), dir.clone())), 7, reading);
+        let (stopped, record) = recorded(&dir, &p, "Clock", vec![], kept(options), toml);
+        let failure = stopped.result().expect_err("clock outside Date range");
+        assert_eq!(failure.iter().map(|d| d.code).collect::<Vec<_>>(), [Code::EffectFailed]);
+        assert_eq!(record["now_ms"], reading);
+        assert!(stopped.record_events.is_empty());
+        let (replay, checked) = replayed(&dir, &p, &record, "Clock", vec![], backend);
+        checked.expect("failed run replayed");
+        assert_eq!(replay.result().expect_err("replayed clock outside Date range"), failure);
+    }
 }
