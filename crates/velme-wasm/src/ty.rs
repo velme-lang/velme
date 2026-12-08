@@ -16,6 +16,7 @@ use crate::code::V;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Ty {
     Number,
+    Date,
     Boolean,
     /// The type of a bare `nothing`; it takes no slot, and the only type that holds it is a list.
     Nothing,
@@ -132,7 +133,7 @@ impl Types {
             Type::Map { key, value } => Ty::Map(Box::new(self.resolve(key)?), Box::new(self.resolve(value)?)),
             Type::Entry { key, value } => Ty::Entry(Box::new(self.resolve(key)?), Box::new(self.resolve(value)?)),
             Type::Number {} => Ty::Number,
-            Type::Date {} => return Err(EmitError::Declined("Date values")),
+            Type::Date {} => Ty::Date,
             Type::Text {} => Ty::Text,
             Type::Boolean {} => Ty::Boolean,
             Type::Nothing {} => Ty::Nothing,
@@ -176,7 +177,7 @@ impl Types {
     /// boxed (§3).
     pub(crate) fn flat(&self, ty: &Ty) -> Vec<V> {
         match ty {
-            Ty::Number => vec![V::I64, V::I64],
+            Ty::Number | Ty::Date => vec![V::I64, V::I64],
             Ty::Boolean | Ty::Record(_) | Ty::Map(..) | Ty::Entry(..) => vec![V::I32],
             Ty::Nothing => Vec::new(),
             Ty::Text | Ty::List(_) => vec![V::I32, V::I32],
@@ -191,7 +192,7 @@ impl Types {
     /// The logical size of any value of `ty` (`runtime/30` §7.1), if it is the same for all of them.
     pub(crate) fn fixed_bytes(&self, ty: &Ty) -> Option<u64> {
         match ty {
-            Ty::Number => Some(NUMBER_BYTES),
+            Ty::Number | Ty::Date => Some(NUMBER_BYTES),
             Ty::Boolean => Some(BOOLEAN_BYTES),
             Ty::Nothing => Some(0),
             Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Optional(_) => None,
@@ -226,7 +227,7 @@ pub(crate) struct Signature {
 /// more than the 8 bytes it is charged (`runtime/30` §7.1, D-119).
 fn scalar_slot(ty: &Ty) -> u32 {
     match ty {
-        Ty::Number => 16,
+        Ty::Number | Ty::Date => 16,
         Ty::Boolean | Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Optional(_) => 8,
         Ty::Nothing | Ty::Record(_) | Ty::Entry(..) => 0,
     }
@@ -350,6 +351,7 @@ impl<'a> Typer<'a> {
                 Ty::List(Box::new(self.types.resolve(of)?))
             }
             Node::FieldGet { of, field } => match self.node(of)? {
+                Ty::Date => Ty::Number,
                 Ty::Entry(key, _) if field == "key" => *key,
                 Ty::Entry(_, value) if field == "value" => *value,
                 Ty::Record(index) => {
@@ -472,9 +474,6 @@ impl<'a> Typer<'a> {
                 function.map(|(_, _, output)| output.clone()).ok_or_else(untyped)?
             }
             Node::Effect { op, args } => {
-                if op == velme_builtins::TODAY {
-                    return Err(EmitError::Declined("Date values"));
-                }
                 for arg in args {
                     self.node(arg)?;
                 }
@@ -483,6 +482,7 @@ impl<'a> Typer<'a> {
                     .find(|import| import.operation().is_some_and(|operation| operation.name == op))
                     .ok_or_else(untyped)?;
                 match import {
+                    crate::abi::Import::EffectToday => Ty::Date,
                     crate::abi::Import::EffectNowMs | crate::abi::Import::EffectFreshSeed => Ty::Number,
                     crate::abi::Import::EffectReadText | crate::abi::Import::EffectFetchText => Ty::Text.optional(),
                     crate::abi::Import::EffectListFiles => Ty::List(Box::new(Ty::Text)),
@@ -550,18 +550,16 @@ impl<'a> Typer<'a> {
         }
         let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(untyped)?;
         Ok(match function {
-            Function::Date
-            | Function::ParseDate
-            | Function::FormatDate
-            | Function::AddDays
-            | Function::AddMonths
-            | Function::AddYears
-            | Function::DaysBetween
+            Function::Date | Function::AddDays | Function::AddMonths | Function::AddYears | Function::EndOfMonth => {
+                Ty::Date
+            }
+            Function::ParseDate => Ty::Date.optional(),
+            Function::FormatDate => Ty::Text,
+            Function::DaysBetween
             | Function::MonthsBetween
             | Function::YearsBetween
             | Function::Weekday
-            | Function::EndOfMonth => return Err(EmitError::Declined("Date values")),
-            Function::Length
+            | Function::Length
             | Function::Sum
             | Function::Abs
             | Function::Floor
@@ -571,7 +569,21 @@ impl<'a> Typer<'a> {
             | Function::Pow
             | Function::Random => Ty::Number,
             Function::IsEmpty | Function::Contains | Function::StartsWith | Function::EndsWith => Ty::Boolean,
-            Function::Maximum | Function::Minimum => Ty::Number.optional(),
+            Function::Maximum | Function::Minimum => {
+                let Ty::List(item) = self
+                    .of
+                    .get(&(args.first().ok_or_else(untyped)? as *const Node))
+                    .ok_or_else(untyped)?
+                else {
+                    return Err(untyped());
+                };
+                // The empty, untyped list resolves to the Number overload (D-244).
+                if **item == Ty::Date {
+                    Ty::Date.optional()
+                } else {
+                    Ty::Number.optional()
+                }
+            }
             Function::Concat
             | Function::ToText
             | Function::EncodeJson

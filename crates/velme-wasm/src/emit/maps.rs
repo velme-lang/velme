@@ -25,7 +25,7 @@ impl<'ir> Emitter<'ir> {
             self.f.ops([I::LocalGet(len), I::I64ExtendI32U]);
             self.call(Rt::Blocks);
             self.f.op(I::I64Add);
-        } else if *key != Ty::Number {
+        } else if !matches!(key, Ty::Number | Ty::Date) {
             return Err(internal());
         }
         Ok(())

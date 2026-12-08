@@ -26,6 +26,7 @@ use crate::EmitError;
 use crate::abi::{BASE_TOP, FRAME_MARSHAL, Import, LIST_ITEMS, Reason};
 use crate::code::{G_HEAP, G_MEMORY, V, mem};
 use crate::data::Const;
+use crate::runtime::dates::{INVALID_DAY, ISO_BYTES};
 use crate::runtime::json::{COMPARE, FALSE, HASH, NULL, TRUE, WRITE, fnv1a};
 use crate::runtime::{COPY, Rt};
 use crate::ty::Ty;
@@ -225,6 +226,15 @@ impl<'ir> Emitter<'ir> {
     }
 
     /// Returns "not a value of the type" from a `Check` routine.
+    /// The first pass has already established that the string decodes to at most ten bytes.
+    fn read_json_date(&mut self, p: u32, end: u32, at: u32) {
+        self.f.get(&[p, end, at]);
+        self.f.op(I::I32Const(WRITE));
+        self.call(Rt::JsonString);
+        self.f.ops([I::Drop, I::Drop, I::Drop, I::LocalSet(p), I::LocalGet(at)]);
+        self.call(Rt::DateReadIso);
+    }
+
     fn not_a_value(&mut self) {
         self.f.ops([I::LocalGet(0), I::I32Const(0), I::I64Const(0), I::Return]);
     }
@@ -249,6 +259,31 @@ impl<'ir> Emitter<'ir> {
                 self.not_a_value();
                 self.f.op(I::End);
                 self.f.ops([I::LocalGet(p), I::I32Const(1), size(NUMBER_BYTES)]);
+            }
+            Ty::Date => {
+                let [next, len, at] = [(); 3].map(|()| self.f.local(V::I32));
+                self.f
+                    .ops([I::LocalGet(p), I::LocalGet(end), I::I32Const(0), I::I32Const(WRITE)]);
+                self.call(Rt::JsonString);
+                self.f
+                    .ops([I::Drop, I::LocalSet(ok), I::LocalSet(len), I::LocalSet(next)]);
+                self.f.ops([I::LocalGet(ok), I::I32Eqz, I::If(Empty)]);
+                self.not_a_value();
+                self.f.op(I::End);
+                // As in the interpreter, a well-formed JSON string pays for the value even if it isn't a Date.
+                self.call(Rt::Tick);
+                self.f
+                    .ops([I::LocalGet(len), I::I32Const(ISO_BYTES), I::I32Ne, I::If(Empty)]);
+                self.not_a_value();
+                self.f.op(I::End);
+                self.marshal();
+                self.f.op(I::LocalSet(at));
+                self.read_json_date(p, end, at);
+                self.f.ops([I::I32Const(INVALID_DAY), I::I32Eq, I::If(Empty)]);
+                self.not_a_value();
+                self.f
+                    .ops([I::End, I::LocalGet(next), I::I32Const(1), size(NUMBER_BYTES)]);
+                self.f.release(&[next, len, at]);
             }
             Ty::Text => {
                 let len = self.f.local(V::I32);
@@ -658,6 +693,16 @@ impl<'ir> Emitter<'ir> {
                     .ops([I::LocalGet(p), I::LocalGet(items), I::LocalGet(lo), I::LocalGet(hi)]);
                 self.f.release(&[lo, hi]);
             }
+            Ty::Date => {
+                let at = self.f.local(V::I32);
+                self.marshal();
+                self.f.op(I::LocalSet(at));
+                self.read_json_date(p, end, at);
+                self.f
+                    .ops([I::LocalSet(at), I::LocalGet(p), I::LocalGet(items), I::LocalGet(at)]);
+                self.call(Rt::DateNumber);
+                self.f.release(&[at]);
+            }
             Ty::Text => {
                 // Written where the heap is, then taken: the string's bytes once read.
                 let (len, at) = (self.f.local(V::I32), self.f.local(V::I32));
@@ -942,7 +987,7 @@ impl<'ir> Emitter<'ir> {
 
     /// Pushes the address of the top frame's marshalling bytes, the base frame's outside any collection node, where
     /// `velme.to_text` writes (R-SBX-11, R-SBX-19).
-    fn marshal(&mut self) {
+    pub(super) fn marshal(&mut self) {
         self.f.ops([
             I::I32Const(0),
             I::I32Load(mem(BASE_TOP, 2)),
@@ -987,6 +1032,7 @@ impl<'ir> Emitter<'ir> {
                 self.import(Import::ToText);
                 self.f.ops([I::I64ExtendI32U, I::I64Const(1)]);
             }
+            (Ty::Date, _) => self.f.ops([I::I64Const(i64::from(ISO_BYTES) + 2), I::I64Const(1)]),
             (Ty::Text, &[ptr, len]) => {
                 self.f.ops([I::LocalGet(ptr), I::LocalGet(len), I::I32Const(0)]);
                 self.call(Rt::Escape);
@@ -1120,6 +1166,16 @@ impl<'ir> Emitter<'ir> {
                 self.f
                     .ops([I::LocalGet(out), I::LocalGet(len), I::I32Add, I::LocalSet(out)]);
                 self.f.release(&[from, len]);
+            }
+            (Ty::Date, &[lo, hi]) => {
+                self.put(out, b"\"");
+                self.f.get(&[lo, hi]);
+                self.call(Rt::DateInteger);
+                self.f.op(I::LocalGet(out));
+                self.call(Rt::DateWriteIso);
+                self.f
+                    .ops([I::LocalGet(out), I::I32Const(ISO_BYTES), I::I32Add, I::LocalSet(out)]);
+                self.put(out, b"\"");
             }
             (Ty::Text, &[ptr, len]) => {
                 self.put(out, b"\"");

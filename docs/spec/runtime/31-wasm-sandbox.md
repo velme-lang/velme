@@ -159,9 +159,13 @@ R-BLT-27–30) uses reasons 9, replace an empty text; 10, a non-whole list index
 non-whole slice bound; and 13, invalid places for `round` or `to_fixed`. Reason 11 writes the index's two `i64`
 Number words followed by the list length as an `i64`; reason 13 writes the input Number's two words followed by
 the places Number's two words. They use the same marshalling bytes as reason 8, so the host renders the
-interpreter's exact message. The other new reasons name no operands. Each Text/CSV
-builtin is a hand-written function of the runtime module charging the interpreter's fuel at the same points (R-RUN-04's
+interpreter's exact message. The other Text/CSV reasons name no operands. Each Text/CSV builtin is a hand-written
+function of the runtime module charging the interpreter's fuel at the same points (R-RUN-04's
 Text/CSV order), and `replace`, Text `contains` and `split` share one linear-time text search within the fuel product.
+Reasons 14–17 report Date arithmetic errors (`VL0602`) for `date`, `add_days`, `add_months` and `add_years`,
+respectively. The emitted code checks the operands and result and traps with the Number operands in the same
+marshalling bytes. Reason 14 writes the year, month and day. Reasons 15–17 write the day number and shift.
+The host uses them to render the interpreter's exact message.
 One
 paid fuel unit covers at most a
 constant number of emitted instructions, whatever the program's types (§6, D-115, D-119).
@@ -221,9 +225,9 @@ function's return increments the global. Stack use is bounded as §6's WASM stac
 
 ## 5. Host imports (whitelist)
 
-The whitelist is this table and nothing else: 24 imports (D-112, D-184, D-222, D-234). `n` is a `Number` passed as two `i64`, `lo`
+The whitelist is this table and nothing else: 25 imports (D-112, D-184, D-222, D-234, D-240, D-249). `n` is a `Number` passed as two `i64`, `lo`
 then `hi` (§3). Every import since 0.1 is pure and deterministic, and is charged as the IR node or builtin that uses it. `map_work` and `scan_work` are internal engine metering, not language builtins.
-The seven `effect_*` imports of 0.3 call the run's effect handler (§5.1).
+The seven `effect_*` imports of 0.3 and `effect_today` of 0.4 call the run's effect handler (§5.1).
 
 | Import | Signature | Since | Notes |
 |---|---|---|---|
@@ -262,7 +266,7 @@ use (D-204). The entry point that takes raw module bytes is private to
 `velme-wasm` and tested inside it; no public API runs bytes the emitter did not produce. `map_work` trusts the emitter's weight sum and `scan_work` its input byte bound within checked scalar bounds; neither is an execution API for arbitrary external WASM (D-222, D-234). Only IR using `split` or `split_csv` emits a `scan_work` import.
 **R-SBX-10** No WASI is linked: no filesystem, network, environment, clock or process (INV-4).
 
-### 5.1 Effect imports (0.3, D-184)
+### 5.1 Effect imports (D-184, D-240, D-249)
 
 An effect operation (`compiler/21` `effect` node) is a call of its import. A Text argument crosses as the `i32` address
 of its `(ptr, len)` slot in the top scratch frame's marshalling bytes, checked like `to_text`'s pointer
@@ -355,11 +359,11 @@ deadline) → `VL0603`; (3) Wasmtime out of fuel → the backstop `VL0601`; (4) 
 `VL0601`, 2 → `VL0604`, 3 → `VL0607`, 4 (`ResourceLimiter` denial) → the backstop `VL0604`, 5 or 6 → `VL0610` (§6,
 R-SBX-19), 7 → `VL0602` and 8 → `VL0606`, each with the interpreter's message. Reason 8 writes the capped count
 `max_list_size` + 1 and a following `i64` flag of 1 for `split`/`split_csv`, rendered as "more than N items", with
-N = `max_list_size`; other producers write their exact count and flag 0 (D-198, D-233). Reasons 9–13 give the
+N = `max_list_size`; other producers write their exact count and flag 0 (D-198, D-233). Reasons 9–17 give the
 `VL0602` messages and operands in R-SBX-05; (5) anything else — a
 stack overflow, an out-of-bounds access, `unreachable` with reason 0 → `VL0607 InternalError` (and is a bug).
 The host also reports `VL0607` for: a `left` global above the limit it set, `velme_depth_left` below 0 among them; a
-normal return after a positive map-work or scan allowance (D-222, D-234); a reason outside 0..13; a non-zero reason, or `velme_depth_left` other than `max_recursion_depth`, after a normal return;
+normal return after a positive map-work or scan allowance (D-222, D-234); a reason outside 0..17; a non-zero reason, or `velme_depth_left` other than `max_recursion_depth`, after a normal return;
 reason 1 or 2 with its global not 0, reason 5 with `velme_depth_left` not 0, or reason 8 with a count not above
 `max_list_size`, a flag outside 0..1, or flag 1 with a count other than `max_list_size` + 1; a visiting index, or a list length, above `max_list_size`;
 in the frame walk of R-SBX-19, a link outside the scratch region or not below its frame (D-184).
@@ -462,7 +466,7 @@ then, effects reach the host only through the effect imports of §5.1, a Velme-s
 | AC-SBX-08 | With the injected clock past `max_wall_clock`, a run on WASM ends with `VL0603`, flagged non-reproducible (D-115). |
 | AC-SBX-09 | A garbage `.cwasm` file planted under the project's `.velme/` is never read: the goal compiles from IR and runs normally, and the loader refuses any path outside the configured cache directory (D-48, D-116). |
 | AC-SBX-10 | A local recursion 256 frames deep succeeds and one 257 frames deep fails with `VL0610` and the interpreter's wording, with identical fuel and memory on `interp` and `wasm`; so do mutual recursion and fuel running out mid-recursion (`VL0601`) (§4, D-184). |
-| AC-SBX-11 | A module exports `velme_depth_left`, which the host sets to `max_recursion_depth` before `velme_run`; a trap with `velme_reason` 5 or 6 is `VL0610`, 7 is `VL0602` and 8 is `VL0606` with the interpreter's messages, and a reason outside 0..8, or 8 with a count not above `max_list_size`, is `VL0607` (R-SBX-03, R-SBX-11, D-198). |
+| AC-SBX-11 | A module exports `velme_depth_left`, which the host sets to `max_recursion_depth` before `velme_run`; a trap with `velme_reason` 5 or 6 is `VL0610`, 7 is `VL0602` and 8 is `VL0606` with the interpreter's messages, and a reason outside 0..17, or 8 with a count not above `max_list_size`, is `VL0607` (R-SBX-03, R-SBX-11, D-198, D-249). |
 | AC-SBX-12 | A deep bill-of-materials recursion through comprehensions over long lists fails with `VL0610` "nested too deeply" at the same scratch-stack push on both backends, with identical fuel and memory, and every 0.2 golden program's fuel and memory figures are unchanged (R-SBX-19, D-182). |
 | AC-SBX-13 | When a collection node's scratch-stack push and another limit fall on the same node, both backends report the first in order: the entry fuel (`VL0601`), then the push (`VL0610`), then the element, size and memory failures (`VL0602`, `VL0606`, `VL0604`) (R-SBX-19, D-88, D-182). |
 | AC-SBX-14 | A failure inside a local function applied in a nested `map` names the same items ("at item …", the innermost 8 and an "and N more" note past them, D-196) on both backends, read through the frame walk; a frame link outside the region or not below its frame, and a `to_text` pointer off the frame chain, are `VL0607` (R-SBX-11, R-SBX-19). |

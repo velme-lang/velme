@@ -14,6 +14,7 @@ use crate::abi::{
 };
 use crate::code::{Assembly, Func, G_FUEL, G_HEAP, G_MEMORY, G_REASON, PAGE_BYTES, V, mem};
 
+pub(crate) mod dates;
 pub(crate) mod json;
 mod maps;
 mod text;
@@ -145,10 +146,25 @@ pub(crate) enum Rt {
     RoundPlaces,
     /// Round half up and pad the plain decimal rendering, metering before writing.
     ToFixed,
+    DateInteger,
+    DateNumber,
+    DateCivil,
+    DateDay,
+    DateMonthLength,
+    DateCheckedDay,
+    DateReadDigits,
+    DateReadIso,
+    DateWriteDigits,
+    DateWriteIso,
+    DateConstruct,
+    DateAddDays,
+    DateAddMonths,
+    DateAddYears,
+    DateMonthsBetween,
 }
 
 impl Rt {
-    pub(crate) const ALL: [Rt; 62] = [
+    pub(crate) const ALL: [Rt; 77] = [
         Rt::Fail,
         Rt::Tick,
         Rt::ChargeFuel,
@@ -211,6 +227,21 @@ impl Rt {
         Rt::DivTen,
         Rt::RoundPlaces,
         Rt::ToFixed,
+        Rt::DateInteger,
+        Rt::DateNumber,
+        Rt::DateCivil,
+        Rt::DateDay,
+        Rt::DateMonthLength,
+        Rt::DateCheckedDay,
+        Rt::DateReadDigits,
+        Rt::DateReadIso,
+        Rt::DateWriteDigits,
+        Rt::DateWriteIso,
+        Rt::DateConstruct,
+        Rt::DateAddDays,
+        Rt::DateAddMonths,
+        Rt::DateAddYears,
+        Rt::DateMonthsBetween,
     ];
 
     /// Its function index.
@@ -288,6 +319,21 @@ impl Rt {
             Rt::DivTen => text::div_ten(),
             Rt::RoundPlaces => text::round_places(),
             Rt::ToFixed => text::to_fixed(),
+            Rt::DateInteger => dates::integer(),
+            Rt::DateNumber => dates::number(),
+            Rt::DateCivil => dates::civil(),
+            Rt::DateDay => dates::day_number(),
+            Rt::DateMonthLength => dates::month_length(),
+            Rt::DateCheckedDay => dates::checked_day(),
+            Rt::DateReadDigits => dates::read_digits(),
+            Rt::DateReadIso => dates::read_iso(),
+            Rt::DateWriteDigits => dates::write_digits(),
+            Rt::DateWriteIso => dates::write_iso(),
+            Rt::DateConstruct => dates::construct(),
+            Rt::DateAddDays => dates::shift(dates::Shift::Days),
+            Rt::DateAddMonths => dates::shift(dates::Shift::Months),
+            Rt::DateAddYears => dates::shift(dates::Shift::Years),
+            Rt::DateMonthsBetween => dates::months_between(),
         }
     }
 }

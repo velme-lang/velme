@@ -169,14 +169,17 @@ impl Writer<'_> {
         Ok(())
     }
 
+    fn number(&mut self, at: usize, n: Number) -> Result<(), Corrupt> {
+        let (lo, hi) = n.to_bits();
+        self.put(at, &lo.to_le_bytes())?;
+        self.put(at + 8, &hi.to_le_bytes())
+    }
+
     /// Writes `value`, of type `ty`, in its slot at `at` (§3).
     fn slot(&mut self, at: usize, value: &Value, ty: &Ty) -> Result<(), Corrupt> {
         match (ty, value) {
-            (Ty::Number, Value::Number(n)) => {
-                let (lo, hi) = n.to_bits();
-                self.put(at, &lo.to_le_bytes())?;
-                self.put(at + 8, &hi.to_le_bytes())
-            }
+            (Ty::Number, Value::Number(n)) => self.number(at, *n),
+            (Ty::Date, Value::Date(date)) => self.number(at, i64::from(date.day_number()).into()),
             (Ty::Boolean, Value::Boolean(b)) => self.put(at, &u32::from(*b).to_le_bytes()),
             (Ty::Nothing, Value::Nothing) => Ok(()),
             (Ty::Text, Value::Text(text)) => {
@@ -306,17 +309,23 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    fn number(&mut self, at: u32) -> Result<Number, Corrupt> {
+        self.take(NUMBER_BYTES)?;
+        let hi = self.u64_at(at.checked_add(8).ok_or(Corrupt)?)?;
+        Number::from_bits(self.u64_at(at)?, hi).map_err(|_| Corrupt)
+    }
+
     /// The value of type `ty` in the slot at `at`. The depth of the recursion is the depth of `ty`: a type never
     /// holds itself (`language/11` R-TYP-18), whatever the memory's addresses say.
     fn slot(&mut self, ty: &Ty, at: u32) -> Result<Value, Corrupt> {
         match ty {
-            Ty::Number => {
-                self.take(NUMBER_BYTES)?;
-                let hi = self.u64_at(at.checked_add(8).ok_or(Corrupt)?)?;
-                Number::from_bits(self.u64_at(at)?, hi)
-                    .map(Value::Number)
-                    .map_err(|_| Corrupt)
-            }
+            Ty::Number => self.number(at).map(Value::Number),
+            Ty::Date => self
+                .number(at)?
+                .to_i64()
+                .and_then(velme_builtins::Date::from_day_number)
+                .map(Value::Date)
+                .ok_or(Corrupt),
             Ty::Boolean => {
                 self.take(BOOLEAN_BYTES)?;
                 match self.u32_at(at)? {

@@ -15,13 +15,7 @@
 # P4q2: replay (R-CLI-33, R-CLI-34, VL0904, AC-RUN-42); P4q1 built the events and the record.
 
 
-# Dates (RFC 0005): P6d2 notation and prompt, P6d3 WASM, P6d4 measurement
-AC-BLT-51 P6d3
-AC-BLT-54 P6d3
-AC-SBX-35 P6d3
-AC-SBX-36 P6d3
-AC-SBX-37 P6d3
-AC-SBX-38 P6d3
+# Dates (RFC 0005): P6d4 measurement
 AC-QA-15 P6d4
 
 

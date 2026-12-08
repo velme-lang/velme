@@ -421,6 +421,7 @@ impl EffectHandler for RecordingEffects {
             4 if matches!(op, "read_text" | "fetch_text") => Ok(Value::Nothing),
             _ => Ok(match op {
                 "now_ms" | "fresh_seed" => Value::Number(ordinal.saturating_add(7).into()),
+                "today" => Value::Date(velme_builtins::Date::from_day_number(0).expect("epoch date")),
                 "list_files" if selector == 5 => Value::list(vec![Value::text("x"); 8192]),
                 "list_files" => Value::list(vec![text(), Value::text("héllo")]),
                 "fetch" => Value::record(
