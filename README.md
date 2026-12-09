@@ -1,9 +1,13 @@
 # Velme
 
-**Velme™** (Latvian *vēlme*, "wish") is an intent-driven programming language — **kids first, professional by design**. You declare typed goals,
-describe what each should do in plain language, and state checks the result must pass. An LLM proposes an
-implementation as typed Velme IR; a deterministic compiler, validator and sandboxed runtime decide whether it is
-accepted and run it.
+**Velme™** (Latvian *vēlme*, "wish") is an intent-driven programming language: **AI writes the implementation,
+deterministic rules decide what's accepted.** You declare typed goals, describe what each should do in plain language,
+and state the checks and examples the result must pass. An LLM proposes an implementation as typed Velme IR; a
+deterministic compiler, validator and sandboxed runtime decide whether it is accepted, then lock it so it runs the same
+way offline.
+
+It's built for logic that has to be right: business rules, pricing and money calculations, data transformations and
+game rules. It's also simple enough to learn programming with.
 
 ```text
 goal Add(a: Number, b: Number) -> Number:
@@ -12,6 +16,18 @@ goal Add(a: Number, b: Number) -> Number:
     check:
         - result == a + b
 ```
+
+## Where it fits
+
+Velme suits bounded logic with clear rules, where an answer is right or wrong:
+
+- **Pricing and money:** discounts, fees, tax and invoice totals, in exact decimals with no float rounding.
+- **Business rules:** eligibility, approvals, routing and validation.
+- **Data transformations:** reshaping and summarising records, text and JSON.
+- **Game rules:** scoring, turns and level logic, with your goals fixing the structure.
+
+It isn't for code whose correctness is a judgement call, such as a summary that's "good enough" or a layout that
+"looks right", since no check can decide those.
 
 ## Why not just ask an AI to write the code?
 
@@ -30,14 +46,19 @@ what the program does, and a deterministic compiler decides whether the AI got i
 For learners this moves the effort to the parts of programming that stay a person's job: breaking a problem into
 goals, saying precisely what each one should do, and giving examples that prove it.
 
-It is not the right tool for everything. v0.1 goals can't read files, use the network, loop or recurse in source
-(`delivery/50`), and a one-line rule is no shorter as a plan plus examples than as code plus a test. Velme saves the
-most on goals that are quick to describe but long to implement.
+It is not the right tool for everything. A goal's effects are limited to what it declares and the project grants:
+files in granted folders, HTTPS fetches to granted hosts, one clock reading and seeded randomness. A run has fixed
+budgets and a 300-second watchdog, so Velme is not for long-running services or interfaces. A one-line rule is no
+shorter as a plan plus examples than as code plus a test. Velme saves the most on goals that are quick to describe but
+long to implement.
 
-**Status:** the first alpha, [v0.1.0-alpha.1](https://github.com/velme-lang/velme/releases/tag/v0.1.0-alpha.1), shipped
-on 2 October 2026. `velme` checks, builds, tests, runs, traces and explains programs, on a reference interpreter or a
-sandboxed WASM backend. Nothing is on crates.io yet; the quick start below installs from this repository. Work now is
-on making synthesis replies cheaper and more reliable. To hear about new releases, watch this repo (Watch → Custom →
+Accepted means the implementation passed your checks and examples, including on generated inputs (up to 64 per goal).
+It's strong evidence, not a proof, so write checks that state what must always hold.
+
+**Status:** the latest alpha, [v0.3.1-alpha.1](https://github.com/velme-lang/velme/releases/tag/v0.3.1-alpha.1),
+shipped on 6 December 2026, with effects, call loops and local recursion from 0.3. `velme` checks, builds, tests, runs,
+traces and explains programs, on a reference interpreter or a sandboxed WASM backend. Nothing is on crates.io yet; the
+quick start below installs from this repository. Work now is on `velme/0.4`: maps, text and CSV builtins, and dates. To hear about new releases, watch this repo (Watch → Custom →
 Releases); progress notes are posted in [Discussions → Announcements](https://github.com/velme-lang/velme/discussions/categories/announcements).
 
 - Specification: [`docs/spec/SPEC.md`](docs/spec/SPEC.md)
