@@ -18,6 +18,9 @@ fn probe(manifest: &str, source: &str) -> tempfile::TempDir {
         .tempdir()
         .expect("probe directory");
     std::fs::write(dir.path().join("Cargo.toml"), manifest).expect("probe manifest");
+    // The workspace lock pins the probe's dependencies: an offline resolve without it fails once a locked
+    // version is yanked from the registry.
+    std::fs::copy(repo("Cargo.lock"), dir.path().join("Cargo.lock")).expect("probe lockfile");
     std::fs::create_dir(dir.path().join("src")).expect("probe source directory");
     std::fs::write(dir.path().join("src/lib.rs"), source).expect("probe source");
     dir
