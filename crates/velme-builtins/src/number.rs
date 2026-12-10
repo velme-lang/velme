@@ -331,6 +331,10 @@ impl Number {
     /// `self^n`, rounded half-to-even once (R-TYP-04, D-168); `VL0602` if `n` is non-integer or
     /// `|n| > 1000`, 0 with negative `n`, or the integer part doesn't fit.
     pub fn pow(self, n: Number) -> Result<Number, Error> {
+        self.pow_measured(n, &mut 1)
+    }
+
+    pub(crate) fn pow_measured(self, n: Number, spent: &mut u64) -> Result<Number, Error> {
         let err = || Error::arithmetic(format!("raise {self} to the power {n}"));
         if !n.is_integer() {
             return Err(err());
@@ -358,7 +362,10 @@ impl Number {
         } else {
             (BigUint::from(10u32).pow(self.scale * m), base_mag.pow(m))
         };
-        fit_rational(negative, num, den).ok_or_else(err)
+        fit_rational(negative, num, den).ok_or_else(|| {
+            *spent = Self::pow_fuel(n);
+            err()
+        })
     }
 
     /// Fuel cost of `pow(x, n)`: 1 + bit length of |n| (D-168).

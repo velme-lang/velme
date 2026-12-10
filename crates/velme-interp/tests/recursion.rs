@@ -3,14 +3,17 @@
 // `clippy.toml` allows these in `#[test]` bodies only; the helpers below are test code too.
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde_json::{Value as Json, json};
-use velme_builtins::execution::MAX_ITEM_NOTES;
+use velme_builtins::execution::{Interrupt, MAX_ITEM_NOTES};
 use velme_builtins::limits::{MAX_FUEL, MAX_RECURSION_DEPTH, SCRATCH_STACK_BYTES};
 use velme_builtins::memory::charged_bytes;
-use velme_builtins::{BUILTINS_VERSION, Value};
+use velme_builtins::{BUILTINS_VERSION, Number, Value};
 use velme_diagnostics::render::{JsonDiagnostic, LineIndex, render_human};
 use velme_diagnostics::{Code, Span};
-use velme_interp::{Error, Evaluator, Failure, Limits, Output, run};
+use velme_interp::{Budget, Error, Evaluator, Failure, Limits, Output, run, run_measured};
 use velme_ir::{CheckScope, IR_VERSION, Node, from_json_str};
 use velme_test_support::differential::documents;
 use velme_test_support::{goal_id, program, read, repo, valid_ir};
@@ -26,6 +29,9 @@ goal Nest(n: Number) -> Boolean:
 
 goal Every(xs: List<Number>) -> Boolean:
     plan: "Something of the numbers."
+
+goal Total(xs: List<Number>) -> Number:
+    plan: "Sum the numbers."
 "#;
 
 /// The CLI's stack, which every command runs on (`runtime/30` R-RUN-25).
@@ -91,6 +97,10 @@ fn document(goal: &str, body: &Json) -> String {
     let (inputs, output) = match goal {
         "Depth" => (json!([["n", {"t": "Number"}]]), json!({"t": "Number"})),
         "Nest" => (json!([["n", {"t": "Number"}]]), json!({"t": "Boolean"})),
+        "Total" => (
+            json!([["xs", {"t": "List", "of": {"t": "Number"}}]]),
+            json!({"t": "Number"}),
+        ),
         _ => panic!("no goal {goal}"),
     };
     json!({"effects": [], "ir_version": IR_VERSION, "builtins_version": BUILTINS_VERSION, "goal": goal, "types": {}, "domains": {},
@@ -103,6 +113,50 @@ fn eval(goal: &str, body: &Json, n: i64, limits: Limits) -> Result<Output, Failu
     let program = program(GOALS);
     let ir = valid_ir(&program, &document(goal, body));
     run(&ir, vec![Value::Number(n.into())], Vec::new(), limits)
+}
+
+#[test]
+fn p6x_gate_r3_overflowing_sum_debits_the_full_list_scan_from_shared_fuel() {
+    let ir = valid_ir(&program(GOALS), &document("Total", &builtin("sum", vec![input("xs")])));
+    let max = Number::parse("79228162514264337593543950335").expect("largest Number");
+    for (overflow_at, allowance) in [(10_000, 20_000), (2, 20_000), (10_000, 50)] {
+        let mut items = vec![Value::from(Number::ONE); 10_000];
+        items[overflow_at - 1] = Value::from(max);
+        let inputs = vec![Value::list(items)];
+        let budget = Budget::new(Limits::SYSTEM);
+        let (ordinary, spent) = run_measured(&ir, inputs.clone(), Vec::new(), budget.clone());
+        let expected_error = Number::from(i64::try_from(overflow_at - 1).expect("item count fits"))
+            .checked_add(max)
+            .expect_err("overflows");
+        assert_eq!(
+            ordinary.expect_err("sum overflows").error,
+            Error::Builtin(expected_error.clone())
+        );
+        assert_eq!(
+            spent.fuel, 2,
+            "ordinary failure pays just the builtin and input entry units"
+        );
+
+        let remaining = Arc::new(AtomicU64::new(allowance));
+        let read = Arc::clone(&remaining);
+        let charge = Arc::clone(&remaining);
+        let interrupt = Interrupt::new(|| false).with_fuel_meter(
+            move || read.load(Ordering::Relaxed),
+            move |fuel| {
+                charge
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                        Some(left.saturating_sub(fuel))
+                    })
+                    .is_ok_and(|left| left >= fuel)
+            },
+        );
+        let (replay, _) = run_measured(&ir, inputs, Vec::new(), budget.watched(Some(interrupt)));
+        assert_eq!(
+            replay.expect_err("sum overflows during replay").error,
+            Error::Builtin(expected_error)
+        );
+        assert_eq!(remaining.load(Ordering::Relaxed), allowance.saturating_sub(10_002));
+    }
 }
 
 /// `f(k) = if k == 0 then base else step(f(k - 1))`.

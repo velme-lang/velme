@@ -1345,8 +1345,8 @@ async fn invoke(
             if shared.timed_out() {
                 return stop_timed_out(&shared, run, target.span, started);
             }
-            // Arguments and conditions are evaluated first, so a wave or sub-wave starts only if all of it can; they are
-            // the parent's expressions, so they run on the pool with its bodies and spend the parent's fuel.
+            // Arguments and conditions are evaluated first, on the parent's budget. A regular wave starts only if
+            // all of it can; preflight keeps the calls whose arguments could be opened.
             let Some(opened) = open(&shared, goal, limits, spent, &inputs, &values, work).await else {
                 return run;
             };
@@ -1376,11 +1376,9 @@ async fn invoke(
                 let at = run.gates.partition_point(|g| g.block < gate.block);
                 run.gates.insert(at, gate);
             }
-            if let Some(diagnostic) = opened.failed {
-                if let Some((_, state)) = example_bindings {
-                    state.save(values);
-                    return run;
-                }
+            if example_bindings.is_none()
+                && let Some(diagnostic) = opened.failed
+            {
                 // The parent's own failure; a call of the wave that failed before it is a note.
                 let mut failed = Failed::new(name, vec![diagnostic]);
                 for (_, other) in &failures {
@@ -1638,7 +1636,7 @@ struct Opened {
     loops: Vec<(usize, usize)>,
     /// Each conditional block evaluated, in source order.
     gates: Vec<GateRun>,
-    /// The parent's own failure, if an argument or condition failed: then nothing of it starts.
+    /// The first argument or condition failure. In an ordinary run, it prevents the wave from starting.
     failed: Option<Diagnostic>,
     /// What the invocation has spent in all.
     spent: Spent,
@@ -1646,7 +1644,8 @@ struct Opened {
 
 /// Evaluates `work` of `goal`'s invocation, after `spent`, in source order: a call's arguments; a conditional block's
 /// conditions up to the first true one, then its taken arm's first sub-wave's arguments, since that sub-wave starts
-/// with the wave (R-RUN-29). It stops at the first failure. `None` for a bug of ours.
+/// with the wave (R-RUN-29). Example preflight continues past failures to resolve independent calls. `None` for a
+/// bug of ours.
 async fn open(
     shared: &Arc<Shared>,
     goal: GoalId,
@@ -1678,7 +1677,9 @@ async fn open(
         let budget = |spent: Spent| Budget::new(limits).after(spent).watched(Some(interrupt.clone()));
         // A call's arguments; a `for` binding's list, then each item's arguments, one call per item (R-RUN-30).
         let args = |i: usize, out: &mut Opened| {
-            let Some(binding) = target.bindings.get(i) else { return };
+            let Some(binding) = target.bindings.get(i) else {
+                return true;
+            };
             let each = binding.each.is_some();
             let (calls, total) = if each {
                 velme_interp::for_args(ir, i, &inputs, &values, budget(out.spent))
@@ -1687,7 +1688,7 @@ async fn open(
                 (args.map(|args| vec![args]), total)
             };
             if calls.as_ref().is_err_and(unavailable) {
-                return;
+                return true;
             }
             out.spent = total;
             match calls {
@@ -1697,14 +1698,18 @@ async fn open(
                         .extend(calls.into_iter().enumerate().map(|(k, args)| (i, Some(k), args)));
                 }
                 Ok(calls) => out.starts.extend(calls.into_iter().map(|args| (i, None, args))),
-                Err(failure) => out.failed = Some(failure.diagnostic(&target.name, target.span)),
+                Err(failure) => {
+                    out.failed
+                        .get_or_insert_with(|| failure.diagnostic(&target.name, target.span));
+                    return example.is_some();
+                }
             }
+            true
         };
         'unit: for unit in work {
             let g = match unit {
                 Unit::Call(i) => {
-                    args(i, &mut out);
-                    if out.failed.is_some() {
+                    if !args(i, &mut out) {
                         break;
                     }
                     continue;
@@ -1743,14 +1748,15 @@ async fn open(
                     // A value error fails the parent with the condition's own diagnostic (R-CHK-16).
                     Err(failure) => {
                         run.conds.push((text, None));
-                        out.failed = Some(failure.diagnostic(&target.name, cond.span));
-                        break;
+                        out.failed
+                            .get_or_insert_with(|| failure.diagnostic(&target.name, cond.span));
+                        out.gates.push(run);
+                        if example.is_none() {
+                            break 'unit;
+                        }
+                        continue 'unit;
                     }
                 }
-            }
-            if out.failed.is_some() {
-                out.gates.push(run);
-                break;
             }
             if run.taken.is_none() && block.otherwise {
                 run.taken = Some(block.conds.len());
@@ -1773,13 +1779,9 @@ async fn open(
                 .and_then(|arm| steps(target, g, arm).into_iter().next())
                 .unwrap_or_default()
             {
-                args(i, &mut out);
-                if out.failed.is_some() {
-                    break;
+                if !args(i, &mut out) {
+                    break 'unit;
                 }
-            }
-            if out.failed.is_some() {
-                break;
             }
         }
         Some(out)
@@ -1923,6 +1925,40 @@ mod run_limit_tests {
         assert!(opened.gates.is_empty());
         assert!(opened.starts.is_empty());
         assert_eq!(opened.spent, before);
+    }
+
+    #[test]
+    fn p6x_gate_r1_preflight_keeps_spent_and_opens_independent_work_after_a_gate_failure() {
+        let (shared, goal) = preflight_fixture();
+        let runtime = Builder::new_current_thread().build().expect("runtime");
+        let target = &shared.program.goals[goal.0];
+        let binding = target
+            .bindings
+            .iter()
+            .position(|binding| binding.name == "unknown")
+            .expect("independent binding");
+        let limits = Limits {
+            memory: 24,
+            ..Limits::SYSTEM
+        };
+        let before = Spent { fuel: 7, memory: 23 };
+        let input = Value::from(Number::ONE);
+        let opened = runtime
+            .block_on(open(
+                &shared,
+                goal,
+                limits,
+                before,
+                std::slice::from_ref(&input),
+                &[None, None, None],
+                vec![Unit::Gate(0), Unit::Call(binding)],
+            ))
+            .expect("opened wave");
+        assert_eq!(opened.failed.expect("failed condition").code, Code::MemoryLimitExceeded);
+        assert_eq!(opened.gates[0].taken, None);
+        assert_eq!(opened.starts, vec![(binding, None, vec![input])]);
+        assert_eq!(opened.spent.memory, limits.memory);
+        assert!(opened.spent.fuel > before.fuel + 1);
     }
 
     #[test]

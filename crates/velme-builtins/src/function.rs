@@ -206,8 +206,24 @@ impl Function {
     /// fuel would pass `fuel` (D-88); a failure it can raise still wins over both. Any other returns its cost and
     /// the bytes of its result, which may pass either budget, for the caller to charge.
     pub fn call(self, args: &[Value], fuel: u64, memory: u64) -> Result<Output, Error> {
+        self.call_value(args, fuel, memory, &mut 1)
+    }
+
+    /// Calls the builtin and reports fuel spent before a non-exhaustion error for shared replay metering (R-CLI-35).
+    #[cold]
+    #[inline(never)]
+    pub fn call_measured(self, args: &[Value], fuel: u64, memory: u64) -> Result<Output, (Error, u64)> {
+        let mut spent = 1;
+        self.call_value(args, fuel, memory, &mut spent)
+            .map_err(|error| (error, spent))
+    }
+
+    fn call_value(self, args: &[Value], fuel: u64, memory: u64, spent: &mut u64) -> Result<Output, Error> {
         if let Some(result) = self.call_text_order(args, fuel, memory) {
-            return result.map_err(|(error, _)| error);
+            return result.map_err(|(error, fuel)| {
+                *spent = fuel;
+                error
+            });
         }
         use Value::{Boolean, List, Nothing, Text};
         let n = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
@@ -225,10 +241,12 @@ impl Function {
             (Function::Length, [Value::Map(map)]) => (Number::from(n(map.entries().len())).into(), 1),
             (Function::Contains, [Value::Map(map), key]) => {
                 let cost = afford(0, map_lookup_fuel(map.entries().len(), key)?)?;
+                *spent = cost;
                 (Boolean(map.get(key)?.is_some()), cost)
             }
             (Function::Get, [Value::Map(map), key]) | (Function::Get, [Value::Map(map), key, _]) => {
                 let cost = afford(0, map_lookup_fuel(map.entries().len(), key)?)?;
+                *spent = cost;
                 let value = map
                     .get(key)?
                     .cloned()
@@ -249,7 +267,8 @@ impl Function {
                         _ => entry.bytes(),
                     })
                 });
-                let cost = afford(bytes, 1 + n(entries.len()))?;
+                *spent = 1 + n(entries.len());
+                let cost = afford(bytes, *spent)?;
                 let items = entries
                     .iter()
                     .map(|entry| match self {
@@ -287,17 +306,24 @@ impl Function {
                         let (a, b) = (a?, b?);
                         Ok(if self == Function::Minimum { a.min(b) } else { a.max(b) })
                     })
-                    .transpose()?
+                    .transpose()
+                    .inspect_err(|_| *spent = 1 + n(items.len()))?
                     .map_or(Nothing, Value::Date);
                 (value, 1 + n(items.len()))
             }
-            (Function::Maximum, [List(items)]) => (optional(numbers(items)?.into_iter().max()), 1 + n(items.len())),
-            (Function::Minimum, [List(items)]) => (optional(numbers(items)?.into_iter().min()), 1 + n(items.len())),
+            (Function::Maximum, [List(items)]) => {
+                (optional(numbers(items, spent)?.into_iter().max()), 1 + n(items.len()))
+            }
+            (Function::Minimum, [List(items)]) => {
+                (optional(numbers(items, spent)?.into_iter().min()), 1 + n(items.len()))
+            }
             (Function::Sum, [List(items)]) => {
                 // Strictly left to right from 0, so a rounding step lands where the program says (R-TYP-04).
-                let total = numbers(items)?
+                let total = numbers(items, spent)?
                     .into_iter()
-                    .try_fold(Number::ZERO, Number::checked_add)?;
+                    .try_fold(Number::ZERO, Number::checked_add)
+                    // The numeric list has already been scanned, even if an early addition fails.
+                    .inspect_err(|_| *spent = 1 + n(items.len()))?;
                 (total.into(), 1 + n(items.len()))
             }
             // Each item scanned costs what `item == wanted` would: its unit, and the pairs it visits (D-83).
@@ -325,9 +351,8 @@ impl Function {
                 ((*x).clamp(*low, *high).into(), 1)
             }
             (Function::Pow, [Value::Number(x), Value::Number(n)]) => {
-                let result = x.pow(*n)?;
-                let cost = Number::pow_fuel(*n);
-                (result.into(), cost)
+                let result = x.pow_measured(*n, spent)?;
+                (result.into(), Number::pow_fuel(*n))
             }
             (Function::Concat, [Text(a), Text(b)]) => {
                 let length = a.len().saturating_add(b.len());
@@ -364,21 +389,25 @@ impl Function {
                 if sep.is_empty() {
                     return Err(Error::empty_separator());
                 }
-                let count = text
+                let (count, scanned) = text
                     .match_indices(sep.as_ref())
                     .take(usize::try_from(MAX_LIST_SIZE).unwrap_or(usize::MAX))
-                    .count()
-                    .saturating_add(1);
-                let count_u64 = n(count);
-                if count_u64 > MAX_LIST_SIZE {
+                    .enumerate()
+                    .last()
+                    .map_or((1, 0), |(index, (start, _))| (2 + n(index), start + sep.len()));
+                let scan_cost = |bytes: usize| {
+                    1u64.saturating_add(blocks(bytes.saturating_mul(sep.len().max(1))))
+                        .saturating_add(count)
+                };
+                if count > MAX_LIST_SIZE {
+                    *spent = scan_cost(scanned);
                     return Err(Error::ListCountCapped);
                 }
-                let cost = 1u64
-                    .saturating_add(blocks(text.len().saturating_mul(sep.len().max(1))))
-                    .saturating_add(count_u64);
+                let cost = scan_cost(text.len());
                 let bytes = text
                     .split(sep.as_ref())
                     .fold(16u64, |total, part| total.saturating_add(text_bytes(part.len())));
+                *spent = cost;
                 afford(bytes, cost)?;
                 let items = text.split(sep.as_ref()).map(|part| Text(part.into())).collect();
                 (Value::list(items), cost)
@@ -404,6 +433,7 @@ impl Function {
                 let wanted = name.to_ascii_lowercase();
                 let mut meter = Meter { spent: 0, budget: fuel };
                 meter.charge(1 + blocks(name.len()))?;
+                *spent = meter.spent;
                 let Some(List(headers)) = response.get("headers") else {
                     return Err(Error::Internal);
                 };
@@ -419,6 +449,7 @@ impl Function {
                     if have.len() == wanted.len() {
                         meter.charge(blocks(have.len()))?;
                     }
+                    *spent = meter.spent;
                     if **have == *wanted {
                         found = value.clone();
                         break;
@@ -438,12 +469,16 @@ impl Function {
 }
 
 /// The numbers of a `List<Number>`.
-fn numbers(items: &[Value]) -> Result<Vec<Number>, Error> {
+fn numbers(items: &[Value], spent: &mut u64) -> Result<Vec<Number>, Error> {
     items
         .iter()
-        .map(|item| match item {
+        .enumerate()
+        .map(|(index, item)| match item {
             Value::Number(x) => Ok(*x),
-            _ => Err(Error::Internal),
+            _ => {
+                *spent = u64::try_from(index).unwrap_or(u64::MAX).saturating_add(2);
+                Err(Error::Internal)
+            }
         })
         .collect()
 }

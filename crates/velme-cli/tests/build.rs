@@ -241,6 +241,96 @@ fn composite_example_preflight_skips_only_checks_using_unbuilt_calls() {
 }
 
 #[test]
+fn p6x_gate_r1_independent_bindings_reach_preflight_checks() {
+    let dir = project("p6x-gate-r1-independent");
+    let path = dir.join("game.velme");
+    let leaf = "language: velme/0.3\n\ngoal Identity(n: Number) -> Number:\n    plan: \"Return n.\"\n";
+    let args = &["build", "game.velme", "--provider", "scripted", "--json"];
+    fs::write(
+        dir.join("velme.toml"),
+        "[synthesis]\nreply_format = \"ir-json\"\nmax_retries = 0\n",
+    )
+    .expect("config");
+    fs::write(&path, leaf).expect("source");
+    contract_document(&velme(&dir, args, Some(&script(&dir, &[reply("add", 0)]))), 0);
+    let bad_gate = "        when n / n > 0:\n            broken = Identity(n)\n";
+    let known = "        known = Identity(n)\n";
+    for (calls, check, with_items) in [
+        (format!("{bad_gate}{known}"), "result == known", false),
+        (format!("{known}{bad_gate}"), "result == known", false),
+        (
+            format!("{bad_gate}        seed = Identity(n)\n        known = Identity(seed)\n"),
+            "result == known",
+            false,
+        ),
+        (
+            format!(
+                "{bad_gate}        when true:\n            seed = Identity(n)\n            known = Identity(seed)\n        otherwise:\n            seed = Identity(n)\n            known = Identity(seed)\n"
+            ),
+            "result == known",
+            false,
+        ),
+        (
+            format!("{bad_gate}        known = for x in xs: Identity(x)\n"),
+            "result == sum(known)",
+            true,
+        ),
+    ] {
+        let (params, example) = if with_items {
+            ("n: Number, xs: List<Number>", "Parent(0, [0, 1, 2]) == 1")
+        } else {
+            ("n: Number", "Parent(0) == 1")
+        };
+        let source = format!(
+            "{leaf}\ngoal Parent({params}) -> Number:\n    call:\n{calls}    plan: \"Return zero.\"\n    check:\n        - {check}\n    examples:\n        - {example}\n"
+        );
+        fs::write(&path, &source).expect("source");
+        let out = velme(&dir, args, Some(&script(&dir, &[reply("add", 0)])));
+        let document: Value = serde_json::from_str(&out.stdout).expect("JSON");
+        assert_eq!(document["diagnostics"][0]["code"], "VL0506", "{source}\n{document}");
+        assert_eq!(out.code, 1, "{document}");
+        assert!(out.stderr.is_empty(), "{}", out.stderr);
+        velme_test_support::schema::assert_cli_envelope(&document);
+        assert_example_contradiction(&document, &source, example);
+        assert_eq!(document["summary"]["calls"], 0);
+    }
+}
+
+#[test]
+fn p6x_gate_r1_bindings_that_use_the_failed_gate_still_skip() {
+    let dir = project("p6x-gate-r1-dependent");
+    let path = dir.join("game.velme");
+    let leaf = "language: velme/0.3\n\ngoal Identity(n: Number) -> Number:\n    plan: \"Return n.\"\n";
+    let args = &["build", "game.velme", "--provider", "scripted", "--json"];
+    fs::write(
+        dir.join("velme.toml"),
+        "[synthesis]\nreply_format = \"ir-json\"\nmax_retries = 0\n",
+    )
+    .expect("config");
+    fs::write(&path, leaf).expect("source");
+    contract_document(&velme(&dir, args, Some(&script(&dir, &[reply("add", 0)]))), 0);
+
+    let source = format!(
+        "{leaf}\ngoal Parent(n: Number) -> Number:\n    call:\n        when n / n > 0:\n            gated = Identity(n)\n        otherwise:\n            gated = Identity(n)\n        known = Identity(gated)\n    plan: \"Return known.\"\n    check:\n        - result == known\n    examples:\n        - Parent(0) == 1\n"
+    );
+    fs::write(&path, &source).expect("source");
+    let local = json!({"body": {"kind": "local", "name": "known"}}).to_string();
+    let document = contract_document(&velme(&dir, args, Some(&script(&dir, &[local]))), 2);
+    assert_eq!(document["diagnostics"], json!([]), "{document}");
+    let diagnostics = document["results"][1]["diagnostics"].as_array().expect("diagnostics");
+    assert_eq!(diagnostics.len(), 1, "{document}");
+    assert_eq!(diagnostics[0]["code"], "VL0403", "{document}");
+    assert!(
+        diagnostics[0]["message"]
+            .as_str()
+            .expect("message")
+            .contains("divide 0 by 0"),
+        "{document}"
+    );
+    assert_eq!(document["summary"]["calls"], 1, "{document}");
+}
+
+#[test]
 fn p6x_gate_f1_short_circuit_reaches_locked_otherwise() {
     let dir = project("p6x-gate-f1-short-circuit");
     let path = dir.join("game.velme");
