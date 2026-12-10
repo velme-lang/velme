@@ -28,6 +28,20 @@ held-out cases. Both have hand-written committed locks that pass every held-out 
 Other live spend: $0.00
 Total spend: $1.75
 
+## P6x rerun: invoice_due with the `\u000D` hint (D-253)
+
+Built from `p6x-contract-strength` c658812 (recipe-11), same harness and setup, 3 fresh builds per model.
+
+| Program | Model | Trials | Built | Held-out pass | Cost $ | P6d4 built | P6d4 pass |
+|---|---|---|---|---|---|---|---|
+| invoice_due | Haiku | 3 | 3/3 | 900/900 | 0.0129 | 2/3 | 600/900 |
+| invoice_due | Sonnet | 3 | 3/3 | 900/900 | 0.1609 | 1/3 | 300/900 |
+
+- Every build's first `ReadLines` attempt still wrote `"\r"` (`VL0401`, notation-3); in all six the one retry, whose
+  request carries the `\u000D` hint, built. No other goal needed a notation-3 retry.
+
+Rerun spend: $0.17
+
 ## Prompt-quality comparison
 
 The P6 prompt-quality live set (P5's six on fresh seed-61 cases, P1's eight as `velme/0.3` copies), 3 builds per
