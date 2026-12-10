@@ -157,6 +157,24 @@ fn ac_synth_60_external_notation_requires_advertising_and_uses_the_grammar_versi
 }
 
 #[test]
+fn gate_arch_f4_headerless_external_input_version_depends_on_reply_format() {
+    use velme_test_support::backend::{Config, Server};
+
+    let source = "goal Hello() -> Text:\n    plan: \"Say hello.\"\n";
+    let version = program(source).version();
+    let server = Server::start(Config::default().listing(json!(["ir-json", "notation"])));
+    for (format, expected) in [
+        (ReplyFormat::IrJson, "0.2"),
+        (ReplyFormat::Notation, "0.2+reply_format=notation@5"),
+    ] {
+        let mut config = ExternalConfig::new(ExternalUrl::parse(server.url()).expect("URL"));
+        config.reply_format = format;
+        let identity = block_on(External::new(config).identify_for_language(version)).expect("identity");
+        assert_eq!(identity.input_version, expected);
+    }
+}
+
+#[test]
 fn ac_synth_100_map_prompt_lines_and_token_measure() {
     let program = program(SOURCE);
     let request = build_request(&program, goal_id(&program, "FindBadge"), SOURCE).expect("request");
@@ -446,7 +464,9 @@ goal DateAndClock(d: Date) -> Date:
         let schema_bytes = plain.to_string().len() - old_plain.to_string().len();
         let clock_bytes = clock.to_string().len() - old_clock.to_string().len();
         assert_eq!(content(&plain), content(&old_plain));
+        // gate_arch_f5_date_block_and_today_row_have_independent_triggers
         assert!(!content(&clock)[1]["text"].as_str().expect("task").contains(block));
+        assert!(!task.contains("- today() -> Date\n"));
         assert!(content(&child_date)[1]["text"].as_str().expect("task").contains(block));
         assert!(
             content(&date_and_clock)[1]["text"]

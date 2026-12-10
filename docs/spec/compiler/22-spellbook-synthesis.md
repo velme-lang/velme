@@ -196,7 +196,7 @@ support for them (`reply_formats` is how a backend does it for `reply_format`), 
 replies (unknown keys are ignored, as in `describe`); a change that isn't compatible with this protocol goes to the next endpoint major version. `SynthRequest` carries its own
 `request_version` (`"0.2"`); the `/v2/` prefix versions the endpoints.
 A request with `ir_version` `0.4` may carry every type, builtin and operation of the untagged IR/builtins 0.4
-(D-232, D-244). `request_version` and `input_version` are unchanged.
+(D-232, D-244). `request_version` stays `0.2`. For external `ir-json` requests, `input_version` also stays `0.2`.
 
 **R-SYNTH-26** `describe` runs once, on the first lock miss in a build (D-57), and is skipped entirely for a fully
 cached build; its `reply_formats`, when present, is a list of reply-format names (R-SYNTH-36) the backend answers in, and
@@ -328,7 +328,7 @@ each domain, a record domain once in declaration form, and each record only a do
 Both are empty objects when no domain is reached; the committed request schema includes them. Signature hashing
 still uses normalized HIR (R-ART-26).
 `ir_version` and `builtins_version` are `0.4` (D-185). The external `input_version` is `0.2` for `ir-json`,
-`0.2+reply_format=notation@4` for the current notation grammar, and R-SYNTH-40's suffix for other formats.
+`0.2+reply_format=notation@<grammar>` for the current notation grammar, and R-SYNTH-40's suffix for other formats.
 Old `/v1` backends are not silently used; normal external-backend errors and timeouts still apply. LLM
 `input_version` changes with the new Types text and schema through R-SYNTH-40.
 From 0.3 the request gains three optional members under `request_version` `0.2`'s optional-member rule (§3.2):
@@ -601,7 +601,7 @@ its fixed prefix grows from 24,538 to 25,076 bytes (+538). The fixed prefix coun
 definitions plus the rendered prompt through the allowed builtins. AC-SYNTH-55's notation prefix bound rises by the
 measured 495 bytes, from 5,300 to 5,795 bytes. A new synthesis recipe id records the change.
 
-**R-SYNTH-82** Dates (grammar 5, [RFC 0005](../../../rfc/0005-dates.md), D-241). `GRAMMAR_VERSION` becomes `5`. New
+**R-SYNTH-82** Dates (grammar 5, [RFC 0005](../../../rfc/0005-dates.md), D-241, D-251). `GRAMMAR_VERSION` becomes `5`. New
 R-SYNTH-52 rows:
 
 | Notation (Python) | IR |
@@ -612,11 +612,12 @@ R-SYNTH-52 rows:
 | `d + timedelta(days=n)`, `d - timedelta(days=n)` | `add_days(d, n)`, `add_days(d, neg(n))` |
 | `timedelta(weeks=w)` in the same places | `add_days(d, 7 * w)` (a `mul` node; `neg` of it for `-`) |
 | `d + relativedelta(months=n)`, `years=n`, and `-` | `add_months(d, ±n)`, `add_years(d, ±n)` |
-| `(b - a).days` | `days_between(a, b)` |
+| `(b - a).days` | `days_between(a, b)` on the evaluated operands. Evaluate `b` and then `a` exactly once. Bind a computed `b` in an IR `let` before the call. A literal or variable `b` lowers directly. |
 | `date.today()` | `today()` (the goal must declare `clock`, as for `now_ms()`) |
 | `datetime.strptime(s, "P").date()` or `date.strptime(s, "P")` with a literal pattern | `parse_date(s, "P")` (optional result, hint `unwrap_or`) |
 | `d.strftime("P")`, `f"{d:P}"` with a literal pattern | `format_date(d, "P")` |
-| `str(e)` (any type), `d.isoformat()`, `f"{d}"` | `to_text(e)`; the validator picks the overload (a Boolean has none: `types-15`, as an f-string piece already is) |
+| `str(e)` (any type), `f"{d}"` | `to_text(e)` with the validator picking the overload. A Boolean has none (`types-15`). |
+| `d.isoformat()` | `to_text(d)` when the receiver resolves to Date. A resolved non-Date receiver gets `notation-8`. For Text or Number the hint is "Use `str(d)` for Text or Number", with the receiver's spelling. An unresolved receiver is rejected. |
 | `parse_date(s)`, `add_days`, `add_months`, `add_years`, `days_between`, `months_between`, `years_between`, `end_of_month` | the builtins by name |
 | `min(xs)`, `max(xs)` with **one** argument (formerly `notation-10`) | `minimum`, `maximum`: an optional result, hint "`unwrap_or(min(xs), …)`"; two or more arguments stay `notation-10` |
 | `sorted(ds)` on a Date list (D-59 extended), `sorted(xs, key=lambda x: x.due)` | `sort_by` with the identity or given key; the validator picks the Date key |
@@ -635,8 +636,11 @@ the spec as its literal pattern, syntactically; the validator rejects it on a no
 spec but `:.Nf` stays `notation-8` (R-SYNTH-78). Every other use of
 `timedelta`, `relativedelta`, `datetime` or an available `date.` gets an R-SYNTH-83 hint. Under a `velme/0.3` goal
 the new builtin and operation names are unavailable for call recognition and remain available as local names, including
-`def` names and bindings (D-248). The syntactic Python forms, including `timedelta`, `relativedelta`, `(b - a).days`,
-`strptime` and `strftime`, still lower per the grammar, and the validator rejects Date IR in a 0.3 goal (R-IR-38).
+`def` names and bindings (D-248). Under explicit or headerless `velme/0.3`, zero-argument `.isoformat()` and
+`date.strptime` on an unbound `date` give `notation-8` with the Dates version hint. A local binding or `def` named
+`date` takes precedence and its `.strptime` is an ordinary method call. The other syntactic Python forms, including
+`timedelta`, `relativedelta`, `(b - a).days`, `datetime.strptime(…).date()` and `strftime`, still lower per the
+grammar, and the validator rejects Date IR in a 0.3 goal (R-IR-38).
 
 **R-SYNTH-83** Date hints, chosen by form as R-SYNTH-59's:
 - `date.fromisoformat(s)`, `datetime.fromisoformat(s)`, `datetime.strptime(s, …)` without a usable pattern →
@@ -859,12 +863,15 @@ gives the rule's line and column in the body, its words, its hint and the failin
 each node came from, so a validator finding at a JSON path under `/body` is reported in the retry turn at the line and
 column of the innermost node at that path, and R-SYNTH-49's hints name the notation's forms (an input read by its name,
 a field as `x.f`) in place of nodes. The grammar version is a constant, bumped with any change to the parser, these
-tables or the type rules lowering consults (R-SYNTH-58) that can change the IR or the rejection a body gives, and it enters `input_version` (R-SYNTH-40), so it enters
+tables or the type rules lowering consults (R-SYNTH-58) that can change the IR or the rejection a body gives for a
+released grammar. Grammar 5 was amended before release (D-251). The grammar version enters `input_version` (R-SYNTH-40), so it enters
 `synthesis_key` and the replay fixture's name (R-SYNTH-43): a recorded body is never lowered again by another grammar
-(D-93, D-97). It is a decimal integer, bumped by one: `4` for the text rules (R-SYNTH-78–81, D-232); `3` for the map rules of this section; grammar `2` added `def` (D-182, D-217). An LLM provider's options
+(D-93, D-97). The decimal integer is bumped by one. Dates use `5` (R-SYNTH-82), the text rules use `4`
+(R-SYNTH-78–81, D-232), the map rules use `3`, and grammar `2` added `def` (D-182, D-217). An LLM provider's options
 hash (R-SYNTH-40) gains, in `notation` only, the members `"notation_grammar": "<version>"` and `"notation_prompt":
 "<hex>"`, the BLAKE3 of `notation.txt`'s bytes as lowercase hex (R-SYNTH-56), so other formats keep their keys and an
-edit to `notation.txt` re-keys only `notation` builds; an `external` backend's `input_version` is `0.2+reply_format=notation@4`. After lowering, a body takes the
+edit to `notation.txt` re-keys only `notation` builds. For external notation requests, `input_version` is
+`0.2+reply_format=notation@<grammar>`. After lowering, a body takes the
 `ir-json` path unchanged: the canonical-number check (`bad-number`), assembly (R-SYNTH-10) and the validator. The fuzz
 target is `notation` (`fuzz/fuzz_targets/notation.rs`, in CI's `FUZZ_TARGETS`, AC-QA-06; the fuzz crate depends on
 `velme-synth` with `default-features = false`): any input that is UTF-8 (other input is skipped, since a body is a JSON
@@ -1607,7 +1614,7 @@ leaves the machine (tooling/41).
 | AC-SYNTH-75 | Golden notation bodies with one recursive `def`, two mutually recursive `def`s, and each annotation form (`Number`, `Text`, `Boolean`, `list[T]`, `T \| None`, a record name) lower to one root `letfn` whose calls are `apply` nodes, stored beside them as canonical IR (R-SYNTH-69). |
 | AC-SYNTH-76 | `def f(n):` and `def f(n: Number):` at the top are `notation-15` at the `def` token; a `def` after an assignment, or inside a function's block, is `notation-4` with the `def` hint; `while c:` and a `for` statement stay `notation-4` (R-SYNTH-70). |
 | AC-SYNTH-77 | In `notation`, `fetch_text(url)` lowers to an `effect` node; in a goal declaring `fetch` it validates, and in a goal that doesn't it is `VL0801` (R-SYNTH-52, R-SYNTH-68). |
-| AC-SYNTH-78 | `GRAMMAR_VERSION` is `4`; a `notation` build's `synthesis_key` differs from the same build under grammar `3`, and an `external` notation request's `input_version` is `0.2+reply_format=notation@4` (R-SYNTH-55, R-SYNTH-61). |
+| AC-SYNTH-78 | Historical grammar 4 criteria. `GRAMMAR_VERSION` is `4`, a `notation` build's `synthesis_key` differs from the same build under grammar `3`, and an external notation request's `input_version` is `0.2+reply_format=notation@4` (R-SYNTH-55, R-SYNTH-61). |
 | AC-SYNTH-79 | `notation.txt`'s first part holds the `def` form line, one `def` example and "prefer comprehensions, `def` only for recursion", and AC-SYNTH-55's bounds hold for it (R-SYNTH-71). |
 | AC-SYNTH-80 | An example whose run performs `fetch_text` with no matching stub fails with `VL0505` quoting the exact call; one performing `now_ms` with no stub fails likewise; a stub on the parent's example answers a child's operation; an unused stub is no error; in a build, a candidate missing a stub is a failed attempt retried with feedback quoting the call and the stubs, and two attempts in a row missing the same call end the goal with `VL0403` naming `VL0505` and the call (R-SYNTH-72). |
 | AC-SYNTH-81 | Generated cases draw effect results as R-SYNTH-73 lists, the same on every build and machine; within one case the same operation and arguments answer alike, whichever invocation asks first, across 100 runs with random scheduling delays; `fetch` statuses come only from the listed set; with a real handler that panics on use, building and testing a project whose goals declare every capability perform no effect and write no file (R-SYNTH-73, R-SYNTH-74). |
@@ -1641,7 +1648,7 @@ leaves the machine (tooling/41).
 | AC-SYNTH-109 | Each R-SYNTH-80 hint is given for its form: `float(s)`, `int(s)` on a Text, `Decimal(s)`, `csv.reader`, `s.lstrip()`, `s.title()`, `format(x, ".2f")`, `Decimal(x).quantize(…)`, `s.split()`, and `int(x)` on a Number keeps `floor(x)` (R-SYNTH-80). |
 | AC-SYNTH-110 | Notation and `ir-json` requests include R-SYNTH-81's lines and builtins, omit R-BLT-10's method-spelled names from the notation builtin list, and their added bytes are measured on complete serialized requests and recorded in R-SYNTH-81; AC-SYNTH-55's bound holds at the raised value (R-SYNTH-81). |
 | AC-SYNTH-111 | The `notation` fuzz target and its corpus cover subscripts, slices, f-strings and text methods, and run clean (R-SYNTH-55, R-SYNTH-78–79). |
-| AC-SYNTH-112 | `GRAMMAR_VERSION` is `5`; each R-SYNTH-82 row has a golden notation body lowering to its canonical IR (`date(…)`, `.year`, `d.weekday()`, `d ± timedelta(days=n)`, `timedelta(weeks=w)`, `relativedelta(months=n)`/`years=n`, `(b - a).days`, `date.today()`, `strptime(…).date()`, `strftime`, `f"{d:%d.%m.%Y}"`, `str(e)`, `d.isoformat()`, one-argument `min`/`max`, `sorted(ds)`); an `external` notation request's `input_version` ends `notation@5` (R-SYNTH-82). |
+| AC-SYNTH-112 | `GRAMMAR_VERSION` is `5`. Each R-SYNTH-82 row has a golden notation body lowering to its canonical IR (`date(…)`, `.year`, `d.weekday()`, `d ± timedelta(days=n)`, `timedelta(weeks=w)`, `relativedelta(months=n)`/`years=n`, `(b - a).days`, `date.today()`, `strptime(…).date()`, `strftime`, `f"{d:%d.%m.%Y}"`, `str(e)`, `d.isoformat()`, one-argument `min`/`max`, `sorted(ds)`). For subtraction, both backends report the left operand's error first and evaluate effectful operands once in written order. Date receivers lower to `to_text`, while Text, Number, Boolean, optional Date and unresolved receivers are rejected with the R-SYNTH-82 hints. External notation requests use `0.2+reply_format=notation@5` even for a headerless goal (R-SYNTH-61, R-SYNTH-82, D-251). |
 | AC-SYNTH-113 | Ambiguity rules: `timedelta(days=1)` outside a `+`/`-` right operand and positional `timedelta(7)` get their hints; `(d - timedelta(days=1)).days` lowers the timedelta and the validator rejects `.days`; `date.today()` with an input named `date` is a method call rejected as before; `max(a, b)` stays `notation-10`; a Number left operand of `+ timedelta(…)` is `types-15` (R-SYNTH-82). |
 | AC-SYNTH-114 | Each R-SYNTH-83 hint is given for its form. The twelve new Date names are reserved for `def` and bindings only under `velme/0.4` (`notation-6`). Under 0.3 a local `def today` and calls to a local `weekday` work as before. A declared type named `Date` or `date` takes precedence in an annotation (R-SYNTH-82, R-SYNTH-83, D-248). |
 | AC-SYNTH-115 | Under `velme/0.4`, a goal whose signature reaches `Date` gets the Date block after the cache breakpoint and a goal declaring `clock` gets the `today()` row; the fixed prefix is byte-identical to a non-Date request's; the added bytes of `notation` and `ir-json` Date requests and of every `ir-json` request are measured on complete serialized requests and recorded in R-SYNTH-84, with AC-SYNTH-55's bound raised by that amount for Date requests only (R-SYNTH-84). |

@@ -1242,7 +1242,7 @@ impl Lower<'_> {
     fn join_method(&mut self, args: &[Argument], span: Span) -> Result<Built, Rejected> {
         let (receiver, args) = args.split_first().ok_or_else(|| Rule::Shape.reject(span))?;
         let receiver = self.expr(&receiver.value)?;
-        let mut name = self.fresh();
+        let name = self.fresh();
         let mut built = Vec::new();
         for arg in args {
             if let Some(name) = &arg.name {
@@ -1250,8 +1250,20 @@ impl Lower<'_> {
             }
             built.push(self.expr(&arg.value)?);
         }
-        // The synthetic binding must not turn an unbound source name into a reference to the receiver.
-        let names = built
+        self.builtin_with_saved_last_arg("join", name, receiver, built, span, span)
+    }
+
+    fn builtin_with_saved_last_arg(
+        &mut self,
+        builtin: &str,
+        mut name: String,
+        saved: Built,
+        mut args: Vec<Built>,
+        arg_span: Span,
+        span: Span,
+    ) -> Result<Built, Rejected> {
+        // The synthetic binding must not capture an unbound source name in the other arguments.
+        let names = args
             .iter()
             .flat_map(|arg| arg.node.preorder())
             .filter_map(|node| match node {
@@ -1262,19 +1274,16 @@ impl Lower<'_> {
         while names.contains(&name) {
             name = self.fresh();
         }
-        built.push(self.plain(Node::Local { name: name.clone() }, span)?);
-        let body = self.builtin("join", built, span)?;
+        args.push(self.plain(Node::Local { name: name.clone() }, arg_span)?);
+        let body = self.builtin(builtin, args, span)?;
         self.make(
             Node::Let {
-                bind: vec![(name, receiver.node)],
+                bind: vec![(name, saved.node)],
                 body: Box::new(body.node),
             },
             span,
             Form::Other,
-            vec![
-                ("bind/0/1".to_owned(), receiver.places),
-                ("body".to_owned(), body.places),
-            ],
+            vec![("bind/0/1".to_owned(), saved.places), ("body".to_owned(), body.places)],
         )
     }
 

@@ -382,9 +382,9 @@ doesn't decide between overloads (`[]`) to the existing one (D-244).
 
 **R-BLT-10** The synthesis prompt lists the "IR" built-ins of the current version, with signatures; notation lists `group_by` but spells map readers as methods, omitting `entries` and map overloads (R-SYNTH-75), and omits the names its reference lines spell as methods, subscripts or operators: `trim`, `lower`, `upper`, `replace`, `starts_with`, `ends_with`, `join`, `at`, `slice`, and the Text overloads of `contains` and `to_text` (R-SYNTH-81)
 ([22-spellbook-synthesis](../compiler/22-spellbook-synthesis.md)), and, only for a goal that declares effects, the
-operations of its declared capabilities (R-SYNTH-68). Date built-ins and overloads appear only in a `velme/0.4`
-request whose goal's signature or reachable types mention `Date`, and `today()` only when the goal also declares
-`clock` (R-SYNTH-84).
+operations of its declared capabilities (R-SYNTH-68). The Date built-ins and overloads block appears in a
+`velme/0.4` request when its goal's signature or reachable types mention `Date`. A `velme/0.4` goal declaring
+`clock` lists `today()` among its operations even when the Date block is absent (R-SYNTH-84).
 
 ## 6. Effect operations (D-173, D-177)
 
