@@ -21,7 +21,7 @@ use velme_sema::hir::{Expr, ExprKind, GateForm, Goal, GoalId, GoalKind, Program}
 use velme_synth::{SystemWallClock, WallClock};
 
 use crate::backend::Backend;
-use crate::clock::{Clock, SystemClock, Watchdog};
+use crate::clock::{Clock, RebuildBudget, SystemClock, Watchdog};
 use crate::effects::EffectLimits;
 use crate::events::EffectEvent;
 use crate::leaf::{Body, Progress, limits, run_body};
@@ -500,11 +500,13 @@ struct Shared {
     origin: Instant,
     /// The run's watchdog (once out of time, always out, so every invocation stops).
     watchdog: Arc<Watchdog>,
+    rebuild_budget: Option<Arc<RebuildBudget>>,
     /// How many goal bodies are being evaluated now, and the most there have been at once.
     in_flight: AtomicUsize,
     peak: AtomicUsize,
     /// The goal whose own checks are not run (verification runs them, `compiler/22` §6).
     unchecked: Option<GoalId>,
+    example_bindings: Option<(GoalId, Arc<ExampleBindings>)>,
     backend: Backend,
     effects: Arc<dyn velme_builtins::effect::EffectHandler>,
     writes: Option<Arc<Grants>>,
@@ -705,7 +707,7 @@ pub fn run_goal_peak(
     inputs: Vec<Value>,
     options: Options,
 ) -> (GoalRun, usize) {
-    run_goal_with(program, goal, source, registry, inputs, options, false)
+    run_goal_with(program, goal, source, registry, inputs, options, RunPurpose::Checked)
 }
 
 /// [`run_goal`] without the checks of `goal` itself, which the caller judges: what verification runs a candidate with
@@ -718,7 +720,82 @@ pub fn run_goal_unchecked(
     inputs: Vec<Value>,
     options: Options,
 ) -> GoalRun {
-    run_goal_with(program, goal, source, registry, inputs, options, true).0
+    run_goal_with(program, goal, source, registry, inputs, options, RunPurpose::Unchecked).0
+}
+
+/// Replays a verification answer with the allowance shared by the whole rebuild notice pass (R-CLI-35).
+pub(crate) fn run_rebuild_answer(
+    program: &Program,
+    goal: GoalId,
+    source: &str,
+    registry: &Registry,
+    inputs: Vec<Value>,
+    mut options: Options,
+    budget: Arc<RebuildBudget>,
+) -> Option<Value> {
+    if budget.stopped() {
+        return None;
+    }
+    options.jobs = 1;
+    run_goal_with(
+        program,
+        goal,
+        source,
+        registry,
+        inputs,
+        options,
+        RunPurpose::Rebuild(budget),
+    )
+    .0
+    .outcome
+    .ok()
+}
+
+enum RunPurpose {
+    Checked,
+    Unchecked,
+    Rebuild(Arc<RebuildBudget>),
+    ExampleBindings(Arc<ExampleBindings>),
+}
+
+struct ExampleBindings {
+    ir: velme_ir::ValidIr,
+    values: Mutex<Vec<Option<Value>>>,
+}
+
+impl ExampleBindings {
+    fn save(&self, values: Vec<Option<Value>>) {
+        *self.values.lock().unwrap_or_else(|e| e.into_inner()) = values;
+    }
+}
+
+/// Resolves the example's call bindings from already locked callees, without running the goal's body (R-CHK-17).
+pub(crate) fn run_example_bindings(
+    program: &Program,
+    goal: GoalId,
+    source: &str,
+    registry: &Registry,
+    inputs: Vec<Value>,
+    options: Options,
+    ir: velme_ir::ValidIr,
+) -> Vec<Option<Value>> {
+    let state = Arc::new(ExampleBindings {
+        ir,
+        values: Mutex::default(),
+    });
+    let (run, _) = run_goal_with(
+        program,
+        goal,
+        source,
+        registry,
+        inputs,
+        options,
+        RunPurpose::ExampleBindings(Arc::clone(&state)),
+    );
+    if run.stopped_by.is_some() {
+        return Vec::new();
+    }
+    std::mem::take(&mut *state.values.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 fn run_goal_with(
@@ -728,7 +805,7 @@ fn run_goal_with(
     registry: &Registry,
     inputs: Vec<Value>,
     options: Options,
-    unchecked: bool,
+    purpose: RunPurpose,
 ) -> (GoalRun, usize) {
     let name = program.goals.get(goal.0).map_or("", |g| g.name.as_str());
     let runtime = Builder::new_current_thread()
@@ -758,9 +835,17 @@ fn run_goal_with(
         registry: registry.clone(),
         origin: Instant::now(),
         watchdog,
+        rebuild_budget: match &purpose {
+            RunPurpose::Rebuild(budget) => Some(Arc::clone(budget)),
+            _ => None,
+        },
         in_flight: AtomicUsize::new(0),
         peak: AtomicUsize::new(0),
-        unchecked: unchecked.then_some(goal),
+        unchecked: matches!(purpose, RunPurpose::Unchecked | RunPurpose::Rebuild(_)).then_some(goal),
+        example_bindings: match purpose {
+            RunPurpose::ExampleBindings(state) => Some((goal, state)),
+            RunPurpose::Checked | RunPurpose::Unchecked | RunPurpose::Rebuild(_) => None,
+        },
         backend: options.backend.clone(),
         effects: Arc::clone(&options.effects),
         writes: options.writes.clone(),
@@ -1061,15 +1146,18 @@ fn grouped(n: u64) -> String {
 }
 
 impl Shared {
-    /// Whether the run has been going longer than `max_wall_clock` by its clock (`runtime/30` R-RUN-24, D-10).
+    /// Whether the watchdog or rebuild allowance has stopped the run (R-RUN-24, R-CLI-35).
     fn timed_out(&self) -> bool {
-        self.watchdog.timed_out()
+        self.watchdog.timed_out() || self.rebuild_budget.as_ref().is_some_and(|budget| budget.stopped())
     }
 }
 
 /// The watchdog as the interpreter sees it: asked every so often, it says whether the run is out of time.
 fn watchdog(shared: &Shared) -> Interrupt {
-    shared.watchdog.interrupt()
+    match &shared.rebuild_budget {
+        Some(budget) => budget.interrupt(&shared.watchdog),
+        None => shared.watchdog.interrupt(),
+    }
 }
 
 /// `run`, which started at `started`, ending now with `failed`.
@@ -1122,6 +1210,9 @@ fn invocation(
         let Some(target) = shared.program.goals.get(goal.0) else {
             return GoalRun::unstarted("", GoalKind::Leaf);
         };
+        if shared.rebuild_budget.as_ref().is_some_and(|budget| budget.stopped()) {
+            return GoalRun::unstarted(&target.name, target.kind);
+        }
         if target.budget.max_goal_calls < MAX_GOAL_CALLS {
             subtrees.push(Arc::new(Subtree {
                 calls: AtomicU64::new(0),
@@ -1198,7 +1289,8 @@ async fn invoke(
             .collect(),
         ..GoalRun::unstarted(name, target.kind)
     };
-    if shared.registry.get(goal).is_none() {
+    let example_bindings = shared.example_bindings.as_ref().filter(|(id, _)| *id == goal);
+    if example_bindings.is_none() && shared.registry.get(goal).is_none() {
         return run;
     }
     // One slot per name the calls make, which arguments, conditions and the body read: a conditional block's names
@@ -1284,6 +1376,10 @@ async fn invoke(
                 run.gates.insert(at, gate);
             }
             if let Some(diagnostic) = opened.failed {
+                if let Some((_, state)) = example_bindings {
+                    state.save(values);
+                    return run;
+                }
                 // The parent's own failure; a call of the wave that failed before it is a note.
                 let mut failed = Failed::new(name, vec![diagnostic]);
                 for (_, other) in &failures {
@@ -1430,9 +1526,15 @@ async fn invoke(
                 break;
             }
         }
-        if let Some(failed) = first_failure(name, failures, None) {
+        if example_bindings.is_none()
+            && let Some(failed) = first_failure(name, failures, None)
+        {
             return fail(&shared, run, started, failed);
         }
+    }
+    if let Some((_, state)) = example_bindings {
+        state.save(values);
+        return run;
     }
     let bindings: Vec<Value> = values.into_iter().flatten().collect();
     let has_calls = !bindings.is_empty();
@@ -1554,7 +1656,23 @@ async fn open(
     let interrupt = watchdog(&shared);
     tokio::task::spawn_blocking(move || {
         let program = &shared.program;
-        let (target, locked) = (program.goals.get(goal.0)?, shared.registry.get(goal)?);
+        let target = program.goals.get(goal.0)?;
+        let example = shared.example_bindings.as_ref().filter(|(id, _)| *id == goal);
+        let ir = match example {
+            Some((_, state)) => &state.ir,
+            None => &shared.registry.get(goal)?.ir,
+        };
+        let missing = |indices: Vec<usize>| {
+            example.is_some()
+                && indices.into_iter().any(|index| {
+                    target
+                        .bindings
+                        .get(index)
+                        .and_then(|binding| target.names().position(|(_, name)| name.name == binding.name))
+                        .and_then(|slot| values.get(slot))
+                        .is_none_or(Option::is_none)
+                })
+        };
         let mut out = Opened {
             starts: Vec::new(),
             loops: Vec::new(),
@@ -1565,11 +1683,15 @@ async fn open(
         let budget = |spent: Spent| Budget::new(limits).after(spent).watched(Some(interrupt.clone()));
         // A call's arguments; a `for` binding's list, then each item's arguments, one call per item (R-RUN-30).
         let args = |i: usize, out: &mut Opened| {
-            let each = target.bindings.get(i).is_some_and(|b| b.each.is_some());
+            let Some(binding) = target.bindings.get(i) else { return };
+            if example.is_some() && missing(used(binding.exprs())) {
+                return;
+            }
+            let each = binding.each.is_some();
             let (calls, total) = if each {
-                velme_interp::for_args(&locked.ir, i, &inputs, &values, budget(out.spent))
+                velme_interp::for_args(ir, i, &inputs, &values, budget(out.spent))
             } else {
-                let (args, total) = velme_interp::call_args(&locked.ir, i, &inputs, &values, budget(out.spent));
+                let (args, total) = velme_interp::call_args(ir, i, &inputs, &values, budget(out.spent));
                 (args.map(|args| vec![args]), total)
             };
             out.spent = total;
@@ -1583,7 +1705,7 @@ async fn open(
                 Err(failure) => out.failed = Some(failure.diagnostic(&target.name, target.span)),
             }
         };
-        for unit in work {
+        'unit: for unit in work {
             let g = match unit {
                 Unit::Call(i) => {
                     args(i, &mut out);
@@ -1603,7 +1725,10 @@ async fn open(
                 not_taken: Vec::new(),
             };
             for (k, cond) in block.conds.iter().enumerate() {
-                let (holds, total) = velme_check::condition(&locked.ir, g, k, &inputs, &values, budget(out.spent));
+                if example.is_some() && missing(used([cond])) {
+                    continue 'unit;
+                }
+                let (holds, total) = velme_check::condition(ir, g, k, &inputs, &values, budget(out.spent));
                 out.spent = total;
                 let text = shared
                     .source

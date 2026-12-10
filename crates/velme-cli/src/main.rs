@@ -357,7 +357,25 @@ fn check(cli: &Cli) -> u8 {
     if let Err(bad) = settings(&analyzed) {
         return finish(&analyzed, &bad, cli);
     }
-    if let (Some(program), Some(project)) = (&analyzed.program, &analyzed.project) {
+    if let (Some(program), Some(text), Some(project)) = (&analyzed.program, &analyzed.text, &analyzed.project) {
+        let contradictions = on_big_stack(|| {
+            let mut diagnostics = Vec::new();
+            for (index, goal) in program.goals.iter().enumerate() {
+                if goal.kind == velme_sema::hir::GoalKind::Leaf && !goal.examples.is_empty() {
+                    match velme_check::GoalChecks::new(program, GoalId(index), text) {
+                        Ok(checks) => diagnostics.extend(checks.example_contradictions(|_| Vec::new())),
+                        Err(diagnostic) => diagnostics.push(diagnostic),
+                    }
+                }
+            }
+            diagnostics
+        });
+        outcome
+            .diagnostics
+            .extend(contradictions.unwrap_or_else(|| vec![Diagnostic::internal_error()]));
+        if outcome.diagnostics.iter().any(Diagnostic::is_error) {
+            return finish(&analyzed, &outcome, cli);
+        }
         match locked_ir(project, program) {
             Ok(None) => {}
             Ok(Some((locked, failed))) if failed.is_empty() => {
@@ -515,6 +533,9 @@ fn build_untimed(cli: &Cli, analyzed: &Analyzed, file: (&Program, &str, &Project
         run: Options::default(),
     };
     let report = velme_runtime::build(&input, &mut || announce(&notice));
+    for line in &report.notices {
+        announce(line);
+    }
     let model = synth::model_name(flags.model, settings);
     let mut outcome = Outcome::file(analyzed);
     outcome.progress.clear();
@@ -1769,7 +1790,8 @@ fn code_exit(code: Code) -> u8 {
         | InvalidBudget
         | EffectNotDeclared
         | InvalidEffects
-        | BranchMismatch => EXIT_INVALID_PROGRAM,
+        | BranchMismatch
+        | ExampleContradictsCheck => EXIT_INVALID_PROGRAM,
         IRSchemaInvalid
         | IRInvalid
         | SynthesisFailed

@@ -9,6 +9,7 @@ macro_rules! hints {
 }
 
 hints! {
+CARRIAGE_RETURN_HINT = "write `\\u000D` for a carriage return";
 SLICE_STEP_HINT = "no step, write `xs[a:b]`";
 FSTRING_FORMAT_HINT = "only `{x:.2f}`-style `.Nf` is supported, otherwise build the text with `to_fixed` and `+`";
 CSV_HINT = "`split_csv(line)` reads one CSV line";
@@ -135,6 +136,15 @@ impl Rule {
             span: if self == Self::Limit { Span::default() } else { span },
             hint: (!hint.is_empty()).then(|| hint.to_owned()),
         }
+    }
+
+    pub(super) fn carriage_return(span: Span) -> Rejected {
+        let mut rejected = Self::Literal.reject(span);
+        if let Some(hint) = &mut rejected.hint {
+            hint.push_str("; ");
+            hint.push_str(CARRIAGE_RETURN_HINT);
+        }
+        rejected
     }
 }
 

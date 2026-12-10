@@ -461,6 +461,53 @@ fn ac_synth_51_retries_quote_only_the_failing_span_and_summaries_never_do() {
 }
 
 #[test]
+fn ac_synth_119_carriage_return_hint_is_specific_to_the_retry() {
+    let source = "goal Line() -> Text:\n    plan: \"Return a carriage return.\"\n";
+    let corrected = r#"return "\u000D""#;
+    let (baseline, _, _) = run_source(source, "Line", vec![json!({"body":corrected})]);
+    let Outcome::Built(baseline) = baseline else {
+        panic!("valid escape")
+    };
+    assert_eq!(
+        serde_json::to_value(&baseline.ir.goal().body).expect("literal"),
+        json!({"kind":"literal", "type":{"t":"Text"}, "value":"\r"})
+    );
+    // P6x review finding 6: this initial prompt was captured by the renderer at 454aa03.
+    let initial = include_bytes!("notation/carriage-return-first-request.txt");
+    let options = SynthOptions {
+        reply_format: ReplyFormat::Notation,
+        ..SynthOptions::default()
+    };
+    for (text, hint) in [
+        (r#"return "\r""#, true),
+        (r#"return f"\r""#, true),
+        (r#"return "\q""#, false),
+    ] {
+        let (outcome, provider, mut session) =
+            run_source(source, "Line", vec![json!({"body":text}), json!({"body":corrected})]);
+        let Outcome::Built(built) = outcome else {
+            panic!("retry succeeds")
+        };
+        assert_eq!(built.ir.goal(), baseline.ir.goal());
+        let records = session.take_records();
+        assert_eq!(records[0].cause.expect("rejected escape").token(), "notation-3");
+        let requests = provider.requests();
+        let first = velme_synth::render_with(&requests[0], &options.prompt()).expect("first prompt");
+        assert_eq!(first.first_turn().as_bytes(), initial);
+        let detail = requests[1].attempts[0].diagnostics[0]
+            .detail
+            .as_deref()
+            .unwrap_or_default();
+        assert_eq!(detail.contains(r"\u000D"), hint, "{text}: {detail}");
+        let retry = velme_synth::render_with(&requests[1], &options.prompt()).expect("retry prompt");
+        assert!(!retry.retries[0].text.contains(r"\u000D"));
+        assert_eq!(retry.retries[1].text.contains(r"\u000D"), hint, "{text}");
+    }
+    let (escaped, _, _) = run_source(source, "Line", vec![json!({"body":r#"return "\\r""#})]);
+    assert!(matches!(escaped, Outcome::Built(_)));
+}
+
+#[test]
 fn ac_synth_60_request_schema_places_history_and_nonstring_body() {
     assert_eq!(ReplyFormat::from_name("notation"), Some(ReplyFormat::Notation));
     let schema = velme_synth::request_schema();

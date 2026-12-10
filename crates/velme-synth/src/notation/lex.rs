@@ -321,7 +321,14 @@ impl<'t> Lexer<'t> {
                     let mut lexer = Lexer::new(&quoted);
                     if let Kind::Text(text) = lexer
                         .string(0, delimiter)
-                        .map_err(|_| Rule::Literal.reject(self.span(start)))?
+                        .map_err(|mut rejected| {
+                            if rejected.rule == Rule::Literal {
+                                rejected.span = self.span(start);
+                                rejected
+                            } else {
+                                Rule::Literal.reject(self.span(start))
+                            }
+                        })?
                         .kind
                     {
                         parts.push(FPart::Text(text));
@@ -455,6 +462,7 @@ impl<'t> Lexer<'t> {
                 '\\' | '\'' | '"' => value.push(escape),
                 'n' => value.push('\n'),
                 't' => value.push('\t'),
+                'r' => return Err(Rule::carriage_return(self.span(start))),
                 'u' => {
                     let mut code = 0;
                     for _ in 0..4 {

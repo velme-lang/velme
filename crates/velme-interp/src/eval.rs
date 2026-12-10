@@ -331,11 +331,16 @@ impl<'ir> Evaluator<'ir> {
             }
             .into());
         }
+        if let Some(interrupt) = &self.interrupt
+            && !interrupt.charge_fuel(fuel)
+        {
+            return interrupted();
+        }
         // The watchdog is looked at every `POLL_FUEL` of fuel, by the meter, not by a clock (D-10).
         if self.fuel >= self.next_poll {
             self.next_poll = next_poll(self.fuel);
             if self.interrupt.as_ref().is_some_and(Interrupt::stopped) {
-                return Err(Error::Interrupted.into());
+                return interrupted();
             }
         }
         Ok(())
@@ -409,8 +414,8 @@ impl<'ir> Evaluator<'ir> {
         match node {
             // Decoded once, by the validator (D-83); evaluating it allocates nothing (§7.1).
             Node::Literal { value, .. } => value.decoded().cloned().ok_or_else(internal),
-            Node::Input { name } => lookup(&self.inputs, name),
-            Node::Local { name } => lookup(&self.locals, name),
+            Node::Input { name } => lookup(&self.inputs, name, internal),
+            Node::Local { name } => lookup(&self.locals, name, unbound_local),
             Node::Record { ty, fields } => self.record(ty, fields, probe),
             Node::List { items, of } => self.list_node(items, of, probe),
             Node::FieldGet { of, field } => self.field(of, field, probe),
@@ -999,13 +1004,25 @@ fn internal() -> Failure {
     velme_builtins::Error::Internal.into()
 }
 
-fn lookup(scope: &[(&str, Value)], name: &str) -> Eval {
+#[cold]
+#[inline(never)]
+fn unbound_local() -> Failure {
+    Error::UnboundLocal.into()
+}
+
+#[cold]
+#[inline(never)]
+fn interrupted() -> Result<(), Failure> {
+    Err(Error::Interrupted.into())
+}
+
+fn lookup(scope: &[(&str, Value)], name: &str, missing: fn() -> Failure) -> Eval {
     scope
         .iter()
         .rev()
         .find(|(n, _)| *n == name)
         .map(|(_, v)| v.clone())
-        .ok_or_else(internal)
+        .ok_or_else(missing)
 }
 
 /// `value`, the outcome of `node`, shown to `probe`.

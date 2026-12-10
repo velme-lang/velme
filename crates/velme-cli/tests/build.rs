@@ -106,6 +106,458 @@ fn artifacts(dir: &Path) -> Vec<String> {
     names
 }
 
+fn contract_document(out: &Out, code: i32) -> Value {
+    assert_eq!(out.code, code, "{}\n{}", out.stdout, out.stderr);
+    assert!(out.stderr.is_empty(), "{}", out.stderr);
+    let document = serde_json::from_str(&out.stdout).expect("JSON");
+    velme_test_support::schema::assert_cli_envelope(&document);
+    document
+}
+
+fn assert_example_contradiction(document: &Value, source: &str, example: &str) {
+    let diagnostics = document["diagnostics"].as_array().expect("diagnostics");
+    assert_eq!(diagnostics.len(), 1, "{document}");
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic["code"], "VL0506");
+    let start = diagnostic["span"]["start"].as_u64().expect("start") as usize;
+    let end = diagnostic["span"]["end"].as_u64().expect("end") as usize;
+    assert!(source[start..end].contains(example), "{diagnostic}");
+}
+
+#[test]
+fn ac_chk_21_examples_contradict_checks_or_each_other_before_synthesis() {
+    let dir = project("example-contradictions");
+    let path = dir.join("game.velme");
+    let leaf = "language: velme/0.3\n\ngoal Identity(n: Number) -> Number:\n    plan: \"Return n.\"\n";
+    let source = format!(
+        "{leaf}    check:\n        - result == n\n    examples:\n        - Identity(1) == 1\n        - Identity(1.0) == 1\n"
+    );
+    let check = |source| {
+        fs::write(&path, source).expect("source");
+        velme(&dir, &["check", "game.velme", "--json"], None)
+    };
+    assert_eq!(contract_document(&check(&source), 0)["status"], "ok");
+    let false_check = source
+        .replace("Identity(1) == 1", "Identity(1) == 2")
+        .replace("        - Identity(1.0) == 1\n", "");
+    assert_example_contradiction(
+        &contract_document(&check(&false_check), 1),
+        &false_check,
+        "Identity(1) == 2",
+    );
+    // P6x review finding 4: the verifier treats arithmetic errors as failed checks.
+    let arithmetic = format!("{leaf}    check:\n        - 1 / result > 0\n    examples:\n        - Identity(0) == 0\n");
+    let document = contract_document(&check(&arithmetic), 1);
+    assert_example_contradiction(&document, &arithmetic, "Identity(0) == 0");
+    let label = document["diagnostics"][0]["labels"][0]["text"]
+        .as_str()
+        .expect("check label");
+    assert!(label.contains("divide 1 by 0"), "{document}");
+    let duplicates = source
+        .replace("result == n", "result >= 0")
+        .replace("Identity(1.0) == 1", "Identity(1.0) == 2");
+    assert_example_contradiction(
+        &contract_document(&check(&duplicates), 1),
+        &duplicates,
+        "Identity(1.0) == 2",
+    );
+
+    let build = |source, replies: &[String]| {
+        fs::write(&path, source).expect("source");
+        velme(
+            &dir,
+            &["build", "game.velme", "--provider", "scripted", "--json"],
+            Some(&script(&dir, replies)),
+        )
+    };
+    assert_eq!(
+        contract_document(&build(leaf, &[reply("add", 0)]), 0)["summary"]["calls"],
+        1
+    );
+    let before = fs::read(dir.join("velme.lock")).expect("lock");
+    let composite = format!(
+        "{leaf}\ngoal Parent(n: Number) -> Number:\n    call:\n        got = Identity(n)\n    plan: \"Return the call result.\"\n    check:\n        - result == got\n    examples:\n        - Parent(1) == 2\n"
+    );
+    let duplicates = format!(
+        "{}        - Parent(1.0) == 3\n",
+        composite.replace("result == got", "result >= got")
+    );
+    for (source, example) in [(&composite, "Parent(1) == 2"), (&duplicates, "Parent(1.0) == 3")] {
+        let document = contract_document(&build(source, &[reply("add", 1)]), 1);
+        assert_example_contradiction(&document, source, example);
+        assert_eq!(document["summary"]["calls"], 0, "{document}");
+        assert_eq!(document["notices"], json!([]), "{document}");
+        assert_eq!(fs::read(dir.join("velme.lock")).expect("lock"), before);
+    }
+}
+
+#[test]
+fn composite_example_preflight_skips_only_checks_using_unbuilt_calls() {
+    let dir = project("example-available-binding");
+    let path = dir.join("game.velme");
+    let leaf = "language: velme/0.3\n\ngoal Identity(n: Number) -> Number:\n    plan: \"Return n.\"\n";
+    let build = |source, replies: &[String]| {
+        fs::write(&path, source).expect("source");
+        velme(
+            &dir,
+            &["build", "game.velme", "--provider", "scripted", "--json"],
+            Some(&script(&dir, replies)),
+        )
+    };
+    contract_document(&build(leaf, &[reply("add", 0)]), 0);
+    let composite = format!(
+        "{leaf}\ngoal Missing(n: Number) -> Number:\n    plan: \"Return n plus one.\"\n\ngoal Parent(n: Number) -> Number:\n    call:\n        unknown = Missing(n)\n        known = Identity(n)\n    plan: \"Return the first call.\"\n    check:\n        - result == unknown\n        - result == known\n    examples:\n        - Parent(1) == 2\n"
+    );
+    let local = json!({"body": {"kind": "local", "name": "unknown"}}).to_string();
+    let replies = &[add_one(), local];
+    let refused = contract_document(&build(&composite, replies), 1);
+    assert_example_contradiction(&refused, &composite, "Parent(1) == 2");
+    assert_eq!(refused["summary"]["calls"], 0);
+    // P6x review finding 1: the false left operand decides the check before it reads the absent local.
+    let short_circuit = composite.replace(
+        "- result == unknown\n        - result == known",
+        "- result == known and result == unknown",
+    );
+    let refused = contract_document(&build(&short_circuit, replies), 1);
+    assert_example_contradiction(&refused, &short_circuit, "Parent(1) == 2");
+    assert_eq!(refused["summary"]["calls"], 0);
+
+    // P6x review finding 3: a later gate error leaves the already-resolved local available to the check.
+    let broken_gate = composite
+        .replace(
+            "        unknown = Missing(n)\n        known = Identity(n)",
+            "        known = Identity(n)\n        when known / (known - 1) > 0:\n            unknown = Missing(n)",
+        )
+        .replace("        - result == unknown\n", "");
+    let refused = contract_document(&build(&broken_gate, replies), 1);
+    assert_example_contradiction(&refused, &broken_gate, "Parent(1) == 2");
+    assert_eq!(refused["summary"]["calls"], 0);
+
+    let consistent = composite.replace("        - result == known\n", "");
+    assert_eq!(
+        contract_document(&build(&consistent, replies), 0)["summary"]["calls"],
+        2
+    );
+}
+
+#[test]
+fn skipped_unbuilt_binding_check_does_not_exhaust_later_checks() {
+    let dir = project("example-skipped-check-fuel");
+    let path = dir.join("game.velme");
+    let identity = "language: velme/0.3\n\ngoal Identity(n: Number) -> Number:\n    plan: \"Return n.\"\n";
+    let build = |source: &str, replies: &[String]| {
+        fs::write(&path, source).expect("source");
+        velme(
+            &dir,
+            &["build", "game.velme", "--provider", "scripted", "--json"],
+            Some(&script(&dir, replies)),
+        )
+    };
+    contract_document(&build(identity, &[reply("add", 0)]), 0);
+    let cost = "sum(range(10000)) + sum(range(10000)) + sum(range(10000))";
+    let local = json!({"body": {"kind": "local", "name": "unknown"}}).to_string();
+    // Either check fits by itself. Together they exhaust CPU or memory, depending on the budget.
+    for budget in ["cpu=1ms", "cpu=10ms memory=768kb"] {
+        let source = format!(
+            "{identity}\ngoal Missing(n: Number) -> Number:\n    plan: \"Return n plus one.\"\n\ngoal Parent(n: Number) -> Number:\n    budget {budget}\n    call:\n        unknown = Missing(n)\n        known = Identity(n)\n    plan: \"Return the first call.\"\n    check:\n        - {cost} > 0 and result == unknown\n        - {cost} / (result - known) > 0\n    examples:\n        - Parent(1) == 1\n"
+        );
+        let document = contract_document(&build(&source, &[add_one(), local.clone()]), 1);
+        assert_example_contradiction(&document, &source, "Parent(1) == 1");
+        assert_eq!(document["summary"]["calls"], 0, "{budget}");
+        assert!(
+            document["diagnostics"][0]["labels"][0]["text"]
+                .as_str()
+                .expect("check label")
+                .contains("divide"),
+            "{budget}"
+        );
+    }
+}
+
+#[test]
+fn given_answers_distinguish_example_inputs() {
+    let dir = project("example-given-inputs");
+    let path = dir.join("game.velme");
+    let source = "language: velme/0.3
+
+goal Read() -> Text?:
+    effects read
+    plan: \"Read the file.\"
+    examples:
+        - Read() == nothing given:
+            read_text(\"data.txt\") == nothing
+        - Read() == \"text\" given:
+            read_text(\"data.txt\") == \"text\"
+";
+    fs::write(&path, source).expect("source");
+    let check = || velme(&dir, &["check", "game.velme", "--json"], None);
+    contract_document(&check(), 0);
+    let duplicate = source.replace(
+        "read_text(\"data.txt\") == \"text\"",
+        "read_text(\"data.txt\") == nothing",
+    );
+    fs::write(&path, &duplicate).expect("source");
+    assert_example_contradiction(&contract_document(&check(), 1), &duplicate, "Read() == \"text\"");
+}
+
+#[test]
+fn ac_cli_44_rebuild_notices_list_changed_answers_for_the_same_signature() {
+    let dir = project("rebuild-changed-answers");
+    let source = |plan| {
+        format!(
+            "language: velme/0.3\n\ngoal Measure(n: Number) -> Number:\n    plan: \"{plan}\"\n    examples:\n        - Measure(0) == 0\n"
+        )
+    };
+    let build = |source: &str, replies: &[String], json: bool| {
+        fs::write(dir.join("game.velme"), source).expect("source");
+        let mut args = vec!["build", "game.velme", "--provider", "scripted"];
+        if json {
+            args.push("--json");
+        }
+        velme(&dir, &args, Some(&script(&dir, replies)))
+    };
+    let before = source("Return zero.");
+    let after = source("Return n itself.");
+    contract_document(&build(&before, &[reply("mul", 0)], true), 0);
+    let rebuilt = contract_document(&build(&after, &[reply("mul", 1)], true), 0);
+    assert_eq!(rebuilt["summary"]["calls"], 1);
+    let notice = rebuilt["notices"]
+        .as_array()
+        .expect("notices")
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|notice| notice.starts_with("Rebuilt `Measure` with changed answers for "))
+        .unwrap_or_else(|| panic!("missing rebuild notice: {rebuilt}"));
+    let (_, inputs) = notice.split_once(" for ").expect("listed inputs");
+    let listed = inputs
+        .split(", ")
+        .take_while(|input| !input.starts_with("and "))
+        .collect::<Vec<_>>();
+    assert_eq!(listed.len(), 5, "{notice}");
+    assert!(listed.windows(2).all(|pair| pair[0] < pair[1]), "{notice}");
+    assert!(
+        listed
+            .iter()
+            .all(|input| input.starts_with(r#"{"n":"#) && *input != r#"{"n":0}"#),
+        "{notice}"
+    );
+    assert!(inputs.contains(", and ") && inputs.ends_with(" more."), "{notice}");
+    assert_eq!(contract_document(&build(&after, &[], true), 0)["notices"], json!([]));
+
+    let human = build(&before, &[], false);
+    assert_eq!(human.code, 0, "{}", human.stderr);
+    assert!(
+        human
+            .stderr
+            .lines()
+            .any(|line| line.starts_with("Rebuilt `Measure` with changed answers for ")),
+        "{}",
+        human.stderr
+    );
+    let repeated = contract_document(&build(&after, &[], true), 0);
+    assert_eq!(repeated["summary"]["calls"], 0);
+    assert!(
+        repeated["notices"]
+            .as_array()
+            .expect("notices")
+            .contains(&json!(notice))
+    );
+    let equivalent = source("Return the input unchanged.");
+    let unchanged = contract_document(&build(&equivalent, &[reply("add", 0)], true), 0);
+    assert!(unchanged["notices"].as_array().expect("notices").contains(&json!(
+        "Rebuilt `Measure`. Comparable verification answers stayed the same."
+    )));
+    let changed_signature = source("Return true.")
+        .replace("-> Number:", "-> Boolean:")
+        .replace("Measure(0) == 0", "Measure(0) == true");
+    let boolean = json!({"body": {"kind": "literal", "type": {"t": "Boolean"}, "value": true}}).to_string();
+    let rebuilt = contract_document(&build(&changed_signature, &[boolean], true), 0);
+    assert!(
+        rebuilt["notices"]
+            .as_array()
+            .expect("notices")
+            .iter()
+            .all(|notice| !notice.as_str().expect("plain text").starts_with("Rebuilt "))
+    );
+
+    // P6x review finding 5: a two-input domain lets the test assert the complete changed list.
+    let mixed = "language: velme/0.3\n\ngoal Mixed(flag: Boolean) -> Number:\n    plan: \"Return zero.\"\n    examples:\n        - Mixed(false) == 0\n";
+    let number = |value| json!({"kind": "literal", "type": {"t": "Number"}, "value": value});
+    let zero = json!({"body": number(0)}).to_string();
+    contract_document(&build(mixed, &[zero], true), 0);
+    let mixed = mixed.replace("Return zero.", "Return one for true and zero for false.");
+    let choice = json!({"body": {"kind": "if", "cond": {"kind": "input", "name": "flag"},
+        "then": number(1), "else": number(0)}})
+    .to_string();
+    let rebuilt = contract_document(&build(&mixed, &[choice], true), 0);
+    let notices = rebuilt["notices"].as_array().expect("notices");
+    let changed: Vec<_> = notices
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|n| n.starts_with("Rebuilt "))
+        .collect();
+    assert_eq!(changed, [r#"Rebuilt `Mixed` with changed answers for {"flag":true}."#]);
+}
+
+#[test]
+fn rebuild_replays_previous_call_wiring_and_dependencies() {
+    let dir = project("rebuild-previous-wiring");
+    let identity = "language: velme/0.3\n\ngoal Identity(n: Number) -> Number:\n    plan: \"Return n.\"\n\n";
+    let next = "goal Next(n: Number) -> Number:\n    plan: \"Return n plus one.\"\n\n";
+    let build = |child: &str, wiring: &str, replies: &[String]| {
+        fs::write(
+            dir.join("game.velme"),
+            format!("{identity}{child}goal Top() -> Number:\n    call:\n{wiring}"),
+        )
+        .expect("source");
+        contract_document(
+            &velme(
+                &dir,
+                &["build", "game.velme", "--provider", "scripted", "--json"],
+                Some(&script(&dir, replies)),
+            ),
+            0,
+        )
+    };
+    build(
+        next,
+        "        result = Identity(0)\n",
+        &[reply("add", 0), reply("add", 1)],
+    );
+    // P6x review finding 2: both versions must run with their own call arguments, waves and children.
+    for (child, wiring) in [
+        (next, "        result = Identity(1)\n"),
+        (
+            next,
+            "        known = Identity(1)\n        when known > 0:\n            first = Next(known)\n            result = Next(first)\n        otherwise:\n            first = Identity(0)\n            result = Identity(first)\n",
+        ),
+        ("", "        result = Identity(2)\n"),
+    ] {
+        let built = build(child, wiring, &[]);
+        assert_eq!(built["summary"]["calls"], 0, "{built}");
+        assert!(
+            built["notices"]
+                .as_array()
+                .expect("notices")
+                .contains(&json!("Rebuilt `Top` with changed answers for {}.")),
+            "{built}"
+        );
+    }
+}
+
+fn expensive_answer(sums: usize) -> String {
+    let size = json!({"kind": "literal", "type": {"t": "Number"}, "value": 10000});
+    let range = json!({"kind": "builtin", "name": "range", "args": [size]});
+    let sum = json!({"kind": "builtin", "name": "sum", "args": [range]});
+    let body = (1..sums).fold(
+        sum.clone(),
+        |left, _| json!({"kind": "binary", "op": "add", "left": left, "right": sum}),
+    );
+    json!({"body": body}).to_string()
+}
+
+#[test]
+fn historical_replay_uses_historical_budget_after_callee_signature_changes() {
+    let dir = project("rebuild-historical-budget");
+    let build = |source: &str, reply: String| {
+        fs::write(dir.join("game.velme"), source).expect("source");
+        contract_document(
+            &velme(
+                &dir,
+                &["build", "game.velme", "--provider", "scripted", "--json"],
+                Some(&script(&dir, &[reply])),
+            ),
+            0,
+        )
+    };
+    let source = "language: velme/0.3\n\ngoal Child(n: Number) -> Number:\n    plan: \"Return an expensive sum.\"\n\ngoal Top() -> Number:\n    call:\n        result = Child(0)\n";
+    build(source, expensive_answer(6));
+    let replacement = source
+        .replace("Child(n: Number)", "Child(n: Number, extra: Number)")
+        .replace("    plan:", "    budget cpu=1ms\n    plan:")
+        .replace("an expensive sum", "zero")
+        .replace("Child(0)", "Child(0, 0)");
+    let built = build(&replacement, reply("mul", 0));
+    assert!(
+        built["notices"]
+            .as_array()
+            .expect("notices")
+            .contains(&json!("Rebuilt `Top` with changed answers for {}.")),
+        "{built}"
+    );
+}
+
+#[test]
+fn rebuild_notice_replay_shares_fuel_across_inputs_and_goals() {
+    let dir = project("rebuild-shared-fuel");
+    let source = "language: velme/0.3\n\ngoal Costly(n: Number) -> Number:\n    plan: \"Return an expensive sum.\"\n\ngoal Zero(n: Number) -> Number:\n    plan: \"Return zero.\"\n\ngoal First(n: Number) -> Number:\n    call:\n        result = Costly(n)\n\ngoal Later(n: Number) -> Number:\n    call:\n        result = Costly(n)\n";
+    let build = |source: &str, replies: &[String]| {
+        fs::write(dir.join("game.velme"), source).expect("source");
+        contract_document(
+            &velme(
+                &dir,
+                &["build", "game.velme", "--provider", "scripted", "--json"],
+                Some(&script(&dir, replies)),
+            ),
+            0,
+        )
+    };
+    build(source, &[expensive_answer(3), reply("mul", 0)]);
+    let built = build(&source.replace("= Costly(n)", "= Zero(n)"), &[]);
+    assert_eq!(built["summary"]["calls"], 0, "{built}");
+    let notices = built["notices"].as_array().expect("notices");
+    let unavailable = |index: usize, prefix: &str| {
+        let notice = notices[index].as_str().expect("notice");
+        assert!(notice.starts_with(prefix), "{notice}");
+        let (_, tail) = notice
+            .split_once("Verification answers were unavailable for ")
+            .expect(notice);
+        let (listed, more) = tail.split_once(", and ").expect(notice);
+        let inputs: Vec<_> = listed.split(", ").collect();
+        assert_eq!(inputs.len(), 5);
+        assert!(inputs.windows(2).all(|pair| pair[0] < pair[1]), "{notice}");
+        assert!(more.ends_with(" more."), "{notice}");
+    };
+    unavailable(0, "Rebuilt `First` with changed answers for ");
+    unavailable(1, "Rebuilt `Later`. Previous verification answers were unavailable.");
+}
+
+#[test]
+fn rebuild_notices_distinguish_examples_with_given_answers() {
+    let dir = project("rebuild-given-answers");
+    let build = |answer| {
+        let source = format!(
+            "language: velme/0.3
+
+goal Stamp() -> Number:
+    effects clock
+    plan: \"Return {answer}.\"
+    examples:
+        - Stamp() == {answer} given:
+            now_ms() == 123456789
+        - Stamp() == {answer} given:
+            now_ms() == 987654321
+"
+        );
+        fs::write(dir.join("game.velme"), source).expect("source");
+        let reply = json!({"body": {"kind": "literal", "type": {"t": "Number"}, "value": answer}});
+        let out = velme(
+            &dir,
+            &["build", "game.velme", "--provider", "scripted", "--json"],
+            Some(&script(&dir, &[reply.to_string()])),
+        );
+        contract_document(&out, 0)
+    };
+    build(1);
+    let rebuilt = build(2);
+    let notices = rebuilt["notices"].to_string();
+    assert!(notices.contains("example 1 at {}, example 2 at {}"), "{notices}");
+    assert!(
+        !notices.contains("123456789") && !notices.contains("987654321"),
+        "{notices}"
+    );
+}
+
 /// A build with a scripted provider prints the notice once, writes the lock and the store, and the goals then run; a
 /// second, fully cached build prints no notice and makes no call (AC-SEC-09, AC-ART-01, R-SEC-12).
 #[test]

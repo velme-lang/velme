@@ -193,7 +193,8 @@ condition being true, as R-TYP-22 narrows a `then` branch; an `otherwise` arm ge
 **R-CHK-17** For each leaf goal, `velme check` evaluates the checks on each example's inputs with `result` set to
 its expected value. A failed check or two examples with equal inputs and different expected values are
 `VL0506 ExampleContradictsCheck`. For a composite goal whose checks name call bindings, `velme build` performs the
-same validation with those bindings before the first provider request.
+same validation with those bindings before the first provider request. An example's `given` answers are part of its
+inputs, as in the verification input identity (`compiler/22` R-SYNTH-74).
 
 ## 7. Acceptance criteria
 

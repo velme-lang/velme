@@ -436,7 +436,9 @@ fn ac_synth_49_a_failed_check_or_example_names_its_place() {
     let dir = project("v2_check");
     let checked = source().replace(
         "    examples:",
-        "    check:\n        - result >= 0\n        - result == n * 3\n    examples:",
+        // `or n == 2` keeps check 2 true on the example `Double(2) == 4`, so the D-250 example preflight (VL0506)
+        // accepts the source and the body is what fails check 2 on a generated input.
+        "    check:\n        - result >= 0\n        - result == n * 3 or n == 2\n    examples:",
     );
     run_source(&dir, &Scripted::replies([body_reply(&double())]), Mode::Build, &checked);
     let line = &lines(&dir)[0];
