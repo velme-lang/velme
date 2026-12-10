@@ -22,7 +22,7 @@ use crate::limits::{
     MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_FN_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_MAP_PAIRS, MAX_NODES,
     MAX_TEXT_BYTES,
 };
-use crate::lower::{body_type, domain_entry, fetch_result_type, ir_type};
+use crate::lower::{body_type, domain_entry, fetch_result_type, ir_type, wired_goal};
 use crate::mapping::{DecodeProblem, decode_value};
 use crate::node::{
     ArmCall, BinaryOperator, Call, CallNode, Domain, Gate, GateForm, Goal, Lambda, LiteralValue, LocalFn, MapLambda,
@@ -54,27 +54,97 @@ pub struct Request<'a> {
 
 /// IR that passed every validation stage (`compiler/21` §6): the only form a back end accepts (INV-1).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidIr(Goal, Option<Fingerprint>);
+pub struct ValidIr(ValidCalls, Option<Fingerprint>);
 
 impl ValidIr {
     /// The validated goal, with the request's `calls` joined in for a candidate.
     pub fn goal(&self) -> &Goal {
-        &self.0
+        &self.0.goal
     }
 
     /// The arguments of the goal's `index`th call in [`Goal::flat_calls`] order, one expression per parameter of the
     /// callee, for a back end to evaluate before it runs the callee; empty if there is no such call. They were
     /// validated with the rest of the goal (R-IR-09) and equal the compiler's (R-IR-16).
     pub fn call_args(&self, index: usize) -> Vec<Trusted<'_>> {
-        let Some(call) = self.0.flat_calls().nth(index) else {
+        self.0.call_args(index)
+    }
+
+    /// The item and list of a `for` call (R-IR-30).
+    pub fn call_each(&self, index: usize) -> Option<(&str, Trusted<'_>)> {
+        self.0.call_each(index)
+    }
+
+    /// The condition of a `when` arm (R-IR-29).
+    pub fn condition(&self, gate: usize, arm: usize) -> Option<Trusted<'_>> {
+        self.0.condition(gate, arm)
+    }
+
+    /// The goal's body, for a back end to evaluate.
+    pub fn body(&self) -> Trusted<'_> {
+        Trusted {
+            node: &self.goal().body,
+            types: &self.goal().types,
+            domains: &self.goal().domains,
+        }
+    }
+
+    /// The validated goal, by value.
+    pub fn into_goal(self) -> Goal {
+        self.0.goal
+    }
+
+    /// BLAKE3 of the goal's canonical JSON (R-IR-21), taken once when it was validated: what a back end keeps what it
+    /// made of the goal by (`runtime/31` R-SBX-13, D-133). `None` for a goal with no canonical form.
+    pub fn fingerprint(&self) -> Option<Fingerprint> {
+        self.1
+    }
+}
+
+impl AsRef<ValidCalls> for ValidIr {
+    fn as_ref(&self) -> &ValidCalls {
+        &self.0
+    }
+}
+
+/// A validated call section, including its input scope, for executing call expressions during preflight (R-CHK-17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidCalls {
+    goal: Goal,
+}
+
+impl AsRef<ValidCalls> for ValidCalls {
+    fn as_ref(&self) -> &ValidCalls {
+        self
+    }
+}
+
+impl ValidCalls {
+    /// The call section's input names in signature order (R-IR-09).
+    pub fn inputs(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.goal.inputs.iter().map(|(name, _)| name.as_str())
+    }
+
+    /// The binding names, in call section order (R-IR-09).
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.goal.names()
+    }
+
+    /// The number of calls in the flattened call section (R-IR-09).
+    pub fn call_count(&self) -> usize {
+        self.goal.flat_calls().count()
+    }
+
+    /// The validated arguments of the `index`th call in [`Goal::flat_calls`] order (R-IR-09).
+    pub fn call_args(&self, index: usize) -> Vec<Trusted<'_>> {
+        let Some(call) = self.goal.flat_calls().nth(index) else {
             return Vec::new();
         };
         call.args
             .iter()
             .map(|node| Trusted {
                 node,
-                types: &self.0.types,
-                domains: &self.0.domains,
+                types: &self.goal.types,
+                domains: &self.goal.domains,
             })
             .collect()
     }
@@ -82,23 +152,22 @@ impl ValidIr {
     /// The `for` of the goal's `index`th call in [`Goal::flat_calls`] order, if it is a `for` call: its item's name, which
     /// its arguments read, and its list, for a back end to evaluate before the arguments (R-IR-30).
     pub fn call_each(&self, index: usize) -> Option<(&str, Trusted<'_>)> {
-        let each = self.0.flat_calls().nth(index)?.each.as_ref()?;
+        let each = self.goal.flat_calls().nth(index)?.each.as_ref()?;
         Some((
             each.item.as_str(),
             Trusted {
                 node: &each.list,
-                types: &self.0.types,
-                domains: &self.0.domains,
+                types: &self.goal.types,
+                domains: &self.goal.domains,
             },
         ))
     }
 
     /// The condition of `when` arm `arm` of the goal's `gate`th gate block, for `velme-runtime` to evaluate through
-    /// `velme-check` (`compiler/21` R-IR-29); `None` if there is no such arm. It was validated with the rest of the
-    /// goal and equals the compiler's (R-IR-16).
+    /// `velme-check` (`compiler/21` R-IR-29); `None` if there is no such arm.
     pub fn condition(&self, gate: usize, arm: usize) -> Option<Trusted<'_>> {
         let gate = self
-            .0
+            .goal
             .calls
             .iter()
             .filter_map(|node| match node {
@@ -108,29 +177,9 @@ impl ValidIr {
             .nth(gate)?;
         Some(Trusted {
             node: &gate.arms.get(arm)?.cond,
-            types: &self.0.types,
-            domains: &self.0.domains,
+            types: &self.goal.types,
+            domains: &self.goal.domains,
         })
-    }
-
-    /// The goal's body, for a back end to evaluate.
-    pub fn body(&self) -> Trusted<'_> {
-        Trusted {
-            node: &self.0.body,
-            types: &self.0.types,
-            domains: &self.0.domains,
-        }
-    }
-
-    /// The validated goal, by value.
-    pub fn into_goal(self) -> Goal {
-        self.0
-    }
-
-    /// BLAKE3 of the goal's canonical JSON (R-IR-21), taken once when it was validated: what a back end keeps what it
-    /// made of the goal by (`runtime/31` R-SBX-13, D-133). `None` for a goal with no canonical form.
-    pub fn fingerprint(&self) -> Option<Fingerprint> {
-        self.1
     }
 }
 
@@ -450,7 +499,7 @@ pub fn validate_detailed(text: &str, request: &Request<'_>) -> Result<ValidIr, V
         v.findings
     };
     let Some(first) = findings.iter().map(|f| f.stage).min() else {
-        return canonical_size(&goal, target.span).map(|fingerprint| ValidIr(goal, fingerprint));
+        return canonical_size(&goal, target.span).map(|fingerprint| ValidIr(ValidCalls { goal }, fingerprint));
     };
     let mut found: Vec<Invalid> = findings
         .into_iter()
@@ -460,6 +509,27 @@ pub fn validate_detailed(text: &str, request: &Request<'_>) -> Result<ValidIr, V
     // `sort_by_key` is stable, so ties keep the walk's order as `velme_diagnostics::sort` does.
     found.sort_by_key(|f| (f.diagnostic.span.start, f.diagnostic.code));
     Err(found)
+}
+
+/// Validates the compiler's call section for example preflight (R-CHK-17). Like lowered checks, it comes from
+/// checked source, so the limits on generated IR do not apply. Executable artifacts still require [`validate`].
+pub fn validate_calls(program: &Program, id: GoalId, calls: Vec<CallNode>) -> Result<ValidCalls, Diagnostic> {
+    let target = program.goals.get(id.0).ok_or_else(Diagnostic::internal_error)?;
+    let mut goal = wired_goal(program, id, calls)?;
+    goal.effects.clear();
+    let mut validator = Validator::new(program, target, &goal, &goal.calls, Origin::Complete, Vec::new());
+    validator
+        .inputs
+        .extend(target.params.iter().map(|p| (p.name.as_str(), p.ty.clone())));
+    validator.calls();
+    if validator
+        .findings
+        .iter()
+        .any(|finding| finding.stage != Stage::Resources)
+    {
+        return Err(Diagnostic::internal_error());
+    }
+    Ok(ValidCalls { goal })
 }
 
 /// The §7 size limit on the canonical form of a goal that passed every other stage, which is what a store keeps: plain

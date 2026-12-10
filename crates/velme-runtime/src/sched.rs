@@ -16,7 +16,7 @@ use velme_builtins::limits::{MAX_GOAL_CALLS, MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES,
 use velme_check::{Membership, Outside, Part, Refused};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_interp::{Budget, Error, Failure, Interrupt, Limits, Spent};
-use velme_ir::Fingerprint;
+use velme_ir::{Fingerprint, ValidCalls};
 use velme_sema::hir::{Expr, ExprKind, GateForm, Goal, GoalId, GoalKind, Program};
 use velme_synth::{SystemWallClock, WallClock};
 
@@ -759,7 +759,7 @@ enum RunPurpose {
 }
 
 struct ExampleBindings {
-    ir: velme_ir::ValidIr,
+    calls: ValidCalls,
     values: Mutex<Vec<Option<Value>>>,
 }
 
@@ -777,10 +777,10 @@ pub(crate) fn run_example_bindings(
     registry: &Registry,
     inputs: Vec<Value>,
     options: Options,
-    ir: velme_ir::ValidIr,
+    calls: ValidCalls,
 ) -> Vec<Option<Value>> {
     let state = Arc::new(ExampleBindings {
-        ir,
+        calls,
         values: Mutex::default(),
     });
     let (run, _) = run_goal_with(
@@ -1514,8 +1514,12 @@ async fn invoke(
             work = Vec::new();
             for &(gate, arm) in &arms {
                 for i in steps(target, gate, arm).into_iter().nth(step).unwrap_or_default() {
-                    let uses = target.bindings.get(i).map(|b| used(b.exprs())).unwrap_or_default();
-                    if uses.iter().any(|u| blocked.contains(u)) {
+                    if example_bindings.is_none()
+                        && target
+                            .bindings
+                            .get(i)
+                            .is_some_and(|binding| used(binding.exprs()).iter().any(|u| blocked.contains(u)))
+                    {
                         blocked.push(i);
                     } else {
                         work.push(Unit::Call(i));
@@ -1659,20 +1663,10 @@ async fn open(
         let target = program.goals.get(goal.0)?;
         let example = shared.example_bindings.as_ref().filter(|(id, _)| *id == goal);
         let ir = match example {
-            Some((_, state)) => &state.ir,
-            None => &shared.registry.get(goal)?.ir,
+            Some((_, state)) => &state.calls,
+            None => shared.registry.get(goal)?.ir.as_ref(),
         };
-        let missing = |indices: Vec<usize>| {
-            example.is_some()
-                && indices.into_iter().any(|index| {
-                    target
-                        .bindings
-                        .get(index)
-                        .and_then(|binding| target.names().position(|(_, name)| name.name == binding.name))
-                        .and_then(|slot| values.get(slot))
-                        .is_none_or(Option::is_none)
-                })
-        };
+        let unavailable = |failure: &Failure| example.is_some() && failure.error == Error::UnboundLocal;
         let mut out = Opened {
             starts: Vec::new(),
             loops: Vec::new(),
@@ -1684,9 +1678,6 @@ async fn open(
         // A call's arguments; a `for` binding's list, then each item's arguments, one call per item (R-RUN-30).
         let args = |i: usize, out: &mut Opened| {
             let Some(binding) = target.bindings.get(i) else { return };
-            if example.is_some() && missing(used(binding.exprs())) {
-                return;
-            }
             let each = binding.each.is_some();
             let (calls, total) = if each {
                 velme_interp::for_args(ir, i, &inputs, &values, budget(out.spent))
@@ -1694,6 +1685,9 @@ async fn open(
                 let (args, total) = velme_interp::call_args(ir, i, &inputs, &values, budget(out.spent));
                 (args.map(|args| vec![args]), total)
             };
+            if calls.as_ref().is_err_and(unavailable) {
+                return;
+            }
             out.spent = total;
             match calls {
                 Ok(calls) if each => {
@@ -1724,11 +1718,13 @@ async fn open(
                 taken: None,
                 not_taken: Vec::new(),
             };
+            let before_gate = out.spent;
             for (k, cond) in block.conds.iter().enumerate() {
-                if example.is_some() && missing(used([cond])) {
+                let (holds, total) = velme_check::condition(ir, g, k, &inputs, &values, budget(out.spent));
+                if holds.as_ref().is_err_and(unavailable) {
+                    out.spent = before_gate;
                     continue 'unit;
                 }
-                let (holds, total) = velme_check::condition(ir, g, k, &inputs, &values, budget(out.spent));
                 out.spent = total;
                 let text = shared
                     .source
@@ -1852,6 +1848,115 @@ mod run_limit_tests {
 
     const SOURCE: &str = "language: velme/0.3\n\ngoal Work(n: Number) -> Number:\n    plan: \"Divide 100 by n.\"\n\ngoal Main(xs: List<Number>) -> List<Number>:\n    call:\n        ys = for x in xs: Work(x)\n    plan: \"Return ys.\"\n\ngoal Small(text: Text) -> Number:\n    plan: \"Return one.\"\n\ngoal TraceMany(text: Text, xs: List<Number>) -> Number:\n    call:\n        ys = for x in xs: Small(text)\n    plan: \"Return one.\"\n\ngoal ReturnText(text: Text) -> Text:\n    plan: \"Return text.\"\n\ngoal BigOutputs(text: Text, xs: List<Number>) -> Number:\n    call:\n        ys = for x in xs: ReturnText(text)\n    plan: \"Return one.\"\n\ngoal Mid(n: Number, xs: List<Number>) -> List<Number>:\n    call:\n        ys = for x in xs: Work(x)\n    plan: \"Return ys.\"\n\ngoal Total(xss: List<List<Number>>) -> Number:\n    plan: \"Return one.\"\n\ngoal GateRoot(n: Number, xs: List<Number>) -> Number:\n    call:\n        when n > 0:\n            ys = for x in xs: Mid(x, xs)\n        otherwise:\n            ys = for x in xs: Mid(x, xs)\n        z = Total(ys)\n    plan: \"Return z.\"\n";
     const FILE: &str = "limits.velme";
+
+    fn preflight_fixture() -> (Arc<Shared>, GoalId) {
+        let source = "language: velme/0.3\n\ngoal Missing(n: Number) -> Number:\n    plan: \"Return n.\"\n\ngoal Pair(n: Number, other: Number) -> Number:\n    plan: \"Add the inputs.\"\n\ngoal Parent(n: Number) -> Number:\n    call:\n        unknown = Missing(n)\n        choose:\n            when sum(range(3)) < 0:\n                got = Missing(n)\n            when unknown > 0:\n                got = Missing(n)\n            otherwise:\n                got = Missing(n)\n        next = Pair(n, unknown)\n    plan: \"Return got.\"\n";
+        let program = program(source);
+        let id = goal_id(&program, "Parent");
+        let membership = Arc::new(Membership::new(&program, source).expect("membership"));
+        let calls =
+            velme_ir::validate_calls(&program, id, calls(&program, id).expect("calls")).expect("validated calls");
+        let options = Options::default();
+        let shared = Arc::new(Shared {
+            program,
+            source: source.to_owned(),
+            registry: Registry::of(Default::default()),
+            origin: Instant::now(),
+            watchdog: Arc::new(Watchdog::start(&options)),
+            rebuild_budget: None,
+            in_flight: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            unchecked: None,
+            example_bindings: Some((
+                id,
+                Arc::new(ExampleBindings {
+                    calls,
+                    values: Mutex::default(),
+                }),
+            )),
+            backend: options.backend,
+            effects: options.effects,
+            writes: None,
+            membership,
+            meter: Mutex::default(),
+            events: Mutex::default(),
+            record_policy: options.record_policy,
+            keep_events: false,
+            record_events: false,
+            test_delay_mid: 0,
+        });
+        (shared, id)
+    }
+
+    #[test]
+    fn p6x_gate_f1_unbound_condition_restores_fuel_and_memory() {
+        let (shared, goal) = preflight_fixture();
+        let runtime = Builder::new_current_thread().build().expect("runtime");
+        let before = Spent { fuel: 7, memory: 23 };
+        let inputs = [Value::from(Number::from(1_i64))];
+        let values = [None, None, None];
+        let (_, state) = shared.example_bindings.as_ref().expect("preflight state");
+        let (first, spent) = velme_check::condition(
+            &state.calls,
+            0,
+            0,
+            &inputs,
+            &values,
+            Budget::new(Limits::SYSTEM).after(before),
+        );
+        assert!(!first.expect("first guard"));
+        assert!(spent.fuel > before.fuel && spent.memory > before.memory);
+
+        let opened = runtime
+            .block_on(open(
+                &shared,
+                goal,
+                Limits::SYSTEM,
+                before,
+                &inputs,
+                &values,
+                vec![Unit::Gate(0)],
+            ))
+            .expect("opened wave");
+        assert!(opened.failed.is_none());
+        assert!(opened.gates.is_empty());
+        assert!(opened.starts.is_empty());
+        assert_eq!(opened.spent, before);
+    }
+
+    #[test]
+    fn p6x_gate_f1_argument_failure_keeps_its_diagnostic() {
+        let (shared, goal) = preflight_fixture();
+        let runtime = Builder::new_current_thread().build().expect("runtime");
+        let target = &shared.program.goals[goal.0];
+        let binding = target
+            .bindings
+            .iter()
+            .position(|binding| binding.name == "next")
+            .expect("next");
+        let limits = Limits {
+            fuel: 1,
+            ..Limits::SYSTEM
+        };
+        let before = Spent { fuel: 1, memory: 0 };
+        let inputs = [Value::from(Number::from(1_i64))];
+        let opened = runtime
+            .block_on(open(
+                &shared,
+                goal,
+                limits,
+                before,
+                &inputs,
+                &[None, None, None],
+                vec![Unit::Call(binding)],
+            ))
+            .expect("opened wave");
+        assert_eq!(
+            opened.failed.expect("argument failed before the unbound read").code,
+            Code::BudgetExceeded
+        );
+        assert!(opened.starts.is_empty());
+    }
 
     fn fixture(name: &str) -> (Program, Registry) {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
