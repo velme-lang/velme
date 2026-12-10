@@ -172,12 +172,19 @@ def candidate(name, i, rng, boundary):
 def generate(name, seed=1):
     oracle = module(HERE / name / "oracle.py", f"p5_{name}_generation_oracle")
     rng, rows, kinds, expected = random.Random(seed), [], [], []
+    if name == "invoice_due":
+        invoice = module(HERE / name / "gen.py", "p5_invoice_due_generation")
+        make_case, count = invoice.candidate, 300
+    else:
+        def make_case(i, rng, boundary):
+            return candidate(name, i, rng, boundary)
+        count = 100
     attempt = 0
-    while len(rows) < 100:
+    while len(rows) < count:
         if attempt >= 1000:
             raise RuntimeError("too many unspecified candidates")
-        boundary = len(rows) < 60
-        case = candidate(name, attempt, rng, boundary)
+        boundary = len(rows) < count * 3 // 5
+        case = make_case(attempt, rng, boundary)
         attempt += 1
         case["id"] = f"{name}-{len(rows)+1:03d}"
         try:
@@ -199,7 +206,7 @@ def write(name, out=None, seed=1):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--program", choices=NAMES, required=True)
+    parser.add_argument("--program", choices=NAMES + ("invoice_due",), required=True)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--out", type=__import__("pathlib").Path)
     args = parser.parse_args()

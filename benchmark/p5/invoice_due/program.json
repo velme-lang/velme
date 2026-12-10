@@ -1,0 +1,15 @@
+{
+  "id": "invoice_due",
+  "title": "Invoice due dates and age discounts",
+  "probe": "examples/probe/invoice_due",
+  "source": "invoice_due.velme",
+  "goal": "InvoiceDue",
+  "args": {
+    "today": {
+      "source": "today",
+      "type": "date"
+    }
+  },
+  "entry": "run",
+  "compare": "tree"
+}

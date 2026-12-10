@@ -122,6 +122,10 @@ fn fixture_prefix(example: &str) -> &'static str {
         "gradebook_text/"
     } else if stem(example) == "renewals_text" {
         "renewals_text/"
+    } else if stem(example) == "renewals_date" {
+        "renewals_date/"
+    } else if stem(example) == "invoice_due" {
+        "invoice_due/"
     } else if stem(example) == "bom_rollup_map" {
         "bom_rollup_map/"
     } else {

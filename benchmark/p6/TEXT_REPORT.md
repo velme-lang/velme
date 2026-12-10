@@ -58,7 +58,7 @@ program and model; "Candidate" is P6m5's run of the same set (grammar 3, recipe-
 | P1 Sonnet | 24/24 | 24/24 | 4800/4800 | 4800/4800 | 0.602 | 0.545 |
 
 Verdict: no regression
-Owner judgment: the P5 Haiku drop is within expenses-Haiku's known variance (owner 2026-12-07).
+Owner judgment: accepted: the P5 Haiku drop is within expenses-Haiku's known variance (owner 2026-12-07).
 Cost increase: -15.96%
 
 - P5 Haiku: one expenses build failed (`ParseRow`); 6 extra trials built 5/6, so 7/9 in all (P6q candidate 2/3,

@@ -1,0 +1,129 @@
+{
+  "body": {
+    "descending": false,
+    "key": {
+      "body": {
+        "field": "days_left",
+        "kind": "field",
+        "of": {
+          "kind": "local",
+          "name": "r"
+        }
+      },
+      "param": "r"
+    },
+    "kind": "sort_by",
+    "list": {
+      "fn": {
+        "body": {
+          "kind": "binary",
+          "left": {
+            "kind": "binary",
+            "left": {
+              "field": "days_left",
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "r"
+              }
+            },
+            "op": "ge",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            }
+          },
+          "op": "and",
+          "right": {
+            "kind": "binary",
+            "left": {
+              "field": "days_left",
+              "kind": "field",
+              "of": {
+                "kind": "local",
+                "name": "r"
+              }
+            },
+            "op": "le",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 14
+            }
+          }
+        },
+        "param": "r"
+      },
+      "kind": "filter",
+      "list": {
+        "kind": "input",
+        "name": "reminders"
+      }
+    }
+  },
+  "builtins_version": "0.4",
+  "domains": {},
+  "effects": [],
+  "goal": "DueSoon",
+  "inputs": [
+    [
+      "reminders",
+      {
+        "of": {
+          "name": "Reminder",
+          "t": "Record"
+        },
+        "t": "List"
+      }
+    ]
+  ],
+  "ir_version": "0.4",
+  "output": {
+    "of": {
+      "name": "Reminder",
+      "t": "Record"
+    },
+    "t": "List"
+  },
+  "types": {
+    "Reminder": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "service",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "renews",
+          {
+            "t": "Date"
+          }
+        ],
+        [
+          "price",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "days_left",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  }
+}

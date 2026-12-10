@@ -55,7 +55,8 @@ def run_case(args, descriptor, case, project, root, server):
         value = server.url(case) if mapping["source"] == "fixture" else case["args"].get(mapping["source"], mapping.get("default"))
         if key == "url":
             grant(work, value)
-        command += ["--arg", f"{key}={json.dumps(value) if mapping['type'] == 'text' else value}"]
+        argument = json.dumps(value) if mapping["type"] in ("text", "date") else value
+        command += ["--arg", f"{key}={argument}"]
     try:
         result = subprocess.run(command, cwd=work, env=clean_env(), capture_output=True, text=True, timeout=args.timeout)
         output = dict(outcome=run_outcome(result, descriptor["goal"]), files=snapshot(work))

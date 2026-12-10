@@ -1,0 +1,175 @@
+{
+  "body": {
+    "kind": "local",
+    "name": "result"
+  },
+  "builtins_version": "0.4",
+  "calls": [
+    {
+      "args": [],
+      "binding": "lines",
+      "goal": "ReadLines",
+      "goal_signature": "b3:c8ec496febfeda292191a26128de18599db6b77ed4f085c664586ce48293eed7",
+      "kind": "call"
+    },
+    {
+      "args": [
+        {
+          "kind": "local",
+          "name": "#item"
+        }
+      ],
+      "binding": "invoices",
+      "for": {
+        "item": "#item",
+        "list": {
+          "kind": "local",
+          "name": "lines"
+        }
+      },
+      "goal": "ParseInvoice",
+      "goal_signature": "b3:d406adc8f99a9a1038646fba2057f3cc30e022a25425e52e455149bc37a61336",
+      "kind": "call"
+    },
+    {
+      "args": [
+        {
+          "kind": "local",
+          "name": "#item"
+        },
+        {
+          "kind": "input",
+          "name": "today"
+        }
+      ],
+      "binding": "assessments",
+      "for": {
+        "item": "#item",
+        "list": {
+          "kind": "local",
+          "name": "invoices"
+        }
+      },
+      "goal": "Assess",
+      "goal_signature": "b3:5ba28eb1b23bc693cc0463dff536e5b91a52a3587c12bf806b52341c9f4bef60",
+      "kind": "call"
+    },
+    {
+      "args": [
+        {
+          "kind": "local",
+          "name": "assessments"
+        }
+      ],
+      "binding": "result",
+      "goal": "Render",
+      "goal_signature": "b3:97a9d9df7d12a2a53ffca647a9a846afeb090e19c835109747a3f38a112d1b9e",
+      "kind": "call"
+    }
+  ],
+  "domains": {},
+  "effects": [
+    "read",
+    "write"
+  ],
+  "goal": "InvoiceDue",
+  "inputs": [
+    [
+      "today",
+      {
+        "t": "Date"
+      }
+    ]
+  ],
+  "ir_version": "0.4",
+  "output": {
+    "name": "OutputFile",
+    "t": "Record"
+  },
+  "types": {
+    "Assessment": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "due",
+          {
+            "t": "Date"
+          }
+        ],
+        [
+          "overdue_days",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "next_month",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "discount_percent",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "Invoice": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "issue",
+          {
+            "t": "Date"
+          }
+        ],
+        [
+          "term_days",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "monthly",
+          {
+            "t": "Boolean"
+          }
+        ],
+        [
+          "birth",
+          {
+            "t": "Date"
+          }
+        ]
+      ]
+    },
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  }
+}

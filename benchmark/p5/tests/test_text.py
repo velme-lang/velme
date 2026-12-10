@@ -131,14 +131,16 @@ def test_new_forms_missing_stores_and_report_means_across_builds(tmp_path):
     root = tmp_path / "runs"
     for trial, count in [(1, 2), (2, 4)]:
         path = root / f"expenses_text/velme/probe-lock/trial-{trial}"
-        store(path / "build", [dict(body=builtin("trim"))] + [dict(body=literal("Number", 0))] * (count - 1))
+        store(path / "build", [dict(body=builtin("trim")), dict(body=literal("Date", "2024-02-29"))]
+              + [dict(body=literal("Number", 0))] * (count - 2))
         rows = [dict(id=r["id"], output={k: r[k] for k in ("outcome", "files")}, error=None)
                 for r in cases("expenses_text", "expected.jsonl")]
         p1.write_trial(path, rows, dict(program="expenses_text", arm="velme", model="probe-lock", trial=trial, build_ok=True))
     text, records = scorer.report([root])
-    assert "New-forms share | Goals/build" in text
-    assert text.count("| 2/6 | 3.00 |") == 2  # pooled and per program
+    assert "New-forms share | Date-forms share | Goals/build" in text
+    assert text.count("| 2/6 | 2/6 | 3.00 |") == 2  # pooled and per program
     assert [r["new_forms_goals"] for r in records] == [1, 1]
+    assert [r["date_forms_goals"] for r in records] == [1, 1]
     assert [r["goals"] for r in records] == [2, 4]
     assert all(r["passed"] == 100 for r in records)
 
@@ -175,11 +177,106 @@ def test_unusable_trial_does_not_erase_successful_trials_new_forms_share(tmp_pat
     for trial in range(1, 4):
         path = tmp_path / f"expenses_text/velme/probe-lock/trial-{trial}"
         if trial != 3 or unusable != "missing-lock":
-            store(path / "build", [dict(body=builtin("split_csv"))])
+            store(path / "build", [dict(body=builtin("split_csv")), dict(body=literal("Date", "2024-02-29"))])
         if trial == 3 and unusable == "missing-artifact":
             (path / "build/.velme/artifacts/b3-test0.json").unlink()
         p1.write_trial(path, [], dict(program="expenses_text", arm="velme", model="probe-lock",
                                       trial=trial, build_ok=not (trial == 3 and unusable == "failed-build")))
     text, records = scorer.report([tmp_path])
-    assert text.count("| 2/2 | 1.00 |") == 2  # pooled and per program
+    assert text.count("| 2/4 | 2/4 | 2.00 |") == 2  # pooled and per program
     assert [r["new_forms_goals"] for r in records] == [1, 1, None]
+    assert [r["date_forms_goals"] for r in records] == [1, 1, None]
+
+
+def test_renewals_date_reuses_base_contract_and_heldout():
+    name, base = "renewals_date", "renewals"
+    assert data_folder(name) == data_folder(base)
+    assert b2runner.build_system(name) == b2runner.build_system(base)
+    for key in ["goal", "args", "entry", "compare"]:
+        assert program(name)[key] == program(base)[key]
+    for filename in ["inputs.jsonl", "expected.jsonl", "kinds.jsonl"]:
+        assert cases(name, filename) == cases(base, filename)
+
+
+def test_invoice_due_oracle_and_reference_match_all_cases():
+    name = "invoice_due"
+    folder = data_folder(name)
+    oracle = module(folder / "oracle.py", "invoice_due_test_oracle")
+    reference = module(folder / "reference.py", "invoice_due_test_reference")
+    generator = module(folder / "gen.py", "invoice_due_test_gen")
+    generated = generator.cases()
+    for filename, rows in generated.items():
+        assert cases(name, filename) == rows
+    assert len(generated["inputs.jsonl"]) == 300
+    assert [row["kind"] for row in generated["kinds.jsonl"]] == ["boundary"] * 180 + ["random"] * 120
+    for case, expected in zip(cases(name), cases(name, "expected.jsonl"), strict=True):
+        assert expected == dict(id=case["id"], **oracle.decide(case))
+        assert expected == dict(id=case["id"], **reference.decide(case))
+    for case in json.loads((folder / "examples.json").read_text()):
+        assert case["expected"] == oracle.decide(case) == reference.decide(case)
+    prompt = b2runner.build_system(name)
+    assert all((folder / file).read_text() in prompt for file in ("requirements.md", "signatures.py", "examples.json"))
+    assert "def run(today: str)" in prompt
+    rows = b2runner.run_heldout(program(name), (folder / "reference.py").read_text(),
+                               inputs=generated["inputs.jsonl"][:4])
+    for row, expected in zip(rows, generated["expected.jsonl"][:4], strict=True):
+        assert row["error"] is None
+        assert dict(id=row["id"], **row["output"]) == expected
+
+
+@pytest.mark.parametrize("name", ["date", "parse_date", "format_date", "add_days", "add_months",
+                                  "add_years", "days_between", "months_between", "years_between",
+                                  "weekday", "end_of_month"])
+def test_date_forms_include_each_builtin_in_a_nested_body(tmp_path, name):
+    d = dict(kind="input", name="d")
+    number = literal("Number", 1)
+    args, output = {
+        "date": ([literal("Number", 2026), number, number], dict(t="Date")),
+        "parse_date": ([literal("Text", "2026-01-01")], dict(t="Optional", of=dict(t="Date"))),
+        "format_date": ([d, literal("Text", "%Y-%m-%d")], dict(t="Text")),
+        **{op: ([d, number], dict(t="Date")) for op in ("add_days", "add_months", "add_years")},
+        **{op: ([d, d], dict(t="Number")) for op in ("days_between", "months_between", "years_between")},
+        "weekday": ([d], dict(t="Number")),
+        "end_of_month": ([d], dict(t="Date")),
+    }[name]
+    function = dict(name="date_form", params=[], output=output, body=builtin(name, *args))
+    nested = dict(kind="letfn", fns=[function], body=dict(kind="apply", fn="date_form", args=[]))
+    store(tmp_path, [dict(body=nested, inputs=[["d", dict(t="Date")]], output=output),
+                     dict(body=literal("Text", "2026-01-01"))])
+    assert scorer.date_forms_share(tmp_path) == (1, 2)
+
+
+@pytest.mark.parametrize("field", ["year", "month", "day"])
+def test_date_forms_distinguish_calendar_fields_from_record_fields(tmp_path, field):
+    body = dict(kind="field", of=dict(kind="input", name="d"), field=field)
+    store(tmp_path, [
+        dict(body=body, inputs=[["d", dict(t="Date")]]),
+        dict(body=body, inputs=[["d", dict(t="Record", name="Row")]],
+             types={"Row": dict(fields=[[field, dict(t="Number")]])}),
+    ])
+    assert scorer.date_forms_share(tmp_path) == (1, 2)
+
+
+def test_date_forms_include_typed_literals_overloads_and_serialized_sort_key(tmp_path):
+    date = dict(kind="input", name="d")
+    dates = dict(kind="input", name="ds")
+    inputs = [["d", dict(t="Date")], ["ds", dict(t="List", of=dict(t="Date"))]]
+    sort = dict(kind="sort_by", list=dates, key=dict(param="d", body=dict(kind="local", name="d")),
+                descending=False)
+    bodies = [literal("Date", "2026-01-01"), builtin("to_text", date), builtin("minimum", dates),
+              builtin("maximum", dates), sort, dict(kind="effect", op="today"), builtin("to_text", literal("Number", 1))]
+    store(tmp_path, [dict(body=body, inputs=inputs) for body in bodies])
+    assert scorer.date_forms_share(tmp_path) == (6, 7)
+
+
+@pytest.mark.parametrize("kind", ["any", "all", "find", "sort_by"])
+def test_date_forms_find_calendar_fields_inside_list_callbacks(tmp_path, kind):
+    year = dict(kind="field", of=dict(kind="local", name="d"), field="year")
+    body = dict(kind=kind, list=dict(kind="input", name="ds"))
+    if kind == "sort_by":
+        body.update(key=dict(param="d", body=year), descending=False)
+    else:
+        body["fn"] = dict(param="d", body=dict(kind="binary", op="eq", left=year,
+                                               right=literal("Number", 2026)))
+    store(tmp_path, [dict(body=body, inputs=[["ds", dict(t="List", of=dict(t="Date"))]])])
+    assert scorer.date_forms_share(tmp_path) == (1, 1)

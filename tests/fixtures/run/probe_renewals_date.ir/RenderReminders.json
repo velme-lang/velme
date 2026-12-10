@@ -1,0 +1,345 @@
+{
+  "body": {
+    "fields": {
+      "path": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "out/reminders.txt"
+      },
+      "text": {
+        "cond": {
+          "arg": {
+            "kind": "input",
+            "name": "due"
+          },
+          "kind": "unary",
+          "op": "is_empty"
+        },
+        "else": {
+          "fn": {
+            "acc": "acc",
+            "body": {
+              "args": [
+                {
+                  "args": [
+                    {
+                      "args": [
+                        {
+                          "args": [
+                            {
+                              "args": [
+                                {
+                                  "args": [
+                                    {
+                                      "args": [
+                                        {
+                                          "args": [
+                                            {
+                                              "kind": "local",
+                                              "name": "acc"
+                                            },
+                                            {
+                                              "args": [
+                                                {
+                                                  "field": "renews",
+                                                  "kind": "field",
+                                                  "of": {
+                                                    "kind": "local",
+                                                    "name": "r"
+                                                  }
+                                                }
+                                              ],
+                                              "kind": "builtin",
+                                              "name": "to_text"
+                                            }
+                                          ],
+                                          "kind": "builtin",
+                                          "name": "concat"
+                                        },
+                                        {
+                                          "kind": "literal",
+                                          "type": {
+                                            "t": "Text"
+                                          },
+                                          "value": " "
+                                        }
+                                      ],
+                                      "kind": "builtin",
+                                      "name": "concat"
+                                    },
+                                    {
+                                      "field": "service",
+                                      "kind": "field",
+                                      "of": {
+                                        "kind": "local",
+                                        "name": "r"
+                                      }
+                                    }
+                                  ],
+                                  "kind": "builtin",
+                                  "name": "concat"
+                                },
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": ": "
+                                }
+                              ],
+                              "kind": "builtin",
+                              "name": "concat"
+                            },
+                            {
+                              "args": [
+                                {
+                                  "field": "price",
+                                  "kind": "field",
+                                  "of": {
+                                    "kind": "local",
+                                    "name": "r"
+                                  }
+                                },
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Number"
+                                  },
+                                  "value": 2
+                                }
+                              ],
+                              "kind": "builtin",
+                              "name": "to_fixed"
+                            }
+                          ],
+                          "kind": "builtin",
+                          "name": "concat"
+                        },
+                        {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": " ("
+                        }
+                      ],
+                      "kind": "builtin",
+                      "name": "concat"
+                    },
+                    {
+                      "cond": {
+                        "kind": "binary",
+                        "left": {
+                          "field": "days_left",
+                          "kind": "field",
+                          "of": {
+                            "kind": "local",
+                            "name": "r"
+                          }
+                        },
+                        "op": "eq",
+                        "right": {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Number"
+                          },
+                          "value": 0
+                        }
+                      },
+                      "else": {
+                        "cond": {
+                          "kind": "binary",
+                          "left": {
+                            "field": "days_left",
+                            "kind": "field",
+                            "of": {
+                              "kind": "local",
+                              "name": "r"
+                            }
+                          },
+                          "op": "eq",
+                          "right": {
+                            "kind": "literal",
+                            "type": {
+                              "t": "Number"
+                            },
+                            "value": 1
+                          }
+                        },
+                        "else": {
+                          "args": [
+                            {
+                              "args": [
+                                {
+                                  "kind": "literal",
+                                  "type": {
+                                    "t": "Text"
+                                  },
+                                  "value": "in "
+                                },
+                                {
+                                  "args": [
+                                    {
+                                      "field": "days_left",
+                                      "kind": "field",
+                                      "of": {
+                                        "kind": "local",
+                                        "name": "r"
+                                      }
+                                    }
+                                  ],
+                                  "kind": "builtin",
+                                  "name": "to_text"
+                                }
+                              ],
+                              "kind": "builtin",
+                              "name": "concat"
+                            },
+                            {
+                              "kind": "literal",
+                              "type": {
+                                "t": "Text"
+                              },
+                              "value": " days"
+                            }
+                          ],
+                          "kind": "builtin",
+                          "name": "concat"
+                        },
+                        "kind": "if",
+                        "then": {
+                          "kind": "literal",
+                          "type": {
+                            "t": "Text"
+                          },
+                          "value": "in 1 day"
+                        }
+                      },
+                      "kind": "if",
+                      "then": {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": "today"
+                      }
+                    }
+                  ],
+                  "kind": "builtin",
+                  "name": "concat"
+                },
+                {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ")\n"
+                }
+              ],
+              "kind": "builtin",
+              "name": "concat"
+            },
+            "param": "r"
+          },
+          "init": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          },
+          "kind": "reduce",
+          "list": {
+            "kind": "input",
+            "name": "due"
+          }
+        },
+        "kind": "if",
+        "then": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "No renewals in the next 14 days\n"
+        }
+      }
+    },
+    "kind": "record",
+    "type": "OutputFile"
+  },
+  "builtins_version": "0.4",
+  "domains": {},
+  "effects": [],
+  "goal": "RenderReminders",
+  "inputs": [
+    [
+      "due",
+      {
+        "of": {
+          "name": "Reminder",
+          "t": "Record"
+        },
+        "t": "List"
+      }
+    ]
+  ],
+  "ir_version": "0.4",
+  "output": {
+    "name": "OutputFile",
+    "t": "Record"
+  },
+  "types": {
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Reminder": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "service",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "renews",
+          {
+            "t": "Date"
+          }
+        ],
+        [
+          "price",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "days_left",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  }
+}

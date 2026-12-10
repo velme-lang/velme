@@ -1,0 +1,81 @@
+language: velme/0.4
+
+type Subscription:
+    id: Text
+    service: Text
+    renews: Date
+    price: Number
+
+type Reminder:
+    id: Text
+    service: Text
+    renews: Date
+    price: Number
+    days_left: Number
+
+type RenewalInput:
+    lines: List<Text>
+    as_of: Date
+
+goal ReadLines(today: Text) -> RenewalInput:
+    effects clock, read
+    plan: |
+        Read data/subscriptions.csv and split it at newlines. Leave out empty lines and the header line
+        "id,service,renews,price". Use no lines if the file is missing.
+        Set as_of to today() when today is empty, otherwise parse the YYYY-MM-DD argument.
+        Dates in this program are valid Gregorian dates.
+    examples:
+        - ReadLines("2026-03-20") == RenewalInput(lines: ["s1,Radio,2026-03-20,5"], as_of: "2026-03-20") given:
+            read_text("data/subscriptions.csv") == "id,service,renews,price\ns1,Radio,2026-03-20,5\n"
+        - ReadLines("") == RenewalInput(lines: [], as_of: "2026-03-20") given:
+            read_text("data/subscriptions.csv") == nothing
+            today() == "2026-03-20"
+
+goal ParseSubscription(line: Text) -> Subscription:
+    plan: |
+        Use split_csv(line) and fields[i] for id, service, renews and price.
+        Parse renews as a YYYY-MM-DD Date. Use parse_number for price, defaulting invalid or missing prices to 0.
+    examples:
+        - ParseSubscription("s1,Radio,2026-03-20,5.5") == Subscription(id: "s1", service: "Radio", renews: "2026-03-20", price: 5.5)
+
+goal Assess(subscription: Subscription, as_of: Date) -> Reminder:
+    plan: |
+        A Reminder with the subscription's id, service, renews and price.
+        days_left is the signed number of calendar days from as_of to renews.
+    examples:
+        - Assess(Subscription(id: "s1", service: "Radio", renews: "2026-03-22", price: 5), "2026-03-20") == Reminder(id: "s1", service: "Radio", renews: "2026-03-22", price: 5, days_left: 2)
+
+goal DueSoon(reminders: List<Reminder>) -> List<Reminder>:
+    plan: |
+        The reminders with days_left from 0 to 14 inclusive, soonest first, those with the same days_left keeping
+        their order in the list.
+    examples:
+        - DueSoon([]) == []
+        - DueSoon([Reminder(id: "a", service: "A", renews: "2026-03-20", price: 1, days_left: 15), Reminder(id: "b", service: "B", renews: "2026-03-20", price: 1, days_left: 9), Reminder(id: "c", service: "C", renews: "2026-03-20", price: 1, days_left: -1), Reminder(id: "d", service: "D", renews: "2026-03-20", price: 1, days_left: 14), Reminder(id: "e", service: "E", renews: "2026-03-20", price: 1, days_left: 0)]) == [Reminder(id: "e", service: "E", renews: "2026-03-20", price: 1, days_left: 0), Reminder(id: "b", service: "B", renews: "2026-03-20", price: 1, days_left: 9), Reminder(id: "d", service: "D", renews: "2026-03-20", price: 1, days_left: 14)]
+
+goal RenderReminders(due: List<Reminder>) -> OutputFile:
+    plan: |
+        The file "out/reminders.txt". With no reminders its text is "No renewals in the next 14 days" and a newline.
+        Otherwise use f-strings with to_fixed(price, 2), one line per reminder: renews in YYYY-MM-DD, a space, service, ": ", the price with two decimals, " (" and
+        "today" for 0 days left, "in 1 day" for 1, else "in N days", then ")" and a newline.
+    examples:
+        - RenderReminders([]) == OutputFile(path: "out/reminders.txt", text: "No renewals in the next 14 days\n")
+        - RenderReminders([Reminder(id: "a", service: "Radio", renews: "2026-03-20", price: 5, days_left: 0), Reminder(id: "b", service: "Gym", renews: "2026-03-21", price: 42.5, days_left: 1), Reminder(id: "c", service: "Cloud", renews: "2026-03-25", price: 9.99, days_left: 5)]) == OutputFile(path: "out/reminders.txt", text: "2026-03-20 Radio: 5.00 (today)\n2026-03-21 Gym: 42.50 (in 1 day)\n2026-03-25 Cloud: 9.99 (in 5 days)\n")
+
+goal Reminders(today: Text) -> OutputFile:
+    effects clock, read, write
+    call:
+        input = ReadLines(today)
+        subscriptions = for line in input.lines: ParseSubscription(line)
+        reminders = for subscription in subscriptions: Assess(subscription, input.as_of)
+        due = DueSoon(reminders)
+        result = RenderReminders(due)
+    plan: |
+        Find the subscriptions renewing within the next 14 days of today (the clock's day when `today` is empty,
+        else the date given as YYYY-MM-DD) and save the reminders.
+    examples:
+        - Reminders("2026-03-20") == OutputFile(path: "out/reminders.txt", text: "2026-03-21 Radio: 5.00 (in 1 day)\n") given:
+            read_text("data/subscriptions.csv") == "id,service,renews,price\ns1,Radio,2026-03-21,5\ns2,Old,2026-03-01,1\n"
+        - Reminders("") == OutputFile(path: "out/reminders.txt", text: "2026-03-21 Radio: 5.00 (in 1 day)\n") given:
+            read_text("data/subscriptions.csv") == "id,service,renews,price\ns1,Radio,2026-03-21,5\ns2,Old,2026-03-01,1\n"
+            today() == "2026-03-20"

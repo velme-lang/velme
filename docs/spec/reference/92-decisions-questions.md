@@ -307,7 +307,7 @@ The spec uses the **default** until the owner answers. Record the answer here an
 answered on 2026-09-25 (owner accepted the recommendations). Q-8..Q-20 (2026-09-26) come from the prior-art review in
 §5 and later owner questions; their default is the current spec, so none blocks v0.1. Q-28
 and Q-29 were closed for v0.1 on 2026-10-01 (D-127, D-128). Q-14 was closed on 2026-11-06 (D-185); Q-36..Q-40 come from
-RFC 0002; Q-41 from the P4c review; Q-42 and Q-43 from RFC 0005.
+RFC 0002; Q-41 from the P4c review; Q-42 and Q-43 from RFC 0005; Q-46 from the P6d4 live run.
 
 | ID | Question | Status |
 |---|---|---|
@@ -354,6 +354,7 @@ RFC 0002; Q-41 from the P4c review; Q-42 and Q-43 from RFC 0005.
 | **Q-41** | What happens to locks when condition lowering, narrowed-argument placeholders or projection naming change? They are persisted in compiler-owned `calls` (D-192), so a change makes stage 6 reject every locked goal that has a gate. Options: (1) an `ir_version` compatibility bump, re-keying every lock; (2) LLM-free repair: a stage-6 mismatch confined to compiler-owned lowering (same blocks, lines, goals and signatures) re-joins the compiler's `calls`, re-verifies examples and checks and re-pins, with `velme run` reporting it stale until then; (3) paid resynthesis (`Cause::Invalid`). | Open · default: (3); a lowering change is a CHANGELOG "invalidates locks: yes" (R-REL-07). The architect recommends (2) before 0.3 leaves alpha. A `for` item's fixed name `#item` (D-194) is such compiler-owned lowering too; renaming the source's item changes nothing. |
 | **Q-42** | When do `Instant`, `Duration` and `DateTime` land? RFC 0005 §9 designed them (`Instant` ms UTC with RFC 3339 JSON, `date_of(i, "+07:00")` with fixed offsets; `Duration` ms as a JSON number; `DateTime` only on demand; no named zones). | Open · default: when a program needs timestamps (e.g. `fetch` JSON), with its own RFC slice |
 | **Q-43** | What should "no header" mean? Today it means `velme/0.3` (D-237), so a beginner who omits the header never gets Dates (P-2). Revisit at the next release that re-keys every lock anyway. | Open · default: no header stays 0.3 |
+| **Q-46** | Should the notation accept a `\r` escape in Text literals? Models handling CRLF input write `"\r"`, which is `notation-3` today (compiler/22 lists `\\ \" \' \n \t \uXXXX`); in P6d4's live run all three failed `invoice_due` builds stopped there. | Open · default: no `\r` escape (`\u000D`); decide at the Dates gate |
 
 ## 5. Prior art
 

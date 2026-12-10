@@ -1,0 +1,80 @@
+language: velme/0.4
+
+type Invoice:
+    id: Text
+    issue: Date
+    term_days: Number
+    monthly: Boolean
+    birth: Date
+
+type Assessment:
+    id: Text
+    due: Date
+    overdue_days: Number
+    next_month: Text
+    discount_percent: Number
+
+goal ReadLines() -> List<Text>:
+    effects read
+    plan: |
+        Read data/invoices.csv and normalize CRLF line endings to LF. Return its nonempty lines in order, skipping the header
+        "id,issue,term_days,monthly,birth". Return [] if the file is missing.
+    examples:
+        - ReadLines() == [] given:
+            read_text("data/invoices.csv") == nothing
+        - ReadLines() == ["A,2024-01-31,30,yes,1959-02-28"] given:
+            read_text("data/invoices.csv") == "id,issue,term_days,monthly,birth\u{D}\nA,2024-01-31,30,yes,1959-02-28\u{D}\n"
+
+goal ParseInvoice(line: Text) -> Invoice:
+    plan: |
+        Split the valid CSV row into id, issue, term_days, monthly and birth. Dates are YYYY-MM-DD,
+        term_days is a whole number, and monthly is true for "yes" and false for "no".
+        For incomplete or malformed input, use empty text for missing fields, 0 for an invalid term,
+        and 0001-01-01 for a missing or invalid date.
+    examples:
+        - ParseInvoice("A,2024-01-31,30,yes,1959-02-28") == Invoice(id: "A", issue: "2024-01-31", term_days: 30, monthly: true, birth: "1959-02-28")
+        - ParseInvoice("B,2023-01-31,0,no,2000-02-29") == Invoice(id: "B", issue: "2023-01-31", term_days: 0, monthly: false, birth: "2000-02-29")
+
+goal DueDate(issue: Date, term_days: Number) -> Date:
+    plan: |
+        Add term_days calendar days to issue. Round fractional terms down, use zero for negative terms,
+        and cap the result at 9999-12-31.
+    examples:
+        - DueDate("2024-01-31", 30) == "2024-03-01"
+        - DueDate("2023-01-31", 0) == "2023-01-31"
+
+goal Assess(invoice: Invoice, as_of: Date) -> Assessment:
+    call:
+        due = DueDate(invoice.issue, invoice.term_days)
+    plan: |
+        Use the invoice's id and the computed due date. Overdue days are the positive calendar-day
+        difference from due to as_of, or zero if due has not passed. For a monthly plan, next_month is the
+        issue date plus one calendar month, clamped to the last day of the target month, as YYYY-MM-DD.
+        If the target month would be beyond year 9999, use 9999-12-31.
+        For any other plan next_month is "-". The discount is 10 percent at age 65 or older on as_of,
+        otherwise zero. A Feb 29 birthday comes of age on Mar 1 in a non-leap year.
+    examples:
+        - Assess(Invoice(id: "A", issue: "2024-01-31", term_days: 30, monthly: true, birth: "1959-02-28"), "2024-02-29") == Assessment(id: "A", due: "2024-03-01", overdue_days: 0, next_month: "2024-02-29", discount_percent: 10)
+        - Assess(Invoice(id: "B", issue: "2023-01-31", term_days: 0, monthly: true, birth: "1960-02-29"), "2025-02-28") == Assessment(id: "B", due: "2023-01-31", overdue_days: 759, next_month: "2023-02-28", discount_percent: 0)
+        - Assess(Invoice(id: "B", issue: "2023-01-31", term_days: 0, monthly: false, birth: "1960-02-29"), "2025-03-01") == Assessment(id: "B", due: "2023-01-31", overdue_days: 760, next_month: "-", discount_percent: 10)
+
+goal Render(assessments: List<Assessment>) -> OutputFile:
+    plan: |
+        Produce out/invoice_due.txt with the header "id|due|overdue_days|next_month|discount_percent",
+        then one line per assessment in order with those same fields, separated by "|".
+        Print due as YYYY-MM-DD. End every line, including the header, with a newline.
+    examples:
+        - Render([]) == OutputFile(path: "out/invoice_due.txt", text: "id|due|overdue_days|next_month|discount_percent\n")
+        - Render([Assessment(id: "A", due: "2024-03-01", overdue_days: 0, next_month: "2024-02-29", discount_percent: 10)]) == OutputFile(path: "out/invoice_due.txt", text: "id|due|overdue_days|next_month|discount_percent\nA|2024-03-01|0|2024-02-29|10\n")
+
+goal InvoiceDue(today: Date) -> OutputFile:
+    effects read, write
+    call:
+        lines = ReadLines()
+        invoices = for line in lines: ParseInvoice(line)
+        assessments = for invoice in invoices: Assess(invoice, today)
+        result = Render(assessments)
+    plan: "Save the due dates, overdue days, monthly dates and discounts for the invoices as of today."
+    examples:
+        - InvoiceDue("2024-02-29") == OutputFile(path: "out/invoice_due.txt", text: "id|due|overdue_days|next_month|discount_percent\nA|2024-03-01|0|2024-02-29|10\n") given:
+            read_text("data/invoices.csv") == "id,issue,term_days,monthly,birth\nA,2024-01-31,30,yes,1959-02-28\n"

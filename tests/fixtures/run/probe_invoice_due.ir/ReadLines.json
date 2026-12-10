@@ -1,0 +1,113 @@
+{
+  "body": {
+    "fn": {
+      "body": {
+        "kind": "binary",
+        "left": {
+          "kind": "binary",
+          "left": {
+            "kind": "local",
+            "name": "l"
+          },
+          "op": "ne",
+          "right": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          }
+        },
+        "op": "and",
+        "right": {
+          "kind": "binary",
+          "left": {
+            "kind": "local",
+            "name": "l"
+          },
+          "op": "ne",
+          "right": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "id,issue,term_days,monthly,birth"
+          }
+        }
+      },
+      "param": "l"
+    },
+    "kind": "filter",
+    "list": {
+      "args": [
+        {
+          "args": [
+            {
+              "default": {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": ""
+              },
+              "kind": "unwrap_or",
+              "of": {
+                "args": [
+                  {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Text"
+                    },
+                    "value": "data/invoices.csv"
+                  }
+                ],
+                "kind": "effect",
+                "op": "read_text"
+              }
+            },
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "\r\n"
+            },
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "\n"
+            }
+          ],
+          "kind": "builtin",
+          "name": "replace"
+        },
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "\n"
+        }
+      ],
+      "kind": "builtin",
+      "name": "split"
+    }
+  },
+  "builtins_version": "0.4",
+  "domains": {},
+  "effects": [
+    "read"
+  ],
+  "goal": "ReadLines",
+  "inputs": [],
+  "ir_version": "0.4",
+  "output": {
+    "of": {
+      "t": "Text"
+    },
+    "t": "List"
+  },
+  "types": {}
+}

@@ -1,0 +1,146 @@
+{
+  "body": {
+    "fields": {
+      "days_left": {
+        "args": [
+          {
+            "kind": "input",
+            "name": "as_of"
+          },
+          {
+            "field": "renews",
+            "kind": "field",
+            "of": {
+              "kind": "input",
+              "name": "subscription"
+            }
+          }
+        ],
+        "kind": "builtin",
+        "name": "days_between"
+      },
+      "id": {
+        "field": "id",
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "subscription"
+        }
+      },
+      "price": {
+        "field": "price",
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "subscription"
+        }
+      },
+      "renews": {
+        "field": "renews",
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "subscription"
+        }
+      },
+      "service": {
+        "field": "service",
+        "kind": "field",
+        "of": {
+          "kind": "input",
+          "name": "subscription"
+        }
+      }
+    },
+    "kind": "record",
+    "type": "Reminder"
+  },
+  "builtins_version": "0.4",
+  "domains": {},
+  "effects": [],
+  "goal": "Assess",
+  "inputs": [
+    [
+      "subscription",
+      {
+        "name": "Subscription",
+        "t": "Record"
+      }
+    ],
+    [
+      "as_of",
+      {
+        "t": "Date"
+      }
+    ]
+  ],
+  "ir_version": "0.4",
+  "output": {
+    "name": "Reminder",
+    "t": "Record"
+  },
+  "types": {
+    "Reminder": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "service",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "renews",
+          {
+            "t": "Date"
+          }
+        ],
+        [
+          "price",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "days_left",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "Subscription": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "service",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "renews",
+          {
+            "t": "Date"
+          }
+        ],
+        [
+          "price",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  }
+}

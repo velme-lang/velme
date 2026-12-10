@@ -1,16 +1,12 @@
 //! Live evidence is supplied by the caller after the offline slice.
 #![allow(clippy::expect_used, clippy::indexing_slicing)]
 
-fn section<'a>(text: &'a str, heading: &str) -> Result<&'a str, String> {
-    let marker = format!("## {heading}\n");
-    let (_, tail) = text.split_once(&marker).ok_or_else(|| format!("missing {heading}"))?;
-    Ok(tail.split("\n## ").next().unwrap_or(tail))
-}
+mod report_support;
 
-fn ratio(text: &str) -> Option<(u32, u32)> {
-    let (a, b) = text.split_once('/')?;
-    let (a, b) = (a.parse().ok()?, b.parse().ok()?);
-    (b > 0 && a <= b).then_some((a, b))
+use report_support::{number, ratio, section};
+
+fn verdict(text: &str) -> Result<(), String> {
+    report_support::quality_spend(text, "AC-QA-14", None).map(|_| ())
 }
 
 fn measurement(text: &str) -> Result<(), String> {
@@ -87,103 +83,6 @@ fn measurement(text: &str) -> Result<(), String> {
     let rounding = 8.0 * f64::EPSILON;
     if cost > 3.0 + rounding || (cost - total).abs() > 0.01 + rounding {
         return Err("row costs exceed $3 cap or disagree with total".into());
-    }
-    Ok(())
-}
-
-fn number(text: &str) -> Result<f64, String> {
-    let n: f64 = text.parse().map_err(|_| "invalid number")?;
-    if n.is_finite() && n >= 0.0 {
-        Ok(n)
-    } else {
-        Err("invalid number".into())
-    }
-}
-
-fn quality_passes(text: &str, builds: u32, built: u32, cases_per_build: u32) -> Option<u32> {
-    let (passed, cases) = ratio(text)?;
-    (cases == builds * cases_per_build && passed <= built * cases_per_build).then_some(passed)
-}
-
-fn verdict(text: &str) -> Result<(), String> {
-    let body = section(text, "AC-QA-14")?;
-    let lines: Vec<_> = body.lines().filter(|l| l.starts_with("Verdict:")).collect();
-    if lines != ["Verdict: no regression"] {
-        return Err("expected Verdict: no regression".into());
-    }
-    let rows: Vec<Vec<_>> = body
-        .lines()
-        .filter(|l| l.starts_with('|'))
-        .map(|l| l.trim_matches('|').split('|').map(str::trim).collect())
-        .collect();
-    if rows.len() != 6
-        || rows[0]
-            != [
-                "Set / model",
-                "Candidate built",
-                "Now built",
-                "Candidate pass",
-                "Now pass",
-                "Candidate $",
-                "Now $",
-            ]
-        || rows[1].len() != 7
-        || !rows[1]
-            .iter()
-            .all(|s| s.contains('-') && s.chars().all(|c| c == '-' || c == ':'))
-    {
-        return Err("expected quality table header, separator and four rows".into());
-    }
-    let mut found = std::collections::BTreeSet::new();
-    let (mut before, mut after) = (0.0, 0.0);
-    for row in &rows[2..] {
-        if row.len() != 7
-            || !["P5 Haiku", "P5 Sonnet", "P1 Haiku", "P1 Sonnet"].contains(&row[0])
-            || !found.insert(row[0])
-        {
-            return Err("unexpected or duplicate quality set/model".into());
-        }
-        let (old, n) = ratio(row[1]).ok_or("invalid candidate built")?;
-        let (new, m) = ratio(row[2]).ok_or("invalid now built")?;
-        let (builds, cases_per_build) = if row[0].starts_with("P5 ") {
-            (18, 100)
-        } else {
-            (24, 200)
-        };
-        if n != builds || m != builds {
-            return Err("incorrect quality set build totals".into());
-        }
-        let old_pass =
-            quality_passes(row[3], builds, old, cases_per_build).ok_or("invalid candidate held-out coverage")?;
-        let new_pass = quality_passes(row[4], builds, new, cases_per_build).ok_or("invalid now held-out coverage")?;
-        // Three builds per cell are a small sample: a drop needs the owner's recorded judgment.
-        if (new < old || new_pass < old_pass) && !body.lines().any(|l| l.starts_with("Owner judgment: ")) {
-            return Err("quality regression".into());
-        }
-        before += number(row[5])?;
-        after += number(row[6])?;
-    }
-    let costs: Vec<_> = body.lines().filter_map(|l| l.strip_prefix("Cost increase: ")).collect();
-    if costs.len() != 1 {
-        return Err("expected one cost increase percentage".into());
-    }
-    let increase: f64 = costs[0]
-        .strip_suffix('%')
-        .ok_or("expected percent")?
-        .parse()
-        .map_err(|_| "invalid percent")?;
-    let cost_ratio = after / before;
-    let measured_increase = (cost_ratio - 1.0) * 100.0;
-    if !before.is_finite()
-        || !after.is_finite()
-        || !measured_increase.is_finite()
-        || !increase.is_finite()
-        || !(-100.0..=10.0).contains(&increase)
-        || before <= 0.0
-        || cost_ratio > 1.10 + f64::EPSILON
-        || (measured_increase - increase).abs() > 0.01
-    {
-        return Err("cost increase exceeds 10% or disagrees with table".into());
     }
     Ok(())
 }
@@ -292,7 +191,7 @@ fn quality_parser_accepts_a_drop_only_with_the_owners_recorded_judgment() {
     assert!(verdict(&drop).is_err());
     let judged = drop.replace(
         "Verdict: no regression\n",
-        "Verdict: no regression\nOwner judgment: within variance.\n",
+        "Verdict: no regression\nOwner judgment: accepted: within variance.\n",
     );
     assert!(verdict(&judged).is_ok());
 }
