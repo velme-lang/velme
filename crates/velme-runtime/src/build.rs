@@ -9,12 +9,12 @@ use std::sync::Arc;
 
 use tokio::runtime::Builder;
 use velme_builtins::Value;
-use velme_check::{GoalChecks, Invocation, Membership, Refused, calls, lower_example};
+use velme_check::{GoalChecks, Invocation, Membership, Refused, calls};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_interp::Budget;
 use velme_ir::{
-    CheckScope, Fingerprint, Origin, Request, Synthesis, ValidIr, contract_key, signature, synthesis_key,
-    to_canonical_string, validate,
+    Fingerprint, Origin, Request, Synthesis, ValidIr, contract_key, signature, synthesis_key, to_canonical_string,
+    validate, validate_calls,
 };
 use velme_sema::hir::{GoalId, GoalKind, Program};
 use velme_synth::{
@@ -446,7 +446,9 @@ impl<'a> Build<'a> {
                         if target.kind == GoalKind::Leaf {
                             return Vec::new();
                         }
-                        let ir = wiring.get_or_insert_with(|| self.example_wiring(id));
+                        let ir = wiring.get_or_insert_with(|| {
+                            calls(input.program, id).and_then(|calls| validate_calls(input.program, id, calls))
+                        });
                         let Ok(ir) = ir else { return Vec::new() };
                         let registry = registry.get_or_insert_with(|| {
                             Registry::of(
@@ -492,26 +494,6 @@ impl<'a> Build<'a> {
             }
         }
         diagnostics
-    }
-
-    fn example_wiring(&self, id: GoalId) -> Result<ValidIr, Diagnostic> {
-        let program = self.input.program;
-        let target = program.goals.get(id.0).ok_or_else(Diagnostic::internal_error)?;
-        let mut ir = velme_check::wired_goal(program, id)?;
-        if target.kind != GoalKind::Wired {
-            // Only the call section runs. Supply a well-typed body so it passes full IR validation.
-            let example = target.examples.first().ok_or_else(Diagnostic::internal_error)?;
-            let scope = CheckScope::new(program, target)?;
-            ir.body = lower_example(program, target, &scope, example)?.1.node.node().clone();
-        }
-        let text = to_canonical_string(&ir).map_err(|_| Diagnostic::internal_error())?;
-        let request = Request {
-            program,
-            goal: id,
-            calls: &ir.calls,
-            origin: Origin::Complete,
-        };
-        validate(&text, &request).map_err(|_| Diagnostic::internal_error())
     }
 
     async fn goal(&mut self, id: GoalId, first_contact: &mut dyn FnMut()) -> GoalOutcome {

@@ -5,7 +5,7 @@
 use velme_builtins::Value;
 use velme_diagnostics::Diagnostic;
 use velme_interp::{Budget, Error, Failure, Spent};
-use velme_ir::{CallNode, CheckScope, Goal, ValidIr};
+use velme_ir::{CallNode, CheckScope, Goal, ValidCalls};
 use velme_sema::hir::{GoalId, Program};
 
 use crate::lower::lower_check;
@@ -33,7 +33,7 @@ pub fn wired_goal(program: &Program, goal: GoalId) -> Result<Goal, Diagnostic> {
 /// A value error fails the parent with the condition's own diagnostic, not `VL0501` (R-CHK-16). What was spent is
 /// returned either way.
 pub fn condition(
-    ir: &ValidIr,
+    ir: &impl AsRef<ValidCalls>,
     gate: usize,
     arm: usize,
     inputs: &[Value],

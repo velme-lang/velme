@@ -6,7 +6,7 @@ mod eval;
 
 use velme_builtins::Value;
 use velme_builtins::limits::FUEL_PER_MS;
-use velme_ir::ValidIr;
+use velme_ir::{ValidCalls, ValidIr};
 
 pub use eval::{Evaluator, NoProbe, Probe};
 // Shared with the WASM backend, so both report the same failures in the same words (D-114).
@@ -127,13 +127,14 @@ pub fn run_measured_with_effects(
 /// spent (R-RUN-17): the arguments and what has been spent in all. What was spent is returned whether the arguments
 /// evaluated or not, like [`run_measured`].
 pub fn call_args(
-    ir: &ValidIr,
+    ir: &impl AsRef<ValidCalls>,
     index: usize,
     inputs: &[Value],
     bindings: &[Option<Value>],
     budget: Budget,
 ) -> (Result<Vec<Value>, Failure>, Spent) {
-    if index >= ir.goal().flat_calls().count() {
+    let ir = ir.as_ref();
+    if index >= ir.call_count() {
         return (
             Err(Error::Builtin(velme_builtins::Error::Internal).into()),
             budget.spent,
@@ -151,12 +152,13 @@ pub fn call_args(
 /// [`call_args`] evaluates a call's: its list first, then for each item in list order the arguments with the item
 /// bound to its name (`runtime/30` R-RUN-30). One argument list per item, none for `[]`.
 pub fn for_args(
-    ir: &ValidIr,
+    ir: &impl AsRef<ValidCalls>,
     index: usize,
     inputs: &[Value],
     bindings: &[Option<Value>],
     budget: Budget,
 ) -> (Result<Vec<Vec<Value>>, Failure>, Spent) {
+    let ir = ir.as_ref();
     let Some((item, list)) = ir.call_each(index) else {
         return (
             Err(Error::Builtin(velme_builtins::Error::Internal).into()),
@@ -192,13 +194,14 @@ pub fn assemble(items: Vec<Value>, optional: bool, budget: Budget) -> (Result<Va
 /// arguments: on `inputs` and the names made before the block, spending from the invocation's limits (`runtime/30`
 /// R-RUN-29). `velme-check` calls it, since a condition is a lowered check (`language/13` R-CHK-16).
 pub fn condition(
-    ir: &ValidIr,
+    ir: &impl AsRef<ValidCalls>,
     gate: usize,
     arm: usize,
     inputs: &[Value],
     bindings: &[Option<Value>],
     budget: Budget,
 ) -> (Result<Value, Failure>, Spent) {
+    let ir = ir.as_ref();
     let Some(node) = ir.condition(gate, arm) else {
         return (
             Err(Error::Builtin(velme_builtins::Error::Internal).into()),
@@ -210,24 +213,23 @@ pub fn condition(
 
 /// `f` on an evaluator with `inputs` and the known `bindings` of `ir` bound, one slot per name.
 fn in_scope<'ir, T>(
-    ir: &'ir ValidIr,
+    ir: &'ir ValidCalls,
     inputs: &[Value],
     bindings: &[Option<Value>],
     budget: Budget,
     f: impl FnOnce(&mut Evaluator<'ir>) -> Result<T, Failure>,
 ) -> (Result<T, Failure>, Spent) {
-    let goal = ir.goal();
-    if inputs.len() != goal.inputs.len() || bindings.len() != goal.names().count() {
+    if inputs.len() != ir.inputs().len() || bindings.len() != ir.names().count() {
         return (
             Err(Error::Builtin(velme_builtins::Error::Internal).into()),
             budget.spent,
         );
     }
     let mut evaluator = Evaluator::from_budget(budget);
-    for ((name, _), value) in goal.inputs.iter().zip(inputs) {
+    for (name, value) in ir.inputs().zip(inputs) {
         evaluator.bind_input(name, value.clone());
     }
-    for (name, value) in goal.names().zip(bindings) {
+    for (name, value) in ir.names().zip(bindings) {
         if let Some(value) = value {
             evaluator.bind_local(name, value.clone());
         }

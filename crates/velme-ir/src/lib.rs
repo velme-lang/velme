@@ -25,8 +25,8 @@ pub use node::{
     UnaryOperator, signature_type,
 };
 pub use validate::{
-    CheckScope, Invalid, Origin, Request, Subject, Trusted, TrustedExpr, ValidIr, infer_list_types,
-    infer_list_types_and_resolve, validate, validate_condition, validate_detailed,
+    CheckScope, Invalid, Origin, Request, Subject, Trusted, TrustedExpr, ValidCalls, ValidIr, infer_list_types,
+    infer_list_types_and_resolve, validate, validate_calls, validate_condition, validate_detailed,
 };
 
 /// The IR version this crate reads and writes (`compiler/21` R-IR-22).

@@ -241,6 +241,91 @@ fn composite_example_preflight_skips_only_checks_using_unbuilt_calls() {
 }
 
 #[test]
+fn p6x_gate_f1_short_circuit_reaches_locked_otherwise() {
+    let dir = project("p6x-gate-f1-short-circuit");
+    let path = dir.join("game.velme");
+    let leaf = "language: velme/0.3\n\ngoal Identity(n: Number) -> Number:\n    plan: \"Return n.\"\n";
+    let args = &["build", "game.velme", "--provider", "scripted", "--json"];
+    fs::write(&path, leaf).expect("source");
+    contract_document(&velme(&dir, args, Some(&script(&dir, &[reply("add", 0)]))), 0);
+
+    let source = format!(
+        "{leaf}\ngoal Missing(n: Number) -> Number:\n    plan: \"Return n plus one.\"\n\ngoal Parent(n: Number) -> Number:\n    call:\n        unknown = Missing(n)\n        when false and unknown > 0:\n            got = Missing(n)\n        otherwise:\n            got = Identity(n)\n    plan: \"Return got.\"\n    check:\n        - result == got\n    examples:\n        - Parent(1) == 2\n"
+    );
+    let replies = [add_one(), json!({"body": {"kind": "local", "name": "got"}}).to_string()];
+    let provider = velme_synth::Scripted::replies(replies.clone());
+    let report = velme_runtime::build(
+        &velme_runtime::BuildInput {
+            mode: velme_runtime::Mode::Build,
+            program: &velme_test_support::program(&source),
+            source: &source,
+            project: &dir,
+            file: "game.velme",
+            backend: Some(&provider),
+            options: velme_synth::SynthOptions::default(),
+            run: velme_runtime::Options::default(),
+        },
+        &mut || {},
+    );
+    assert!(provider.requests().is_empty());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(
+        report.diagnostics[0].code,
+        velme_diagnostics::Code::ExampleContradictsCheck
+    );
+
+    fs::write(&path, &source).expect("source");
+    let document = contract_document(&velme(&dir, args, Some(&script(&dir, &replies))), 1);
+    assert_example_contradiction(&document, &source, "Parent(1) == 2");
+    assert_eq!(document["summary"]["calls"], 0);
+}
+
+#[test]
+fn p6x_gate_f1_empty_for_does_not_read_the_unbuilt_argument() {
+    let dir = project("p6x-gate-f1-empty-for");
+    for calls in [
+        "        unknown = Missing(n)\n        got = for x in xs: Missing(unknown)",
+        "        when true:\n            unknown = Missing(n)\n            got = for x in xs: Missing(unknown)\n        otherwise:\n            unknown = Missing(n)\n            got = for x in xs: Missing(unknown)",
+    ] {
+        let source = format!(
+            "language: velme/0.3\n\ngoal Missing(n: Number) -> Number:\n    plan: \"Return n plus one.\"\n\ngoal Parent(n: Number, xs: List<Number>) -> Number:\n    call:\n{calls}\n    plan: \"Return the length of got.\"\n    check:\n        - result == length(got)\n    examples:\n        - Parent(1, []) == 1\n"
+        );
+        fs::write(dir.join("game.velme"), &source).expect("source");
+        let out = velme(
+            &dir,
+            &["build", "game.velme", "--provider", "scripted", "--json"],
+            Some(&script(&dir, &[add_one()])),
+        );
+        let document = contract_document(&out, 1);
+        assert_example_contradiction(&document, &source, "Parent(1, []) == 1");
+        assert_eq!(document["summary"]["calls"], 0);
+    }
+}
+
+#[test]
+fn p6x_gate_f2_large_expected_list_passes_composite_preflight() {
+    use velme_test_support::ir_json::{builtin, literal, local};
+
+    let dir = project("p6x-gate-f2-large-expected-list");
+    let path = dir.join("game.velme");
+    let leaf = "language: velme/0.3\n\ngoal Make() -> List<Number>:\n    plan: \"Return the first 1001 numbers starting at zero.\"\n";
+    let args = &["build", "game.velme", "--provider", "scripted", "--json"];
+    let count = 1_001;
+    let make_reply = json!({"body": builtin("range", &[literal(count)])}).to_string();
+    fs::write(&path, leaf).expect("source");
+    contract_document(&velme(&dir, args, Some(&script(&dir, &[make_reply]))), 0);
+
+    let expected = (0..count).map(|item| item.to_string()).collect::<Vec<_>>().join(", ");
+    let source = format!(
+        "{leaf}\ngoal Parent() -> List<Number>:\n    call:\n        got = Make()\n    plan: \"Return got.\"\n    check:\n        - result == got\n    examples:\n        - Parent() == [{expected}]\n"
+    );
+    fs::write(&path, source).expect("source");
+    let reply = json!({"body": local("got")}).to_string();
+    let document = contract_document(&velme(&dir, args, Some(&script(&dir, &[reply]))), 0);
+    assert_eq!(document["summary"]["calls"], 1);
+}
+
+#[test]
 fn skipped_unbuilt_binding_check_does_not_exhaust_later_checks() {
     let dir = project("example-skipped-check-fuel");
     let path = dir.join("game.velme");
