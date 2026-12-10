@@ -20,8 +20,8 @@ against a current lock) — INV-7. From 0.3 the one exception is a `run` or `tra
 
 | Command | Does | Synthesizes? | Writes |
 |---|---|---|---|
-| `velme check FILE` | parse, name/type check, call-graph check, validate locked IR if present | never | nothing |
-| `velme build FILE` | `check`, then synthesize + verify every goal whose lock entry is missing or stale | yes, stale goals only | `.velme/artifacts/`, `velme.lock` |
+| `velme check FILE` | parse, name/type check, call-graph check, example consistency checks (R-CHK-17), validate locked IR if present | never | nothing |
+| `velme build FILE` | `check`, then check composite examples as in R-CHK-17 and synthesize + verify every goal whose lock entry is missing or stale | yes, stale goals only | `.velme/artifacts/`, `velme.lock` |
 | `velme run FILE --goal G [input]` | execute `G` with the locked artifacts; a stale/missing goal is `VL0702`/`VL0701` with a hint to run `velme build` (R-ART-16) | only with `--build` | artifacts/lock if it built; from 0.3, the files a successful run saves (R-CLI-27) and a `--record` file (R-CLI-32) |
 | `velme test FILE [--goal G]` | run every `examples:` item, then the generated-input check suite (`compiler/22`), for leaf and composite goals alike, through the verifier `build` uses (R-CLI-04, D-107) | only with `--build` | artifacts/lock if it built |
 | `velme explain FILE --goal G` | render the call DAG as plain-language steps (§3.4) | never | nothing |
@@ -139,12 +139,17 @@ file rather than to one goal, such as syntax errors and an unreadable file (D-72
 and instead of stderr, the R-SEC-12 notice lines in the order they were given, then the always-printed bug notes of the
 WASM backend (`runtime/31` R-SBX-02, R-SBX-12, D-123, D-136): a leaf `auto` ran on the interpreter because of a bug in
 Velme, or a backstop that fired. The bug notes are sorted by their UTF-8 bytes, with no repeats, and each ends with the
-`VL0607` report link. Notice text is for display and is not a contract: a consumer must not parse it, and a non-empty
+`VL0607` report link. Rebuild notices also appear in `notices[]` (R-CLI-35). Notice text is for display and is not a contract: a consumer must not parse it, and a non-empty
 `notices[]` does not by itself mean a provider was contacted. `--verbose` notes and `-v` timings never appear in
 `notices[]`. A JSON Schema, `docs/schemas/velme-cli-1.schema.json`, is this envelope's contract; M6b writes it from the
 envelope as it stands, and because it is a public contract it gets an architect review. The golden suite is every
 `--json` snapshot test in `velme-cli`, each validated against the schema (AC-CLI-12), so the schema and the real output
 cannot drift apart (D-108).
+
+**R-CLI-35** When a build replaces a lock entry whose signature is unchanged, it lists the verification inputs whose
+answers changed between the old and new entries. The list is a notice on stderr, or a plain string in `notices[]`
+under `--json` (R-CLI-15, Q-30). The notice does not affect the build result. There is no `--accept-changes` flag.
+
 **R-CLI-27** A `results[]` entry describes the goal that was asked for. When that goal calls others, the entry may also
 hold `calls[]`: one `{binding, goal, status}` per child call, in source order (D-9), with `status` as above, plus an
 optional `index` for a `for` iteration (0.3). A binding of a gate arm not taken is not a call and has no entry
@@ -241,7 +246,7 @@ length/format rule for that one field, not a substitute for this one.
 | Code | Meaning |
 |---|---|
 | `0` | success (and all checks/examples passed) |
-| `1` | the program is invalid: `VL01xx`–`VL03xx` (from 0.3, `VL0309`–`VL0311` too) |
+| `1` | the program is invalid: `VL01xx`–`VL03xx` (from 0.3, `VL0309`–`VL0311` too), or `VL0506` (R-CHK-17) |
 | `2` | build could not produce an accepted artifact: `VL04xx`, `VL0503` |
 | `3` | execution failed: check/example failure `VL0501/0502/0504`, from 0.3 `VL0505`, or runtime failure `VL06xx` except `VL0607` (from 0.3, `VL0608`–`VL0612` too), `VL0801`, and from 0.3 `VL0802`, `VL0803` |
 | `4` | artifact/lock problem: `VL07xx` |
@@ -526,3 +531,4 @@ and `read` with only project entries need no approval.
 | AC-CLI-41 | `VL0309`, `VL0310` and `VL0311` exit 1; `VL0505`, `VL0608`–`VL0612`, `VL0802` and `VL0803` exit 3, a run past any run-time-metered whole-run cap reporting `VL0611` and, under `-v`, `run limit: <key>` with the trace's `stopped_by` value (D-187); `VL0904` exits 64 (§4). |
 | AC-CLI-42 | `--seed`, `--record`, `--replay`, `--live` and `--allow-effects` on `check`, `build`, `test`, `explain`, `artifact`, `gc` or `cache`, `--live` without `--replay`, `--seed`, `--record`, `--input`, `--arg` or `--build` with `--replay`, and `--allow-effects` with `--replay` but no `--live` each fail with `VL0902`, exit 64, and are never ignored (R-CLI-21). |
 | AC-CLI-43 | `velme allow sub/main.velme` run from outside the project approves that file's project and `velme allow` with no FILE the current directory's; on a terminal it prints the grant and asks "Allow these effects for {root}? [y/N]", recording nothing on `n` or an empty answer and the grant's hash on `y`; with standard input not a terminal it fails with `VL0902` ("`velme allow` needs `--yes` outside a terminal") and records nothing, while `--yes` records without asking; `approvals.toml` is created in the user-level config directory, keyed by the canonical project root, with mode `0600` on Unix; `--yes` on `run` is `VL0902` (R-CLI-31, R-CLI-21). |
+| AC-CLI-44 | Replacing a lock entry with the same signature lists the verification inputs whose answers changed, omitting unchanged answers. The build succeeds without confirmation and puts the notice in `notices[]` under `--json`. Replacing an entry with a changed signature produces no rebuild notice (R-CLI-35). |

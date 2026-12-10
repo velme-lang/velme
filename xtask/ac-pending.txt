@@ -23,3 +23,8 @@
 # P6m4
 
 # Text/CSV (RFC 0004): P6t1 catalog/validator/interpreter, P6t2 notation, P6t3 WASM, P6t4 measurement
+
+# P6x
+AC-CHK-21 P6x
+AC-CLI-44 P6x
+AC-SYNTH-119 P6x

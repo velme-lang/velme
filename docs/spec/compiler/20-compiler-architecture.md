@@ -116,8 +116,8 @@ the fix (`help:`). Jargon (DAG, IR, fuel) appears only in notes or in `--verbose
 `severity`, `message`, `file`, `span`, `labels`, `notes`, `help`, laid out as in `tooling/40` R-CLI-08, D-68). The
 JSON shape is versioned and additive-only; tools and the playground depend on it.
 **R-CMP-16** Diagnostics are emitted sorted by (file, start offset, code) so output is deterministic (INV-3).
-**R-CMP-17** Runtime failures (`VL05xx`, `VL06xx`) reuse the same `Diagnostic` type, with the check or call span as the
-primary label and the offending values as notes (runtime/30 §6).
+**R-CMP-17** Runtime failures (`VL05xx` except the source diagnostic `VL0506`, and `VL06xx`) reuse the same
+`Diagnostic` type, with the check or call span as the primary label and the offending values as notes (runtime/30 §6).
 
 Example (human renderer):
 

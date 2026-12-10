@@ -1076,6 +1076,10 @@ call (not the collection primitives). The validator reports what a finding is ab
 depends on parsing its message. Each distinct hint is sent once per attempt, on the first finding that has it. Nothing
 of the reply's own text is repeated in a hint (R-SYNTH-22) (the failing lines a notation retry quotes, R-SYNTH-56, are not a hint) (D-104).
 
+**R-SYNTH-85** A `notation-3` failure on `\r` inside a Text literal adds a hint to use `\u000D` for a carriage
+return. The hint adds about 10–15 tokens to that retry only. It changes the recipe identity. The grammar, which
+accepts `\u000D` and rejects `\r`, and the canonical IR stay the same (D-253).
+
 ## 6. Verification pipeline
 
 A candidate becomes an artifact only after every step passes, in order:
@@ -1655,3 +1659,4 @@ leaves the machine (tooling/41).
 | AC-SYNTH-116 | Under `velme/0.4`, generated inputs for a `Date` parameter cover the boundary and small sets and draw within 1900-01-01–2100-12-31; the Date range ends (0001-01-01, 9999-12-31) are never drawn; `today()` in a generated case equals the date of the drawn `now_ms` (R-SYNTH-48, D-243). |
 | AC-SYNTH-117 | A `velme/0.3` project (renewals among them) keeps every goal's `contract_key`, its generated inputs and its `notation` request bytes apart from the grammar and recipe ids; a 0.3 goal declaring `clock` has no `today()` row (D-237, R-SYNTH-84). |
 | AC-SYNTH-118 | The `notation` fuzz target and its corpus cover the Date forms and run clean (R-SYNTH-55, R-SYNTH-82). |
+| AC-SYNTH-119 | A notation reply with `\r` in a Text literal fails with `notation-3` and adds the `\u000D` hint only to its retry. The same reply with `\u000D` lowers to the existing carriage-return IR. A different `notation-3` failure gets no carriage-return hint. The recipe identity changes and the initial request stays the same (R-SYNTH-85). |
