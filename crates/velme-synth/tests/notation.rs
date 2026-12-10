@@ -2593,6 +2593,215 @@ fn ac_synth_112_date_forms_lower_to_canonical_ir() {
     );
 }
 
+const DAYS_ORDER_SOURCE: &str =
+    "language: velme/0.4\n\ngoal Days() -> Number:\n    effects read\n    plan: \"Compare the dates.\"\n";
+
+#[test]
+fn gate_arch_f1_days_reports_the_left_operand_error_first() {
+    use velme_test_support::differential::{compare, effect_backend};
+
+    let program = program(DAYS_ORDER_SOURCE);
+    let id = goal_id(&program, "Days");
+    let request = build_request(&program, id, DAYS_ORDER_SOURCE).expect("request");
+    let ir = Request {
+        program: &program,
+        goal: id,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let lowered = notation::lower("return (date(0, 1, 1) - date(2026, 13, 1)).days", &request, &ir).expect("lower");
+    let assembled = request
+        .assemble(&serde_json::to_value(lowered.body).expect("body"))
+        .expect("assembly");
+    let ir = validate_detailed(&assembled, &ir).expect("valid IR");
+    let (result, _) = compare(&effect_backend(), &program, id, &ir, &[], Limits::SYSTEM).expect("backends agree");
+    let error = result.expect_err("invalid left date");
+    assert_eq!(error.code, velme_diagnostics::Code::ArithmeticError);
+    assert!(
+        error.message.contains("the year must be from 0001 to 9999"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn gate_arch_f1_days_evaluates_effects_once_in_written_order() {
+    use velme_test_support::differential::{RecordingEffects, compare, effect_backend, interpreted_effects};
+
+    let program = program(DAYS_ORDER_SOURCE);
+    let id = goal_id(&program, "Days");
+    let request = build_request(&program, id, DAYS_ORDER_SOURCE).expect("request");
+    let ir = Request {
+        program: &program,
+        goal: id,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let lower = |text: &str| {
+        let lowered = notation::lower(text, &request, &ir).expect("lower");
+        serde_json::to_value(lowered.body).expect("body")
+    };
+    let locals = "a = date(2026, 1, 2)\nb = date(2026, 1, 4)\n";
+    assert_eq!(
+        lower(&format!("{locals}return (b - a).days")),
+        lower(&format!("{locals}return days_between(a, b)"))
+    );
+    assert_eq!(
+        lower(&format!("{locals}return (1 - a).days")),
+        lower(&format!("{locals}return days_between(a, 1)"))
+    );
+    let validate =
+        |text: &str| validate_detailed(&request.assemble(&lower(text)).expect("assembly"), &ir).expect("valid IR");
+    let left = "(date(2026, 1, 1) if read_text('left') is None else date(2026, 1, 4))";
+    let right = "(date(2026, 1, 1) if read_text('right') is None else date(2026, 1, 2))";
+    let effects_ir = validate(&format!("return ({left} - {right}).days"));
+    let (result, _) =
+        compare(&effect_backend(), &program, id, &effects_ir, &[], Limits::SYSTEM).expect("backends agree");
+    assert_eq!(result.expect("difference"), RuntimeValue::Number(2_i64.into()));
+    let handler = RecordingEffects::default();
+    let (result, _) = interpreted_effects(&effects_ir, &handler);
+    assert_eq!(result.expect("difference"), RuntimeValue::Number(2_i64.into()));
+    assert_eq!(
+        handler
+            .log()
+            .into_iter()
+            .map(|(_, ordinal, op, args, _)| (ordinal, op, args))
+            .collect::<Vec<_>>(),
+        [
+            (0, "read_text".into(), vec![RuntimeValue::text("left")]),
+            (1, "read_text".into(), vec![RuntimeValue::text("right")]),
+        ],
+    );
+}
+
+#[test]
+fn gate_arch_f2_isoformat_requires_a_resolved_date() {
+    let program = program(DATE_SOURCE);
+    for (goal, text, hint) in [
+        ("Forms", "return s.isoformat()", "Use `str(s)` for Text or Number"),
+        (
+            "Forms",
+            "return (n + w).isoformat()",
+            "Use `str((n + w))` for Text or Number",
+        ),
+        ("Forms", "return True.isoformat()", "`.isoformat()` takes a Date"),
+        ("NumberResult", "return o.isoformat()", "`.isoformat()` takes a Date"),
+        ("Forms", "return missing.isoformat()", "`.isoformat()` takes a Date"),
+    ] {
+        let id = goal_id(&program, goal);
+        let request = build_request(&program, id, DATE_SOURCE).expect("request");
+        let ir = Request {
+            program: &program,
+            goal: id,
+            calls: &[],
+            origin: Origin::Candidate,
+        };
+        let diagnostic = notation::lower(text, &request, &ir).expect_err(text);
+        assert_eq!(diagnostic.rule.id(), "notation-8", "{text}");
+        assert_eq!(diagnostic.hint.as_deref(), Some(hint), "{text}");
+    }
+
+    let id = goal_id(&program, "Forms");
+    let request = build_request(&program, id, DATE_SOURCE).expect("request");
+    let ir = Request {
+        program: &program,
+        goal: id,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    for (notation, canonical) in [
+        ("return a.isoformat()", "return to_text(a)"),
+        (
+            "return (a + timedelta(days=n)).isoformat()",
+            "return to_text(add_days(a, n))",
+        ),
+        (
+            "def label(d: Date) -> Text:\n    return d.isoformat()\nreturn label(a)",
+            "def label(d: Date) -> Text:\n    return to_text(d)\nreturn label(a)",
+        ),
+    ] {
+        let actual = notation::lower(notation, &request, &ir).expect("Date");
+        let expected = notation::lower(canonical, &request, &ir).expect("canonical");
+        assert_eq!(actual.body, expected.body);
+        let assembled = request
+            .assemble(&serde_json::to_value(actual.body).expect("body"))
+            .expect("assembly");
+        validate_detailed(&assembled, &ir).expect("valid Date conversion");
+    }
+    let explicit_arg = notation::lower("return a.isoformat(1)", &request, &ir).expect_err("arguments");
+    assert_eq!(explicit_arg.rule.id(), "notation-8");
+}
+
+#[test]
+fn gate_arch_f3_strptime_version_and_local_name() {
+    let legacy = "goal Parse(s: Text) -> Text:\n    plan: \"Return text.\"\n";
+    for source in [legacy.to_owned(), format!("language: velme/0.3\n\n{legacy}")] {
+        let program = program(&source);
+        let id = goal_id(&program, "Parse");
+        let request = build_request(&program, id, &source).expect("request");
+        let ir = Request {
+            program: &program,
+            goal: id,
+            calls: &[],
+            origin: Origin::Candidate,
+        };
+        // gate_arch_f2: isoformat reaches the Date gate even for a legacy Text receiver.
+        for text in ["return date.strptime(s, '%Y-%m-%d')", "return s.isoformat()"] {
+            let error = notation::lower(text, &request, &ir).expect_err("requires Dates");
+            assert_eq!(error.rule.id(), "notation-8");
+            assert_eq!(
+                error.hint.as_deref(),
+                Some("Dates need `language: velme/0.4`; this goal is velme/0.3"),
+            );
+        }
+        let generic = notation::lower("return s.strptime(s, '%Y-%m-%d')", &request, &ir).expect_err("unknown method");
+        for text in [
+            "date = s\nreturn date.strptime(s, '%Y-%m-%d')",
+            "def date(value: Text) -> Text:\n    return value\nreturn date.strptime(s, '%Y-%m-%d')",
+        ] {
+            let local = notation::lower(text, &request, &ir).expect_err("local name");
+            assert_eq!(local.rule, generic.rule);
+            assert_eq!(local.hint, generic.hint);
+        }
+    }
+    let source = "language: velme/0.4\n\ngoal Parse(s: Text) -> Date?:\n    plan: \"Parse a date.\"\n\ngoal Shadow(date: Date, s: Text) -> Date?:\n    plan: \"Use the date input.\"\n";
+    let program = program(source);
+    let id = goal_id(&program, "Parse");
+    let request = build_request(&program, id, source).expect("request");
+    let ir = Request {
+        program: &program,
+        goal: id,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let actual = notation::lower("return date.strptime(s, '%Y-%m-%d')", &request, &ir).expect("grammar 5");
+    let expected = notation::lower("return parse_date(s, '%Y-%m-%d')", &request, &ir).expect("canonical");
+    assert_eq!(actual.body, expected.body);
+    let assembled = request
+        .assemble(&serde_json::to_value(actual.body).expect("body"))
+        .expect("assembly");
+    validate_detailed(&assembled, &ir).expect("valid parse");
+    for (text, hint) in [
+        ("return date.strptime(s)", "unwrap_or(parse_date(s),"),
+        ("return date.strptime(s, '%H')", "patterns take `%Y`"),
+    ] {
+        let error = notation::lower(text, &request, &ir).expect_err("invalid strptime");
+        assert_eq!(error.rule.id(), "notation-8");
+        assert!(
+            error.hint.as_deref().is_some_and(|found| found.contains(hint)),
+            "{error:?}"
+        );
+    }
+
+    let id = goal_id(&program, "Shadow");
+    let request = build_request(&program, id, source).expect("request");
+    let ir = Request { goal: id, ..ir };
+    let text = "return date.strptime(s, '%Y-%m-%d')";
+    let shadowed = notation::lower(text, &request, &ir).expect_err("input shadows the namespace");
+    let generic = notation::lower("return s.strptime(s, '%Y-%m-%d')", &request, &ir).expect_err("unknown method");
+    assert_eq!(shadowed.rule, generic.rule);
+    assert_eq!(shadowed.hint, generic.hint);
+}
+
 #[test]
 fn ac_synth_113_date_ambiguities_keep_the_expected_precedence() {
     for (goal, text, rule, hint) in [

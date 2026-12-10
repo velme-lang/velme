@@ -887,7 +887,7 @@ impl Parser<'_> {
                 && (matches!(name.as_str(), "weekday" | "isoformat" | "strftime" | "isoweekday")
                     || matches!(value.kind.as_ref(), ExprKind::Name(base)
                         if base == "datetime"
-                            || self.dates && base == "date"
+                            || base == "date" && (self.dates || name == "strptime")
                             || base == "time" && name == "time"
                             || base == "calendar" && name == "monthrange")
                     || name == "date"

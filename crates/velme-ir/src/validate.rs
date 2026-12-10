@@ -1697,6 +1697,11 @@ impl<'a> Validator<'a> {
             } else {
                 ty
             };
+            if !inference.requested_types.is_empty()
+                && let Some(requested) = inference.requested_types.get_mut(&pointer(&self.path))
+            {
+                *requested = ty.clone();
+            }
             inference.types.insert(key, ty.clone());
             ty
         } else {
@@ -2229,12 +2234,12 @@ impl<'a> Validator<'a> {
 
     /// Sequential bindings, each visible to the later ones and the body (R-IR-12: no shadowing).
     fn let_in(&mut self, bind: &'a [(String, Node)], body: &'a Node, depth: usize, nesting: usize) -> HirType {
-        // Notation saves a computed join receiver in a synthetic binding (D-235).
-        // Infer it with the same expectation as a direct separator argument.
+        // Notation saves a computed operand or receiver in a synthetic binding (D-235, D-251).
+        // Infer it with the same expectation as a direct argument.
         let receiver_type = match (bind, body) {
             ([(name, _)], Node::Builtin { name: builtin, args })
                 if self.inference.is_some()
-                    && builtin == "join"
+                    && matches!(builtin.as_str(), "join" | "days_between")
                     && name
                         .strip_prefix("__v")
                         .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())) =>
@@ -3071,6 +3076,7 @@ fn contains_map_or_entry(ty: &HirType) -> bool {
 #[derive(Default)]
 struct Inference {
     types: BTreeMap<usize, HirType>,
+    requested_types: BTreeMap<String, HirType>,
     lists: BTreeMap<usize, Type>,
     maps: BTreeMap<usize, (Type, Type)>,
     untyped: Vec<String>,
@@ -3080,17 +3086,34 @@ struct Inference {
 
 /// Sets list element types with the validator's per-kind typing; returns only untyped-list pointers (R-SYNTH-58).
 pub fn infer_list_types(body: &mut Node, request: &Request<'_>) -> Vec<String> {
-    let inference = infer_types(body, request);
+    infer_list_types_and_resolve(body, request, std::iter::empty()).0
+}
+
+/// Infers collection types and resolves the types of expressions at the requested JSON pointers.
+/// A pointer with no resolved expression type has type `Error`.
+pub fn infer_list_types_and_resolve(
+    body: &mut Node,
+    request: &Request<'_>,
+    pointers: impl IntoIterator<Item = String>,
+) -> (Vec<String>, BTreeMap<String, HirType>) {
+    let requested_types = pointers.into_iter().map(|path| (path, HirType::Error)).collect();
+    let inference = infer_types(body, request, requested_types);
     set_list_types(body, &inference.lists, &inference.maps);
     // The traversal may visit a typed sibling first; the public findings are in IR pre-order.
     let order = list_pointers(body);
     let untyped: std::collections::BTreeSet<_> = inference.untyped.into_iter().collect();
-    order.into_iter().filter(|p| untyped.contains(p)).collect()
+    (
+        order.into_iter().filter(|p| untyped.contains(p)).collect(),
+        inference.requested_types,
+    )
 }
 
-fn infer_types(body: &Node, request: &Request<'_>) -> Inference {
+fn infer_types(body: &Node, request: &Request<'_>, requested_types: BTreeMap<String, HirType>) -> Inference {
     let Some(target) = request.program.goals.get(request.goal.0) else {
-        return Inference::default();
+        return Inference {
+            requested_types,
+            ..Inference::default()
+        };
     };
     let holder = Goal {
         ir_version: IR_VERSION.to_owned(),
@@ -3119,7 +3142,10 @@ fn infer_types(body: &Node, request: &Request<'_>) -> Inference {
             validator.scope.push(LocalBinding::new(&binding.name, ty));
         }
         validator.expected = Some(target.output.clone());
-        validator.inference = Some(Inference::default());
+        validator.inference = Some(Inference {
+            requested_types,
+            ..Inference::default()
+        });
         validator.path.push("body".to_owned());
         validator.root = Some(body);
         validator.expr(body, 1, 0);
@@ -3432,7 +3458,7 @@ mod tests {
             calls: &[],
             origin: super::Origin::Candidate,
         };
-        let inference = super::infer_types(&body, &request);
+        let inference = super::infer_types(&body, &request, Default::default());
         assert_eq!(inference.types.len(), 10_000);
         assert_eq!(inference.visits, 10_000);
         assert!(inference.untyped.is_empty());

@@ -14,7 +14,7 @@
     ["yp",{"kind": "builtin","name": "add_years","args": [{"kind": "local","name": "made"},{"kind": "input","name": "n"}]}],
     ["ym",{"kind": "builtin","name": "add_years","args": [{"kind": "local","name": "made"},{"kind": "unary","op": "neg","arg": {"kind": "input","name": "n"}}]}],
     ["gap",{"kind": "builtin","name": "days_between","args": [{"kind": "input","name": "a"},{"kind": "input","name": "b"}]}],
-    ["chain_gap",{"kind": "builtin","name": "days_between","args": [{"kind": "input","name": "a"},{"kind": "builtin","name": "add_days","args": [{"kind": "input","name": "b"},{"kind": "input","name": "n"}]}]}],
+    ["chain_gap",{"kind": "let","bind": [["__v0",{"kind": "builtin","name": "add_days","args": [{"kind": "input","name": "b"},{"kind": "input","name": "n"}]}]],"body": {"kind": "builtin","name": "days_between","args": [{"kind": "input","name": "a"},{"kind": "local","name": "__v0"}]}}],
     ["current",{"kind": "effect","op": "today","args": []}],
     ["parsed",{"kind": "builtin","name": "parse_date","args": [{"kind": "input","name": "s"},{"kind": "literal","type": {"t": "Text"},"value": "%d/%m/%Y"}]}],
     ["also_parsed",{"kind": "builtin","name": "parse_date","args": [{"kind": "input","name": "s"},{"kind": "literal","type": {"t": "Text"},"value": "%d/%m/%Y"}]}],
@@ -34,7 +34,7 @@
     ["f_iso",{"kind": "builtin","name": "to_text","args": [{"kind": "local","name": "current"}]}],
     ["first_date",{"kind": "builtin","name": "minimum","args": [{"kind": "input","name": "ds"}]}],
     ["last_date",{"kind": "builtin","name": "maximum","args": [{"kind": "input","name": "ds"}]}],
-    ["ordered",{"kind": "sort_by","list": {"kind": "input","name": "ds"},"key": {"param": "__v0","body": {"kind": "local","name": "__v0"}},"descending": false}],
+    ["ordered",{"kind": "sort_by","list": {"kind": "input","name": "ds"},"key": {"param": "__v1","body": {"kind": "local","name": "__v1"}},"descending": false}],
     ["ordered_events",{"kind": "sort_by","list": {"kind": "input","name": "xs"},"key": {"param": "x","body": {"kind": "field","of": {"kind": "local","name": "x"},"field": "due"}},"descending": false}]
   ],
   {"kind": "local","name": "f_iso"}

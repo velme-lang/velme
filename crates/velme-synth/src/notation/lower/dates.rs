@@ -1,8 +1,8 @@
-//! Grammar 5's syntactic Date forms. Operand types are the IR validator's job.
+//! Grammar 5's syntactic Date forms and their canonical IR.
 
 use std::collections::BTreeMap;
 
-use super::{Argument, Built, Expr, ExprKind, Lower, Rejected, Rule, Span, Type, hints};
+use super::{Argument, Built, Expr, ExprKind, Form, Lower, Node, Rejected, Rule, Span, Type, hints};
 use velme_builtins::DatePattern;
 
 /// `timedelta(…)` or `relativedelta(…)` as written, unless a local `def` of that name makes it an ordinary call.
@@ -122,8 +122,19 @@ impl Lower<'_> {
             && self.delta_call(right).is_none()
         {
             let left = self.chain(first, prefix, base.span)?;
+            let saved = match left.node {
+                Node::Literal { .. } | Node::Input { .. } | Node::Local { .. } => None,
+                _ => Some(self.fresh()),
+            };
             let right = self.expr(right)?;
-            return self.builtin("days_between", vec![right, left], span).map(Some);
+            return match saved {
+                Some(name) => {
+                    let left_span = left.places.span;
+                    self.builtin_with_saved_last_arg("days_between", name, left, vec![right], left_span, span)
+                }
+                None => self.builtin("days_between", vec![right, left], span),
+            }
+            .map(Some);
         }
         if let ExprKind::Call(name, args) = base.kind.as_ref()
             && name == "relativedelta"
@@ -155,9 +166,14 @@ impl Lower<'_> {
     ) -> Result<Built, Rejected> {
         let rejected = || Rule::Expression.reject(open);
         match (self.namespace(base), name) {
+            (Some("date"), "strptime") => {
+                if !self.dates {
+                    return Err(rejected().hint(hints::DATE_NEEDS_04_HINT));
+                }
+                return self.strptime(args, span, open);
+            }
             (Some("date"), _) if self.date_name("date") => match name {
                 "today" if args.is_empty() => return self.builtin("today", Vec::new(), span),
-                "strptime" => return self.strptime(args, span, open),
                 _ => return Err(rejected().hint(self.gated(hints::DATE_PARSE_HINT))),
             },
             (Some("datetime"), "now" | "utcnow") | (Some("time"), "time") => {
@@ -192,9 +208,21 @@ impl Lower<'_> {
             {
                 self.strptime(parse_args, span, *parse_open)
             }
-            ("weekday" | "isoformat", []) => {
+            ("weekday", []) => {
                 let value = self.expr(base)?;
-                self.builtin(if name == "weekday" { "weekday" } else { "to_text" }, vec![value], span)
+                self.builtin("weekday", vec![value], span)
+            }
+            ("isoformat", []) => {
+                if !self.dates {
+                    return Err(rejected().hint(hints::DATE_NEEDS_04_HINT));
+                }
+                let value = self.expr(base)?;
+                let mut call = self.builtin("to_text", vec![value], span)?;
+                call.places.form = Form::Isoformat {
+                    receiver: base.span,
+                    open,
+                };
+                Ok(call)
             }
             ("strftime", [pattern]) if pattern.name.is_none() => {
                 check_pattern(&pattern.value, false)?;

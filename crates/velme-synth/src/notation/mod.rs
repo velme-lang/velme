@@ -114,6 +114,10 @@ pub(crate) enum Form {
     MapIteration,
     RecordItems,
     EnclosingName,
+    Isoformat {
+        receiver: Span,
+        open: Span,
+    },
 }
 
 impl Spans {
@@ -149,8 +153,19 @@ pub struct Lowered {
 
 /// Lowers one notation body deterministically, within the parser and IR caps (R-SYNTH-55).
 pub fn lower(text: &str, request: &SynthRequest, ir: &Request<'_>) -> Result<Lowered, Rejected> {
+    use velme_sema::hir::Type;
+
     let mut lowered = lower_untyped(text, request, ir.program.version())?;
-    let untyped = velme_ir::infer_list_types(&mut lowered.body, ir);
+    let receivers: BTreeMap<_, _> = lowered
+        .spans
+        .0
+        .iter()
+        .filter_map(|(path, (_, form))| match form {
+            Form::Isoformat { receiver, open } => Some((format!("{path}/args/0"), (*receiver, *open))),
+            _ => None,
+        })
+        .collect();
+    let (untyped, types) = velme_ir::infer_list_types_and_resolve(&mut lowered.body, ir, receivers.keys().cloned());
     // Pre-order is the tie breaker, including equal spans of copied chain operands.
     if let Some(span) = untyped
         .iter()
@@ -158,6 +173,21 @@ pub fn lower(text: &str, request: &SynthRequest, ir: &Request<'_>) -> Result<Low
         .min_by_key(|s| s.start)
     {
         return Err(double_escaped(text, Rule::ListType.reject(span)));
+    }
+    let wrong_receiver = receivers
+        .into_iter()
+        .filter_map(|(path, (receiver, open))| match types.get(&path).map(Type::widened) {
+            Some(Type::Date) => None,
+            Some(Type::Text | Type::Number) => {
+                let spelling = text.get(receiver.start..receiver.end).unwrap_or_default();
+                let hint = format!("Use `str({spelling})` for Text or Number");
+                Some(Rule::Expression.reject(open).hint(&hint))
+            }
+            _ => Some(Rule::Expression.reject(open).hint("`.isoformat()` takes a Date")),
+        })
+        .min_by_key(|rejected| rejected.span.start);
+    if let Some(rejected) = wrong_receiver {
+        return Err(double_escaped(text, rejected));
     }
     Ok(lowered)
 }

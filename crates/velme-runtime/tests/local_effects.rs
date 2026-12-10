@@ -2617,22 +2617,31 @@ goal Clock() -> ClockRead:
     });
     install(&dir, FILE, &p, &ir.to_string());
     let toml = "[effects]\nclock = true\nread = [\"data\"]\n[effects.record]\nread = \"full\"\n";
+    // gate_arch_f6_cross_backend_clock_replay, one millisecond before UTC midnight.
     let reading = 1_773_964_799_999;
-    let options = Options::default().with_effects(Arc::new(Grants::new(config(toml), dir.clone())), 7, reading);
-    let (original, record) = recorded(&dir, &p, "Clock", vec![], kept(options), toml);
-    let result = original.result().expect("reads the date and file");
     let expected = json!({"day":"2026-03-19","file":"read","ms":reading});
-    assert_eq!(
-        serde_json::from_str::<Json>(&velme_ir::encode_value(&result).expect("JSON")).expect("value"),
-        expected
-    );
-    assert_eq!(record["now_ms"], reading);
-    assert_eq!(original.record_events.len(), 1);
-    assert_eq!(original.record_events[0].ordinal, 1);
-    assert!(!record.to_string().contains("\"today\""));
-    let (replay, checked) = replayed(&dir, &p, &record, "Clock", vec![], Backend::Interp);
-    checked.expect("record consumed");
-    assert_eq!(replay.result().expect("replayed"), result);
+    let wasm = Backend::Wasm(Arc::new(Wasm::new(None)));
+    for (record_on, replay_on) in [(Backend::Interp, wasm.clone()), (wasm, Backend::Interp)] {
+        let options = Options {
+            backend: record_on,
+            ..Options::default()
+        }
+        .with_effects(Arc::new(Grants::new(config(toml), dir.clone())), 7, reading);
+        let (original, record) = recorded(&dir, &p, "Clock", vec![], kept(options), toml);
+        let result = original.result().expect("reads the date and file");
+        assert_eq!(
+            serde_json::from_str::<Json>(&velme_ir::encode_value(&result).expect("JSON")).expect("value"),
+            expected
+        );
+        assert_eq!(record["now_ms"], reading);
+        assert_eq!(original.record_events.len(), 1);
+        assert_eq!(original.record_events[0].op, "read_text");
+        assert_eq!(original.record_events[0].ordinal, 1);
+        assert!(!record.to_string().contains("\"today\""));
+        let (replay, checked) = replayed(&dir, &p, &record, "Clock", vec![], replay_on);
+        checked.expect("record consumed");
+        assert_eq!(replay.result().expect("replayed"), result);
+    }
 
     // P6d3 L2: the same out-of-range clock reading fails before any read event, live and on replay.
     let reading = 253_402_300_800_000_u64;
