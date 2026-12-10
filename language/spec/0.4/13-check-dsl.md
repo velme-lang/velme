@@ -188,6 +188,13 @@ arguments (D-91, `runtime/30` R-RUN-29). A value error in a condition fails the 
 `VL0501` (unlike R-CHK-07), and the block's arms are `skipped`. An arm's call arguments are narrowed by its own
 condition being true, as R-TYP-22 narrows a `then` branch; an `otherwise` arm gets no narrowing (`language/12` R-GOAL-27).
 
+### 6.3 Consistency of examples and checks (D-250)
+
+**R-CHK-17** For each leaf goal, `velme check` evaluates the checks on each example's inputs with `result` set to
+its expected value. A failed check or two examples with equal inputs and different expected values are
+`VL0506 ExampleContradictsCheck`. For a composite goal whose checks name call bindings, `velme build` performs the
+same validation with those bindings before the first provider request.
+
 ## 7. Acceptance criteria
 
 | ID | Criterion |
@@ -212,3 +219,4 @@ condition being true, as R-TYP-22 narrows a `then` branch; an `otherwise` arm ge
 | AC-CHK-18 | A `when total / count > 1:` condition with `count` = 0 fails the parent with `VL0602`, not `VL0501`, and the block's bindings are `skipped` in the trace (R-CHK-16). |
 | AC-CHK-19 | A check calling `now_ms()` is rejected with `VL0202`, like any operation not marked "checks", with the help "`now_ms` uses the `clock` effect, and checks never use effects" (R-CHK-03, `language/14` R-BLT-01). |
 | AC-CHK-20 | Under `velme/0.4`, checks `result.due == add_days(input.issued, input.term)`, `result.due.month == 3`, `years_between(input.born, input.today) >= 18` and `every r in result: r.renews >= "2026-01-01"` type-check and evaluate; `format_date(result.due, p)` with a non-literal `p` yields `VL0204`; `today() == result.due` in a check yields `VL0202` with the `clock` help; under `velme/0.3` a check calling `add_days` yields `VL0204` with the "Dates need `language: velme/0.4`" help (R-CHK-03, D-237). |
+| AC-CHK-21 | `velme check` accepts a consistent leaf example and rejects an expected value that fails a check or a second example with equal inputs and a different expected value with `VL0506`, exit 1. For a composite goal with a check that names a call binding, `velme build` rejects the same contradictions with `VL0506`, exit 1, before sending a provider request (R-CHK-17). |
