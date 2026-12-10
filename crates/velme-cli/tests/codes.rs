@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use velme_builtins::BUILTINS_VERSION;
+use velme_diagnostics::Code;
 use velme_ir::IR_VERSION;
 use velme_test_support::backend::{Config, Mode, On, Server};
 use velme_test_support::ir_json::{binary, builtin, input, literal, number, numbers};
@@ -136,11 +137,19 @@ fn velme(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Out {
     }
 }
 
-/// Runs `args` in `dir` once as is and once with `--json`, checks both show `code` and exit alike, and snapshots the
-/// human rendering (stderr) and the JSON envelope as `<code>_human` and `<code>_json`, each `(text, placeholder)` of
-/// `redact` replaced: what depends on the machine.
+/// Snapshots the human rendering and JSON envelope as `<code>_human` and `<code>_json`, replacing each
+/// `(text, placeholder)` of `redact` for what depends on the machine.
 fn snapshot_pair(code: &str, dir: &Path, args: &[&str], envs: &[(&str, &str)], redact: &[(&str, &str)]) {
+    let (human, pretty) = rendered_pair(code, dir, args, envs);
     let redact = |text: &str| redact.iter().fold(text.to_owned(), |t, (from, to)| t.replace(from, to));
+    let name = code.to_lowercase();
+    insta::assert_snapshot!(format!("{name}_human"), redact(&human.stderr));
+    insta::assert_snapshot!(format!("{name}_json"), redact(&pretty));
+}
+
+/// Runs `args` in `dir` once as is and once with `--json`, checks both show `code` and exit alike, and returns the
+/// human output and formatted JSON envelope.
+fn rendered_pair(code: &str, dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> (Out, String) {
     let human = velme(dir, args, envs);
     assert!(
         human.stderr.contains(&format!("  [{code}]")),
@@ -157,9 +166,7 @@ fn snapshot_pair(code: &str, dir: &Path, args: &[&str], envs: &[(&str, &str)], r
     // serde_json's private token map.
     let pretty = serde_json::to_string_pretty(&envelope).expect("JSON value serializes");
     assert!(pretty.contains(&format!("\"code\": \"{code}\"")), "{pretty}");
-    let name = code.to_lowercase();
-    insta::assert_snapshot!(format!("{name}_human"), redact(&human.stderr));
-    insta::assert_snapshot!(format!("{name}_json"), redact(&pretty));
+    (human, pretty)
 }
 
 /// A reply holding the body `n * 2` (D-103).
@@ -384,6 +391,47 @@ goal Double(n: Number) -> Number:
 ";
     let dir = project("vl0506", source);
     snapshot_pair("VL0506", &dir, &["check", FILE], &[], &[]);
+}
+
+fn expensive_example_check() -> String {
+    let cost = ["sum(range(10000))"; 6].join(" + ");
+    format!("{cost} > 0 and result == 0")
+}
+
+#[test]
+fn p6x_gate_r2_leaf_example_check_runs_out_of_fuel() {
+    let check = expensive_example_check();
+    let source = format!(
+        "language: velme/0.3\n\ngoal Leaf(n: Number) -> Number:\n    budget cpu=1ms\n    plan: \"Return n.\"\n    check:\n        - {check}\n        - result == 0\n    examples:\n        - Leaf(1) == 1\n"
+    );
+    let dir = project("p6x-gate-r2-leaf", &source);
+    let (human, pretty) = rendered_pair(Code::BudgetExceeded.as_str(), &dir, &["check", FILE], &[]);
+    assert_eq!(human.code, 3, "{}{}", human.stdout, human.stderr);
+    insta::assert_snapshot!("vl0601_check_human", human.stderr);
+    insta::assert_snapshot!("vl0601_check_json", pretty);
+}
+
+#[test]
+fn p6x_gate_r2_independent_example_still_reports_its_failed_check() {
+    let check = expensive_example_check();
+    let source = format!(
+        "language: velme/0.3\n\ngoal Leaf(n: Number) -> Number:\n    budget cpu=1ms\n    plan: \"Return n.\"\n    check:\n        - n != 1 or ({check})\n        - result / (n - n) > 0\n    examples:\n        - Leaf(1) == 1\n        - Leaf(2) == 2\n"
+    );
+    let dir = project("p6x-gate-r2-independent-example", &source);
+    let out = velme(&dir, &["check", FILE, "--json"], &[]);
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    let document: Value = serde_json::from_str(&out.stdout).expect("JSON");
+    velme_test_support::schema::assert_cli_envelope(&document);
+    let diagnostics = document["diagnostics"].as_array().expect("diagnostics");
+    assert_eq!(diagnostics.len(), 2, "{document}");
+    assert_eq!(diagnostics[0]["code"], Code::BudgetExceeded.as_str());
+    let failed = &diagnostics[1];
+    assert_eq!(failed["code"], Code::ExampleContradictsCheck.as_str());
+    let start = failed["span"]["start"].as_u64().expect("start") as usize;
+    let end = failed["span"]["end"].as_u64().expect("end") as usize;
+    assert!(source[start..end].contains("Leaf(2) == 2"), "{failed}");
+    let label = failed["labels"][0]["text"].as_str().expect("check label");
+    assert!(label.contains("divide 2 by 0"), "{label}");
 }
 
 /// Replaces the artifact of `Add` in the copy `dir` with one that is right except at `a == 2`, where it adds one more.

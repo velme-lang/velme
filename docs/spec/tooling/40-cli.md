@@ -251,7 +251,7 @@ length/format rule for that one field, not a substitute for this one.
 | `0` | success (and all checks/examples passed) |
 | `1` | the program is invalid: `VL01xx`–`VL03xx` (from 0.3, `VL0309`–`VL0311` too), or `VL0506` (R-CHK-17) |
 | `2` | build could not produce an accepted artifact: `VL04xx`, `VL0503` |
-| `3` | execution failed: check/example failure `VL0501/0502/0504`, from 0.3 `VL0505`, or runtime failure `VL06xx` except `VL0607` (from 0.3, `VL0608`–`VL0612` too), `VL0801`, and from 0.3 `VL0802`, `VL0803` |
+| `3` | execution failed from a check/example failure (`VL0501/0502/0504`, from 0.3 `VL0505`, or `VL0601` during example consistency checks under R-CHK-17) or a runtime failure (`VL06xx` except `VL0607`, from 0.3 `VL0608`–`VL0612` too, `VL0801`, and from 0.3 `VL0802`, `VL0803`) |
 | `4` | artifact/lock problem: `VL07xx` |
 | `64` | usage or input error: `VL09xx` (from 0.3, `VL0904` too), bad flags |
 | `70` | internal error `VL0607` (a Velme bug — message asks the user to report it; or, under `--backend wasm`, a leaf the WASM backend declines, with no report link, D-123) |

@@ -1,0 +1,28 @@
+---
+source: crates/velme-cli/tests/codes.rs
+expression: pretty
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0601",
+      "file": "game.velme",
+      "labels": [],
+      "message": "`Leaf` took too many steps and was stopped.",
+      "notes": [
+        "it may take 100000 steps (fuel)"
+      ],
+      "severity": "error",
+      "span": {
+        "column": 11,
+        "end": 252,
+        "line": 7,
+        "start": 115
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}
