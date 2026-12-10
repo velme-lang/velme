@@ -416,6 +416,23 @@ def test_p6m5_fuel_diagnostics_count_cases_once_and_ignore_unstructured_mentions
     assert scorer.score_trial(tmp_path)["vl0601"] == 2
 
 
+@pytest.mark.parametrize(("item_type", "expected"), [("Date", (1, 1)), ("Text", (0, 1))])
+def test_date_forms_share_counts_sort_of_group_by_keys(tmp_path, item_type, expected):
+    store = tmp_path / ".velme/artifacts"
+    store.mkdir(parents=True)
+    (tmp_path / "velme.lock").write_text('[[goal]]\nname = "GroupAndSort"\nartifact = "b3:fixture"\n')
+    source = dict(kind="input", name="ds")
+    identity = dict(param="d", body=dict(kind="local", name="d"))
+    group = dict(kind="group_by", list=source, fn=identity)
+    keys = dict(kind="builtin", name="keys", args=[dict(kind="local", name="groups")])
+    sort = dict(kind="sort_by", list=keys, key=identity)
+    body = dict(kind="let", bind=[["groups", group]], body=sort)
+    ir = dict(inputs=[["ds", dict(t="List", of=dict(t=item_type))]], body=body)
+    (store / "b3-fixture.json").write_text(json.dumps(dict(ir=ir)))
+
+    assert scorer.date_forms_share(tmp_path) == expected
+
+
 def test_p6m5_map_share_counts_lock_selected_bodies_and_reports_per_trial_and_group(tmp_path):
     root = tmp_path / "runs"
     trial = root / "customer_totals/velme/probe-lock/trial-1"

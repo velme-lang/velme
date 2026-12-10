@@ -131,7 +131,10 @@ def typed_body_uses(ir, predicate):
         if kind == "map_lit":
             return {"t": "Map", "key": node.get("key", {}), "value": node.get("value", {})}
         if kind == "group_by":
-            return {"t": "Map", "value": infer(node.get("list"), env)}
+            source = infer(node.get("list"), env)
+            function = node.get("fn", {})
+            nested = env | {function.get("param"): source.get("of", {})}
+            return {"t": "Map", "key": infer(function.get("body"), nested), "value": source}
         if kind == "to_map":
             function = node.get("fn", {})
             nested = env | {function.get("param"): infer(node.get("list"), env).get("of", {})}
@@ -150,6 +153,8 @@ def typed_body_uses(ir, predicate):
                 return {"t": "List", "of": {"t": "Text"}}
             if name in ("at", "find") and args:
                 return infer(args[0], env).get("of", {})
+            if name == "keys" and args:
+                return {"t": "List", "of": infer(args[0], env).get("key", {})}
             if name == "get" and len(args) in (2, 3):
                 value = infer(args[0], env).get("value", {})
                 if len(args) == 3:
