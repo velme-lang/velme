@@ -1313,6 +1313,15 @@ impl<'a> Validator<'a> {
         );
     }
 
+    fn report_text_literal_as_date(&mut self) {
+        self.help(
+            Stage::Types,
+            "types-15",
+            "a Text literal cannot be used as a Date".to_owned(),
+            Some("write a Date such as `date(2026, 3, 20)`".to_owned()),
+        );
+    }
+
     /// `ty` with its record names resolved against `types` and the program (R-IR-13).
     fn resolve(&mut self, ty: &Type) -> HirType {
         match ty {
@@ -1715,12 +1724,7 @@ impl<'a> Validator<'a> {
         let ty = self.resolve_at("type", ty);
         let text_as_date = ty == HirType::Text && self.expected().is_some_and(|ty| expects_date(&ty));
         if text_as_date {
-            self.help(
-                Stage::Types,
-                "types-15",
-                "a Text literal cannot be used as a Date".to_owned(),
-                Some(TEXT_AS_DATE_HELP.to_owned()),
-            );
+            self.report_text_literal_as_date();
         }
         self.path.push("value".to_owned());
         match decode_value(value.json(), &ty, self.program) {
@@ -2130,12 +2134,7 @@ impl<'a> Validator<'a> {
         ) {
             let is_text_literal = |node: &Node| matches!(node, Node::Literal { ty: Type::Text {}, .. });
             if (expects_date(&l) && is_text_literal(right)) || (expects_date(&r) && is_text_literal(left)) {
-                self.help(
-                    Stage::Types,
-                    "types-15",
-                    "a Text literal cannot be used as a Date".to_owned(),
-                    Some(TEXT_AS_DATE_HELP.to_owned()),
-                );
+                self.report_text_literal_as_date();
                 return HirType::Boolean;
             }
         }
@@ -3379,8 +3378,6 @@ fn fixed_builtin_parameter(name: &str, arity: usize, index: usize, dates: bool) 
 fn expects_date(ty: &HirType) -> bool {
     *ty == HirType::Date || matches!(ty, HirType::Optional(inner) if **inner == HirType::Date)
 }
-
-const TEXT_AS_DATE_HELP: &str = "write a Date such as `date(2026, 3, 20)`";
 
 /// The record types in `ty`, a record domain's underlying record included, each once, in the order first met.
 fn records_in(ty: &HirType, out: &mut Vec<TypeId>) {

@@ -70,7 +70,7 @@ impl Date {
         if !(1..=9999).contains(&year) {
             return Err(DateError::Year);
         }
-        let index = usize::try_from(month - 1).map_err(|_| DateError::Month)?;
+        let index = usize::try_from(i64::from(month) - 1).map_err(|_| DateError::Month)?;
         let &(name, days) = MONTHS.get(index).ok_or(DateError::Month)?;
         let days = month_length(year, month, days);
         if !(1..=days).contains(&day) {
@@ -227,12 +227,14 @@ pub(crate) fn shift(function: Function, date: Date, amount: Number) -> Result<Da
 }
 
 pub(crate) fn between(function: Function, a: Date, b: Date) -> Number {
+    if function == Function::DaysBetween {
+        return Number::from(i64::from(b.day_number() - a.day_number()));
+    }
     let (ay, am, ad) = a.parts();
     let (by, bm, bd) = b.parts();
     let months = (by - ay) * 12 + bm - am;
     let whole_months = months - i32::from(months > 0 && bd < ad) + i32::from(months < 0 && bd > ad);
     Number::from(i64::from(match function {
-        Function::DaysBetween => b.day_number() - a.day_number(),
         Function::YearsBetween => whole_months / 12,
         _ => whole_months,
     }))
