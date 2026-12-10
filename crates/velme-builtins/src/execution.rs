@@ -88,17 +88,34 @@ pub struct Spent {
 /// wall-clock watchdog reaches an evaluation without the interpreter holding a clock (`runtime/30` R-RUN-05, D-10): a
 /// run that is never stopped never notices it.
 #[derive(Clone)]
-pub struct Interrupt(Arc<dyn Fn() -> bool + Send + Sync>);
+pub struct Interrupt {
+    stopped: Arc<dyn Fn() -> bool + Send + Sync>,
+    charge_fuel: Option<Arc<dyn Fn(u64) -> bool + Send + Sync>>,
+}
 
 impl Interrupt {
     /// An interrupt that fires once `stopped` returns `true`.
     pub fn new(stopped: impl Fn() -> bool + Send + Sync + 'static) -> Interrupt {
-        Interrupt(Arc::new(stopped))
+        Interrupt {
+            stopped: Arc::new(stopped),
+            charge_fuel: None,
+        }
+    }
+
+    /// Also stop when a fuel charge is refused by the shared replay allowance (R-CLI-35).
+    pub fn with_fuel_meter(mut self, charge: impl Fn(u64) -> bool + Send + Sync + 'static) -> Self {
+        self.charge_fuel = Some(Arc::new(charge));
+        self
+    }
+
+    /// Whether the shared replay allowance accepted this evaluator's fuel charge (R-CLI-35).
+    pub fn charge_fuel(&self, fuel: u64) -> bool {
+        self.charge_fuel.as_ref().is_none_or(|charge| charge(fuel))
     }
 
     /// Whether the run has been stopped.
     pub fn stopped(&self) -> bool {
-        (self.0)()
+        (self.stopped)()
     }
 }
 
@@ -113,6 +130,8 @@ impl std::fmt::Debug for Interrupt {
 pub enum Error {
     /// An internal failure with diagnostic context supplied by the runtime.
     Internal(Box<Diagnostic>),
+    /// A local value was not bound. Preflight checks can leave call bindings unbound (R-CHK-17).
+    UnboundLocal,
     /// An effect operation is not implemented by this runtime yet.
     EffectUnavailable {
         /// The requested operation.
@@ -246,7 +265,7 @@ impl Failure {
     /// The diagnostic code.
     pub fn code(&self) -> Code {
         match &self.error {
-            Error::Internal(_) | Error::EffectUnavailable { .. } => Code::InternalError,
+            Error::Internal(_) | Error::UnboundLocal | Error::EffectUnavailable { .. } => Code::InternalError,
             Error::EffectFailed(_) => Code::EffectFailed,
             Error::EffectNotGiven { .. } => Code::EffectNotGiven,
             Error::EffectLimitExceeded { .. } => Code::EffectLimitExceeded,
@@ -264,6 +283,7 @@ impl Failure {
     pub fn diagnostic(&self, goal: &str, span: Span) -> Diagnostic {
         let diag = match &self.error {
             Error::Internal(diagnostic) => return diagnostic.as_ref().clone(),
+            Error::UnboundLocal => return Diagnostic::internal_error(),
             Error::EffectUnavailable { operation } => {
                 return Diagnostic::internal_error().with_note(format!(
                     "effect operation `{operation}` is not available until a later slice"

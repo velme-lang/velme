@@ -1,0 +1,17 @@
+---
+source: crates/velme-cli/tests/codes.rs
+expression: redact(&human.stderr)
+---
+Error: This example contradicts a check or another example for `Double`.  [VL0506]
+   ╭─[ game.velme:8:11 ]
+   │
+ 8 │         - Double(2) == 5
+   │           ───────┬──────  
+   │                  ╰──────── here
+   │
+   ├─[ game.velme:8:11 ]
+   │
+ 6 │         - result == n * 2
+   │           ───────┬───────  
+   │                  ╰───────── This check is false for the example.
+───╯

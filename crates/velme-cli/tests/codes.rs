@@ -371,6 +371,21 @@ fn vl0503_a_wired_goal_fails_its_own_example() {
     scripted("VL0503", "vl0503", WIRED, &[double()]);
 }
 
+#[test]
+fn vl0506_an_example_contradicts_a_check() {
+    let source = "language: velme/0.3
+
+goal Double(n: Number) -> Number:
+    plan: \"Double it.\"
+    check:
+        - result == n * 2
+    examples:
+        - Double(2) == 5
+";
+    let dir = project("vl0506", source);
+    snapshot_pair("VL0506", &dir, &["check", FILE], &[], &[]);
+}
+
 /// Replaces the artifact of `Add` in the copy `dir` with one that is right except at `a == 2`, where it adds one more.
 fn broken_add(dir: &Path) {
     fs::remove_dir_all(dir.join(".velme")).expect("store removed");

@@ -9,28 +9,29 @@ use std::sync::Arc;
 
 use tokio::runtime::Builder;
 use velme_builtins::Value;
-use velme_check::{Invocation, Membership, Refused, calls};
+use velme_check::{GoalChecks, Invocation, Membership, Refused, calls, lower_example};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_interp::Budget;
 use velme_ir::{
-    Fingerprint, Origin, Request, Synthesis, ValidIr, contract_key, signature, synthesis_key, to_canonical_string,
-    validate,
+    CheckScope, Fingerprint, Origin, Request, Synthesis, ValidIr, contract_key, signature, synthesis_key,
+    to_canonical_string, validate,
 };
 use velme_sema::hir::{GoalId, GoalKind, Program};
 use velme_synth::{
     AttemptFeedback, ChildRunner, Identity, Outcome, Rejection, Session, SynthBackend, SynthOptions, SynthProvider,
-    Task, TestInput, TestInputs, Usage, Verdict, Verified, goal_inputs, provider_diagnostic, reaches_no_further,
-    synthesize, verify,
+    Task, TestInput, TestInputs, Usage, Verdict, VerificationEffects, Verified, goal_inputs, provider_diagnostic,
+    reaches_no_further, synthesize, verify,
 };
 
 use crate::artifact::{ArtifactFormat, Child, Manifest, Verification};
 use crate::backend::Backend;
-use crate::clock::Watchdog;
+use crate::clock::{RebuildBudget, Watchdog};
 use crate::leaf::limits;
 use crate::lock::{Entry, Lock};
-use crate::locked::{LockedGoal, load};
+use crate::locked::{LockedGoal, load, load_for_rebuild, rebuild_program};
+use crate::plan::replay_goal;
 use crate::registry::Registry;
-use crate::sched::{Options, generated_outside, run_goal_unchecked};
+use crate::sched::{Options, generated_outside, run_example_bindings, run_goal_unchecked, run_rebuild_answer};
 use crate::store::{Store, StoreError};
 use crate::synth_log;
 
@@ -171,6 +172,8 @@ pub struct BuildReport {
     pub goals: Vec<GoalOutcome>,
     /// Problems that belong to no goal: an unreadable or unwritable lock.
     pub diagnostics: Vec<Diagnostic>,
+    /// Changed answers on same-signature rebuilds (R-CLI-35).
+    pub notices: Vec<String>,
     /// The summary.
     pub summary: Summary,
 }
@@ -184,6 +187,7 @@ pub fn build(input: &BuildInput<'_>, first_contact: &mut dyn FnMut()) -> BuildRe
     let failed = |diagnostic| BuildReport {
         goals: Vec::new(),
         diagnostics: vec![diagnostic],
+        notices: Vec::new(),
         summary: Summary::default(),
     };
     let runtime = match Builder::new_current_thread().build() {
@@ -246,6 +250,15 @@ impl<'a> Build<'a> {
     }
 
     async fn run(mut self, first_contact: &mut dyn FnMut()) -> BuildReport {
+        let diagnostics = self.example_contradictions();
+        if !diagnostics.is_empty() {
+            return BuildReport {
+                goals: Vec::new(),
+                diagnostics,
+                notices: Vec::new(),
+                summary: self.summary,
+            };
+        }
         let before = self.lock.clone();
         let mut goals = Vec::new();
         for id in post_order(self.input.program) {
@@ -272,26 +285,233 @@ impl<'a> Build<'a> {
             self.lock.retain_declared(self.input.file, &names);
             self.lock.language.clone_from(&self.input.program.language_version);
         }
-        if self.input.mode != Mode::Locked
-            && self.lock != before
-            && let Err(error) = self.lock.write(self.input.project)
-        {
-            diagnostics.push(
-                Diagnostic::new(
-                    Code::FileError,
-                    Span::default(),
-                    format!("I couldn't write `velme.lock`: {error}."),
-                )
-                .with_file(crate::lock::LOCK_FILE),
-            );
+        let mut notices = Vec::new();
+        if self.input.mode != Mode::Locked && self.lock != before {
+            match self.lock.write(self.input.project) {
+                Ok(()) => notices = self.rebuild_notices(&before),
+                Err(error) => diagnostics.push(
+                    Diagnostic::new(
+                        Code::FileError,
+                        Span::default(),
+                        format!("I couldn't write `velme.lock`: {error}."),
+                    )
+                    .with_file(crate::lock::LOCK_FILE),
+                ),
+            }
         }
         self.summary.calls = self.session.calls();
         self.summary.usage = self.session.usage();
         BuildReport {
             goals,
             diagnostics,
+            notices,
             summary: self.summary,
         }
+    }
+
+    fn rebuild_notices(&mut self, before: &Lock) -> Vec<String> {
+        let BuildInput { program, file, .. } = self.input;
+        let mut previous = None;
+        let mut current = None;
+        let mut budget = None;
+        let mut notices = Vec::new();
+        for (index, target) in program.goals.iter().enumerate() {
+            let (Some(old), Some(new)) = (before.entry(file, &target.name), self.lock.entry(file, &target.name)) else {
+                continue;
+            };
+            if old.signature != new.signature || old.artifact == new.artifact {
+                continue;
+            }
+            let id = GoalId(index);
+            let key = new.contract_key;
+            let budget = budget.get_or_insert_with(|| Arc::new(RebuildBudget::start(&self.verification)));
+            let previous = previous.get_or_insert_with(|| {
+                let signatures = rebuild_program(program, file, before, &self.store);
+                let mut historical = signatures.clone();
+                let entries = historical
+                    .goals
+                    .iter_mut()
+                    .enumerate()
+                    .filter_map(|(i, target)| {
+                        let id = GoalId(i);
+                        let locked = load_for_rebuild(&signatures, id, file, before, &self.store).ok()?;
+                        *target = replay_goal(&signatures, id, &locked.ir, locked.manifest.kind)?;
+                        Some((id, locked))
+                    })
+                    .collect();
+                (historical, Registry::of(entries))
+            });
+            let current = current.get_or_insert_with(|| Registry::of(self.built.clone()));
+            let answers = if previous.1.get(id).is_some()
+                && current.get(id).is_some()
+                && let Ok(inputs) = self.goal_inputs(id)
+            {
+                self.changed_inputs(id, &inputs, key, previous, current, budget)
+            } else {
+                RebuildAnswers::default()
+            };
+            notices.push(rebuild_notice(&target.name, &answers));
+        }
+        notices
+    }
+
+    fn changed_inputs(
+        &self,
+        id: GoalId,
+        inputs: &TestInputs,
+        key: Fingerprint,
+        previous: &(Program, Registry),
+        current: &Registry,
+        budget: &Arc<RebuildBudget>,
+    ) -> RebuildAnswers {
+        let BuildInput { program, source, .. } = self.input;
+        let mut answers = RebuildAnswers::default();
+        let Ok(checks) = GoalChecks::new(program, id, source) else {
+            return answers;
+        };
+        for (index, input) in inputs.inputs.iter().enumerate() {
+            let example = checks.examples().get(index);
+            let label = || {
+                if example.is_some_and(|example| !example.stubs.is_empty()) {
+                    let identity = serde_json::from_str::<serde_json::Value>(&input.json).ok();
+                    if let Some(inputs) = identity.as_ref().and_then(|identity| identity.get("inputs")) {
+                        return format!("example {} at {}", index + 1, inputs);
+                    }
+                }
+                input.json.clone()
+            };
+            if budget.stopped() {
+                answers.unavailable.insert(label());
+                continue;
+            }
+            let effects = match example {
+                Some(example) => VerificationEffects::Given(example.stubs.clone()),
+                None => VerificationEffects::Generated {
+                    contract_key: key,
+                    case: index - inputs.examples,
+                    results: Arc::default(),
+                },
+            };
+            let options = crate::verification::options(&self.verification_program, &self.verification, &effects);
+            let answer = |program, registry| {
+                // The scheduler runs a runtime of its own, which can't start inside the build's.
+                std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            run_rebuild_answer(
+                                program,
+                                id,
+                                source,
+                                registry,
+                                input.args.clone(),
+                                options.clone(),
+                                Arc::clone(budget),
+                            )
+                        })
+                        .join()
+                })
+                .ok()
+                .flatten()
+            };
+            if let Some(old) = answer(&previous.0, &previous.1)
+                && let Some(new) = answer(program, current)
+            {
+                answers.compared += 1;
+                if old != new {
+                    answers.changed.insert(label());
+                }
+            } else if budget.stopped() {
+                answers.unavailable.insert(label());
+            }
+        }
+        answers
+    }
+
+    fn example_contradictions(&self) -> Vec<Diagnostic> {
+        let input = self.input;
+        let mut registry = None;
+        let mut diagnostics = Vec::new();
+        for (index, target) in input
+            .program
+            .goals
+            .iter()
+            .enumerate()
+            .filter(|(_, goal)| !goal.examples.is_empty())
+        {
+            let id = GoalId(index);
+            match GoalChecks::new(input.program, id, input.source) {
+                Ok(checks) => {
+                    let mut wiring = None;
+                    diagnostics.extend(checks.example_contradictions(|example| {
+                        if target.kind == GoalKind::Leaf {
+                            return Vec::new();
+                        }
+                        let ir = wiring.get_or_insert_with(|| self.example_wiring(id));
+                        let Ok(ir) = ir else { return Vec::new() };
+                        let registry = registry.get_or_insert_with(|| {
+                            Registry::of(
+                                input
+                                    .program
+                                    .goals
+                                    .iter()
+                                    .enumerate()
+                                    .filter_map(|(index, _)| {
+                                        let id = GoalId(index);
+                                        load(input.program, id, input.file, &self.lock, &self.store)
+                                            .ok()
+                                            .map(|locked| (id, locked))
+                                    })
+                                    .collect(),
+                            )
+                        });
+                        let effects = velme_synth::VerificationEffects::Given(example.stubs.clone());
+                        let options =
+                            crate::verification::options(&self.verification_program, &self.verification, &effects);
+                        std::thread::scope(|scope| {
+                            scope
+                                .spawn(|| {
+                                    run_example_bindings(
+                                        input.program,
+                                        id,
+                                        input.source,
+                                        registry,
+                                        example.args.clone(),
+                                        options,
+                                        ir.clone(),
+                                    )
+                                })
+                                .join()
+                                .unwrap_or_default()
+                        })
+                    }));
+                    if let Some(Err(diagnostic)) = wiring {
+                        diagnostics.push(diagnostic);
+                    }
+                }
+                Err(diagnostic) => diagnostics.push(diagnostic),
+            }
+        }
+        diagnostics
+    }
+
+    fn example_wiring(&self, id: GoalId) -> Result<ValidIr, Diagnostic> {
+        let program = self.input.program;
+        let target = program.goals.get(id.0).ok_or_else(Diagnostic::internal_error)?;
+        let mut ir = velme_check::wired_goal(program, id)?;
+        if target.kind != GoalKind::Wired {
+            // Only the call section runs. Supply a well-typed body so it passes full IR validation.
+            let example = target.examples.first().ok_or_else(Diagnostic::internal_error)?;
+            let scope = CheckScope::new(program, target)?;
+            ir.body = lower_example(program, target, &scope, example)?.1.node.node().clone();
+        }
+        let text = to_canonical_string(&ir).map_err(|_| Diagnostic::internal_error())?;
+        let request = Request {
+            program,
+            goal: id,
+            calls: &ir.calls,
+            origin: Origin::Complete,
+        };
+        validate(&text, &request).map_err(|_| Diagnostic::internal_error())
     }
 
     async fn goal(&mut self, id: GoalId, first_contact: &mut dyn FnMut()) -> GoalOutcome {
@@ -960,6 +1180,57 @@ impl ChildRunner for Runner<'_, '_> {
     }
 }
 
+#[derive(Default)]
+struct RebuildAnswers {
+    changed: BTreeSet<String>,
+    unavailable: BTreeSet<String>,
+    compared: usize,
+}
+
+fn rebuild_preview(text: &str) -> String {
+    const MAX_CHARS: usize = 160;
+    let mut chars = text.chars();
+    let mut preview: String = chars.by_ref().take(MAX_CHARS).collect();
+    if chars.next().is_some() {
+        preview.push('…');
+    }
+    preview
+}
+
+fn rebuild_notice(goal: &str, answers: &RebuildAnswers) -> String {
+    let goal = rebuild_preview(goal);
+    let mut notice = if answers.changed.is_empty() {
+        let detail = if answers.compared == 0 {
+            "Previous verification answers were unavailable"
+        } else {
+            "Comparable verification answers stayed the same"
+        };
+        format!("Rebuilt `{goal}`. {detail}.")
+    } else {
+        let changed = rebuild_input_list(&answers.changed);
+        format!("Rebuilt `{goal}` with changed answers for {changed}.")
+    };
+    if !answers.unavailable.is_empty() {
+        let unavailable = rebuild_input_list(&answers.unavailable);
+        notice.push_str(&format!(" Verification answers were unavailable for {unavailable}."));
+    }
+    notice
+}
+
+fn rebuild_input_list(inputs: &BTreeSet<String>) -> String {
+    const MAX_INPUTS: usize = 5;
+    let mut listed = inputs
+        .iter()
+        .take(MAX_INPUTS)
+        .map(|input| rebuild_preview(input))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if inputs.len() > MAX_INPUTS {
+        listed.push_str(&format!(", and {} more", inputs.len() - MAX_INPUTS));
+    }
+    listed
+}
+
 /// One invocation of `goal` on `inputs` through the scheduler, with the artifacts of `registry` for it and its children, its
 /// checks left to the caller: how verification runs a goal, in `velme build` and `velme test` alike (`compiler/22`
 /// R-SYNTH-14, D-98, D-107).
@@ -1001,6 +1272,32 @@ mod tests {
     use velme_test_support::{goal_id, program};
 
     use super::*;
+
+    #[test]
+    fn rebuild_notice_bounds_unicode_and_reports_unavailable_answers() {
+        let goal = "é".repeat(161);
+        let input = "à".repeat(161);
+        let notice = rebuild_notice(
+            &goal,
+            &RebuildAnswers {
+                changed: BTreeSet::from([input]),
+                compared: 1,
+                ..RebuildAnswers::default()
+            },
+        );
+        assert_eq!(
+            notice,
+            format!(
+                "Rebuilt `{}…` with changed answers for {}….",
+                "é".repeat(160),
+                "à".repeat(160)
+            )
+        );
+        assert_eq!(
+            rebuild_notice("Measure", &RebuildAnswers::default()),
+            "Rebuilt `Measure`. Previous verification answers were unavailable."
+        );
+    }
 
     #[test]
     fn ac_art_17_manifest_records_declared_effects() {

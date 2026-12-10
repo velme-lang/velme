@@ -81,7 +81,9 @@ const DATE_PROBES: [(&str, &str, &str); 12] = [
 
 /// One rejected notation body per hint-selection branch of P6 (D-210, D-211): the golden covers the selection
 /// logic, not only the hint texts, so an edit to a branch changes a render digest and asks for a bump (P6 gate F1).
-const NOTATION_PROBES: [(&str, &str); 31] = [
+const NOTATION_PROBES: [(&str, &str); 33] = [
+    ("notation-carriage-return", r#"return "\r""#),
+    ("notation-other-literal-escape", r#"return "\q""#),
     (
         "notation-def-list",
         "def f(items: List<Number>) -> Number:\n    return 0\nreturn f(player)",

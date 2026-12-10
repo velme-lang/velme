@@ -3,7 +3,7 @@
 //! (R-RUN-05); the interpreter only asks whether the run has been stopped.
 
 use std::fmt::Debug;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -133,5 +133,92 @@ impl Watchdog {
     pub(crate) fn interrupt(self: &Arc<Self>) -> Interrupt {
         let watchdog = Arc::clone(self);
         Interrupt::new(move || watchdog.timed_out())
+    }
+}
+
+/// One allowance for offline answer comparisons across all rebuilt entries (R-CLI-35).
+pub(crate) struct RebuildBudget {
+    clock: Arc<dyn Clock>,
+    deadline: Duration,
+    fuel: AtomicU64,
+}
+
+impl RebuildBudget {
+    pub(crate) fn start(options: &Options) -> Self {
+        const WALL_LIMIT: Duration = Duration::from_millis(500);
+        const FUEL_LIMIT: u64 = 1_000_000;
+        Self {
+            clock: Arc::clone(&options.clock),
+            deadline: options
+                .clock
+                .now()
+                .saturating_add(WALL_LIMIT.min(options.max_wall_clock)),
+            fuel: AtomicU64::new(FUEL_LIMIT),
+        }
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.fuel.load(Ordering::Relaxed) == 0 || self.clock.now() >= self.deadline
+    }
+
+    pub(crate) fn interrupt(self: &Arc<Self>, watchdog: &Arc<Watchdog>) -> Interrupt {
+        let replay = Arc::clone(self);
+        let charge = Arc::clone(self);
+        let watchdog = Arc::clone(watchdog);
+        Interrupt::new(move || replay.stopped() || watchdog.timed_out()).with_fuel_meter(move |fuel| {
+            let previous = charge.fuel.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                Some(left.saturating_sub(fuel))
+            });
+            previous.is_ok_and(|left| fuel <= left)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Default)]
+    struct Millis(AtomicU64);
+
+    impl Clock for Millis {
+        fn now(&self) -> Duration {
+            Duration::from_millis(self.0.load(Ordering::Relaxed))
+        }
+    }
+
+    #[test]
+    fn rebuild_notice_replay_shares_deadline_across_invocations() {
+        let clock = Arc::new(Millis::default());
+        let options = Options {
+            clock: clock.clone(),
+            ..Options::default()
+        };
+        let budget = Arc::new(RebuildBudget::start(&options));
+        let first = budget.interrupt(&Arc::new(Watchdog::start(&options)));
+        clock.0.store(499, Ordering::Relaxed);
+        let second = budget.interrupt(&Arc::new(Watchdog::start(&options)));
+        assert!(!first.stopped());
+        assert!(!second.stopped());
+        clock.0.store(500, Ordering::Relaxed);
+        assert!(first.stopped());
+        assert!(second.stopped());
+    }
+
+    #[test]
+    fn rebuild_notice_replay_shares_fuel_across_invocations() {
+        let options = Options {
+            clock: Arc::new(Millis::default()),
+            ..Options::default()
+        };
+        let budget = Arc::new(RebuildBudget::start(&options));
+        let fuel = budget.fuel.load(Ordering::Relaxed);
+        let first = budget.interrupt(&Arc::new(Watchdog::start(&options)));
+        let second = budget.interrupt(&Arc::new(Watchdog::start(&options)));
+        assert!(first.charge_fuel(fuel - 1));
+        assert!(!second.stopped());
+        assert!(!second.charge_fuel(2));
+        assert!(first.stopped());
+        assert!(second.stopped());
     }
 }

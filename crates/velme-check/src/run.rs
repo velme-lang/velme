@@ -171,6 +171,60 @@ impl<'p> GoalChecks<'p> {
         &self.examples
     }
 
+    /// Finds contradictory examples, using any call values the caller can supply in `Goal::names` order (R-CHK-17).
+    pub fn example_contradictions(
+        &self,
+        mut call_values: impl FnMut(&ExampleCase) -> Vec<Option<Value>>,
+    ) -> Vec<Diagnostic> {
+        // A composite with no binding references is outside R-CHK-17.
+        if !self.goal.bindings.is_empty() && !reads_binding(&self.goal.checks) {
+            return Vec::new();
+        }
+
+        let mut diagnostics = Vec::new();
+        let mut seen: HashMap<&[Value], Vec<&ExampleCase>> = HashMap::new();
+        for example in &self.examples {
+            let contradiction = || {
+                Diagnostic::new(
+                    Code::ExampleContradictsCheck,
+                    example.span,
+                    format!(
+                        "This example contradicts a check or another example for `{}`.",
+                        self.goal.name
+                    ),
+                )
+            };
+            let cases = seen.entry(&example.args).or_default();
+            match cases.iter().find(|case| case.stubs == example.stubs) {
+                Some(first) if first.expected != example.expected => diagnostics
+                    .push(contradiction().with_label(first.span, "These inputs have a different answer here.")),
+                Some(_) => (),
+                None => cases.push(example),
+            }
+            let bindings = call_values(example);
+            let mut evaluator = self.evaluator(&example.args, &example.expected, Spent::default());
+            self.bind_calls(&mut evaluator, bindings.iter().map(Option::as_ref));
+            // Unavailable calls are left unbound. The evaluator only errors if the check actually reads one.
+            for (check, lowered) in self.goal.checks.iter().zip(&self.checks) {
+                let start = evaluator.spent();
+                match check_outcome(evaluator.eval(lowered.node.trusted())) {
+                    CheckOutcome::Failed(cause) => {
+                        let label = cause.map_or_else(
+                            || "This check is false for the example.".to_owned(),
+                            |cause| format!("This check failed for the example: {}", cause_text(&cause)),
+                        );
+                        diagnostics.push(contradiction().with_label(check.span, label));
+                    }
+                    CheckOutcome::Error(failure) if failure.error == Error::UnboundLocal => {
+                        evaluator = evaluator.with_spent(start);
+                    }
+                    _ => (),
+                }
+            }
+        }
+        diagnostics
+    }
+
     /// `VL0502` if `invocation`, the goal run on `example`'s inputs, gave something other than it expects. Its checks
     /// are still to be run on the invocation (R-GOAL-22).
     pub fn judge_example(&self, example: &ExampleCase, invocation: &Invocation) -> Option<Diagnostic> {
@@ -239,8 +293,8 @@ impl<'p> GoalChecks<'p> {
     ) -> Result<(), Diagnostic> {
         for (check, lowered) in self.goal.checks.iter().zip(&self.checks) {
             let start = evaluator.spent();
-            let cause = match evaluator.eval(lowered.node.trusted()) {
-                Ok(Value::Boolean(true)) => {
+            let cause = match check_outcome(evaluator.eval(lowered.node.trusted())) {
+                CheckOutcome::Passed => {
                     items.push(ItemReport {
                         span: check.span,
                         parts: Vec::new(),
@@ -248,35 +302,21 @@ impl<'p> GoalChecks<'p> {
                     });
                     continue;
                 }
-                Ok(Value::Boolean(false)) => None,
-                Err(failure) => match failure.error {
-                    Error::Builtin(velme_builtins::Error::Arithmetic { .. }) => Some(failure),
-                    Error::OutOfFuel { .. }
-                    | Error::OutOfMemory { .. }
-                    | Error::Interrupted
-                    | Error::TooDeep { .. }
-                    | Error::ScratchFull { .. }
-                    | Error::Internal(_)
-                    | Error::EffectUnavailable { .. }
-                    | Error::EffectNotGiven { .. }
-                    | Error::EffectFailed(_)
-                    | Error::EffectLimitExceeded { .. }
-                    | Error::EffectOutOfScope(_)
-                    | Error::RunStopped
-                    | Error::Builtin(
-                        velme_builtins::Error::ListTooLong { .. } | velme_builtins::Error::ListCountCapped,
-                    ) => {
-                        return Err(failure.diagnostic(&self.goal.name, check.span));
-                    }
-                    Error::Builtin(
-                        velme_builtins::Error::Internal
-                        | velme_builtins::Error::OutOfFuel
-                        | velme_builtins::Error::OutOfMemory,
-                    ) => {
+                CheckOutcome::Failed(cause) => cause,
+                CheckOutcome::Error(failure) => {
+                    if matches!(
+                        failure.error,
+                        Error::Builtin(
+                            velme_builtins::Error::Internal
+                                | velme_builtins::Error::OutOfFuel
+                                | velme_builtins::Error::OutOfMemory,
+                        )
+                    ) {
                         return Err(Diagnostic::internal_error());
                     }
-                },
-                Ok(_) => return Err(Diagnostic::internal_error()),
+                    return Err(failure.diagnostic(&self.goal.name, check.span));
+                }
+                CheckOutcome::Invalid => return Err(Diagnostic::internal_error()),
             };
             // Only a failed item is probed: again, from the same fuel and memory, so it goes exactly as before.
             let report = self.probe(lowered, invocation, start, check.span)?;
@@ -332,26 +372,66 @@ impl<'p> GoalChecks<'p> {
         if invocation.inputs.len() != goal.params.len() || invocation.bindings.len() != goal.names().count() {
             return Err(Diagnostic::internal_error());
         }
-        let mut evaluator = Evaluator::new(Limits {
-            fuel: goal.budget.max_fuel,
-            memory: goal.budget.max_memory,
-        })
-        .with_spent(Spent {
+        let spent = Spent {
             fuel: invocation.fuel,
             memory: invocation.memory,
+        };
+        let mut evaluator = self.evaluator(&invocation.inputs, &invocation.result, spent);
+        self.bind_calls(&mut evaluator, invocation.bindings.iter().map(Some));
+        Ok(evaluator)
+    }
+
+    fn evaluator(&self, inputs: &[Value], result: &Value, spent: Spent) -> Evaluator<'_> {
+        let mut evaluator = Evaluator::new(Limits {
+            fuel: self.goal.budget.max_fuel,
+            memory: self.goal.budget.max_memory,
         })
+        .with_spent(spent)
         .with_interrupt(self.interrupt.clone());
-        for (param, value) in goal.params.iter().zip(&invocation.inputs) {
+        for (param, value) in self.goal.params.iter().zip(inputs) {
             evaluator.bind_input(&param.name, value.clone());
         }
+        evaluator.bind_local(result_local(), result.clone());
+        evaluator
+    }
+
+    fn bind_calls<'s, 'v>(&'s self, evaluator: &mut Evaluator<'s>, bindings: impl Iterator<Item = Option<&'v Value>>) {
         // A wired goal's `result` binding is the output itself.
-        for ((_, binding), value) in goal.names().zip(&invocation.bindings) {
-            if binding.name != result_local() {
+        for ((_, binding), value) in self.goal.names().zip(bindings) {
+            if let Some(value) = value.filter(|_| binding.name != result_local()) {
                 evaluator.bind_local(&binding.name, value.clone());
             }
         }
-        evaluator.bind_local(result_local(), invocation.result.clone());
-        Ok(evaluator)
+    }
+}
+
+fn reads_binding(checks: &[Expr]) -> bool {
+    let mut pending: Vec<_> = checks.iter().collect();
+    while let Some(expr) = pending.pop() {
+        if matches!(expr.kind, ExprKind::Binding { .. }) {
+            return true;
+        }
+        pending.extend(expr.children());
+    }
+    false
+}
+
+enum CheckOutcome {
+    Passed,
+    Failed(Option<Failure>),
+    Error(Failure),
+    Invalid,
+}
+
+fn check_outcome(result: Result<Value, Failure>) -> CheckOutcome {
+    match result {
+        Ok(Value::Boolean(true)) => CheckOutcome::Passed,
+        Ok(Value::Boolean(false)) => CheckOutcome::Failed(None),
+        Err(failure) if matches!(failure.error, Error::Builtin(velme_builtins::Error::Arithmetic { .. })) => {
+            CheckOutcome::Failed(Some(failure))
+        }
+        Err(failure) => CheckOutcome::Error(failure),
+        Ok(_) => CheckOutcome::Invalid,
     }
 }
 
@@ -712,6 +792,7 @@ fn cause_text(cause: &Failure) -> String {
         Error::Builtin(velme_builtins::Error::Arithmetic { op }) => format!("it tried to {op}, which has no answer"),
         Error::Builtin(_)
         | Error::Internal(_)
+        | Error::UnboundLocal
         | Error::EffectUnavailable { .. }
         | Error::EffectNotGiven { .. }
         | Error::EffectFailed(_)

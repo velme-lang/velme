@@ -87,6 +87,7 @@ codes! {
     VerificationFailed = "VL0503", Error;
     OutputOutsideDomain = "VL0504", Error;
     EffectNotGiven = "VL0505", Error;
+    ExampleContradictsCheck = "VL0506", Error;
     BudgetExceeded = "VL0601", Error;
     ArithmeticError = "VL0602", Error;
     Timeout = "VL0603", Error;
