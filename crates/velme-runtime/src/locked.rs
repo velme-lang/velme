@@ -33,12 +33,6 @@ pub struct LockedGoal {
     pub ir: ValidIr,
 }
 
-/// Loads the locked artifact of `goal`, declared in the project file `file` (`runtime/32` R-ART-10). An entry whose
-/// keys differ from the ones computed from `program` is stale, and the causes name what changed (R-ART-14).
-pub fn load(program: &Program, goal: GoalId, file: &str, lock: &Lock, store: &Store) -> Result<LockedGoal, EntryError> {
-    load_entry(program, goal, file, lock, store)
-}
-
 /// Loads just the graph reachable from `root` through the old artifacts' recorded calls (R-CLI-35).
 pub(crate) fn load_for_rebuild(
     program: &Program,
@@ -100,15 +94,18 @@ impl RebuildHistory<'_> {
         {
             return None;
         }
-        let current = self.source.goals.iter().position(|goal| goal.name == entry.name);
-        let source = current.and_then(|i| self.source.goals.get(i));
-        let mut goal = recorded_goal(self.source, source, &artifact.ir)?;
+        let current = self
+            .source
+            .goals
+            .iter()
+            .enumerate()
+            .find(|(_, goal)| goal.name == entry.name);
+        let mut goal = recorded_goal(self.source, current.map(|(_, goal)| goal), &artifact.ir)?;
         if self.budget.stopped() {
             return None;
         }
         // The contract key proves when the source budget belongs to the old artifact.
-        if let Some(i) = current
-            && let Some(source) = source
+        if let Some((i, source)) = current
             && contract_key(self.source, GoalId(i)).ok() == Some(entry.contract_key)
         {
             goal.budget = source.budget;
@@ -186,19 +183,19 @@ fn recorded_type(program: &Program, ty: &Type) -> Option<hir::Type> {
         Type::Entry { .. } => return None,
         Type::Record { name } => hir::Type::Record(hir::TypeId(program.types.iter().position(|r| r.name == *name)?)),
         Type::Domain { name } => {
-            let index = program.domains.iter().position(|d| d.name == *name)?;
-            hir::Type::Domain(hir::DomainId(index), Box::new(program.domains.get(index)?.base.clone()))
+            let (index, domain) = program
+                .domains
+                .iter()
+                .enumerate()
+                .find(|(_, domain)| domain.name == *name)?;
+            hir::Type::Domain(hir::DomainId(index), Box::new(domain.base.clone()))
         }
     })
 }
 
-fn load_entry(
-    program: &Program,
-    goal: GoalId,
-    file: &str,
-    lock: &Lock,
-    store: &Store,
-) -> Result<LockedGoal, EntryError> {
+/// Loads the locked artifact of `goal`, declared in the project file `file` (`runtime/32` R-ART-10). An entry whose
+/// keys differ from the ones computed from `program` is stale, and the causes name what changed (R-ART-14).
+pub fn load(program: &Program, goal: GoalId, file: &str, lock: &Lock, store: &Store) -> Result<LockedGoal, EntryError> {
     let target = program.goals.get(goal.0).ok_or(EntryError::Internal)?;
     let entry = lock
         .entry(file, &target.name)

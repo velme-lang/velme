@@ -1147,6 +1147,13 @@ fn grouped(n: u64) -> String {
 }
 
 impl Shared {
+    fn example_bindings_for(&self, goal: GoalId) -> Option<&ExampleBindings> {
+        self.example_bindings
+            .as_ref()
+            .filter(|(id, _)| *id == goal)
+            .map(|(_, state)| state.as_ref())
+    }
+
     /// Whether the watchdog or rebuild allowance has stopped the run (R-RUN-24, R-CLI-35).
     fn timed_out(&self) -> bool {
         self.watchdog.timed_out() || self.rebuild_budget.as_ref().is_some_and(|budget| budget.stopped())
@@ -1290,7 +1297,7 @@ async fn invoke(
             .collect(),
         ..GoalRun::unstarted(name, target.kind)
     };
-    let example_bindings = shared.example_bindings.as_ref().filter(|(id, _)| *id == goal);
+    let example_bindings = shared.example_bindings_for(goal);
     if example_bindings.is_none() && shared.registry.get(goal).is_none() {
         return run;
     }
@@ -1535,7 +1542,7 @@ async fn invoke(
             return fail(&shared, run, started, failed);
         }
     }
-    if let Some((_, state)) = example_bindings {
+    if let Some(state) = example_bindings {
         state.save(values);
         return run;
     }
@@ -1661,9 +1668,9 @@ async fn open(
     tokio::task::spawn_blocking(move || {
         let program = &shared.program;
         let target = program.goals.get(goal.0)?;
-        let example = shared.example_bindings.as_ref().filter(|(id, _)| *id == goal);
+        let example = shared.example_bindings_for(goal);
         let ir = match example {
-            Some((_, state)) => &state.calls,
+            Some(state) => &state.calls,
             None => shared.registry.get(goal)?.ir.as_ref(),
         };
         let unavailable = |failure: &Failure| example.is_some() && failure.error == Error::UnboundLocal;

@@ -368,11 +368,11 @@ impl<'a> Build<'a> {
                 if budget.deadline_elapsed() {
                     return format!("input {}", index + 1);
                 }
-                if example.is_some_and(|example| !example.stubs.is_empty()) {
-                    let identity = serde_json::from_str::<serde_json::Value>(&input.json).ok();
-                    if let Some(inputs) = identity.as_ref().and_then(|identity| identity.get("inputs")) {
-                        return format!("example {} at {}", index + 1, inputs);
-                    }
+                if example.is_some_and(|example| !example.stubs.is_empty())
+                    && let Ok(identity) = serde_json::from_str::<serde_json::Value>(&input.json)
+                    && let Some(inputs) = identity.get("inputs")
+                {
+                    return format!("example {} at {}", index + 1, inputs);
                 }
                 input.json.clone()
             };
@@ -466,7 +466,7 @@ impl<'a> Build<'a> {
                                     .collect(),
                             )
                         });
-                        let effects = velme_synth::VerificationEffects::Given(example.stubs.clone());
+                        let effects = VerificationEffects::Given(example.stubs.clone());
                         let options =
                             crate::verification::options(&self.verification_program, &self.verification, &effects);
                         std::thread::scope(|scope| {
