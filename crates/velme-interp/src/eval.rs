@@ -406,18 +406,6 @@ impl<'ir> Evaluator<'ir> {
         }
     }
 
-    fn metered_builtin(
-        &mut self,
-        charged: u64,
-        call: impl FnOnce(u64, u64) -> Result<velme_builtins::Output, velme_builtins::Error>,
-    ) -> Eval {
-        if let Some(fuel) = self.rebuild_builtin_fuel(charged) {
-            return self.settle_rebuild_builtin(call(fuel, self.memory_left()), fuel, charged);
-        }
-        let output = call(self.left().saturating_add(charged), self.memory_left());
-        self.settle(output, charged)
-    }
-
     #[cold]
     #[inline(never)]
     fn rebuild_builtin_fuel(&self, charged: u64) -> Option<u64> {
@@ -429,7 +417,7 @@ impl<'ir> Evaluator<'ir> {
     #[inline(never)]
     fn settle_rebuild_builtin(
         &mut self,
-        output: Result<velme_builtins::Output, velme_builtins::Error>,
+        output: Result<velme_builtins::Output, (velme_builtins::Error, u64)>,
         fuel: u64,
         charged: u64,
     ) -> Eval {
@@ -443,9 +431,25 @@ impl<'ir> Evaluator<'ir> {
                 self.charge(extra)?;
                 Ok(output.value)
             }
-            Ok(_) | Err(velme_builtins::Error::OutOfFuel) => self.exhaust_rebuild_builtin(fuel, charged),
-            Err(error) => self.settle(Err(error), charged),
+            Ok(_) | Err((velme_builtins::Error::OutOfFuel, _)) => self.exhaust_rebuild_builtin(fuel, charged),
+            Err((error, spent)) => {
+                self.debit_rebuild_builtin(spent.min(fuel).saturating_sub(charged));
+                self.settle(Err(error), charged)
+            }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn call_rebuild_builtin(&mut self, function: Function, args: &[Value], fuel: u64) -> Eval {
+        self.settle_rebuild_builtin(function.call_measured(args, fuel, self.memory_left()), fuel, 1)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rebuild_equal(&mut self, left: &Value, right: &Value, fuel: u64) -> Eval {
+        // Equality's only failure is exhaustion, which is settled at its cap.
+        self.settle_rebuild_builtin(equals(left, right, fuel).map_err(|error| (error, 0)), fuel, 0)
     }
 
     #[cold]
@@ -825,7 +829,13 @@ impl<'ir> Evaluator<'ir> {
                 None => Err(velme_builtins::Error::Internal.into()),
             };
         }
-        self.metered_builtin(1, |fuel, memory| function.call(args, fuel, memory))
+        if let Some(fuel) = self.rebuild_builtin_fuel(1) {
+            return self.call_rebuild_builtin(function, args, fuel);
+        }
+        self.settle(
+            function.call(args, self.left().saturating_add(1), self.memory_left()),
+            1,
+        )
     }
 
     /// The value of each of `nodes`, in order, stopping at the first failure (R-RUN-02). A plain loop, so evaluating
@@ -926,7 +936,11 @@ impl<'ir> Evaluator<'ir> {
     fn combine(&mut self, op: BinaryOperator, left: Value, right: Value) -> Eval {
         if let BinaryOperator::Eq | BinaryOperator::Ne = op {
             // Metered as it compares, so it stops where the fuel runs out (D-83).
-            let equal = truth(self.metered_builtin(0, |fuel, _| equals(&left, &right, fuel))?)?;
+            let output = match self.rebuild_builtin_fuel(0) {
+                Some(fuel) => self.rebuild_equal(&left, &right, fuel),
+                None => self.settle(equals(&left, &right, self.left()), 0),
+            };
+            let equal = truth(output?)?;
             return Ok(Value::Boolean(equal == (op == BinaryOperator::Eq)));
         }
         if op == BinaryOperator::Add && matches!((&left, &right), (Value::Text(_), Value::Text(_))) {
