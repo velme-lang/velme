@@ -79,7 +79,7 @@ def execute(main, namespace, case, name):
         namespace["fetch_quote"] = fetch_quote
     outcome = "ok"
     try:
-        if name == "renewals":
+        if name in ("renewals", "invoice_due"):
             main(case["args"].get("today", ""))
         elif name == "price_alert":
             main("fixture", float(case["args"]["threshold"]))

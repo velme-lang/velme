@@ -16,7 +16,6 @@
 
 
 # Dates (RFC 0005): P6d4 measurement
-AC-QA-15 P6d4
 
 
 # P6m3

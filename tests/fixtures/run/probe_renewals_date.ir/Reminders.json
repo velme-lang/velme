@@ -1,0 +1,214 @@
+{
+  "body": {
+    "kind": "local",
+    "name": "result"
+  },
+  "builtins_version": "0.4",
+  "calls": [
+    {
+      "args": [
+        {
+          "kind": "input",
+          "name": "today"
+        }
+      ],
+      "binding": "input",
+      "goal": "ReadLines",
+      "goal_signature": "b3:105f591a190a3ad1862129d4f5d7cbc18b7728076680af0acc7bdf0560764779",
+      "kind": "call"
+    },
+    {
+      "args": [
+        {
+          "kind": "local",
+          "name": "#item"
+        }
+      ],
+      "binding": "subscriptions",
+      "for": {
+        "item": "#item",
+        "list": {
+          "field": "lines",
+          "kind": "field",
+          "of": {
+            "kind": "local",
+            "name": "input"
+          }
+        }
+      },
+      "goal": "ParseSubscription",
+      "goal_signature": "b3:b747850f022c701520739f19267e04db4e2e42a390b79c89290ea7ab5315b390",
+      "kind": "call"
+    },
+    {
+      "args": [
+        {
+          "kind": "local",
+          "name": "#item"
+        },
+        {
+          "field": "as_of",
+          "kind": "field",
+          "of": {
+            "kind": "local",
+            "name": "input"
+          }
+        }
+      ],
+      "binding": "reminders",
+      "for": {
+        "item": "#item",
+        "list": {
+          "kind": "local",
+          "name": "subscriptions"
+        }
+      },
+      "goal": "Assess",
+      "goal_signature": "b3:c8ed9f5aa5692243046d1042ce750ba31a822c7679db02762b3c98219aa5ca13",
+      "kind": "call"
+    },
+    {
+      "args": [
+        {
+          "kind": "local",
+          "name": "reminders"
+        }
+      ],
+      "binding": "due",
+      "goal": "DueSoon",
+      "goal_signature": "b3:3caec6141a35f1a764adfe6134e533a6f164578431d64985b5e88af936aaf80a",
+      "kind": "call"
+    },
+    {
+      "args": [
+        {
+          "kind": "local",
+          "name": "due"
+        }
+      ],
+      "binding": "result",
+      "goal": "RenderReminders",
+      "goal_signature": "b3:40428632c1beff9024c099b6bc869905e7dd65ef6a7ced3186c72e580a23acee",
+      "kind": "call"
+    }
+  ],
+  "domains": {},
+  "effects": [
+    "clock",
+    "read",
+    "write"
+  ],
+  "goal": "Reminders",
+  "inputs": [
+    [
+      "today",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "ir_version": "0.4",
+  "output": {
+    "name": "OutputFile",
+    "t": "Record"
+  },
+  "types": {
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Reminder": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "service",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "renews",
+          {
+            "t": "Date"
+          }
+        ],
+        [
+          "price",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "days_left",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "RenewalInput": {
+      "fields": [
+        [
+          "lines",
+          {
+            "of": {
+              "t": "Text"
+            },
+            "t": "List"
+          }
+        ],
+        [
+          "as_of",
+          {
+            "t": "Date"
+          }
+        ]
+      ]
+    },
+    "Subscription": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "service",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "renews",
+          {
+            "t": "Date"
+          }
+        ],
+        [
+          "price",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  }
+}

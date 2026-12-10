@@ -1,0 +1,263 @@
+{
+  "body": {
+    "fields": {
+      "path": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "out/invoice_due.txt"
+      },
+      "text": {
+        "fn": {
+          "acc": "acc",
+          "body": {
+            "args": [
+              {
+                "args": [
+                  {
+                    "args": [
+                      {
+                        "args": [
+                          {
+                            "args": [
+                              {
+                                "args": [
+                                  {
+                                    "args": [
+                                      {
+                                        "args": [
+                                          {
+                                            "args": [
+                                              {
+                                                "args": [
+                                                  {
+                                                    "kind": "local",
+                                                    "name": "acc"
+                                                  },
+                                                  {
+                                                    "field": "id",
+                                                    "kind": "field",
+                                                    "of": {
+                                                      "kind": "local",
+                                                      "name": "row"
+                                                    }
+                                                  }
+                                                ],
+                                                "kind": "builtin",
+                                                "name": "concat"
+                                              },
+                                              {
+                                                "kind": "literal",
+                                                "type": {
+                                                  "t": "Text"
+                                                },
+                                                "value": "|"
+                                              }
+                                            ],
+                                            "kind": "builtin",
+                                            "name": "concat"
+                                          },
+                                          {
+                                            "args": [
+                                              {
+                                                "field": "due",
+                                                "kind": "field",
+                                                "of": {
+                                                  "kind": "local",
+                                                  "name": "row"
+                                                }
+                                              }
+                                            ],
+                                            "kind": "builtin",
+                                            "name": "to_text"
+                                          }
+                                        ],
+                                        "kind": "builtin",
+                                        "name": "concat"
+                                      },
+                                      {
+                                        "kind": "literal",
+                                        "type": {
+                                          "t": "Text"
+                                        },
+                                        "value": "|"
+                                      }
+                                    ],
+                                    "kind": "builtin",
+                                    "name": "concat"
+                                  },
+                                  {
+                                    "args": [
+                                      {
+                                        "field": "overdue_days",
+                                        "kind": "field",
+                                        "of": {
+                                          "kind": "local",
+                                          "name": "row"
+                                        }
+                                      }
+                                    ],
+                                    "kind": "builtin",
+                                    "name": "to_text"
+                                  }
+                                ],
+                                "kind": "builtin",
+                                "name": "concat"
+                              },
+                              {
+                                "kind": "literal",
+                                "type": {
+                                  "t": "Text"
+                                },
+                                "value": "|"
+                              }
+                            ],
+                            "kind": "builtin",
+                            "name": "concat"
+                          },
+                          {
+                            "field": "next_month",
+                            "kind": "field",
+                            "of": {
+                              "kind": "local",
+                              "name": "row"
+                            }
+                          }
+                        ],
+                        "kind": "builtin",
+                        "name": "concat"
+                      },
+                      {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Text"
+                        },
+                        "value": "|"
+                      }
+                    ],
+                    "kind": "builtin",
+                    "name": "concat"
+                  },
+                  {
+                    "args": [
+                      {
+                        "field": "discount_percent",
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "row"
+                        }
+                      }
+                    ],
+                    "kind": "builtin",
+                    "name": "to_text"
+                  }
+                ],
+                "kind": "builtin",
+                "name": "concat"
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "\n"
+              }
+            ],
+            "kind": "builtin",
+            "name": "concat"
+          },
+          "param": "row"
+        },
+        "init": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "id|due|overdue_days|next_month|discount_percent\n"
+        },
+        "kind": "reduce",
+        "list": {
+          "kind": "input",
+          "name": "assessments"
+        }
+      }
+    },
+    "kind": "record",
+    "type": "OutputFile"
+  },
+  "builtins_version": "0.4",
+  "domains": {},
+  "effects": [],
+  "goal": "Render",
+  "inputs": [
+    [
+      "assessments",
+      {
+        "of": {
+          "name": "Assessment",
+          "t": "Record"
+        },
+        "t": "List"
+      }
+    ]
+  ],
+  "ir_version": "0.4",
+  "output": {
+    "name": "OutputFile",
+    "t": "Record"
+  },
+  "types": {
+    "Assessment": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "due",
+          {
+            "t": "Date"
+          }
+        ],
+        [
+          "overdue_days",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "next_month",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "discount_percent",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "OutputFile": {
+      "fields": [
+        [
+          "path",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "text",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  }
+}

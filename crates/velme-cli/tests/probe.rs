@@ -492,3 +492,129 @@ fn ac_qa_12_text_locks_build_twice_without_provider_calls_and_preserve_outputs_w
         "missing lowered interpolation in locked renderers"
     );
 }
+
+#[test]
+fn date_probes_rebuild_twice_offline_and_match_expected() {
+    for (name, goal, today, count) in [
+        ("renewals_date", "Reminders", "2026-02-20", 6),
+        ("invoice_due", "InvoiceDue", "2024-02-29", 6),
+    ] {
+        let dir = scratch(name, &format!("{name}-locked-twice"));
+        let before = (
+            fs::read(dir.join("velme.lock")).expect("lock"),
+            tree(&dir.join(".velme")),
+        );
+        let lock: toml::Value = toml::from_str(std::str::from_utf8(&before.0).expect("lock UTF-8")).expect("lock TOML");
+        assert_eq!(lock["language"].as_str(), Some("0.4"), "{name}");
+        let goals = lock["goal"].as_array().expect("locked goals");
+        assert_eq!(goals.len(), count, "{name}");
+        if name == "renewals_date" {
+            let text_lock: toml::Value = toml::from_str(
+                &fs::read_to_string(repo("examples/probe/renewals_text/velme.lock")).expect("text lock"),
+            )
+            .expect("text lock TOML");
+            assert_eq!(text_lock["goal"].as_array().expect("text goals").len(), 8);
+            assert!(
+                goals
+                    .iter()
+                    .all(|goal| !matches!(goal["name"].as_str(), Some("ClockDay" | "DateToDay")))
+            );
+            assert_eq!(expected(name), expected("renewals"));
+        }
+        for _ in 0..2 {
+            let out = velme_command(env!("CARGO_BIN_EXE_velme"), env!("CARGO_TARGET_TMPDIR"))
+                .args([
+                    "build",
+                    &format!("{name}.velme"),
+                    "--provider",
+                    "replay",
+                    "--locked",
+                    "--offline",
+                ])
+                .current_dir(&dir)
+                .output()
+                .expect("locked build");
+            assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("0 provider calls"),
+                "{name}"
+            );
+            assert_eq!(
+                (
+                    fs::read(dir.join("velme.lock")).expect("lock"),
+                    tree(&dir.join(".velme"))
+                ),
+                before,
+                "{name}"
+            );
+        }
+        let arg = format!("today=\"{today}\"");
+        assert_eq!(
+            run(name, goal, &["--offline", "--locked", "--arg", &arg]),
+            expected(name)
+        );
+    }
+}
+
+#[test]
+fn renewals_date_without_argument_value_uses_the_clock() {
+    use std::sync::Arc;
+    use velme_runtime::{Grants, Lock, Options, ProjectConfig, Registry, Store, decode_inputs, find_goal, run_goal};
+
+    let dir = scratch("renewals_date", "renewals-date-fixed-clock");
+    let filename = "renewals_date.velme";
+    let source = velme_syntax::SourceFile::from_bytes(filename, fs::read(dir.join(filename)).expect("source"))
+        .expect("valid source text");
+    let (program, diagnostics) = velme_sema::analyze(&source);
+    assert!(!diagnostics.iter().any(velme_diagnostics::Diagnostic::is_error));
+    let program = program.expect("analyzed program");
+    let goal = find_goal(&program, "Reminders").expect("entry goal");
+    let lock = Lock::read(&dir).expect("read lock").expect("committed lock");
+    let registry = Registry::load(&program, goal, filename, &lock, &Store::new(&dir)).expect("locked artifacts");
+    let config = fs::read_to_string(dir.join("velme.toml")).expect("probe config");
+    let effects = ProjectConfig::parse(&config, "velme.toml")
+        .expect("valid config")
+        .effects;
+    let grants = Arc::new(Grants::new(effects, dir.clone()));
+    let inputs = decode_inputs(&program, goal, None, &[("today".into(), "\"\"".into())]).expect("empty today argument");
+
+    for (clock, report) in [
+        (1_767_268_800_000, b"No renewals in the next 14 days\n".as_slice()), // 2026-01-01 noon UTC
+        (1_771_588_800_000, expected("renewals_date")["reminders.txt"].as_slice()), // 2026-02-20 noon UTC
+    ] {
+        let options = Options::default().with_effects(grants.clone(), 0, clock);
+        let run = run_goal(&program, goal, &source.text, &registry, inputs.clone(), options);
+        run.result().expect("locked probe runs with the fixed clock");
+        assert_eq!(fs::read(dir.join("out/reminders.txt")).expect("report"), report);
+    }
+}
+
+#[test]
+fn invoice_due_crlf_header_is_not_an_invoice() {
+    let dir = scratch("invoice_due", "invoice-due-crlf");
+    fs::write(
+        dir.join("data/invoices.csv"),
+        "id,issue,term_days,monthly,birth\r\nA,2024-01-31,30,yes,1959-02-28\r\n",
+    )
+    .expect("CRLF invoice fixture");
+    let output = velme_command(env!("CARGO_BIN_EXE_velme"), env!("CARGO_TARGET_TMPDIR"))
+        .args([
+            "run",
+            "invoice_due.velme",
+            "--goal",
+            "InvoiceDue",
+            "--allow-effects",
+            "--offline",
+            "--locked",
+            "--arg",
+            "today=\"2024-02-29\"",
+        ])
+        .current_dir(&dir)
+        .output()
+        .expect("run locked invoice probe");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        fs::read_to_string(dir.join("out/invoice_due.txt")).expect("invoice output"),
+        "id|due|overdue_days|next_month|discount_percent\nA|2024-03-01|0|2024-02-29|10\n"
+    );
+}

@@ -1,0 +1,378 @@
+{
+  "body": {
+    "bind": [
+      [
+        "fields",
+        {
+          "args": [
+            {
+              "kind": "input",
+              "name": "line"
+            }
+          ],
+          "kind": "builtin",
+          "name": "split_csv"
+        }
+      ]
+    ],
+    "body": {
+      "fields": {
+        "birth": {
+          "default": {
+            "kind": "literal",
+            "type": {
+              "t": "Date"
+            },
+            "value": "0001-01-01"
+          },
+          "kind": "unwrap_or",
+          "of": {
+            "args": [
+              {
+                "cond": {
+                  "kind": "binary",
+                  "left": {
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "fields"
+                      }
+                    ],
+                    "kind": "builtin",
+                    "name": "length"
+                  },
+                  "op": "gt",
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 4
+                  }
+                },
+                "else": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                },
+                "kind": "if",
+                "then": {
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "fields"
+                    },
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 4
+                    }
+                  ],
+                  "kind": "builtin",
+                  "name": "at"
+                }
+              }
+            ],
+            "kind": "builtin",
+            "name": "parse_date"
+          }
+        },
+        "id": {
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "args": [
+                {
+                  "kind": "local",
+                  "name": "fields"
+                }
+              ],
+              "kind": "builtin",
+              "name": "length"
+            },
+            "op": "gt",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            }
+          },
+          "else": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          },
+          "kind": "if",
+          "then": {
+            "args": [
+              {
+                "kind": "local",
+                "name": "fields"
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            ],
+            "kind": "builtin",
+            "name": "at"
+          }
+        },
+        "issue": {
+          "default": {
+            "kind": "literal",
+            "type": {
+              "t": "Date"
+            },
+            "value": "0001-01-01"
+          },
+          "kind": "unwrap_or",
+          "of": {
+            "args": [
+              {
+                "cond": {
+                  "kind": "binary",
+                  "left": {
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "fields"
+                      }
+                    ],
+                    "kind": "builtin",
+                    "name": "length"
+                  },
+                  "op": "gt",
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 1
+                  }
+                },
+                "else": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                },
+                "kind": "if",
+                "then": {
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "fields"
+                    },
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 1
+                    }
+                  ],
+                  "kind": "builtin",
+                  "name": "at"
+                }
+              }
+            ],
+            "kind": "builtin",
+            "name": "parse_date"
+          }
+        },
+        "monthly": {
+          "kind": "binary",
+          "left": {
+            "cond": {
+              "kind": "binary",
+              "left": {
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "fields"
+                  }
+                ],
+                "kind": "builtin",
+                "name": "length"
+              },
+              "op": "gt",
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 3
+              }
+            },
+            "else": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": ""
+            },
+            "kind": "if",
+            "then": {
+              "args": [
+                {
+                  "kind": "local",
+                  "name": "fields"
+                },
+                {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 3
+                }
+              ],
+              "kind": "builtin",
+              "name": "at"
+            }
+          },
+          "op": "eq",
+          "right": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "yes"
+          }
+        },
+        "term_days": {
+          "default": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 0
+          },
+          "kind": "unwrap_or",
+          "of": {
+            "args": [
+              {
+                "cond": {
+                  "kind": "binary",
+                  "left": {
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "fields"
+                      }
+                    ],
+                    "kind": "builtin",
+                    "name": "length"
+                  },
+                  "op": "gt",
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 2
+                  }
+                },
+                "else": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                },
+                "kind": "if",
+                "then": {
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "fields"
+                    },
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 2
+                    }
+                  ],
+                  "kind": "builtin",
+                  "name": "at"
+                }
+              }
+            ],
+            "kind": "builtin",
+            "name": "parse_number"
+          }
+        }
+      },
+      "kind": "record",
+      "type": "Invoice"
+    },
+    "kind": "let"
+  },
+  "builtins_version": "0.4",
+  "domains": {},
+  "effects": [],
+  "goal": "ParseInvoice",
+  "inputs": [
+    [
+      "line",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "ir_version": "0.4",
+  "output": {
+    "name": "Invoice",
+    "t": "Record"
+  },
+  "types": {
+    "Invoice": {
+      "fields": [
+        [
+          "id",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "issue",
+          {
+            "t": "Date"
+          }
+        ],
+        [
+          "term_days",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "monthly",
+          {
+            "t": "Boolean"
+          }
+        ],
+        [
+          "birth",
+          {
+            "t": "Date"
+          }
+        ]
+      ]
+    }
+  }
+}

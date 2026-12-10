@@ -10,7 +10,8 @@ ROOT = HERE.parent.parent
 NAMES = ("expenses", "invoices", "price_alert", "bom_rollup", "gradebook", "renewals", "customer_totals")
 
 TEXT_PROGRAMS = ("expenses_text", "gradebook_text", "renewals_text")
-PROGRAM_NAMES = NAMES + TEXT_PROGRAMS
+DATE_PROGRAMS = ("renewals_date", "invoice_due")
+PROGRAM_NAMES = NAMES + TEXT_PROGRAMS + DATE_PROGRAMS
 
 
 def module(path, name):
@@ -41,7 +42,7 @@ def program(name):
 
 
 def data_folder(name):
-    """Text probes share their base program's requirements, oracle and held-out bytes."""
+    """Alternate probes share their base program's requirements, oracle and held-out bytes."""
     descriptor = program(name)
     return HERE / descriptor.get("base_program", name)
 

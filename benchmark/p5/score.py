@@ -91,132 +91,177 @@ def map_share(build):
         or (node.get("kind") == "builtin" and node.get("name") == "get")))
 
 
-def new_forms_share(build):
-    """Count each selected body once, including nested local functions.
+DATE_RESULTS = {"date", "add_days", "add_months", "add_years", "end_of_month"}
+DATE_BUILTINS = DATE_RESULTS | {"parse_date", "format_date", "days_between", "months_between",
+                               "years_between", "weekday"}
 
-    Use locked signatures and lexical scopes to distinguish Text overloads from
-    numeric add and list contains.
-    """
-    text_calls = {"to_fixed", "trim", "lower", "upper", "replace", "join", "concat", "to_text", "encode_json"}
+
+def typed_body_uses(ir, predicate):
+    """Visit a body with the types of its inputs, call bindings and lexical locals."""
+    text_calls = {"to_fixed", "trim", "lower", "upper", "replace", "join", "concat", "to_text", "encode_json",
+                  "format_date"}
+    types = ir.get("types", {})
+
+    def function_scope(node, env):
+        # Local values and functions have separate namespaces.
+        return env | {("fn", fn["name"]): fn["output"] for fn in node.get("fns", [])
+                      if "name" in fn and "output" in fn}
+
+    def infer(node, env):
+        if not isinstance(node, dict):
+            return {}
+        kind = node.get("kind")
+        if kind == "literal":
+            return node.get("type", {})
+        if kind in ("input", "local"):
+            return env.get(node.get("name"), {})
+        if kind == "letfn":
+            return infer(node.get("body"), function_scope(node, env))
+        if kind == "apply":
+            return env.get(("fn", node.get("fn")), {})
+        if kind == "record":
+            return {"t": "Record", "name": node.get("type")}
+        if kind == "field":
+            owner = infer(node.get("of"), env)
+            if owner.get("t") == "Date" and node.get("field") in ("year", "month", "day"):
+                return {"t": "Number"}
+            return dict(types.get(owner.get("name"), {}).get("fields", [])).get(node.get("field"), {})
+        if kind == "list":
+            return {"t": "List", "of": node.get("of", {})}
+        if kind == "map_lit":
+            return {"t": "Map", "key": node.get("key", {}), "value": node.get("value", {})}
+        if kind == "group_by":
+            return {"t": "Map", "value": infer(node.get("list"), env)}
+        if kind == "to_map":
+            function = node.get("fn", {})
+            nested = env | {function.get("param"): infer(node.get("list"), env).get("of", {})}
+            return {"t": "Map", "value": infer(function.get("value"), nested)}
+        if kind == "builtin":
+            name, args = node.get("name"), node.get("args", [])
+            if name in DATE_RESULTS:
+                return {"t": "Date"}
+            if name == "parse_date":
+                return {"t": "Optional", "of": {"t": "Date"}}
+            if name in ("minimum", "maximum") and args:
+                return {"t": "Optional", "of": infer(args[0], env).get("of", {})}
+            if name in text_calls:
+                return {"t": "Text"}
+            if name in ("split", "split_csv"):
+                return {"t": "List", "of": {"t": "Text"}}
+            if name in ("at", "find") and args:
+                return infer(args[0], env).get("of", {})
+            if name == "get" and len(args) in (2, 3):
+                value = infer(args[0], env).get("value", {})
+                if len(args) == 3:
+                    return value or infer(args[2], env)
+                return {"t": "Optional", "of": value}
+            if name == "slice" and args:
+                return infer(args[0], env)
+        if kind == "effect" and node.get("op") == "today":
+            return {"t": "Date"}
+        if kind == "binary" and node.get("op") == "add":
+            return infer(node.get("left"), env)
+        if kind == "if":
+            return infer(node.get("then"), env)
+        if kind == "unwrap_or":
+            return infer(node.get("default"), env)
+        if kind == "let":
+            nested = dict(env)
+            for name, value in node.get("bind", []):
+                nested[name] = infer(value, nested)
+            return infer(node.get("body"), nested)
+        if kind in ("filter", "sort_by"):
+            return infer(node.get("list"), env)
+        if kind == "find":
+            return {"t": "Optional", "of": infer(node.get("list"), env).get("of", {})}
+        if kind == "reduce":
+            return infer(node.get("init"), env)
+        if kind == "map":
+            nested = dict(env)
+            nested[node["fn"]["param"]] = infer(node.get("list"), env).get("of", {})
+            return {"t": "List", "of": infer(node["fn"].get("body"), nested)}
+        return {}
+
+    def visit(node, env):
+        if isinstance(node, list):
+            return any(visit(v, env) for v in node)
+        if not isinstance(node, dict):
+            return False
+        kind = node.get("kind")
+        if predicate(node, env, infer):
+            return True
+        if kind == "let":
+            env = dict(env)
+            for name, value in node.get("bind", []):
+                if visit(value, env):
+                    return True
+                env[name] = infer(value, env)
+            return visit(node.get("body"), env)
+        if kind in ("map", "filter", "sort_by", "reduce", "group_by", "any", "all", "find"):
+            nested = dict(env)
+            function = node.get("key" if kind == "sort_by" else "fn", {})
+            nested[function.get("param")] = infer(node.get("list"), env).get("of", {})
+            if kind == "reduce":
+                nested[function.get("acc")] = infer(node.get("init"), env)
+            return (visit(node.get("list"), env) or visit(node.get("init"), env)
+                    or visit(function.get("body"), nested))
+        if kind == "to_map":
+            function = node.get("fn", {})
+            nested = env | {function.get("param"): infer(node.get("list"), env).get("of", {})}
+            return (visit(node.get("list"), env) or visit(function.get("key"), nested)
+                    or visit(function.get("value"), nested))
+        if kind == "letfn":
+            env = function_scope(node, env)
+            for function in node.get("fns", []):
+                nested = dict(env)
+                nested.update(function.get("params", []))
+                if visit(function.get("body"), nested):
+                    return True
+            return visit(node.get("body"), env)
+        return any(visit(v, env) for v in node.values())
+    return visit(ir["body"], dict(ir.get("inputs", [])) | ir.get("call_locals", {}))
+
+
+def new_forms_share(build):
+    """Distinguish Text overloads from numeric add and list contains."""
     forms = {"split_csv", "at", "slice", "parse_number", "to_fixed", "trim", "lower", "upper",
              "replace", "starts_with", "ends_with", "join"}
 
-    def uses(ir):
-        types = ir.get("types", {})
+    def uses(node, env, infer):
+        if node.get("kind") == "builtin":
+            name, args = node.get("name"), node.get("args", [])
+            return (name in forms or (name == "round" and len(args) >= 2)
+                    or (name == "contains" and args and infer(args[0], env).get("t") == "Text"))
+        return (node.get("kind") == "binary" and node.get("op") == "add"
+                and infer(node, env).get("t") == "Text")
+    return body_share(build, lambda ir: typed_body_uses(ir, uses))
 
-        def function_scope(node, env):
-            # Local values and functions have separate namespaces.
-            return env | {("fn", fn["name"]): fn["output"] for fn in node.get("fns", [])
-                          if "name" in fn and "output" in fn}
 
-        def infer(node, env):
-            if not isinstance(node, dict):
-                return {}
-            kind = node.get("kind")
-            if kind == "literal":
-                return node.get("type", {})
-            if kind in ("input", "local"):
-                return env.get(node.get("name"), {})
-            if kind == "letfn":
-                return infer(node.get("body"), function_scope(node, env))
-            if kind == "apply":
-                return env.get(("fn", node.get("fn")), {})
-            if kind == "record":
-                return {"t": "Record", "name": node.get("type")}
-            if kind == "field":
-                owner = infer(node.get("of"), env)
-                return dict(types.get(owner.get("name"), {}).get("fields", [])).get(node.get("field"), {})
-            if kind == "list":
-                return {"t": "List", "of": node.get("of", {})}
-            if kind == "map_lit":
-                return {"t": "Map", "key": node.get("key", {}), "value": node.get("value", {})}
-            if kind == "group_by":
-                return {"t": "Map", "value": infer(node.get("list"), env)}
-            if kind == "to_map":
-                function = node.get("fn", {})
-                nested = env | {function.get("param"): infer(node.get("list"), env).get("of", {})}
-                return {"t": "Map", "value": infer(function.get("value"), nested)}
-            if kind == "builtin":
-                name, args = node.get("name"), node.get("args", [])
-                if name in text_calls:
-                    return {"t": "Text"}
-                if name in ("split", "split_csv"):
-                    return {"t": "List", "of": {"t": "Text"}}
-                if name in ("at", "find") and args:
-                    return infer(args[0], env).get("of", {})
-                if name == "get" and len(args) in (2, 3):
-                    value = infer(args[0], env).get("value", {})
-                    if len(args) == 3:
-                        return value or infer(args[2], env)
-                    return {"t": "Optional", "of": value}
-                if name == "slice" and args:
-                    return infer(args[0], env)
-            if kind == "binary" and node.get("op") == "add":
-                return infer(node.get("left"), env)
-            if kind == "if":
-                return infer(node.get("then"), env)
-            if kind == "unwrap_or":
-                return infer(node.get("default"), env)
-            if kind == "let":
-                nested = dict(env)
-                for name, value in node.get("bind", []):
-                    nested[name] = infer(value, nested)
-                return infer(node.get("body"), nested)
-            if kind in ("filter", "sort_by"):
-                return infer(node.get("list"), env)
-            if kind == "reduce":
-                return infer(node.get("init"), env)
-            if kind == "map":
-                nested = dict(env)
-                nested[node["fn"]["param"]] = infer(node.get("list"), env).get("of", {})
-                return {"t": "List", "of": infer(node["fn"].get("body"), nested)}
-            return {}
-
-        def visit(node, env):
-            if isinstance(node, list):
-                return any(visit(v, env) for v in node)
-            if not isinstance(node, dict):
-                return False
-            kind = node.get("kind")
-            if kind == "let":
-                env = dict(env)
-                for name, value in node.get("bind", []):
-                    if visit(value, env):
-                        return True
-                    env[name] = infer(value, env)
-                return visit(node.get("body"), env)
-            if kind in ("map", "filter", "sort_by", "reduce", "group_by"):
-                nested = dict(env)
-                function = node.get("fn", {})
-                nested[function.get("param")] = infer(node.get("list"), env).get("of", {})
-                if kind == "reduce":
-                    nested[function.get("acc")] = infer(node.get("init"), env)
-                return (visit(node.get("list"), env) or visit(node.get("init"), env)
-                        or visit(function.get("body"), nested))
-            if kind == "to_map":
-                function = node.get("fn", {})
-                nested = env | {function.get("param"): infer(node.get("list"), env).get("of", {})}
-                return (visit(node.get("list"), env) or visit(function.get("key"), nested)
-                        or visit(function.get("value"), nested))
-            if kind == "letfn":
-                env = function_scope(node, env)
-                for function in node.get("fns", []):
-                    nested = dict(env)
-                    nested.update(function.get("params", []))
-                    if visit(function.get("body"), nested):
-                        return True
-                return visit(node.get("body"), env)
-            if kind == "builtin":
-                name, args = node.get("name"), node.get("args", [])
-                if (name in forms or (name == "round" and len(args) >= 2)
-                        or (name == "contains" and args and infer(args[0], env).get("t") == "Text")):
-                    return True
-            if (kind == "binary" and node.get("op") == "add"
-                    and infer(node, env).get("t") == "Text"):
+def date_forms_share(build):
+    """Count each locked body with a Date operation, field access or literal once."""
+    def uses(node, env, infer):
+        kind = node.get("kind")
+        if kind == "literal":
+            return node.get("type", {}).get("t") == "Date"
+        if kind == "effect":
+            return node.get("op") == "today"
+        if kind == "field":
+            owner = infer(node.get("of"), env)
+            return (infer(node, env).get("t") == "Date"
+                    or (owner.get("t") == "Date" and node.get("field") in ("year", "month", "day")))
+        if kind == "sort_by":
+            function = node.get("key", {})
+            item = infer(node.get("list"), env).get("of", {})
+            return infer(function.get("body"), env | {function.get("param"): item}).get("t") == "Date"
+        if kind == "builtin":
+            name, args = node.get("name"), node.get("args", [])
+            if name in DATE_BUILTINS:
                 return True
-            return any(visit(v, env) for v in node.values())
-        return visit(ir["body"], dict(ir.get("inputs", [])) | ir.get("call_locals", {}))
-    return body_share(build, uses)
+            if args and name in ("to_text", "minimum", "maximum"):
+                arg = infer(args[0], env)
+                return (arg if name == "to_text" else arg.get("of", {})).get("t") == "Date"
+        return False
+    return body_share(build, lambda ir: typed_body_uses(ir, uses))
 
 
 def score_trial(path):
@@ -254,15 +299,17 @@ def score_trial(path):
     locked_build = meta["arm"] == "velme" and meta["build_ok"]
     maps, bodies = map_share(path / "build") if locked_build else (None, None)
     forms, _ = new_forms_share(path / "build") if locked_build else (None, None)
+    date_forms, _ = date_forms_share(path / "build") if locked_build else (None, None)
     return dict(path=str(path), **meta, **counts, failures=failures, harness_errors=harness_errors,
-                vl0601=sum(fuel_exhausted(row) for row in rows), map_goals=maps, new_forms_goals=forms, goals=bodies,
+                vl0601=sum(fuel_exhausted(row) for row in rows), map_goals=maps, new_forms_goals=forms,
+                date_forms_goals=date_forms, goals=bodies,
                 cost_usd=billed, cost_uncached_usd=uncached)
 
 
 def aggregate(records):
     keys = ("total", "passed", "boundary", "boundary_passed", "random", "random_passed", "calls",
             "tokens_in", "tokens_out", "cache_read", "cache_write", "wall_s", "cost_usd", "cost_uncached_usd",
-            "vl0601", "map_goals", "new_forms_goals", "goals")
+            "vl0601", "map_goals", "new_forms_goals", "date_forms_goals", "goals")
     return {key: sum(row.get(key, 0) or 0 for row in records) for key in keys} | {
         "built": sum(bool(row["build_ok"]) for row in records), "trials": len(records)}
 
@@ -275,8 +322,8 @@ def report(roots):
     lines = ["# P5 file-program results", "", "Outcome and every regular output file must match exactly; empty directories are ignored.",
              "All metrics are info only; there is no go/no-go bar.", ""]
     for title, group_keys in [("Pooled", ("model", "arm")), ("Per program", ("program", "model", "arm"))]:
-        lines += [f"## {title}", "", "| Group | Built | Pass | Boundary | Random | Calls | Tokens in/out | Cache read/write | Cost $ | Uncached $ | Wall s | VL0601 | group_by/get share | New-forms share | Goals/build |",
-                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        lines += [f"## {title}", "", "| Group | Built | Pass | Boundary | Random | Calls | Tokens in/out | Cache read/write | Cost $ | Uncached $ | Wall s | VL0601 | group_by/get share | New-forms share | Date-forms share | Goals/build |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         groups = defaultdict(list)
         for row in records:
             groups[tuple(row[key] for key in group_keys)].append(row)
@@ -285,12 +332,13 @@ def report(roots):
             share = "n/a" if any(r["goals"] is None for r in values) else f"{m['map_goals']}/{m['goals']}"
             builds = [r for r in values if r["goals"] is not None]
             form_share = f"{m['new_forms_goals']}/{m['goals']}" if builds else "n/a"
+            date_share = f"{m['date_forms_goals']}/{m['goals']}" if builds else "n/a"
             mean_goals = f"{sum(r['goals'] for r in builds) / len(builds):.2f}" if builds else "n/a"
             lines.append(f"| {' / '.join(key)} | {m['built']}/{m['trials']} | {m['passed']}/{m['total']} | "
                          f"{m['boundary_passed']}/{m['boundary']} | {m['random_passed']}/{m['random']} | {m['calls']} | "
                          f"{m['tokens_in']}/{m['tokens_out']} | {m['cache_read']}/{m['cache_write']} | "
                          f"{m['cost_usd']:.6f} | {m['cost_uncached_usd']:.6f} | {m['wall_s']:.3f} | "
-                         f"{m['vl0601']} | {share} | {form_share} | {mean_goals} |")
+                         f"{m['vl0601']} | {share} | {form_share} | {date_share} | {mean_goals} |")
         lines.append("")
     lines += ["## Failing cases by trial", ""]
     for row in records:

@@ -108,3 +108,56 @@ header and effect grants. B2's prompt is identical to the base program's. Report
 `contains`/`add` and `round` with places), counting each body once, and **Goals/build**, the mean
 locked goal count. Both metrics use successful builds with complete locked artifacts.
 Groups without those builds and B2 show `n/a`.
+
+## Date measurement
+
+`renewals_date` uses the original `renewals` inputs, oracle and 100 held-out cases. It keeps the public
+`today` text argument, then uses `Date` internally, with the clock supplying an empty argument's date.
+`invoice_due` has its own requirements, B2 signatures and 300 held-out cases. Regenerate them with
+`benchmark/.venv/bin/python benchmark/p5/invoice_due/gen.py`. Both probes have six goals and can be
+scored offline with `run_velme.py --probe-lock`. **Date-forms share** counts each locked goal body
+that uses a Date builtin, field or literal once. **Goals/build** averages the locked counts.
+
+For the live report, run from the repository root. Reuse the prompt-quality corpus from P6t4
+(`.claude-out/p6t4/qa14`, with P5 seed-61 cases and the P1 `velme/0.3` copies). Track combined provider
+spend across the Date and prompt-quality runs against the $3 cap.
+
+```bash
+set -e
+cargo build --release -p velme-cli
+python="$PWD/benchmark/.venv/bin/python"
+velme="$PWD/target/release/velme"
+out="$PWD/.claude-out/p6d4"
+quality="$PWD/.claude-out/p6t4/qa14/benchmark"
+for model in claude-haiku-5-5 claude-sonnet-5-5; do
+    for program in renewals_date invoice_due; do
+        "$python" benchmark/p5/run_velme.py --program "$program" --model "$model" --trials 3 --record --velme "$velme" --out "$out/live"
+        "$python" benchmark/p5/run_b2.py --program "$program" --model "$model" --trials 3 --out "$out/live"
+    done
+    for program in expenses invoices price_alert bom_rollup gradebook renewals; do
+        "$python" "$quality/p5/run_velme.py" --program "$program" --model "$model" --trials 3 --record --velme "$velme" --out "$out/quality/p5"
+    done
+    for program in 0014 0020 0087 insurance-quote invoice-validation order-pricing refund-policy vat-shipping; do
+        "$python" "$quality/p1/run_velme.py" --program "$program" --model "$model" --trials 3 --velme "$velme" --out "$out/quality/p1"
+    done
+done
+"$python" benchmark/p5/score.py "$out/live"
+"$python" "$quality/p5/score.py" "$out/quality/p5"
+"$python" "$quality/p1/score.py" "$out/quality/p1"
+```
+
+In `benchmark/p6/DATE_REPORT.md`, use `## Date measurement` and the following table header.
+Use `Haiku` and `Sonnet` for model labels. For `renewals_date`, compare against the original P5
+`renewals` results in [`REPORT.md`](REPORT.md) and show the 8-to-6 goal reduction from `renewals_text` in prose. For `invoice_due`,
+enter `n/a` in each P5 column. Count all held-out cases from failed builds in the denominator.
+
+```markdown
+| Program | Model | Trials | Built | Held-out pass | Goals | Cost $ | P5 built | P5 pass | P5 goals | P5 cost $ | B2 built | B2 pass | B2 cost $ | Date-forms share |
+```
+
+Include `Other live spend: $…` for any extra trials and `Total spend: $…` for the combined spend.
+In `## Prompt-quality comparison`, use the table, verdict and cost increase format in
+[`TEXT_REPORT.md`](../p6/TEXT_REPORT.md), taking its `Now` values as this run's `Candidate` values.
+If a built or held-out pass rate drops, record the owner's explicit acceptance as
+`Owner judgment: accepted: <reason>`.
+Check the report with `cargo test -p xtask --test date_report -- --show-output`.

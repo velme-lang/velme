@@ -1,0 +1,64 @@
+[
+  {
+    "id": "worked",
+    "files": {
+      "data/invoices.csv": "id,issue,term_days,monthly,birth\nA,2024-01-31,30,yes,1959-02-28\nB,2023-01-31,0,yes,1960-02-29\nC,2024-02-29,0,no,1990-07-01\n"
+    },
+    "args": {
+      "today": "2024-02-29"
+    },
+    "http": null,
+    "expected": {
+      "outcome": "ok",
+      "files": {
+        "out/invoice_due.txt": "id|due|overdue_days|next_month|discount_percent\nA|2024-03-01|0|2024-02-29|10\nB|2023-01-31|394|2023-02-28|0\nC|2024-02-29|0|-|0\n"
+      }
+    }
+  },
+  {
+    "id": "before-birthday",
+    "files": {
+      "data/invoices.csv": "id,issue,term_days,monthly,birth\nB,2023-01-31,0,yes,1960-02-29\n"
+    },
+    "args": {
+      "today": "2025-02-28"
+    },
+    "http": null,
+    "expected": {
+      "outcome": "ok",
+      "files": {
+        "out/invoice_due.txt": "id|due|overdue_days|next_month|discount_percent\nB|2023-01-31|759|2023-02-28|0\n"
+      }
+    }
+  },
+  {
+    "id": "on-birthday",
+    "files": {
+      "data/invoices.csv": "id,issue,term_days,monthly,birth\nB,2023-01-31,0,yes,1960-02-29\n"
+    },
+    "args": {
+      "today": "2025-03-01"
+    },
+    "http": null,
+    "expected": {
+      "outcome": "ok",
+      "files": {
+        "out/invoice_due.txt": "id|due|overdue_days|next_month|discount_percent\nB|2023-01-31|760|2023-02-28|10\n"
+      }
+    }
+  },
+  {
+    "id": "missing",
+    "files": {},
+    "args": {
+      "today": "2026-03-01"
+    },
+    "http": null,
+    "expected": {
+      "outcome": "ok",
+      "files": {
+        "out/invoice_due.txt": "id|due|overdue_days|next_month|discount_percent\n"
+      }
+    }
+  }
+]
