@@ -2088,7 +2088,7 @@ impl<'f, 'a> Body<'f, 'a> {
                 (l, r, Type::Boolean)
             }
             BinaryOp::Eq | BinaryOp::NotEq => {
-                let (l, r) = self.comparison_operands(lhs, rhs, false);
+                let (l, r) = self.equality_operands(lhs, rhs);
                 // Both sides widen first, so distinct domains compare as their bases (R-TYP-30).
                 let (lw, rw) = (l.ty.erased(), r.ty.erased());
                 if !assignable(&lw, &rw) && !assignable(&rw, &lw) {
@@ -2118,6 +2118,55 @@ impl<'f, 'a> Body<'f, 'a> {
             },
             ty,
         )
+    }
+
+    fn equality_operands(&mut self, lhs: &'a ast::Expr, rhs: &'a ast::Expr) -> (Expr, Expr) {
+        if self.file.scope.features.dates
+            && let (Ast::List { items: left }, Ast::List { items: right }) = (&lhs.kind, &rhs.kind)
+            && (left.iter().any(has_list_text) || right.iter().any(has_list_text))
+        {
+            let left = self.list_context_type(left).ok().flatten().filter(is_date_list);
+            let right = self.list_context_type(right).ok().flatten().filter(is_date_list);
+            let expected = match (left, right) {
+                (Some(left), Some(right)) => join(&left, &right),
+                (left, right) => left.or(right),
+            };
+            if let Some(expected) = expected {
+                return (
+                    self.expr_narrowed(lhs, Some(&expected), false),
+                    self.expr_narrowed(rhs, Some(&expected), false),
+                );
+            }
+        }
+        self.comparison_operands(lhs, rhs, false)
+    }
+
+    /// Find the list type its typed items supply before any Text literal takes an expected type (R-TYP-37).
+    fn list_context_type(&mut self, items: &'a [ast::Expr]) -> Result<Option<Type>, ()> {
+        let mut element = None;
+        for item in items {
+            let ty = match &item.kind {
+                Ast::Text { .. } => continue,
+                Ast::List { items } => match self.list_context_type(items)? {
+                    Some(ty) => ty,
+                    None => continue,
+                },
+                _ => {
+                    let before = self.diags.len();
+                    let ty = self.expr(item, None).ty;
+                    if self.diags.len() != before || ty == Type::Error {
+                        self.diags.truncate(before);
+                        return Err(());
+                    }
+                    ty
+                }
+            };
+            element = Some(match element {
+                Some(current) => join(&current, &ty).ok_or(())?,
+                None => ty,
+            });
+        }
+        Ok(element.map(|ty| Type::List(Box::new(ty))))
     }
 
     /// A list or Date literal takes its expected type from the other operand (R-TYP-37).
@@ -2429,6 +2478,21 @@ impl<'f, 'a> Body<'f, 'a> {
 
     fn source(&self, span: Span) -> &'f str {
         self.file.text.get(span.start..span.end).unwrap_or_default()
+    }
+}
+
+fn has_list_text(expr: &ast::Expr) -> bool {
+    match &expr.kind {
+        Ast::Text { .. } => true,
+        Ast::List { items } => items.iter().any(has_list_text),
+        _ => false,
+    }
+}
+
+fn is_date_list(ty: &Type) -> bool {
+    match ty {
+        Type::List(inner) | Type::Optional(inner) => is_date_list(inner),
+        _ => *ty == Type::Date,
     }
 }
 

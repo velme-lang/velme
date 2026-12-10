@@ -44,6 +44,80 @@ fn check(expr: &str) -> String {
 }
 
 #[test]
+fn gate_review_f1_mixed_lists_take_date_context_in_both_orders() {
+    for op in ["==", "!="] {
+        for (left, right) in [
+            (r#"["2026-01-01", a]"#, "[b, b]"),
+            ("[b, b]", r#"["2026-01-01", a]"#),
+            (r#"["2026-01-01", a]"#, r#"[b, "2026-01-02"]"#),
+            (r#"["2026-01-01", maybe_date]"#, "[maybe_date, nothing]"),
+        ] {
+            checked(&check(&format!("{left} {op} {right}")));
+        }
+    }
+}
+
+#[test]
+fn gate_review_f1_nested_lists_take_date_context() {
+    checked(&check(r#"[[], ["2026-01-01", a]] == [[b], [b, b]]"#));
+    checked(&check(r#"[[b], [b, b]] == [[], ["2026-01-01", a]]"#));
+}
+
+#[test]
+fn gate_review_f1_when_condition_takes_date_list_context() {
+    checked(
+        r#"language: velme/0.4
+goal Later(due: Date) -> Date:
+    plan: "Read the date."
+goal Schedule(due: Date) -> Date:
+    call:
+        when ["2026-01-01", due] == [due, due]:
+            result = Later(due)
+        otherwise:
+            result = Later(due)
+"#,
+    );
+}
+
+#[test]
+fn gate_review_f1_malformed_mixed_list_literal_reports_calendar_reason() {
+    for expr in [r#"["2026-02-30", a] == [b, b]"#, r#"[b, b] == ["2026-02-30", a]"#] {
+        let diag = rejects(&check(expr), Code::TypeMismatch);
+        assert!(diag.message.contains("February 2026 has 28 days"), "{diag:#?}");
+    }
+}
+
+#[test]
+fn gate_review_f1_malformed_domain_list_literal_preserves_calendar_reason() {
+    let diag = rejects(
+        r#"language: velme/0.4
+type Current where ["2026-02-30", value.due] == [value.due, value.due]:
+    due: Date
+"#,
+        Code::InvalidDomain,
+    );
+    assert!(diag.message.contains("February 2026 has 28 days"), "{diag:#?}");
+}
+
+#[test]
+fn gate_review_f1_incompatible_list_operands_report_invalid_operand_type() {
+    for expr in [r#"["2026-01-01", a] == [1, 1]"#, "[a] == [1]"] {
+        rejects(&check(expr), Code::InvalidOperandType);
+    }
+}
+
+#[test]
+fn gate_review_f1_lists_without_date_evidence_stay_text() {
+    let program = checked(&check(r#"["2026-02-30", "text"] == ["2026-01-01"]"#));
+    let ExprKind::Binary { lhs, rhs, .. } = &program.goals[0].checks[0].kind else {
+        panic!("expected comparison");
+    };
+    let expected = Type::List(Box::new(Type::Text));
+    assert_eq!(lhs.ty, expected);
+    assert_eq!(rhs.ty, expected);
+}
+
+#[test]
 fn ac_typ_35_date_types_fields_and_operators() {
     for op in ["==", "!=", "<", "<=", ">", ">="] {
         checked(&check(&format!("a {op} b")));
