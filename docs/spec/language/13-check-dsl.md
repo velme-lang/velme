@@ -194,8 +194,9 @@ condition being true, as R-TYP-22 narrows a `then` branch; an `otherwise` arm ge
 its expected value. A failed check or two examples with equal inputs and different expected values are
 `VL0506 ExampleContradictsCheck`. For a composite goal whose checks name call bindings, `velme build` performs the
 same validation with those bindings before the first provider request. This validation skips a check or gate only
-when its evaluation reads a binding that needs an unbuilt callee. An example's `given` answers are part of its inputs,
-as in the verification input identity (`compiler/22` R-SYNTH-74).
+when its evaluation reads a binding that needs an unbuilt callee. A check that runs out of fuel on an example is
+reported as `VL0601` (exit 3) and stops evaluation of that example. An example's `given` answers are part of its
+inputs, as in the verification input identity (`compiler/22` R-SYNTH-74).
 
 ## 7. Acceptance criteria
 

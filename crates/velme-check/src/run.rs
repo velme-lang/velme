@@ -171,7 +171,7 @@ impl<'p> GoalChecks<'p> {
         &self.examples
     }
 
-    /// Finds contradictory examples, using any call values the caller can supply in `Goal::names` order (R-CHK-17).
+    /// Validates examples against the checks, using call values supplied in `Goal::names` order (R-CHK-17).
     pub fn example_contradictions(
         &self,
         mut call_values: impl FnMut(&ExampleCase) -> Vec<Option<Value>>,
@@ -218,7 +218,11 @@ impl<'p> GoalChecks<'p> {
                     CheckOutcome::Error(failure) if failure.error == Error::UnboundLocal => {
                         evaluator = evaluator.with_spent(start);
                     }
-                    _ => (),
+                    CheckOutcome::Error(failure) if matches!(failure.error, Error::OutOfFuel { .. }) => {
+                        diagnostics.push(failure.diagnostic(&self.goal.name, check.span));
+                        break;
+                    }
+                    CheckOutcome::Passed | CheckOutcome::Error(_) | CheckOutcome::Invalid => (),
                 }
             }
         }
