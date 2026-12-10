@@ -4,6 +4,7 @@
 //! contact with one (D-92).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -28,8 +29,7 @@ use crate::backend::Backend;
 use crate::clock::{RebuildBudget, Watchdog};
 use crate::leaf::limits;
 use crate::lock::{Entry, Lock};
-use crate::locked::{LockedGoal, load, load_for_rebuild, rebuild_program};
-use crate::plan::replay_goal;
+use crate::locked::{LockedGoal, load, load_for_rebuild};
 use crate::registry::Registry;
 use crate::sched::{Options, generated_outside, run_example_bindings, run_goal_unchecked, run_rebuild_answer};
 use crate::store::{Store, StoreError};
@@ -311,7 +311,6 @@ impl<'a> Build<'a> {
 
     fn rebuild_notices(&mut self, before: &Lock) -> Vec<String> {
         let BuildInput { program, file, .. } = self.input;
-        let mut previous = None;
         let mut current = None;
         let mut budget = None;
         let mut notices = Vec::new();
@@ -325,31 +324,16 @@ impl<'a> Build<'a> {
             let id = GoalId(index);
             let key = new.contract_key;
             let budget = budget.get_or_insert_with(|| Arc::new(RebuildBudget::start(&self.verification)));
-            let previous = previous.get_or_insert_with(|| {
-                let signatures = rebuild_program(program, file, before, &self.store);
-                let mut historical = signatures.clone();
-                let entries = historical
-                    .goals
-                    .iter_mut()
-                    .enumerate()
-                    .filter_map(|(i, target)| {
-                        let id = GoalId(i);
-                        let locked = load_for_rebuild(&signatures, id, file, before, &self.store).ok()?;
-                        *target = replay_goal(&signatures, id, &locked.ir, locked.manifest.kind)?;
-                        Some((id, locked))
-                    })
-                    .collect();
-                (historical, Registry::of(entries))
-            });
-            let current = current.get_or_insert_with(|| Registry::of(self.built.clone()));
-            let answers = if previous.1.get(id).is_some()
-                && current.get(id).is_some()
-                && let Ok(inputs) = self.goal_inputs(id)
-            {
-                self.changed_inputs(id, &inputs, key, previous, current, budget)
-            } else {
-                RebuildAnswers::default()
-            };
+            let mut answers = RebuildAnswers::default();
+            if let Some(Ok(inputs)) = self.inputs.get(&id) {
+                answers.unavailable_tail = 0..inputs.inputs.len();
+                if let Some(previous) = load_for_rebuild(program, &target.name, file, before, &self.store, budget) {
+                    let current = current.get_or_insert_with(|| Registry::of(std::mem::take(&mut self.built)));
+                    if current.get(id).is_some() {
+                        answers = self.changed_inputs(id, inputs, key, &previous, current, budget);
+                    }
+                }
+            }
             notices.push(rebuild_notice(&target.name, &answers));
         }
         notices
@@ -360,18 +344,30 @@ impl<'a> Build<'a> {
         id: GoalId,
         inputs: &TestInputs,
         key: Fingerprint,
-        previous: &(Program, Registry),
+        previous: &(Program, GoalId, Registry),
         current: &Registry,
         budget: &Arc<RebuildBudget>,
     ) -> RebuildAnswers {
         let BuildInput { program, source, .. } = self.input;
-        let mut answers = RebuildAnswers::default();
+        let mut answers = RebuildAnswers {
+            unavailable_tail: 0..inputs.inputs.len(),
+            ..RebuildAnswers::default()
+        };
+        if budget.stopped() {
+            return answers;
+        }
         let Ok(checks) = GoalChecks::new(program, id, source) else {
             return answers;
         };
         for (index, input) in inputs.inputs.iter().enumerate() {
+            if budget.stopped() {
+                break;
+            }
             let example = checks.examples().get(index);
             let label = || {
+                if budget.deadline_elapsed() {
+                    return format!("input {}", index + 1);
+                }
                 if example.is_some_and(|example| !example.stubs.is_empty()) {
                     let identity = serde_json::from_str::<serde_json::Value>(&input.json).ok();
                     if let Some(inputs) = identity.as_ref().and_then(|identity| identity.get("inputs")) {
@@ -380,10 +376,6 @@ impl<'a> Build<'a> {
                 }
                 input.json.clone()
             };
-            if budget.stopped() {
-                answers.unavailable.insert(label());
-                continue;
-            }
             let effects = match example {
                 Some(example) => VerificationEffects::Given(example.stubs.clone()),
                 None => VerificationEffects::Generated {
@@ -393,14 +385,14 @@ impl<'a> Build<'a> {
                 },
             };
             let options = crate::verification::options(&self.verification_program, &self.verification, &effects);
-            let answer = |program, registry| {
+            let answer = |program, goal, registry| {
                 // The scheduler runs a runtime of its own, which can't start inside the build's.
                 std::thread::scope(|scope| {
                     scope
                         .spawn(|| {
                             run_rebuild_answer(
                                 program,
-                                id,
+                                goal,
                                 source,
                                 registry,
                                 input.args.clone(),
@@ -413,16 +405,24 @@ impl<'a> Build<'a> {
                 .ok()
                 .flatten()
             };
-            if let Some(old) = answer(&previous.0, &previous.1)
-                && let Some(new) = answer(program, current)
-            {
+            let pair = answer(&previous.0, previous.1, &previous.2)
+                .and_then(|old| answer(program, id, current).map(|new| (old, new)));
+            if let Some((old, new)) = pair {
+                let changed = old != new;
+                if budget.deadline_elapsed() {
+                    break;
+                }
                 answers.compared += 1;
-                if old != new {
+                if changed {
                     answers.changed.insert(label());
                 }
-            } else if budget.stopped() {
+            } else {
+                if budget.stopped() {
+                    break;
+                }
                 answers.unavailable.insert(label());
             }
+            answers.unavailable_tail.start = index + 1;
         }
         answers
     }
@@ -902,6 +902,9 @@ impl<'a> Build<'a> {
                 );
                 match stored {
                     Ok(()) => {
+                        if pinned.is_some() {
+                            self.inputs.insert(id, Ok(Arc::new(built.inputs)));
+                        }
                         self.summary.synthesized += 1;
                         done(name, Status::Built(Source::Synthesized), notes)
                     }
@@ -1166,6 +1169,7 @@ impl ChildRunner for Runner<'_, '_> {
 struct RebuildAnswers {
     changed: BTreeSet<String>,
     unavailable: BTreeSet<String>,
+    unavailable_tail: Range<usize>,
     compared: usize,
 }
 
@@ -1189,26 +1193,28 @@ fn rebuild_notice(goal: &str, answers: &RebuildAnswers) -> String {
         };
         format!("Rebuilt `{goal}`. {detail}.")
     } else {
-        let changed = rebuild_input_list(&answers.changed);
+        let changed = rebuild_input_list(&answers.changed, 0..0);
         format!("Rebuilt `{goal}` with changed answers for {changed}.")
     };
-    if !answers.unavailable.is_empty() {
-        let unavailable = rebuild_input_list(&answers.unavailable);
+    if !answers.unavailable.is_empty() || !answers.unavailable_tail.is_empty() {
+        let unavailable = rebuild_input_list(&answers.unavailable, answers.unavailable_tail.clone());
         notice.push_str(&format!(" Verification answers were unavailable for {unavailable}."));
     }
     notice
 }
 
-fn rebuild_input_list(inputs: &BTreeSet<String>) -> String {
+fn rebuild_input_list(inputs: &BTreeSet<String>, tail: Range<usize>) -> String {
     const MAX_INPUTS: usize = 5;
+    let count = inputs.len() + tail.len();
     let mut listed = inputs
         .iter()
-        .take(MAX_INPUTS)
         .map(|input| rebuild_preview(input))
+        .chain(tail.map(|index| format!("input {}", index + 1)))
+        .take(MAX_INPUTS)
         .collect::<Vec<_>>()
         .join(", ");
-    if inputs.len() > MAX_INPUTS {
-        listed.push_str(&format!(", and {} more", inputs.len() - MAX_INPUTS));
+    if count > MAX_INPUTS {
+        listed.push_str(&format!(", and {} more", count - MAX_INPUTS));
     }
     listed
 }
@@ -1250,10 +1256,240 @@ pub(crate) fn invoke_registry(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use serde_json::json;
     use velme_builtins::Number;
-    use velme_test_support::{goal_id, program};
+    use velme_interp::{Evaluator, Interrupt, Limits};
+    use velme_test_support::{goal_id, install_artifact, program, valid_ir};
 
     use super::*;
+    use crate::clock::{Clock, Watchdog};
+
+    const REPLAY_SOURCE: &str = "language: velme/0.3\n\ngoal Compare(a: List<Number>, b: List<Number>) -> Boolean:\n    plan: \"Compare the lists.\"\n";
+    const REPLAY_FILE: &str = "compare.velme";
+
+    #[derive(Debug, Default)]
+    struct ReplayClock {
+        readings: AtomicUsize,
+        expire_at: Option<usize>,
+    }
+
+    impl Clock for ReplayClock {
+        fn now(&self) -> Duration {
+            let reading = self.readings.fetch_add(1, Ordering::Relaxed);
+            if self.expire_at.is_some_and(|at| reading >= at) {
+                Duration::from_millis(500)
+            } else {
+                Duration::ZERO
+            }
+        }
+    }
+
+    fn replay_input<'a>(project: &'a Path, program: &'a Program, clock: Arc<dyn Clock>) -> BuildInput<'a> {
+        BuildInput {
+            program,
+            source: REPLAY_SOURCE,
+            project,
+            file: REPLAY_FILE,
+            mode: Mode::Build,
+            backend: None,
+            options: SynthOptions::default(),
+            run: Options {
+                clock,
+                ..Options::default()
+            },
+        }
+    }
+
+    fn replay_comparison(program: &Program, op: &str) -> ValidIr {
+        let list = json!({"t": "List", "of": {"t": "Number"}});
+        valid_ir(
+            program,
+            &json!({
+                "ir_version": "0.4", "builtins_version": "0.4", "goal": "Compare",
+                "effects": [], "types": {}, "domains": {}, "inputs": [["a", list], ["b", list]],
+                "output": {"t": "Boolean"}, "body": {
+                    "kind": "binary", "op": op,
+                    "left": {"kind": "input", "name": "a"}, "right": {"kind": "input", "name": "b"}
+                }
+            })
+            .to_string(),
+        )
+    }
+
+    fn replay_cases(count: i64) -> TestInputs {
+        let inputs = (1..=count)
+            .map(|number| {
+                let items = [number; 1_000];
+                TestInput {
+                    json: json!({"a": items.as_slice(), "b": items.as_slice()}).to_string(),
+                    args: (0..2)
+                        .map(|_| Value::list(vec![Value::Number(Number::from(number)); 1_000]))
+                        .collect(),
+                }
+            })
+            .collect::<Vec<_>>();
+        TestInputs {
+            random: inputs.len(),
+            inputs,
+            examples: 0,
+            boundary: 0,
+            pairwise: 0,
+            retries: 0,
+        }
+    }
+
+    #[test]
+    fn p6x_gate_f4_shared_fuel_caps_equal_lists_and_marks_input_unavailable() {
+        let dir = tempfile::tempdir().expect("project");
+        let program = program(REPLAY_SOURCE);
+        let input = replay_input(dir.path(), &program, Arc::new(ReplayClock::default()));
+        let old = replay_comparison(&program, "eq");
+        let new = replay_comparison(&program, "ne");
+        let (before, _) = pin_replay_comparison(&input, &old);
+        let (after, current) = pin_replay_comparison(&input, &new);
+        let id = goal_id(&program, "Compare");
+        let entries = Registry::of(BTreeMap::from([(id, current)]));
+        let build = Build::new(&input, after);
+        let budget = Arc::new(RebuildBudget::start(&input.run));
+        let previous = load_for_rebuild(&program, "Compare", input.file, &before, &build.store, &budget)
+            .expect("valid historical comparison");
+        let key = contract_key(&program, id).expect("contract key");
+        let cases = replay_cases(1);
+        assert!(
+            !build
+                .changed_inputs(id, &cases, key, &previous, &entries, &budget)
+                .changed
+                .is_empty()
+        );
+
+        let budget = Arc::new(RebuildBudget::start(&input.run));
+        let meter = budget.interrupt(&Arc::new(Watchdog::start(&input.run)));
+        assert!(meter.charge_fuel(999_950));
+        let answers = build.changed_inputs(id, &cases, key, &previous, &entries, &budget);
+        assert_eq!(answers.compared, 0);
+        assert_eq!(answers.unavailable_tail, 0..1);
+        assert!(rebuild_notice("Compare", &answers).ends_with("Verification answers were unavailable for input 1."));
+        assert_eq!(meter.fuel_left(), Some(0));
+
+        let budget = Arc::new(RebuildBudget::start(&input.run));
+        let meter = budget.interrupt(&Arc::new(Watchdog::start(&input.run)));
+        assert!(meter.charge_fuel(999_950));
+        let remaining = meter.clone();
+        let charge = meter.clone();
+        let interrupt = Interrupt::new(move || meter.stopped()).with_fuel_meter(
+            move || remaining.fuel_left().expect("shared meter"),
+            move |fuel| {
+                let accepted = charge.charge_fuel(fuel);
+                assert!(accepted, "equality tried to spend past the shared limit");
+                accepted
+            },
+        );
+        let mut eval = Evaluator::new(Limits::SYSTEM).with_interrupt(Some(interrupt));
+        let args = &cases.inputs[0].args;
+        eval.bind_input("a", args[0].clone());
+        eval.bind_input("b", args[1].clone());
+        assert!(eval.eval(old.body()).is_err());
+        assert!(budget.stopped());
+    }
+
+    #[test]
+    fn p6x_gate_f4_local_builtin_exhaustion_debits_the_shared_meter() {
+        let program = program(REPLAY_SOURCE);
+        let ir = replay_comparison(&program, "eq");
+        let options = Options {
+            clock: Arc::new(ReplayClock::default()),
+            ..Options::default()
+        };
+        let budget = Arc::new(RebuildBudget::start(&options));
+        let meter = budget.interrupt(&Arc::new(Watchdog::start(&options)));
+        let mut eval = Evaluator::new(Limits {
+            fuel: 50,
+            ..Limits::SYSTEM
+        })
+        .with_interrupt(Some(meter.clone()));
+        let cases = replay_cases(1);
+        let args = &cases.inputs[0].args;
+        eval.bind_input("a", args[0].clone());
+        eval.bind_input("b", args[1].clone());
+        assert_eq!(
+            eval.eval(ir.body()).expect_err("local fuel must run out").code(),
+            Code::BudgetExceeded
+        );
+        assert_eq!(eval.spent().fuel, 50);
+        assert_eq!(meter.fuel_left(), Some(999_950));
+    }
+
+    fn pin_replay_comparison(input: &BuildInput<'_>, ir: &ValidIr) -> (Lock, LockedGoal) {
+        let manifest = velme_test_support::fixture_manifest(input.program, ir);
+        install_artifact(input.project, input.file, input.program, &manifest, ir);
+        let lock = Lock::require(input.project).expect("fixture lock");
+        let id = goal_id(input.program, &ir.goal().goal);
+        let goal = crate::load(input.program, id, input.file, &lock, &Store::new(input.project)).expect("fixture goal");
+        (lock, goal)
+    }
+
+    #[test]
+    fn p6x_gate_f5_expiry_during_historical_loading_bounds_unavailable_output() {
+        let clock = Arc::new(ReplayClock {
+            expire_at: Some(3),
+            ..ReplayClock::default()
+        });
+        let (notices, reads, historical) = replay_with_large_lock(clock.clone(), 64);
+        assert_eq!(reads, [historical]);
+        assert_eq!(clock.readings.load(Ordering::Relaxed), 4);
+        let [notice] = notices.as_slice() else {
+            panic!("{notices:?}")
+        };
+        let labels = notice
+            .split_once("Verification answers were unavailable for ")
+            .expect("unavailable inputs")
+            .1;
+        assert_eq!(labels, "input 1, input 2, input 3, input 4, input 5, and 59 more.");
+        assert!(labels.chars().count() <= 160);
+    }
+
+    #[test]
+    fn p6x_gate_f5_replay_never_reads_unrelated_locked_artifacts() {
+        let (notices, reads, historical) = replay_with_large_lock(Arc::new(ReplayClock::default()), 1);
+        assert_eq!(reads, [historical]);
+        let [notice] = notices.as_slice() else {
+            panic!("{notices:?}")
+        };
+        assert!(
+            notice.starts_with("Rebuilt `Compare` with changed answers for "),
+            "{notice}"
+        );
+        assert!(
+            notice.chars().count() <= "Rebuilt `Compare` with changed answers for ".len() + 160 + "….".chars().count()
+        );
+    }
+
+    fn replay_with_large_lock(clock: Arc<dyn Clock>, cases: i64) -> (Vec<String>, Vec<Fingerprint>, Fingerprint) {
+        let dir = tempfile::tempdir().expect("project");
+        let program = program(REPLAY_SOURCE);
+        let input = replay_input(dir.path(), &program, clock);
+        let (mut before, old) = pin_replay_comparison(&input, &replay_comparison(&program, "eq"));
+        let (after, new) = pin_replay_comparison(&input, &replay_comparison(&program, "ne"));
+        let template = before.entry(input.file, "Compare").expect("historical entry").clone();
+        for index in 0..1_024 {
+            let name = format!("Unrelated{index}");
+            let artifact = Fingerprint::of_bytes(name.as_bytes());
+            before.insert(crate::Entry {
+                name,
+                artifact,
+                ..template.clone()
+            });
+        }
+        let id = goal_id(&program, "Compare");
+        let mut build = Build::new(&input, after);
+        build.built.insert(id, new);
+        build.inputs.insert(id, Ok(Arc::new(replay_cases(cases))));
+        let (notices, reads) = Store::record_reads(|| build.rebuild_notices(&before));
+        (notices, reads, old.artifact)
+    }
 
     #[test]
     fn rebuild_notice_bounds_unicode_and_reports_unavailable_answers() {

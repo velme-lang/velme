@@ -406,6 +406,66 @@ impl<'ir> Evaluator<'ir> {
         }
     }
 
+    fn metered_builtin(
+        &mut self,
+        charged: u64,
+        call: impl FnOnce(u64, u64) -> Result<velme_builtins::Output, velme_builtins::Error>,
+    ) -> Eval {
+        if let Some(fuel) = self.rebuild_builtin_fuel(charged) {
+            return self.settle_rebuild_builtin(call(fuel, self.memory_left()), fuel, charged);
+        }
+        let output = call(self.left().saturating_add(charged), self.memory_left());
+        self.settle(output, charged)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rebuild_builtin_fuel(&self, charged: u64) -> Option<u64> {
+        let shared = self.interrupt.as_ref()?.fuel_left()?;
+        Some(self.left().min(shared).saturating_add(charged))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn settle_rebuild_builtin(
+        &mut self,
+        output: Result<velme_builtins::Output, velme_builtins::Error>,
+        fuel: u64,
+        charged: u64,
+    ) -> Eval {
+        match output {
+            Ok(output) if output.fuel <= fuel => {
+                let extra = output.fuel.saturating_sub(charged);
+                if let Err(failure) = self.allocate(output.bytes) {
+                    self.debit_rebuild_builtin(extra);
+                    return Err(failure);
+                }
+                self.charge(extra)?;
+                Ok(output.value)
+            }
+            Ok(_) | Err(velme_builtins::Error::OutOfFuel) => self.exhaust_rebuild_builtin(fuel, charged),
+            Err(error) => self.settle(Err(error), charged),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn exhaust_rebuild_builtin(&mut self, fuel: u64, charged: u64) -> Eval {
+        // The builtin could spend up to this cap before returning its out-of-fuel result.
+        let extra = fuel.saturating_sub(charged);
+        self.debit_rebuild_builtin(extra);
+        if extra < self.left() {
+            interrupted()?;
+        }
+        self.settle(Err(velme_builtins::Error::OutOfFuel), charged)
+    }
+
+    fn debit_rebuild_builtin(&self, fuel: u64) {
+        if let Some(interrupt) = &self.interrupt {
+            interrupt.charge_fuel(fuel);
+        }
+    }
+
     /// Each node costs one fuel unit before anything else (R-RUN-04). Every kind's work is a method of its own, so
     /// the frame each level of nesting adds to the Rust stack is that kind's alone, not the sum of all of them: an
     /// unoptimized build keeps every arm's temporaries apart (R-RUN-25).
@@ -498,10 +558,7 @@ impl<'ir> Evaluator<'ir> {
             (UnaryOperator::Neg, Value::Number(x)) => Ok(Value::Number(-x)),
             (UnaryOperator::Not, Value::Boolean(b)) => Ok(Value::Boolean(!b)),
             // The built-in's own unit is this node's (D-60).
-            (UnaryOperator::IsEmpty, arg) => {
-                let output = Function::IsEmpty.call(&[arg], self.left().saturating_add(1), self.memory_left());
-                self.settle(output, 1)
-            }
+            (UnaryOperator::IsEmpty, arg) => self.call(Function::IsEmpty, &[arg]),
             _ => Err(internal()),
         }
     }
@@ -731,7 +788,8 @@ impl<'ir> Evaluator<'ir> {
     fn call(&mut self, function: Function, args: &[Value]) -> Eval {
         if let Some(entry) = function.text_entry_fuel(args) {
             self.charge(entry.saturating_sub(1))?;
-            let fuel = self.left().saturating_add(entry);
+            let replay_fuel = self.rebuild_builtin_fuel(entry);
+            let fuel = replay_fuel.unwrap_or_else(|| self.left().saturating_add(entry));
             let memory = self.memory_left();
             let mut rejected = None;
             let output =
@@ -751,6 +809,11 @@ impl<'ir> Evaluator<'ir> {
             return match output {
                 Some(Ok(output)) => Ok(output.value),
                 Some(Err((error, spent))) => {
+                    if error == velme_builtins::Error::OutOfFuel
+                        && let Some(fuel) = replay_fuel
+                    {
+                        return self.exhaust_rebuild_builtin(fuel, entry);
+                    }
                     self.charge(spent.saturating_sub(entry))?;
                     if error == velme_builtins::Error::OutOfMemory {
                         self.memory = self.max_memory.saturating_add(1);
@@ -762,8 +825,7 @@ impl<'ir> Evaluator<'ir> {
                 None => Err(velme_builtins::Error::Internal.into()),
             };
         }
-        let output = function.call(args, self.left().saturating_add(1), self.memory_left());
-        self.settle(output, 1)
+        self.metered_builtin(1, |fuel, memory| function.call(args, fuel, memory))
     }
 
     /// The value of each of `nodes`, in order, stopping at the first failure (R-RUN-02). A plain loop, so evaluating
@@ -864,8 +926,7 @@ impl<'ir> Evaluator<'ir> {
     fn combine(&mut self, op: BinaryOperator, left: Value, right: Value) -> Eval {
         if let BinaryOperator::Eq | BinaryOperator::Ne = op {
             // Metered as it compares, so it stops where the fuel runs out (D-83).
-            let output = equals(&left, &right, self.left());
-            let equal = truth(self.settle(output, 0)?)?;
+            let equal = truth(self.metered_builtin(0, |fuel, _| equals(&left, &right, fuel))?)?;
             return Ok(Value::Boolean(equal == (op == BinaryOperator::Eq)));
         }
         if op == BinaryOperator::Add && matches!((&left, &right), (Value::Text(_), Value::Text(_))) {

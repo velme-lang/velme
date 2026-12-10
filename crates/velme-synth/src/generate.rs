@@ -28,7 +28,7 @@ pub(crate) const MAX_INPUT_BYTES: usize = 262_144;
 const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// One input to check a candidate on: one value per parameter.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestInput {
     /// The canonical input identity: parameter object, or `{given, inputs}` for a stubbed example (R-ART-28).
     pub json: String,
@@ -37,7 +37,7 @@ pub struct TestInput {
 }
 
 /// The inputs of one goal, in the order they are checked (R-SYNTH-15), and how many each stage gave.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestInputs {
     /// Examples first, then boundary, pairwise and random inputs.
     pub inputs: Vec<TestInput>,

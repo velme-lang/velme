@@ -1,9 +1,11 @@
 //! Loading a goal's locked artifact (`runtime/32` R-ART-10, R-ART-14): the artifact is trusted only once its bytes,
 //! its manifest and its IR have all been checked against the lock and the current source (D-46).
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use velme_builtins::BUILTINS_VERSION;
+use velme_builtins::limits::MAX_CALL_DEPTH;
 use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_ir::{
@@ -13,7 +15,10 @@ use velme_ir::{
 use velme_sema::hir::{self, GoalId, Program};
 
 use crate::artifact::{Artifact, Manifest};
+use crate::clock::RebuildBudget;
 use crate::lock::{Entry, Lock};
+use crate::plan::replay_goal;
+use crate::registry::Registry;
 use crate::store::{LoadError, Store};
 
 /// A goal's locked artifact, checked as `velme run` needs (R-ART-10): its bytes hash to its address, its manifest
@@ -31,58 +36,111 @@ pub struct LockedGoal {
 /// Loads the locked artifact of `goal`, declared in the project file `file` (`runtime/32` R-ART-10). An entry whose
 /// keys differ from the ones computed from `program` is stale, and the causes name what changed (R-ART-14).
 pub fn load(program: &Program, goal: GoalId, file: &str, lock: &Lock, store: &Store) -> Result<LockedGoal, EntryError> {
-    load_entry(program, goal, file, lock, store, true)
+    load_entry(program, goal, file, lock, store)
 }
 
-/// Loads an old artifact with its recorded calls for offline comparison (R-CLI-35).
+/// Loads just the graph reachable from `root` through the old artifacts' recorded calls (R-CLI-35).
 pub(crate) fn load_for_rebuild(
     program: &Program,
-    goal: GoalId,
+    root: &str,
     file: &str,
     lock: &Lock,
     store: &Store,
-) -> Result<LockedGoal, EntryError> {
-    load_entry(program, goal, file, lock, store, false)
+    budget: &RebuildBudget,
+) -> Option<(Program, GoalId, Registry)> {
+    if budget.stopped() {
+        return None;
+    }
+    let mut history = RebuildHistory {
+        source: program,
+        file,
+        lock,
+        store,
+        budget,
+        program: Program {
+            language_version: program.language_version.clone(),
+            types: program.types.clone(),
+            domains: program.domains.clone(),
+            goals: Vec::new(),
+        },
+        depths: BTreeMap::new(),
+        entries: BTreeMap::new(),
+    };
+    let (root, _) = history.visit(root, 0)?;
+    Some((history.program, root, Registry::of(history.entries)))
 }
 
-/// Restores old signatures for dependencies whose declarations changed or disappeared. Their artifact signatures
-/// must still validate against the available type definitions before they can be used by replay.
-pub(crate) fn rebuild_program(program: &Program, file: &str, lock: &Lock, store: &Store) -> Program {
-    let mut historical = program.clone();
-    for entry in lock.entries().iter().filter(|entry| entry.file == file) {
-        let current = program.goals.iter().position(|goal| goal.name == entry.name);
+struct RebuildHistory<'a> {
+    source: &'a Program,
+    file: &'a str,
+    lock: &'a Lock,
+    store: &'a Store,
+    budget: &'a RebuildBudget,
+    program: Program,
+    /// `None` marks a goal on the current path. Reaching it again closes a cycle.
+    depths: BTreeMap<&'a str, Option<(GoalId, u64)>>,
+    entries: BTreeMap<GoalId, LockedGoal>,
+}
+
+impl RebuildHistory<'_> {
+    fn visit(&mut self, name: &str, distance: u64) -> Option<(GoalId, u64)> {
+        if distance > MAX_CALL_DEPTH || self.budget.stopped() {
+            return None;
+        }
+        let entry = self.lock.entry(self.file, name)?;
+        if let Some(done) = self.depths.get(entry.name.as_str()) {
+            return *done;
+        }
+        let artifact = self.store.get(entry.artifact).ok()?;
+        if self.budget.stopped()
+            || artifact.ir.goal != entry.name
+            || !versions(&artifact.manifest, self.source).is_empty()
+            || !mismatches(&artifact.manifest, entry, &artifact.ir.effects).is_empty()
+            || !recorded_calls_match(&artifact.manifest, &artifact.ir, self.file, self.lock, self.budget)
+        {
+            return None;
+        }
+        let current = self.source.goals.iter().position(|goal| goal.name == entry.name);
+        let source = current.and_then(|i| self.source.goals.get(i));
+        let mut goal = recorded_goal(self.source, source, &artifact.ir)?;
+        if self.budget.stopped() {
+            return None;
+        }
+        // The contract key proves when the source budget belongs to the old artifact.
         if let Some(i) = current
-            && signature(program, GoalId(i)).ok() == Some(entry.signature)
+            && let Some(source) = source
+            && contract_key(self.source, GoalId(i)).ok() == Some(entry.contract_key)
         {
-            // The artifact records the contract fingerprint, not the budget. A matching contract proves the
-            // source budget is also historical. Otherwise use the system limits, as for a removed declaration.
-            if let Some(target) = historical.goals.get_mut(i)
-                && contract_key(program, GoalId(i)).ok() != Some(entry.contract_key)
-            {
-                target.budget = hir::Budget::SYSTEM;
+            goal.budget = source.budget;
+        }
+        let limit = goal.budget.max_call_depth;
+        let id = GoalId(self.program.goals.len());
+        self.program.goals.push(goal);
+        if self.budget.stopped() || signature(&self.program, id).ok()? != entry.signature {
+            return None;
+        }
+        self.depths.insert(&entry.name, None);
+        let mut depth = 0;
+        for call in artifact.ir.flat_calls() {
+            let (_, child_depth) = self.visit(&call.goal, distance + 1)?;
+            depth = depth.max(child_depth + 1);
+            if depth > limit {
+                return None;
             }
-            continue;
         }
-        let Ok(Artifact { manifest, ir }) = store.get(entry.artifact) else {
-            continue;
-        };
-        if ir.goal != entry.name
-            || !versions(&manifest, program).is_empty()
-            || !mismatches(&manifest, entry, &ir.effects).is_empty()
-        {
-            continue;
+        if self.budget.stopped() {
+            return None;
         }
-        let source = current.and_then(|i| program.goals.get(i));
-        let Some(goal) = recorded_goal(program, source, &ir) else {
-            continue;
-        };
-        if let Some(target) = current.and_then(|i| historical.goals.get_mut(i)) {
-            *target = goal;
-        } else {
-            historical.goals.push(goal);
+        let locked = validate_loaded(&self.program, id, entry, artifact, false).ok()?;
+        if self.budget.stopped() {
+            return None;
         }
+        let goal = replay_goal(&self.program, id, &locked.ir, locked.manifest.kind, self.budget)?;
+        *self.program.goals.get_mut(id.0)? = goal;
+        self.entries.insert(id, locked);
+        self.depths.insert(&entry.name, Some((id, depth)));
+        Some((id, depth))
     }
-    historical
 }
 
 fn recorded_goal(program: &Program, source: Option<&hir::Goal>, ir: &velme_ir::Goal) -> Option<hir::Goal> {
@@ -140,19 +198,14 @@ fn load_entry(
     file: &str,
     lock: &Lock,
     store: &Store,
-    fresh_contract: bool,
 ) -> Result<LockedGoal, EntryError> {
     let target = program.goals.get(goal.0).ok_or(EntryError::Internal)?;
     let entry = lock
         .entry(file, &target.name)
         .ok_or_else(|| EntryError::Stale(vec![Cause::NotLocked]))?;
     let computed_signature = signature(program, goal).map_err(|_| EntryError::Internal)?;
-    let computed_contract = if fresh_contract {
-        contract_key(program, goal).map_err(|_| EntryError::Internal)?
-    } else {
-        entry.contract_key
-    };
-    if (fresh_contract && entry.contract_key != computed_contract) || entry.signature != computed_signature {
+    let computed_contract = contract_key(program, goal).map_err(|_| EntryError::Internal)?;
+    if entry.contract_key != computed_contract || entry.signature != computed_signature {
         // What the source was built from is known only from the stored artifact, which is read here just to word
         // the causes; its claims decide nothing (D-46). Without it, the source changed is all that is known.
         let Ok(artifact) = store.get(entry.artifact) else {
@@ -181,7 +234,7 @@ fn load_entry(
         };
         return Err(EntryError::Stale(causes));
     }
-    let Artifact { manifest, ir } = store.get(entry.artifact).map_err(|error| {
+    let artifact = store.get(entry.artifact).map_err(|error| {
         let causes = store
             .manifest(entry.artifact)
             .ok()
@@ -194,19 +247,26 @@ fn load_entry(
             EntryError::Stale(causes)
         }
     })?;
-    let mut mismatches = versions(&manifest, program);
-    mismatches.extend(self::mismatches(&manifest, entry, &target.effects));
+    let mut mismatches = versions(&artifact.manifest, program);
+    mismatches.extend(self::mismatches(&artifact.manifest, entry, &target.effects));
     if !mismatches.is_empty() {
         return Err(EntryError::Stale(mismatches));
     }
+    validate_loaded(program, goal, entry, artifact, true)
+}
+
+fn validate_loaded(
+    program: &Program,
+    goal: GoalId,
+    entry: &Entry,
+    Artifact { manifest, ir }: Artifact,
+    use_source_calls: bool,
+) -> Result<LockedGoal, EntryError> {
     let text = to_canonical_string(&ir).map_err(|_| EntryError::Internal)?;
-    let calls = if fresh_contract {
+    let calls = if use_source_calls {
         calls(program, goal).map_err(|_| EntryError::Internal)?
     } else {
-        if !recorded_calls_match(&manifest, &ir, file, lock) {
-            return Err(EntryError::Stale(vec![Cause::Manifest { field: "children" }]));
-        }
-        ir.calls.clone()
+        ir.calls
     };
     let request = Request {
         program,
@@ -223,17 +283,25 @@ fn load_entry(
 }
 
 /// The old lock is the authority for the child signatures used by the old IR.
-fn recorded_calls_match(manifest: &Manifest, ir: &velme_ir::Goal, file: &str, lock: &Lock) -> bool {
-    let calls = ir.flat_calls();
-    calls.count() == manifest.children.len()
-        && ir.flat_calls().zip(&manifest.children).all(|(call, child)| {
-            call.binding == child.binding
-                && call.goal == child.goal
-                && call.goal_signature.parse::<Fingerprint>() == Ok(child.signature)
-                && lock
-                    .entry(file, &child.goal)
-                    .is_some_and(|entry| entry.signature == child.signature)
-        })
+fn recorded_calls_match(
+    manifest: &Manifest,
+    ir: &velme_ir::Goal,
+    file: &str,
+    lock: &Lock,
+    budget: &RebuildBudget,
+) -> bool {
+    let mut calls = ir.flat_calls();
+    manifest.children.iter().all(|child| {
+        !budget.stopped()
+            && calls.next().is_some_and(|call| {
+                call.binding == child.binding
+                    && call.goal == child.goal
+                    && call.goal_signature.parse::<Fingerprint>() == Ok(child.signature)
+                    && lock
+                        .entry(file, &child.goal)
+                        .is_some_and(|entry| entry.signature == child.signature)
+            })
+    }) && calls.next().is_none()
 }
 
 /// The fields where `manifest` disagrees with the lock entry it is pinned by, or with the goal's declared `effects`

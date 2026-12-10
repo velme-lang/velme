@@ -542,6 +542,85 @@ fn expensive_answer(sums: usize) -> String {
 }
 
 #[test]
+fn p6x_gate_f3_cyclic_history_is_unavailable_even_on_an_untaken_branch() {
+    let dir = project("rebuild-cyclic-history");
+    let leaf = "language: velme/0.3\n\ngoal Leaf(n: Number) -> Number:\n    plan: \"Return n.\"\n\n";
+    let a_through_b = "goal A() -> Number:\n    call:\n        known = Leaf(1)\n        when known < 0:\n            result = B()\n        otherwise:\n            result = Leaf(known)\n\n";
+    let a_direct = "goal A() -> Number:\n    call:\n        result = Leaf(2)\n\n";
+    let b_direct = "goal B() -> Number:\n    call:\n        result = Leaf(3)\n\n";
+    let b_through_a = "goal B() -> Number:\n    call:\n        result = A()\n\n";
+    rebuild_history_fixture(&dir, &format!("{leaf}{a_through_b}{b_direct}"), &[reply("add", 0)]);
+    let old = velme_runtime::Lock::require(&dir).expect("first lock");
+    rebuild_history_fixture(&dir, &format!("{leaf}{a_direct}{b_through_a}"), &[]);
+    let mut mixed = velme_runtime::Lock::require(&dir).expect("second lock");
+    mixed.insert(old.entry("game.velme", "A").expect("historical A").clone());
+
+    assert_unavailable_history(&dir, mixed, &format!("{leaf}{a_direct}{b_direct}"), &["A", "B"]);
+}
+
+#[test]
+fn p6x_gate_f3_history_exceeding_a_callees_effective_depth_is_unavailable() {
+    let dir = project("rebuild-over-depth-history");
+    let leaf = "language: velme/0.3\n\ngoal Leaf(n: Number) -> Number:\n    plan: \"Return n.\"\n\n";
+    let b_leaf = "goal B(n: Number) -> Number:\n    plan: \"Return n.\"\n\n";
+    let b_wired = "goal B(n: Number) -> Number:\n    call:\n        result = Leaf(n)\n\n";
+    let a = "goal A(n: Number) -> Number:\n    budget depth=1\n    call:\n        result = B(n)\n\n";
+    let top_through_a = "goal Top() -> Number:\n    call:\n        result = A(1)\n\n";
+    let top_direct = "goal Top() -> Number:\n    call:\n        result = B(2)\n\n";
+    rebuild_history_fixture(
+        &dir,
+        &format!("{leaf}{b_leaf}{a}{top_through_a}"),
+        &[reply("add", 0), reply("add", 0)],
+    );
+    let mut mixed = velme_runtime::Lock::require(&dir).expect("first lock");
+    rebuild_history_fixture(&dir, &format!("{leaf}{b_wired}"), &[]);
+    let alternate = velme_runtime::Lock::require(&dir).expect("second lock");
+    mixed.insert(alternate.entry("game.velme", "B").expect("historical B").clone());
+
+    assert_unavailable_history(&dir, mixed, &format!("{leaf}{b_leaf}{a}{top_direct}"), &["Top"]);
+}
+
+fn rebuild_history_fixture(dir: &Path, source: &str, replies: &[String]) -> Value {
+    fs::write(dir.join("game.velme"), source).expect("source");
+    contract_document(
+        &velme(
+            dir,
+            &["build", "game.velme", "--provider", "scripted", "--json"],
+            Some(&script(dir, replies)),
+        ),
+        0,
+    )
+}
+
+fn assert_unavailable_history(dir: &Path, mixed: velme_runtime::Lock, source: &str, goals: &[&str]) {
+    mixed.write(dir).expect("mixed lock");
+    let rebuilt = rebuild_history_fixture(dir, source, &[]);
+    let notices = rebuilt["notices"].as_array().expect("notices");
+    for goal in goals {
+        let unavailable = format!(
+            "Rebuilt `{goal}`. Previous verification answers were unavailable. Verification answers were unavailable for input 1."
+        );
+        assert!(notices.contains(&json!(unavailable)), "{rebuilt}");
+    }
+
+    let path = dir.join(velme_runtime::LOCK_FILE);
+    let rebuilt_bytes = fs::read(&path).expect("rebuilt lock");
+    let mut control = mixed;
+    for goal in goals {
+        control.remove("game.velme", goal);
+    }
+    control.write(dir).expect("lock without history for rebuilt goals");
+    let control = rebuild_history_fixture(dir, source, &[]);
+    for goal in goals {
+        assert!(
+            !control["notices"].to_string().contains(&format!("Rebuilt `{goal}`")),
+            "{control}"
+        );
+    }
+    assert_eq!(rebuilt_bytes, fs::read(path).expect("control lock"));
+}
+
+#[test]
 fn historical_replay_uses_historical_budget_after_callee_signature_changes() {
     let dir = project("rebuild-historical-budget");
     let build = |source: &str, reply: String| {

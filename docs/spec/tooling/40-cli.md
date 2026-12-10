@@ -148,7 +148,10 @@ cannot drift apart (D-108).
 
 **R-CLI-35** When a build replaces a lock entry whose signature is unchanged, it lists the verification inputs whose
 answers changed between the old and new entries. The list is a notice on stderr, or a plain string in `notices[]`
-under `--json` (R-CLI-15, Q-30). The notice does not affect the build result. There is no `--accept-changes` flag.
+under `--json` (R-CLI-15, Q-30). All comparisons in the build share an allowance of 500 ms and 1,000,000 fuel.
+Preparing the historical call graph counts toward the deadline. The notice lists affected comparisons as unavailable
+when that graph cannot be validated or replay does not finish. The list may vary with system load. The notice does
+not affect the build result. There is no `--accept-changes` flag.
 
 **R-CLI-27** A `results[]` entry describes the goal that was asked for. When that goal calls others, the entry may also
 hold `calls[]`: one `{binding, goal, status}` per child call, in source order (D-9), with `status` as above, plus an

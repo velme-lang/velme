@@ -13,6 +13,7 @@ use velme_ir::{
 use velme_sema::hir::{GoalId, Program};
 
 use crate::attempt::{LogCause, Rejection, clean_line, clean_text, summary};
+use crate::generate::TestInputs;
 use crate::options::{ReplyFormat, RetryHistory, SynthOptions};
 use crate::provider::{ProviderError, ReplyMeta, SynthLimits, SynthProvider, SynthReply, Usage};
 use crate::request::{AttemptFeedback, SynthRequest, build_request};
@@ -245,6 +246,8 @@ pub struct Built {
     pub ir: ValidIr,
     /// What it was verified on.
     pub verified: Verified,
+    /// The inputs already generated and verified, for an offline rebuild comparison.
+    pub inputs: TestInputs,
 }
 
 /// A goal that ended with no artifact.
@@ -506,7 +509,7 @@ async fn run(
                 Ok(ir) => match verify(task.program, task.goal, task.source, &inputs, &ir, runner) {
                     Verdict::Accepted(verified) => {
                         record(session, "ok", None, Some(Response::of(&reply)));
-                        return Ok(Built { ir, verified });
+                        return Ok(Built { ir, verified, inputs });
                     }
                     Verdict::Rejected(mut rejection) => {
                         rejection.reply = reply.reply_json.clone();

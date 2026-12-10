@@ -90,7 +90,13 @@ pub struct Spent {
 #[derive(Clone)]
 pub struct Interrupt {
     stopped: Arc<dyn Fn() -> bool + Send + Sync>,
-    charge_fuel: Option<Arc<dyn Fn(u64) -> bool + Send + Sync>>,
+    fuel: Option<SharedFuel>,
+}
+
+#[derive(Clone)]
+struct SharedFuel {
+    remaining: Arc<dyn Fn() -> u64 + Send + Sync>,
+    charge: Arc<dyn Fn(u64) -> bool + Send + Sync>,
 }
 
 impl Interrupt {
@@ -98,19 +104,31 @@ impl Interrupt {
     pub fn new(stopped: impl Fn() -> bool + Send + Sync + 'static) -> Interrupt {
         Interrupt {
             stopped: Arc::new(stopped),
-            charge_fuel: None,
+            fuel: None,
         }
     }
 
     /// Also stop when a fuel charge is refused by the shared replay allowance (R-CLI-35).
-    pub fn with_fuel_meter(mut self, charge: impl Fn(u64) -> bool + Send + Sync + 'static) -> Self {
-        self.charge_fuel = Some(Arc::new(charge));
+    pub fn with_fuel_meter(
+        mut self,
+        remaining: impl Fn() -> u64 + Send + Sync + 'static,
+        charge: impl Fn(u64) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.fuel = Some(SharedFuel {
+            remaining: Arc::new(remaining),
+            charge: Arc::new(charge),
+        });
         self
+    }
+
+    /// Fuel a builtin may still spend from the shared replay allowance (R-CLI-35).
+    pub fn fuel_left(&self) -> Option<u64> {
+        self.fuel.as_ref().map(|fuel| (fuel.remaining)())
     }
 
     /// Whether the shared replay allowance accepted this evaluator's fuel charge (R-CLI-35).
     pub fn charge_fuel(&self, fuel: u64) -> bool {
-        self.charge_fuel.as_ref().is_none_or(|charge| charge(fuel))
+        self.fuel.as_ref().is_none_or(|meter| (meter.charge)(fuel))
     }
 
     /// Whether the run has been stopped.
