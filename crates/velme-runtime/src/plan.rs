@@ -8,19 +8,30 @@ use velme_sema::hir::{
 };
 
 use crate::artifact::Kind;
+use crate::clock::RebuildBudget;
 
 /// Reconstructs the scheduler's HIR metadata from a verified artifact. Expressions are evaluated from `ir` by the
 /// scheduler, so the HIR only needs its bindings' dependencies, the loops, and the gates' arms.
-pub(crate) fn replay_goal(program: &Program, id: GoalId, ir: &ValidIr, kind: Kind) -> Option<Goal> {
+pub(crate) fn replay_goal(
+    program: &Program,
+    id: GoalId,
+    ir: &ValidIr,
+    kind: Kind,
+    budget: &RebuildBudget,
+) -> Option<Goal> {
     let mut goal = program.goals.get(id.0)?.clone();
     let mut wiring = ReplayWiring {
         program,
+        budget,
         span: goal.span,
         bindings: Vec::new(),
         gates: Vec::new(),
         names: BTreeMap::new(),
     };
     for node in &ir.goal().calls {
+        if budget.stopped() {
+            return None;
+        }
         match node {
             CallNode::Call(call) => wiring.bind(call, None, wiring.bindings.len())?,
             CallNode::Gate(gate) => wiring.gate(gate)?,
@@ -35,11 +46,12 @@ pub(crate) fn replay_goal(program: &Program, id: GoalId, ir: &ValidIr, kind: Kin
     goal.gates = wiring.gates;
     // The old artifact does not store source checks, and the current checks can refer to today's wiring.
     goal.checks.clear();
-    Some(goal)
+    (!budget.stopped()).then_some(goal)
 }
 
 struct ReplayWiring<'a> {
     program: &'a Program,
+    budget: &'a RebuildBudget,
     span: velme_diagnostics::Span,
     bindings: Vec<Binding>,
     gates: Vec<Gate>,
@@ -58,6 +70,9 @@ impl<'a> ReplayWiring<'a> {
     }
 
     fn bind(&mut self, call: &'a Call, arm: Option<ArmLine>, first_in_gate: usize) -> Option<()> {
+        if self.budget.stopped() {
+            return None;
+        }
         let callee = self.program.goals.iter().position(|goal| goal.name == call.goal)?;
         let output = self.program.goals.get(callee)?.output.clone();
         let dependencies: Vec<_> = self

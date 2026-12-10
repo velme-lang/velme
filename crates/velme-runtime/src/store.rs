@@ -37,6 +37,11 @@ const ARTIFACT_PREFIX: &str = "b3-";
 /// See [`ARTIFACT_PREFIX`].
 const ARTIFACT_EXTENSION: &str = ".json";
 
+#[cfg(test)]
+thread_local! {
+    static ARTIFACT_READS: std::cell::RefCell<Option<Vec<Fingerprint>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The largest artifact file read: its IR, which re-validation limits to [`MAX_IR_BYTES`] (`compiler/21` §7), and
 /// room for the manifest (R-ART-10). A longer file is no artifact, and is not read past this.
 pub const MAX_ARTIFACT_BYTES: u64 = MAX_IR_BYTES as u64 + MIB / 16;
@@ -222,7 +227,20 @@ impl Store {
     /// (R-ART-10). The IR in it is not validated and the manifest not cross-checked here: [`load`](crate::load) does
     /// both before trusting it.
     pub fn get(&self, id: Fingerprint) -> Result<Artifact, LoadError> {
+        #[cfg(test)]
+        ARTIFACT_READS.with_borrow_mut(|reads| {
+            if let Some(reads) = reads {
+                reads.push(id);
+            }
+        });
         decode(id, &self.read(id)?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_reads<T>(f: impl FnOnce() -> T) -> (T, Vec<Fingerprint>) {
+        ARTIFACT_READS.set(Some(Vec::new()));
+        let result = f();
+        (result, ARTIFACT_READS.take().unwrap_or_default())
     }
 
     /// The manifest of artifact `id` alone, checked as [`Store::get`] checks the file: what an artifact of an older IR,

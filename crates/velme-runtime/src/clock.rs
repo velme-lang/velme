@@ -158,19 +158,27 @@ impl RebuildBudget {
     }
 
     pub(crate) fn stopped(&self) -> bool {
-        self.fuel.load(Ordering::Relaxed) == 0 || self.clock.now() >= self.deadline
+        self.fuel.load(Ordering::Relaxed) == 0 || self.deadline_elapsed()
+    }
+
+    pub(crate) fn deadline_elapsed(&self) -> bool {
+        self.clock.now() >= self.deadline
     }
 
     pub(crate) fn interrupt(self: &Arc<Self>, watchdog: &Arc<Watchdog>) -> Interrupt {
         let replay = Arc::clone(self);
+        let remaining = Arc::clone(self);
         let charge = Arc::clone(self);
         let watchdog = Arc::clone(watchdog);
-        Interrupt::new(move || replay.stopped() || watchdog.timed_out()).with_fuel_meter(move |fuel| {
-            let previous = charge.fuel.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                Some(left.saturating_sub(fuel))
-            });
-            previous.is_ok_and(|left| fuel <= left)
-        })
+        Interrupt::new(move || replay.stopped() || watchdog.timed_out()).with_fuel_meter(
+            move || remaining.fuel.load(Ordering::Relaxed),
+            move |fuel| {
+                let previous = charge.fuel.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    Some(left.saturating_sub(fuel))
+                });
+                previous.is_ok_and(|left| fuel <= left)
+            },
+        )
     }
 }
 

@@ -737,18 +737,19 @@ pub(crate) fn run_rebuild_answer(
         return None;
     }
     options.jobs = 1;
-    run_goal_with(
+    let answer = run_goal_with(
         program,
         goal,
         source,
         registry,
         inputs,
         options,
-        RunPurpose::Rebuild(budget),
+        RunPurpose::Rebuild(Arc::clone(&budget)),
     )
     .0
     .outcome
-    .ok()
+    .ok();
+    answer.filter(|_| !budget.deadline_elapsed())
 }
 
 enum RunPurpose {
