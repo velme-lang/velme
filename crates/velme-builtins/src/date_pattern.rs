@@ -26,35 +26,60 @@ impl DatePattern {
         if pattern.len() > 64 {
             return None;
         }
-        let mut chars = pattern.chars();
-        let mut items = Vec::new();
         let (mut years, mut months, mut days) = (0, 0, 0);
-        while let Some(ch) = chars.next() {
-            let item = if ch == '%' {
-                match chars.next()? {
-                    'Y' => Item::Year,
-                    'm' => Item::Month { padded: true },
-                    'd' => Item::Day { padded: true },
-                    '%' => Item::Percent,
-                    '-' => match chars.next()? {
-                        'm' => Item::Month { padded: false },
-                        'd' => Item::Day { padded: false },
-                        _ => return None,
-                    },
-                    _ => return None,
+        let items = Self::tokenize(
+            pattern,
+            |part, padded| match part {
+                0 => {
+                    years += 1;
+                    Item::Year
                 }
-            } else {
-                Item::Literal(ch)
-            };
-            match item {
-                Item::Year => years += 1,
-                Item::Month { .. } => months += 1,
-                Item::Day { .. } => days += 1,
-                Item::Literal(_) | Item::Percent => {}
-            }
-            items.push(item);
-        }
+                1 => {
+                    months += 1;
+                    Item::Month { padded }
+                }
+                _ => {
+                    days += 1;
+                    Item::Day { padded }
+                }
+            },
+            |text, items| items.extend(text.chars().map(Item::Literal)),
+            || Item::Percent,
+        )?;
         (!parsing || (years, months, days) == (1, 1, 1)).then_some(Self(items))
+    }
+
+    /// Tokenize using the caller's field and percent constructors and literal appender.
+    /// Field indices are year, month, day. WASM emits each literal run as one data entry.
+    #[doc(hidden)]
+    pub fn tokenize<'a, T>(
+        mut pattern: &'a str,
+        mut field: impl FnMut(usize, bool) -> T,
+        mut literal: impl FnMut(&'a str, &mut Vec<T>),
+        mut percent: impl FnMut() -> T,
+    ) -> Option<Vec<T>> {
+        let mut items = Vec::new();
+        while !pattern.is_empty() {
+            let literal_len = pattern.find('%').unwrap_or(pattern.len());
+            if literal_len != 0 {
+                let (text, rest) = pattern.split_at(literal_len);
+                literal(text, &mut items);
+                pattern = rest;
+                continue;
+            }
+            let (item, len) = match pattern.as_bytes() {
+                [b'%', b'Y', ..] => (field(0, true), 2),
+                [b'%', b'm', ..] => (field(1, true), 2),
+                [b'%', b'd', ..] => (field(2, true), 2),
+                [b'%', b'-', b'm', ..] => (field(1, false), 3),
+                [b'%', b'-', b'd', ..] => (field(2, false), 3),
+                [b'%', b'%', ..] => (percent(), 2),
+                _ => return None,
+            };
+            items.push(item);
+            pattern = pattern.get(len..)?;
+        }
+        Some(items)
     }
 
     pub(crate) fn parse_date(&self, text: &str) -> Option<Date> {

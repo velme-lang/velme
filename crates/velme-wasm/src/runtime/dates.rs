@@ -6,6 +6,8 @@ use velme_builtins::Date;
 
 pub(crate) const ISO_BYTES: i32 = 10;
 pub(crate) const INVALID_DAY: i32 = Date::MIN_DAY - 1;
+const ISO_FIELDS: [(i32, i32); 3] = [(0, 4), (5, 2), (8, 2)];
+const ISO_SEPARATORS: [u32; 2] = [4, 7];
 
 /// Sign/magnitude integer Number -> i32. The caller bounds the magnitude before narrowing.
 pub(super) fn integer() -> Func {
@@ -265,17 +267,17 @@ pub(super) fn read_digits() -> Func {
 /// Read 10 bytes, after the caller has checked the length.
 pub(super) fn read_iso() -> Func {
     let mut f = Func::new(&[I32], &[I32]);
-    for offset in [4, 7] {
+    for offset in ISO_SEPARATORS {
         f.ops([
             I::LocalGet(0),
             I::I32Load8U(mem(offset, 0)),
-            I::I32Const(45),
+            I::I32Const(i32::from(b'-')),
             I::I32Ne,
             I::If(Empty),
         ]);
         f.ops([I::I32Const(INVALID_DAY), I::Return, I::End]);
     }
-    for (offset, width) in [(0, 4), (5, 2), (8, 2)] {
+    for (offset, width) in ISO_FIELDS {
         f.ops([
             I::LocalGet(0),
             I::I32Const(offset),
@@ -324,7 +326,7 @@ pub(super) fn write_iso() -> Func {
     let [year, month, day] = [(); 3].map(|()| f.local(I32));
     f.ops([I::LocalGet(0), I::Call(Rt::DateCivil.index())]);
     f.set(&[year, month, day]);
-    for (part, offset, width) in [(year, 0, 4), (month, 5, 2), (day, 8, 2)] {
+    for (part, (offset, width)) in [year, month, day].into_iter().zip(ISO_FIELDS) {
         f.ops([
             I::LocalGet(part),
             I::LocalGet(1),
@@ -334,8 +336,12 @@ pub(super) fn write_iso() -> Func {
         ]);
         f.op(I::Call(Rt::DateWriteDigits.index()));
     }
-    for offset in [4, 7] {
-        f.ops([I::LocalGet(1), I::I32Const(45), I::I32Store8(mem(offset, 0))]);
+    for offset in ISO_SEPARATORS {
+        f.ops([
+            I::LocalGet(1),
+            I::I32Const(i32::from(b'-')),
+            I::I32Store8(mem(offset, 0)),
+        ]);
     }
     f
 }

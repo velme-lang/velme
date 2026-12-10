@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::runtime::dates::{INVALID_DAY, ISO_BYTES};
+use velme_builtins::DatePattern;
 
 enum Item<'a> {
     Field { part: usize, padded: bool },
@@ -35,34 +36,13 @@ fn items(pattern: &Node) -> Result<Vec<Item<'_>>, EmitError> {
     let Some(velme_builtins::Value::Text(text)) = value.decoded() else {
         return Err(internal());
     };
-    let mut pattern = text.as_ref();
-    let mut result = Vec::new();
-    while !pattern.is_empty() {
-        let literal = pattern.find('%').unwrap_or(pattern.len());
-        if literal != 0 {
-            let (prefix, rest) = pattern.split_at(literal);
-            result.push(Item::Literal(prefix));
-            pattern = rest;
-            continue;
-        }
-        let directive = match pattern.as_bytes() {
-            [b'%', b'%', ..] => Item::Percent,
-            [b'%', b'Y', ..] => Item::Field { part: 0, padded: true },
-            [b'%', b'm', ..] => Item::Field { part: 1, padded: true },
-            [b'%', b'd', ..] => Item::Field { part: 2, padded: true },
-            [b'%', b'-', b'm', ..] => Item::Field { part: 1, padded: false },
-            [b'%', b'-', b'd', ..] => Item::Field { part: 2, padded: false },
-            _ => return Err(internal()),
-        };
-        let size = if matches!(directive, Item::Field { padded: false, .. }) {
-            3
-        } else {
-            2
-        };
-        result.push(directive);
-        pattern = &pattern[size..];
-    }
-    Ok(result)
+    DatePattern::tokenize(
+        text,
+        |part, padded| Item::Field { part, padded },
+        |text, items| items.push(Item::Literal(text)),
+        || Item::Percent,
+    )
+    .ok_or_else(internal)
 }
 
 impl<'ir> Emitter<'ir> {
