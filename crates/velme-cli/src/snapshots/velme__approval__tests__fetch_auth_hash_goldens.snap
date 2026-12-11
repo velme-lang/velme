@@ -1,0 +1,13 @@
+---
+source: crates/velme-cli/src/approval.rs
+expression: "format!(\"absent: {}\\nempty: {empty}\\nbound: {canonical}\\nheader case: {header_case}\\nquery case: {query_case}\\n\\\n             table order: {table_order}\\ngrant order: {grant_order}\\nchanged binding: {changed}\\nrecord policy: {record_policy}\",\nhash(&absent).expect(\"legacy hash\"))"
+---
+absent: 4b9f0369c3b109139591bbcf01cccda1227daf81b4dcd6b1ff11bd10cb0aac2c
+empty: 4b9f0369c3b109139591bbcf01cccda1227daf81b4dcd6b1ff11bd10cb0aac2c
+bound: 34f8d1d402291d006ad8729b79c46bcf73860efc08e88c533670285456216b3f
+header case: 34f8d1d402291d006ad8729b79c46bcf73860efc08e88c533670285456216b3f
+query case: dff83cff357ae13af54423c384c3b7d2e18b0d8a239fbb5fa1c8659c1fa00805
+table order: 34f8d1d402291d006ad8729b79c46bcf73860efc08e88c533670285456216b3f
+grant order: 61844c3bdc4516e2a3b074fa7cdd50962df2e14055943e340bfd0b0d2789cc4e
+changed binding: 5c1c4568e49505486f49023f47a29b777ed7a1ae7a6e3aa54e786ddebe66d499
+record policy: 34f8d1d402291d006ad8729b79c46bcf73860efc08e88c533670285456216b3f

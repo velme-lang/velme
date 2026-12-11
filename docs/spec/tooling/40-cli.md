@@ -29,7 +29,7 @@ against a current lock) — INV-7. From 0.3 the one exception is a `run` or `tra
 | `velme artifact FILE --goal G` | show the locked artifact: hash, manifest lines, then the IR as pretty JSON (R-CLI-22, D-107) | never | nothing |
 | `velme gc` | delete artifact files under `.velme/artifacts/` (and leftover temp files) not referenced by the project's `velme.lock` (R-ART-12, R-CLI-23) | never | `.velme/artifacts/` |
 | `velme cache clean` | delete the user-level WASM module cache directory if it exists (`runtime/31` R-SBX-13, D-48; R-CLI-24) | never | the user cache directory |
-| `velme allow [FILE] [--yes]` | show the effect grant, limits and options of FILE's project, else the current directory's, and record the user's approval of them once confirmed (R-CLI-31, 0.3) | never | the user-level `approvals.toml` |
+| `velme allow [FILE] [--yes]` | show the effect grant, limits, options and fetch bindings of FILE's project, else the current directory's, and record the user's approval of them once confirmed (R-CLI-31, 0.3) | never | the user-level `approvals.toml` |
 
 **R-CLI-03** There is no separate `velme lock` command: `build` (or `run`/`test`/`trace` with `--build`) is the only
 writer of `velme.lock` (D-12). Without `--build`, those commands never synthesize — no surprise LLM cost (D-28).
@@ -80,7 +80,7 @@ spelling suggestion.
 | `--jobs N` | available CPUs | worker count for the DAG scheduler (`runtime/30` R-RUN-07); results are identical for every value, including 1 (INV-3) |
 | `--backend interp\|wasm\|auto` | `interp` on every platform for v0.1: none passed D-134's flip test at M8e, since `velme test` under `auto` is still slower than the interpreter on small programs (D-122, D-134) | execution backend for leaf goal bodies in `run`/`test`/`trace` (`runtime/31` R-SBX-02, R-SBX-17); output is byte-identical (INV-3), apart from the always-printed note of a leaf `auto` ran on the interpreter because of a bug in Velme (D-123), which `--json` puts in `notices[]` (D-136); a flag only, with no `velme.toml` key; any other value is `VL0902` (R-CLI-21, D-117). A run on which a backstop fired (R-SBX-12) is a bug in Velme and is outside this rule; its note is given as R-SBX-12 says. On a run with neither kind of bug, `notices[]` is byte-identical across backends. |
 | `--config PATH` | nearest `velme.toml` upward from `FILE` | alternative project config: it supplies settings only and does not move the project root (R-CLI-25) |
-| `--allow-effects` | off | `run`/`trace`: approve the project's effect grant, limits and options for this run only, without recording it; with `--replay`, only together with `--live` (R-CLI-31, 0.3) |
+| `--allow-effects` | off | `run`/`trace`: approve the project's effect grant, limits and options for this run only, without recording it, when it has no fetch bindings; with `--replay`, only together with `--live` (R-CLI-31, 0.3) |
 | `--seed N` | the operating system's RNG, masked to 53 bits | `run`/`trace`: the run seed from which `fresh_seed()` derives its results (`random`, D-173), a whole number from 0 to 2⁵³ − 1 (9 007 199 254 740 991), else `VL0902` (D-201); taken, like the clock, when execution starts, after any `--build`; recorded in the trace and in a `--record` file; not with `--replay`, whose record supplies the seed (0.3) |
 | `--record RUN.json` | off | `run`/`trace`: write the run's record, `velme-run/1`; not with `--replay`, which writes nothing (R-CLI-32, 0.3) |
 | `--replay RUN.json` | off | `run`/`trace`: re-execute a recorded run with its recorded effect results (R-CLI-33, 0.3) |
@@ -296,7 +296,7 @@ length/format rule for that one field, not a substitute for this one.
 | `0` | success (and all checks/examples passed); a completed `test --mutants` succeeds even with survivors (R-CLI-36) |
 | `1` | the program is invalid: `VL01xx`–`VL03xx` (from 0.3, `VL0309`–`VL0311` too), or `VL0506` (R-CHK-17) |
 | `2` | build could not produce an accepted artifact: `VL04xx`, `VL0503` |
-| `3` | execution failed from a check/example failure (`VL0501/0502/0504`, from 0.3 `VL0505`, or `VL0601` during example consistency checks under R-CHK-17) or a runtime failure (`VL06xx` except `VL0607`, from 0.3 `VL0608`–`VL0612` too, `VL0801`, and from 0.3 `VL0802`, `VL0803`) |
+| `3` | execution failed from a check/example failure (`VL0501/0502/0504`, from 0.3 `VL0505`, or `VL0601` during example consistency checks under R-CHK-17) or a runtime failure (`VL06xx` except `VL0607`, from 0.3 `VL0608`–`VL0612` too, `VL0801`, and from 0.3 `VL0802`, `VL0803`, and `VL0804` (D-267)) |
 | `4` | artifact/lock problem: `VL07xx` |
 | `64` | usage or input error: `VL09xx` (from 0.3, `VL0904` too), bad flags |
 | `70` | internal error `VL0607` (a Velme bug — message asks the user to report it; or, under `--backend wasm`, a leaf the WASM backend declines, with no report link, D-123) |
@@ -477,9 +477,9 @@ name to set.
 
 ### 5.3 Effects config and approval (0.3)
 
-**R-CLI-30** The `[effects]`, `[effects.limits]`, `[effects.options]` and `[effects.record]` tables of a project's
+**R-CLI-30** The `[effects]`, `[effects.limits]`, `[effects.options]`, `[effects.record]` and `[effects.fetch_auth]` tables of a project's
 `velme.toml` configure effects (D-175). Config may widen reach (more paths, hosts, operations, bytes or time), never
-change meaning: what an operation returns for a given world is fixed by the language. None of the four tables enters
+change meaning: what an operation returns for a given world is fixed by the language. None of these tables enters
 any goal's keys (INV-8), so changing them leaves every lock entry fresh. A bad value in any of them — a wrong type, an
 unknown key, an unknown option, a value above its ceiling or below its floor (`fetch_retries` takes 0..5; every other
 limit must be at least 1 of its base unit after conversion, 1 byte or 1 ms), or a granted path or host that breaks
@@ -511,13 +511,30 @@ limit must be at least 1 of its base unit after conversion, 1 byte or 1 ms), or 
 - `[effects.record]`: `read` and `fetch`, each `"full"`, `"digest"` (the default) or `"none"` (R-CLI-32, `runtime/30`
   R-RUN-37).
 
+- `[effects.fetch_auth]` binds secret names to exact, non-wildcard `fetch` grant entries (RFC 0006 §1, D-262–D-265).
+  A key is ASCII (use an A-label for an IDN), without a trailing dot, escape or user information. A port is
+  canonical decimal in 1–65535. Each entry has exactly `secret`, matching `[a-z][a-z0-9_]{0,62}`, and `as`, one of:
+  - `"bearer"`, in the Authorization header, with a value matching the RFC 6750 `b64token` syntax.
+  - `"header:<Name>"`, where the name is a 1–64 byte RFC 9110 token, compared case-insensitively. Authorization
+    is allowed. Reserved names are Host, Content-Length, Transfer-Encoding, Connection, User-Agent, Cookie,
+    Accept, Accept-Encoding, TE, Trailer, Upgrade, Keep-Alive, Expect, Via, Forwarded, Proxy-* and X-Forwarded-*.
+  - `"query:<param>"`, where the parameter matches `[A-Za-z0-9_.-]{1,64}` and keeps its case.
+
+  A project may have at most 64 bindings and a grant at most one. Several bindings may share a secret name.
+  Two bindings may not overlap at the same credential destination (ASCII host case-folded, HTTPS port 443 for a
+  bare key, otherwise the explicit port). Invalid tables and bindings are `VL0902`.
+
 **R-CLI-31** Approval (`tooling/41` R-SEC-15, D-173). `velme allow [FILE]` acts on the project of FILE (its nearest
 `velme.toml` upward, R-CLI-25), or with no FILE on that of the current directory, as `gc` does. It shows the grant prominently: its hosts,
 directories, wildcards spelled out and entries outside the project, and every limit or option that differs from its
-default. It records the project root and the BLAKE3 derive-key hash, context `"velme 2026 effect approval v1"`, of the canonical JSON (D-21, D-200) of the *resolved* effect config, in
+default. Before asking, it shows each fetch binding's secret name, effective scheme, host and port, attachment field
+and any cleartext fixture permission (RFC 0006 §§4.1, 6). It records the project root and the BLAKE3 derive-key hash, context `"velme 2026 effect approval v1"`, of the canonical JSON (D-21, D-200) of the *resolved* effect config, in
 the user-level `approvals.toml`: every `[effects]` capability, and every `[effects.limits]` and `[effects.options]` key
 with its default filled in, sizes in bytes and times in milliseconds, grant lists as written (order kept, since
-approval shows them in that order), and without `[effects.record]`. So an explicit key equal to its default, or
+approval shows them in that order), and a `fetch_auth` object only when bindings exist. The object keys are
+spelled as in the grants, each entry holds `as` and `secret`, header names are lowercased and query names keep their
+case. An absent or empty binding map leaves the existing hash unchanged. The hash excludes secret values and
+`[effects.record]` (D-266). So an explicit key equal to its default, or
 `"16 MiB"` for `16777216`, hashes the same, while reordered hosts do not; a Velme release that changes a default asks
 again, since reach changed. After showing the grant, `velme allow` asks "Allow these effects for {root}? [y/N]" when
 standard input is a terminal, and records the approval only on `y` or `yes` (any case); any other answer records
@@ -526,8 +543,10 @@ without it the command is `VL0902` ("`velme allow` needs `--yes` outside a termi
 `approvals.toml` lives in the user-level config directory, beside `config.toml` (R-CLI-25's location), keyed by the
 project's canonical absolute root, and is created readable and writable by its owner only (mode `0600` on Unix);
 it is written atomically. On Unix its directory is created `0700`; a file or directory that is a link, owned by another user, or group- or world-writable is `VL0901` and approves nothing (D-200). The grant and root in the prompt are escaped under R-CLI-17. A release widening the reach of an unchanged value bumps the hash context. `--allow-effects` approves the
-grant for one run only and records nothing. A changed grant, limit or option needs approving again; a changed
-`[effects.record]` does not. Before the entry goal runs, a capability its call subtree declares that the effective
+grant for one run only and records nothing when there are no bindings. With a binding it is `VL0802`, with help to
+run `velme allow`. An earlier `VL0802` refusal keeps its primary message and includes the same help.
+A changed grant, limit or option or an added or changed binding needs approving again. Rotating a
+secret value or changing `[effects.record]` leaves approval valid. Before the entry goal runs, a capability its call subtree declares that the effective
 grant lacks is `VL0802` and no goal runs: "This project doesn't let goals use `{effect}`." when the project doesn't
 grant it, and "Run `velme allow` to let this project use: {list}." when only approval is missing. `clock`, `random`
 and `read` with only project entries need no approval.
@@ -568,17 +587,17 @@ and `read` with only project entries need no approval.
 | AC-CLI-30 | `velme.toml` with `project.language = "velme/0.1"` or `"velme/0.2"` yields `VL0902`, exit 64, with help to change the setting to `velme/0.4` and rebuild the lock (amended P6d1a); `"velme/0.4"` is accepted. Newer unsupported config versions and source headers receive no downgrade help; old headers use `VL0106` (R-CLI-29, R-SYN-15). Tested by D1; the 0.3 form by P4b. |
 | AC-CLI-31 | In `[effects.limits]`, a value above its ceiling, a limit below 1 byte or 1 ms after conversion (`"0ms"`), `fetch_retries = 6`, an unknown key, and a string with no unit or an unknown one (`"16MB"`) each fail with `VL0902`, exit 64, the last with help listing the units; `"16 MiB"`, `"500ms"`, `fetch_retries = 0` and bare numbers are accepted, bare numbers as bytes or seconds (R-CLI-30). |
 | AC-CLI-32 | An unknown key or option value in `[effects]`, `[effects.options]` or `[effects.record]`, and a granted path with a `..` component or inside `.velme`, each fail with `VL0902`, exit 64 (R-CLI-30). |
-| AC-CLI-33 | Changing any value in `[effects]`, `[effects.limits]`, `[effects.options]` or `[effects.record]` leaves every lock entry fresh: `velme run --locked` still runs (R-CLI-30). |
-| AC-CLI-34 | `velme allow` lists the grant's hosts, directories, spelled-out wildcards, outside entries, and each limit or option that differs from its default in the largest whole unit, and records the grant's hash in `approvals.toml`; the next run needs no approval, while a changed grant, limit or option makes it fail with `VL0802` naming `velme allow`, and a changed `[effects.record]` does not (R-CLI-31). |
-| AC-CLI-35 | `--allow-effects` lets one run of an unapproved project proceed and leaves `approvals.toml` unchanged, so the next run without it fails with `VL0802` (R-CLI-31). |
+| AC-CLI-33 | Changing any value in `[effects]`, `[effects.limits]`, `[effects.options]`, `[effects.record]` or `[effects.fetch_auth]` leaves every lock entry fresh: `velme run --locked` still runs (R-CLI-30). |
+| AC-CLI-34 | `velme allow` lists the grant's hosts, directories, spelled-out wildcards, outside entries, and each limit or option that differs from its default in the largest whole unit, and records the grant's hash in `approvals.toml`; it shows the secret name, scheme, host, port, placement and any cleartext permission for each fetch binding. An absent or empty binding map preserves the old hash, a changed binding changes it and a rotated value leaves it unchanged. The next run needs no approval, while a changed grant, limit or option makes it fail with `VL0802` naming `velme allow`, and a changed `[effects.record]` does not (R-CLI-31). |
+| AC-CLI-35 | `--allow-effects` lets one run of an unapproved project proceed and leaves `approvals.toml` unchanged, so the next run without it fails with `VL0802`; with a fetch binding the flag fails with `VL0802` and help to run `velme allow` (R-CLI-31). |
 | AC-CLI-36 | `velme run --offline` of a goal whose call subtree declares `fetch` fails with `VL0802` ("`fetch` can't be used with `--offline`"), exit 3, before any goal runs; a goal declaring only `clock`, `random` or `read` runs under `--offline` (R-CLI-05). |
 | AC-CLI-37 | Two runs with the same `--seed N` give identical `fresh_seed()` results, result and trace; the trace records the run seed (§2.1). |
 | AC-CLI-38 | `velme run --record RUN.json` writes a `velme-run/1` file with the format, goal, `execution_id`, versions, inputs, the effective effect config, record policy, `run_seed` and `now_ms` when their capabilities are declared, effect events and the outcome code with a result digest; `velme run --replay RUN.json` of a record whose payloads are `full` gives the same result and trace, performs no effect and writes no file (R-CLI-32, R-CLI-33). |
 | AC-CLI-39 | `--replay` fails with `VL0904`, exit 64, on a record of another `execution_id` or format, and without `--live` on a record with a `digest` read or fetch payload; with `--live` it re-reads those payloads and, when one changed, fails with `VL0904` naming the first that changed; plain `--replay` applies the recorded limits, not the project's; `--live` after the project's effect config changed is `VL0904`; a failed run's `--record` still writes the record, with its failure outcome (R-CLI-32, R-CLI-33, R-CLI-34). |
 | AC-CLI-40 | A successful run of a goal declaring `write` prints `Saved <path>` for each file it saved and lists them in `results[].saved` under `--json`, which validates against the `velme-cli/1` schema; a failed run prints and saves none (R-CLI-27). |
-| AC-CLI-41 | `VL0309`, `VL0310` and `VL0311` exit 1; `VL0505`, `VL0608`–`VL0612`, `VL0802` and `VL0803` exit 3, a run past any run-time-metered whole-run cap reporting `VL0611` and, under `-v`, `run limit: <key>` with the trace's `stopped_by` value (D-187); `VL0904` exits 64 (§4). |
+| AC-CLI-41 | `VL0309`, `VL0310` and `VL0311` exit 1; `VL0505`, `VL0608`–`VL0612`, `VL0802`–`VL0804` exit 3, a run past any run-time-metered whole-run cap reporting `VL0611` and, under `-v`, `run limit: <key>` with the trace's `stopped_by` value (D-187); `VL0904` exits 64 (§4). |
 | AC-CLI-42 | `--seed`, `--record`, `--replay`, `--live` and `--allow-effects` on `check`, `build`, `test`, `explain`, `artifact`, `gc` or `cache`, `--live` without `--replay`, `--seed`, `--record`, `--input`, `--arg` or `--build` with `--replay`, and `--allow-effects` with `--replay` but no `--live` each fail with `VL0902`, exit 64, and are never ignored (R-CLI-21). |
-| AC-CLI-43 | `velme allow sub/main.velme` run from outside the project approves that file's project and `velme allow` with no FILE the current directory's; on a terminal it prints the grant and asks "Allow these effects for {root}? [y/N]", recording nothing on `n` or an empty answer and the grant's hash on `y`; with standard input not a terminal it fails with `VL0902` ("`velme allow` needs `--yes` outside a terminal") and records nothing, while `--yes` records without asking; `approvals.toml` is created in the user-level config directory, keyed by the canonical project root, with mode `0600` on Unix; `--yes` on `run` is `VL0902` (R-CLI-31, R-CLI-21). |
+| AC-CLI-43 | `velme allow sub/main.velme` run from outside the project approves that file's project and `velme allow` with no FILE the current directory's; on a terminal it prints the grant and any fetch bindings before asking "Allow these effects for {root}? [y/N]", recording nothing on `n` or an empty answer and the grant's hash on `y`; with standard input not a terminal it fails with `VL0902` ("`velme allow` needs `--yes` outside a terminal") and records nothing, while `--yes` records without asking; `approvals.toml` is created in the user-level config directory, keyed by the canonical project root, with mode `0600` on Unix; `--yes` on `run` is `VL0902` (R-CLI-31, R-CLI-21). |
 | AC-CLI-44 | Replacing a lock entry with the same signature lists the verification inputs whose answers changed, omitting unchanged answers. The build succeeds without confirmation and puts the notice in `notices[]` under `--json`. Replacing an entry with a changed signature produces no rebuild notice (R-CLI-35). |
 | AC-CLI-45 | `test --mutants` implies `--locked` and accepts explicit `--locked`, `--offline` and `--backend interp`. With `--build`, `--backend wasm` or `--backend auto` it returns `VL0902`, exit 64, before reading locks or setting up a backend or provider, with the interpreter correction for both backends. Lock errors retain their ordinary codes and exits (R-CLI-36). |
 | AC-CLI-46 | Human `test --mutants` shows case counts, the mutation verdicts and codes, omissions and branch coverage, including missing outcomes and the no-branch wording, also under `-q`. JSON adds both reports together on successful analysis in the documented shape, order and closed vocabularies, with pointers resolving under `/body` in the original artifact, zero coverage for a body without branch sites, and no input values, effect payloads or timings. Ordinary test output is unchanged and contains neither field (R-CLI-36). |

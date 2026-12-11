@@ -1,0 +1,5 @@
+---
+source: crates/velme-cli/tests/cli.rs
+expression: hash
+---
+ab879e8ef812e8b1eb1b12cecdaf6811de2b95d6786fcc3a207ced9274908ef2

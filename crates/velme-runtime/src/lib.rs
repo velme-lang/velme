@@ -32,7 +32,8 @@ pub use backend::{Backend, MAX_WASM_RUNS, Unrun, Wasm, eval_leaf, eval_leaf_afte
 pub use build::{BuildInput, BuildReport, GoalOutcome, Mode, Source, Status, Summary, build};
 pub use clock::{Clock, SystemClock};
 pub use config::{
-    BudgetConfig, EffectConfig, PROJECT_FILE, ProjectConfig, UserConfig, inside_project, project_relative_grant,
+    BudgetConfig, EffectConfig, FetchAuthBinding, FetchAuthPlacement, PROJECT_FILE, ProjectConfig, UserConfig,
+    inside_project, project_relative_grant,
 };
 pub use effects::{EffectCall, EffectLimits, ProxyEnvironment, RealEffectHandler, StubEffectHandler, fresh_seed};
 #[cfg(feature = "fetch")]

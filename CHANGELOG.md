@@ -6,6 +6,10 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+- Projects can declare named fetch credential bindings in `[effects.fetch_auth]` (RFC 0006).
+  `velme allow` shows them and records them in the approval hash. Fetch runs in those projects require saved approval.
+  `--allow-effects` returns `VL0802` when a binding is configured.
+
 - Build verification and `velme test` now count root-check fuel toward `max_run_fuel`, matching `velme run`.
   Verification that crosses the cap stops with `VL0611` (D-260).
 - Unlocked builds can recover from `VL0611` with another candidate. After a child rebuild, a capped ancestor pin
