@@ -1,0 +1,437 @@
+//! Frozen mutations of a locked goal's body (R-IR-39, D-257).
+
+use std::collections::BTreeSet;
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use velme_builtins::{Number, Value as Decoded};
+use velme_diagnostics::{Code, Diagnostic};
+use velme_sema::LanguageVersion;
+use velme_sema::hir::GoalKind;
+
+use crate::json::pointer;
+use crate::{BinaryOperator, Goal, Node, Origin, Request, Type, ValidIr, to_canonical_string, validate};
+
+/// Maximum attempted sites per goal (R-IR-39).
+pub const MAX_ATTEMPTS: usize = 64;
+
+/// A row of the frozen catalogue (R-IR-39).
+#[derive(Debug, Clone, Copy)]
+pub struct Operator {
+    /// Stable operator token (R-IR-39).
+    pub token: &'static str,
+    edit: Edit,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Edit {
+    BoolFlip,
+    NumberToOne,
+    NumberToZero,
+    Binary(BinaryOperator, BinaryOperator),
+    SwapArms,
+    DescendingFlip,
+    AllToAny,
+    AnyToAll,
+}
+
+/// The catalogue, in tie-breaking order, for both supported source language versions (R-IR-39).
+pub const CATALOGUE: &[Operator] = {
+    use BinaryOperator::{Add, And, Div, Eq, Ge, Gt, Le, Lt, Mul, Ne, Or, Sub};
+    use Edit::{AllToAny, AnyToAll, Binary, BoolFlip, DescendingFlip, NumberToOne, NumberToZero, SwapArms};
+
+    &[
+        Operator::new("literal.bool_flip", BoolFlip),
+        Operator::new("literal.zero_to_one", NumberToOne),
+        Operator::new("literal.nonzero_to_zero", NumberToZero),
+        Operator::new("binary.add_to_sub", Binary(Add, Sub)),
+        Operator::new("binary.sub_to_add", Binary(Sub, Add)),
+        Operator::new("binary.mul_to_div", Binary(Mul, Div)),
+        Operator::new("binary.div_to_mul", Binary(Div, Mul)),
+        Operator::new("binary.lt_to_le", Binary(Lt, Le)),
+        Operator::new("binary.le_to_lt", Binary(Le, Lt)),
+        Operator::new("binary.gt_to_ge", Binary(Gt, Ge)),
+        Operator::new("binary.ge_to_gt", Binary(Ge, Gt)),
+        Operator::new("binary.eq_to_ne", Binary(Eq, Ne)),
+        Operator::new("binary.ne_to_eq", Binary(Ne, Eq)),
+        Operator::new("binary.and_to_or", Binary(And, Or)),
+        Operator::new("binary.or_to_and", Binary(Or, And)),
+        Operator::new("if.swap_arms", SwapArms),
+        Operator::new("sort_by.descending_flip", DescendingFlip),
+        Operator::new("quant.all_to_any", AllToAny),
+        Operator::new("quant.any_to_all", AnyToAll),
+    ]
+};
+
+/// The attempted sites and the count beyond the attempt cap (R-IR-39).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Mutations {
+    /// Attempted sites in catalogue traversal order (R-IR-39).
+    pub entries: Vec<Mutation>,
+    /// Number of eligible sites beyond the attempt cap (R-IR-39).
+    pub omitted: usize,
+}
+
+/// One attempted mutation site (R-IR-39).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mutation {
+    /// JSON Pointer to the edited node, rooted at `/body` (R-IR-39).
+    pub path: String,
+    /// Frozen token identifying the edit (R-IR-39).
+    pub operator: &'static str,
+    /// Result of screening the site (R-IR-39).
+    pub outcome: Outcome,
+}
+
+/// How a mutation site was screened (R-IR-39).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Canonical, fully validated IR with the edited body (R-IR-39).
+    Candidate(Box<ValidIr>),
+    /// Canonical no-op or repeated candidate (R-IR-39).
+    Duplicate,
+    /// First occurrence of a candidate the validator rejected (R-IR-39).
+    Invalid,
+}
+
+/// Enumerates single edits to the locked goal's own body (R-IR-39).
+///
+/// Validates the baseline and every distinct candidate as complete IR, using the request's goal, call section,
+/// and program's source language version. A bad baseline or validator internal error aborts enumeration.
+pub fn enumerate(locked: &Goal, request: &Request<'_>) -> Result<Mutations, Diagnostic> {
+    let request = Request {
+        origin: Origin::Complete,
+        ..*request
+    };
+    let canonical = canonical(locked)?;
+    let baseline = validate(&canonical, &request)
+        .map_err(|diags| diags.into_iter().next().unwrap_or_else(Diagnostic::internal_error))?;
+    if request
+        .program
+        .goals
+        .get(request.goal.0)
+        .is_some_and(|goal| goal.kind == GoalKind::Wired)
+    {
+        return Ok(Mutations::default());
+    }
+    let mut enumeration = Enumeration {
+        catalogue: match request.program.version() {
+            LanguageVersion::V03 | LanguageVersion::V04 => CATALOGUE,
+        },
+        request,
+        document: json_value(baseline.goal())?,
+        seen: BTreeSet::from([canonical]),
+        result: Mutations::default(),
+    };
+    enumeration.walk(&baseline.goal().body, &mut vec!["body".to_owned()])?;
+    Ok(enumeration.result)
+}
+
+impl Operator {
+    const fn new(token: &'static str, edit: Edit) -> Self {
+        Self { token, edit }
+    }
+
+    fn visit(self, node: &Node, path: &[String], enumeration: &mut Enumeration<'_>) -> Result<(), Diagnostic> {
+        match (self.edit, node) {
+            (
+                Edit::BoolFlip,
+                Node::Literal {
+                    ty: Type::Boolean {},
+                    value,
+                },
+            ) => {
+                let value = value.json().as_bool().ok_or_else(Diagnostic::internal_error)?;
+                enumeration.record(path, self.token, || literal(Type::Boolean {}, json!(!value)))
+            }
+            (
+                Edit::NumberToOne | Edit::NumberToZero,
+                Node::Literal {
+                    ty: Type::Number {},
+                    value,
+                },
+            ) => {
+                let Some(Decoded::Number(number)) = value.decoded() else {
+                    return Err(Diagnostic::internal_error());
+                };
+                let from_zero = matches!(self.edit, Edit::NumberToOne);
+                if (*number == Number::ZERO) == from_zero {
+                    enumeration.record(path, self.token, || {
+                        literal(Type::Number {}, json!(u8::from(from_zero)))
+                    })?;
+                }
+                Ok(())
+            }
+            (Edit::Binary(from, to), Node::BinaryOp { op, left, right }) if from == *op => {
+                // Binary nodes carry no inferred operand types. A direct Text annotation settles eligibility.
+                let text_literal = |node: &Node| matches!(node, Node::Literal { ty: Type::Text {}, .. });
+                if from == BinaryOperator::Add && (text_literal(left) || text_literal(right)) {
+                    return Ok(());
+                }
+                enumeration.record(path, self.token, || Node::BinaryOp {
+                    op: to,
+                    left: left.clone(),
+                    right: right.clone(),
+                })
+            }
+            (Edit::SwapArms, Node::Condition { cond, then, otherwise }) => {
+                enumeration.record(path, self.token, || Node::Condition {
+                    cond: cond.clone(),
+                    then: otherwise.clone(),
+                    otherwise: then.clone(),
+                })
+            }
+            (Edit::DescendingFlip, Node::Sort { list, key, descending }) => {
+                enumeration.record(path, self.token, || Node::Sort {
+                    list: list.clone(),
+                    key: key.clone(),
+                    descending: !descending,
+                })
+            }
+            (Edit::AllToAny, Node::All { list, func }) => enumeration.record(path, self.token, || Node::Any {
+                list: list.clone(),
+                func: func.clone(),
+            }),
+            (Edit::AnyToAll, Node::Any { list, func }) => enumeration.record(path, self.token, || Node::All {
+                list: list.clone(),
+                func: func.clone(),
+            }),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn literal(ty: Type, value: Value) -> Node {
+    Node::Literal {
+        ty,
+        value: value.into(),
+    }
+}
+
+fn json_value(value: &impl Serialize) -> Result<Value, Diagnostic> {
+    serde_json::to_value(value).map_err(|error| Diagnostic::internal_error().with_note(error.to_string()))
+}
+
+fn canonical(value: &impl Serialize) -> Result<String, Diagnostic> {
+    to_canonical_string(value).map_err(|error| Diagnostic::internal_error().with_note(error.to_string()))
+}
+
+struct Enumeration<'a> {
+    catalogue: &'static [Operator],
+    request: Request<'a>,
+    document: Value,
+    seen: BTreeSet<String>,
+    result: Mutations,
+}
+
+impl Enumeration<'_> {
+    fn record(
+        &mut self,
+        path: &[String],
+        operator: &'static str,
+        replacement: impl FnOnce() -> Node,
+    ) -> Result<(), Diagnostic> {
+        if self.result.entries.len() == MAX_ATTEMPTS {
+            self.result.omitted += 1;
+            return Ok(());
+        }
+        let path = pointer(path);
+        let outcome = self.screen(&path, replacement())?;
+        self.result.entries.push(Mutation {
+            path,
+            operator,
+            outcome,
+        });
+        Ok(())
+    }
+
+    fn screen(&mut self, path: &str, replacement: Node) -> Result<Outcome, Diagnostic> {
+        let replacement = json_value(&replacement)?;
+        let original = std::mem::replace(
+            self.document.pointer_mut(path).ok_or_else(Diagnostic::internal_error)?,
+            replacement,
+        );
+        let candidate = canonical(&self.document);
+        *self.document.pointer_mut(path).ok_or_else(Diagnostic::internal_error)? = original;
+        let candidate = candidate?;
+        if self.seen.contains(&candidate) {
+            return Ok(Outcome::Duplicate);
+        }
+        let outcome = match validate(&candidate, &self.request) {
+            Ok(valid) => Outcome::Candidate(Box::new(valid)),
+            Err(diags) => {
+                if let Some(internal) = diags.into_iter().find(|diag| diag.code == Code::InternalError) {
+                    return Err(internal);
+                }
+                Outcome::Invalid
+            }
+        };
+        self.seen.insert(candidate);
+        Ok(outcome)
+    }
+
+    fn child(&mut self, path: &mut Vec<String>, keys: &[&str], node: &Node) -> Result<(), Diagnostic> {
+        let depth = path.len();
+        path.extend(keys.iter().map(|key| (*key).to_owned()));
+        let result = self.walk(node, path);
+        path.truncate(depth);
+        result
+    }
+
+    fn walk(&mut self, node: &Node, path: &mut Vec<String>) -> Result<(), Diagnostic> {
+        for operator in self.catalogue {
+            operator.visit(node, path, self)?;
+        }
+        // Child order is the order of their JSON keys and array indices.
+        match node {
+            Node::Literal { .. } | Node::Input { .. } | Node::Local { .. } | Node::Call(_) => {}
+            Node::Record { fields, .. } => {
+                for (name, field) in fields {
+                    self.child(path, &["fields", name], field)?;
+                }
+            }
+            Node::List { items, .. } => {
+                for (index, item) in items.iter().enumerate() {
+                    self.child(path, &["items", &index.to_string()], item)?;
+                }
+            }
+            Node::FieldGet { of, .. } => self.child(path, &["of"], of)?,
+            Node::Decode { text, .. } => self.child(path, &["text"], text)?,
+            Node::BinaryOp { left, right, .. } => {
+                self.child(path, &["left"], left)?;
+                self.child(path, &["right"], right)?;
+            }
+            Node::UnaryOp { arg, .. } => self.child(path, &["arg"], arg)?,
+            Node::Let { bind, body } => {
+                for (index, (_, value)) in bind.iter().enumerate() {
+                    self.child(path, &["bind", &index.to_string(), "1"], value)?;
+                }
+                self.child(path, &["body"], body)?;
+            }
+            Node::Condition { cond, then, otherwise } => {
+                self.child(path, &["cond"], cond)?;
+                self.child(path, &["else"], otherwise)?;
+                self.child(path, &["then"], then)?;
+            }
+            Node::Narrow { of, default } => {
+                self.child(path, &["default"], default)?;
+                self.child(path, &["of"], of)?;
+            }
+            Node::Map { list, func, .. }
+            | Node::GroupBy { list, func }
+            | Node::Filter { list, func }
+            | Node::Find { list, func }
+            | Node::All { list, func }
+            | Node::Any { list, func } => {
+                self.child(path, &["fn", "body"], &func.body)?;
+                self.child(path, &["list"], list)?;
+            }
+            Node::ToMap { list, func, .. } => {
+                self.child(path, &["fn", "key"], &func.key)?;
+                self.child(path, &["fn", "value"], &func.value)?;
+                self.child(path, &["list"], list)?;
+            }
+            Node::MapLit { entries, .. } => {
+                for (index, (key, value)) in entries.iter().enumerate() {
+                    let index = index.to_string();
+                    self.child(path, &["entries", &index, "0"], key)?;
+                    self.child(path, &["entries", &index, "1"], value)?;
+                }
+            }
+            Node::Reduce { list, init, func } => {
+                self.child(path, &["fn", "body"], &func.body)?;
+                self.child(path, &["init"], init)?;
+                self.child(path, &["list"], list)?;
+            }
+            Node::Sort { list, key, .. } => {
+                self.child(path, &["key", "body"], &key.body)?;
+                self.child(path, &["list"], list)?;
+            }
+            Node::Builtin { args, .. } | Node::Effect { args, .. } | Node::Apply { args, .. } => {
+                for (index, arg) in args.iter().enumerate() {
+                    self.child(path, &["args", &index.to_string()], arg)?;
+                }
+            }
+            Node::LetFn { fns, body } => {
+                self.child(path, &["body"], body)?;
+                for (index, function) in fns.iter().enumerate() {
+                    self.child(path, &["fns", &index.to_string(), "body"], &function.body)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use velme_sema::hir::{GoalId, Program};
+    use velme_sema::{SourceFile, analyze};
+
+    fn boolean_program() -> Program {
+        let source = SourceFile::new(
+            "screen.velme",
+            "goal Probe() -> Boolean:\n    plan: \"Return a flag.\"\n",
+        );
+        let (program, _) = analyze(&source);
+        program.expect("checked fixture")
+    }
+
+    fn boolean_enumeration(program: &Program) -> Enumeration<'_> {
+        let id = GoalId(0);
+        let mut locked = crate::wired_goal(program, id, Vec::new()).expect("goal envelope");
+        locked.body = literal(Type::Boolean {}, json!(false));
+        Enumeration {
+            catalogue: CATALOGUE,
+            request: Request {
+                program,
+                goal: id,
+                calls: &[],
+                origin: Origin::Complete,
+            },
+            document: json_value(&locked).expect("fixture JSON"),
+            seen: BTreeSet::from([canonical(&locked).expect("canonical fixture")]),
+            result: Mutations::default(),
+        }
+    }
+
+    #[test]
+    fn ac_ir_42_a_repeated_candidate_keeps_the_first_occurrence() {
+        let program = boolean_program();
+        let mut enumeration = boolean_enumeration(&program);
+
+        // Present the same edit twice to the screener. Each current catalogue row edits a different source form.
+        let replacement = || literal(Type::Boolean {}, json!(true));
+        let first = enumeration.screen("/body", replacement()).expect("first occurrence");
+        assert!(matches!(first, Outcome::Candidate(_)));
+        let second = enumeration.screen("/body", replacement()).expect("repeat");
+        assert_eq!(second, Outcome::Duplicate);
+    }
+
+    #[test]
+    fn ac_ir_42_replaying_a_rejected_edit_is_duplicate() {
+        let program = boolean_program();
+        let mut enumeration = boolean_enumeration(&program);
+
+        let replacement = || literal(Type::Number {}, json!(0));
+        let first = enumeration.screen("/body", replacement()).expect("first occurrence");
+        assert_eq!(first, Outcome::Invalid);
+        let second = enumeration
+            .screen("/body", replacement())
+            .expect("repeat rejected edit");
+        assert_eq!(second, Outcome::Duplicate);
+    }
+
+    #[test]
+    fn ac_ir_42_validator_internal_error_aborts_candidate_screening() {
+        let program = boolean_program();
+        let mut enumeration = boolean_enumeration(&program);
+        // An unknown goal makes the validator fail during screening of a distinct edit.
+        enumeration.request.goal = GoalId(1);
+        let error = enumeration
+            .screen("/body", literal(Type::Boolean {}, json!(true)))
+            .expect_err("validator internal error while screening the candidate");
+        assert_eq!(error.code, Code::InternalError);
+    }
+}

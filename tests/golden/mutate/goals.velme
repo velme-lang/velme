@@ -1,0 +1,14 @@
+goal Arithmetic(n: Number) -> List<Number>:
+    plan: "Return arithmetic results."
+
+goal Predicates(n: Number, flag: Boolean, xs: List<Number>) -> List<Boolean>:
+    plan: "Return predicate results."
+
+goal Sorting(xs: List<Number>) -> List<Number>:
+    plan: "Sort the numbers."
+
+goal Screening(n: Number, flag: Boolean, text: Text) -> Number:
+    plan: "Return a number."
+
+goal Dates() -> Boolean:
+    plan: "Compare two dates."
