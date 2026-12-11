@@ -7,18 +7,18 @@ file          = "double_then_add_one.velme"
 name          = "AddOne"
 signature     = "b3:888c4a6a609473d2d3f073a1fd90f7bc40115c694ea79f0a36dad08a8a919893"
 contract_key  = "b3:ce71ee56607bab85bfaa43f03cde1ab8afbb2fb3c2212633afa0786797596fef"
-artifact      = "b3:95e0b92230a2d4df8da61eb1b9f425d8ffcbbceb1be8a829e6f78938d194d979"
+artifact      = "b3:485e5d0da935c73021448ea93f3e3f29183d82f5c3cd1993218da8b92bd5d2cf"
 
 [[goal]]
 file          = "double_then_add_one.velme"
 name          = "Double"
 signature     = "b3:a332dbb7cb1dc93349879b4110c117ab31464865a035805932fcf7226847d9f3"
 contract_key  = "b3:5aa3c29591590a5d89a0098e29c8ea38b4fda4d7b7cbdcc9d989b9562aa2b5b1"
-artifact      = "b3:f4b07b840202fb760afa8ab2d0d5f2872d539cd05c4d67322b942c98eed2552f"
+artifact      = "b3:f4f014a54ad7c3b68493dcbb62afb73929eea958f6549948a571426856134a3f"
 
 [[goal]]
 file          = "double_then_add_one.velme"
 name          = "Main"
 signature     = "b3:8e5521ed45c05724e315850b21fe5060192047626329f20661bf62fe8aaf2d7a"
 contract_key  = "b3:94020de518ee130772a51b81a6a218214a56c72bb994c889fc9493f45039e051"
-artifact      = "b3:6e804cfdffcc25b6baf319e6c4657305c1e41266be294d9d5506cdaf539a6759"
+artifact      = "b3:cf66117c5e7597fb83cef38b27eda17bbcc900aa2168544eae383e07e301a8e2"

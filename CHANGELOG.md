@@ -6,9 +6,33 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
-- Improve notation guidance for grouping and map forms.
+## [0.4.0-alpha.1] - 2026-12-11
 
-- IR 0.4 and builtins 0.4 add body-only `Map`/`Entry` types, `group_by`, `to_map`, `map_lit`, and map readers with per-overload availability. This compatibility-unit bump invalidates locks: yes; rebuild existing locks. Source remains `velme/0.3`. Node evaluation follows in P6m2.
+Language, IR and builtins move to `0.4`, notation grammar to `5`, with a new synthesis recipe (R-REL-15, D-217). Invalidates locks: yes.
+
+This release brings maps and grouping ([RFC 0003](rfc/0003-maps-and-group.md)), text and CSV ([RFC 0004](rfc/0004-text-and-csv.md)) and dates ([RFC 0005](rfc/0005-dates.md)), and checks that a goal's examples agree with its checks before any provider request.
+
+### Added
+
+- `velme/0.4` header beside `velme/0.3`: a headerless file and `velme/0.3` stay 0.3 and keep their contract keys; `velme/0.4` adds `Date` and reserves `Map` and `Date` as names (D-237). `language/spec/0.4/` mirror published; `0.3/` stays frozen at `v0.3.1-alpha.1`.
+- Maps and grouping: body-only `Map`/`Entry` types; `group_by`, `to_map` and map literals keep first-appearance key order; `get`, `keys`, `values`, `entries`, `length` and `contains` on maps, with insertion-ordered values and canonical key equality (2.5 equals 2.50). Map equality is rejected at build time except against a literal nothing. Both backends, same values, fuel, memory and diagnostics (D-213–D-222).
+- Text and CSV: `trim`, ASCII `lower`/`upper`, `replace`, `starts_with`/`ends_with`, Text `contains`, `join`, `split_csv` (quoted fields, CRLF), lenient `parse_number`, list `at`/`slice`, `round` with places and decimal modes, `to_fixed`, `to_text(Text)` and `+` on Text (D-224–D-235).
+- Dates: the `Date` type (0001-01-01 to 9999-12-31, `YYYY-MM-DD` in JSON and in source literals where a Date is expected), `.year`/`.month`/`.day`, ordering; `date`, `parse_date`/`format_date` with explicit numeric patterns, `add_days`/`add_months`/`add_years` clamping to month end, `days_between`/`months_between`/`years_between`, `weekday` (Monday 0), `end_of_month`, and Date overloads of `minimum`, `maximum`, `sort_by` and `to_text`; `today()` is a `clock` operation on the run's single UTC reading, recorded and replayed, and `given:` stubs answer it (D-236–D-249). Instant, Duration and DateTime are deferred (D-242).
+- Reply notation grammars 3–5: dict literals and comprehensions, `group_by(xs, lambda x: k)`, `m.get`/`.keys()`/`.values()`/`.items()`; text methods, `sep.join`, subscripts and slices, f-strings and `+` on Text; `date(...)`, `timedelta`/`relativedelta` arithmetic, `(b - a).days`, `date.today()`, `strptime`/`strftime` and `.isoformat()`. Each grammar adds targeted retry hints (Python forms with no Velme equivalent name the Velme spelling); a `\r` in a Text literal gets a `\u000D` hint on retry (D-253).
+- Example/check consistency: `velme check` evaluates each leaf goal's checks with `result` set to each example's expected value, and rejects examples with equal inputs and different expected values, as `VL0506` (exit 1); a check that runs out of fuel there is `VL0601` (exit 3). `velme build` runs the same validation for composite goals, resolving call bindings from locked callees, before the first provider request (R-CHK-17, D-250).
+- Rebuild notice: replacing a lock entry whose signature is unchanged lists up to five verification inputs whose answers changed, replaying the old and new artifacts offline under one 500 ms / 1,000,000-fuel allowance per build, on stderr or in `notices[]` (R-CLI-35, D-252).
+- Probe programs using maps, Text/CSV and Dates (`bom_rollup_map`, `customer_totals`, `expenses_text`, `gradebook_text`, `renewals_text`, `renewals_date`, `invoice_due`) with committed locks, run by the test suite without provider calls.
+
+### Changed
+
+- IR `0.4` schema (`ir-0.4.json` replaces `ir-0.3.json`), builtins `0.4`, notation grammar `5`, new synthesis recipe. Existing `0.3` locks are stale: the stale-lock diagnostic names the IR and builtins change. Rebuild with `velme build <file>` or `velme run --build <file>`; sources need no change.
+- In-repo fixtures and examples re-blessed under 0.4 without provider calls.
+- `split` and `split_csv` stop counting at `max_list_size` + 1, and `VL0606` says "more than N items" (D-233).
+- Synthesis prompt: map, Text and Date lines; Date guidance sits after the prompt cache breakpoint, so a goal that uses no Date pays nothing for it.
+
+### Security
+
+- Dependency update: serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
 
 ## [0.3.1-alpha.1] - 2026-12-06
 

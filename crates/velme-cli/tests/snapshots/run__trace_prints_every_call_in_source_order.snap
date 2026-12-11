@@ -3,16 +3,16 @@ source: crates/velme-cli/tests/run.rs
 expression: first.stdout
 ---
 BuildPlayerSummary  composite  ✓  fuel 22, memory 80 bytes
-  artifact b3:1d416852802b05c5b882f0a8b9bd5c661de6ae69b08cf95621ce40c36293e8f2
+  artifact b3:248f756fde2f740b58328a31e04550dc111487f78a8d95fc6a04b4263abe49fc
   input player = {"name":"Lina","jump_height":3,"score":820}
   wave 1: score = CalculateScore({"name":"Lina","jump_height":3,"score":820})  ✓  820
     CalculateScore  leaf  ✓  fuel 6, memory 0 bytes
-      artifact b3:b62eb9072ff32394a91c1fceb53a9f4ebcd5771ca09c8e9bc0709f2333c4c7c3
+      artifact b3:f81768306d7197a510e571b829c6c9a889b3a07939d7c87e7566bdf39dd57e86
       input player = {"name":"Lina","jump_height":3,"score":820}
       check `result == player.score`  ✓
   wave 1: badge = FindBadge({"name":"Lina","jump_height":3,"score":820})  ✓  "Silver"
     FindBadge  leaf  ✓  fuel 20, memory 0 bytes
-      artifact b3:644326ae1a61046c9c39f018163a5fe7f71b9be6851ccc5edfc608f80674f3e1
+      artifact b3:cf2ba4420d4512d99a64b6283492eafad1a8fb721a9927d057233b1ea4f7b992
       input player = {"name":"Lina","jump_height":3,"score":820}
       check `result == "Gold" or result == "Silver" or result == "Bronze"`  ✓
   check `result.name == player.name`  ✓

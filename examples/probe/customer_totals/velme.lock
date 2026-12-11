@@ -7,25 +7,25 @@ file          = "customer_totals.velme"
 name          = "CustomerTotals"
 signature     = "b3:0aa23741eab7dbb7d7ac6e3ecabab1bcb2ba5c33412071f899e78e535834a830"
 contract_key  = "b3:1f017442809eac51f394603fbe5cc3184342f865e9d476a47a4a66bad256c4af"
-artifact      = "b3:6a8e291f7dba29e2fcdcfb858576419a85fff3a0719eb73b2bd8bf780b9fe352"
+artifact      = "b3:83ad3c7352a5446eb18d67271950d4f2e8e33d3c7dc3236315a0e0eae3627051"
 
 [[goal]]
 file          = "customer_totals.velme"
 name          = "ReadOrders"
 signature     = "b3:da156292a63903f3bff340aea663a590c3d03362382595cbdcb8931400468cf5"
 contract_key  = "b3:58a29e83cd5a4b5663935341d40695be43fd46420b6e9ac949f77b223c907abb"
-artifact      = "b3:e5db62abcd046125598b9f29c33c4fcfd364f8c03ede0909824ab0a96ea44466"
+artifact      = "b3:d3e1d1b8da507793db5ade45a818f94d270473b9e8befdd49371c952713e6686"
 
 [[goal]]
 file          = "customer_totals.velme"
 name          = "RenderTotals"
 signature     = "b3:00e0c1294beff8d7befdaced3941c8f914e46489b4bad5d4bac2f1abf6f2cb67"
 contract_key  = "b3:03ec79c26f5c0a01f89a45f8a42db917db14827b987002b0c3f94116efe6dbd2"
-artifact      = "b3:06c25a3b3c19e6884167bfa22874ef2afb6b18b12ca9b61affd681366a88075b"
+artifact      = "b3:02e0ace1eec78f9f1b09b5f0649f3092aeaab6198562c97e6572b17a200b31f2"
 
 [[goal]]
 file          = "customer_totals.velme"
 name          = "TotalOrders"
 signature     = "b3:ed1ac9f0d08ea2b3cf819b3e1c38f8e3b32946254f55db95771d760e1b318005"
 contract_key  = "b3:0057740eb525625ae8025e249b870d82741c5ca73d87bd030f9f9d9d4a14f842"
-artifact      = "b3:06b17461890b422420e08bde1320f7d44fdec0a0e18785ee5ad1e285edb89904"
+artifact      = "b3:264866a9c23753368fd1833ca118c8df559e21d6b377883ce134e9010c99e3c2"
