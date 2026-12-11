@@ -17,7 +17,6 @@ use std::sync::Arc;
 use crate::backend::Backend;
 use crate::build::invoke_registry;
 use crate::clock::Watchdog;
-use crate::locked::LockedGoal;
 use crate::registry::Registry;
 use crate::sched::{CheckRun, Options};
 
@@ -80,7 +79,7 @@ pub(crate) fn run_body(
     program: &Program,
     goal: GoalId,
     source: &str,
-    locked: &LockedGoal,
+    ir: &ValidIr,
     inputs: Vec<Value>,
     bindings: Vec<Value>,
     progress: Progress,
@@ -98,7 +97,7 @@ pub(crate) fn run_body(
         Err(diagnostic) => return Body::failed(diagnostic, progress.spent),
     };
     let interrupt = progress.interrupt.clone();
-    let invoked = invoke(program, goal, locked, inputs, bindings, progress)
+    let invoked = invoke(program, goal, ir, inputs, bindings, progress)
         .and_then(|invocation| member(program, goal, &membership, invocation, interrupt));
     let Some(checks) = checks else {
         return match invoked {
@@ -209,11 +208,7 @@ pub fn test_goal(
                 continue;
             }
         };
-        failures.extend(checks.judge_example(example, &invocation));
-        match checks.run(&invocation) {
-            Ok(checked) => failures.extend(checked.failures()),
-            Err(diag) => failures.push(diag),
-        }
+        failures.extend(example_failures(&checks, example, &invocation).0);
     }
     if !failures.is_empty() {
         return Err(failures);
@@ -221,7 +216,25 @@ pub fn test_goal(
     let contract = contract_key(program, goal).map_err(|_| internal())?;
     checks.watch(None);
     let inputs = goal_inputs(program, goal, source, contract).map_err(|d| vec![d])?;
-    match verify(program, goal, source, &inputs, &locked.ir, &runner) {
+    test_verdict(target, verify(program, goal, source, &inputs, &locked.ir, &runner))
+}
+
+pub(crate) fn example_failures(
+    checks: &GoalChecks<'_>,
+    example: &velme_check::ExampleCase,
+    invocation: &Invocation,
+) -> (Vec<Diagnostic>, u64) {
+    let mut failures: Vec<_> = checks.judge_example(example, invocation).into_iter().collect();
+    let (checked, spent) = checks.run_measured(invocation);
+    match checked {
+        Ok(checked) => failures.extend(checked.failures()),
+        Err(stop) => failures.push(stop.diagnostic),
+    }
+    (failures, spent.fuel.saturating_sub(invocation.fuel))
+}
+
+pub(crate) fn test_verdict(target: &Goal, verdict: Verdict) -> Result<Tested, Vec<Diagnostic>> {
+    match verdict {
         Verdict::Accepted(verified) => Ok(Tested {
             examples: usize::try_from(verified.examples).unwrap_or(usize::MAX),
             generated_inputs: usize::try_from(verified.generated_inputs).unwrap_or(usize::MAX),
@@ -327,7 +340,7 @@ fn member(
 fn invoke(
     program: &Program,
     goal: GoalId,
-    locked: &LockedGoal,
+    ir: &ValidIr,
     inputs: Vec<Value>,
     bindings: Vec<Value>,
     progress: Progress,
@@ -343,7 +356,7 @@ fn invoke(
         crate::backend::eval_leaf_after_effects(
             &progress.backend,
             target,
-            &locked.ir,
+            ir,
             inputs.clone(),
             limits,
             progress.spent,
@@ -355,7 +368,7 @@ fn invoke(
             .after(progress.spent)
             .watched(progress.interrupt);
         let (value, spent) = velme_interp::run_measured_with_effects(
-            &locked.ir,
+            ir,
             inputs.clone(),
             bindings.clone(),
             budget,

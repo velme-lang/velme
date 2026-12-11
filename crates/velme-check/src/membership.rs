@@ -6,7 +6,7 @@
 
 use velme_builtins::{Value, equals};
 use velme_diagnostics::{Code, Diagnostic};
-use velme_interp::{Budget, Error, Evaluator, Failure, Limits, Spent};
+use velme_interp::{Budget, Error, Evaluator, Failure, Interrupt, Limits, Spent};
 use velme_sema::hir::{DomainId, DomainRule, DomainType, Goal, Literal, Program, RecordType, Type};
 
 use crate::lower::{Lowered, VALUE_LOCAL, lower_condition};
@@ -114,7 +114,11 @@ enum Step<'v> {
 /// spent recorded.
 enum Meter<'e, 's> {
     Invocation(&'e mut Evaluator<'s>),
-    Fresh { fuel: u64, spent: u64 },
+    Fresh {
+        fuel: u64,
+        spent: u64,
+        interrupt: Option<Interrupt>,
+    },
 }
 
 impl<'s> Meter<'_, 's> {
@@ -129,11 +133,14 @@ impl<'s> Meter<'_, 's> {
         let expr = condition.node.trusted();
         match self {
             Meter::Invocation(evaluator) => evaluator.eval_bound(VALUE_LOCAL, value.clone(), expr),
-            Meter::Fresh { fuel, spent } => {
-                let mut evaluator = Evaluator::new(Limits {
-                    fuel: *fuel,
-                    ..Limits::SYSTEM
-                });
+            Meter::Fresh { fuel, spent, interrupt } => {
+                let mut evaluator = Evaluator::from_budget(
+                    Budget::new(Limits {
+                        fuel: *fuel,
+                        ..Limits::SYSTEM
+                    })
+                    .watched(interrupt.clone()),
+                );
                 let result = evaluator.eval_bound(VALUE_LOCAL, value.clone(), expr);
                 *spent = spent.saturating_add(evaluator.spent().fuel);
                 result
@@ -236,9 +243,21 @@ impl Membership {
     /// [`Membership::member`] on a fresh system budget whose fuel is at most `fuel`, and the fuel it spent: what
     /// `velme-synth` totals across one domain's probe or one goal's generation (`compiler/22` R-SYNTH-67, D-167).
     pub fn member_within(&self, id: DomainId, value: &Value, fuel: u64) -> (Result<(), Refused>, u64) {
+        self.member_within_watched(id, value, fuel, None)
+    }
+
+    /// A fresh domain check with an optional watchdog for predicate evaluation.
+    pub fn member_within_watched(
+        &self,
+        id: DomainId,
+        value: &Value,
+        fuel: u64,
+        interrupt: Option<Interrupt>,
+    ) -> (Result<(), Refused>, u64) {
         let mut meter = Meter::Fresh {
             fuel: fuel.min(Limits::SYSTEM.fuel),
             spent: 0,
+            interrupt,
         };
         let result = self.test(id, value, &mut meter);
         let Meter::Fresh { spent, .. } = meter else {

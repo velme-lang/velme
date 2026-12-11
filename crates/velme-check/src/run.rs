@@ -172,6 +172,7 @@ impl<'p> GoalChecks<'p> {
     }
 
     /// Validates examples against the checks, using call values supplied in `Goal::names` order (R-CHK-17).
+    /// Watched preflight also stops on a watchdog or an internal evaluator failure (R-SYNTH-86).
     pub fn example_contradictions(
         &self,
         mut call_values: impl FnMut(&ExampleCase) -> Vec<Option<Value>>,
@@ -218,9 +219,18 @@ impl<'p> GoalChecks<'p> {
                     CheckOutcome::Error(failure) if failure.error == Error::UnboundLocal => {
                         evaluator = evaluator.with_spent(start);
                     }
+                    CheckOutcome::Error(failure)
+                        if self.interrupt.is_some()
+                            && matches!(failure.code(), Code::InternalError | Code::Timeout) =>
+                    {
+                        return vec![failure.diagnostic(&self.goal.name, check.span)];
+                    }
                     CheckOutcome::Error(failure) if matches!(failure.error, Error::OutOfFuel { .. }) => {
                         diagnostics.push(failure.diagnostic(&self.goal.name, check.span));
                         break;
+                    }
+                    CheckOutcome::Invalid if self.interrupt.is_some() => {
+                        return vec![Diagnostic::internal_error()];
                     }
                     CheckOutcome::Passed | CheckOutcome::Error(_) | CheckOutcome::Invalid => (),
                 }

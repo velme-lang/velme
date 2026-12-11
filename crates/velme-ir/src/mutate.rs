@@ -99,13 +99,25 @@ pub enum Outcome {
 /// Validates the baseline and every distinct candidate as complete IR, using the request's goal, call section,
 /// and program's source language version. A bad baseline or validator internal error aborts enumeration.
 pub fn enumerate(locked: &Goal, request: &Request<'_>) -> Result<Mutations, Diagnostic> {
+    enumerate_watched(locked, request, &|| Ok(()))
+}
+
+/// Enumerates mutations while polling `poll` during traversal and around candidate validations. A diagnostic from
+/// `poll` aborts enumeration without a partial catalogue.
+pub fn enumerate_watched(
+    locked: &Goal,
+    request: &Request<'_>,
+    poll: &dyn Fn() -> Result<(), Diagnostic>,
+) -> Result<Mutations, Diagnostic> {
+    poll()?;
     let request = Request {
         origin: Origin::Complete,
         ..*request
     };
     let canonical = canonical(locked)?;
-    let baseline = validate(&canonical, &request)
-        .map_err(|diags| diags.into_iter().next().unwrap_or_else(Diagnostic::internal_error))?;
+    let baseline = validate(&canonical, &request);
+    poll()?;
+    let baseline = baseline.map_err(|diags| diags.into_iter().next().unwrap_or_else(Diagnostic::internal_error))?;
     if request
         .program
         .goals
@@ -122,6 +134,7 @@ pub fn enumerate(locked: &Goal, request: &Request<'_>) -> Result<Mutations, Diag
         document: json_value(baseline.goal())?,
         seen: BTreeSet::from([canonical]),
         result: Mutations::default(),
+        poll,
     };
     enumeration.walk(&baseline.goal().body, &mut vec!["body".to_owned()])?;
     Ok(enumeration.result)
@@ -222,6 +235,7 @@ struct Enumeration<'a> {
     document: Value,
     seen: BTreeSet<String>,
     result: Mutations,
+    poll: &'a dyn Fn() -> Result<(), Diagnostic>,
 }
 
 impl Enumeration<'_> {
@@ -257,7 +271,10 @@ impl Enumeration<'_> {
         if self.seen.contains(&candidate) {
             return Ok(Outcome::Duplicate);
         }
-        let outcome = match validate(&candidate, &self.request) {
+        (self.poll)()?;
+        let validated = validate(&candidate, &self.request);
+        (self.poll)()?;
+        let outcome = match validated {
             Ok(valid) => Outcome::Candidate(Box::new(valid)),
             Err(diags) => {
                 if let Some(internal) = diags.into_iter().find(|diag| diag.code == Code::InternalError) {
@@ -279,6 +296,7 @@ impl Enumeration<'_> {
     }
 
     fn walk(&mut self, node: &Node, path: &mut Vec<String>) -> Result<(), Diagnostic> {
+        (self.poll)()?;
         for operator in self.catalogue {
             operator.visit(node, path, self)?;
         }
@@ -393,6 +411,28 @@ mod tests {
             document: json_value(&locked).expect("fixture JSON"),
             seen: BTreeSet::from([canonical(&locked).expect("canonical fixture")]),
             result: Mutations::default(),
+            poll: &|| Ok(()),
+        }
+    }
+
+    #[test]
+    fn catalogue_watchdog_aborts_traversal_and_candidate_screening() {
+        let program = boolean_program();
+        let enumeration = boolean_enumeration(&program);
+        let locked = serde_json::from_value(enumeration.document.clone()).expect("locked goal");
+        // A one-node body polls before traversal, before validation and after validation, in that order.
+        for expired in [3, 4, 5] {
+            let calls = std::cell::Cell::new(0);
+            let outcome = enumerate_watched(&locked, &enumeration.request, &|| {
+                calls.set(calls.get() + 1);
+                if calls.get() == expired {
+                    Err(Diagnostic::new(Code::Timeout, Default::default(), "watchdog expired"))
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(outcome.expect_err("expired catalogue").code, Code::Timeout);
+            assert_eq!(calls.get(), expired);
         }
     }
 

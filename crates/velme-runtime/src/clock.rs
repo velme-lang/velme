@@ -52,6 +52,7 @@ pub(crate) struct Watchdog {
     max_wall_clock: Duration,
     expired: AtomicBool,
     paused: Mutex<Paused>,
+    command: Option<Arc<Self>>,
 }
 
 /// The time effects have kept the watchdog's clock stopped.
@@ -83,13 +84,25 @@ impl Drop for Waiting<'_> {
 impl Watchdog {
     /// A watchdog for a run that starts now by the clock of `options`.
     pub(crate) fn start(options: &Options) -> Watchdog {
+        Self::with_limit(options, options.max_wall_clock)
+    }
+
+    pub(crate) fn with_limit(options: &Options, max_wall_clock: Duration) -> Self {
         Watchdog {
             started: options.clock.now(),
             clock: Arc::clone(&options.clock),
-            max_wall_clock: options.max_wall_clock,
+            max_wall_clock,
             expired: AtomicBool::new(false),
             paused: Mutex::new(Paused::default()),
+            command: None,
         }
+    }
+
+    /// One replay's allowance, also interrupted by the command's continuous watchdog.
+    pub(crate) fn within(options: &Options, command: &Arc<Self>) -> Arc<Self> {
+        let mut case = Self::start(options);
+        case.command = Some(Arc::clone(command));
+        Arc::new(case)
     }
 
     /// Stops the clock while the returned guard lives: an effect operation is waiting (R-RUN-32).
@@ -122,7 +135,7 @@ impl Watchdog {
         if self.expired.load(Ordering::SeqCst) {
             return true;
         }
-        if self.elapsed() > self.max_wall_clock {
+        if self.command.as_ref().is_some_and(|command| command.timed_out()) || self.elapsed() > self.max_wall_clock {
             self.expired.store(true, Ordering::SeqCst);
             return true;
         }

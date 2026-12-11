@@ -7,13 +7,14 @@ use std::sync::{Arc, Mutex};
 
 use velme_builtins::Value;
 use velme_builtins::effect::EffectStub;
+use velme_builtins::execution::{Error, Failure, Interrupt, Limits};
 use velme_check::{GoalChecks, Invocation};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::{Fingerprint, ValidIr, display_value};
 use velme_sema::hir::{GoalId, Program};
 
 use crate::attempt::{Cause, LogCause, Rejection};
-use crate::generate::{TestInput, TestInputs, test_inputs};
+use crate::generate::{TestInput, TestInputs, test_inputs_watched};
 use crate::request::AttemptDiagnostic;
 
 const GENERATED: &str = "generated";
@@ -157,16 +158,35 @@ pub fn goal_inputs(
     source: &str,
     contract_key: Fingerprint,
 ) -> Result<TestInputs, Diagnostic> {
+    goal_inputs_watched(program, goal, source, contract_key, None)
+}
+
+/// Generates the canonical suite while observing the command's watchdog.
+pub fn goal_inputs_watched(
+    program: &Program,
+    goal: GoalId,
+    source: &str,
+    contract_key: Fingerprint,
+    interrupt: Option<Interrupt>,
+) -> Result<TestInputs, Diagnostic> {
     let checks = GoalChecks::new(program, goal, source)?;
     let examples: Vec<Vec<Value>> = checks.examples().iter().map(|e| e.args.clone()).collect();
-    let mut generated =
-        test_inputs(program, goal, source, contract_key, &examples).map_err(|d| match program.goals.get(goal.0) {
-            Some(target) if d.code != Code::InternalError => d.with_note(format!(
-                "this happened while generating the inputs to check `{}` on",
-                target.name
-            )),
-            _ => d,
-        })?;
+    let mut generated = test_inputs_watched(
+        program,
+        goal,
+        source,
+        contract_key,
+        &examples,
+        Limits::SYSTEM.fuel,
+        interrupt,
+    )
+    .map_err(|d| match program.goals.get(goal.0) {
+        Some(target) if d.code != Code::InternalError => d.with_note(format!(
+            "this happened while generating the inputs to check `{}` on",
+            target.name
+        )),
+        _ => d,
+    })?;
     for (input, example) in generated.inputs.iter_mut().zip(checks.examples()) {
         input.json = crate::given::identity(&input.json, &example.stubs)?;
     }
@@ -183,19 +203,54 @@ pub fn verify(
     candidate: &ValidIr,
     runner: &dyn ChildRunner,
 ) -> Verdict {
-    let Ok(checks) = GoalChecks::new(program, goal, source) else {
+    verify_from(
+        program,
+        goal,
+        source,
+        generated,
+        0,
+        |_, inputs, effects| {
+            (
+                runner
+                    .run(candidate, inputs, effects)
+                    .map(|invocation| (invocation, ())),
+                None,
+            )
+        },
+        None,
+    )
+}
+
+type ChargeChecks<M> = fn(M, u64) -> Result<(), Diagnostic>;
+
+/// Replays the canonical suite from `first_case`, retaining the original case indices and effect sources. The
+/// runner can pass its per-case interrupt on to the checks, so the body and checks share a wall-clock allowance.
+/// Metered replay charges check fuel and resolves check failures before an example mismatch (D-258).
+pub fn verify_from<M>(
+    program: &Program,
+    goal: GoalId,
+    source: &str,
+    generated: &TestInputs,
+    first_case: usize,
+    mut run: impl FnMut(
+        usize,
+        Vec<Value>,
+        &VerificationEffects,
+    ) -> (Result<(Invocation, M), Vec<Diagnostic>>, Option<Interrupt>),
+    charge_checks: Option<ChargeChecks<M>>,
+) -> Verdict {
+    let Ok(mut checks) = GoalChecks::new(program, goal, source) else {
         return Verdict::Internal(Diagnostic::internal_error());
     };
     let Some(target) = program.goals.get(goal.0) else {
         return Verdict::Internal(Diagnostic::internal_error());
     };
     let names: Vec<&str> = target.params.iter().map(|p| p.name.as_str()).collect();
-    let mut identities = Vec::new();
     let Ok(key) = velme_ir::contract_key(program, goal) else {
         return Verdict::Internal(Diagnostic::internal_error());
     };
     let mut max_fuel = 0;
-    for (i, input) in generated.inputs.iter().enumerate() {
+    for (i, input) in generated.inputs.iter().enumerate().skip(first_case) {
         let effects = if let Some(example) = checks.examples().get(i) {
             VerificationEffects::Given(example.stubs.clone())
         } else {
@@ -205,7 +260,6 @@ pub fn verify(
                 results: Arc::default(),
             }
         };
-        identities.push(input.json.clone());
         // Artifact identities include whole stubs; feedback carries them only through the bounded renderer.
         let plain;
         let input = if matches!(&effects, VerificationEffects::Given(stubs) if !stubs.is_empty()) {
@@ -224,23 +278,55 @@ pub fn verify(
         } else {
             input
         };
-        let invocation = match runner.run(candidate, input.args.clone(), &effects) {
+        let (invocation, interrupt) = run(i, input.args.clone(), &effects);
+        if interrupt.is_some()
+            && let Err(found) = &invocation
+            && let Some(diagnostic) = found.iter().find(|d| d.code == Code::InternalError)
+        {
+            return Verdict::Internal(diagnostic.clone());
+        }
+        let timed_out = || interrupt.as_ref().is_some_and(Interrupt::stopped);
+        let timeout = || Verdict::Watchdog(Failure::from(Error::Interrupted).diagnostic(&target.name, target.span));
+        if timed_out() {
+            return timeout();
+        }
+        let (invocation, meter) = match invocation {
             Ok(invocation) => invocation,
             Err(found) => return effects.annotate(stopped(found, input, &names)),
         };
-        if let Some(example) = checks.examples().get(i)
-            && let Some(diagnostic) = checks.judge_example(example, &invocation)
-        {
-            return effects.annotate(Verdict::Rejected(wrap(
+        let mismatch = checks.examples().get(i).and_then(|example| {
+            let diagnostic = checks.judge_example(example, &invocation)?;
+            Some(Verdict::Rejected(wrap(
                 Code::ExampleFailed,
                 example.given.clone(),
                 LogCause::Example(i + 1),
                 &diagnostic,
                 input,
                 &names,
-            )));
+            )))
+        });
+        if timed_out() {
+            return timeout();
         }
+        if charge_checks.is_none()
+            && let Some(mismatch) = mismatch
+        {
+            return effects.annotate(mismatch);
+        }
+        checks.watch(interrupt.clone());
         let (checked, spent) = checks.run_measured(&invocation);
+        let limit = charge_checks.and_then(|charge| charge(meter, spent.fuel.saturating_sub(invocation.fuel)).err());
+        if let Err(stop) = &checked
+            && matches!(stop.diagnostic.code, Code::Timeout | Code::InternalError)
+        {
+            return effects.annotate(stopped(vec![stop.diagnostic.clone()], input, &names));
+        }
+        if timed_out() {
+            return timeout();
+        }
+        if let Some(limit) = limit {
+            return effects.annotate(stopped(vec![limit], input, &names));
+        }
         max_fuel = max_fuel.max(spent.fuel);
         match checked {
             Ok(checked) => {
@@ -265,7 +351,11 @@ pub fn verify(
             }
             Err(stop) => return effects.annotate(stopped(vec![stop.diagnostic], input, &names)),
         }
+        if let Some(mismatch) = mismatch {
+            return effects.annotate(mismatch);
+        }
     }
+    let identities: Vec<_> = generated.inputs.iter().map(|input| &input.json).collect();
     let Ok(input_set) = Fingerprint::of(&identities) else {
         return Verdict::Internal(Diagnostic::internal_error());
     };
