@@ -17,6 +17,7 @@ use std::sync::Arc;
 use crate::backend::Backend;
 use crate::build::invoke_registry;
 use crate::clock::Watchdog;
+use crate::mutation::BranchObserver;
 use crate::registry::Registry;
 use crate::sched::{CheckRun, Options};
 
@@ -37,6 +38,7 @@ pub(crate) struct Progress {
     pub(crate) interrupt: Option<Interrupt>,
     pub(crate) backend: Backend,
     pub(crate) membership: Option<Arc<Membership>>,
+    pub(crate) observer: Option<Arc<BranchObserver>>,
     pub(crate) effects: Option<Arc<dyn velme_builtins::effect::EffectHandler>>,
     pub(crate) path: Vec<velme_builtins::effect::InvocationStep>,
 }
@@ -351,7 +353,7 @@ fn invoke(
         .ok_or_else(|| Box::new((Diagnostic::internal_error(), progress.spent)))?;
     // A leaf's body is the backend's, after its input walk; a body with calls, after its arguments, is the
     // interpreter's (R-SBX-17, `runtime/30` R-RUN-27).
-    let (value, spent) = if target.kind == GoalKind::Leaf && bindings.is_empty() {
+    let (value, spent) = if target.kind == GoalKind::Leaf && bindings.is_empty() && progress.observer.is_none() {
         let limits = limits(target);
         crate::backend::eval_leaf_after_effects(
             &progress.backend,
@@ -367,14 +369,27 @@ fn invoke(
         let budget = Budget::new(limits(target))
             .after(progress.spent)
             .watched(progress.interrupt);
-        let (value, spent) = velme_interp::run_measured_with_effects(
-            ir,
-            inputs.clone(),
-            bindings.clone(),
-            budget,
-            progress.effects.as_deref(),
-            &progress.path,
-        );
+        let handler = progress.effects.as_deref();
+        let (value, spent) = if let Some(observer) = progress.observer {
+            velme_interp::run_measured_probed_with_effects(
+                ir,
+                inputs.clone(),
+                bindings.clone(),
+                budget,
+                handler,
+                &progress.path,
+                &mut *observer.probe(),
+            )
+        } else {
+            velme_interp::run_measured_with_effects(
+                ir,
+                inputs.clone(),
+                bindings.clone(),
+                budget,
+                handler,
+                &progress.path,
+            )
+        };
         (
             value.map_err(|failure| failure.diagnostic(&target.name, target.span)),
             spent,

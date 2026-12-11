@@ -255,6 +255,43 @@ bug (`VL0607`), not user JSON `VL0902` or an ordinary non-member counterexample,
 their codes. The runtime calls this walk only at the requested JSON or verification/example entry, not again for
 statically typed inter-goal arguments; every producer's output is checked as above.
 
+**R-RUN-40** Locked branch coverage (D-257 (3)). The reference interpreter observes the selected goal's original
+locked leaf body or composite tail, including nested expression bodies, lambdas and local functions. Wired goals
+have no sites. Compiler-owned call gates, call arguments, checks, child bodies and builtin internals are outside
+the report. Each site's `path` is a JSON Pointer into the IR of the original locked artifact identified by the sibling
+`artifact_hash`. It may be `/body` itself or a pointer below it. The hash and path together identify the site.
+Use R-IR-39's path spelling and typed preorder. The `kind` values and outcome strings are closed under D-259
+and D-111. Report the outcomes as strings in the order shown, including `"true"` and `"false"`:
+
+| Site kind | Outcomes |
+|---|---|
+| `if` | `then`, `else` |
+| `and`, `or` | `rhs`, `skipped` |
+| `unwrap_or` | `present`, `default` |
+| `filter`, `find`, `all`, `any` | `true`, `false` (predicate result) |
+
+For `if`, `and`, `or` and `unwrap_or`, record no hit if the condition, left operand or optional operand fails.
+Once that expression resolves, record the choice before evaluating the selected arm, right operand or default.
+For a collection predicate, record `true` or `false` only after that item's predicate returns a Boolean. A failing
+visit, an empty collection and an unvisited item record nothing. Calls and recursion into a local function hit
+the same lexical site for each decision in that function. Observation costs no Velme fuel and preserves values,
+traces and failure behaviour.
+
+Combine hits across visits and cases in the baseline suite (R-SYNTH-86): all examples, then the generated inputs
+actually obtained from up to `max(0, 64 − E)` slots for `E` examples. Publish the union only in a completed
+analysis after every selected goal has passed its baseline. A failed baseline or abort suppresses the whole
+report even if some hits were recorded. A completed zero-case baseline still lists its static sites, each with
+empty outcomes. Coverage lists every eligible site within IR limits. The R-IR-39 cap of 64 attempts applies
+to mutants only. The denominator counts both outcomes of every site, including unreachable sites.
+
+The report has `branch_coverage { covered, total, sites: [{path, kind, covered}] }`. The top-level counts are
+outcomes and each site's `covered` lists its selected outcomes. The report excludes visit counts, input values,
+payloads and timings. Its bytes are independent of `--jobs`. See R-SBX-17–18 for backend scope.
+
+For `velme/0.3` and `velme/0.4`, site eligibility, decision semantics, outcome vocabulary and order, and
+resolvable `/body` pointers in typed preorder are frozen for equivalent bodies (D-259). Artifact hashes
+follow the original artifact's codec. P2 reuses these identities and decision observations.
+
 ### 4.1 Effects at run time (v0.3)
 
 A goal's effects, their operations and results are `language/12` R-GOAL-24–26 and `language/14`'s catalog; grants,
@@ -632,3 +669,5 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-53 | Each Text/CSV builtin charges its full formula in R-RUN-04's Text/CSV order: a budget one short of the entry terms is `VL0601` before any work; a List result past `max_list_size` is `VL0606` before output fuel (a Text result has no size check); one short of the output terms is `VL0601` before memory; a memory budget one short is `VL0604` (R-RUN-04, D-88). |
 | AC-RUN-54 | `VL0602` from `replace`, `at`, `slice`, `round` and `to_fixed` wins over the size, output-fuel and memory failures of the same call; entry fuel still comes first (R-RUN-04). |
 | AC-RUN-55 | Under `velme/0.4`, `today()` and `now_ms()` in one run agree (the date of the reading); `today()` counts one ordinal step, so a later `read_text` in the same invocation records ordinal 1; a recording of a run calling `today()` holds `now_ms` and no `today` event, and its replay returns the same date; `format_date` one fuel short of its output terms is `VL0601` before memory is charged (R-RUN-04, R-RUN-05, D-240). |
+| AC-RUN-56 | The locked report covers both `if` arms, observes the lazy default of `unwrap_or` and the short-circuit of `and` and `or`, and leaves empty collections' predicates uncovered. It records no hit for a failed decision operand or a failing predicate visit and records a resolved choice before its selected expression runs. It includes sites inside lambdas and local functions in typed preorder, combines repeated visits to the same lexical site, and counts unreachable sites in the denominator. It preserves site paths, kinds and order across equivalent bodies in the 0.3 and 0.4 codecs, reports zero sites explicitly, and lists all sites past 64 (R-RUN-40, D-259). |
+| AC-RUN-57 | A corpus of bodies gives the same values, fuel and memory spent, and traces with and without branch observation. For deterministic failures, the first failure and its diagnostic code, trace, fuel and memory are identical. Its deterministically terminating leaf bodies give the same values on the interpreter and on WASM (R-RUN-40). |

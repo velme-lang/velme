@@ -25,6 +25,7 @@ use crate::clock::{Clock, RebuildBudget, SystemClock, Watchdog};
 use crate::effects::EffectLimits;
 use crate::events::EffectEvent;
 use crate::leaf::{Body, Progress, limits, run_body};
+use crate::mutation::BranchObserver;
 use crate::plan::{Unit, lines, steps, waves};
 use crate::registry::Registry;
 use crate::scope::{Capability, CommitError, Grants, fold, out_of_scope};
@@ -748,6 +749,7 @@ pub fn run_goal_unchecked(
 /// The root and watchdog of one locked mutation replay. A candidate has no artifact identity.
 pub(crate) struct VerificationCase {
     pub(crate) candidate: Option<Arc<ValidIr>>,
+    pub(crate) observer: Option<Arc<BranchObserver>>,
     pub(crate) watchdog: Arc<Watchdog>,
 }
 
@@ -1260,8 +1262,17 @@ impl Shared {
             .as_deref()
     }
 
+    fn observer(&self, goal: GoalId) -> Option<&Arc<BranchObserver>> {
+        self.verification
+            .as_ref()
+            .filter(|_| self.unchecked == Some(goal))?
+            .observer
+            .as_ref()
+    }
+
     fn ir(&self, goal: GoalId) -> Option<&ValidIr> {
         self.candidate(goal)
+            .or_else(|| self.observer(goal).map(|observer| observer.ir()))
             .or_else(|| self.registry.get(goal).map(|locked| &locked.ir))
     }
 
@@ -1727,6 +1738,7 @@ async fn invoke(
             interrupt: Some(watchdog(&shared)),
             backend: shared.backend.clone(),
             membership: Some(Arc::clone(&shared.membership)),
+            observer: shared.observer(goal).cloned(),
             effects: Some(Arc::new(Metered {
                 shared: Arc::clone(&shared),
                 sink: Arc::clone(&sink),
