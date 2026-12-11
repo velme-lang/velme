@@ -4,6 +4,7 @@
 mod approval;
 mod args;
 mod config;
+mod mutants;
 mod project;
 mod record;
 mod synth;
@@ -72,6 +73,7 @@ const USAGE: &str = "usage: velme check FILE [--json]\n       \
                      velme build FILE [--provider NAME] [--model ID] [--external-url URL] [--ollama-url URL] [--locked] [--offline] [-v] [--json]\n       \
                      velme run FILE --goal G [--input FILE.json|-] [--arg NAME=JSON]... [--jobs N] [--build] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
                      velme test FILE [--goal G] [--jobs N] [--build] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
+                     velme test FILE --mutants [--backend interp] [--goal G] [--jobs N] [--locked] [--offline] [--json]\n       \
                      velme explain FILE --goal G [--json]\n       \
                      velme artifact FILE --goal G [--json]\n       \
                      velme trace FILE --goal G [--input FILE.json|-] [--arg NAME=JSON]... [--jobs N] [--build] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
@@ -307,6 +309,8 @@ struct GoalResult {
     trace: Option<(GoalRun, String)>,
     /// The artifact `velme artifact` shows, as the `artifact` of `--json` (R-CLI-22, D-111).
     artifact: Option<LockedGoal>,
+    /// The completed mutation and branch analysis (R-CLI-36).
+    mutation_report: Option<velme_runtime::MutationReport>,
     /// The goals it called, in source order (R-CLI-27).
     calls: Vec<CallJson>,
     stopped_by: Option<String>,
@@ -327,6 +331,7 @@ impl GoalResult {
             result,
             trace: None,
             artifact: None,
+            mutation_report: None,
             calls: Vec::new(),
             stopped_by: None,
             saved: Vec::new(),
@@ -971,6 +976,10 @@ fn test(cli: &Cli) -> u8 {
         Ok(None) => (0..program.goals.len()).map(GoalId).collect(),
         Err(diag) => return finish(&analyzed, &Outcome::with(vec![diag]), cli),
     };
+    if cli.mutants {
+        let outcome = mutants::test(cli, program, &ids, text, project, velme_runtime::MUTATION_WALL_CLOCK);
+        return finish(&analyzed, &outcome, cli);
+    }
     // Before the build, so the WASM backend starts meanwhile (D-133).
     let options = run_options(cli, &project.root);
     let built = cli
@@ -1404,13 +1413,16 @@ static TIMINGS: Mutex<Vec<(&str, Duration)>> = Mutex::new(Vec::new());
 fn timed<T>(phase: &'static str, work: impl FnOnce() -> T) -> T {
     let start = Instant::now();
     let done = work();
-    let took = start.elapsed();
+    record_timing(phase, start.elapsed());
+    done
+}
+
+fn record_timing(phase: &'static str, took: Duration) {
     let mut timings = TIMINGS.lock().unwrap_or_else(PoisonError::into_inner);
     match timings.iter_mut().find(|(p, _)| *p == phase) {
         Some((_, total)) => *total += took,
         None => timings.push((phase, took)),
     }
-    done
 }
 
 /// The `-v` lines on stderr (`tooling/40` §2, D-137): `timing: <phase> <ms>` for each phase in `timings`, in the order
@@ -1546,51 +1558,79 @@ fn finish(analyzed: &Analyzed, outcome: &Outcome, cli: &Cli) -> u8 {
     exit
 }
 
+fn file_diagnostics<'a>(analyzed: &'a Analyzed, outcome: &'a Outcome, cli: &Cli) -> Vec<&'a Diagnostic> {
+    if cli.mutants
+        && outcome
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == Code::Timeout)
+    {
+        return outcome.diagnostics.iter().collect();
+    }
+    analyzed.diagnostics.iter().chain(&outcome.diagnostics).collect()
+}
+
+fn outcome_diagnostics(file: &[&Diagnostic], outcome: &Outcome) -> Vec<Diagnostic> {
+    file.iter()
+        .copied()
+        .chain(outcome.results.iter().flat_map(|result| &result.diagnostics))
+        .cloned()
+        .collect()
+}
+
+fn json_outcome(
+    analyzed: &Analyzed,
+    outcome: &Outcome,
+    file: Vec<&Diagnostic>,
+    notices: Vec<String>,
+    exit: u8,
+) -> serde_json::Result<String> {
+    let path = &analyzed.path;
+    let lines = LineIndex::new(analyzed.text.as_deref().unwrap_or(""));
+    let results: Vec<JsonResult> = outcome
+        .results
+        .iter()
+        .map(|r| JsonResult {
+            goal: r.goal.clone(),
+            status: r.status,
+            diagnostics: r
+                .diagnostics
+                .iter()
+                .map(|d| JsonDiagnostic::new(d, path, &lines))
+                .collect(),
+            result: r.result.as_ref().map(OrderedValue),
+            artifact: r.artifact.as_ref().map(|a| ArtifactJson {
+                artifact: a.artifact.to_string(),
+                manifest: &a.manifest,
+                ir: a.ir.goal(),
+            }),
+            trace: r.trace.as_ref().map(|(run, file)| run.trace(file)),
+            mutation: r.mutation_report.as_ref().map(mutants::MutationJson::from),
+            branch_coverage: r.mutation_report.as_ref().map(|report| &report.branch_coverage),
+            calls: r.calls.clone(),
+            saved: r.saved.clone(),
+        })
+        .collect();
+    let failed = exit != EXIT_OK || results.iter().any(|r| r.status == "failed");
+    let envelope = Envelope {
+        format: JSON_FORMAT,
+        status: if failed { "failed" } else { "ok" },
+        results,
+        diagnostics: file.iter().map(|d| JsonDiagnostic::new(d, path, &lines)).collect(),
+        notices: outcome.notices.iter().cloned().chain(notices).collect(),
+        summary: outcome.summary.clone(),
+    };
+    serde_json::to_string_pretty(&envelope)
+}
+
 /// Prints `outcome`, with `notices` after its own under `--json`, and returns the exit code of every diagnostic in it.
 fn print_outcome(analyzed: &Analyzed, outcome: &Outcome, cli: &Cli, notices: Vec<String>) -> u8 {
     let path = &analyzed.path;
-    let file: Vec<&Diagnostic> = analyzed.diagnostics.iter().chain(&outcome.diagnostics).collect();
-    let all: Vec<Diagnostic> = file
-        .iter()
-        .copied()
-        .chain(outcome.results.iter().flat_map(|r| &r.diagnostics))
-        .cloned()
-        .collect();
+    let file = file_diagnostics(analyzed, outcome, cli);
+    let all = outcome_diagnostics(&file, outcome);
     let exit = exit_code(&all);
     if cli.json {
-        let lines = LineIndex::new(analyzed.text.as_deref().unwrap_or(""));
-        let results: Vec<JsonResult> = outcome
-            .results
-            .iter()
-            .map(|r| JsonResult {
-                goal: r.goal.clone(),
-                status: r.status,
-                diagnostics: r
-                    .diagnostics
-                    .iter()
-                    .map(|d| JsonDiagnostic::new(d, path, &lines))
-                    .collect(),
-                result: r.result.as_ref().map(OrderedValue),
-                artifact: r.artifact.as_ref().map(|a| ArtifactJson {
-                    artifact: a.artifact.to_string(),
-                    manifest: &a.manifest,
-                    ir: a.ir.goal(),
-                }),
-                trace: r.trace.as_ref().map(|(run, file)| run.trace(file)),
-                calls: r.calls.clone(),
-                saved: r.saved.clone(),
-            })
-            .collect();
-        let failed = exit != EXIT_OK || results.iter().any(|r| r.status == "failed");
-        let envelope = Envelope {
-            format: JSON_FORMAT,
-            status: if failed { "failed" } else { "ok" },
-            results,
-            diagnostics: file.iter().map(|d| JsonDiagnostic::new(d, path, &lines)).collect(),
-            notices: outcome.notices.iter().cloned().chain(notices).collect(),
-            summary: outcome.summary.clone(),
-        };
-        match serde_json::to_string_pretty(&envelope) {
+        match json_outcome(analyzed, outcome, file, notices, exit) {
             Ok(out) => print_out(&format!("{}\n", render::escape_json(&out))),
             Err(_) => return EXIT_INTERNAL,
         }
@@ -1692,6 +1732,10 @@ struct JsonResult<'a> {
     artifact: Option<ArtifactJson<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     trace: Option<Trace<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mutation: Option<mutants::MutationJson<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch_coverage: Option<&'a velme_runtime::BranchCoverage>,
     /// The goals it called, in source order (R-CLI-27).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     calls: Vec<CallJson>,

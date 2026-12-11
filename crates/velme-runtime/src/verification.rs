@@ -256,6 +256,32 @@ pub(crate) fn example_contradictions(
     run: &Options,
     command: Option<&Arc<Watchdog>>,
 ) -> Vec<Diagnostic> {
+    example_contradictions_by_goal(
+        program,
+        source,
+        file,
+        lock,
+        store,
+        run,
+        command,
+        &mut Default::default(),
+    )
+    .into_iter()
+    .map(|(_, diagnostic)| diagnostic)
+    .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn example_contradictions_by_goal(
+    program: &Arc<Program>,
+    source: &str,
+    file: &str,
+    lock: Option<&Lock>,
+    store: &Store,
+    run: &Options,
+    command: Option<&Arc<Watchdog>>,
+    load_time: &mut std::time::Duration,
+) -> Vec<(GoalId, Diagnostic)> {
     let mut registry = None;
     let mut diagnostics = Vec::new();
     for (index, target) in program
@@ -270,9 +296,11 @@ pub(crate) fn example_contradictions(
         let id = GoalId(index);
         let checks = match GoalChecks::new(program, id, source) {
             Ok(checks) => checks.watched(command.map(Watchdog::interrupt)),
-            Err(diagnostic) if command.is_some() && diagnostic.code == Code::InternalError => return vec![diagnostic],
+            Err(diagnostic) if command.is_some() && diagnostic.code == Code::InternalError => {
+                return vec![(id, diagnostic)];
+            }
             Err(diagnostic) => {
-                diagnostics.push(diagnostic);
+                diagnostics.push((id, diagnostic));
                 continue;
             }
         };
@@ -295,7 +323,8 @@ pub(crate) fn example_contradictions(
                 }
             };
             let registry = registry.get_or_insert_with(|| {
-                program
+                let start = std::time::Instant::now();
+                let loaded = program
                     .goals
                     .iter()
                     .enumerate()
@@ -308,7 +337,9 @@ pub(crate) fn example_contradictions(
                         }
                     })
                     .collect::<Result<_, _>>()
-                    .map(Registry::of)
+                    .map(Registry::of);
+                *load_time += start.elapsed();
+                loaded
             });
             let registry = match registry {
                 Ok(registry) => registry,
@@ -355,14 +386,14 @@ pub(crate) fn example_contradictions(
         if command.is_some()
             && let Some(diagnostic) = found.iter().find(|d| d.code == Code::InternalError)
         {
-            return vec![diagnostic.clone()];
+            return vec![(id, diagnostic.clone())];
         }
         if let Some(diagnostic) = abort {
-            return vec![diagnostic];
+            return vec![(id, diagnostic)];
         }
-        diagnostics.extend(found);
+        diagnostics.extend(found.into_iter().map(|diagnostic| (id, diagnostic)));
         if let Some(Err(diagnostic)) = wiring {
-            diagnostics.push(diagnostic);
+            diagnostics.push((id, diagnostic));
         }
     }
     diagnostics

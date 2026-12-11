@@ -44,8 +44,8 @@ pub use leaf::{Tested, test_goal};
 pub use lock::{Entry, LOCK_FILE, LOCK_VERSION, Lock, LockError, MAX_LOCK_BYTES};
 pub use locked::{Cause, EntryError, LockedGoal, RecordChange, Versioned, load};
 pub use mutation::{
-    BranchCoverage, BranchKind, BranchSite, MUTATION_WALL_CLOCK, MutationCase, MutationCounts, MutationReport,
-    MutationResult, MutationVerdict, test_mutants,
+    BranchCoverage, BranchKind, BranchSite, MUTATION_WALL_CLOCK, MutationCase, MutationCounts, MutationFailure,
+    MutationReport, MutationResult, MutationVerdict, test_mutants, test_mutants_with_details,
 };
 pub use record::{RUN_FORMAT, RecordMeta, execution_id_of, record_text, write_record};
 pub use registry::Registry;

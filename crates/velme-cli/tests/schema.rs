@@ -50,6 +50,76 @@ fn ac_cli_12_every_json_snapshot_validates_against_the_schema() {
     assert!(envelopes >= 60, "only {envelopes} envelope snapshots were found");
 }
 
+#[test]
+fn mutation_schema_is_additive_and_requires_successful_paired_reports_and_valid_paths_and_codes() {
+    use serde_json::json;
+
+    let schema: Value =
+        serde_json::from_str(&fs::read_to_string(repo("docs/schemas/velme-cli-1.schema.json")).expect("schema"))
+            .expect("JSON");
+    let result = json!({
+        "goal": "G", "status": "ok", "diagnostics": [],
+        "mutation": {
+            "artifact_hash": format!("b3:{}", "0".repeat(64)), "language_version": "0.3",
+            "examples": 1, "generated_inputs": 63, "attempted": 1, "invalid": 0, "duplicates": 0, "omitted": 0,
+            "survivors": [], "untested": [], "stopped_by_runtime": [],
+            "caught_by_contract": [{"path": "/body/then", "operator": "literal.bool_flip",
+                "code": "VL0501", "case": {"kind": "example", "index": 0}}]
+        },
+        "branch_coverage": {"covered": 2, "total": 2, "sites": [
+            {"path": "/body", "kind": "if", "covered": ["then", "else"]}
+        ]}
+    });
+    let envelope = |result: &Value| json!({"format": "velme-cli/1", "status": "ok", "diagnostics": [], "notices": [], "results": [result]});
+    assert!(violations(&schema, &envelope(&result)).is_empty());
+    let mut failed = envelope(&result);
+    failed["status"] = json!("failed");
+    assert!(!violations(&schema, &failed).is_empty(), "failed envelope");
+    let mut additive = result.clone();
+    for path in [
+        "/mutation",
+        "/mutation/caught_by_contract/0",
+        "/mutation/caught_by_contract/0/case",
+        "/branch_coverage",
+        "/branch_coverage/sites/0",
+    ] {
+        additive.pointer_mut(path).expect("object")["future"] = json!(42);
+    }
+    additive["mutation"]["survivors"] = json!([{"path":"/body/~0~1/", "operator":"future", "future":42}]);
+    additive["mutation"]["stopped_by_runtime"] = json!([{
+        "path":"/body", "operator":"future", "code":"VL9999", "case":{"kind":"generated", "index":0}
+    }]);
+    assert!(
+        violations(&schema, &envelope(&additive)).is_empty(),
+        "optional extension and future stop code"
+    );
+    for field in ["mutation", "branch_coverage"] {
+        let mut unpaired = result.clone();
+        unpaired.as_object_mut().expect("object").remove(field);
+        assert!(!violations(&schema, &envelope(&unpaired)).is_empty(), "missing {field}");
+    }
+    for (path, value) in [
+        ("/status", json!("failed")),
+        ("/branch_coverage/sites/0/path", json!("body/then")),
+        ("/branch_coverage/sites/0/path", json!("/body/~2")),
+        ("/mutation/caught_by_contract/0/path", json!("/manifest")),
+        ("/mutation/caught_by_contract/0/code", json!("VL0601")),
+        ("/branch_coverage/sites/0/kind", json!("choose")),
+        ("/branch_coverage/sites/0/covered", json!(["else", "then"])),
+        ("/branch_coverage/sites/0/covered", json!(["true"])),
+        ("/branch_coverage/sites", json!([])),
+        ("/mutation/caught_by_contract/0/case/kind", json!("unknown")),
+        (
+            "/mutation/stopped_by_runtime",
+            json!([{"path":"/body","operator":"binary.add_to_sub","code":"VL0603","case":{"kind":"example","index":0}}]),
+        ),
+    ] {
+        let mut invalid = result.clone();
+        *invalid.pointer_mut(path).expect("field") = value;
+        assert!(!violations(&schema, &envelope(&invalid)).is_empty(), "{path}");
+    }
+}
+
 /// The schema rejects what it should, so a pass above means something.
 #[test]
 fn the_schema_rejects_a_malformed_envelope() {

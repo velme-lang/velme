@@ -5,6 +5,8 @@
   "description": "The envelope `velme --json` prints on standard output (tooling/40 R-CLI-15, R-CLI-27, D-108). Changes within velme-cli/1 only add optional properties, or new kinds of line in `notices`, so no object here forbids extra ones, but the enum values (goalStatus, severity, kind, the trace version) are closed: a new value needs velme-cli/2 (D-111). A diagnostic with no place in a source file has span 0,0,1,1 (\"no place\") and in `file` the file it is about (velme.toml, the user config path, velme.lock, or the empty string); a breaking change ships as velme-cli/2.",
   "type": "object",
   "required": ["format", "status", "results", "diagnostics", "notices"],
+  "if": { "properties": { "status": { "const": "failed" } } },
+  "then": { "properties": { "results": { "items": { "not": { "$ref": "#/$defs/hasReports" } } } } },
   "properties": {
     "format": { "const": "velme-cli/1" },
     "status": { "enum": ["ok", "failed"], "description": "`failed` when any goal failed or any diagnostic is an error." },
@@ -41,9 +43,17 @@
     "value": {
       "description": "A Velme value by the one JSON mapping (D-23): number, text, boolean, nothing as null, list, or record."
     },
+    "hasReports": {
+      "anyOf": [{ "required": ["mutation"] }, { "required": ["branch_coverage"] }]
+    },
     "goalResult": {
       "type": "object",
       "required": ["goal", "status", "diagnostics"],
+      "if": { "$ref": "#/$defs/hasReports" },
+      "then": {
+        "required": ["mutation", "branch_coverage"],
+        "properties": { "status": { "const": "ok" } }
+      },
       "properties": {
         "goal": { "type": "string" },
         "status": { "$ref": "#/$defs/goalStatus" },
@@ -51,6 +61,8 @@
         "result": { "$ref": "#/$defs/value", "description": "The goal's value, and only ever that (D-111)." },
         "artifact": { "$ref": "#/$defs/artifactResult", "description": "`velme artifact` only (R-CLI-22, D-111)." },
         "trace": { "$ref": "#/$defs/trace" },
+        "mutation": { "$ref": "#/$defs/mutation", "description": "Completed `velme test --mutants` only (R-CLI-36)." },
+        "branch_coverage": { "$ref": "#/$defs/branchCoverage", "description": "Completed `velme test --mutants` only (R-CLI-36)." },
         "calls": {
           "type": "array",
           "description": "The goals it called, in source order (R-CLI-27).",
@@ -75,6 +87,94 @@
           "description": "`velme run` and `velme trace` of a goal declaring `write`: each file the run saved, its path in the grant's form, in canonical staging order; absent when it saved none, and on a failed result present only when a rename failed part-way (0.3, R-CLI-27, runtime/30 R-RUN-34, D-201)."
         }
       }
+    },
+    "reportPath": {
+      "type": "string",
+      "pattern": "^/body(/([^~/]|~[01])*)*$",
+      "description": "JSON Pointer under /body in the original artifact identified by mutation.artifact_hash."
+    },
+    "mutation": {
+      "type": "object",
+      "required": ["artifact_hash", "language_version", "examples", "generated_inputs", "attempted", "invalid", "duplicates", "omitted", "survivors", "untested", "caught_by_contract", "stopped_by_runtime"],
+      "properties": {
+        "artifact_hash": { "$ref": "#/$defs/fingerprint" },
+        "language_version": { "type": "string" },
+        "examples": { "type": "integer", "minimum": 0 },
+        "generated_inputs": { "type": "integer", "minimum": 0 },
+        "attempted": { "type": "integer", "minimum": 0 },
+        "invalid": { "type": "integer", "minimum": 0 },
+        "duplicates": { "type": "integer", "minimum": 0 },
+        "omitted": { "type": "integer", "minimum": 0 },
+        "survivors": { "type": "array", "items": { "$ref": "#/$defs/mutationSite" } },
+        "untested": { "type": "array", "items": { "$ref": "#/$defs/mutationSite" } },
+        "caught_by_contract": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/mutationRejection",
+            "properties": { "code": { "enum": ["VL0501", "VL0502", "VL0504"] } }
+          }
+        },
+        "stopped_by_runtime": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/mutationRejection",
+            "properties": { "code": { "not": { "const": "VL0603" } } }
+          }
+        }
+      }
+    },
+    "mutationSite": {
+      "type": "object",
+      "required": ["path", "operator"],
+      "properties": {
+        "path": { "$ref": "#/$defs/reportPath" },
+        "operator": { "type": "string" }
+      }
+    },
+    "mutationRejection": {
+      "type": "object",
+      "required": ["path", "operator", "code", "case"],
+      "properties": {
+        "path": { "$ref": "#/$defs/reportPath" },
+        "operator": { "type": "string" },
+        "code": { "type": "string", "pattern": "^VL[0-9]{4}$" },
+        "case": {
+          "type": "object",
+          "required": ["kind", "index"],
+          "properties": {
+            "kind": { "enum": ["example", "generated"] },
+            "index": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "branchCoverage": {
+      "type": "object",
+      "required": ["covered", "total", "sites"],
+      "properties": {
+        "covered": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 0 },
+        "sites": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "kind", "covered"],
+            "properties": {
+              "path": { "$ref": "#/$defs/reportPath" },
+              "kind": { "enum": ["if", "and", "or", "unwrap_or", "filter", "find", "all", "any"] },
+              "covered": { "type": "array" }
+            },
+            "oneOf": [
+              { "properties": { "kind": { "const": "if" }, "covered": { "enum": [[], ["then"], ["else"], ["then", "else"]] } } },
+              { "properties": { "kind": { "enum": ["and", "or"] }, "covered": { "enum": [[], ["rhs"], ["skipped"], ["rhs", "skipped"]] } } },
+              { "properties": { "kind": { "const": "unwrap_or" }, "covered": { "enum": [[], ["present"], ["default"], ["present", "default"]] } } },
+              { "properties": { "kind": { "enum": ["filter", "find", "all", "any"] }, "covered": { "enum": [[], ["true"], ["false"], ["true", "false"]] } } }
+            ]
+          }
+        }
+      },
+      "if": { "properties": { "sites": { "const": [] } } },
+      "then": { "properties": { "covered": { "const": 0 }, "total": { "const": 0 } } }
     },
     "span": {
       "type": "object",

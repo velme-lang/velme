@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use velme_ir::Fingerprint;
 use velme_runtime::{Lock, Store};
-use velme_test_support::{install, program, read, repo, velme_command};
+use velme_test_support::{goal_id, install, program, read, repo, velme_command, wired_goal};
 
 const ADD: &str = "add.velme";
 
@@ -136,6 +136,344 @@ fn codes(envelope: &Value) -> Vec<String> {
         .chain(envelope["diagnostics"].as_array().expect("diagnostics").iter())
         .map(|d| d["code"].as_str().expect("a code").to_owned())
         .collect()
+}
+
+#[test]
+fn ac_cli_45_mutants_requires_current_locks_and_rejects_build_and_other_backends_early() {
+    let dir = copy("add", "mutants_flags");
+    let lock_path = dir.join("velme.lock");
+    let original = fs::read(&lock_path).expect("lock");
+    fs::write(&lock_path, "not a lock").expect("corrupt lock");
+    // Both an unreadable source and an unusable lock would fail if the command started setting up.
+    for flags in [
+        &["--build", "--provider", "external", "--external-url", "invalid"][..],
+        &["--backend", "wasm"],
+        &["--backend", "auto"],
+    ] {
+        let mut args = vec!["test", "missing.velme", "--mutants", "--json"];
+        args.extend_from_slice(flags);
+        let run = velme(&dir, &args);
+        assert_eq!(run.code, 64, "{}", run.stdout);
+        let envelope = json_of(&run);
+        assert_eq!(codes(&envelope), ["VL0902"]);
+        let diagnostic = &envelope["diagnostics"][0];
+        assert!(diagnostic["message"].as_str().expect("message").contains("`--mutants`"));
+        if flags[0] == "--backend" {
+            assert_eq!(
+                diagnostic["help"],
+                "Use `--backend interp` with `--mutants`, or omit `--backend`"
+            );
+        } else {
+            // The combination error must win over an unknown-flag error.
+            let message = diagnostic["message"].as_str().expect("message");
+            assert!(
+                message.contains("`--build`") && message.contains("can't be combined with `--mutants`"),
+                "{message}"
+            );
+        }
+        assert_eq!(envelope["notices"], json!([]));
+    }
+    fs::write(&lock_path, &original).expect("restore current lock");
+    let run = velme(
+        &dir,
+        &[
+            "test",
+            ADD,
+            "--mutants",
+            "--locked",
+            "--offline",
+            "--backend",
+            "interp",
+            "--json",
+        ],
+    );
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert_eq!(fs::read(&lock_path).expect("lock"), original);
+    fs::remove_file(&lock_path).expect("delete lock");
+    let missing_lock = velme(&dir, &["test", ADD, "--mutants", "--json"]);
+    assert_eq!(missing_lock.code, 4);
+    assert_mutation_goal_failure(&missing_lock, &["VL0702"]);
+
+    let stale = stale("mutants_stale");
+    let run = velme(&stale, &["test", ADD, "--mutants", "--json"]);
+    assert_eq!(run.code, 4);
+    assert_mutation_goal_failure(&run, &["VL0702"]);
+    assert!(!lock_path.exists());
+    fs::write(&lock_path, original).expect("restore lock");
+    let lock = Lock::read(&dir).expect("read lock").expect("lock");
+    let artifact = Store::new(&dir).path(lock.entry(ADD, "Add").expect("entry").artifact);
+    fs::write(&artifact, "damaged").expect("damage artifact");
+    let run = velme(&dir, &["test", ADD, "--mutants", "--json"]);
+    assert_eq!(run.code, 4);
+    assert_mutation_goal_failure(&run, &["VL0703"]);
+    fs::remove_file(artifact).expect("remove artifact");
+    let run = velme(&dir, &["test", ADD, "--mutants", "--json"]);
+    assert_eq!(run.code, 4);
+    assert_mutation_goal_failure(&run, &["VL0701"]);
+}
+
+// Goal attribution on failed analyses.
+fn assert_mutation_goal_failure(run: &Run, expected: &[&str]) {
+    let envelope = json_of(run);
+    assert_eq!(envelope["status"], "failed");
+    assert_eq!(envelope["diagnostics"], json!([]));
+    let results = envelope["results"].as_array().expect("results");
+    assert_eq!(results.len(), 1);
+    let result = &results[0];
+    assert_eq!(result["goal"], "Add");
+    assert_eq!(result["status"], "failed");
+    let codes: Vec<_> = result["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .map(|d| d["code"].as_str().expect("code"))
+        .collect();
+    assert_eq!(codes, expected);
+    assert!(result.get("mutation").is_none());
+    assert!(result.get("branch_coverage").is_none());
+}
+
+#[test]
+fn mutants_missing_lock_is_attributed_to_add() {
+    let dir = copy("add", "mutants_missing_lock");
+    fs::remove_file(dir.join("velme.lock")).expect("delete lock");
+    let run = velme(&dir, &["test", ADD, "--mutants", "--json"]);
+    assert_eq!(run.code, 4);
+    assert_mutation_goal_failure(&run, &["VL0702"]);
+}
+
+#[test]
+fn mutants_file_errors_stay_top_level() {
+    let dir = copy("add", "mutants_file_errors");
+    fs::write(dir.join("velme.lock"), "not a lock").expect("write invalid lock");
+    let run = velme(&dir, &["test", ADD, "--mutants", "--json"]);
+    let envelope = json_of(&run);
+    assert_eq!(run.code, 64);
+    assert_eq!(envelope["results"], json!([]));
+    assert_eq!(codes(&envelope), ["VL0901"]);
+    fs::write(dir.join(ADD), "language: velme/0.3\n@").expect("write invalid source");
+    let run = velme(&dir, &["test", ADD, "--mutants", "--json"]);
+    let envelope = json_of(&run);
+    assert_eq!(run.code, 1);
+    assert_eq!(envelope["results"], json!([]));
+    let found = codes(&envelope);
+    assert!(
+        !found.is_empty() && found.iter().all(|code| code.starts_with("VL01")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn mutants_dependency_lock_failure_belongs_to_selected_root_goal() {
+    let file = "double_then_add_one.velme";
+    let dir = copy("double_then_add_one", "mutants_dependency_lock");
+    let lock = Lock::read(&dir).expect("read lock").expect("lock");
+    let dependency = lock.entry(file, "Double").expect("dependency").artifact;
+    fs::remove_file(Store::new(&dir).path(dependency)).expect("remove dependency artifact");
+    let ordinary = velme(&dir, &["test", file, "--goal", "Main", "--locked", "--json"]);
+    let mutants = velme(&dir, &["test", file, "--goal", "Main", "--mutants", "--json"]);
+    assert_eq!((ordinary.code, mutants.code), (4, 4));
+    assert_eq!(json_of(&mutants), json_of(&ordinary));
+    assert_eq!(json_of(&mutants)["results"][0]["goal"], "Main");
+    assert_eq!(codes(&json_of(&mutants)), ["VL0701"]);
+}
+
+fn assert_report_paths(dir: &Path, result: &Value) {
+    let mutation = &result["mutation"];
+    let hash: Fingerprint = mutation["artifact_hash"]
+        .as_str()
+        .expect("artifact hash")
+        .parse()
+        .expect("fingerprint");
+    let artifact: Value = serde_json::from_str(&read(&Store::new(dir).path(hash))).expect("original artifact");
+    let paths = ["survivors", "untested", "caught_by_contract", "stopped_by_runtime"]
+        .into_iter()
+        .flat_map(|field| mutation[field].as_array().expect("candidate list"))
+        .chain(result["branch_coverage"]["sites"].as_array().expect("coverage sites"));
+    for entry in paths {
+        let path = entry["path"].as_str().expect("report path");
+        assert!(artifact["ir"].pointer(path).is_some(), "{hash}: {path}");
+    }
+}
+
+#[test]
+fn ac_cli_46_mutants_reports_and_paths_in_human_and_json() {
+    let dir = repo("examples/beginner");
+    let args = ["test", ADD, "--goal", "Add", "--mutants", "--offline"];
+    let single = velme(&dir, &[args.as_slice(), &["--json"]].concat());
+    assert_eq!((single.code, single.stderr.as_str()), (0, ""));
+    let envelope = json_of(&single);
+    velme_test_support::schema::assert_cli_envelope(&envelope);
+    let result = &envelope["results"][0];
+    assert_report_paths(&dir, result);
+    let mutation = &result["mutation"];
+    assert_eq!(mutation["language_version"], "0.3");
+    assert_eq!(mutation["examples"], 3);
+    assert_eq!(mutation["generated_inputs"], 61);
+    assert_eq!(
+        result["branch_coverage"],
+        json!({"covered": 0, "total": 0, "sites": []})
+    );
+    assert_eq!(envelope["notices"], json!([]));
+    assert_eq!(
+        mutation["caught_by_contract"],
+        json!([{"path":"/body", "operator":"binary.add_to_sub", "code":"VL0501",
+            "case":{"kind":"example", "index":0}}])
+    );
+    let human = velme(&dir, &[args.as_slice(), &["--jobs", "1"]].concat());
+    let quiet = velme(&dir, &[args.as_slice(), &["--jobs", "1", "-q"]].concat());
+    assert_eq!((human.code, quiet.code), (0, 0));
+    assert_eq!(human.stdout, quiet.stdout);
+    assert!(human.stdout.contains("no IR body branches"));
+    insta::assert_snapshot!("mutants_add", human.stdout);
+
+    let ordinary = velme(&dir, &["test", ADD, "--goal", "Add"]);
+    assert_eq!((ordinary.code, ordinary.stderr.as_str()), (0, ""));
+    assert_eq!(ordinary.stdout, "Add  ✓ 3 examples, 61 generated inputs\n");
+    let ordinary = velme(&dir, &["test", ADD, "--goal", "Add", "--json"]);
+    let result = &json_of(&ordinary)["results"][0];
+    assert_eq!(result, &json!({"goal": "Add", "status": "ok", "diagnostics": []}));
+    assert_survivor_and_uncovered_branch_output();
+    assert_runtime_stop_and_omissions_output();
+}
+
+fn assert_survivor_and_uncovered_branch_output() {
+    let dir = broken_at("mutants_unreached_branch", 999_999_999);
+    let args = ["test", ADD, "--mutants"];
+    let run = velme(&dir, &[args.as_slice(), &["--json"]].concat());
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    let envelope = json_of(&run);
+    velme_test_support::schema::assert_cli_envelope(&envelope);
+    let result = &envelope["results"][0];
+    assert!(
+        !result["mutation"]["survivors"]
+            .as_array()
+            .expect("survivors")
+            .is_empty()
+    );
+    assert_eq!(
+        result["branch_coverage"],
+        json!({"covered":1, "total":2, "sites":[{"path":"/body", "kind":"if", "covered":["else"]}]})
+    );
+    let run = velme(&dir, &args);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.stdout
+            .contains("Branch coverage: 1/2 outcomes\n    /body (missing then)")
+    );
+    assert!(run.stdout.contains("/body/then"));
+    assert_report_paths(&dir, result);
+    let quiet = velme(&dir, &[args.as_slice(), &["-q"]].concat());
+    assert_eq!(quiet.stdout, run.stdout);
+}
+
+fn assert_runtime_stop_and_omissions_output() {
+    let dir = copy("add", "mutants_stop_and_omissions");
+    let file = "mutation.velme";
+    let source = r#"language: velme/0.3
+
+goal Read(n: Number) -> Text?:
+    effects read
+    plan: "Read a."
+    examples:
+        - Read(1) == "one" given:
+            read_text("a") == "one"
+        - Read(1) == "two" given:
+            read_text("a") == "two"
+            read_text("b") == "different"
+
+goal Numbers() -> List<Number>:
+    plan: "Return numbers."
+"#;
+    fs::write(dir.join(file), source).expect("source");
+    let program = program(source);
+    let effect =
+        |path| json!({"kind":"effect","op":"read_text","args":[{"kind":"literal","type":{"t":"Text"},"value":path}]});
+    let read = json!({"kind":"if","cond":{"kind":"literal","type":{"t":"Boolean"},"value":true},
+        "then":effect("a"),"else":effect("b")});
+    let numbers = json!({"kind":"list","of":{"t":"Number"},"items":vec![json!({
+        "kind":"literal","type":{"t":"Number"},"value":0
+    }); 65]});
+    for (name, body) in [("Read", read), ("Numbers", numbers)] {
+        let mut ir =
+            serde_json::to_value(wired_goal(&program, goal_id(&program, name)).expect("IR shell")).expect("JSON");
+        ir["body"] = body;
+        install(&dir, file, &program, &ir.to_string());
+    }
+
+    let args = ["test", file, "--mutants"];
+    let human = velme(&dir, &args);
+    assert_eq!(human.code, 0, "{}", human.stderr);
+    assert!(
+        human.stdout.contains("Stopped during execution: 2 [VL0505]"),
+        "{}",
+        human.stdout
+    );
+    assert!(human.stdout.contains("Mutations omitted: 1"), "{}", human.stdout);
+    let quiet = velme(&dir, &[args.as_slice(), &["-q"]].concat());
+    assert_eq!(quiet.stdout, human.stdout);
+    let json = velme(&dir, &[args.as_slice(), &["--json"]].concat());
+    assert_eq!(json.code, 0, "{}", json.stdout);
+    let envelope = json_of(&json);
+    velme_test_support::schema::assert_cli_envelope(&envelope);
+    for result in envelope["results"].as_array().expect("results") {
+        assert_report_paths(&dir, result);
+    }
+}
+
+#[test]
+fn mutants_failing_baseline_is_attributed_to_add_without_reports() {
+    let args = ["test", ADD, "--mutants"];
+    let dir = broken("mutants_failing_baseline");
+    let run = velme(&dir, &[args.as_slice(), &["--json"]].concat());
+    assert_eq!(run.code, 3, "{}", run.stdout);
+    assert_mutation_goal_failure(&run, &["VL0502", "VL0501"]);
+}
+
+#[test]
+fn mutants_reports_all_selected_goals_in_source_order() {
+    let dir = repo("examples/beginner");
+    let run = velme(
+        &dir,
+        &["test", "double_then_add_one.velme", "--mutants", "--offline", "--json"],
+    );
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    let envelope = json_of(&run);
+    velme_test_support::schema::assert_cli_envelope(&envelope);
+    let results = envelope["results"].as_array().expect("goal results");
+    let goals: Vec<_> = results
+        .iter()
+        .map(|result| result["goal"].as_str().expect("goal name"))
+        .collect();
+    assert_eq!(goals, ["Double", "AddOne", "Main"]);
+    assert!(results.iter().all(|result| result.get("mutation").is_some()));
+}
+
+#[test]
+fn mutants_usage_and_verbose_load_and_test_timings() {
+    let dir = repo("examples/beginner");
+    let usage = velme(&dir, &[]);
+    assert!(
+        usage
+            .stderr
+            .lines()
+            .any(|line| line.contains("velme test FILE --mutants [--backend interp] [--goal G]"))
+    );
+    let args = ["test", ADD, "--goal", "Add", "--mutants", "--json"];
+    let ordinary = velme(&dir, &args);
+    let verbose = velme(&dir, &[args.as_slice(), &["-v"]].concat());
+    assert_eq!(verbose.code, 0);
+    assert_eq!(verbose.stdout, ordinary.stdout);
+    let phases: Vec<_> = verbose
+        .stderr
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("timing: ")
+                .and_then(|timing| timing.split_once(' '))
+                .map(|(phase, _)| phase)
+        })
+        .collect();
+    assert_eq!(phases, ["parse", "check", "load", "test"]);
 }
 
 // ---- --locked ----
