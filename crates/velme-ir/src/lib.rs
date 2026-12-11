@@ -6,6 +6,7 @@ mod json;
 pub mod limits;
 mod lower;
 mod mapping;
+pub mod mutate;
 mod node;
 mod validate;
 
