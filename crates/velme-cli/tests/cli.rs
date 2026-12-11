@@ -1475,7 +1475,7 @@ fetch = ["rates.example"]
 
 #[cfg(unix)]
 #[test]
-fn fetch_auth_live_replay_refuses_one_run_approval_and_keeps_v1_records() {
+fn fetch_auth_live_replay_refuses_one_run_approval_and_reads_v2_records() {
     replay_without_live_io_does_not_resolve_secrets("fetch_auth_live_replay");
 }
 
@@ -1499,8 +1499,12 @@ fetch = ["rates.example"]
     );
     assert_eq!(recorded.code, 0, "{}", recorded.stderr);
     let record: Value = serde_json::from_slice(&fs::read(dir.join("run.json")).expect("record")).expect("record JSON");
-    assert_eq!(record["format"], "velme-run/1");
-    assert!(record["effect_config"].get("fetch_auth").is_none());
+    assert_eq!(record["format"], "velme-run/2");
+    assert_eq!(
+        record["effect_config"]["fetch_auth"]["rates.example"]["secret"],
+        "rates"
+    );
+    velme_test_support::schema::assert_run_record(&record);
 
     let replay = ["run", "effects.velme", "--replay", "run.json"];
     assert_eq!(velme_env(&dir, &replay, &[("VELME_SECRET_RATES", "")], b"").code, 0);
@@ -2655,6 +2659,108 @@ fn put_record(dir: &Path, record: &Value) {
     fs::write(dir.join("run.json"), serde_json::to_string(record).expect("JSON")).expect("record");
 }
 
+fn record_with_injected_fetch(test: &str, capability: &str) -> (PathBuf, Value) {
+    let dir = copy("add", test);
+    let source = format!(
+        "language: velme/0.3\n\ngoal Effects(items: List<Number>) -> Text:\n    effects {capability}\n    plan: \"Return done.\"\n"
+    );
+    fs::write(dir.join("effects.velme"), &source).expect("source");
+    fs::write(
+        dir.join("velme.toml"),
+        r#"[effects]
+clock = true
+fetch = ["rates.example"]
+[effects.fetch_auth]
+"rates.example" = { secret = "rates", as = "bearer" }
+[effects.record]
+fetch = "none"
+"#,
+    )
+    .expect("config");
+    let types = if capability == "fetch" {
+        serde_json::json!({
+            "HttpHeader": {"fields": [["name", {"t":"Text"}], ["value", {"t":"Text"}]]},
+            "HttpResponse": {"fields": [["status", {"t":"Number"}], ["headers", {"t":"List", "of":{"t":"Record", "name":"HttpHeader"}}], ["body", {"t":"Text"}]]}
+        })
+    } else {
+        serde_json::json!({})
+    };
+    let ir = serde_json::json!({
+        "ir_version":"0.4", "builtins_version":"0.4", "goal":"Effects", "effects":[capability],
+        "types":types, "domains":{}, "inputs":[["items", {"t":"List", "of":{"t":"Number"}}]],
+        "output":{"t":"Text"}, "body":{"kind":"literal", "type":{"t":"Text"}, "value":"done"}
+    });
+    install(&dir, "effects.velme", &program(&source), &ir.to_string());
+    let approved = velme(&dir, &["allow", "--yes"]);
+    assert_eq!(approved.code, 0, "{}", approved.stderr);
+    let recorded = velme_env(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--goal",
+            "Effects",
+            "--arg",
+            "items=[1]",
+            "--record",
+            "run.json",
+        ],
+        &[("VELME_SECRET_RATES", "fixture")],
+        b"",
+    );
+    assert_eq!(recorded.code, 0, "{}", recorded.stderr);
+    let mut record: Value = serde_json::from_slice(&fs::read(dir.join("run.json")).expect("record")).expect("JSON");
+    assert_eq!(record["format"], "velme-run/2");
+    let digest = format!("b3:{}", "0".repeat(64));
+    record["events"] = serde_json::json!([{
+        "path":[], "ordinal":0, "op":"fetch_text", "args_digest":digest,
+        "digest":{"digest":digest, "bytes":0}, "retries":0
+    }]);
+    (dir, record)
+}
+
+#[test]
+fn s2c_arch_1_impossible_fetch_skips_secret_lookup_and_offline_refusal() {
+    let (dir, record) = record_with_injected_fetch("impossible_replay_fetch", "clock");
+    put_record(&dir, &record);
+    let mut args = vec!["run", "effects.velme", "--replay", "run.json", "--json", "--live"];
+    let online = velme(&dir, &args);
+    args.push("--offline");
+    let offline = velme(&dir, &args);
+    for run in [online, offline] {
+        replay_code(&run, "VL0904", 64);
+        assert!(run.stdout.contains("declared effects"), "{}", run.stdout);
+    }
+}
+
+#[test]
+fn s2c_arch_2_invalid_nested_input_precedes_credential_lookup() {
+    let (dir, mut record) = record_with_injected_fetch("invalid_replay_input", "fetch");
+    put_record(&dir, &record);
+    let args = ["run", "effects.velme", "--replay", "run.json", "--json", "--live"];
+    replay_code(&velme(&dir, &args), "VL0804", 3);
+
+    record["inputs"]["items"] = serde_json::json!([1, "invalid"]);
+    put_record(&dir, &record);
+    for extra in [None, Some("--offline"), Some("--allow-effects")] {
+        let mut args = args.to_vec();
+        args.extend(extra);
+        let bad_input = velme(&dir, &args);
+        replay_code(&bad_input, "VL0902", 64);
+        assert!(bad_input.stdout.contains("at `/1`"), "{}", bad_input.stdout);
+    }
+}
+
+#[test]
+fn s2c_arch_4_unsupported_format_names_both_supported_versions() {
+    let (dir, mut record, _) = recorded_read("unsupported_run_format", "full");
+    record["format"] = serde_json::json!("velme-run/99");
+    put_record(&dir, &record);
+    let run = replay_json(&dir, false, "interp");
+    replay_code(&run, "VL0904", 64);
+    assert!(run.stdout.contains("velme-run/1 and velme-run/2"), "{}", run.stdout);
+}
+
 fn replay_code(run: &Run, code: &str, exit: i32) -> Value {
     assert_eq!(run.code, exit, "{}{}", run.stdout, run.stderr);
     assert!(run.stdout.contains(code), "{}", run.stdout);
@@ -3645,8 +3751,7 @@ fetch_retries = 0
         );
         let dir = copy("add", &format!("bound_wire_{backend}"));
         fs::write(dir.join("velme.toml"), config).expect("config");
-        let source =
-            "language: velme/0.3\n\ngoal Effects() -> Text?:\n    effects fetch\n    plan: \"Fetch from loopback.\"\n";
+        let source = "language: velme/0.3\n\ngoal Effects(url: Text) -> Text?:\n    effects fetch\n    plan: \"Fetch from loopback.\"\n";
         fs::write(dir.join("effects.velme"), source).expect("source");
         let ir = serde_json::json!({
             "ir_version":"0.4", "builtins_version":"0.4", "goal":"Effects", "effects":["fetch"],
@@ -3654,13 +3759,23 @@ fetch_retries = 0
                 "HttpHeader":{"fields":[["name",{"t":"Text"}],["value",{"t":"Text"}]]},
                 "HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",{"t":"List","of":{"t":"Record","name":"HttpHeader"}}],["body",{"t":"Text"}]]}
             },
-            "domains":{}, "inputs":[], "output":{"t":"Optional","of":{"t":"Text"}},
-            "body":{"kind":"effect","op":"fetch_text","args":[{"kind":"literal","type":{"t":"Text"},"value":format!("http://{address}/data")}]}
+            "domains":{}, "inputs":[["url",{"t":"Text"}]], "output":{"t":"Optional","of":{"t":"Text"}},
+            "body":{"kind":"effect","op":"fetch_text","args":[{"kind":"input","name":"url"}]}
         });
         install(&dir, "effects.velme", &program(source), &ir.to_string());
         let allowed = velme(&dir, &["allow", "--yes"]);
         assert_eq!(allowed.code, 0, "{}", allowed.stderr);
-        let args = ["run", "effects.velme", "--goal", "Effects", "--backend", backend];
+        let url = format!("url=\"http://{address}/data\"");
+        let args = [
+            "run",
+            "effects.velme",
+            "--goal",
+            "Effects",
+            "--backend",
+            backend,
+            "--arg",
+            &url,
+        ];
         let missing = velme_env(&dir, &args, &[("VELME_SECRET_WIRE", "private-wire-token")], b"");
         assert_eq!(missing.code, 3, "{}", missing.stderr);
         assert!(
@@ -3689,7 +3804,7 @@ fetch_retries = 0
             std::io::ErrorKind::WouldBlock
         );
 
-        let server = replay_http(listener, "same result");
+        let server = replay_http(listener.try_clone().expect("listener"), "same result");
         let run = velme_env(
             &dir,
             &[&args[..], &["--record", "run.json"]].concat(),
@@ -3705,7 +3820,7 @@ fetch_retries = 0
         let (headers, body) = request.split_once("\r\n\r\n").expect("captured request");
         assert!(headers.starts_with("GET /data HTTP/"), "{request}");
         assert!(
-            !headers.to_ascii_lowercase().contains("authorization:") && !request.contains("private-"),
+            headers.contains("authorization: Bearer private-wire-token") && !request.contains("private-query-token"),
             "{request}"
         );
         observed.push((
@@ -3715,25 +3830,196 @@ fetch_retries = 0
         ));
         let record = fs::read_to_string(dir.join("run.json")).expect("record");
         assert!(!record.contains("private-"));
-        let live = velme_env(
-            &dir,
-            &[
-                "run",
+        let parsed: Value = serde_json::from_str(&record).expect("JSON record");
+        assert_eq!(parsed["format"], "velme-run/2");
+        velme_test_support::schema::assert_run_record(&parsed);
+        assert_eq!(
+            parsed["effect_config"]["fetch_auth"][address.to_string()],
+            serde_json::json!({"secret":"wire","as":"bearer"})
+        );
+        let replay = |extra: &[&str], env: &[(&str, &str)]| {
+            velme_env(
+                &dir,
+                &[
+                    &["run", "effects.velme", "--replay", "run.json", "--backend", backend][..],
+                    extra,
+                ]
+                .concat(),
+                env,
+                b"",
+            )
+        };
+        let missing = [("VELME_SECRET_WIRE", "")];
+        let rotated = [
+            ("VELME_SECRET_WIRE", "rotated-wire-token"),
+            ("VELME_SECRET_UNUSED", "private-query-token"),
+        ];
+        let live = replay(&["--live"], &missing);
+        assert!(live.stderr.contains("VL0804"), "{}", live.stderr);
+        let offline = replay(&["--live", "--offline"], &missing);
+        assert!(
+            offline.stderr.contains("VL0802") && offline.stderr.contains("--offline"),
+            "{}",
+            offline.stderr
+        );
+
+        if backend == "interp" {
+            let absent = dir.with_extension("unapproved-config");
+            let no_approval = replay(
+                &["--live", "--offline"],
+                &[
+                    ("XDG_CONFIG_HOME", absent.to_str().expect("path")),
+                    ("VELME_SECRET_WIRE", ""),
+                ],
+            );
+            assert!(
+                no_approval.stderr.contains("VL0802") && no_approval.stderr.contains("velme allow"),
+                "{}",
+                no_approval.stderr
+            );
+
+            let mut changed = parsed.clone();
+            changed["effect_config"]["fetch_auth"][address.to_string()]["as"] = Value::String("header:x-wire".into());
+            put_record(&dir, &changed);
+            let mismatch = replay(&["--live", "--offline"], &missing);
+            assert!(
+                mismatch.stderr.contains("VL0904") && mismatch.stderr.contains("bindings changed"),
+                "{}",
+                mismatch.stderr
+            );
+            let mut legacy = parsed.clone();
+            legacy["format"] = Value::String("velme-run/1".into());
+            legacy["effect_config"]
+                .as_object_mut()
+                .expect("config")
+                .remove("fetch_auth");
+            put_record(&dir, &legacy);
+            let mismatch = replay(&["--live"], &missing);
+            assert!(
+                mismatch.stderr.contains("VL0904") && mismatch.stderr.contains("bindings changed"),
+                "{}",
+                mismatch.stderr
+            );
+            for invalid in [
+                Value::Null,
+                serde_json::json!({}),
+                serde_json::json!({address.to_string(): {"secret": "wire", "as": "bearer", "value": "disallowed"}}),
+                serde_json::json!({address.to_string(): {"secret": "wire", "as": "header:X-Wire"}}),
+            ] {
+                let mut changed = parsed.clone();
+                changed["effect_config"]["fetch_auth"] = invalid;
+                assert!(velme_runtime::RunRecord::parse(&changed.to_string()).is_err());
+            }
+            put_record(&dir, &parsed);
+        }
+
+        let server = replay_http(listener.try_clone().expect("listener"), "same result");
+        let live = replay(&["--live"], &rotated);
+        assert_eq!(live.code, 0, "{}", live.stderr);
+        assert!(
+            server
+                .join()
+                .expect("server")
+                .contains("authorization: Bearer rotated-wire-token")
+        );
+        let server = replay_http(listener.try_clone().expect("listener"), "changed result");
+        let live = replay(&["--live"], &rotated);
+        assert!(live.stderr.contains("VL0904"), "{}", live.stderr);
+        server.join().expect("server");
+
+        if backend == "interp" {
+            let server = replay_http(listener.try_clone().expect("listener"), "rotated-wire-token");
+            let reflected = velme_env(&dir, &args, &rotated, b"");
+            assert_eq!(reflected.code, 3, "{}", reflected.stderr);
+            assert!(
+                reflected
+                    .stderr
+                    .contains("The server sent this request's credential back. Velme stopped the fetch.  [VL0608]")
+            );
+            assert!(!reflected.stderr.contains("rotated-wire-token"));
+            server.join().expect("server");
+            let config = fs::read_to_string(dir.join("velme.toml")).expect("config");
+            for policy in ["none", "full"] {
+                fs::write(
+                    dir.join("velme.toml"),
+                    format!("{config}\n[effects.record]\nfetch = \"{policy}\"\n"),
+                )
+                .expect("record policy");
+                let server = replay_http(listener.try_clone().expect("listener"), "same result");
+                let run = velme_env(&dir, &[&args[..], &["--record", "run.json"]].concat(), &rotated, b"");
+                assert_eq!(run.code, 0, "{}", run.stderr);
+                server.join().expect("server");
+                if policy == "none" {
+                    let server = replay_http(listener.try_clone().expect("listener"), "same result");
+                    assert_eq!(replay(&["--live"], &rotated).code, 0);
+                    server.join().expect("server");
+                } else {
+                    assert_eq!(replay(&[], &missing).code, 0);
+                    assert_eq!(replay(&["--offline", "--live"], &missing).code, 0);
+                }
+            }
+            let original = fs::read(dir.join("run.json")).expect("existing record");
+            let sensitive =
+                format!("url=\"http://{address}/rotated-wire%2dtoken?token=rotated-wire-token#also-private\"");
+            let trace_args = [
+                "trace",
                 "effects.velme",
-                "--replay",
-                "run.json",
-                "--live",
+                "--goal",
+                "Effects",
                 "--backend",
                 backend,
-            ],
-            &[("VELME_SECRET_WIRE", "")],
-            b"",
-        );
-        assert!(
-            live.stderr.contains("VL0904") && !live.stderr.contains("VL0804"),
-            "{}",
-            live.stderr
-        );
+                "--arg",
+                &sensitive,
+                "--record",
+                "run.json",
+            ];
+            let verbosity = [rotated[0], rotated[1], ("RUST_LOG", "trace")];
+            let server = replay_http(listener.try_clone().expect("listener"), "same result");
+            let traced = velme_env(&dir, &trace_args, &verbosity, b"");
+            assert_eq!(traced.code, 64, "{}", traced.stderr);
+            assert!(traced.stderr.contains("VL0901") && traced.stdout.contains("same result"));
+            assert!(traced.stdout.contains("«wire»"), "{}", traced.stdout);
+            assert!(!traced.stdout.contains("rotated-wire") && !traced.stderr.contains("rotated-wire"));
+            server.join().expect("server");
+            assert_eq!(fs::read(dir.join("run.json")).expect("preserved record"), original);
+            assert!(!fs::read_dir(&dir).expect("project files").any(|entry| {
+                entry
+                    .expect("file")
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".run.json.")
+            }));
+            drop(listener);
+            let failure = velme_env(&dir, &[&args[..], &["--record", "run.json"]].concat(), &rotated, b"");
+            assert_eq!(failure.code, 3, "{}", failure.stderr);
+            let replayed = replay(&["--live", "--offline"], &missing);
+            assert_eq!(replayed.code, 3, "{}", replayed.stderr);
+            assert!(replayed.stderr.contains("VL0608"), "{}", replayed.stderr);
+            let original = fs::read(dir.join("run.json")).expect("failure record");
+            let json = velme_env(&dir, &[&trace_args[..], &["--json"]].concat(), &verbosity, b"");
+            assert_eq!(json.code, 3, "{}", json.stdout);
+            assert!(json.stdout.contains("VL0608") && json.stdout.contains("VL0901"));
+            assert!(
+                json.stdout.contains("«wire»") && !json.stdout.contains("rotated-wire"),
+                "{}",
+                json.stdout
+            );
+            assert!(!json.stderr.contains("rotated-wire"));
+            let failed = velme_env(&dir, &trace_args, &verbosity, b"");
+            assert_eq!(failed.code, 3, "{}", failed.stderr);
+            assert!(failed.stderr.contains("/«wire»") && failed.stderr.contains("VL0608"));
+            assert!(!failed.stderr.contains("rotated-wire") && !failed.stderr.contains("also-private"));
+
+            let outcome_only = velme_env(
+                &dir,
+                &[&args[..], &["--record", "run.json"]].concat(),
+                &[("VELME_SECRET_WIRE", "couldn"), rotated[1]],
+                b"",
+            );
+            assert_eq!(outcome_only.code, 3, "{}", outcome_only.stderr);
+            assert!(outcome_only.stderr.contains("couldn't fetch") && outcome_only.stderr.contains("VL0901"));
+            assert_eq!(fs::read(dir.join("run.json")).expect("preserved record"), original);
+        }
     }
     assert_eq!(observed[0], observed[1], "interpreter and WASM result and HTTP request");
 }
@@ -3753,4 +4039,253 @@ fn ac_run_60_build_and_locked_test_of_fetch_goal_do_not_preflight_secrets() {
         assert_eq!(run.code, 0, "{args:?}: {}", run.stderr);
         assert!(!run.stderr.contains("VL0804"), "{}", run.stderr);
     }
+}
+
+#[cfg(unix)]
+fn s2c_review_fetch_project(test: &str, fail_check: bool) -> (PathBuf, std::net::TcpListener) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+    let address = listener.local_addr().expect("address");
+    let dir = copy("add", test);
+    fs::write(
+        dir.join("velme.toml"),
+        format!(
+            r#"[effects]
+fetch = ["{address}"]
+random = {fail_check}
+[effects.limits]
+fetch_timeout = "1s"
+fetch_retries = 0
+[effects.fetch_auth]
+"{address}" = {{ secret = "wire", as = "bearer" }}
+"#
+        ),
+    )
+    .expect("config");
+    let (effects, params, inputs, check) = if fail_check {
+        (
+            vec!["fetch", "random"],
+            ", expected: Text",
+            serde_json::json!([["url",{"t":"Text"}],["expected",{"t":"Text"}]]),
+            "    check:\n        - expected == \"required\"\n",
+        )
+    } else {
+        (vec!["fetch"], "", serde_json::json!([["url",{"t":"Text"}]]), "")
+    };
+    let source = format!(
+        "language: velme/0.3\n\ngoal Effects(url: Text{params}) -> Text?:\n    effects {}\n    plan: \"Fetch from loopback.\"\n{check}",
+        effects.join(", "),
+    );
+    fs::write(dir.join("effects.velme"), &source).expect("source");
+    let ir = serde_json::json!({
+        "ir_version":"0.4", "builtins_version":"0.4", "goal":"Effects", "effects":effects,
+        "types":{
+            "HttpHeader":{"fields":[["name",{"t":"Text"}],["value",{"t":"Text"}]]},
+            "HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",{"t":"List","of":{"t":"Record","name":"HttpHeader"}}],["body",{"t":"Text"}]]}
+        },
+        "domains":{}, "inputs":inputs, "output":{"t":"Optional","of":{"t":"Text"}},
+        "body":{"kind":"effect","op":"fetch_text","args":[{"kind":"input","name":"url"}]}
+    });
+    install(&dir, "effects.velme", &program(&source), &ir.to_string());
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    (dir, listener)
+}
+
+#[cfg(unix)]
+#[test]
+fn s2c_review_1_live_replay_mismatch_redacts_before_url_truncation() {
+    const ROTATED: &str = "rotated-wire-token-long-enough-to-truncate";
+    let (dir, listener) = s2c_review_fetch_project("replay_mismatch_redaction", false);
+    let url = format!(
+        "url=\"http://{}/data?{}={ROTATED}\"",
+        listener.local_addr().expect("address"),
+        "x".repeat(37)
+    );
+    let server = replay_http(listener.try_clone().expect("listener"), "original response");
+    let recorded = velme_env(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--goal",
+            "Effects",
+            "--arg",
+            &url,
+            "--record",
+            "run.json",
+        ],
+        &[("VELME_SECRET_WIRE", "original-wire-token")],
+        b"",
+    );
+    assert_eq!(recorded.code, 0, "{}", recorded.stderr);
+    server.join().expect("server");
+    for format in [&[][..], &["--json"][..]] {
+        let server = replay_http(listener.try_clone().expect("listener"), "changed response");
+        let args = [&["run", "effects.velme", "--replay", "run.json", "--live"][..], format].concat();
+        let replay = velme_env(&dir, &args, &[("VELME_SECRET_WIRE", ROTATED)], b"");
+        assert!(
+            server
+                .join()
+                .expect("server")
+                .contains(&format!("authorization: Bearer {ROTATED}"))
+        );
+        assert_eq!(replay.code, 64, "{}{}", replay.stdout, replay.stderr);
+        let output = format!("{}{}", replay.stdout, replay.stderr);
+        assert!(output.contains("VL0904") && output.contains("«wire»"), "{output}");
+        assert!(!output.contains("rotated-wire"), "{output}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn s2c_review_2_verified_live_replay_renders_failed_check_with_rotated_key_redacted() {
+    let (dir, listener) = s2c_review_fetch_project("replay_check_redaction", true);
+    let url = format!("url=\"http://{}/data\"", listener.local_addr().expect("address"));
+    let server = replay_http(listener.try_clone().expect("listener"), "same response");
+    let recorded = velme_env(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--goal",
+            "Effects",
+            "--arg",
+            &url,
+            "--arg",
+            "expected=\"rotated-wire-token\"",
+            "--record",
+            "run.json",
+        ],
+        &[("VELME_SECRET_WIRE", "original-wire-token")],
+        b"",
+    );
+    assert_eq!(recorded.code, 3, "{}", recorded.stderr);
+    assert!(
+        recorded.stderr.contains("didn't pass its check") && recorded.stderr.contains("rotated-wire-token"),
+        "{}",
+        recorded.stderr
+    );
+    server.join().expect("server");
+    for format in [&[][..], &["--json"][..]] {
+        let server = replay_http(listener.try_clone().expect("listener"), "same response");
+        let args = [&["run", "effects.velme", "--replay", "run.json", "--live"][..], format].concat();
+        let replay = velme_env(&dir, &args, &[("VELME_SECRET_WIRE", "rotated-wire-token")], b"");
+        assert_eq!(replay.code, 3, "{}{}", replay.stdout, replay.stderr);
+        assert!(
+            server
+                .join()
+                .expect("server")
+                .contains("authorization: Bearer rotated-wire-token")
+        );
+        let output = format!("{}{}", replay.stdout, replay.stderr);
+        assert!(
+            output.contains("didn't pass its check") && output.contains("«wire»"),
+            "{output}"
+        );
+        assert!(
+            !output.contains("VL0904") && !output.contains("rotated-wire-token"),
+            "{output}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn s2c_review_6_failed_seed_hint_and_json_trace_screened() {
+    let (dir, listener) = s2c_review_fetch_project("seed_trace_redaction", true);
+    let url = format!("url=\"http://{}/data\"", listener.local_addr().expect("address"));
+    for key in ["583731", "unrelated-token"] {
+        for format in [&[][..], &["--json"][..]] {
+            let server = replay_http(listener.try_clone().expect("listener"), "a response");
+            let args = [
+                &[
+                    "trace",
+                    "effects.velme",
+                    "--goal",
+                    "Effects",
+                    "--arg",
+                    &url,
+                    "--arg",
+                    "expected=\"wrong\"",
+                    "--seed",
+                    "583731",
+                ][..],
+                format,
+            ]
+            .concat();
+            let run = velme_env(&dir, &args, &[("VELME_SECRET_WIRE", key)], b"");
+            assert_eq!(run.code, 3, "{}{}", run.stdout, run.stderr);
+            assert!(
+                format!("{}{}", run.stdout, run.stderr).contains("didn't pass its check"),
+                "{}{}",
+                run.stdout,
+                run.stderr
+            );
+            assert!(
+                server
+                    .join()
+                    .expect("server")
+                    .contains(&format!("authorization: Bearer {key}"))
+            );
+            if format.is_empty() {
+                assert_eq!(run.stderr.contains("rerun with `--seed 583731`"), key != "583731");
+            } else {
+                let json = parsed(&run);
+                assert_eq!(
+                    json["results"][0]["trace"]["run_seed"].as_u64(),
+                    (key != "583731").then_some(583_731)
+                );
+            }
+            if key == "583731" {
+                assert!(!run.stdout.contains(key) && !run.stderr.contains(key));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn s2c_review_7_v2_reader_enforces_approval_binding_rules() {
+    let dir = effect_project(
+        "v2_binding_validation",
+        "fetch",
+        r#"[effects]
+fetch = ["rates.example"]
+[effects.fetch_auth]
+"rates.example" = { secret = "rates", as = "bearer" }
+"#,
+    );
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    let recorded = velme_env(
+        &dir,
+        &["run", "effects.velme", "--goal", "Effects", "--record", "run.json"],
+        &[("VELME_SECRET_RATES", "fixture")],
+        b"",
+    );
+    assert_eq!(recorded.code, 0, "{}", recorded.stderr);
+    let raw = fs::read_to_string(dir.join("run.json")).expect("record");
+    assert!(velme_runtime::RunRecord::parse(&raw).is_ok());
+    let record: Value = serde_json::from_str(&raw).expect("JSON");
+    assert_eq!(record["format"], "velme-run/2");
+
+    let binding = serde_json::json!({"secret":"rates","as":"bearer"});
+    let reject = |grants: Value, bindings: Value| {
+        let mut invalid = record.clone();
+        invalid["effect_config"]["fetch"] = grants;
+        invalid["effect_config"]["fetch_auth"] = bindings;
+        let error = velme_runtime::RunRecord::parse(&invalid.to_string())
+            .map(|_| ())
+            .expect_err("invalid binding map");
+        assert_eq!(error.code.as_str(), "VL0904");
+    };
+    reject(
+        serde_json::json!(["*.example.com"]),
+        serde_json::json!({"*.example.com":binding}),
+    );
+    reject(
+        serde_json::json!(["rates.example", "RATES.example"]),
+        serde_json::json!({"rates.example":binding,"RATES.example":binding}),
+    );
+    let domains: Vec<_> = (0..65).map(|i| format!("rates-{i}.example")).collect();
+    let bindings: serde_json::Map<_, _> = domains.iter().map(|domain| (domain.clone(), binding.clone())).collect();
+    reject(serde_json::json!(domains), Value::Object(bindings));
 }

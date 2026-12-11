@@ -18,6 +18,7 @@ serde_json = { workspace = true, features = ["arbitrary_precision"] }
 tokio.workspace = true
 toml.workspace = true
 unicode-normalization.workspace = true
+memchr = { version = "2", optional = true }
 flate2 = { workspace = true, optional = true }
 ureq = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
@@ -36,7 +37,7 @@ test-hooks = []
 default = ["fetch"]
 # The `fetch` capability's HTTP client (`tooling/41` R-SEC-14). Off, the core builds with no HTTP client in its tree
 # (R-REL-03) and `fetch`/`fetch_text` are unavailable effects; the binary turns it on.
-fetch = ["dep:flate2", "dep:ureq", "dep:url"]
+fetch = ["dep:flate2", "dep:memchr", "dep:ureq", "dep:url"]
 
 [dev-dependencies]
 # The local TLS server in the P4p stack-headroom test; already used transitively by ureq.

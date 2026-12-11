@@ -6,6 +6,8 @@ mod backend;
 mod build;
 mod clock;
 mod config;
+#[cfg(feature = "fetch")]
+mod credentials;
 #[cfg(all(test, feature = "fetch"))]
 mod effect_stack_tests;
 mod effects;
@@ -33,8 +35,8 @@ pub use backend::{Backend, MAX_WASM_RUNS, Unrun, Wasm, eval_leaf, eval_leaf_afte
 pub use build::{BuildInput, BuildReport, GoalOutcome, Mode, Source, Status, Summary, build};
 pub use clock::{Clock, SystemClock};
 pub use config::{
-    BudgetConfig, EffectConfig, FetchAuthBinding, FetchAuthPlacement, PROJECT_FILE, ProjectConfig, UserConfig,
-    inside_project, project_relative_grant,
+    ApprovalDocument, BudgetConfig, EffectConfig, FetchAuthBinding, FetchAuthPlacement, PROJECT_FILE, ProjectConfig,
+    UserConfig, inside_project, project_relative_grant,
 };
 #[cfg(feature = "fetch")]
 pub use effects::FetchCredentials;
@@ -54,6 +56,8 @@ pub use mutation::{
     BranchCoverage, BranchKind, BranchSite, MUTATION_WALL_CLOCK, MutationCase, MutationCounts, MutationFailure,
     MutationReport, MutationResult, MutationVerdict, test_mutants, test_mutants_with_details,
 };
+#[cfg(feature = "fetch")]
+pub use record::check_record_credentials;
 pub use record::{RUN_FORMAT, RecordMeta, execution_id_of, record_text, write_record};
 pub use registry::Registry;
 pub use replay::{Replay, RunRecord};

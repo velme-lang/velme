@@ -1425,6 +1425,7 @@ fn recorded(
         goal,
         execution_id: execution_id_of(program, &registry, id).expect("an execution id"),
         config: &config,
+        fetch_auth: &Default::default(),
         policy: RecordPolicy::of(&config),
     };
     let text = record_text(&done, &meta).expect("a record");
@@ -1750,6 +1751,42 @@ fn r_run_38_the_record_holds_the_members_policy_inputs_and_outcome() {
     assert_eq!(stamp["now_ms"], json!(1234));
 }
 
+#[cfg(feature = "fetch")]
+#[test]
+fn r_run_38_checks_clear_byte_counts_alongside_digests() {
+    use std::collections::BTreeMap;
+
+    use velme_runtime::{FetchCredentials, check_record_credentials};
+
+    let (dir, program) = fixture("record_credential_count");
+    let toml = "[effects]\nread = [\"data\"]\n";
+    let (done, document) = recorded(
+        &dir,
+        &program,
+        "Reads",
+        vec![Value::list(vec![n(0)])],
+        answering(stub(&"x".repeat(6123)), toml),
+        toml,
+    );
+    let config = config(toml);
+    let meta = RecordMeta {
+        goal: "Reads",
+        execution_id: velme_ir::Fingerprint::of_bytes(b"record_credential_count"),
+        config: &config,
+        fetch_auth: &BTreeMap::new(),
+        policy: RecordPolicy::of(&config),
+    };
+    let event_bytes = &document["events"][0]["digest"]["bytes"];
+    let outcome_bytes = &document["outcome"]["result"]["bytes"];
+    assert_ne!(event_bytes, outcome_bytes);
+    for bytes in [event_bytes, outcome_bytes] {
+        assert!(bytes.is_u64(), "expected a clear byte count, got {bytes}");
+        let credentials = FetchCredentials::new(BTreeMap::new(), BTreeMap::from([("key".into(), bytes.to_string())]));
+        let error = check_record_credentials(&done, &meta, &credentials).expect_err("suppress the record");
+        assert_eq!(error.to_string(), "the record would contain a fetch credential");
+    }
+}
+
 #[test]
 fn r_run_38_a_failed_run_records_its_failure_and_a_stopped_run_keeps_every_event() {
     let (dir, program) = fixture("record_failed");
@@ -1779,6 +1816,50 @@ fn r_run_38_a_failed_run_records_its_failure_and_a_stopped_run_keeps_every_event
         "the events below the root are in the record only"
     );
     assert!(stopped.calls.is_empty());
+}
+
+#[cfg(feature = "fetch")]
+#[test]
+fn r_run_38_checks_raw_failure_fields_even_when_arguments_are_digests() {
+    use std::collections::BTreeMap;
+
+    use velme_runtime::{FetchCredentials, check_record_credentials};
+
+    let (dir, program) = fixture("record_failure_credential");
+    let toml = "[effects]\nread = [\"data\"]\n[effects.record]\nread = \"none\"\n";
+    let target = "data/key%2dfor%2drecord";
+    let handler = Canned {
+        answer: Err(Error::effect_failed("read", target, "connection failed", None).into()),
+        retries: 0,
+        proxied: false,
+    };
+    let (mut done, document) = recorded(
+        &dir,
+        &program,
+        "Reads",
+        vec![Value::list(vec![n(0)])],
+        answering(handler, toml),
+        toml,
+    );
+    assert!(document["events"][0]["args_digest"].is_string());
+    assert_eq!(document["events"][0]["failure"]["target"], target);
+    let config = config(toml);
+    let meta = RecordMeta {
+        goal: "Reads",
+        execution_id: velme_ir::Fingerprint::of_bytes(b"record_failure_credential"),
+        config: &config,
+        fetch_auth: &BTreeMap::new(),
+        policy: RecordPolicy::of(&config),
+    };
+    let credentials = FetchCredentials::new(
+        BTreeMap::new(),
+        BTreeMap::from([("key".into(), "key-for-record".into())]),
+    );
+    let error = check_record_credentials(&done, &meta, &credentials).expect_err("suppress the record");
+    assert_eq!(error.to_string(), "the record would contain a fetch credential");
+    credentials.redact_run(&mut done);
+    let diagnostics = done.outcome.expect_err("failed run").diagnostics();
+    assert!(diagnostics[0].message.contains("`data/«key»`: connection failed."));
 }
 
 #[cfg(unix)]
@@ -1872,6 +1953,7 @@ fn streamed_and_canonical(
         goal,
         execution_id: execution_id_of(program, &registry, id).expect("an id"),
         config: &config,
+        fetch_auth: &Default::default(),
         policy: RecordPolicy::of(&config),
     };
     let text = record_text(&done, &meta).expect("a record");
@@ -2150,6 +2232,7 @@ fn replay_round_trip_clock_seed_payloads_and_canonical_golden() {
             goal: "Weather",
             execution_id: execution_id_of(&program, &registry, id).expect("identity"),
             config: &conf,
+            fetch_auth: &Default::default(),
             policy: RecordPolicy::of(&conf),
         };
         assert_eq!(record_text(&done, &meta).expect("record"), format!("{}\n", document));

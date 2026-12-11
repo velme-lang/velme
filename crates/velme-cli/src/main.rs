@@ -626,7 +626,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         Ok(record) => record,
         Err(diagnostic) => return finish(&no_file(), &Outcome::with(vec![diagnostic]), cli),
     };
-    let analyzed = analyze(cli);
+    let mut analyzed = analyze(cli);
     let settings = match settings(&analyzed) {
         Ok(settings) => settings,
         Err(bad) => return finish(&analyzed, &bad, cli),
@@ -716,6 +716,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         .ok()
         .and_then(|registry| velme_runtime::execution_id_of(program, registry, id));
     let mut replay = None;
+    let mut credentials = None;
     if let Some(record) = &replay_record {
         let prepared = (|| -> Result<(), Vec<Diagnostic>> {
             registry.as_ref().map_err(Clone::clone)?;
@@ -724,7 +725,10 @@ fn run(cli: &Cli, traced: bool) -> u8 {
             record.identity(goal, execution).map_err(one)?;
             record.payloads(cli.live).map_err(one)?;
             let recorded_config = record.config().map_err(one)?;
-            if cli.live {
+            let live_fetch = if cli.live {
+                if record.fetch_auth() != &settings.project.fetch_auth {
+                    return Err(vec![record.binding_mismatch()]);
+                }
                 if recorded_config != {
                     let mut config = settings.project.effects.clone();
                     config.record = recorded_config.record.clone();
@@ -732,37 +736,39 @@ fn run(cli: &Cli, traced: bool) -> u8 {
                 } {
                     return Err(vec![record.config_mismatch()]);
                 }
-                // Full fetch events need no network; approval still precedes offline refusal (D-205 (17)).
+                inputs.as_ref().map_err(Clone::clone)?;
+                // Approval precedes offline refusal (D-205 (17)).
                 let mut approval_cli = cli.clone();
                 approval_cli.offline = false;
-                effect_preflight(program, id, &settings, &project.root, &approval_cli).map_err(one)?;
-                if cli.offline && record.live_fetch() {
+                let transitive_fetch =
+                    effect_preflight(program, id, &settings, &project.root, &approval_cli).map_err(one)?;
+                record.check_fetch_effects(transitive_fetch).map_err(one)?;
+                let live_fetch = record.live_fetch();
+                if cli.offline && live_fetch {
                     return Err(vec![Diagnostic::new(
                         Code::EffectNotAllowed,
                         Span::default(),
                         "`fetch` can't be used with `--offline`.",
                     )]);
                 }
-            }
+                live_fetch
+            } else {
+                false
+            };
             let live = if cli.live {
-                // velme-run/1 carries grants but no binding metadata to compare with the approved config.
-                if record.live_fetch() && !settings.project.fetch_auth.is_empty() {
-                    return Err(vec![record.config_mismatch()]);
-                }
-                let live = live_options(
-                    options.clone(),
-                    cli,
-                    &project.root,
-                    &settings,
-                    &host_files,
-                    record.live_fetch(),
-                )
-                .map_err(one)?;
+                let (live, snapshot) =
+                    live_options(options.clone(), cli, &project.root, &settings, &host_files, live_fetch)
+                        .map_err(one)?;
+                credentials = snapshot;
                 Some(live.effects)
             } else {
                 None
             };
-            let handler = Arc::new(record.handler(program, live));
+            let handler = Arc::new(
+                record
+                    .handler(program, live)
+                    .with_fetch_credentials(credentials.clone()),
+            );
             options = handler.options(options.clone()).map_err(one)?;
             replay = Some(handler);
             Ok(())
@@ -772,11 +778,15 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         }
     }
     let mut replay_notes = Vec::new();
-    let (executed, result) = match (inputs, registry) {
+    let mut replay_verified = true;
+    let (mut executed, mut result) = match (inputs, registry) {
         (Ok(inputs), Ok(registry)) => {
             if replay.is_none() {
                 options = match live_options(options, cli, &project.root, &settings, &host_files, transitive_fetch) {
-                    Ok(options) => options,
+                    Ok((options, snapshot)) => {
+                        credentials = snapshot;
+                        options
+                    }
                     Err(diagnostic) => return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli),
                 };
             }
@@ -787,7 +797,10 @@ fn run(cli: &Cli, traced: bool) -> u8 {
                     replay_notes = notes.unwrap_or_default();
                     executed.result().map(Some)
                 }
-                Err(diagnostic) => Err(vec![diagnostic]),
+                Err(diagnostic) => {
+                    replay_verified = false;
+                    Err(vec![diagnostic])
+                }
             };
             (Some(executed), result)
         }
@@ -801,6 +814,54 @@ fn run(cli: &Cli, traced: bool) -> u8 {
                 .collect()),
         ),
     };
+    let redact = |text: &str| match &credentials {
+        Some(snapshot) => snapshot.redact(text).into_owned(),
+        None => text.to_owned(),
+    };
+    // The record is written after commit, which is part of the run (R-RUN-38); a failed write is reported with the
+    // results (R-CLI-32).
+    let mut recorded = String::new();
+    let mut record_problem = None;
+    if let (Some(path), Some(executed)) = (cli.record.as_deref(), &executed) {
+        let config = &settings.project.effects;
+        let written = match execution_id {
+            Some(execution_id) => {
+                let meta = velme_runtime::RecordMeta {
+                    goal,
+                    execution_id,
+                    config,
+                    fetch_auth: &settings.project.fetch_auth,
+                    policy: velme_runtime::RecordPolicy::of(config),
+                };
+                let checked = credentials.as_ref().map_or(Ok(()), |snapshot| {
+                    velme_runtime::check_record_credentials(executed, &meta, snapshot)
+                });
+                checked.and_then(|()| {
+                    record::write(Path::new(path), &host_files, |out| {
+                        velme_runtime::write_record(executed, &meta, out)
+                    })
+                })
+            }
+            None => Err(std::io::Error::other("the goal has no locked artifact")),
+        };
+        let path = redact(path);
+        match written {
+            Ok(()) => recorded = format!("Recorded {path}\n"),
+            Err(error) => {
+                record_problem = Some(
+                    Diagnostic::new(Code::FileError, Span::default(), format!("I couldn't write `{path}`."))
+                        .with_note(error.to_string())
+                        .with_file(path),
+                );
+            }
+        }
+    }
+    if let (Some(snapshot), Some(executed)) = (&credentials, &mut executed) {
+        snapshot.redact_run(executed);
+        if replay_verified {
+            result = executed.result().map(Some);
+        }
+    }
     let mut progress = match &executed {
         Some(executed) if !traced => call_lines(executed),
         Some(_) => String::new(),
@@ -831,7 +892,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         (Err(_), Some(seed)) if replay_record.is_none() => format!("run seed {seed} (rerun with `--seed {seed}`)\n"),
         _ => String::new(),
     };
-    let mut goal_result = GoalResult::new(goal, result);
+    let mut goal_result = GoalResult::new(&redact(goal), result);
     if let Some(executed) = &executed {
         goal_result.calls = executed.calls.iter().map(CallJson::of).collect();
         goal_result.stopped_by = executed.stopped_by.as_ref().map(|stopped| stopped.0.clone());
@@ -841,39 +902,8 @@ fn run(cli: &Cli, traced: bool) -> u8 {
             .map(|path| SavedJson { path: path.clone() })
             .collect();
     }
-    // The record is written after commit, which is part of the run (R-RUN-38); a failed write is reported with the
-    // results (R-CLI-32).
-    let mut recorded = String::new();
-    let mut record_problem = None;
-    if let (Some(path), Some(executed)) = (cli.record.as_deref(), &executed) {
-        let config = &settings.project.effects;
-        let written = match execution_id {
-            Some(execution_id) => {
-                let meta = velme_runtime::RecordMeta {
-                    goal,
-                    execution_id,
-                    config,
-                    policy: velme_runtime::RecordPolicy::of(config),
-                };
-                record::write(Path::new(path), &host_files, |out| {
-                    velme_runtime::write_record(executed, &meta, out)
-                })
-            }
-            None => Err(std::io::Error::other("the goal has no locked artifact")),
-        };
-        match written {
-            Ok(()) => recorded = format!("Recorded {path}\n"),
-            Err(error) => {
-                record_problem = Some(
-                    Diagnostic::new(Code::FileError, Span::default(), format!("I couldn't write `{path}`."))
-                        .with_note(error.to_string())
-                        .with_file(path),
-                );
-            }
-        }
-    }
     if traced {
-        goal_result.trace = executed.map(|executed| (executed, analyzed.path.clone()));
+        goal_result.trace = executed.map(|executed| (executed, redact(&analyzed.path)));
     }
     let mut outcome = Outcome {
         progress,
@@ -898,6 +928,18 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         exit_code(&own)
     });
     outcome.diagnostics.extend(record_problem);
+    if let Some(snapshot) = &credentials {
+        analyzed.path = redact(&analyzed.path);
+        // Diagnostic spans refer to the original bytes. A source excerpt with different bytes would point elsewhere.
+        if !cli.json
+            && analyzed
+                .text
+                .as_deref()
+                .is_some_and(|source| snapshot.redact(source) != source)
+        {
+            analyzed.text = None;
+        }
+    }
     let exit = finish(&analyzed, &outcome, cli);
     // Kept under `-q`, like the `Saved` lines (D-205 (16)).
     print_err(&recorded);
@@ -1089,7 +1131,7 @@ fn live_options(
     settings: &Settings,
     host_files: &Arc<velme_runtime::HostFiles>,
     live_fetch: bool,
-) -> Result<Options, Diagnostic> {
+) -> Result<(Options, Option<velme_runtime::FetchCredentials>), Diagnostic> {
     let credentials = if live_fetch {
         secrets::snapshot(&settings.project.fetch_auth, root, settings.user_path.as_deref())?
     } else {
@@ -1106,7 +1148,8 @@ fn live_options(
             .or_else(|| std::env::var("no_proxy").ok()),
     };
     // The seed and clock are read when execution starts, after any build (R-RUN-05).
-    Ok(options.with_live_effects(Arc::new(grants), run_seed(cli), now_ms(), proxy, credentials))
+    let options = options.with_live_effects(Arc::new(grants), run_seed(cli), now_ms(), proxy, credentials.clone());
+    Ok((options, credentials))
 }
 
 /// The approval store lives beside the selected user config (R-CLI-31).

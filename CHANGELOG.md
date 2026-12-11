@@ -9,6 +9,9 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 - Projects can declare named fetch credential bindings in `[effects.fetch_auth]` (RFC 0006).
   `velme allow` shows them and records them in the approval hash. Fetch runs in those projects require saved approval.
   `--allow-effects` returns `VL0802` when a binding is configured.
+- Live fetch attaches approved credentials and refuses reflected values. Runs with fetch credential bindings write
+  `velme-run/2` records with binding metadata only. Both record formats remain readable, and live replay checks
+  the binding map before resolving credentials. Invalidates locks: no.
 - Fetch rejects oversized response headers with `VL0608` before following a redirect or retrying, including for
   intermediate responses (R-SEC-18). Invalidates locks: no.
 

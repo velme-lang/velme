@@ -632,8 +632,10 @@ fn ac_sbx_05_division_by_zero_is_vl0602_on_wasm() {
     let failure = done.result.expect_err("no answer");
     assert_eq!(failure.code(), Code::ArithmeticError);
     // The import's own error, with its operands (R-SBX-06).
-    let op = "divide 1 by 0".to_owned();
-    assert_eq!(failure.error, Error::Builtin(velme_builtins::Error::Arithmetic { op }));
+    assert!(matches!(
+        &failure.error,
+        Error::Builtin(velme_builtins::Error::Arithmetic { op }) if op.as_str() == "divide 1 by 0"
+    ));
     assert_eq!(
         failure.diagnostic("G", Span::new(0, 1)).message,
         "`G` tried to divide 1 by 0, which has no answer."

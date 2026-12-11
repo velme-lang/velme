@@ -133,12 +133,10 @@ fn ac_blt_41_index_and_slice_boundaries() {
             op: "a list index must be a whole number".into()
         })
     );
-    assert_eq!(
+    assert!(matches!(
         F::At.call(&[xs.clone(), n("3")], 1, 0),
-        Err(Error::Arithmetic {
-            op: "list index 3 is out of range for a list of 3 items".into()
-        })
-    );
+        Err(Error::Arithmetic { op }) if op.as_str() == "list index 3 is out of range for a list of 3 items"
+    ));
     for i in ["-4", "3", "1.5"] {
         assert!(matches!(
             F::At.call(&[xs.clone(), n(i)], 1, 0),

@@ -91,21 +91,45 @@ impl std::fmt::Debug for ProxyEnvironment {
     }
 }
 
-/// A run's resolved fetch credentials, held only by the shared host handler (R-RUN-41).
+/// A host-side snapshot of a run's resolved fetch credentials (R-RUN-41).
 #[cfg(feature = "fetch")]
+#[derive(Clone)]
 pub struct FetchCredentials {
     bindings: std::collections::BTreeMap<String, crate::FetchAuthBinding>,
-    values: std::collections::BTreeMap<String, String>,
+    values: Arc<std::collections::BTreeMap<String, Arc<str>>>,
+    display_values: Arc<std::collections::BTreeMap<Arc<str>, String>>,
 }
 
 #[cfg(feature = "fetch")]
 impl FetchCredentials {
+    pub(crate) fn values(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.display_values
+            .iter()
+            .map(|(value, name)| (name.as_str(), value.as_ref()))
+    }
+
     /// Take ownership of the validated bindings and their once-resolved values (R-RUN-41).
     pub fn new(
         bindings: std::collections::BTreeMap<String, crate::FetchAuthBinding>,
         values: std::collections::BTreeMap<String, String>,
     ) -> Self {
-        Self { bindings, values }
+        let mut display_values = std::collections::BTreeMap::new();
+        let values = values
+            .into_iter()
+            .map(|(name, value)| {
+                let value: Arc<str> = value.into();
+                if !value.is_empty() {
+                    // The lexically first name supplies the placeholder for identical values.
+                    display_values.entry(Arc::clone(&value)).or_insert_with(|| name.clone());
+                }
+                (name, value)
+            })
+            .collect();
+        Self {
+            bindings,
+            values: Arc::new(values),
+            display_values: Arc::new(display_values),
+        }
     }
 }
 
@@ -125,8 +149,6 @@ pub struct RealEffectHandler {
     proxy: ProxyEnvironment,
     #[cfg(feature = "fetch")]
     credentials: Option<FetchCredentials>,
-    #[cfg(feature = "fetch")]
-    attach_fetch_credentials: bool,
     run_seed: u64,
     now_ms: u64,
     #[cfg(feature = "fetch")]
@@ -150,8 +172,6 @@ impl RealEffectHandler {
             proxy: ProxyEnvironment::default(),
             #[cfg(feature = "fetch")]
             credentials: None,
-            #[cfg(feature = "fetch")]
-            attach_fetch_credentials: false,
             run_seed,
             now_ms,
             #[cfg(feature = "fetch")]
@@ -171,12 +191,6 @@ impl RealEffectHandler {
     #[cfg(feature = "fetch")]
     pub(crate) fn with_credentials(mut self, credentials: Option<FetchCredentials>) -> Self {
         self.credentials = credentials;
-        self
-    }
-
-    #[cfg(all(test, feature = "fetch"))]
-    fn with_fetch_attachment(mut self) -> Self {
-        self.attach_fetch_credentials = true;
         self
     }
 
@@ -355,7 +369,6 @@ impl EffectHandler for RealEffectHandler {
                                 proxy: &self.proxy,
                                 proxied: &proxied,
                                 credentials: self.credentials.as_ref(),
-                                attach_credentials: self.attach_fetch_credentials,
                             },
                             &mut retries,
                             stopped,
@@ -367,6 +380,7 @@ impl EffectHandler for RealEffectHandler {
                         // their outcome (D-202 (8)).
                         let unfinished = result.as_ref().is_err_and(|failure| {
                             !matches!(failure.error, velme_builtins::execution::Error::EffectOutOfScope(_))
+                                && !fetch::is_reflection(failure)
                         });
                         if unfinished && wait.expired() {
                             return Err(velme_builtins::execution::Error::EffectLimitExceeded {

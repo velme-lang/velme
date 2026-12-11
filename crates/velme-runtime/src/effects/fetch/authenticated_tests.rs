@@ -32,9 +32,7 @@ fn configured(entries: &[(&str, &str, &str)]) -> (Grants, FetchCredentials) {
 }
 
 fn enabled(grants: Grants, snapshot: FetchCredentials) -> RealEffectHandler {
-    RealEffectHandler::for_run(Arc::new(grants), 0, 0)
-        .with_credentials(Some(snapshot))
-        .with_fetch_attachment()
+    RealEffectHandler::for_run(Arc::new(grants), 0, 0).with_credentials(Some(snapshot))
 }
 
 fn get(handler: &RealEffectHandler, url: &str) -> EffectOutcome {
@@ -98,13 +96,17 @@ fn read_head(stream: &mut impl Read) -> String {
 }
 
 fn capture(listener: TcpListener, responses: Vec<String>) -> JoinHandle<Vec<String>> {
+    capture_bytes(listener, responses.into_iter().map(String::into_bytes).collect())
+}
+
+fn capture_bytes(listener: TcpListener, responses: Vec<Vec<u8>>) -> JoinHandle<Vec<String>> {
     thread::spawn(move || {
         responses
             .into_iter()
             .map(|response| {
                 let mut stream = accept(&listener);
                 let head = read_head(&mut stream);
-                stream.write_all(response.as_bytes()).expect("fixture response");
+                stream.write_all(&response).expect("fixture response");
                 head
             })
             .collect()
@@ -345,7 +347,7 @@ fn r_sec_19_request_caps_accept_the_boundary() {
 }
 
 #[test]
-fn r_sec_19_location_reflection_is_checked_before_any_hop_with_attachment_off() {
+fn r_sec_19_location_reflection_is_checked_before_any_hop() {
     let (listener, port) = listen();
     let host = format!("localhost:{port}");
     let (grants, snapshot) = configured(&[(&host, "bearer", "Secr-et")]);
@@ -367,9 +369,11 @@ fn r_sec_19_location_reflection_is_checked_before_any_hop_with_attachment_off() 
     for path in ["/one", "/two", "/Secr-et"] {
         let outcome = get(&handler, &format!("http://{host}{path}"));
         let failure = outcome.result.expect_err("credential reflected by Location");
-        assert!(matches!(failure.error, Error::EffectFailed(_)));
-        assert!(format!("{:?}", failure.error).contains("sent this request's credential back"));
-        assert!(!format!("{failure:?}").contains("Secr-et"));
+        let Error::EffectFailed(effect) = failure.error else {
+            panic!("expected effect failure");
+        };
+        assert_eq!(effect.reason, super::REFLECTION);
+        assert_eq!(effect.at.target, format!("http://{host}{path}"));
         assert_eq!(outcome.retries, 0);
     }
     assert_eq!(resolver.calls.load(Ordering::Relaxed), 3);
@@ -378,7 +382,7 @@ fn r_sec_19_location_reflection_is_checked_before_any_hop_with_attachment_off() 
             .join()
             .expect("reflection fixture")
             .iter()
-            .all(|head| !head.contains("authorization:"))
+            .all(|head| head.contains("authorization: Bearer Secr-et"))
     );
 }
 
@@ -734,6 +738,120 @@ fn r_sec_19_and_r_sec_18_refusals_have_interpreter_and_wasm_parity() {
         assert_eq!(resolver.calls.load(Ordering::Relaxed), 2, "no redirect or retry lookup");
         for head in worker.join().expect("redirect fixture") {
             assert!(head.starts_with("GET /start?token=fixture-token HTTP/1.1\r\n"));
+        }
+    }
+}
+
+#[test]
+fn r_sec_19_reflection_stops_both_fetch_operations_on_both_backends() {
+    use velme_builtins::execution::{Interrupt, Limits};
+    use velme_test_support::{goal_id, program, valid_ir};
+    use velme_wasm::{Sandbox, emit};
+
+    fn ok(headers: &str, body: &[u8]) -> Vec<u8> {
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        response
+    }
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(b"prefix Key/+ suffix").expect("gzip fixture body");
+    let gzip = gzip.finish().expect("gzip fixture");
+    let mut interim = b"HTTP/1.1 103 Early Hints\r\nLocation: /hint?key=Key%2F%2B\r\n\r\n".to_vec();
+    interim.extend(ok("", b"public"));
+    let cases = [
+        ("exposed header", "same-host", ok("X-Back: %4bey%2f+\r\n", b"public")),
+        (
+            "followed Location",
+            "same-host",
+            redirect("/hop?key=Key%2F%2B").into_bytes(),
+        ),
+        (
+            "unfollowed Location",
+            "none",
+            redirect("/hop?key=Key%2F%2B").into_bytes(),
+        ),
+        ("informational Location", "same-host", interim),
+        ("raw body", "same-host", ok("", b"prefix Key/+ suffix")),
+        ("sent encoding", "same-host", ok("", b"prefix Key%2F%2B suffix")),
+        ("alternate escapes", "same-host", ok("", b"prefix %4b%65y%2f+ suffix")),
+        (
+            "decompressed body",
+            "same-host",
+            ok("Content-Encoding: gzip\r\n", &gzip),
+        ),
+    ];
+    for (op, output, output_type) in [
+        ("fetch_text", "Text?", json!({"t": "Optional", "of": {"t": "Text"}})),
+        ("fetch", "HttpResponse", json!({"t": "Record", "name": "HttpResponse"})),
+    ] {
+        let p = program(&format!(
+            "goal G(url: Text) -> {output}:\n    effects fetch\n    plan: \"Fetch.\"\n"
+        ));
+        let (types, domains) = velme_ir::goal_tables(&p, goal_id(&p, "G")).expect("goal tables");
+        let ir = valid_ir(
+            &p,
+            &json!({
+                "ir_version": velme_ir::IR_VERSION, "builtins_version": velme_builtins::BUILTINS_VERSION,
+                "goal": "G", "effects": ["fetch"], "types": types, "domains": domains,
+                "inputs": [["url", {"t": "Text"}]], "output": output_type,
+                "body": {"kind": "effect", "op": op, "args": [velme_test_support::ir_json::input("url")]}
+            })
+            .to_string(),
+        );
+        let sandbox = Sandbox::new(None)
+            .expect("sandbox")
+            .load(&emit(&ir).expect("WASM module"))
+            .expect("module");
+        for (label, redirects, response) in &cases {
+            let (listener, port) = listen();
+            let host = format!("localhost:{port}");
+            let (mut grants, snapshot) = configured(&[(&host, "query:token", "Key/+")]);
+            grants.config.options.insert("fetch_redirects".into(), json!(redirects));
+            grants.config.limits.insert("fetch_retries".into(), 1);
+            let server = capture_bytes(listener, vec![response.clone(); 2]);
+            let resolver = Arc::new(Loopback::default());
+            let handler = Arc::new(enabled(grants, snapshot).with_fetch_resolver(resolver.clone()));
+            let target = format!("http://{host}/Key%2f%2b");
+            let inputs = vec![Value::text(&format!("{target}?public=before-attachment"))];
+            let (interp, _) = velme_interp::run_measured_with_effects(
+                &ir,
+                inputs.clone(),
+                Vec::new(),
+                velme_interp::Budget::new(Limits::SYSTEM),
+                Some(handler.as_ref()),
+                &[],
+            );
+            let wasm = sandbox
+                .run_with_effects(
+                    &inputs,
+                    Limits::SYSTEM,
+                    &Interrupt::new(|| false),
+                    (Some(handler), Vec::new()),
+                )
+                .result;
+            let failure = interp.unwrap_err();
+            assert_eq!(failure, wasm.unwrap_err(), "{op}: {label}");
+            assert_eq!(failure.code(), velme_diagnostics::Code::EffectFailed, "{op}: {label}");
+            let Error::EffectFailed(failure) = failure.error else {
+                panic!("{op}: {label}: {failure:?}");
+            };
+            assert_eq!(failure.reason, REFLECTION, "{op}: {label}");
+            assert_eq!(
+                failure.at.target, target,
+                "{op}: {label}: raw data for the record check"
+            );
+            assert_eq!(
+                resolver.calls.load(Ordering::Relaxed),
+                2,
+                "{op}: {label}: no hop or retry"
+            );
+            for request in server.join().expect("reflection fixture") {
+                assert!(request.starts_with("GET /Key%2f%2b?public=before-attachment&token=Key%2F%2B HTTP/1.1\r\n"));
+            }
         }
     }
 }

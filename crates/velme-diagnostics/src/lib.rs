@@ -185,12 +185,30 @@ pub struct Diagnostic {
     pub notes: Vec<String>,
     /// A suggested fix.
     pub help: Option<Box<str>>,
-    /// Structured missing-effect call, preserved when invocation messages are chained.
-    pub effect_call: Option<Box<String>>,
     /// The file this diagnostic is about when it has no place in the source file being compiled, such as `velme.toml` or
     /// `velme.lock` (D-111); `None` when it is about that source file. Boxed so a `Diagnostic` stays small enough to return
     /// in a `Result`.
     pub file: Option<Box<String>>,
+    details: Option<Box<Details>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Details {
+    effect_call: Option<String>,
+    message_fields: Box<[std::ops::Range<usize>]>,
+}
+
+/// Render only the data fields, keeping the fixed text intact. Fields must be ordered, disjoint UTF-8 ranges.
+pub fn render_fields(text: &str, fields: &[std::ops::Range<usize>], show: &dyn Fn(&str) -> String) -> String {
+    let mut rendered = String::new();
+    let mut offset = 0;
+    for field in fields {
+        rendered.push_str(&text[offset..field.start]);
+        rendered.push_str(&show(&text[field.clone()]));
+        offset = field.end;
+    }
+    rendered.push_str(&text[offset..]);
+    rendered
 }
 
 impl Diagnostic {
@@ -204,8 +222,37 @@ impl Diagnostic {
             labels: Box::default(),
             notes: Vec::new(),
             help: None,
-            effect_call: None,
             file: None,
+            details: None,
+        }
+    }
+
+    /// Attach the missing-effect call, which is preserved when invocation messages are chained.
+    pub fn with_effect_call(mut self, call: impl Into<String>) -> Self {
+        self.details.get_or_insert_default().effect_call = Some(call.into());
+        self
+    }
+
+    /// The structured missing-effect call, when this diagnostic has one.
+    pub fn effect_call(&self) -> Option<&str> {
+        self.details.as_ref()?.effect_call.as_deref()
+    }
+
+    /// Mark ordered, disjoint UTF-8 ranges containing data in the message.
+    pub fn with_message_fields(mut self, fields: impl IntoIterator<Item = std::ops::Range<usize>>) -> Self {
+        let fields: Box<[_]> = fields.into_iter().collect();
+        if !fields.is_empty() {
+            self.details.get_or_insert_default().message_fields = fields;
+        }
+        self
+    }
+
+    /// Format the marked fields before this diagnostic is wrapped for display.
+    pub fn render_message_fields(&mut self, show: &dyn Fn(&str) -> String) {
+        if let Some(details) = &mut self.details
+            && !details.message_fields.is_empty()
+        {
+            self.message = render_fields(&self.message, &std::mem::take(&mut details.message_fields), show);
         }
     }
 

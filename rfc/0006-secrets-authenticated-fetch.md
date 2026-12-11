@@ -216,7 +216,8 @@ The architect confirmed it changes no lock; it does change behaviour, so it gets
 ### 5. Containment: reflection, redaction, records (R-RUN-37/38, R-CLI-17/32)
 
 - **Reflection:** an exposed response header, a `Location` (followed or returned as an unfollowed 3xx) or the
-  decompressed body that contains an active credential fails the fetch.
+  decompressed body that contains an active credential fails the fetch. Scan each response header block,
+  including informational responses, before the transport discards it.
   - **What counts as containing it:** the raw value, or the query encoding Velme sent, or any equivalent
     percent-escape spelling of that encoding.
   - **Result:** nonretryable `VL0608`, "The server sent this request's credential back. Velme stopped the fetch."
@@ -228,7 +229,8 @@ The architect confirmed it changes no lock; it does change behaviour, so it gets
 - **Redaction:**
   - A transport failure is built from the URL as it was before attachment, with user information, query and fragment
     stripped.
-  - Raw HTTP or proxy error text is never copied, and raw transport logging is disabled.
+  - Raw HTTP or proxy error text is never copied. Velme ships without a backend for raw transport logging.
+    Embedding hosts must disable or filter transport dependency logs, including ureq's raw header traces.
   - Credential-bearing fields are sanitized before escaping, truncation, JSON, trace or stderr. Any remaining exact
     value, or its encoded spelling, shows as `«rates»`.
   - The guarantee covers data fields only. Fixed diagnostic text is never rewritten, so a short key can't mangle a

@@ -1,7 +1,7 @@
 //! Strict run-record reading and effect replay (R-RUN-38, D-205).
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value as Json, json};
@@ -12,8 +12,10 @@ use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_ir::{Fingerprint, decode_value, from_json_str};
 use velme_sema::hir::{Program, Type};
 
+use crate::config::FetchAuthDestinations;
 use crate::events::{PathStep, canonical, event_key_order, failed, internal, path_json};
-use crate::{EffectConfig, EffectLimits, GoalRun, Options, Policy, RecordPolicy};
+use crate::record::BOUND_RUN_FORMAT;
+use crate::{EffectConfig, EffectLimits, FetchAuthBinding, GoalRun, Options, Policy, RecordPolicy};
 
 fn unavailable(reason: impl std::fmt::Display) -> Diagnostic {
     Diagnostic::new(
@@ -23,7 +25,7 @@ fn unavailable(reason: impl std::fmt::Display) -> Diagnostic {
     )
 }
 
-// Only the keywords of the committed /1 schema are accepted. Unknown keywords fail closed.
+// Only the keywords of the committed run schemas are accepted. Unknown keywords fail closed.
 fn conforms(root: &Json, schema: &Json, value: &Json) -> bool {
     let Some(rules) = schema.as_object() else { return false };
     rules.iter().all(|(key, rule)| match key.as_str() {
@@ -51,14 +53,20 @@ fn conforms(root: &Json, schema: &Json, value: &Json) -> bool {
                 .iter()
                 .all(|(name, s)| value.get(name).is_none_or(|v| conforms(root, s, v)))
         }),
-        "additionalProperties" => {
-            rule == &Json::Bool(false)
-                && value.as_object().is_none_or(|object| {
-                    object
-                        .keys()
-                        .all(|name| schema.get("properties").and_then(|p| p.get(name)).is_some())
-                })
-        }
+        "additionalProperties" => value.as_object().is_none_or(|object| {
+            object.iter().all(|(name, member)| {
+                schema.get("properties").and_then(|p| p.get(name)).is_some()
+                    || (rule.is_object() && conforms(root, rule, member))
+            })
+        }),
+        "minProperties" => value
+            .as_object()
+            .zip(rule.as_u64())
+            .is_some_and(|(object, min)| object.len() as u64 >= min),
+        "maxProperties" => value
+            .as_object()
+            .zip(rule.as_u64())
+            .is_some_and(|(object, max)| object.len() as u64 <= max),
         "items" => value
             .as_array()
             .is_none_or(|items| items.iter().all(|v| conforms(root, rule, v))),
@@ -109,21 +117,47 @@ fn policy(document: &Json) -> RecordPolicy {
     }
 }
 
-/// A schema-checked `velme-run/1` record, with policy-dependent shapes checked too (R-RUN-38).
+/// A schema-checked `velme-run/1` or `velme-run/2` record, with policy-dependent shapes checked too (R-RUN-38).
 #[derive(Debug, Clone)]
 pub struct RunRecord {
     document: Json,
     event_index: HashMap<(String, u64), usize>,
+    fetch_auth: BTreeMap<String, FetchAuthBinding>,
 }
 
 impl RunRecord {
     /// Read JSON strictly, before loading the current artifacts. File access belongs to the caller.
     pub fn parse(text: &str) -> Result<Self, Diagnostic> {
         let document: Json = from_json_str(text).map_err(unavailable)?;
-        let schema: Json =
-            serde_json::from_str(include_str!("../schemas/velme-run-1.schema.json")).map_err(unavailable)?;
+        let format = string(&document, "format");
+        let schema = match format {
+            crate::RUN_FORMAT => include_str!("../schemas/velme-run-1.schema.json"),
+            BOUND_RUN_FORMAT => include_str!("../schemas/velme-run-2.schema.json"),
+            _ => {
+                return Err(unavailable(format_args!(
+                    "the supported formats are {} and {BOUND_RUN_FORMAT}",
+                    crate::RUN_FORMAT
+                )));
+            }
+        };
+        let schema: Json = serde_json::from_str(schema).map_err(unavailable)?;
         if !conforms(&schema, &schema, &document) {
-            return Err(unavailable("the format or schema doesn't match velme-run/1"));
+            return Err(unavailable(format!("the format or schema doesn't match {format}")));
+        }
+        let config = field(&document, "effect_config");
+        let invalid_binding = || unavailable("a recorded fetch credential binding is invalid");
+        let bindings = field(config, "fetch_auth").as_object();
+        let mut destinations =
+            FetchAuthDestinations::new(bindings.map_or(0, serde_json::Map::len)).map_err(|_| invalid_binding())?;
+        let mut fetch_auth = BTreeMap::new();
+        for (grant, binding) in bindings.into_iter().flatten() {
+            let binding = FetchAuthBinding::from_canonical(string(binding, "secret"), string(binding, "as"))
+                .ok_or_else(invalid_binding)?;
+            let granted = field(config, "fetch")
+                .as_array()
+                .is_some_and(|grants| grants.iter().any(|candidate| candidate.as_str() == Some(grant)));
+            destinations.insert(grant, granted).map_err(|_| invalid_binding())?;
+            fetch_auth.insert(grant.clone(), binding);
         }
         let policies = policy(&document);
         for event in field(&document, "events").as_array().into_iter().flatten() {
@@ -179,7 +213,11 @@ impl RunRecord {
         {
             return Err(unavailable("the outcome doesn't match its code"));
         }
-        let record = Self { document, event_index };
+        let record = Self {
+            document,
+            event_index,
+            fetch_auth,
+        };
         record.config()?;
         Ok(record)
     }
@@ -257,11 +295,33 @@ impl RunRecord {
         Ok(())
     }
 
-    /// Whether live replay needs the network, excluding full results and failures.
-    pub fn live_fetch(&self) -> bool {
+    fn fetch_events(&self) -> impl Iterator<Item = &Json> {
         self.events()
             .iter()
-            .any(|e| matches!(string(e, "op"), "fetch" | "fetch_text") && e.get("digest").is_some())
+            .filter(|event| matches!(string(event, "op"), "fetch" | "fetch_text"))
+    }
+
+    /// Reject impossible fetch events before using the record to decide what live replay can do.
+    pub fn check_fetch_effects(&self, transitive_fetch: bool) -> Result<(), Diagnostic> {
+        if !transitive_fetch && self.fetch_events().next().is_some() {
+            return Err(unavailable("a recorded fetch is outside the goal's declared effects"));
+        }
+        Ok(())
+    }
+
+    /// Whether live replay needs the network, excluding full results and failures.
+    pub fn live_fetch(&self) -> bool {
+        self.fetch_events().any(|event| event.get("digest").is_some())
+    }
+
+    /// Canonical bindings recorded with the approved config. Version 1 carries no bindings.
+    pub fn fetch_auth(&self) -> &BTreeMap<String, FetchAuthBinding> {
+        &self.fetch_auth
+    }
+
+    /// The current credential binding metadata differs from the record.
+    pub fn binding_mismatch(&self) -> Diagnostic {
+        unavailable("the fetch credential bindings changed")
     }
 
     /// A config mismatch names the version that produced the record.
@@ -285,6 +345,8 @@ impl RunRecord {
             record: Arc::clone(self),
             program: program.clone(),
             live,
+            #[cfg(feature = "fetch")]
+            credentials: None,
             state: Mutex::new(State {
                 used: vec![false; self.events().len()],
                 issues: Vec::new(),
@@ -308,6 +370,8 @@ pub struct Replay {
     record: Arc<RunRecord>,
     program: Program,
     live: Option<Arc<dyn EffectHandler>>,
+    #[cfg(feature = "fetch")]
+    credentials: Option<crate::FetchCredentials>,
     state: Mutex<State>,
 }
 
@@ -317,11 +381,22 @@ fn digest(value: &Value) -> Option<Json> {
 }
 
 impl Replay {
+    /// Give live replay the same presentation snapshot as its HTTP handler.
+    #[cfg(feature = "fetch")]
+    pub fn with_fetch_credentials(mut self, credentials: Option<crate::FetchCredentials>) -> Self {
+        self.credentials = credentials;
+        self
+    }
+
     /// Install recorded limits, grants, seed, clock and policy; stage normally, but skip disk commit.
     pub fn options(self: &Arc<Self>, mut options: Options) -> Result<Options, Diagnostic> {
         let config = self.record.config()?;
         options.effect_limits = EffectLimits::of(&config);
         options.effects = Arc::clone(self) as Arc<dyn EffectHandler>;
+        #[cfg(feature = "fetch")]
+        {
+            options.fetch_credentials = self.credentials.clone();
+        }
         options.run_seed = self.record.document.get("run_seed").and_then(Json::as_u64);
         options.now_ms = self.record.document.get("now_ms").and_then(Json::as_u64);
         options.record_policy = policy(&self.record.document);
@@ -553,10 +628,31 @@ impl EffectHandler for Replay {
             match answer.result {
                 Ok(value) if digest(&value).as_ref() == event.get("digest") => Ok(value),
                 result => {
-                    let target = args.first().map(velme_ir::display_value).unwrap_or_default();
+                    let target = args
+                        .first()
+                        .map(|value| {
+                            #[cfg(feature = "fetch")]
+                            if let Some(snapshot) = &self.credentials {
+                                return snapshot.display_value(value);
+                            }
+                            velme_ir::display_value(value)
+                        })
+                        .unwrap_or_default();
+                    let shown_path = key.clone();
+                    #[cfg(feature = "fetch")]
+                    let shown_path = {
+                        let mut shown_path = shown_path;
+                        if let (Some(snapshot), Some(steps)) = (&self.credentials, shown_path.as_array_mut()) {
+                            for step in steps {
+                                if let Some(binding) = step.as_str() {
+                                    *step = Json::String(snapshot.redact(binding).into_owned());
+                                }
+                            }
+                        }
+                        shown_path
+                    };
                     let d = unavailable(format!(
-                        "live {operation} at path {}, ordinal {ordinal}, {target} changed",
-                        json!(key)
+                        "live {operation} at path {shown_path}, ordinal {ordinal}, {target} changed"
                     ));
                     let d = match result {
                         Err(f) => d.with_note(format!("The live operation failed: {}.", f.code().as_str())),

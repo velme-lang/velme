@@ -1,4 +1,5 @@
 """One loopback HTTP fixture per trial; a bound, non-listening port refuses connections."""
+import hmac
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -6,9 +7,10 @@ from urllib.parse import unquote, urlsplit
 
 
 class FixtureServer:
-    def __init__(self, cases):
+    def __init__(self, cases, bearer=None):
         self.responses = {case["id"]: case.get("http") for case in cases}
         self.requests = []
+        self.authorization = None if bearer is None else ("Bearer " + bearer).encode("ascii")
 
     def __enter__(self):
         fixture = self
@@ -16,6 +18,12 @@ class FixtureServer:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 fixture.requests.append(self.path)
+                authorization = self.headers.get("Authorization", "").encode("latin-1")
+                if fixture.authorization is not None and not hmac.compare_digest(authorization, fixture.authorization):
+                    self.send_response(401)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 parts = urlsplit(self.path).path.split("/")
                 response = fixture.responses.get(unquote(parts[2])) if len(parts) > 2 and parts[1] == "case" else None
                 status, body = (404, "unknown case") if response is None else (int(response["status"]), response["body"])

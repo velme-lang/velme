@@ -110,6 +110,25 @@ pub struct EffectConfig {
     pub record: std::collections::BTreeMap<String, String>,
 }
 
+/// The canonical document shared by effect approval and run records.
+#[derive(serde::Serialize)]
+pub struct ApprovalDocument<'a> {
+    #[serde(flatten)]
+    pub(crate) effects: &'a EffectConfig,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) fetch_auth: &'a std::collections::BTreeMap<String, FetchAuthBinding>,
+}
+
+impl<'a> ApprovalDocument<'a> {
+    /// Use resolved grants, limits, options, and credential bindings, without record policy.
+    pub fn new(
+        effects: &'a EffectConfig,
+        fetch_auth: &'a std::collections::BTreeMap<String, FetchAuthBinding>,
+    ) -> Self {
+        Self { effects, fetch_auth }
+    }
+}
+
 /// Fetch credential metadata in config and approvals (RFC 0006 §§1, 6).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FetchAuthBinding {
@@ -119,6 +138,14 @@ pub struct FetchAuthBinding {
 }
 
 impl FetchAuthBinding {
+    pub(crate) fn from_canonical(secret: &str, field: &str) -> Option<Self> {
+        let placement = FetchAuthPlacement::parse(field)?;
+        (Self::valid_name(secret) && placement.to_string() == field).then(|| Self {
+            secret: secret.to_owned(),
+            placement,
+        })
+    }
+
     /// The configured secret name (R-CLI-30).
     pub fn secret(&self) -> &str {
         &self.secret
@@ -148,6 +175,31 @@ impl FetchAuthBinding {
             && name
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    }
+}
+
+/// Origin constraints shared by project config and the recorded approval document.
+#[derive(Default)]
+pub(crate) struct FetchAuthDestinations(BTreeSet<(String, u16)>);
+
+impl FetchAuthDestinations {
+    pub(crate) fn new(count: usize) -> Result<Self, String> {
+        if count > FETCH_AUTH_LIMIT {
+            return Err(format!("at most {FETCH_AUTH_LIMIT} bindings"));
+        }
+        Ok(Self::default())
+    }
+
+    pub(crate) fn insert(&mut self, grant: &str, granted: bool) -> Result<(), (&'static str, String)> {
+        if !granted || grant.starts_with("*.") || has_forbidden_chars(grant) || !valid_effect_host(grant) {
+            return Err(("an exact non-wildcard fetch grant", format!("{grant:?}")));
+        }
+        let (host, port, _) = FetchAuthBinding::origin(grant)
+            .ok_or_else(|| ("a canonical decimal port from 1 to 65535", format!("{grant:?}")))?;
+        if !self.0.insert((host.to_ascii_lowercase(), port)) {
+            return Err(("a distinct credential destination", format!("{host}:{port}")));
+        }
+        Ok(())
     }
 }
 
@@ -608,26 +660,14 @@ impl<'a> Reader<'a> {
         grants: &[String],
     ) -> Result<BTreeMap<String, FetchAuthBinding>, Diagnostic> {
         let table = self.subtable(effects, "fetch_auth")?;
-        if table.len() > FETCH_AUTH_LIMIT {
-            return Err(self.bad(
-                "effects.fetch_auth",
-                &format!("at most {FETCH_AUTH_LIMIT} bindings"),
-                &format!("{} bindings", table.len()),
-            ));
-        }
+        let mut destinations = FetchAuthDestinations::new(table.len())
+            .map_err(|expected| self.bad("effects.fetch_auth", &expected, &format!("{} bindings", table.len())))?;
         let mut bindings = BTreeMap::new();
-        let mut destinations = BTreeSet::new();
         for (grant, value) in table {
             let key = format!("effects.fetch_auth.{grant:?}");
-            // Grant validation already checks ASCII host syntax, including escapes, dots and user information.
-            if grant.starts_with("*.") || !grants.contains(&grant) {
-                return Err(self.bad(&key, "an exact non-wildcard fetch grant", &format!("{grant:?}")));
-            }
-            let (host, port, _) = FetchAuthBinding::origin(&grant)
-                .ok_or_else(|| self.bad(&key, "a canonical decimal port from 1 to 65535", &format!("{grant:?}")))?;
-            if !destinations.insert((host.to_ascii_lowercase(), port)) {
-                return Err(self.bad(&key, "a distinct credential destination", &format!("{host}:{port}")));
-            }
+            destinations
+                .insert(&grant, grants.contains(&grant))
+                .map_err(|(expected, found)| self.bad(&key, expected, &found))?;
             let toml::Value::Table(mut fields) = value else {
                 return Err(self.bad(&key, "a table with secret and as", &describe(&value)));
             };

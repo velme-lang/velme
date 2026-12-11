@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use crate::limits::MAX_LIST_SIZE;
 use crate::memory::{HEADER_BYTES, list_bytes, text_bytes};
-use crate::{Error, Function, Number, Output, Value};
+use crate::{ArithmeticOp, Error, Function, Number, Output, Value};
 
 fn blocks(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX).div_ceil(64)
@@ -240,10 +240,7 @@ pub(crate) fn call(
                 .and_then(|i| if i < 0 { i.checked_add(n) } else { Some(i) })
                 .and_then(|i| usize::try_from(i).ok());
             let Some(item) = i.and_then(|i| xs.get(i)) else {
-                return Err(m.fail(Error::arithmetic(format!(
-                    "list index {index} is out of range for a list of {} items",
-                    xs.len()
-                ))));
+                return Err(m.fail(Error::arithmetic(ArithmeticOp::list_index(*index, xs.len()))));
             };
             Ok(m.result(item.clone(), 0))
         }
@@ -279,8 +276,7 @@ pub(crate) fn call(
             let p = places
                 .to_i64()
                 .filter(|p| (0..=28).contains(p))
-                .ok_or_else(|| m.fail(Error::arithmetic(format!("round {x} to {places} places"))))?
-                as u32;
+                .ok_or_else(|| m.fail(Error::arithmetic(ArithmeticOp::round(x, places))))? as u32;
             let mode = match args.get(2) {
                 Some(Text(s)) => s.as_ref(),
                 _ => "half_up",

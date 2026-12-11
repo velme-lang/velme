@@ -1,7 +1,5 @@
-//! A small JSON Schema validator for the one contract this repository publishes, `docs/schemas/velme-cli-1.schema.json`
-//! (`tooling/40` R-CLI-15, AC-CLI-12). It knows only the keywords that schema uses and panics on any other, so the schema
-//! can't grow a keyword this checker would silently skip. No dependency: a full validator would bring a large tree for one
-//! file.
+//! A small JSON Schema validator for the published CLI and run record schemas. It knows only the keywords those
+//! schemas use and panics on any other, so a schema can't grow a keyword this checker would silently skip.
 
 use serde_json::Value;
 
@@ -11,18 +9,16 @@ const ANNOTATIONS: [&str; 5] = ["$schema", "$id", "title", "description", "$defs
 /// Where the published schema is, from the repository root.
 const CLI_SCHEMA: &str = "docs/schemas/velme-cli-1.schema.json";
 
-/// Where the run record's schema is, from the repository root.
-const RUN_SCHEMA: &str = "docs/schemas/velme-run-1.schema.json";
-
-/// Fails the calling test unless `record` is valid against `docs/schemas/velme-run-1.schema.json` (AC-RUN-41).
+/// Fails the calling test unless `record` matches its published run schema (AC-RUN-41).
 pub fn assert_run_record(record: &Value) {
-    let schema: Value = serde_json::from_str(&crate::read(&crate::repo(RUN_SCHEMA))).expect("the schema is JSON");
+    let path = match record.get("format").and_then(Value::as_str) {
+        Some("velme-run/1") => "docs/schemas/velme-run-1.schema.json",
+        Some("velme-run/2") => "docs/schemas/velme-run-2.schema.json",
+        _ => panic!("unknown run record format"),
+    };
+    let schema: Value = serde_json::from_str(&crate::read(&crate::repo(path))).expect("the schema is JSON");
     let found = violations(&schema, record);
-    assert!(
-        found.is_empty(),
-        "the record breaks {RUN_SCHEMA}:\n{}",
-        found.join("\n")
-    );
+    assert!(found.is_empty(), "the record breaks {path}:\n{}", found.join("\n"));
 }
 
 /// Fails the calling test unless `envelope` is valid against `docs/schemas/velme-cli-1.schema.json` (AC-CLI-12).
@@ -137,13 +133,32 @@ fn check(root: &Value, schema: &Value, instance: &Value, path: &str, out: &mut V
                     }
                 }
             }
+            "minProperties" => {
+                if let Some(object) = instance.as_object() {
+                    let minimum = rule.as_u64().expect("minProperties is an integer");
+                    if (object.len() as u64) < minimum {
+                        out.push(format!("{path}: should contain at least {minimum} properties"));
+                    }
+                }
+            }
+            "maxProperties" => {
+                if let Some(object) = instance.as_object() {
+                    let maximum = rule.as_u64().expect("maxProperties is an integer");
+                    if object.len() as u64 > maximum {
+                        out.push(format!("{path}: should contain at most {maximum} properties"));
+                    }
+                }
+            }
             "additionalProperties" => {
-                // Only `false` is used: the run record is read strictly (D-205 (10)).
-                assert_eq!(rule, &Value::Bool(false), "only `additionalProperties: false` is known");
                 let known = schema.get("properties").and_then(Value::as_object);
-                for name in instance.as_object().into_iter().flat_map(|o| o.keys()) {
-                    if !known.is_some_and(|known| known.contains_key(name)) {
-                        out.push(format!("{path}: `{name}` is not a member of this object"));
+                for (name, value) in instance.as_object().into_iter().flatten() {
+                    if known.is_some_and(|known| known.contains_key(name)) {
+                        continue;
+                    }
+                    match rule {
+                        Value::Bool(false) => out.push(format!("{path}: `{name}` is not a member of this object")),
+                        Value::Bool(true) => {}
+                        value_schema => check(root, value_schema, value, &format!("{path}.{name}"), out),
                     }
                 }
             }
@@ -260,6 +275,22 @@ fn matches(pattern: &str, text: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn s2c_arch_3_published_run_schema_caps_fetch_bindings() {
+        let path = crate::repo("docs/schemas/velme-run-2.schema.json");
+        let schema: Value = serde_json::from_str(&crate::read(&path)).expect("run schema");
+        let bindings = &schema["properties"]["effect_config"]["properties"]["fetch_auth"];
+        let mut map: serde_json::Map<_, _> = (0..64)
+            .map(|i| (format!("rates-{i}.example"), json!({"secret": "rates", "as": "bearer"})))
+            .collect();
+        assert!(violations(bindings, &Value::Object(map.clone())).is_empty());
+        map.insert("another.example".into(), json!({"secret": "rates", "as": "bearer"}));
+        assert_eq!(
+            violations(bindings, &Value::Object(map)),
+            ["$: should contain at most 64 properties"]
+        );
+    }
 
     #[test]
     fn the_subset_of_json_schema_the_contract_uses_is_checked() {

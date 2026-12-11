@@ -13,7 +13,7 @@ pub(super) const USER_AGENT_VALUE: &str = concat!("velme/", env!("CARGO_PKG_VERS
 pub(super) struct Credential<'a> {
     explicit_port: bool,
     placement: &'a FetchAuthPlacement,
-    value: &'a str,
+    pub(super) value: &'a std::sync::Arc<str>,
 }
 
 impl<'a> Credential<'a> {
@@ -43,16 +43,8 @@ impl<'a> Credential<'a> {
         })
     }
 
-    fn accepts_port(&self, uri: &Uri) -> bool {
+    pub(super) fn accepts_port(&self, uri: &Uri) -> bool {
         !self.explicit_port || uri.port_u16().is_some()
-    }
-
-    pub(super) fn reflected_in(&self, bytes: &[u8]) -> bool {
-        fn contains(bytes: &[u8], value: &[u8]) -> bool {
-            !value.is_empty() && bytes.windows(value.len()).any(|window| window == value)
-        }
-        contains(bytes, self.value.as_bytes())
-            || contains(&percent_decode(bytes, false).unwrap_or_default(), self.value.as_bytes())
     }
 }
 
@@ -197,7 +189,12 @@ impl Attachment {
 }
 
 impl WireRequest {
-    pub(super) fn build(url: &str, uri: Uri, credential: Option<&Credential<'_>>) -> Result<Self, Failure> {
+    pub(super) fn build(
+        url: &str,
+        uri: Uri,
+        credential: Option<&Credential<'_>>,
+        snapshot: Option<&FetchCredentials>,
+    ) -> Result<Self, Failure> {
         let refuse = |reason: &str| Error::out_of_scope("fetch", &safe_fetch_target(url), reason, None);
         // Uri omits the fragment and renders an empty path as the slash sent on the wire.
         let mut wire_url = uri.to_string();
@@ -209,6 +206,7 @@ impl WireRequest {
                     percent_decode(name.as_bytes(), true).is_none_or(|name| name == param.as_bytes())
                 }))
         {
+            let param = super::redacted(snapshot, param);
             return Err(refuse(&format!("`{param}` is set by Velme for this host")).into());
         }
         let mut header = None;
@@ -221,7 +219,7 @@ impl WireRequest {
                 FetchAuthPlacement::Header(name) => {
                     let name =
                         HeaderName::from_bytes(name.as_bytes()).map_err(|_| refuse("invalid credential header"))?;
-                    header = Some((name, credential.value.to_owned()));
+                    header = Some((name, credential.value.to_string()));
                 }
                 FetchAuthPlacement::Query(param) => {
                     if uri.query().is_none() {
@@ -291,15 +289,13 @@ fn append_encoded(out: &mut String, bytes: &[u8]) {
 
 fn percent_decode(mut bytes: &[u8], strict: bool) -> Option<Vec<u8>> {
     let mut decoded = Vec::with_capacity(bytes.len());
-    let hex = |byte| char::from(byte).to_digit(16).map(|digit| digit as u8);
+
     while let Some((&byte, rest)) = bytes.split_first() {
         bytes = rest;
         if byte == b'%' {
-            if let [high, low, tail @ ..] = rest
-                && let Some((high, low)) = hex(*high).zip(hex(*low))
-            {
-                decoded.push((high << 4) | low);
-                bytes = tail;
+            if let Some(value) = super::percent_escape(rest) {
+                decoded.push(value);
+                bytes = rest.get(2..)?;
                 continue;
             }
             if strict {

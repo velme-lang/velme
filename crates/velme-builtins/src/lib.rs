@@ -16,8 +16,8 @@ mod value;
 pub use date::{Date, DateError};
 pub use date_pattern::DatePattern;
 pub use function::{
-    Error, Function, Output, TEXT_BLOCK_BYTES, equals, map_key_weight, map_levels, range_length, sort_by_fuel,
-    sort_order,
+    ArithmeticOp, Error, Function, Output, TEXT_BLOCK_BYTES, equals, map_key_weight, map_levels, range_length,
+    sort_by_fuel, sort_order,
 };
 pub use number::Number;
 pub use value::{Entry, List, Map, MapKey, Record, Value};

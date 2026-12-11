@@ -1,6 +1,7 @@
 //! The value built-ins of `language/14` §2 in pure Rust, with their fuel costs (D-52), shared by the interpreter and
 //! the WASM backend's host imports (D-36), and the ordering half of `sort_by` (§4, D-59).
 
+use std::ops::Range;
 use velme_diagnostics::Code;
 
 use crate::limits::MAX_LIST_SIZE;
@@ -14,7 +15,7 @@ pub enum Error {
     /// (R-TYP-05, R-BLT-05). `op` names the operation and its operands, completing "tried to …" (`reference/90`).
     Arithmetic {
         /// What was attempted: `divide 1 by 0`.
-        op: String,
+        op: ArithmeticOp,
     },
     /// `VL0606 SizeLimitExceeded`: a list longer than `max_list_size` (R-TYP-24).
     ListTooLong {
@@ -34,9 +35,79 @@ pub enum Error {
     OutOfFuel,
 }
 
+/// An arithmetic operation with the positions of its operand values in the diagnostic text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArithmeticOp {
+    text: String,
+    operands: Vec<Range<usize>>,
+}
+
+impl ArithmeticOp {
+    /// Describe the rounding operation, with its two operands.
+    pub fn round(value: impl ToString, places: impl ToString) -> Self {
+        Self::with_operands([("round ", value.to_string()), (" to ", places.to_string())], " places")
+    }
+
+    /// Describe a list index and length for an out-of-range access.
+    pub fn list_index(index: Number, length: impl ToString) -> Self {
+        Self::with_operands(
+            [
+                ("list index ", index.to_string()),
+                (" is out of range for a list of ", length.to_string()),
+            ],
+            " items",
+        )
+    }
+
+    /// Build the operation from the fixed text before each operand and the fixed suffix.
+    pub fn with_operands<const N: usize>(parts: [(&str, String); N], suffix: &str) -> Self {
+        let mut text = String::new();
+        let mut operands = Vec::with_capacity(N);
+        for (prefix, operand) in parts {
+            text.push_str(prefix);
+            let start = text.len();
+            text.push_str(&operand);
+            operands.push(start..text.len());
+        }
+        text.push_str(suffix);
+        Self { text, operands }
+    }
+
+    /// The original wording, including any operands.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Operand ranges, in display order.
+    pub fn operands(&self) -> &[Range<usize>] {
+        &self.operands
+    }
+}
+
+impl From<String> for ArithmeticOp {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            operands: Vec::new(),
+        }
+    }
+}
+
+impl From<&str> for ArithmeticOp {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl std::fmt::Display for ArithmeticOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
 impl Error {
-    pub(crate) fn arithmetic(op: String) -> Error {
-        Error::Arithmetic { op }
+    pub(crate) fn arithmetic(op: impl Into<ArithmeticOp>) -> Error {
+        Error::Arithmetic { op: op.into() }
     }
 
     /// `split` by an empty separator: the one failure the WASM host words for emitted `split` too (D-198).
@@ -346,7 +417,14 @@ impl Function {
             (Function::Round, [Value::Number(x)]) => (x.round().into(), 1),
             (Function::Clamp, [Value::Number(x), Value::Number(low), Value::Number(high)]) => {
                 if low > high {
-                    return Err(Error::arithmetic(format!("clamp {x} between {low} and {high}")));
+                    return Err(Error::arithmetic(ArithmeticOp::with_operands(
+                        [
+                            ("clamp ", x.to_string()),
+                            (" between ", low.to_string()),
+                            (" and ", high.to_string()),
+                        ],
+                        "",
+                    )));
                 }
                 ((*x).clamp(*low, *high).into(), 1)
             }
@@ -499,7 +577,10 @@ fn blocks(bytes: usize) -> u64 {
 /// The WASM host's `velme.range_len` is this check (`runtime/31` §5).
 pub fn range_length(count: Number) -> Result<u64, Error> {
     if !count.is_integer() || count < Number::ZERO {
-        return Err(Error::arithmetic(format!("make a list of {count} numbers with range")));
+        return Err(Error::arithmetic(ArithmeticOp::with_operands(
+            [("make a list of ", count.to_string())],
+            " numbers with range",
+        )));
     }
     count
         .to_i64()
@@ -621,13 +702,15 @@ fn mix(z: u64) -> u64 {
 /// decimal places (R-BLT-04, D-22). A pure function of its arguments: no clock or entropy (INV-4).
 fn random(seed: Number, index: Number) -> Result<Number, Error> {
     let s = seed.to_i64().ok_or_else(|| {
-        Error::arithmetic(format!(
-            "use {seed} as a random seed (a whole number from -2^63 to 2^63 - 1)"
+        Error::arithmetic(ArithmeticOp::with_operands(
+            [("use ", seed.to_string())],
+            " as a random seed (a whole number from -2^63 to 2^63 - 1)",
         ))
     })?;
     let i = index.to_i64().filter(|i| *i >= 0).ok_or_else(|| {
-        Error::arithmetic(format!(
-            "use {index} as a random index (a whole number from 0 to 2^63 - 1)"
+        Error::arithmetic(ArithmeticOp::with_operands(
+            [("use ", index.to_string())],
+            " as a random index (a whole number from 0 to 2^63 - 1)",
         ))
     })?;
     let z = s

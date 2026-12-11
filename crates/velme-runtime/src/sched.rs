@@ -53,6 +53,9 @@ pub struct Options {
     pub backend: Backend,
     /// Handler shared by all effectful invocations.
     pub effects: Arc<dyn velme_builtins::effect::EffectHandler>,
+    /// Credential snapshot used to sanitize diagnostics at their render sites.
+    #[cfg(feature = "fetch")]
+    pub fetch_credentials: Option<crate::FetchCredentials>,
     /// The run counters of `[effects.limits]`, metered here whatever handler performs the operations (`runtime/30`
     /// R-RUN-31).
     pub effect_limits: EffectLimits,
@@ -91,6 +94,8 @@ impl Default for Options {
             wall_clock: Arc::new(SystemWallClock),
             backend: Backend::Interp,
             effects: Arc::new(crate::effects::DenyEffectHandler),
+            #[cfg(feature = "fetch")]
+            fetch_credentials: None,
             effect_limits: EffectLimits::default(),
             writes: None,
             commit_writes: true,
@@ -165,7 +170,13 @@ impl Options {
         self.record_policy = crate::events::RecordPolicy::of(&grants.config);
         let handler = crate::effects::RealEffectHandler::for_run(Arc::clone(&grants), run_seed, now_ms);
         #[cfg(feature = "fetch")]
-        let handler = handler.with_proxy_environment(proxy).with_credentials(credentials);
+        let handler = handler
+            .with_proxy_environment(proxy)
+            .with_credentials(credentials.clone());
+        #[cfg(feature = "fetch")]
+        {
+            self.fetch_credentials = credentials;
+        }
         #[cfg(not(feature = "fetch"))]
         let _ = proxy;
         self.effects = Arc::new(handler);
@@ -211,6 +222,8 @@ pub struct Failed {
     path: Vec<String>,
     /// What the innermost goal reported: its failure, or every failed check in source order (R-CHK-09).
     diagnostics: Vec<Diagnostic>,
+    #[cfg(feature = "fetch")]
+    commit_display: Option<Diagnostic>,
     /// The other calls that failed in the same wave, in source order (R-RUN-09).
     notes: Vec<String>,
 }
@@ -220,6 +233,8 @@ impl Failed {
         Failed {
             path: vec![goal.to_owned()],
             diagnostics,
+            #[cfg(feature = "fetch")]
+            commit_display: None,
             notes: Vec::new(),
         }
     }
@@ -253,6 +268,33 @@ impl Failed {
             first.notes.extend(self.notes.iter().cloned());
         }
         wrapped
+    }
+
+    #[cfg(feature = "fetch")]
+    pub(crate) fn redact(&mut self, credentials: &crate::FetchCredentials) {
+        if let Some(diagnostic) = self.commit_display.take() {
+            self.diagnostics = vec![diagnostic];
+            for goal in &mut self.path {
+                credentials.redact_string(goal);
+            }
+            return;
+        }
+        let goal = self.path.last();
+        for diagnostic in &mut self.diagnostics {
+            diagnostic.render_message_fields(&|text| credentials.redact(text).into_owned());
+            if let Some(file) = &mut diagnostic.file {
+                credentials.redact_string(file);
+            }
+            if let Some(goal) = goal
+                && diagnostic.message.starts_with(&format!("`{goal}`"))
+            {
+                let replacement = credentials.redact(goal).into_owned();
+                diagnostic.message.replace_range(1..goal.len() + 1, &replacement);
+            }
+        }
+        for goal in &mut self.path {
+            credentials.redact_string(goal);
+        }
     }
 
     /// The goals from the one that ran down to the root cause: `BuildPlayerSummary › FindBadge` (`runtime/30` §8).
@@ -290,7 +332,12 @@ type At = (usize, Option<usize>);
 /// What fails goal `name` when calls of a wave failed (D-9, R-RUN-09): the first failure in source order, among a `for`
 /// binding's calls the lowest index first, and `own`, the goal's own failure assembling binding `i`'s list, at that
 /// binding's position (R-RUN-30, D-194); the others are its notes. `None` if nothing failed.
-fn first_failure(name: &str, failures: Vec<(At, Failed)>, own: Option<(usize, Diagnostic)>) -> Option<Failed> {
+fn first_failure(
+    name: &str,
+    failures: Vec<(At, Failed)>,
+    own: Option<(usize, Diagnostic)>,
+    #[cfg(feature = "fetch")] credentials: Option<&crate::FetchCredentials>,
+) -> Option<Failed> {
     let mut causes: Vec<(At, Result<Failed, Diagnostic>)> = failures
         .into_iter()
         .map(|(at, failed)| (at, Ok(failed)))
@@ -305,14 +352,30 @@ fn first_failure(name: &str, failures: Vec<(At, Failed)>, own: Option<(usize, Di
             Failed {
                 path,
                 diagnostics: first.diagnostics,
+                #[cfg(feature = "fetch")]
+                commit_display: first.commit_display,
                 notes: first.notes,
             }
         }
         Err(diagnostic) => Failed::new(name, vec![diagnostic]),
     };
+    #[cfg(feature = "fetch")]
+    let shown_name = crate::credentials::redacted(credentials, name);
+    #[cfg(feature = "fetch")]
+    let name = shown_name.as_ref();
     for cause in causes {
         match cause {
-            Ok(other) => failed.notes.extend(other.as_notes(name)),
+            Ok(other) => {
+                #[cfg(feature = "fetch")]
+                let other = {
+                    let mut other = other;
+                    if let Some(snapshot) = credentials {
+                        other.redact(snapshot);
+                    }
+                    other
+                };
+                failed.notes.extend(other.as_notes(name));
+            }
             Err(diagnostic) => failed.notes.push(format!(
                 "`{name}` also failed: {} [{}]",
                 diagnostic.message,
@@ -543,6 +606,8 @@ struct Shared {
     backend: Backend,
     effects: Arc<dyn velme_builtins::effect::EffectHandler>,
     writes: Option<Arc<Grants>>,
+    #[cfg(feature = "fetch")]
+    fetch_credentials: Option<crate::FetchCredentials>,
     /// The program's domains, for the requested goal's input walk and every output walk (`runtime/30` R-RUN-26–28).
     membership: Arc<Membership>,
     meter: Mutex<RunMeter>,
@@ -1001,6 +1066,8 @@ fn run_goal_with(
         example_bindings,
         backend: options.backend.clone(),
         effects: Arc::clone(&options.effects),
+        #[cfg(feature = "fetch")]
+        fetch_credentials: options.fetch_credentials.clone(),
         writes: options.writes.clone(),
         membership: Arc::new(membership),
         meter: Mutex::new(meter),
@@ -1052,7 +1119,9 @@ fn run_goal_with(
             .map_or_else(Span::default, |target| target.span);
         let mut staged = Vec::new();
         staging_order(&run, &mut staged);
-        match deduplicate(staged, span).map(|files| {
+        #[cfg(feature = "fetch")]
+        let show = |text: &str| crate::credentials::redacted(options.fetch_credentials.as_ref(), text).into_owned();
+        match deduplicate(staged).map(|files| {
             if options.commit_writes {
                 writes.commit(&files)
             } else {
@@ -1061,12 +1130,34 @@ fn run_goal_with(
         }) {
             Ok(Ok(saved)) => run.saved = saved,
             Ok(Err(error)) => {
+                #[cfg(feature = "fetch")]
+                let display = options
+                    .fetch_credentials
+                    .as_ref()
+                    .map(|_| commit_diagnostic(&show(&run.goal), span, &error, &show));
                 let (diagnostic, saved) = commit_failure(&run.goal, span, error);
                 run.saved = saved;
                 run.commit_failed = true;
-                run.outcome = Err(Failed::new(&run.goal, vec![diagnostic]));
+                let failed = Failed::new(&run.goal, vec![diagnostic]);
+                #[cfg(feature = "fetch")]
+                let failed = Failed {
+                    commit_display: display,
+                    ..failed
+                };
+                run.outcome = Err(failed);
             }
-            Err(diagnostic) => run.outcome = Err(Failed::new(&run.goal, vec![*diagnostic])),
+            Err(conflict) => {
+                let failed = Failed::new(&run.goal, vec![conflict.diagnostic(span, &str::to_owned)]);
+                #[cfg(feature = "fetch")]
+                let failed = Failed {
+                    commit_display: options
+                        .fetch_credentials
+                        .as_ref()
+                        .map(|_| conflict.diagnostic(span, &show)),
+                    ..failed
+                };
+                run.outcome = Err(failed);
+            }
         }
     }
     if program
@@ -1149,10 +1240,7 @@ fn staging_order(run: &GoalRun, files: &mut Vec<(String, Arc<str>)>) {
 /// `files` in staging order without duplicates (`runtime/30` R-RUN-33): one path staged again with the same text is
 /// kept once, at its first place; one path staged with different texts, or two spellings of a path equal under
 /// [`fold`], is `VL0612` (D-201), so the outcome is the same whether or not the file system ignores case.
-pub(crate) fn deduplicate(
-    files: Vec<(String, Arc<str>)>,
-    span: Span,
-) -> Result<Vec<(String, Arc<str>)>, Box<Diagnostic>> {
+pub(crate) fn deduplicate(files: Vec<(String, Arc<str>)>) -> Result<Vec<(String, Arc<str>)>, StagingConflict> {
     let mut seen: std::collections::HashMap<String, (String, Arc<str>)> =
         std::collections::HashMap::with_capacity(files.len());
     let mut kept: Vec<(String, Arc<str>)> = Vec::with_capacity(files.len());
@@ -1164,26 +1252,11 @@ pub(crate) fn deduplicate(
             }
             std::collections::hash_map::Entry::Occupied(slot) => {
                 let (first, first_text) = slot.get();
-                if *first != path {
-                    return Err(Box::new(
-                        Diagnostic::new(
-                            Code::WriteConflict,
-                            span,
-                            format!("`{first}` and `{path}` were both saved, so nothing was saved."),
-                        )
-                        .with_note(
-                            "the two spellings name one file on a file system that ignores case, so neither can be \
-                             saved"
-                                .to_owned(),
-                        ),
-                    ));
-                }
-                if *first_text != text {
-                    return Err(Box::new(Diagnostic::new(
-                        Code::WriteConflict,
-                        span,
-                        format!("Different texts were saved to `{path}`, so nothing was saved."),
-                    )));
+                if *first != path || *first_text != text {
+                    return Err(StagingConflict {
+                        other_spelling: (*first != path).then(|| first.clone()),
+                        path,
+                    });
                 }
             }
         }
@@ -1191,41 +1264,75 @@ pub(crate) fn deduplicate(
     Ok(kept)
 }
 
-/// The diagnostic of a failed commit of the run of `goal`, declared at `span`, and the files saved before it failed
-/// (`runtime/30` R-RUN-34).
-pub(super) fn commit_failure(goal: &str, span: Span, error: CommitError) -> (Diagnostic, Vec<String>) {
-    match error {
-        CommitError::Conflict { first, path } => (
-            Diagnostic::new(
+#[derive(Debug)]
+pub(crate) struct StagingConflict {
+    other_spelling: Option<String>,
+    path: String,
+}
+
+impl StagingConflict {
+    pub(crate) fn diagnostic(&self, span: Span, show: &dyn Fn(&str) -> String) -> Diagnostic {
+        let path = show(&self.path);
+        match &self.other_spelling {
+            Some(first) => Diagnostic::new(
                 Code::WriteConflict,
                 span,
-                format!("Different texts were saved to `{first}` and `{path}`, so nothing was saved."),
+                format!("`{}` and `{path}` were both saved, so nothing was saved.", show(first)),
             )
-            .with_note("the two paths reach one file".to_owned()),
-            Vec::new(),
-        ),
-        CommitError::OutOfScope(path, refusal) => (
-            out_of_scope("save", &path, Capability::Write, refusal).diagnostic(goal, span),
-            Vec::new(),
-        ),
-        CommitError::HostFile { path, saved } => (
-            commit_note(
-                out_of_scope("save", &path, Capability::Write, Refusal::HostFile).diagnostic(goal, span),
-                &saved,
+            .with_note("the two spellings name one file on a file system that ignores case, so neither can be saved"),
+            None => Diagnostic::new(
+                Code::WriteConflict,
+                span,
+                format!("Different texts were saved to `{path}`, so nothing was saved."),
             ),
-            saved,
-        ),
-        CommitError::Failed { path, reason, saved } => {
-            let diagnostic = Failure::from(Error::effect_failed("save", &path, &reason, None)).diagnostic(goal, span);
-            (commit_note(diagnostic, &saved), saved)
         }
     }
 }
 
-fn commit_note(diagnostic: Diagnostic, saved: &[String]) -> Diagnostic {
+/// The diagnostic of a failed commit of the run of `goal`, declared at `span`, and the files saved before it failed
+/// (`runtime/30` R-RUN-34).
+pub(super) fn commit_failure(goal: &str, span: Span, error: CommitError) -> (Diagnostic, Vec<String>) {
+    let diagnostic = commit_diagnostic(goal, span, &error, &str::to_owned);
+    let saved = match error {
+        CommitError::HostFile { saved, .. } | CommitError::Failed { saved, .. } => saved,
+        _ => Vec::new(),
+    };
+    (diagnostic, saved)
+}
+
+fn commit_diagnostic(goal: &str, span: Span, error: &CommitError, show: &dyn Fn(&str) -> String) -> Diagnostic {
+    match error {
+        CommitError::Conflict { first, path } => Diagnostic::new(
+            Code::WriteConflict,
+            span,
+            format!(
+                "Different texts were saved to `{}` and `{}`, so nothing was saved.",
+                show(first),
+                show(path)
+            ),
+        )
+        .with_note("the two paths reach one file"),
+        CommitError::OutOfScope(path, refusal) => {
+            out_of_scope("save", &show(path), Capability::Write, *refusal).diagnostic(goal, span)
+        }
+        CommitError::HostFile { path, saved } => commit_note(
+            out_of_scope("save", &show(path), Capability::Write, Refusal::HostFile).diagnostic(goal, span),
+            saved,
+            show,
+        ),
+        CommitError::Failed { path, reason, saved } => {
+            let diagnostic =
+                Failure::from(Error::effect_failed("save", &show(path), reason, None)).diagnostic(goal, span);
+            commit_note(diagnostic, saved, show)
+        }
+    }
+}
+
+fn commit_note(diagnostic: Diagnostic, saved: &[String], show: &dyn Fn(&str) -> String) -> Diagnostic {
     if saved.is_empty() {
         diagnostic
     } else {
+        let saved: Vec<_> = saved.iter().map(|path| show(path)).collect();
         diagnostic.with_note(format!("these files were saved before it failed: {}", saved.join(", ")))
     }
 }
@@ -1787,7 +1894,14 @@ async fn invoke(
                     // the wave's failed calls (R-RUN-09, R-RUN-30, D-194); the others are its notes.
                     (Err(failure), _) => {
                         let own = (i, failure.diagnostic(name, binding.span));
-                        let failed = first_failure(name, failures, Some(own)).unwrap_or_else(|| Failed::internal(name));
+                        let failed = first_failure(
+                            name,
+                            failures,
+                            Some(own),
+                            #[cfg(feature = "fetch")]
+                            shared.fetch_credentials.as_ref(),
+                        )
+                        .unwrap_or_else(|| Failed::internal(name));
                         return fail(&shared, run, started, failed);
                     }
                     (Ok(_), None) => return run,
@@ -1815,7 +1929,13 @@ async fn invoke(
             }
         }
         if example_bindings.is_none()
-            && let Some(failed) = first_failure(name, failures, None)
+            && let Some(failed) = first_failure(
+                name,
+                failures,
+                None,
+                #[cfg(feature = "fetch")]
+                shared.fetch_credentials.as_ref(),
+            )
         {
             return fail(&shared, run, started, failed);
         }
@@ -1846,6 +1966,8 @@ async fn invoke(
                 sink: Arc::clone(&sink),
             })),
             path,
+            #[cfg(feature = "fetch")]
+            fetch_credentials: shared.fetch_credentials.clone(),
         };
         let checked = shared.unchecked != Some(goal);
         let shared = Arc::clone(&shared);
@@ -2175,6 +2297,8 @@ mod run_limit_tests {
             )),
             backend: options.backend,
             effects: options.effects,
+            #[cfg(feature = "fetch")]
+            fetch_credentials: options.fetch_credentials,
             writes: None,
             membership,
             meter: Mutex::default(),
