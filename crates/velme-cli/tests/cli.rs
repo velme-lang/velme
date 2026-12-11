@@ -22,12 +22,29 @@ struct Run {
     code: i32,
 }
 
+fn user_home(project: &Path) -> PathBuf {
+    project.with_extension("user-config")
+}
+
 /// `velme` in `dir` with `envs` set, and the user's own provider, colour and config settings removed: the user-level config
-/// points at a directory inside `dir` and the module cache at [`user_cache`] beside it, outside the project as R-SBX-20
+/// and module cache both point beside `dir`, outside the project, as D-271 and R-SBX-20
 /// asks, so a test never reads the developer's own (D-135).
 fn velme_env(dir: &Path, args: &[&str], envs: &[(&str, &str)], stdin: &[u8]) -> Run {
-    let home = dir.join("no-home");
+    let envs: Vec<_> = envs
+        .iter()
+        .map(|&(key, value)| (key, std::ffi::OsStr::new(value)))
+        .collect();
+    velme_env_os(dir, args, &envs, stdin)
+}
+
+fn velme_env_os(dir: &Path, args: &[&str], envs: &[(&str, &std::ffi::OsStr)], stdin: &[u8]) -> Run {
+    let home = user_home(dir);
     let mut command = Command::new(env!("CARGO_BIN_EXE_velme"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().to_ascii_uppercase().starts_with("VELME_SECRET_") {
+            command.env_remove(key);
+        }
+    }
     command
         .args(args)
         .current_dir(dir)
@@ -101,6 +118,7 @@ fn copy(name: &str, test: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli").join(test);
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(user_cache(&dir));
+    let _ = fs::remove_dir_all(user_home(&dir));
     fs::create_dir_all(&dir).expect("scratch directory");
     for (file, bytes) in tree(&repo(&format!("tests/fixtures/run/{name}"))) {
         let path = dir.join(file);
@@ -594,7 +612,7 @@ fn write_project_config(dir: &Path, text: &str) {
 }
 
 fn write_user_config(dir: &Path, text: &str) -> PathBuf {
-    let file = dir.join("no-home").join("velme").join("config.toml");
+    let file = user_home(dir).join("velme").join("config.toml");
     fs::create_dir_all(file.parent().expect("a parent")).expect("directory");
     fs::write(&file, text).expect("user config");
     file
@@ -1298,7 +1316,7 @@ fn ac_cli_34_approval_hash_and_one_run_override() {
     let run = velme(&dir, &args);
     assert_eq!(run.code, 3, "{}", run.stderr);
     assert!(run.stderr.contains("VL0802") && run.stderr.contains("velme allow"));
-    let approval = dir.join("no-home/velme/approvals.toml");
+    let approval = user_home(&dir).join("velme/approvals.toml");
     let once = velme(&dir, &["run", "effects.velme", "--goal", "Effects", "--allow-effects"]);
     assert_eq!(once.code, 0, "{}", once.stderr);
     assert!(!approval.exists());
@@ -1340,6 +1358,7 @@ fn ac_cli_34_approval_hash_and_one_run_override() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn fetch_auth_display_saved_approval_and_one_run_refusal() {
     let grants = "[effects]\nfetch = [\"rates.example\", \"127.0.0.1:8080\", \"xn--bcher-kva.example\"]\n";
@@ -1350,7 +1369,7 @@ fn fetch_auth_display_saved_approval_and_one_run_refusal() {
 "#;
     let dir = effect_project("fetch_auth_approval", "fetch", grants);
     let config = dir.join("velme.toml");
-    let approval = dir.join("no-home/velme/approvals.toml");
+    let approval = user_home(&dir).join("velme/approvals.toml");
     let run = ["run", "effects.velme", "--goal", "Effects", "--locked"];
     let once = ["run", "effects.velme", "--goal", "Effects", "--allow-effects"];
     let allow = ["allow", "--yes"];
@@ -1381,13 +1400,14 @@ fn fetch_auth_display_saved_approval_and_one_run_refusal() {
     assert_ne!(saved, legacy);
     assert_eq!(velme(&dir, &allow).code, 0);
     assert_eq!(fs::read(&approval).expect("duplicate approval"), saved);
-    assert_eq!(velme(&dir, &run).code, 0);
+    let valid = [("VELME_SECRET_FIXTURE", "fixture"), ("VELME_SECRET_RATES", "rates")];
+    assert_eq!(velme_env(&dir, &run, &valid, b"").code, 0);
     let denied = velme(&dir, &once);
     assert_eq!(denied.code, 3);
     assert!(denied.stderr.contains("VL0802") && denied.stderr.contains("velme allow"));
 
     for value in ["fixture-before-rotation", "fixture-after-rotation"] {
-        let env = [("VELME_SECRET_RATES", value)];
+        let env = [("VELME_SECRET_RATES", value), ("VELME_SECRET_FIXTURE", "fixture")];
         let approved = velme_env(&dir, &allow, &env, b"");
         assert_eq!(approved.code, 0, "{}", approved.stderr);
         assert!(!approved.stdout.contains(value) && !approved.stderr.contains(value));
@@ -1453,10 +1473,16 @@ fetch = ["rates.example"]
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn fetch_auth_live_replay_refuses_one_run_approval_and_keeps_v1_records() {
+    replay_without_live_io_does_not_resolve_secrets("fetch_auth_live_replay");
+}
+
+#[cfg(unix)]
+fn replay_without_live_io_does_not_resolve_secrets(test: &str) {
     let dir = effect_project(
-        "fetch_auth_live_replay",
+        test,
         "fetch",
         r#"[effects]
 fetch = ["rates.example"]
@@ -1465,9 +1491,11 @@ fetch = ["rates.example"]
 "#,
     );
     assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
-    let recorded = velme(
+    let recorded = velme_env(
         &dir,
         &["run", "effects.velme", "--goal", "Effects", "--record", "run.json"],
+        &[("VELME_SECRET_RATES", "fixture")],
+        b"",
     );
     assert_eq!(recorded.code, 0, "{}", recorded.stderr);
     let record: Value = serde_json::from_slice(&fs::read(dir.join("run.json")).expect("record")).expect("record JSON");
@@ -1475,7 +1503,7 @@ fetch = ["rates.example"]
     assert!(record["effect_config"].get("fetch_auth").is_none());
 
     let replay = ["run", "effects.velme", "--replay", "run.json"];
-    assert_eq!(velme(&dir, &replay).code, 0);
+    assert_eq!(velme_env(&dir, &replay, &[("VELME_SECRET_RATES", "")], b"").code, 0);
     let live = velme(
         &dir,
         &[
@@ -1515,7 +1543,7 @@ fn ac_cli_35_allow_effects_approves_one_run_and_saves_nothing() {
     let pretty = serde_json::to_string_pretty(&envelope).expect("JSON value serializes");
     insta::assert_snapshot!("vl0802_human", redact(&human.stderr));
     insta::assert_snapshot!("vl0802_json", redact(&pretty));
-    let approval = dir.join("no-home/velme/approvals.toml");
+    let approval = user_home(&dir).join("velme/approvals.toml");
     let once = velme(&dir, &[&args[..], &["--allow-effects"]].concat());
     assert_eq!(once.code, 0, "{}", once.stderr);
     assert!(!approval.exists(), "--allow-effects saves nothing");
@@ -1561,7 +1589,7 @@ fn ac_cli_36_offline_rejects_fetch_before_running() {
 #[test]
 fn ac_cli_43_allow_requires_consent_and_saves_for_canonical_project() {
     let dir = effect_project("effects_allow", "write", "[effects]\nwrite = [\"out\", \"/tmp/out\"]\n");
-    let approval = dir.join("no-home/velme/approvals.toml");
+    let approval = user_home(&dir).join("velme/approvals.toml");
     let run = velme(&dir, &["allow"]);
     assert_eq!(run.code, 64);
     assert!(run.stderr.contains("needs `--yes` outside a terminal"));
@@ -1576,8 +1604,8 @@ fn ac_cli_43_allow_requires_consent_and_saves_for_canonical_project() {
     let outside = Command::new(env!("CARGO_BIN_EXE_velme"))
         .current_dir(dir.parent().expect("parent"))
         .args(["allow", dir.join("effects.velme").to_str().expect("path"), "--yes"])
-        .env("XDG_CONFIG_HOME", dir.join("no-home"))
-        .env("APPDATA", dir.join("no-home"))
+        .env("XDG_CONFIG_HOME", user_home(&dir))
+        .env("APPDATA", user_home(&dir))
         .env_remove("VELME_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .output()
@@ -1611,7 +1639,7 @@ fetch = ["rates.example"]
 "rates.example" = { secret = "rates", as = "bearer" }
 "#,
     );
-    let home = dir.join("no-home");
+    let home = user_home(&dir);
     let approval = home.join("velme/approvals.toml");
     for (answer, saved) in [("n\n", false), ("\n", false), ("y\n", true)] {
         let mut command = Command::new("script");
@@ -1667,7 +1695,7 @@ fn p4l_review_7_arch_f1_terminal_json_stays_json() {
     script.args(["-q", "/dev/null", "sh", "-c", &command]);
     #[cfg(target_os = "linux")]
     script.args(["-qec", &command, "/dev/null"]);
-    let home = dir.join("no-home");
+    let home = user_home(&dir);
     let mut child = script
         .current_dir(&dir)
         .env("HOME", &home)
@@ -1696,7 +1724,7 @@ fn p4l_review_7_arch_f1_terminal_json_stays_json() {
 fn concurrent_approvals_keep_both_projects() {
     let first = effect_project("effects_allow_race_a", "write", "[effects]\nwrite = [\"out\"]\n");
     let second = effect_project("effects_allow_race_b", "write", "[effects]\nwrite = [\"out\"]\n");
-    let home = first.join("no-home");
+    let home = user_home(&first);
     let mut children = Vec::new();
     for dir in [&first, &second] {
         for _ in 0..4 {
@@ -1802,7 +1830,7 @@ fn p4l_arch_f4_f9_untrusted_and_broken_approvals_fail_closed() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = effect_project("p4l_arch_f4_f9", "fetch", "[effects]\nfetch = [\"example.com\"]\n");
     assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
-    let path = dir.join("no-home/velme/approvals.toml");
+    let path = user_home(&dir).join("velme/approvals.toml");
     let parent = path.parent().expect("parent");
     assert_eq!(
         fs::metadata(parent).expect("metadata").permissions().mode() & 0o777,
@@ -1848,7 +1876,7 @@ fn p4l_arch_f10_non_utf8_current_project_root_is_refused() {
     let run = velme(&invalid, &["allow", "--yes"]);
     assert_eq!(run.code, 64);
     assert!(run.stderr.contains("not UTF-8"), "{}", run.stderr);
-    assert!(!invalid.join("no-home/velme/approvals.toml").exists());
+    assert!(!user_home(&invalid).join("velme/approvals.toml").exists());
 }
 
 /// Goals with local effects (`runtime/30` R-RUN-05, R-RUN-32–34): random seeds, files saved and refused, a missing
@@ -2941,7 +2969,7 @@ fn ac_run_42_replay_contract() {
 }
 
 /// One loopback response, with a watchdog and bounded accept/read waits; no request can escape this test's port.
-fn replay_http(listener: std::net::TcpListener, body: &'static str) -> std::thread::JoinHandle<()> {
+fn replay_http(listener: std::net::TcpListener, body: &'static str) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
         use std::io::Read as _;
         use std::time::{Duration, Instant};
@@ -2958,15 +2986,33 @@ fn replay_http(listener: std::net::TcpListener, body: &'static str) -> std::thre
                     stream
                         .set_write_timeout(Some(Duration::from_secs(2)))
                         .expect("write timeout");
-                    let mut buf = [0; 4096];
-                    assert!(stream.read(&mut buf).expect("request") > 0);
+                    let mut request = Vec::new();
+                    for _ in 0..4096 {
+                        let mut byte = [0];
+                        stream.read_exact(&mut byte).expect("request");
+                        request.push(byte[0]);
+                        if request.ends_with(b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    assert!(request.ends_with(b"\r\n\r\n"), "incomplete HTTP headers");
+                    let headers = std::str::from_utf8(&request).expect("HTTP headers");
+                    let length = headers
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                        .map_or(0, |(_, value)| value.trim().parse::<usize>().expect("body length"));
+                    assert!(length <= 4096, "unexpected HTTP body length");
+                    let header_end = request.len();
+                    request.resize(header_end + length, 0);
+                    stream.read_exact(&mut request[header_end..]).expect("HTTP body");
                     write!(
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     )
                     .expect("response");
-                    break;
+                    return String::from_utf8(request).expect("HTTP request");
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
                 Err(e) => panic!("accept: {e}"),
@@ -3221,5 +3267,490 @@ fn replay_finding_7_reports_broken_project_config() {
         for live in [false, true] {
             replay_code(&replay_json(&dir, live, "interp"), "VL0902", 64);
         }
+    }
+}
+
+#[cfg(unix)]
+const SECRET_BINDINGS: &str = r#"[effects]
+fetch = ["a.example", "z.example"]
+[effects.fetch_auth]
+"a.example" = { secret = "shared", as = "header:X-Key" }
+"z.example" = { secret = "shared", as = "bearer" }
+"#;
+
+#[cfg(unix)]
+fn private_secret_store(path: &Path, contents: &str, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::create_dir_all(path.parent().expect("store directory")).expect("store directory");
+    fs::write(path, contents).expect("write secret fixture");
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("store permissions");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn finding_1_macos_acl_store_and_parent_are_refused() {
+    let dir = effect_project("store_acl", "fetch", SECRET_BINDINGS);
+    let config = user_home(&dir).join("velme");
+    let secrets = config.join("secrets.toml");
+    let approvals = config.join("approvals.toml");
+    private_secret_store(&secrets, "[secrets]\nshared = \"private-acl-fixture\"\n", 0o600);
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    let args = ["run", "effects.velme", "--goal", "Effects"];
+    let check = |file: &str| {
+        let run = velme(&dir, &args);
+        assert_eq!(run.code, 64, "{}", run.stderr);
+        assert!(
+            run.stderr.contains("VL0901") && run.stderr.contains(file),
+            "{}",
+            run.stderr
+        );
+        assert!(!run.stderr.contains("private-acl-fixture"), "{}", run.stderr);
+    };
+    for (path, entry, file) in [
+        (&secrets, "everyone allow read", "secrets.toml"),
+        (&approvals, "everyone allow read", "approvals.toml"),
+        (&config, "everyone allow list", "approvals.toml"),
+    ] {
+        let chmod = |args: &[&str]| Command::new("chmod").args(args).arg(path).output().expect("chmod");
+        let set = chmod(&["+a", entry]);
+        if path == &secrets && !set.status.success() {
+            eprintln!(
+                "skipping ACL check, chmod +a unavailable: {}",
+                String::from_utf8_lossy(&set.stderr)
+            );
+            return;
+        }
+        assert!(set.status.success(), "{}", String::from_utf8_lossy(&set.stderr));
+        check(file);
+        assert!(chmod(&["-N"]).status.success(), "remove test ACL");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn finding_3_approval_store_with_group_or_other_read_access_is_refused() {
+    let dir = effect_project("approval_read_mode", "fetch", SECRET_BINDINGS);
+    let allow = velme(&dir, &["allow", "--yes"]);
+    assert_eq!(allow.code, 0, "{}", allow.stderr);
+    let store = user_home(&dir).join("velme/approvals.toml");
+    let contents = fs::read_to_string(&store).expect("approval");
+    private_secret_store(&store, &contents, 0o644);
+    for args in [&["run", "effects.velme", "--goal", "Effects"][..], &["allow", "--yes"]] {
+        let result = velme(&dir, args);
+        assert_eq!(result.code, 64, "{}", result.stderr);
+        assert!(
+            result.stderr.contains("VL0901") && result.stderr.contains("approvals.toml"),
+            "{}",
+            result.stderr
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn finding_5_vl0804_uses_the_catalog_headline_and_names_the_source_in_a_note() {
+    let dir = effect_project("secret_message", "fetch", SECRET_BINDINGS);
+    let allow = velme(&dir, &["allow", "--yes"]);
+    assert_eq!(allow.code, 0, "{}", allow.stderr);
+    for env in [&[][..], &[("VELME_SECRET_SHARED", "")]] {
+        let query = velme_env(&dir, &["run", "effects.velme", "--goal", "Effects"], env, b"");
+        assert_eq!(query.code, 3);
+        assert!(
+            query.stderr.contains("`shared` isn't set.  [VL0804]"),
+            "{}",
+            query.stderr
+        );
+        assert!(
+            query.stderr.contains("Fetch binding `a.example`") && query.stderr.contains("VELME_SECRET_SHARED"),
+            "{}",
+            query.stderr
+        );
+        assert_eq!(
+            query.stderr.contains("secrets.toml"),
+            env.is_empty(),
+            "{}",
+            query.stderr
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ac_sec_17_environment_wins_and_store_errors_do_not_echo_contents() {
+    let dir = effect_project("secret_store", "fetch", SECRET_BINDINGS);
+    let path = user_home(&dir).join("velme/secrets.toml");
+    let allow = velme(&dir, &["allow", "--yes"]);
+    assert_eq!(allow.code, 0, "{}", allow.stderr);
+    let args = ["run", "effects.velme", "--goal", "Effects"];
+    let check = |env: &[(&str, &str)], code, diagnostic: &str| {
+        let run = velme_env(&dir, &args, env, b"");
+        assert_eq!(run.code, code, "{}", run.stderr);
+        assert!(run.stderr.contains(diagnostic), "{}", run.stderr);
+        assert!(!run.stderr.contains("private-fixture") && !run.stdout.contains("private-fixture"));
+    };
+    check(&[], 3, "VL0804");
+    private_secret_store(&path, "[secrets]\nshared = \"private-fixture\"\n", 0o600);
+    check(&[], 0, "");
+    private_secret_store(&path, "[secrets]\nshared = \"private-fixture\"\n", 0o644);
+    check(&[], 64, "VL0901");
+    check(&[("VELME_SECRET_SHARED", "")], 3, "VL0804");
+    let non_unicode = {
+        use std::os::unix::ffi::OsStrExt as _;
+        std::ffi::OsStr::from_bytes(b"\xff")
+    };
+    let non_unicode = velme_env_os(&dir, &args, &[("VELME_SECRET_SHARED", non_unicode)], b"");
+    assert_eq!(non_unicode.code, 3);
+    assert!(non_unicode.stderr.contains("VL0804"), "{}", non_unicode.stderr);
+    check(&[("VELME_SECRET_SHARED", "private-fixture")], 0, "");
+    private_secret_store(&path, "shared = [private-fixture", 0o600);
+    check(&[], 64, "VL0902");
+    private_secret_store(&path, &format!("[secrets]\n#{}", "x".repeat(512 * 1024)), 0o600);
+    check(&[], 64, "VL0901");
+    let entries = (0..257)
+        .map(|i| format!("s{i} = \"private-fixture\"\n"))
+        .collect::<String>();
+    private_secret_store(&path, &format!("[secrets]\n{entries}"), 0o600);
+    check(&[], 64, "VL0901");
+    fs::remove_file(&path).expect("remove store");
+    let inside = dir.join("local-secrets.toml");
+    private_secret_store(&inside, "[secrets]\nshared = \"private-fixture\"\n", 0o600);
+    std::os::unix::fs::symlink(inside, path).expect("project link");
+    check(&[], 64, "VL0901");
+}
+
+#[cfg(unix)]
+fn shared_name_reports_the_first_placement_that_rejects_it() {
+    let dir = effect_project("secret_shared_placement", "fetch", SECRET_BINDINGS);
+    let args = ["run", "effects.velme", "--goal", "Effects"];
+    let env = [("VELME_SECRET_SHARED", "opaque:key")];
+    let unapproved = velme_env(&dir, &args, &env, b"");
+    assert_eq!(unapproved.code, 3);
+    assert!(unapproved.stderr.contains("VL0802") && !unapproved.stderr.contains("VL0804"));
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    for backend in ["interp", "wasm"] {
+        let run = velme_env(&dir, &[&args[..], &["--backend", backend]].concat(), &env, b"");
+        assert_eq!(run.code, 3);
+        assert!(
+            run.stderr.contains("VL0804") && run.stderr.contains("z.example"),
+            "{}",
+            run.stderr
+        );
+        assert!(
+            !run.stderr.contains("a.example") && !run.stderr.contains("opaque:key"),
+            "{}",
+            run.stderr
+        );
+    }
+}
+
+#[cfg(unix)]
+fn private_file_goal(dir: &Path, effect: &str, path: &Path) {
+    use serde_json::json;
+    let output = if effect == "read" { "Text?" } else { "OutputFile" };
+    let source = format!(
+        "language: velme/0.3\n\ngoal Private() -> {output}:\n    effects {effect}\n    plan: \"Access a granted path.\"\n"
+    );
+    fs::write(dir.join("private.velme"), &source).expect("source");
+    let text = json!({"t":"Text"});
+    let literal = |value: &str| json!({"kind":"literal","type":text,"value":value});
+    let target = literal(path.to_str().expect("target UTF-8"));
+    let (output, types, body) = if effect == "read" {
+        (
+            json!({"t":"Optional","of":text}),
+            json!({}),
+            json!({"kind":"effect","op":"read_text","args":[target]}),
+        )
+    } else {
+        (
+            json!({"t":"Record","name":"OutputFile"}),
+            json!({"OutputFile":{"fields":[["path",text],["text",text]]}}),
+            json!({"kind":"record","type":"OutputFile","fields":{"path":target,"text":literal("replace")}}),
+        )
+    };
+    let ir = json!({"ir_version":"0.4","builtins_version":"0.4","goal":"Private","effects":[effect],
+        "types":types,"domains":{},"inputs":[],"output":output,"body":body});
+    install(dir, "private.velme", &program(&source), &ir.to_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn goal_io_refuses_the_secret_store_by_name_followed_link_dotdot_and_identity() {
+    let dir = copy("add", "goal_secret_floor");
+    let store = user_home(&dir).join("velme/secrets.toml");
+    private_secret_store(&store, "private-fixture", 0o600);
+    let parent = store.parent().expect("store parent");
+    fs::create_dir_all(parent.join("sub")).expect("sub");
+    let link = parent.join("sym.toml");
+    let hard = parent.join("hard.toml");
+    std::os::unix::fs::symlink(&store, &link).expect("symlink");
+    fs::hard_link(&store, &hard).expect("hardlink");
+    for effect in ["read", "write"] {
+        write_project_config(
+            &dir,
+            &format!(
+                "[effects]\n{effect} = [{}]\n[effects.options]\n{effect}_follow_symlinks = true\n",
+                serde_json::json!(parent)
+            ),
+        );
+        for path in [&store, &link, &parent.join("sub/../secrets.toml"), &hard] {
+            private_file_goal(&dir, effect, path);
+            let result = velme(&dir, &["run", "private.velme", "--goal", "Private", "--allow-effects"]);
+            assert_eq!(result.code, 3, "{effect} {path:?}: {}", result.stderr);
+            assert!(result.stderr.contains("VL0803"), "{effect} {path:?}: {}", result.stderr);
+            assert_eq!(fs::read_to_string(&store).expect("store preserved"), "private-fixture");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn finding_4_approval_store_and_update_files_are_outside_the_read_floor() {
+    let dir = copy("add", "approval_read_floor");
+    let parent = user_home(&dir).join("velme");
+    fs::create_dir_all(&parent).expect("user config");
+    write_project_config(&dir, &format!("[effects]\nread = [{}]\n", serde_json::json!(parent)));
+    let allow = velme(&dir, &["allow", "--yes"]);
+    assert_eq!(allow.code, 0, "{}", allow.stderr);
+    fs::write(parent.join(velme_runtime::APPROVALS_TEMP), "update").expect("temporary update fixture");
+    for file in [
+        velme_runtime::APPROVALS_FILE,
+        velme_runtime::APPROVALS_LOCK,
+        velme_runtime::APPROVALS_TEMP,
+    ] {
+        private_file_goal(&dir, "read", &parent.join(file));
+        let result = velme(&dir, &["run", "private.velme", "--goal", "Private"]);
+        assert_eq!(result.code, 3, "{file}: {}", result.stderr);
+        assert!(result.stderr.contains("VL0803"), "{file}: {}", result.stderr);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn d271_granted_goal_write_cannot_approve_a_later_bound_run() {
+    let dir = copy("add", "goal_approval_floor");
+    let store = user_home(&dir).join("velme/approvals.toml");
+    let parent = store.parent().expect("store parent");
+    fs::create_dir_all(parent).expect("dir");
+    write_project_config(
+        &dir,
+        &format!(
+            "[effects]\nwrite = [{}]\n[effects.options]\nwrite_follow_symlinks = true\n",
+            serde_json::json!(parent)
+        ),
+    );
+    for name in [
+        velme_runtime::APPROVALS_FILE,
+        velme_runtime::APPROVALS_LOCK,
+        velme_runtime::APPROVALS_TEMP,
+    ] {
+        let path = parent.join(name);
+        private_file_goal(&dir, "write", &path);
+        let run = velme(&dir, &["run", "private.velme", "--goal", "Private", "--allow-effects"]);
+        assert_eq!(run.code, 3, "{}", run.stderr);
+        assert!(run.stderr.contains("VL0803") && !path.exists(), "{}", run.stderr);
+    }
+    let bound = effect_project("goal_approval_floor_bound", "fetch", SECRET_BINDINGS);
+    let home = user_home(&dir);
+    let home = home.to_str().expect("home UTF-8");
+    let run = velme_env(
+        &bound,
+        &["run", "effects.velme", "--goal", "Effects"],
+        &[("XDG_CONFIG_HOME", home), ("VELME_SECRET_SHARED", "fixture")],
+        b"",
+    );
+    assert_eq!(run.code, 3);
+    assert!(run.stderr.contains("VL0802"), "{}", run.stderr);
+    let local = bound.to_str().expect("project UTF-8");
+    let allow = velme_env(&bound, &["allow", "--yes"], &[("XDG_CONFIG_HOME", local)], b"");
+    assert_eq!(allow.code, 64);
+    assert!(
+        allow.stderr.contains("VL0901") && allow.stderr.contains("approvals.toml"),
+        "{}",
+        allow.stderr
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ac_cli_48_record_refuses_protected_user_files_and_their_aliases() {
+    let dir = read_project("record_user_floor", "");
+    let config = user_home(&dir).join("velme");
+    fs::create_dir_all(config.join("sub")).expect("dir");
+    for name in [
+        velme_runtime::SECRETS_FILE,
+        velme_runtime::APPROVALS_FILE,
+        velme_runtime::APPROVALS_LOCK,
+        velme_runtime::APPROVALS_TEMP,
+    ] {
+        let store = config.join(name);
+        fs::write(&store, "keep").expect("store");
+        let symlink = config.join(format!("symlink-{name}"));
+        let hardlink = config.join(format!("hardlink-{name}"));
+        std::os::unix::fs::symlink(&store, &symlink).expect("symlink");
+        fs::hard_link(&store, &hardlink).expect("hardlink");
+        for path in [&store, &symlink, &hardlink, &config.join("sub/..").join(name)] {
+            let run = velme(
+                &dir,
+                &[
+                    "run",
+                    "effects.velme",
+                    "--goal",
+                    "Effects",
+                    "--record",
+                    path.to_str().expect("UTF-8"),
+                ],
+            );
+            assert_eq!(run.code, 64, "{path:?}: {}", run.stderr);
+            assert!(run.stderr.contains("VL0902"), "{path:?}: {}", run.stderr);
+            assert_eq!(fs::read_to_string(&store).expect("store"), "keep");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn d271_bound_fetch_approval_fails_when_store_privacy_cannot_be_verified() {
+    let dir = effect_project(
+        "approval_windows",
+        "fetch",
+        "[effects]\nfetch = [\"example.com\"]\n[effects.fetch_auth]\n\"example.com\" = { secret = \"key\", as = \"bearer\" }\n",
+    );
+    let run = velme(&dir, &["allow", "--yes"]);
+    assert_eq!(run.code, 64);
+    assert!(
+        run.stderr.contains("VL0901") && run.stderr.contains("approvals.toml"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ac_run_59_exact_result_and_wire_parity_for_bound_fetch() {
+    shared_name_reports_the_first_placement_that_rejects_it();
+    let mut observed = Vec::new();
+    for backend in ["interp", "wasm"] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+        let address = listener.local_addr().expect("address");
+        let config = format!(
+            r#"[effects]
+fetch = ["{address}", "other.example"]
+[effects.limits]
+fetch_timeout = "1s"
+fetch_retries = 0
+[effects.fetch_auth]
+"{address}" = {{ secret = "wire", as = "bearer" }}
+"other.example" = {{ secret = "unused", as = "query:Access_Key" }}
+"#
+        );
+        let dir = copy("add", &format!("bound_wire_{backend}"));
+        fs::write(dir.join("velme.toml"), config).expect("config");
+        let source =
+            "language: velme/0.3\n\ngoal Effects() -> Text?:\n    effects fetch\n    plan: \"Fetch from loopback.\"\n";
+        fs::write(dir.join("effects.velme"), source).expect("source");
+        let ir = serde_json::json!({
+            "ir_version":"0.4", "builtins_version":"0.4", "goal":"Effects", "effects":["fetch"],
+            "types":{
+                "HttpHeader":{"fields":[["name",{"t":"Text"}],["value",{"t":"Text"}]]},
+                "HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",{"t":"List","of":{"t":"Record","name":"HttpHeader"}}],["body",{"t":"Text"}]]}
+            },
+            "domains":{}, "inputs":[], "output":{"t":"Optional","of":{"t":"Text"}},
+            "body":{"kind":"effect","op":"fetch_text","args":[{"kind":"literal","type":{"t":"Text"},"value":format!("http://{address}/data")}]}
+        });
+        install(&dir, "effects.velme", &program(source), &ir.to_string());
+        let allowed = velme(&dir, &["allow", "--yes"]);
+        assert_eq!(allowed.code, 0, "{}", allowed.stderr);
+        let args = ["run", "effects.velme", "--goal", "Effects", "--backend", backend];
+        let missing = velme_env(&dir, &args, &[("VELME_SECRET_WIRE", "private-wire-token")], b"");
+        assert_eq!(missing.code, 3, "{}", missing.stderr);
+        assert!(
+            missing.stderr.contains("VL0804") && missing.stderr.contains("other.example"),
+            "{}",
+            missing.stderr
+        );
+        let unusable = velme_env(
+            &dir,
+            &args,
+            &[
+                ("VELME_SECRET_WIRE", ""),
+                ("VELME_SECRET_UNUSED", "private-query-token"),
+            ],
+            b"",
+        );
+        assert_eq!(unusable.code, 3, "{}", unusable.stderr);
+        assert!(
+            unusable.stderr.contains("VL0804") && unusable.stderr.contains("VELME_SECRET_WIRE"),
+            "{}",
+            unusable.stderr
+        );
+        listener.set_nonblocking(true).expect("nonblocking");
+        assert_eq!(
+            listener.accept().expect_err("preflight never sent a request").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        let server = replay_http(listener, "same result");
+        let run = velme_env(
+            &dir,
+            &[&args[..], &["--record", "run.json"]].concat(),
+            &[
+                ("VELME_SECRET_WIRE", "private-wire-token"),
+                ("VELME_SECRET_UNUSED", "private-query-token"),
+            ],
+            b"",
+        );
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.stdout.contains("same result"), "{}", run.stdout);
+        let request = server.join().expect("server");
+        let (headers, body) = request.split_once("\r\n\r\n").expect("captured request");
+        assert!(headers.starts_with("GET /data HTTP/"), "{request}");
+        assert!(
+            !headers.to_ascii_lowercase().contains("authorization:") && !request.contains("private-"),
+            "{request}"
+        );
+        observed.push((
+            run.stdout,
+            headers.replace(&address.to_string(), "127.0.0.1:<port>"),
+            body.to_owned(),
+        ));
+        let record = fs::read_to_string(dir.join("run.json")).expect("record");
+        assert!(!record.contains("private-"));
+        let live = velme_env(
+            &dir,
+            &[
+                "run",
+                "effects.velme",
+                "--replay",
+                "run.json",
+                "--live",
+                "--backend",
+                backend,
+            ],
+            &[("VELME_SECRET_WIRE", "")],
+            b"",
+        );
+        assert!(
+            live.stderr.contains("VL0904") && !live.stderr.contains("VL0804"),
+            "{}",
+            live.stderr
+        );
+    }
+    assert_eq!(observed[0], observed[1], "interpreter and WASM result and HTTP request");
+}
+
+#[cfg(unix)]
+#[test]
+fn ac_run_60_build_and_locked_test_of_fetch_goal_do_not_preflight_secrets() {
+    replay_without_live_io_does_not_resolve_secrets("no_secret_replay");
+    let dir = effect_project("no_secret_preflight", "fetch", SECRET_BINDINGS);
+    let env = [("VELME_SECRET_SHARED", "")];
+    for args in [
+        &["allow", "--yes"][..],
+        &["build", "effects.velme"],
+        &["test", "effects.velme", "--goal", "Effects", "--locked"],
+    ] {
+        let run = velme_env(&dir, args, &env, b"");
+        assert_eq!(run.code, 0, "{args:?}: {}", run.stderr);
+        assert!(!run.stderr.contains("VL0804"), "{}", run.stderr);
     }
 }

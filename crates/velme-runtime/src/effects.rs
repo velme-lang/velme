@@ -91,6 +91,34 @@ impl std::fmt::Debug for ProxyEnvironment {
     }
 }
 
+/// A run's resolved fetch credentials, held only by the shared host handler (R-RUN-41).
+#[cfg(feature = "fetch")]
+pub struct FetchCredentials {
+    _bindings: std::collections::BTreeMap<String, crate::FetchAuthBinding>,
+    _values: std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(feature = "fetch")]
+impl FetchCredentials {
+    /// Take ownership of the validated bindings and their once-resolved values (R-RUN-41).
+    pub fn new(
+        bindings: std::collections::BTreeMap<String, crate::FetchAuthBinding>,
+        values: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            _bindings: bindings,
+            _values: values,
+        }
+    }
+}
+
+#[cfg(feature = "fetch")]
+impl std::fmt::Debug for FetchCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FetchCredentials([redacted])")
+    }
+}
+
 /// The production handler (`runtime/30` R-RUN-05, `language/14` §6): the run's one clock reading and seed, and the
 /// project's grants for host operations.
 #[derive(Debug)]
@@ -98,6 +126,8 @@ pub struct RealEffectHandler {
     grants: Arc<Grants>,
     #[cfg(feature = "fetch")]
     proxy: ProxyEnvironment,
+    #[cfg(feature = "fetch")]
+    credentials: Option<FetchCredentials>,
     run_seed: u64,
     now_ms: u64,
     #[cfg(feature = "fetch")]
@@ -119,6 +149,8 @@ impl RealEffectHandler {
             grants,
             #[cfg(feature = "fetch")]
             proxy: ProxyEnvironment::default(),
+            #[cfg(feature = "fetch")]
+            credentials: None,
             run_seed,
             now_ms,
             #[cfg(feature = "fetch")]
@@ -132,6 +164,12 @@ impl RealEffectHandler {
     #[cfg(feature = "fetch")]
     pub fn with_proxy_environment(mut self, proxy: ProxyEnvironment) -> Self {
         self.proxy = proxy;
+        self
+    }
+
+    #[cfg(feature = "fetch")]
+    pub(crate) fn with_credentials(mut self, credentials: Option<FetchCredentials>) -> Self {
+        self.credentials = credentials;
         self
     }
 

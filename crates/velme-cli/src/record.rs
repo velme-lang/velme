@@ -4,12 +4,17 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, OpenOptions},
+};
 use velme_diagnostics::{Code, Diagnostic, Span};
+use velme_runtime::HostFiles;
 
 /// `VL0902` if `record` resolves to the project's `velme.toml` or `velme.lock`, the source file, or anything under
 /// `.velme`, before the run starts (D-205 (15)). Names are compared case-insensitively, as on every platform the
 /// write sandbox does (`tooling/41` R-SEC-14), and links are followed.
-pub fn refused(record: &str, root: &Path, source: &str) -> Option<Diagnostic> {
+pub fn refused(record: &str, root: &Path, source: &str, host_files: &HostFiles) -> Option<Diagnostic> {
     let resolved = resolve(Path::new(record));
     let lower = |path: &Path| path.to_string_lossy().to_lowercase();
     let at = lower(&resolved);
@@ -17,20 +22,24 @@ pub fn refused(record: &str, root: &Path, source: &str) -> Option<Diagnostic> {
         .iter()
         .map(|name| root.join(name))
         .collect();
-    let hit = protected.iter().any(|path| {
-        let path = resolve(path);
-        path == resolved || lower(&path) == at
-    }) || {
-        let folder = lower(&resolve(&root.join(".velme")));
-        at == folder || at.starts_with(&format!("{folder}{}", std::path::MAIN_SEPARATOR))
-    };
+    let hit = host_files.contains(&resolved)
+        || protected.iter().any(|path| {
+            let path = resolve(path);
+            path == resolved || lower(&path) == at
+        })
+        || {
+            let folder = lower(&resolve(&root.join(".velme")));
+            at == folder || at.starts_with(&format!("{folder}{}", std::path::MAIN_SEPARATOR))
+        };
     hit.then(|| {
         Diagnostic::new(
             Code::InvalidInput,
             Span::default(),
             format!("`--record` can't be used here: `{record}` is a file the run reads or keeps."),
         )
-        .with_help("choose another path, outside `.velme`, `velme.toml`, `velme.lock` and the source file")
+        .with_help(
+            "choose another path, outside `.velme`, `velme.toml`, `velme.lock` the source file and the user stores",
+        )
     })
 }
 
@@ -50,29 +59,48 @@ fn resolve(path: &Path) -> PathBuf {
 
 /// Writes the record `fill` produces to `path` atomically: to a fresh temporary file in its folder with mode `0600` on
 /// Unix, through a buffer, then renamed over it. The temporary file is removed if anything fails.
-pub fn write(path: &Path, fill: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>) -> std::io::Result<()> {
+pub fn write(
+    path: &Path,
+    host_files: &HostFiles,
+    fill: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let name = path
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let written = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
+        .ok_or_else(|| std::io::Error::other("missing record file name"))?;
+    let path = std::env::current_dir()?.join(path);
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing record directory"))?;
+    let dir = Dir::open_ambient_dir(parent, ambient_authority())?;
+    let check = || {
+        if host_files.contains_at(&dir, parent, name) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the record path points to a protected user file",
+            ));
         }
-        let mut file = std::io::BufWriter::new(options.open(&temp)?);
+        Ok(())
+    };
+    check()?;
+    let temp = format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id());
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = std::io::BufWriter::new(dir.open_with(&temp, &options)?);
+    let written = (|| {
         fill(&mut file)?;
         file.flush()?;
         file.get_ref().sync_all()?;
         drop(file);
-        std::fs::rename(&temp, path)
+        check()?;
+        dir.rename(&temp, &dir, name)
     })();
     if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
+        let _ = dir.remove_file(&temp);
     }
     written
 }
@@ -103,10 +131,16 @@ mod tests {
             ".VELME/x.json",
             "./sub/../velme.toml",
         ] {
-            assert!(refused(&shown(path), &root, "a.velme").is_some(), "{path}");
+            assert!(
+                refused(&shown(path), &root, "a.velme", &HostFiles::default()).is_some(),
+                "{path}"
+            );
         }
         for path in ["run.json", "sub/run.json", ".velmex/run.json"] {
-            assert!(refused(&shown(path), &root, "a.velme").is_none(), "{path}");
+            assert!(
+                refused(&shown(path), &root, "a.velme", &HostFiles::default()).is_none(),
+                "{path}"
+            );
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -123,10 +157,31 @@ mod tests {
         std::os::unix::fs::symlink(root.join("sub"), root.join("elsewhere/link")).expect("link");
         for name in ["velme.lock", "velme.toml", "a.velme"] {
             let path = root.join("elsewhere/link/..").join(name);
-            assert!(refused(&path.to_string_lossy(), &root, "a.velme").is_some(), "{name}");
+            assert!(
+                refused(&path.to_string_lossy(), &root, "a.velme", &HostFiles::default()).is_some(),
+                "{name}"
+            );
         }
         let fine = root.join("elsewhere/link/../run.json");
-        assert!(refused(&fine.to_string_lossy(), &root, "a.velme").is_none());
+        assert!(refused(&fine.to_string_lossy(), &root, "a.velme", &HostFiles::default()).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ac_cli_49_record_commit_refuses_a_store_alias_introduced_after_staging() {
+        let dir = temp("commit-host-file");
+        let store = dir.join(velme_runtime::APPROVALS_FILE);
+        std::fs::write(&store, "keep").expect("store");
+        let protected = HostFiles::beside_config(Some(&dir.join("config.toml")));
+        let record = dir.join("run.json");
+        let error = write(&record, &protected, |out| {
+            out.write_all(b"record")?;
+            std::fs::hard_link(&store, &record)
+        })
+        .expect_err("protected at commit");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read_to_string(record).expect("record alias"), "keep");
+        assert_eq!(std::fs::read_dir(&dir).expect("directory").count(), 3);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -134,8 +189,8 @@ mod tests {
     fn write_is_atomic_and_leaves_no_temporary_file() {
         let dir = temp("write");
         let path = dir.join("run.json");
-        write(&path, |out| out.write_all(b"one\n")).expect("first");
-        write(&path, |out| out.write_all(b"two\n")).expect("second");
+        write(&path, &HostFiles::default(), |out| out.write_all(b"one\n")).expect("first");
+        write(&path, &HostFiles::default(), |out| out.write_all(b"two\n")).expect("second");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "two\n");
         #[cfg(unix)]
         {
@@ -161,7 +216,7 @@ mod tests {
         let path = dir.join("taken");
         std::fs::create_dir(&path).expect("taken");
         std::fs::create_dir(path.join("inner")).expect("inner");
-        assert!(write(&path, |out| out.write_all(b"x")).is_err());
+        assert!(write(&path, &HostFiles::default(), |out| out.write_all(b"x")).is_err());
         let leftovers = std::fs::read_dir(&dir)
             .expect("dir")
             .filter_map(Result::ok)

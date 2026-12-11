@@ -11,6 +11,7 @@ mod effect_stack_tests;
 mod effects;
 mod events;
 mod explain;
+mod host_files;
 mod input;
 mod leaf;
 mod lock;
@@ -35,11 +36,16 @@ pub use config::{
     BudgetConfig, EffectConfig, FetchAuthBinding, FetchAuthPlacement, PROJECT_FILE, ProjectConfig, UserConfig,
     inside_project, project_relative_grant,
 };
+#[cfg(feature = "fetch")]
+pub use effects::FetchCredentials;
 pub use effects::{EffectCall, EffectLimits, ProxyEnvironment, RealEffectHandler, StubEffectHandler, fresh_seed};
 #[cfg(feature = "fetch")]
 pub use effects::{FetchClock, FetchResolver};
 pub use events::{Collecting, EffectEvent, EncodeError, EventArgs, EventFailure, EventResult, Policy, RecordPolicy};
 pub use explain::explain;
+pub use host_files::{
+    APPROVALS_FILE, APPROVALS_LOCK, APPROVALS_TEMP, HostFiles, SECRETS_FILE, resolve as resolve_host_path,
+};
 pub use input::{MAX_INPUT_BYTES, decode_inputs, find_goal, read_input};
 pub use leaf::{Tested, test_goal};
 pub use lock::{Entry, LOCK_FILE, LOCK_VERSION, Lock, LockError, MAX_LOCK_BYTES};

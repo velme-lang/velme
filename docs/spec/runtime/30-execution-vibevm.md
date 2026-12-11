@@ -348,7 +348,10 @@ the replaced file's permission bits, less setuid, setgid and sticky, before the 
 mode less the umask. Off Unix the only such bit is read-only: a replaced read-only file is made writable just before
 its rename and the new file read-only just after, so the replacement succeeds as on Unix. A path refused there is `VL0803` and a failed temporary write `VL0608`, each naming the path;
 either way every temporary file and every directory the commit created is removed, and nothing is written. Then all
-are renamed into place, replacing existing files. A rename failing part-way (rare) is `VL0608` naming the path, the
+are renamed into place, replacing existing files. Check every destination against the user-store floor before the
+first rename, then check each again before publishing it. A protected destination is `VL0803`. If a final check
+refuses a destination after earlier renames, restore the earlier destinations to their previous contents or
+absence before reporting the failure. A rename failing part-way (rare) is `VL0608` naming the path, the
 files already saved being listed in `saved` and in a note; the remaining temporary files are removed, and so are the
 directories the commit created that are left empty. Before the commit, in one pass over the staging order: identical
 duplicates (same path, same text) collapse into the first; two different texts for one path, or two spellings of one
@@ -358,6 +361,19 @@ followed link), compared by the directory's identity and the folded final name, 
 once and listed once, at the first path; different texts are `VL0612` naming both paths, and nothing is written. A run that fails writes nothing. Reads never see this run's writes, so effectful goals stay free to run concurrently. Text only, and no
 append mode. Each saved file is listed in the run's output (`Saved out/paris.txt`; `--json` `results[].saved`,
 `tooling/40` R-CLI-27).
+
+**R-RUN-41** Secret preflight (RFC 0006 §3, D-264, D-267). After the existing lock, input, effect, offline and
+approval checks succeed and before the entry goal runs, a run that may fetch live resolves every effective
+binding in canonical grant-key order. Resolve each distinct name once and validate it against every placement,
+including bindings the goal does not reach. The first missing or unusable value fails with `VL0804`, exit 3,
+with the primary message `` `{name}` isn't set. `` and a note naming the binding and source tried. The help gives
+the fix. No goal runs and the diagnostic contains no value. Keep the loaded
+configuration and an immutable snapshot together in the shared host fetch handler. Both backends use that snapshot
+across jobs, redirects and retries. Secret values and any authenticated request buffers stay on the host side of the
+effect ABI. Build, test, approval, lock verification and replay without `--live` never resolve a secret. A replay
+reissuing a fetch must match the approved binding metadata before preflight. A `velme-run/1` record lacks that
+metadata and cannot reissue a fetch when the approved configuration has bindings.
+
 
 ## 5. Failure semantics
 
@@ -685,3 +701,6 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-56 | The locked report covers both `if` arms, observes the lazy default of `unwrap_or` and the short-circuit of `and` and `or`, and leaves empty collections' predicates uncovered. It records no hit for a failed decision operand or a failing predicate visit and records a resolved choice before its selected expression runs. It includes sites inside lambdas and local functions in typed preorder, combines repeated visits to the same lexical site, and counts unreachable sites in the denominator. It preserves site paths, kinds and order across equivalent bodies in the 0.3 and 0.4 codecs, reports zero sites explicitly, and lists all sites past 64 (R-RUN-40, D-259). |
 | AC-RUN-57 | A corpus of bodies gives the same values, fuel and memory spent, and traces with and without branch observation. For deterministic failures, the first failure and its diagnostic code, trace, fuel and memory are identical. Its deterministically terminating leaf bodies give the same values on the interpreter and on WASM (R-RUN-40). |
 | AC-RUN-58 | A root whose body fits, but whose body plus own checks cost one fuel unit over `max_run_fuel`, stops with `VL0611` in build verification, locked build replay, `velme test`, and `velme run`. At exactly the cap, build accepts and run and test pass against the resulting lock on both backends. Covers suites with and without examples (R-CHK-08, R-RUN-31, D-260). |
+| AC-RUN-59 | On interp and wasm a bound live fetch refuses a missing or unusable secret before the request. A usable value passes preflight on both backends and produces the same result and HTTP method, path, headers and body, allowing for the loopback port. A shared value accepted by an earlier header placement and rejected by a later bearer placement names the bearer binding. An approved live replay cannot reissue a fetch from a record with absent binding metadata (R-RUN-41). |
+| AC-RUN-60 | Approval, build and locked test of a fetch-declaring goal, and replay without live I/O, do not resolve a secret, even when its environment entry is unusable (R-RUN-41). |
+| AC-RUN-61 | If a later staged destination becomes an alias of a user store, `VL0803` leaves earlier destinations unchanged, even if they were already published at the time of the refusal (R-RUN-34). |
