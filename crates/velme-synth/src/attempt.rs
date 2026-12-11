@@ -451,6 +451,31 @@ impl Rejection {
         }
     }
 
+    /// A candidate stopped by the whole-run cap, for retries under D-261.
+    pub fn run_limit(diagnostic: &Diagnostic) -> Self {
+        let code = Code::RunLimitExceeded;
+        Self {
+            cause: Cause {
+                code,
+                name: String::new(),
+            },
+            log_cause: LogCause::Runtime(code),
+            line: diagnostic.message.clone(),
+            verbose: format!("{}: {}", code.as_str(), diagnostic.message),
+            input: String::new(),
+            reply: String::new(),
+            diagnostics: vec![AttemptDiagnostic {
+                code: code.as_str().to_owned(),
+                message: diagnostic.message.clone(),
+                path: None,
+                detail: None,
+                at: None,
+                quote: Vec::new(),
+            }],
+            effect: None,
+        }
+    }
+
     /// The feedback an earlier attempt becomes in the next request.
     pub fn feedback(&self) -> AttemptFeedback {
         AttemptFeedback {

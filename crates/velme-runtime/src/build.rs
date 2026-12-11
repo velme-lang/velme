@@ -21,7 +21,7 @@ use velme_sema::hir::{GoalId, GoalKind, Program};
 use velme_synth::{
     AttemptFeedback, ChildRunner, Identity, Outcome, Rejection, Session, SynthBackend, SynthOptions, SynthProvider,
     Task, TestInput, TestInputs, Usage, Verdict, VerificationEffects, Verified, goal_inputs, provider_diagnostic,
-    reaches_no_further, synthesize, verify,
+    reaches_no_further, synthesize_with_prior_run_limit, verify,
 };
 
 use crate::artifact::{ArtifactFormat, Child, Manifest, Verification};
@@ -128,7 +128,7 @@ pub enum Source {
 pub enum Status {
     /// It has an artifact, from `Source`.
     Built(Source),
-    /// It has none: `VL04xx` other than the two below, `VL0503`, `VL0603`, `VL0607`, `VL0901`.
+    /// It has none: `VL04xx` other than the two below, `VL0503`, `VL0603`, `VL0607`, `VL0611`, `VL0901`.
     Failed,
     /// `VL0408`: queued for a person or tool.
     Pending,
@@ -218,7 +218,7 @@ struct Build<'a> {
     failed: BTreeMap<GoalId, Code>,
     /// The goals whose artifact changed, or that were checked again against a child that did (R-ART-22).
     touched: BTreeSet<GoalId>,
-    /// The goals whose locked artifact failed its examples or checks in this build.
+    /// The goals whose failed locked artifact must be replaced or unpinned in this build.
     rejected: BTreeSet<GoalId>,
     /// Each goal's inputs for checking what the lock and the store hold, made and walked once (D-167).
     inputs: BTreeMap<GoalId, Result<Arc<TestInputs>, Diagnostic>>,
@@ -276,9 +276,8 @@ impl<'a> Build<'a> {
                 && !matches!(outcome.status, Status::Built(_))
             {
                 self.failed.insert(id, code);
-                // A locked artifact that failed its checks and was not replaced no longer stands: its entry goes, and
-                // `velme run` asks for a build. Goals above it are blocked, and run fails on the missing entry
-                // below them. An inconclusive verdict keeps the entry (R-ART-22, D-100, INV-3).
+                // Drop an unreplaced pin after a conclusive failed recheck (R-ART-22, D-100, D-261). Callers are
+                // blocked and `velme run` asks for a build when it reaches the missing entry.
                 if self.rejected.contains(&id)
                     && let Some(target) = self.input.program.goals.get(id.0)
                 {
@@ -450,6 +449,7 @@ impl<'a> Build<'a> {
         }
         let mut notes = Vec::new();
         let mut feedback = Vec::new();
+        let mut run_limit = None;
         if let Ok(locked) = load(program, id, self.input.file, &self.lock, &self.store) {
             // The manifest doesn't record the artifacts of its children, so every locked goal is checked again against
             // the current ones on every build, on the interpreter and with no provider (R-ART-22). One that no longer
@@ -483,6 +483,16 @@ impl<'a> Build<'a> {
                     notes.push(self.recheck_note(id, &rejection.line));
                     feedback.push(previous(&candidate, &rejection));
                 }
+                Verdict::RunLimit(d) if self.input.mode != Mode::Offline => {
+                    // A changed child and an ancestor that exceeds the cap cannot be pinned together (D-261).
+                    if target_calls(program, id).any(|c| self.touched.contains(&c)) {
+                        self.rejected.insert(id);
+                    }
+                    let rejection = Rejection::run_limit(&d);
+                    notes.push(self.recheck_note(id, &rejection.line));
+                    feedback.push(previous(&candidate, &rejection));
+                    run_limit = Some(retarget(d, span));
+                }
                 Verdict::Watchdog(d) | Verdict::RunLimit(d) => {
                     return outcome(&name, Status::Failed, vec![retarget(d, span)]);
                 }
@@ -495,7 +505,8 @@ impl<'a> Build<'a> {
         } else if target.kind == GoalKind::Wired {
             self.wired(id, &name, span)
         } else {
-            self.synthesize(id, &name, span, feedback, first_contact).await
+            self.synthesize(id, &name, span, feedback, run_limit, first_contact)
+                .await
         };
         notes.append(&mut result.notes);
         noted(result, notes)
@@ -693,6 +704,7 @@ impl<'a> Build<'a> {
         name: &str,
         span: Span,
         mut feedback: Vec<AttemptFeedback>,
+        mut run_limit: Option<Diagnostic>,
         first_contact: &mut dyn FnMut(),
     ) -> GoalOutcome {
         let mut notes: Vec<String> = Vec::new();
@@ -706,7 +718,8 @@ impl<'a> Build<'a> {
         };
         let program = self.input.program;
         let Some(backend) = self.input.backend else {
-            let d = velme_synth::unavailable(name, span, Some("this build may not use a provider"));
+            let d = run_limit
+                .unwrap_or_else(|| velme_synth::unavailable(name, span, Some("this build may not use a provider")));
             return fail(d);
         };
         if self.identity.is_none() {
@@ -766,9 +779,19 @@ impl<'a> Build<'a> {
                     Verdict::Rejected(rejection) => {
                         notes.push(self.stored_note(id, &rejection.line));
                         feedback.push(previous(&locked.ir, &rejection));
+                        run_limit = None;
                         continue;
                     }
-                    Verdict::Watchdog(d) | Verdict::RunLimit(d) => return fail(retarget(d, span)),
+                    Verdict::RunLimit(d) => {
+                        let rejection = Rejection::run_limit(&d);
+                        notes.push(self.stored_note(id, &rejection.line));
+                        if run_limit.is_some() || feedback.is_empty() {
+                            run_limit = Some(retarget(d, span));
+                        }
+                        feedback.push(previous(&locked.ir, &rejection));
+                        continue;
+                    }
+                    Verdict::Watchdog(d) => return fail(retarget(d, span)),
                     Verdict::Internal(d) => return fail(d),
                 }
                 // A locked build writes nothing, not even a modification time (D-111).
@@ -810,7 +833,7 @@ impl<'a> Build<'a> {
         );
         let synthesized = {
             let runner = Runner { build: self, goal: id };
-            synthesize(&mut session, provider.as_ref(), &task, &runner).await
+            synthesize_with_prior_run_limit(&mut session, provider.as_ref(), &task, &runner, run_limit).await
         };
         let records = session.take_records();
         self.session = session;
@@ -1337,6 +1360,211 @@ mod tests {
     }
 
     #[test]
+    fn gate_f2_first_capped_candidate_retries_and_pins_the_second() {
+        use velme_synth::Scripted;
+        use velme_test_support::ir_json::literal;
+
+        let dir = tempfile::tempdir().expect("project");
+        let provider = Scripted::replies([gate_f2_expensive(2), literal(2)].map(gate_f2_reply));
+        let report = gate_f2_build(GATE_F2_LEAF, dir.path(), Some(&provider), 1, 1);
+
+        assert_eq!(report.goals[0].status, Status::Built(Source::Synthesized));
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1].attempts[0].diagnostics[0].code,
+            Code::RunLimitExceeded.as_str()
+        );
+        let locked = gate_f2_locked(GATE_F2_LEAF, dir.path(), "Root");
+        assert_eq!(serde_json::to_value(&locked.ir.goal().body).expect("body"), literal(2));
+    }
+
+    #[test]
+    fn gate_f2_all_capped_candidates_report_the_run_limit() {
+        use velme_synth::Scripted;
+
+        for max_retries in [1, 3] {
+            let dir = tempfile::tempdir().expect("project");
+            let provider = Scripted::replies([2, 3].map(|value| gate_f2_reply(gate_f2_expensive(value))));
+            let report = gate_f2_build(GATE_F2_LEAF, dir.path(), Some(&provider), 1, max_retries);
+
+            assert_eq!(provider.calls(), 2);
+            assert_eq!(report.goals[0].status, Status::Failed);
+            assert_eq!(report.goals[0].diagnostics[0].code, Code::RunLimitExceeded);
+            assert!(Lock::read(dir.path()).expect("read lock").is_none());
+        }
+    }
+
+    #[test]
+    fn gate_f2_mixed_candidate_failures_keep_the_synthesis_summary() {
+        use velme_synth::Scripted;
+        use velme_test_support::ir_json::input;
+
+        let dir = tempfile::tempdir().expect("project");
+        let provider = Scripted::replies([gate_f2_expensive(2), input("missing")].map(gate_f2_reply));
+        let report = gate_f2_build(GATE_F2_LEAF, dir.path(), Some(&provider), 1, 1);
+
+        assert_eq!(provider.calls(), 2);
+        assert_eq!(report.goals[0].status, Status::Failed);
+        assert_eq!(report.goals[0].diagnostics[0].code, Code::SynthesisFailed);
+    }
+
+    #[test]
+    fn gate_f2_child_rebuild_drops_the_unreplaced_capped_parent() {
+        use velme_synth::Scripted;
+        use velme_test_support::ir_json::{literal, local};
+
+        let source = "goal Child() -> Number:\n    plan: \"Return one.\"\n\n\
+                      goal Root() -> Number:\n    call:\n        child = Child()\n    plan: \"Return child.\"\n";
+        let dir = tempfile::tempdir().expect("project");
+        let initial = Scripted::replies([literal(1), local("child")].map(gate_f2_reply));
+        let report = gate_f2_build(source, dir.path(), Some(&initial), u64::MAX, 0);
+        assert_eq!(report.summary.synthesized, 2, "{report:#?}");
+        let child_before = gate_f2_locked(source, dir.path(), "Child");
+
+        let changed = source.replace("Return one.", "Return two.");
+        let provider = Scripted::replies([gate_f2_expensive(2), local("child")].map(gate_f2_reply));
+        let report = gate_f2_build(&changed, dir.path(), Some(&provider), 3, 0);
+        assert_eq!(
+            report.goals[0].status,
+            Status::Built(Source::Synthesized),
+            "{report:#?}"
+        );
+        assert_eq!(report.goals[1].status, Status::Failed, "{report:#?}");
+        assert_eq!(report.goals[1].diagnostics[0].code, Code::RunLimitExceeded);
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1].attempts[0].diagnostics[0].code,
+            Code::RunLimitExceeded.as_str()
+        );
+
+        let lock = Lock::read(dir.path()).expect("read lock").expect("lock");
+        let child = lock.entry(GATE_F2_FILE, "Child").expect("new child pin");
+        assert_ne!(child.artifact, child_before.artifact);
+        assert!(lock.entry(GATE_F2_FILE, "Root").is_none());
+        let program = program(&changed);
+        let root = goal_id(&program, "Root");
+        let store = Store::new(dir.path());
+        let Err(diagnostics) = Registry::load(&program, root, GATE_F2_FILE, &lock, &store) else {
+            panic!("run loaded the root and its child");
+        };
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+        assert_eq!(diagnostics[0].code, Code::LockStale);
+    }
+
+    #[test]
+    fn gate_f2_store_lookup_skips_a_capped_hit() {
+        use velme_synth::Scripted;
+        use velme_test_support::ir_json::literal;
+
+        let dir = tempfile::tempdir().expect("store project");
+        let store = Store::new(dir.path());
+        let seed = |body| {
+            let scratch = tempfile::tempdir().expect("seed project");
+            let provider = Scripted::replies([gate_f2_reply(body)]);
+            let report = gate_f2_build(GATE_F2_LEAF, scratch.path(), Some(&provider), u64::MAX, 0);
+            assert_eq!(report.summary.synthesized, 1, "{report:#?}");
+            let locked = gate_f2_locked(GATE_F2_LEAF, scratch.path(), "Root");
+            assert_eq!(
+                store.put(&locked.manifest, &locked.ir).expect("seed artifact"),
+                locked.artifact
+            );
+            locked
+        };
+        let fits = seed(literal(2));
+        // Store lookup walks addresses, so seed capped candidates until one sorts before the fitting artifact.
+        let capped = (0..64)
+            .map(|value| seed(gate_f2_expensive(value)))
+            .find(|artifact| artifact.artifact < fits.artifact)
+            .expect("a capped artifact before the fitting artifact");
+        assert_eq!(
+            store.find_by_synthesis_key(fits.manifest.synthesis_key)[0],
+            capped.artifact
+        );
+
+        let provider = Scripted::replies(Vec::<String>::new());
+        let report = gate_f2_build(GATE_F2_LEAF, dir.path(), Some(&provider), 1, 0);
+        assert_eq!(report.goals[0].status, Status::Built(Source::Store), "{report:#?}");
+        assert_eq!(provider.calls(), 0);
+        assert_eq!(gate_f2_locked(GATE_F2_LEAF, dir.path(), "Root").artifact, fits.artifact);
+    }
+
+    #[test]
+    fn gate_f2_capped_pin_with_unchanged_children_fails_and_keeps_the_pin() {
+        use velme_synth::Scripted;
+
+        let dir = tempfile::tempdir().expect("project");
+        let initial = Scripted::replies([gate_f2_reply(gate_f2_expensive(2))]);
+        let report = gate_f2_build(GATE_F2_LEAF, dir.path(), Some(&initial), u64::MAX, 0);
+        assert_eq!(report.goals[0].status, Status::Built(Source::Synthesized));
+        let before = Lock::read(dir.path()).expect("read lock").expect("lock");
+
+        let provider = Scripted::replies([gate_f2_reply(gate_f2_expensive(3))]);
+        for backend in [Some(&provider as &dyn SynthBackend), None] {
+            let report = gate_f2_build(GATE_F2_LEAF, dir.path(), backend, 1, 0);
+            assert_eq!(report.goals[0].status, Status::Failed, "{report:#?}");
+            assert_eq!(report.goals[0].diagnostics[0].code, Code::RunLimitExceeded);
+            assert_eq!(Lock::read(dir.path()).expect("read lock").as_ref(), Some(&before));
+        }
+        assert_eq!(provider.calls(), 1);
+    }
+
+    const GATE_F2_LEAF: &str = "goal Root() -> Number:\n    plan: \"Return a number.\"\n";
+    const GATE_F2_FILE: &str = "root.velme";
+
+    fn gate_f2_reply(body: serde_json::Value) -> String {
+        json!({"body": body}).to_string()
+    }
+
+    fn gate_f2_expensive(value: i64) -> serde_json::Value {
+        use velme_test_support::ir_json::{binary, literal};
+        binary("add", literal(value), literal(0))
+    }
+
+    fn gate_f2_build(
+        source: &str,
+        project: &Path,
+        backend: Option<&dyn SynthBackend>,
+        cap: u64,
+        max_retries: u32,
+    ) -> BuildReport {
+        build(
+            &BuildInput {
+                program: &program(source),
+                source,
+                project,
+                file: GATE_F2_FILE,
+                mode: Mode::Build,
+                backend,
+                options: SynthOptions {
+                    reply_format: velme_synth::ReplyFormat::IrJson,
+                    max_retries,
+                    ..SynthOptions::default()
+                },
+                run: Options {
+                    test_limits: (cap, u64::MAX),
+                    ..Options::default()
+                },
+            },
+            &mut || {},
+        )
+    }
+
+    fn gate_f2_locked(source: &str, project: &Path, name: &str) -> LockedGoal {
+        let program = program(source);
+        let lock = Lock::read(project).expect("read lock").expect("lock");
+        load(
+            &program,
+            goal_id(&program, name),
+            GATE_F2_FILE,
+            &lock,
+            &Store::new(project),
+        )
+        .expect("load goal")
+    }
+
+    #[test]
     fn gate_f4_verification_retains_root_output_only_after_checks_pass() {
         use crate::{Wasm, run_goal, test_goal};
         use velme_synth::{ReplyFormat, Scripted};
@@ -1447,6 +1675,7 @@ mod tests {
                         backend,
                         options: SynthOptions {
                             reply_format: ReplyFormat::IrJson,
+                            max_retries: 0,
                             ..SynthOptions::default()
                         },
                         run: Options {

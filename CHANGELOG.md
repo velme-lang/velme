@@ -8,6 +8,8 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 - Build verification and `velme test` now count root-check fuel toward `max_run_fuel`, matching `velme run`.
   Verification that crosses the cap stops with `VL0611` (D-260).
+- Unlocked builds can recover from `VL0611` with another candidate. After a child rebuild, a capped ancestor pin
+  is removed if no replacement verifies (D-261).
 
 ## [0.4.0-alpha.1] - 2026-12-11
 
