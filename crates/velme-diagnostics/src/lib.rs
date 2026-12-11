@@ -106,6 +106,7 @@ codes! {
     CapabilityDenied = "VL0801", Error;
     EffectNotAllowed = "VL0802", Error;
     EffectOutOfScope = "VL0803", Error;
+    SecretMissing = "VL0804", Error;
     FileError = "VL0901", Error;
     InvalidInput = "VL0902", Error;
     GoalNotFound = "VL0903", Error;

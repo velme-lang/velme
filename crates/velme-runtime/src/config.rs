@@ -2,6 +2,9 @@
 //! module only parses text; finding the files and reading them is the CLI's, so every message about a bad value is
 //! composed here (R-CLI-09) and names the key, the file, what was expected and what was found.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_sema::LanguageVersion;
 use velme_synth::{ReplyFormat, RetryHistory, SchemaInPrompt};
@@ -51,6 +54,8 @@ impl BudgetConfig {
 pub struct ProjectConfig {
     /// The project's resolved effect grant, limits and options (R-CLI-30).
     pub effects: EffectConfig,
+    /// Named fetch credentials, separate from the effect config written to v1 records.
+    pub fetch_auth: BTreeMap<String, FetchAuthBinding>,
     /// `[synthesis] provider`.
     pub provider: Option<String>,
     /// `[synthesis] model`.
@@ -104,6 +109,100 @@ pub struct EffectConfig {
     #[serde(skip)]
     pub record: std::collections::BTreeMap<String, String>,
 }
+
+/// Fetch credential metadata in config and approvals (RFC 0006 §§1, 6).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FetchAuthBinding {
+    /// The configured secret name.
+    pub secret: String,
+    /// The field the credential is bound to.
+    #[serde(rename = "as")]
+    pub placement: FetchAuthPlacement,
+    /// The host in the matching grant.
+    #[serde(skip)]
+    pub host: String,
+    /// The effective HTTPS port.
+    #[serde(skip)]
+    pub port: u16,
+    /// The grant names a port eligible for the existing cleartext loopback rule.
+    #[serde(skip)]
+    pub cleartext_fixture: bool,
+}
+
+/// Supported fields for a fetch credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchAuthPlacement {
+    /// Authorization bearer token.
+    Bearer,
+    /// Lowercase HTTP header name.
+    Header(String),
+    /// Case-sensitive URL query parameter.
+    Query(String),
+}
+
+impl FetchAuthPlacement {
+    fn parse(text: &str) -> Option<Self> {
+        if text == "bearer" {
+            return Some(Self::Bearer);
+        }
+        let (kind, name) = text.split_once(':')?;
+        if !(1..=64).contains(&name.len()) {
+            return None;
+        }
+        match kind {
+            "header" if name.bytes().all(is_header_token_byte) => {
+                let name = name.to_ascii_lowercase();
+                let reserved = matches!(
+                    name.as_str(),
+                    "host"
+                        | "content-length"
+                        | "transfer-encoding"
+                        | "connection"
+                        | "user-agent"
+                        | "cookie"
+                        | "accept"
+                        | "accept-encoding"
+                        | "te"
+                        | "trailer"
+                        | "upgrade"
+                        | "keep-alive"
+                        | "expect"
+                        | "via"
+                        | "forwarded"
+                ) || name.starts_with("proxy-")
+                    || name.starts_with("x-forwarded-");
+                (!reserved).then_some(Self::Header(name))
+            }
+            "query" if name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) => {
+                Some(Self::Query(name.into()))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for FetchAuthPlacement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bearer => f.write_str("bearer"),
+            Self::Header(name) => write!(f, "header:{name}"),
+            Self::Query(name) => write!(f, "query:{name}"),
+        }
+    }
+}
+
+impl serde::Serialize for FetchAuthPlacement {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+fn is_header_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&byte)
+}
+
+const FETCH_AUTH_LIMIT: usize = 64;
+const HTTPS_PORT: u16 = 443;
 
 const FETCH_MAX_WAIT_CEILING: u64 = 3_600_000;
 
@@ -185,8 +284,10 @@ impl ProjectConfig {
     /// or an out-of-range value, and for a service URL, which only the user may name (R-CLI-13).
     pub fn parse(text: &str, file: &str) -> Result<ProjectConfig, Diagnostic> {
         let mut r = Reader::new(text, file)?;
+        let (effects, fetch_auth) = r.effects()?;
         let mut config = ProjectConfig {
-            effects: r.effects()?,
+            effects,
+            fetch_auth,
             ..ProjectConfig::default()
         };
         let mut project = r.table("project")?;
@@ -377,7 +478,7 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn effects(&mut self) -> Result<EffectConfig, Diagnostic> {
+    fn effects(&mut self) -> Result<(EffectConfig, BTreeMap<String, FetchAuthBinding>), Diagnostic> {
         let mut table = self.table("effects")?;
         let mut config = EffectConfig {
             clock: self.boolean(&mut table, "effects", "clock")?.unwrap_or(false),
@@ -474,8 +575,84 @@ impl<'a> Reader<'a> {
             }
         }
         self.finish(&record, "effects.record")?;
+        let fetch_auth = self.fetch_auth(&mut table, &config.fetch)?;
         self.finish(&table, "effects")?;
-        Ok(config)
+        Ok((config, fetch_auth))
+    }
+
+    fn fetch_auth(
+        &self,
+        effects: &mut toml::Table,
+        grants: &[String],
+    ) -> Result<BTreeMap<String, FetchAuthBinding>, Diagnostic> {
+        let table = self.subtable(effects, "fetch_auth")?;
+        if table.len() > FETCH_AUTH_LIMIT {
+            return Err(self.bad(
+                "effects.fetch_auth",
+                &format!("at most {FETCH_AUTH_LIMIT} bindings"),
+                &format!("{} bindings", table.len()),
+            ));
+        }
+        let mut bindings = BTreeMap::new();
+        let mut destinations = BTreeSet::new();
+        for (grant, value) in table {
+            let key = format!("effects.fetch_auth.{grant:?}");
+            // Grant validation already checks ASCII host syntax, including escapes, dots and user information.
+            if grant.starts_with("*.") || !grants.contains(&grant) {
+                return Err(self.bad(&key, "an exact non-wildcard fetch grant", &format!("{grant:?}")));
+            }
+            let (host, port, explicit) = if let Some((host, raw)) = grant.split_once(':') {
+                let port = raw
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|port| *port != 0 && port.to_string() == raw)
+                    .ok_or_else(|| self.bad(&key, "a canonical decimal port from 1 to 65535", &format!("{raw:?}")))?;
+                (host, port, true)
+            } else {
+                (grant.as_str(), HTTPS_PORT, false)
+            };
+            if !destinations.insert((host.to_ascii_lowercase(), port)) {
+                return Err(self.bad(&key, "a distinct credential destination", &format!("{host}:{port}")));
+            }
+            let toml::Value::Table(mut fields) = value else {
+                return Err(self.bad(&key, "a table with secret and as", &describe(&value)));
+            };
+            let secret = self
+                .string(&mut fields, &key, "secret")?
+                .ok_or_else(|| self.bad(&format!("{key}.secret"), "a secret name", "a missing key"))?;
+            if secret.len() > 63
+                || !secret.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                || !secret
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                return Err(self.bad(
+                    &format!("{key}.secret"),
+                    "a name matching [a-z][a-z0-9_]{0,62}",
+                    &format!("{secret:?}"),
+                ));
+            }
+            let raw = self
+                .string(&mut fields, &key, "as")?
+                .ok_or_else(|| self.bad(&format!("{key}.as"), "a credential placement", "a missing key"))?;
+            let placement = FetchAuthPlacement::parse(&raw).ok_or_else(|| {
+                self.bad(
+                    &format!("{key}.as"),
+                    "bearer, header:<Name> or query:<param>",
+                    &format!("{raw:?}"),
+                )
+            })?;
+            self.finish(&fields, &key)?;
+            let binding = FetchAuthBinding {
+                secret,
+                placement,
+                host: host.into(),
+                port,
+                cleartext_fixture: explicit && matches!(host, "localhost" | "127.0.0.1"),
+            };
+            bindings.insert(grant, binding);
+        }
+        Ok(bindings)
     }
 
     fn subtable(&self, table: &mut toml::Table, key: &str) -> Result<toml::Table, Diagnostic> {
@@ -781,6 +958,203 @@ fn describe(value: &toml::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fetch_auth_config(grants: &[&str], bindings: &str) -> String {
+        format!("[effects]\nfetch = {grants:?}\n[effects.fetch_auth]\n{bindings}")
+    }
+
+    fn assert_bad_fetch_auth(config: &str, key: &str) {
+        let error = ProjectConfig::parse(config, "velme.toml").expect_err(config);
+        assert_eq!(error.code, Code::InvalidInput, "{config}");
+        assert!(
+            error
+                .message
+                .starts_with(&format!("`{key}` in `velme.toml` should be "))
+                && error.message.contains(", but got "),
+            "{config}: {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn fetch_auth_rejects_bad_keys_ports_duplicates_and_shape() {
+        let binding = r#"{ secret = "rates", as = "bearer" }"#;
+        for (grants, key) in [
+            (&["rates.example"][..], "other.example"),
+            (&["rates.example"][..], "RATES.example"),
+            (&["*.example.com"][..], "*.example.com"),
+        ] {
+            assert_bad_fetch_auth(
+                &fetch_auth_config(grants, &format!("{key:?} = {binding}")),
+                &format!("effects.fetch_auth.{key:?}"),
+            );
+        }
+        for key in [
+            "bücher.example",
+            "rates.example.",
+            "rates%2eexample",
+            "user@rates.example",
+        ] {
+            assert_bad_fetch_auth(
+                &fetch_auth_config(&[key], &format!("{key:?} = {binding}")),
+                "effects.fetch",
+            );
+        }
+        for key in [
+            "localhost:0",
+            "localhost:0443",
+            "localhost:65536",
+            "localhost:999999999999",
+        ] {
+            assert_bad_fetch_auth(
+                &fetch_auth_config(&[key], &format!("{key:?} = {binding}")),
+                &format!("effects.fetch_auth.{key:?}"),
+            );
+        }
+        for key in ["localhost:+443", "localhost:-1", "localhost:", "localhost:0x1"] {
+            assert_bad_fetch_auth(
+                &fetch_auth_config(&[key], &format!("{key:?} = {binding}")),
+                "effects.fetch",
+            );
+        }
+        assert_bad_fetch_auth("[effects]\nfetch_auth = []", "effects.fetch_auth");
+        let entry = r#"effects.fetch_auth."rates.example""#;
+        for (value, field) in [
+            ("true", ""),
+            ("{}", ".secret"),
+            (r#"{ as = "bearer" }"#, ".secret"),
+            (r#"{ secret = "rates" }"#, ".as"),
+            (r#"{ secret = 42, as = "bearer" }"#, ".secret"),
+            (r#"{ secret = "rates", as = [] }"#, ".as"),
+            (r#"{ secret = "rates", as = "bearer", value = true }"#, ".value"),
+        ] {
+            assert_bad_fetch_auth(
+                &fetch_auth_config(&["rates.example"], &format!(r#""rates.example" = {value}"#)),
+                &format!("{entry}{field}"),
+            );
+        }
+        let duplicate = format!("\"rates.example\" = {binding}\n\"rates.example\" = {binding}");
+        assert_bad_fetch_auth(&fetch_auth_config(&["rates.example"], &duplicate), "line 5");
+        let overlap = format!("\"localhost\" = {binding}\n\"localhost:443\" = {binding}");
+        assert_bad_fetch_auth(
+            &fetch_auth_config(&["localhost", "localhost:443"], &overlap),
+            r#"effects.fetch_auth."localhost:443""#,
+        );
+    }
+
+    #[test]
+    fn fetch_auth_validates_names_placements_and_limits() {
+        let config = |name: &str, placement: &str| {
+            fetch_auth_config(
+                &["xn--bcher-kva.example"],
+                &format!(r#""xn--bcher-kva.example" = {{ secret = {name:?}, as = {placement:?} }}"#),
+            )
+        };
+        for name in ["", "Rates", "0rates", "_rates", "rate-key", "rätés", &"x".repeat(64)] {
+            assert_bad_fetch_auth(
+                &config(name, "bearer"),
+                r#"effects.fetch_auth."xn--bcher-kva.example".secret"#,
+            );
+        }
+        for placement in [
+            "",
+            "Bearer",
+            "basic",
+            "header:",
+            "header:X Name",
+            "header:x:y",
+            "header:x/n",
+            "header:é",
+            "query:",
+            "query:a&b",
+            "query:a=b",
+            "query:a+b",
+            "query:a%20b",
+            "query:é",
+            &format!("header:{}", "x".repeat(65)),
+            &format!("query:{}", "x".repeat(65)),
+        ] {
+            assert_bad_fetch_auth(
+                &config("rates", placement),
+                r#"effects.fetch_auth."xn--bcher-kva.example".as"#,
+            );
+        }
+        for name in [
+            "HoSt",
+            "Content-Length",
+            "Transfer-Encoding",
+            "Connection",
+            "User-Agent",
+            "Cookie",
+            "Accept",
+            "Accept-Encoding",
+            "TE",
+            "Trailer",
+            "Upgrade",
+            "Keep-Alive",
+            "Expect",
+            "Via",
+            "Forwarded",
+            "Proxy-Authorization",
+            "X-Forwarded-Host",
+        ] {
+            assert_bad_fetch_auth(
+                &config("rates", &format!("header:{name}")),
+                r#"effects.fetch_auth."xn--bcher-kva.example".as"#,
+            );
+        }
+        for placement in [
+            "bearer",
+            "header:Authorization",
+            "header:a!#$%&'*+-.^`_|~",
+            "query:Access_Key.0-beta",
+            &format!("header:{}", "a".repeat(64)),
+            &format!("query:{}", "a".repeat(64)),
+        ] {
+            let parsed = ProjectConfig::parse(&config(&"a".repeat(63), placement), "velme.toml").expect(placement);
+            assert_eq!(parsed.fetch_auth["xn--bcher-kva.example"].port, 443);
+        }
+        let hosts: Vec<_> = (0..65).map(|i| format!("host{i}.example")).collect();
+        let grants: Vec<_> = hosts.iter().map(String::as_str).collect();
+        let entries: Vec<_> = hosts
+            .iter()
+            .map(|host| format!(r#"{host:?} = {{ secret = "rates", as = "bearer" }}"#))
+            .collect();
+        let max = fetch_auth_config(&grants, &entries[..64].join("\n"));
+        assert_eq!(
+            ProjectConfig::parse(&max, "velme.toml")
+                .expect("64 bindings")
+                .fetch_auth
+                .len(),
+            64
+        );
+        assert_bad_fetch_auth(&fetch_auth_config(&grants, &entries.join("\n")), "effects.fetch_auth");
+    }
+
+    #[test]
+    fn fetch_auth_respects_explicit_port_bounds_and_cleartext_floor() {
+        let config = fetch_auth_config(
+            &["localhost", "localhost:1", "127.0.0.1:65535", "dev.localhost:443"],
+            r#"
+"localhost" = { secret = "shared", as = "bearer" }
+"localhost:1" = { secret = "shared", as = "bearer" }
+"127.0.0.1:65535" = { secret = "shared", as = "bearer" }
+"dev.localhost:443" = { secret = "shared", as = "bearer" }
+"#,
+        );
+        let bindings = ProjectConfig::parse(&config, "velme.toml")
+            .expect("bindings")
+            .fetch_auth;
+        for (key, port, fixture) in [
+            ("localhost", 443, false),
+            ("localhost:1", 1, true),
+            ("127.0.0.1:65535", 65535, true),
+            ("dev.localhost:443", 443, false),
+        ] {
+            assert_eq!(bindings[key].port, port);
+            assert_eq!(bindings[key].cleartext_fixture, fixture);
+        }
+    }
 
     #[test]
     fn p4l_review_2_arch_f1_f6_f7_grant_validation() {

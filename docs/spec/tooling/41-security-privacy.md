@@ -103,10 +103,14 @@ effective grant: the project grant, narrowed by the user's approval. A missing c
 reason: a cloned project must not grant itself network or write access. `clock`, `random` and project-only `read` need
 none. Approval is given by `velme allow`, which records the project root and the BLAKE3 derive-key hash with context `"velme 2026 effect approval v1"` of the canonical JSON (D-21, D-200) of
 the *resolved* effect config of the effective project config (every capability, every limit and option with its
-default filled in, sizes in bytes and times in milliseconds, grant lists in written order, `[effects.record]` left
-out), in the user-level `approvals.toml`, or for one run by `--allow-effects` (`tooling/40` R-CLI-31). A changed grant, limit or option needs
-approving again. `velme allow` lists hosts, directories, wildcards (spelled out) and outside entries prominently, and
-every limit or option that differs from its default, then records nothing until the user confirms: "y" at its prompt
+default filled in, sizes in bytes and times in milliseconds, grant lists in written order, and non-empty
+`fetch_auth` metadata as in `tooling/40` R-CLI-31), in the user-level `approvals.toml`. The hash excludes secret
+values and `[effects.record]`. A run that may send a credential needs saved approval of that exact resolved config.
+`--allow-effects` applies only to configs with no bindings; with a binding it fails with `VL0802` and help to run
+`velme allow` (D-266). A changed grant, limit or option or an added or changed binding needs approving again.
+Rotating a secret value leaves approval valid. `velme allow` lists hosts, directories, wildcards (spelled out) and outside entries prominently, and
+every limit or option that differs from its default. It also shows the secret name, effective scheme, host and
+port, attachment field and any cleartext fixture permission for each binding. It records nothing until the user confirms: "y" at its prompt
 on a terminal, or `--yes` (required off a terminal). `approvals.toml` lives in the user-level config directory, keyed
 by the canonical absolute project root, and is readable and writable by its owner only (`tooling/40` R-CLI-31). On Unix the file and directory must be owned by the effective user, not links or group- or world-writable, else `VL0901` naming the path and nothing approved; the directory is created `0700`. Prompt text and root are escaped (R-CLI-17). A release widening an unchanged value's reach bumps the hash context (D-200).
 **R-SEC-16** Effect imports on WASM (T-15, D-184). An effect import's argument slot and byte range are bounds- and UTF-8-checked
@@ -234,6 +238,6 @@ would contact no provider prints nothing (D-92).
 | AC-SEC-11 | A symbolic link inside a `read` grant pointing outside it is refused with `VL0803` while `read_follow_symlinks` is `false`; with `true` it is followed only when its target resolves inside a `read` grant; `write_follow_symlinks` behaves the same for `write`; this includes links in the relative grant components from the project root (R-SEC-14, D-200). |
 | AC-SEC-12 | A fetch of a literal link-local or metadata address, of `metadata.google.internal`, of a host resolving to such an address, or through a redirect hop to one that the redirect mode would follow, is `VL0803` and no request reaches it; under each mode a hop it won't follow is returned as the 3xx response with no request to it; so is a fetch under `fetch_proxy = "env"` whose host resolves to one, before the proxy is contacted (R-SEC-14). |
 | AC-SEC-13 | Plain `http` to a non-loopback host, or to a loopback port the grant doesn't name, is `VL0803`; `*.example.com` admits `a.example.com` and refuses `example.com`; a request carries no header besides `Host` and the fixed `User-Agent` (R-SEC-14). |
-| AC-SEC-14 | A cloned project whose `velme.toml` grants `fetch` or `write`, or `read` with an absolute entry, fails with `VL0802` before any goal runs until approved, and fails again after any change to `[effects]`, `[effects.limits]` or `[effects.options]`; a project granting only `clock`, `random` and project `read` runs without approval (R-SEC-15). |
+| AC-SEC-14 | A cloned project whose `velme.toml` grants `fetch` or `write`, or `read` with an absolute entry, fails with `VL0802` before any goal runs until approved, and fails again after any change to `[effects]`, `[effects.limits]`, `[effects.options]` or the effective `[effects.fetch_auth]` bindings; a project granting only `clock`, `random` and project `read` runs without approval (R-SEC-15). |
 | AC-SEC-15 | A `velme build` and `velme test` of goals that declare `read` and `fetch` perform no effect and need no grant, and no provider request contains a value from a real effect (R-SEC-08). |
 | AC-SEC-16 | A response whose body passes `fetch_max_bytes` after decompression, with 65 headers, or with more than 16 KiB of headers is `VL0608`; a `set-cookie` header never appears in an `HttpResponse`; a body holding ESC renders escaped in human output (R-SEC-18). |

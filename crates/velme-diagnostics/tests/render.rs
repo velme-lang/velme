@@ -116,6 +116,22 @@ fn human_output_without_source() {
 }
 
 #[test]
+fn secret_missing_renders_in_human_and_json() {
+    let diagnostic = Diagnostic::new(Code::SecretMissing, Span::default(), "`rates` isn't set.").with_help(
+        r#"Set the environment variable `VELME_SECRET_RATES`, or add `rates = "…"` under `[secrets]` in `config/secrets.toml`."#,
+    );
+    let json = JsonDiagnostic::new(&diagnostic, "velme.toml", &LineIndex::new(""));
+    insta::assert_snapshot!(
+        "secret_missing_json",
+        serde_json::to_string_pretty(&json).expect("JSON")
+    );
+    insta::assert_snapshot!(
+        "secret_missing_human",
+        render::render_human(&[diagnostic], "velme.toml", None, false)
+    );
+}
+
+#[test]
 fn human_output_stops_after_the_cap() {
     let text = "x\n".repeat(30);
     let diags: Vec<_> = (0..25)

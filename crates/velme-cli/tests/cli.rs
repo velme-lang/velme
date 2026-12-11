@@ -1341,6 +1341,163 @@ fn ac_cli_34_approval_hash_and_one_run_override() {
 }
 
 #[test]
+fn fetch_auth_display_saved_approval_and_one_run_refusal() {
+    let grants = "[effects]\nfetch = [\"rates.example\", \"127.0.0.1:8080\", \"xn--bcher-kva.example\"]\n";
+    let bindings = r#"[effects.fetch_auth]
+"rates.example" = { secret = "rates", as = "query:Access_Key" }
+"127.0.0.1:8080" = { secret = "fixture", as = "bearer" }
+"xn--bcher-kva.example" = { secret = "rates", as = "header:X-API-Key" }
+"#;
+    let dir = effect_project("fetch_auth_approval", "fetch", grants);
+    let config = dir.join("velme.toml");
+    let approval = dir.join("no-home/velme/approvals.toml");
+    let run = ["run", "effects.velme", "--goal", "Effects", "--locked"];
+    let once = ["run", "effects.velme", "--goal", "Effects", "--allow-effects"];
+    let allow = ["allow", "--yes"];
+    assert_eq!(velme(&dir, &allow).code, 0);
+    let legacy = fs::read(&approval).expect("legacy approval");
+    fs::write(&config, format!("{grants}[effects.fetch_auth]\n")).expect("empty bindings");
+    assert_eq!(velme(&dir, &run).code, 0);
+    assert_eq!(velme(&dir, &allow).code, 0);
+    assert_eq!(fs::read(&approval).expect("empty binding approval"), legacy);
+    fs::write(&config, format!("{grants}{bindings}")).expect("bindings");
+
+    for args in [&run[..], &once[..]] {
+        let denied = velme(&dir, args);
+        assert_eq!(denied.code, 3, "{}", denied.stderr);
+        assert!(denied.stderr.contains("VL0802") && denied.stderr.contains("velme allow"));
+    }
+    assert_eq!(fs::read(&approval).expect("legacy approval"), legacy);
+    let shown = velme(&dir, &allow);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    for line in [
+        "sends secret `rates` to `https://rates.example:443` as query parameter `Access_Key`",
+        "sends secret `fixture` to `https://127.0.0.1:8080` as bearer token (also permits cleartext fixture `http://127.0.0.1:8080`)",
+        "sends secret `rates` to `https://xn--bcher-kva.example:443` as header `x-api-key`",
+    ] {
+        assert!(shown.stdout.contains(line), "missing {line:?} in {}", shown.stdout);
+    }
+    let saved = fs::read(&approval).expect("binding approval");
+    assert_ne!(saved, legacy);
+    assert_eq!(velme(&dir, &allow).code, 0);
+    assert_eq!(fs::read(&approval).expect("duplicate approval"), saved);
+    assert_eq!(velme(&dir, &run).code, 0);
+    let denied = velme(&dir, &once);
+    assert_eq!(denied.code, 3);
+    assert!(denied.stderr.contains("VL0802") && denied.stderr.contains("velme allow"));
+
+    for value in ["fixture-before-rotation", "fixture-after-rotation"] {
+        let env = [("VELME_SECRET_RATES", value)];
+        let approved = velme_env(&dir, &allow, &env, b"");
+        assert_eq!(approved.code, 0, "{}", approved.stderr);
+        assert!(!approved.stdout.contains(value) && !approved.stderr.contains(value));
+        assert_eq!(fs::read(&approval).expect("rotated approval"), saved);
+        assert_eq!(velme_env(&dir, &run, &env, b"").code, 0);
+    }
+    let saved: toml::Table = toml::from_str(std::str::from_utf8(&saved).expect("UTF-8")).expect("approval TOML");
+    let hash = saved
+        .values()
+        .next()
+        .and_then(toml::Value::as_str)
+        .expect("approval hash");
+    insta::assert_snapshot!("fetch_auth_rotated_value_hash", hash);
+
+    fs::write(
+        &config,
+        format!("{grants}{}", bindings.replace("Access_Key", "Other_Key")),
+    )
+    .expect("changed binding");
+    let denied = velme(&dir, &run);
+    assert_eq!(denied.code, 3);
+    assert!(denied.stderr.contains("VL0802") && denied.stderr.contains("velme allow"));
+}
+
+#[test]
+fn fetch_auth_allow_effects_help_on_offline_and_ungranted_refusals() {
+    let config = r#"[effects]
+fetch = ["rates.example"]
+[effects.fetch_auth]
+"rates.example" = { secret = "rates", as = "bearer" }
+"#;
+    for (name, effect, extra, message) in [
+        (
+            "offline",
+            "fetch",
+            &["--offline"][..],
+            "`fetch` can't be used with `--offline`.",
+        ),
+        (
+            "ungranted",
+            "write",
+            &[][..],
+            "This project doesn't let goals use `write`.",
+        ),
+    ] {
+        let dir = effect_project(&format!("fetch_auth_allow_effects_{name}"), effect, config);
+        let mut args = vec!["run", "effects.velme", "--goal", "Effects", "--allow-effects"];
+        args.extend_from_slice(extra);
+        let denied = velme(&dir, &args);
+        assert_eq!(denied.code, 3, "{}", denied.stderr);
+        assert!(
+            denied.stderr.contains("VL0802") && denied.stderr.contains(message),
+            "{}",
+            denied.stderr
+        );
+        assert!(
+            denied
+                .stderr
+                .contains("Run `velme allow` to approve this project's fetch bindings."),
+            "{}",
+            denied.stderr
+        );
+    }
+}
+
+#[test]
+fn fetch_auth_live_replay_refuses_one_run_approval_and_keeps_v1_records() {
+    let dir = effect_project(
+        "fetch_auth_live_replay",
+        "fetch",
+        r#"[effects]
+fetch = ["rates.example"]
+[effects.fetch_auth]
+"rates.example" = { secret = "rates", as = "bearer" }
+"#,
+    );
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    let recorded = velme(
+        &dir,
+        &["run", "effects.velme", "--goal", "Effects", "--record", "run.json"],
+    );
+    assert_eq!(recorded.code, 0, "{}", recorded.stderr);
+    let record: Value = serde_json::from_slice(&fs::read(dir.join("run.json")).expect("record")).expect("record JSON");
+    assert_eq!(record["format"], "velme-run/1");
+    assert!(record["effect_config"].get("fetch_auth").is_none());
+
+    let replay = ["run", "effects.velme", "--replay", "run.json"];
+    assert_eq!(velme(&dir, &replay).code, 0);
+    let live = velme(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--replay",
+            "run.json",
+            "--live",
+            "--allow-effects",
+        ],
+    );
+    assert_eq!(live.code, 3, "{}", live.stderr);
+    assert!(live.stderr.contains("VL0802") && live.stderr.contains("velme allow"));
+    let trace = velme(
+        &dir,
+        &["trace", "effects.velme", "--goal", "Effects", "--allow-effects"],
+    );
+    assert_eq!(trace.code, 3, "{}", trace.stderr);
+    assert!(trace.stderr.contains("VL0802") && trace.stderr.contains("velme allow"));
+}
+
+#[test]
 fn ac_cli_35_allow_effects_approves_one_run_and_saves_nothing() {
     let dir = effect_project("effects_one_run", "fetch", "[effects]\nfetch = [\"example.com\"]\n");
     let args = ["run", "effects.velme", "--goal", "Effects"];
@@ -1444,7 +1601,16 @@ fn ac_cli_43_allow_requires_consent_and_saves_for_canonical_project() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn ac_cli_43_terminal_prompt_records_only_yes() {
-    let dir = effect_project("effects_allow_terminal", "write", "[effects]\nwrite = [\"out\"]\n");
+    let dir = effect_project(
+        "effects_allow_terminal",
+        "write",
+        r#"[effects]
+write = ["out"]
+fetch = ["rates.example"]
+[effects.fetch_auth]
+"rates.example" = { secret = "rates", as = "bearer" }
+"#,
+    );
     let home = dir.join("no-home");
     let approval = home.join("velme/approvals.toml");
     for (answer, saved) in [("n\n", false), ("\n", false), ("y\n", true)] {
@@ -1477,6 +1643,9 @@ fn ac_cli_43_terminal_prompt_records_only_yes() {
         assert!(
             stdout.contains("write: out") && stdout.contains("Allow these effects for") && stdout.contains("[y/N]")
         );
+        let binding = stdout.find("sends secret `rates`").expect("binding in terminal output");
+        let prompt = stdout.find("Allow these effects for").expect("prompt");
+        assert!(binding < prompt, "{stdout}");
         assert_eq!(approval.exists(), saved, "terminal output: {stdout}");
         assert_eq!(stdout.contains("Approved effects for"), saved);
     }
@@ -2264,6 +2433,7 @@ fn ac_cli_32_a_bad_effects_config_is_vl0902_with_exit_64() {
         "[effects]\nread = [\"a/../b\"]\n",
         "[effects]\nread = [\".velme/data\"]\n",
         "[effects]\nwrite = [\"x/.VELME\"]\n",
+        "[effects.fetch_auth]\n\"rates.example\" = { secret = \"rates\", as = \"bearer\" }",
     ] {
         fs::write(dir.join("velme.toml"), config).expect("config");
         for args in [

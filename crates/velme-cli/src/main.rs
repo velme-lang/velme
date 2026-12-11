@@ -669,7 +669,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         Err(diag) => return finish(&analyzed, &Outcome::with(vec![diag]), cli),
     };
     if replay_record.is_none()
-        && let Err(diagnostic) = effect_preflight(program, id, &settings.project.effects, &project.root, cli)
+        && let Err(diagnostic) = effect_preflight(program, id, &settings.project, &project.root, cli)
     {
         return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
     }
@@ -740,7 +740,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
                 // Full fetch events need no network; approval still precedes offline refusal (D-205 (17)).
                 let mut approval_cli = cli.clone();
                 approval_cli.offline = false;
-                effect_preflight(program, id, &settings.project.effects, &project.root, &approval_cli).map_err(one)?;
+                effect_preflight(program, id, &settings.project, &project.root, &approval_cli).map_err(one)?;
                 if cli.offline && record.live_fetch() {
                     return Err(vec![Diagnostic::new(
                         Code::EffectNotAllowed,
@@ -1082,7 +1082,7 @@ fn approval_error(path: &Path, error: &std::io::Error) -> Diagnostic {
 fn effect_preflight(
     program: &Program,
     id: GoalId,
-    config: &velme_runtime::EffectConfig,
+    project: &velme_runtime::ProjectConfig,
     root: &Path,
     cli: &Cli,
 ) -> Result<(), Diagnostic> {
@@ -1098,10 +1098,19 @@ fn effect_preflight(
             pending.extend(goal.bindings.iter().map(|binding| binding.callee));
         }
     }
-    let denied = |message: String| Diagnostic::new(Code::EffectNotAllowed, Span::default(), message);
+    let needs_saved_approval = cli.allow_effects && !project.fetch_auth.is_empty();
+    let denied = |message: String| {
+        let diagnostic = Diagnostic::new(Code::EffectNotAllowed, Span::default(), message);
+        if needs_saved_approval {
+            diagnostic.with_help("Run `velme allow` to approve this project's fetch bindings.")
+        } else {
+            diagnostic
+        }
+    };
     if cli.offline && effects.contains("fetch") {
         return Err(denied("`fetch` can't be used with `--offline`.".into()));
     }
+    let config = &project.effects;
     for effect in &effects {
         let granted = match *effect {
             "clock" => config.clock,
@@ -1114,6 +1123,11 @@ fn effect_preflight(
         if !granted {
             return Err(denied(format!("This project doesn't let goals use `{effect}`.")));
         }
+    }
+    if needs_saved_approval {
+        return Err(denied(
+            "`--allow-effects` can't be used with `[effects.fetch_auth]`.".into(),
+        ));
     }
     let needs: Vec<_> = effects
         .into_iter()
@@ -1128,7 +1142,7 @@ fn effect_preflight(
         .collect();
     if !needs.is_empty() && !cli.allow_effects {
         let path = approval_path().map_err(|e| SourceFile::unreadable("approvals.toml", &e))?;
-        if !approval::approved(&path, root, config).map_err(|e| approval_error(&path, &e))? {
+        if !approval::approved(&path, root, project).map_err(|e| approval_error(&path, &e))? {
             return Err(denied(format!(
                 "Run `velme allow` to let this project use: {}.",
                 needs.join(", ")
@@ -1160,7 +1174,7 @@ fn allow(cli: &Cli) -> u8 {
             ));
         }
         let settings = config::load(&root, cli.config.as_deref()).map_err(|mut errors| errors.remove(0))?;
-        outcome.shown = approval::display(&settings.project.effects, &root);
+        outcome.shown = approval::display(&settings.project, &root);
         let consent = if cli.yes {
             true
         } else if std::io::stdin().is_terminal() {
@@ -1184,7 +1198,7 @@ fn allow(cli: &Cli) -> u8 {
         };
         if consent {
             let path = approval_path().map_err(|e| SourceFile::unreadable("approvals.toml", &e))?;
-            approval::save(&path, &root, &settings.project.effects).map_err(|e| approval_error(&path, &e))?;
+            approval::save(&path, &root, &settings.project).map_err(|e| approval_error(&path, &e))?;
             if !cli.yes {
                 print_err(&render::escape(&format!("Approved effects for {}.\n", root.display())));
             }
@@ -1849,7 +1863,7 @@ fn code_exit(code: Code) -> u8 {
         CheckFailed | ExampleFailed | EffectNotGiven | OutputOutsideDomain | BudgetExceeded | ArithmeticError
         | Timeout | MemoryLimitExceeded | CallLimitExceeded | SizeLimitExceeded | NestingTooDeep | RunLimitExceeded
         | CapabilityDenied | EffectNotAllowed | EffectFailed | EffectLimitExceeded | WriteConflict
-        | EffectOutOfScope => EXIT_EXECUTION_FAILED,
+        | EffectOutOfScope | SecretMissing => EXIT_EXECUTION_FAILED,
         InternalError => EXIT_INTERNAL,
         ArtifactUnavailable | LockStale | ArtifactCorrupt => EXIT_ARTIFACT,
         FileError | InvalidInput | GoalNotFound | ReplayUnavailable => EXIT_USAGE,
@@ -1874,7 +1888,7 @@ mod tests {
         let error = effect_preflight(
             &program,
             id,
-            &velme_runtime::EffectConfig::default(),
+            &velme_runtime::ProjectConfig::default(),
             Path::new("."),
             &cli,
         )
@@ -1906,6 +1920,7 @@ mod tests {
             Code::RunLimitExceeded,
             Code::WriteConflict,
             Code::EffectOutOfScope,
+            Code::SecretMissing,
         ] {
             assert_eq!(code_exit(code), EXIT_EXECUTION_FAILED, "{code:?}");
         }
