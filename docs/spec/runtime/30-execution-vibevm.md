@@ -304,11 +304,13 @@ on the network and is recorded as the operation's failure (D-202).
 
 **R-RUN-32** Fetch retries and fetch time (D-176). A request is retried at most `fetch_retries` times (R-RUN-31), and
 only after a timeout, a connection reset, a DNS failure, or a final status of 429, 502, 503 or 504; no other 4xx
-status is ever retried, and only GET exists. The backoff is exponential and deterministic, 0.5 s, 1 s, 2 s and so on,
+status is ever retried, and only GET exists. A retry starts from the original URL, rechecks every hop and uses
+the same credential snapshot (R-SEC-19). A 401 or 403 response, a policy refusal, a response header cap overflow,
+or a reflection failure is never retried. The backoff is exponential and deterministic, 0.5 s, 1 s, 2 s and so on,
 with no jitter. A `Retry-After` header in delta-seconds form replaces that attempt's backoff, capped at
 `fetch_timeout`; its HTTP-date form is ignored and the backoff applies (reading it would need a clock). Every attempt
 and every wait counts toward `fetch_max_wait`; the request counts once toward `fetch_max_ops`. Only the final result is
-traced and recorded, with the retry count (R-RUN-37). The watchdog's (`VL0603`) clock stops while at least one fetch
+traced and recorded, with the retry count and proxy metadata (R-RUN-37). The watchdog's (`VL0603`) clock stops while at least one fetch
 is waiting (R-RUN-24), and `fetch_max_wait` bounds the wall time during which at least one fetch is in flight (the union of those
 intervals, not their sum), so the paused time is what `fetch_max_wait` bounds: when it runs out, the current attempts
 stop and the requests fail with `VL0609` naming `fetch_max_wait`. Only unfinished attempts fail so: a request whose

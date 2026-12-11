@@ -9,36 +9,82 @@ use velme_builtins::Value;
 use velme_builtins::effect::StopCheck;
 use velme_builtins::execution::{Error, Failure};
 
-use super::Grants;
+use super::{FetchCredentials, Grants};
 
+use ureq::http::Uri;
 use ureq::unversioned::transport::{Buffers, ConnectionDetails, Connector, DefaultConnector, Transport};
 
-#[derive(Debug)]
+mod auth;
+
+use auth::{Attachment, Credential, USER_AGENT_VALUE, WireRequest, effective_port, resolve_redirect, same_origin};
+
+#[cfg(test)]
+mod authenticated_tests;
+
+const MAX_RESPONSE_HEADERS: usize = 64;
+const MAX_RESPONSE_HEADER_BYTES: usize = 16 * 1024;
+
 struct CaptureConnector {
     captured: Arc<Mutex<Vec<u8>>>,
     proxy: Option<(ureq::http::Uri, SocketAddr)>,
+    attachment: Option<Arc<Attachment>>,
 }
 
-#[derive(Debug)]
 struct CaptureTransport {
     inner: Box<dyn Transport>,
     captured: Arc<Mutex<Vec<u8>>>,
     connect_request: Option<(SocketAddr, Vec<u8>)>,
+    head_complete: bool,
+    attachment: Option<Arc<Attachment>>,
+}
+
+impl CaptureTransport {
+    fn transmit(&mut self, wire: &[u8], timeout: NextTimeout) -> Result<(), ureq::Error> {
+        for chunk in wire.chunks(self.inner.buffers().output().len()) {
+            self.inner
+                .buffers()
+                .output()
+                .get_mut(..chunk.len())
+                .ok_or_else(|| std::io::Error::other("invalid transport buffer"))?
+                .copy_from_slice(chunk);
+            self.inner.transmit_output(chunk.len(), timeout)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for CaptureConnector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CaptureConnector")
+    }
+}
+
+impl std::fmt::Debug for CaptureTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CaptureTransport")
+    }
 }
 
 impl Connector for CaptureConnector {
     type Out = CaptureTransport;
     fn connect(&self, details: &ConnectionDetails<'_>, chained: Option<()>) -> Result<Option<Self::Out>, ureq::Error> {
+        let proxy_address = self
+            .proxy
+            .as_ref()
+            .filter(|(uri, _)| details.config.proxy().is_none() && details.uri == uri)
+            .map(|(_, addr)| *addr);
         Ok(DefaultConnector::default()
             .connect(details, chained)?
             .map(|inner| CaptureTransport {
                 inner,
                 captured: self.captured.clone(),
-                connect_request: self
-                    .proxy
-                    .as_ref()
-                    .filter(|(uri, _)| details.config.proxy().is_none() && details.uri == uri)
-                    .map(|(_, addr)| (*addr, Vec::new())),
+                connect_request: proxy_address.map(|address| (address, Vec::new())),
+                head_complete: false,
+                attachment: if proxy_address.is_none() {
+                    self.attachment.clone()
+                } else {
+                    None
+                },
             }))
     }
 }
@@ -81,35 +127,32 @@ impl Transport for CaptureTransport {
             }
             // The final split element is empty: it does not represent another line.
             rewritten.pop();
-            for chunk in rewritten.chunks(self.inner.buffers().output().len()) {
-                let output = self.inner.buffers().output();
-                output
-                    .get_mut(..chunk.len())
-                    .ok_or_else(|| std::io::Error::other("invalid CONNECT buffer"))?
-                    .copy_from_slice(chunk);
-                self.inner.transmit_output(chunk.len(), timeout)?;
-            }
-            return Ok(());
+            return self.transmit(&rewritten, timeout);
+        }
+        // ureq only handles the pre-attachment GET. Attach after the connector establishes verified TLS (or
+        // connects to the checked loopback HTTP fixture), where ureq's request Debug cannot see the credential.
+        if let Some(attachment) = self.attachment.take() {
+            let output = self.inner.buffers().output();
+            let prelude = output
+                .get(..amount)
+                .ok_or_else(|| std::io::Error::other("invalid request buffer"))?;
+            let wire = attachment.add_to_get(prelude)?;
+            return self.transmit(&wire, timeout);
         }
         self.inner.transmit_output(amount, timeout)
     }
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
         let ready = self.inner.await_input(timeout)?;
-        let input = self.inner.buffers().input();
-        let mut start = 0;
-        while let Some(end) = input
-            .get(start..)
-            .and_then(|rest| rest.windows(4).position(|w| w == b"\r\n\r\n"))
-        {
-            let end = start + end + 4;
-            let Some(block) = input.get(start..end) else {
-                break;
-            };
+        if self.head_complete {
+            return Ok(ready);
+        }
+        let mut input = self.inner.buffers().input();
+        while let Some(block) = next_checked_header_block(&mut input)? {
             if block.get(9) != Some(&b'1') {
                 *self.captured.lock().unwrap_or_else(|e| e.into_inner()) = block.to_vec();
+                self.head_complete = true;
                 break;
             }
-            start = end;
         }
         Ok(ready)
     }
@@ -121,10 +164,59 @@ impl Transport for CaptureTransport {
     }
 }
 
-#[derive(Debug)]
+fn header_lines(block: &[u8]) -> impl Iterator<Item = &[u8]> {
+    block
+        .split(|&byte| byte == b'\n')
+        .skip(1)
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .take_while(|line| !line.is_empty())
+}
+
+fn next_checked_header_block<'a>(input: &mut &'a [u8]) -> Result<Option<&'a [u8]>, ureq::Error> {
+    // The HTTP parser accepts leading blank lines and LF as well as CRLF.
+    while let Some(rest) = input.strip_prefix(b"\r\n").or_else(|| input.strip_prefix(b"\n")) {
+        *input = rest;
+    }
+    let Some(status_end) = input.iter().position(|&byte| byte == b'\n') else {
+        return Ok(None);
+    };
+    let mut end = status_end + 1;
+    let mut bytes = 0;
+    let headers = input.get(end..).unwrap_or_default();
+    for (index, line) in headers.split_inclusive(|&byte| byte == b'\n').enumerate() {
+        end += line.len();
+        if matches!(line, b"\r\n" | b"\n") {
+            return Ok(input.split_at_checked(end).map(|(block, rest)| {
+                *input = rest;
+                block
+            }));
+        }
+        if line == b"\r" {
+            break; // The terminating blank line may straddle reads.
+        }
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        // The bytes of a partial header are already subject to the limit.
+        bytes += match line.iter().position(|&byte| byte == b':') {
+            Some(colon) => colon + line.get(colon + 1..).unwrap_or_default().trim_ascii().len(),
+            None => line.len(),
+        };
+        if index >= MAX_RESPONSE_HEADERS || bytes > MAX_RESPONSE_HEADER_BYTES {
+            return Err(ureq::Error::LargeResponseHeader(bytes, MAX_RESPONSE_HEADER_BYTES));
+        }
+    }
+    Ok(None)
+}
+
 struct Pinned {
     target: Vec<SocketAddr>,
     proxy: Option<ureq::http::Uri>,
+}
+
+impl std::fmt::Debug for Pinned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pinned")
+    }
 }
 
 impl Resolver for Pinned {
@@ -202,15 +294,21 @@ pub(super) struct Net<'a> {
     pub(super) resolver: &'a Arc<dyn FetchResolver>,
     pub(super) proxy: &'a super::ProxyEnvironment,
     pub(super) proxied: &'a std::sync::atomic::AtomicBool,
+    pub(super) credentials: Option<&'a FetchCredentials>,
+    pub(super) attach_credentials: bool,
 }
+
+type Response = (ureq::http::Response<ureq::Body>, Vec<u8>);
 
 fn request(
     grants: &Grants,
     url: &str,
+    uri: &Uri,
+    mut wire: WireRequest,
     wait: &WaitGuard<'_>,
     net: &Net<'_>,
     deadline: Instant,
-) -> Result<(ureq::http::Response<ureq::Body>, Vec<u8>), RequestError> {
+) -> Result<Response, RequestError> {
     let (resolver, proxy_env) = (net.resolver, net.proxy);
     let target = safe_fetch_target(url);
     let failed = |reason: &str, retryable: bool| {
@@ -219,16 +317,13 @@ fn request(
             retryable,
         )
     };
-    let uri: ureq::http::Uri = url.parse().map_err(|_| failed("invalid URL", false))?;
     let host = uri
         .host()
         .ok_or_else(|| failed("missing host", false))?
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_owned();
-    let port = uri
-        .port_u16()
-        .unwrap_or(if uri.scheme_str() == Some("https") { 443 } else { 80 });
+    let port = effective_port(uri);
     let timeout = deadline.saturating_duration_since(Instant::now()).min(wait.remaining());
     let started = Instant::now();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -298,7 +393,7 @@ fn request(
         .http_status_as_error(false)
         .max_redirects(0)
         .timeout_global(Some(timeout))
-        .user_agent(concat!("velme/", env!("CARGO_PKG_VERSION")))
+        .user_agent(USER_AGENT_VALUE)
         .accept("")
         .accept_encoding("");
     #[cfg(test)]
@@ -318,14 +413,16 @@ fn request(
         CaptureConnector {
             captured: captured.clone(),
             proxy: proxy_target,
+            attachment: wire.attachment.take().map(Arc::new),
         },
         Pinned {
             target: addresses,
             proxy: proxy_uri,
         },
     );
-    let response = agent.get(url).call().map_err(|error| {
-        // ureq refuses a header block past 64 KiB or 128 headers before we see it; both are past R-SEC-18's caps.
+    let response = wire.send(&agent).map_err(|error| {
+        // CaptureTransport checks R-SEC-18's caps before ureq processes the header block.
+        // ureq also refuses a block past 64 KiB or 128 headers on its own.
         // Its protocol error has no public type, so the count limit is known by its message (pinned by a test).
         let headers_over = matches!(error, ureq::Error::LargeResponseHeader(..))
             || matches!(&error, ureq::Error::Protocol(e) if e.to_string().contains("too many headers"));
@@ -336,7 +433,7 @@ fn request(
             || matches!(&error, ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionReset);
         failed("connection failed", retryable)
     })?;
-    let headers = captured.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let headers = std::mem::take(&mut *captured.lock().unwrap_or_else(|e| e.into_inner()));
     Ok((response, headers))
 }
 
@@ -347,7 +444,7 @@ fn follow(
     net: &Net<'_>,
     deadline: Instant,
     stopped: &StopCheck<'_>,
-) -> Result<(ureq::http::Response<ureq::Body>, Vec<u8>), RequestError> {
+) -> Result<Response, RequestError> {
     let mut current = url.to_owned();
     let redirects = grants
         .config
@@ -362,40 +459,80 @@ fn follow(
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(5);
     let mut hops = 0;
+    let mut credential = None;
+    let mut on_initial_origin = true;
     loop {
         if stopped() {
             return Err((Error::RunStopped.into(), false));
         }
         check_fetch_target(grants, &current).map_err(|failure| (failure, false))?;
-        let (response, headers) = request(grants, &current, wait, net, deadline)?;
+        let invalid = || {
+            (
+                Error::effect_failed("fetch", &safe_fetch_target(&current), "invalid redirect URL", None).into(),
+                false,
+            )
+        };
+        let uri: Uri = current.parse().map_err(|_| invalid())?;
+        if hops == 0 {
+            credential = net
+                .credentials
+                .and_then(|snapshot| Credential::for_initial_url(snapshot, &uri));
+        }
+        let active = credential
+            .as_ref()
+            .filter(|_| net.attach_credentials && on_initial_origin);
+        let wire = WireRequest::build(&current, uri.clone(), active).map_err(|failure| (failure, false))?;
+        let (response, headers) = request(grants, &current, &uri, wire, wait, net, deadline)?;
+        // A reflected Location is refused even if the hop would be anonymous or declined.
+        let reflected = || {
+            (
+                Error::effect_failed(
+                    "fetch",
+                    "redirect",
+                    "The server sent this request's credential back. Velme stopped the fetch.",
+                    None,
+                )
+                .into(),
+                false,
+            )
+        };
+        if let Some(credential) = &credential {
+            for location in response.headers().get_all("location") {
+                if credential.reflected_in(location.as_bytes()) {
+                    return Err(reflected());
+                }
+                if let Some((base, location)) = url::Url::parse(&current)
+                    .ok()
+                    .zip(std::str::from_utf8(location.as_bytes()).ok())
+                    && let Ok((resolved, _)) = resolve_redirect(&base, &uri, location)
+                    && credential.reflected_in(resolved.as_bytes())
+                {
+                    return Err(reflected());
+                }
+            }
+        }
         if redirects == "none" || max == 0 || !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok((response, headers));
         }
         let Some(location) = response.headers().get("location") else {
             return Ok((response, headers));
         };
-        let invalid = || {
-            (
-                Failure::from(Error::effect_failed(
-                    "fetch",
-                    &safe_fetch_target(&current),
-                    "invalid redirect URL",
-                    None,
-                )),
-                false,
-            )
-        };
         let base = url::Url::parse(&current).map_err(|_| invalid())?;
-        let destination = base
-            .join(location.to_str().map_err(|_| invalid())?)
-            .map_err(|_| invalid())?;
+        let (destination, raw_host_matches) =
+            resolve_redirect(&base, &uri, location.to_str().map_err(|_| invalid())?).map_err(|_| invalid())?;
+        let next_uri = destination.parse::<Uri>().ok();
         // A hop the options won't follow is returned as is, with no request to it; one they would follow is
         // checked against the floor at the top of the loop (D-202 (9)).
         let follows = match redirects {
             "same-host" => {
-                destination.host_str() == base.host_str() && fetch_grant_admits(grants, destination.as_str())
+                next_uri
+                    .as_ref()
+                    .and_then(Uri::host)
+                    .zip(base.host_str())
+                    .is_some_and(|(next, base)| next.eq_ignore_ascii_case(base))
+                    && fetch_grant_admits(grants, &destination)
             }
-            "granted-hosts" => fetch_grant_admits(grants, destination.as_str()),
+            "granted-hosts" => fetch_grant_admits(grants, &destination),
             _ => false,
         };
         if !follows {
@@ -407,7 +544,8 @@ fn follow(
                 false,
             ));
         }
-        current = destination.into();
+        on_initial_origin &= raw_host_matches && next_uri.as_ref().is_some_and(|next| same_origin(&uri, next));
+        current = destination;
         hops += 1;
     }
 }
@@ -442,7 +580,10 @@ pub(super) fn text(
                         Error::effect_failed("fetch", &safe_fetch_target(url), "retryable HTTP status", None).into();
                     (retry_after, Err((failure, true)))
                 } else {
-                    (None, decode_response(grants, url, operation, response, wire))
+                    let auth_refusal = matches!(response.status().as_u16(), 401 | 403);
+                    let decoded = decode_response(grants, url, operation, response, wire)
+                        .map_err(|(failure, retryable)| (failure, retryable && !auth_refusal));
+                    (None, decoded)
                 }
             }
             Err(error) => (None, Err(error)),
@@ -482,15 +623,6 @@ fn decode_response(
         )
     };
     let headers = response.headers();
-    if headers.len() > 64
-        || headers
-            .iter()
-            .map(|(name, value)| name.as_str().len() + value.as_bytes().len())
-            .sum::<usize>()
-            > 16 * 1024
-    {
-        return Err(failed(HEADERS_OVER_LIMIT));
-    }
     let status = response.status().as_u16();
     if operation == "fetch_text" {
         if status == 404 || status == 410 {
@@ -573,11 +705,7 @@ fn decode_response(
         return Ok(Value::text(&body));
     }
     let mut values = Vec::new();
-    for line in wire_headers.split(|byte| *byte == b'\n').skip(1) {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        if line.is_empty() {
-            break;
-        }
+    for line in header_lines(&wire_headers) {
         let colon = line
             .iter()
             .position(|byte| *byte == b':')
@@ -588,15 +716,7 @@ fn decode_response(
             continue;
         }
         let value = line.get(colon + 1..).ok_or_else(|| failed("invalid response header"))?;
-        let start = value
-            .iter()
-            .position(|b| !matches!(b, b' ' | b'\t'))
-            .unwrap_or(value.len());
-        let end = value
-            .iter()
-            .rposition(|b| !matches!(b, b' ' | b'\t'))
-            .map_or(start, |i| i + 1);
-        let value = value.get(start..end).ok_or_else(|| failed("invalid response header"))?;
+        let value = value.trim_ascii();
         let value = match std::str::from_utf8(value) {
             Ok(text) => text.to_owned(),
             Err(_) => value.iter().map(|byte| char::from(*byte)).collect(),

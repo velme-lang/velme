@@ -94,8 +94,8 @@ impl std::fmt::Debug for ProxyEnvironment {
 /// A run's resolved fetch credentials, held only by the shared host handler (R-RUN-41).
 #[cfg(feature = "fetch")]
 pub struct FetchCredentials {
-    _bindings: std::collections::BTreeMap<String, crate::FetchAuthBinding>,
-    _values: std::collections::BTreeMap<String, String>,
+    bindings: std::collections::BTreeMap<String, crate::FetchAuthBinding>,
+    values: std::collections::BTreeMap<String, String>,
 }
 
 #[cfg(feature = "fetch")]
@@ -105,10 +105,7 @@ impl FetchCredentials {
         bindings: std::collections::BTreeMap<String, crate::FetchAuthBinding>,
         values: std::collections::BTreeMap<String, String>,
     ) -> Self {
-        Self {
-            _bindings: bindings,
-            _values: values,
-        }
+        Self { bindings, values }
     }
 }
 
@@ -128,6 +125,8 @@ pub struct RealEffectHandler {
     proxy: ProxyEnvironment,
     #[cfg(feature = "fetch")]
     credentials: Option<FetchCredentials>,
+    #[cfg(feature = "fetch")]
+    attach_fetch_credentials: bool,
     run_seed: u64,
     now_ms: u64,
     #[cfg(feature = "fetch")]
@@ -151,6 +150,8 @@ impl RealEffectHandler {
             proxy: ProxyEnvironment::default(),
             #[cfg(feature = "fetch")]
             credentials: None,
+            #[cfg(feature = "fetch")]
+            attach_fetch_credentials: false,
             run_seed,
             now_ms,
             #[cfg(feature = "fetch")]
@@ -170,6 +171,12 @@ impl RealEffectHandler {
     #[cfg(feature = "fetch")]
     pub(crate) fn with_credentials(mut self, credentials: Option<FetchCredentials>) -> Self {
         self.credentials = credentials;
+        self
+    }
+
+    #[cfg(all(test, feature = "fetch"))]
+    fn with_fetch_attachment(mut self) -> Self {
+        self.attach_fetch_credentials = true;
         self
     }
 
@@ -347,6 +354,8 @@ impl EffectHandler for RealEffectHandler {
                                 resolver: &self.fetch_resolver,
                                 proxy: &self.proxy,
                                 proxied: &proxied,
+                                credentials: self.credentials.as_ref(),
+                                attach_credentials: self.attach_fetch_credentials,
                             },
                             &mut retries,
                             stopped,

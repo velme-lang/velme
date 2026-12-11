@@ -142,10 +142,11 @@ the `effect_take` ABI are unchanged, and interpreter and WASM give the same resu
 2. A credential then attaches only when the request's **origin** matches the binding exactly: scheme, ASCII host
    (case-folded) and effective numeric port.
    - A bare key attaches only on HTTPS port 443, whether the port is omitted or explicit.
-   - A key with a port names exactly that port.
+   - A key with a port names exactly that port, and the URL must spell it out even for HTTPS port 443.
    - A Unicode, escaped or trailing-dot authority in the URL never gets a credential.
 3. **Plain HTTP** gets a credential only for an explicitly granted loopback port whose DNS answers are all loopback.
-   This is for fixture servers.
+   This is for fixture servers. The fixture exception is limited to `localhost` and `127.0.0.1`;
+   `dev.localhost:443` is HTTPS-only.
 4. This RFC covers HTTP/1.1 only. A later HTTP/2 design must handle connection coalescing and mark credential headers
    and `:path` as never-indexed.
 
