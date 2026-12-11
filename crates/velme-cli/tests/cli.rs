@@ -8,11 +8,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::Value;
 use velme_runtime::{Entry, Lock, Store};
 use velme_test_support::schema::assert_cli_envelope;
+use velme_test_support::scrub::test_command;
 use velme_test_support::workload::user_cache;
 use velme_test_support::{install, program, read, repo};
 
@@ -39,12 +40,7 @@ fn velme_env(dir: &Path, args: &[&str], envs: &[(&str, &str)], stdin: &[u8]) -> 
 
 fn velme_env_os(dir: &Path, args: &[&str], envs: &[(&str, &std::ffi::OsStr)], stdin: &[u8]) -> Run {
     let home = user_home(dir);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_velme"));
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().to_ascii_uppercase().starts_with("VELME_SECRET_") {
-            command.env_remove(key);
-        }
-    }
+    let mut command = test_command(env!("CARGO_BIN_EXE_velme"));
     command
         .args(args)
         .current_dir(dir)
@@ -1605,7 +1601,7 @@ fn ac_cli_43_allow_requires_consent_and_saves_for_canonical_project() {
     let run = velme(&dir, &["allow", "effects.velme", "--yes"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("outside project"));
-    let outside = Command::new(env!("CARGO_BIN_EXE_velme"))
+    let outside = test_command(env!("CARGO_BIN_EXE_velme"))
         .current_dir(dir.parent().expect("parent"))
         .args(["allow", dir.join("effects.velme").to_str().expect("path"), "--yes"])
         .env("XDG_CONFIG_HOME", user_home(&dir))
@@ -1646,7 +1642,7 @@ fetch = ["rates.example"]
     let home = user_home(&dir);
     let approval = home.join("velme/approvals.toml");
     for (answer, saved) in [("n\n", false), ("\n", false), ("y\n", true)] {
-        let mut command = Command::new("script");
+        let mut command = test_command("script");
         #[cfg(target_os = "macos")]
         command.args(["-q", "/dev/null", env!("CARGO_BIN_EXE_velme"), "allow"]);
         #[cfg(target_os = "linux")]
@@ -1694,7 +1690,7 @@ fn p4l_review_7_arch_f1_terminal_json_stays_json() {
         quote(env!("CARGO_BIN_EXE_velme")),
         quote(output_file.to_str().expect("path"))
     );
-    let mut script = Command::new("script");
+    let mut script = test_command("script");
     #[cfg(target_os = "macos")]
     script.args(["-q", "/dev/null", "sh", "-c", &command]);
     #[cfg(target_os = "linux")]
@@ -1733,7 +1729,7 @@ fn concurrent_approvals_keep_both_projects() {
     for dir in [&first, &second] {
         for _ in 0..4 {
             children.push(
-                Command::new(env!("CARGO_BIN_EXE_velme"))
+                test_command(env!("CARGO_BIN_EXE_velme"))
                     .args(["allow", "--yes"])
                     .current_dir(dir)
                     .env("HOME", &home)
@@ -2720,25 +2716,31 @@ fetch = "none"
 }
 
 #[test]
-fn s2c_arch_1_impossible_fetch_skips_secret_lookup_and_offline_refusal() {
-    let (dir, record) = record_with_injected_fetch("impossible_replay_fetch", "clock");
-    put_record(&dir, &record);
-    let mut args = vec!["run", "effects.velme", "--replay", "run.json", "--json", "--live"];
-    let online = velme(&dir, &args);
-    args.push("--offline");
-    let offline = velme(&dir, &args);
-    for run in [online, offline] {
-        replay_code(&run, "VL0904", 64);
-        assert!(run.stdout.contains("declared effects"), "{}", run.stdout);
+fn p6s_gate_c1_replay_rejects_fetch_absent_from_locked_body() {
+    for capability in ["fetch", "clock"] {
+        let (dir, record) = record_with_injected_fetch(&format!("impossible_replay_{capability}"), capability);
+        put_record(&dir, &record);
+        for extra in [None, Some("--offline")] {
+            let mut args = vec!["run", "effects.velme", "--replay", "run.json", "--json", "--live"];
+            args.extend(extra);
+            let run = velme(&dir, &args);
+            replay_code(&run, "VL0904", 64);
+            assert!(
+                run.stdout.contains("fetch_text") && run.stdout.contains("[]"),
+                "{}",
+                run.stdout
+            );
+            assert!(!run.stdout.contains("VL0802") && !run.stdout.contains("VL0804"));
+        }
     }
 }
 
 #[test]
-fn s2c_arch_2_invalid_nested_input_precedes_credential_lookup() {
+fn s2c_arch_2_replay_validates_nested_input_before_fetch_events() {
     let (dir, mut record) = record_with_injected_fetch("invalid_replay_input", "fetch");
     put_record(&dir, &record);
     let args = ["run", "effects.velme", "--replay", "run.json", "--json", "--live"];
-    replay_code(&velme(&dir, &args), "VL0804", 3);
+    replay_code(&velme(&dir, &args), "VL0904", 64);
 
     record["inputs"]["items"] = serde_json::json!([1, "invalid"]);
     put_record(&dir, &record);
@@ -2748,6 +2750,229 @@ fn s2c_arch_2_invalid_nested_input_precedes_credential_lookup() {
         let bad_input = velme(&dir, &args);
         replay_code(&bad_input, "VL0902", 64);
         assert!(bad_input.stdout.contains("at `/1`"), "{}", bad_input.stdout);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn p6s_gate_c1_replay_preflights_reachable_fetches_on_both_backends() {
+    use serde_json::json;
+
+    let dir = copy("add", "replay_reachable_fetches");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+    let address = listener.local_addr().expect("address");
+    fs::write(
+        dir.join("velme.toml"),
+        format!(
+            r#"[effects]
+fetch = ["{address}"]
+[effects.fetch_auth]
+"{address}" = {{ secret = "rates", as = "bearer" }}
+[effects.record]
+fetch = "none"
+"#
+        ),
+    )
+    .expect("config");
+    let source = "language: velme/0.3
+
+goal Fetch(url: Text, n: Number) -> Text?:
+    effects fetch
+    plan: \"Fetch only for positive n.\"
+
+goal Skip(url: Text, n: Number) -> Text?:
+    plan: \"Return nothing.\"
+
+goal Effects(url: Text, n: Number, items: List<Number>) -> Text:
+    effects fetch
+    call:
+        when n < 0:
+            single = Skip(url, n)
+        otherwise:
+            single = Fetch(url, n)
+        many = for item in items: Fetch(url, item)
+    plan: \"Return done.\"
+";
+    fs::write(dir.join("effects.velme"), source).expect("source");
+    let program = program(source);
+    let text = json!({"t":"Text"});
+    let number = json!({"t":"Number"});
+    let optional = json!({"t":"Optional","of":text});
+    let url_input = json!(["url", text]);
+    let n_input = json!(["n", number]);
+    let zero = json!({"kind":"literal","type":number,"value":0});
+    let entry = json!({"kind":"literal","type":text,"value":"done"});
+    let nothing = json!({"kind":"literal","type":optional,"value":null});
+    let fetch = json!({
+        "kind":"if",
+        "cond":{"kind":"binary","op":"gt","left":{"kind":"input","name":"n"},"right":zero},
+        "then":{"kind":"effect","op":"fetch_text","args":[{"kind":"input","name":"url"}]},
+        "else":nothing
+    });
+    for (goal, inputs, output, body) in [
+        ("Fetch", json!([url_input, n_input]), optional.clone(), fetch),
+        ("Skip", json!([url_input, n_input]), optional, nothing),
+        (
+            "Effects",
+            json!([url_input, n_input, ["items", {"t":"List","of":number}]]),
+            text,
+            entry,
+        ),
+    ] {
+        let id = velme_test_support::goal_id(&program, goal);
+        let calls = velme_check::calls(&program, id).expect("calls");
+        let effects = &program.goals[id.0].effects;
+        let types = if effects.is_empty() {
+            json!({})
+        } else {
+            p6s_gate_a1_http_types()
+        };
+        let ir = json!({"ir_version":"0.4","builtins_version":"0.4","goal":goal,"effects":effects,
+            "types":types,"domains":{},"inputs":inputs,"output":output,"calls":calls,"body":body});
+        install(&dir, "effects.velme", &program, &ir.to_string());
+    }
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+
+    let url = format!("url=\"http://{address}/data\"");
+    for (backend, n, items, path) in [
+        ("interp", "n=1", "items=[0]", json!(["single"])),
+        ("wasm", "n=-1", "items=[0,1]", json!(["many", 1])),
+    ] {
+        let server = replay_http(listener.try_clone().expect("listener"), "recorded");
+        let run = velme_env(
+            &dir,
+            &[
+                "run",
+                "effects.velme",
+                "--goal",
+                "Effects",
+                "--backend",
+                backend,
+                "--arg",
+                &url,
+                "--arg",
+                n,
+                "--arg",
+                items,
+                "--record",
+                "run.json",
+            ],
+            &[("VELME_SECRET_RATES", "fixture")],
+            b"",
+        );
+        assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+        server.join().expect("request");
+        let original: Value = serde_json::from_slice(&fs::read(dir.join("run.json")).expect("record")).expect("JSON");
+        let events = original["events"].as_array().expect("events");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["path"], path);
+
+        let args = [
+            "run",
+            "effects.velme",
+            "--backend",
+            backend,
+            "--replay",
+            "run.json",
+            "--json",
+            "--live",
+        ];
+        replay_code(&velme(&dir, &args), "VL0804", 3);
+        let offline = [&args[..], &["--offline"]].concat();
+        replay_code(&velme(&dir, &offline), "VL0802", 3);
+
+        // Move the event to a valid invocation whose locked fetch arm did not run.
+        let mut untaken = original.clone();
+        untaken["events"][0]["path"] = json!(["many", 0]);
+        put_record(&dir, &untaken);
+        replay_code(&velme(&dir, &args), "VL0804", 3);
+        replay_code(
+            &velme_env(&dir, &args, &[("VELME_SECRET_RATES", "fixture")], b""),
+            "VL0607",
+            70,
+        );
+        let with_secret = |record: &Value| {
+            put_record(&dir, record);
+            velme_env(&dir, &args, &[("VELME_SECRET_RATES", "fixture")], b"")
+        };
+        let mut different_version = untaken.clone();
+        different_version["versions"]["velme"] = json!("other-version");
+        let run = with_secret(&different_version);
+        replay_code(&run, "VL0904", 64);
+        assert!(run.stdout.contains("other-version"), "{}", run.stdout);
+        different_version["events"][0]["path"] = json!(["single", 0]);
+        let run = with_secret(&different_version);
+        replay_code(&run, "VL0904", 64);
+        assert!(
+            run.stdout.contains("operation") && !run.stdout.contains("other-version"),
+            "{}",
+            run.stdout
+        );
+
+        for code in ["VL0603", "VL0611"] {
+            let mut stopped = untaken.clone();
+            stopped["outcome"] = json!({"code":code,"failure":{"code":code,"message":"recorded stop"}});
+            replay_code(&with_secret(&stopped), code, 3);
+            stopped["events"][0]["path"] = json!(["single", 0]);
+            replay_code(&with_secret(&stopped), "VL0904", 64);
+        }
+        if backend == "wasm" {
+            // The other source arm uses the same binding name and calls the fetch-capable goal.
+            untaken["events"][0]["path"] = json!(["single"]);
+            put_record(&dir, &untaken);
+            replay_code(&velme(&dir, &args), "VL0804", 3);
+        }
+
+        let mut misplaced = original.clone();
+        misplaced["events"][0]["path"] = json!(["single", 0]);
+        let store = user_home(&dir).join("velme/secrets.toml");
+        private_secret_store(&store, "[secrets]\nrates = \"fixture\"\n", 0o644);
+        put_record(&dir, &original);
+        replay_code(&velme(&dir, &args), "VL0901", 64);
+        put_record(&dir, &misplaced);
+        for args in [&args[..], &offline] {
+            let run = velme(&dir, args);
+            replay_code(&run, "VL0904", 64);
+            assert!(
+                run.stdout.contains("single") && run.stdout.contains("fetch_text"),
+                "{}",
+                run.stdout
+            );
+            assert!(!run.stdout.contains("VL0901") && !run.stdout.contains("VL0802") && !run.stdout.contains("VL0804"));
+        }
+        let mut trace = offline;
+        trace[0] = "trace";
+        replay_code(&velme(&dir, &trace), "VL0904", 64);
+
+        private_secret_store(&store, "malformed", 0o600);
+        put_record(&dir, &original);
+        replay_code(&velme(&dir, &args), "VL0902", 64);
+        let mut wrong_op = original.clone();
+        wrong_op["events"][0]["op"] = json!("fetch");
+        put_record(&dir, &wrong_op);
+        let run = velme(&dir, &args);
+        replay_code(&run, "VL0904", 64);
+        assert!(
+            run.stdout.contains("operation") && run.stdout.contains("`fetch`"),
+            "{}",
+            run.stdout
+        );
+        for path in [
+            json!(["unknown"]),
+            json!(["many"]),
+            json!(["many", velme_builtins::limits::MAX_LIST_SIZE]),
+        ] {
+            misplaced["events"][0]["path"] = path;
+            put_record(&dir, &misplaced);
+            let run = velme(&dir, &args);
+            replay_code(&run, "VL0904", 64);
+            assert!(
+                run.stdout.contains("operation") && run.stdout.contains("fetch_text"),
+                "{}",
+                run.stdout
+            );
+        }
+        fs::remove_file(store).expect("remove test store");
     }
 }
 
@@ -3187,6 +3412,27 @@ fn replay_fetch_full_digest_failures_and_offline_order() {
             untimed(&parsed(&original)["results"]),
             untimed(&parsed(&replay)["results"])
         );
+        // p6s_gate_c1: a full result or recorded failure is still checked, even though it would not be repeated.
+        let mut impossible = full.clone();
+        impossible["events"][0]["path"] = serde_json::json!(["missing"]);
+        for recorded_failure in [false, true] {
+            if recorded_failure {
+                let event = impossible["events"][0].as_object_mut().expect("event");
+                event.remove("result").expect("full result");
+                event.insert(
+                    "failure".to_owned(),
+                    serde_json::json!({"code":"VL0608","action":"fetch","target":"fixture","reason":"fixture"}),
+                );
+            }
+            put_record(&dir, &impossible);
+            let run = replay_json(&dir, true, "interp");
+            replay_code(&run, "VL0904", 64);
+            assert!(
+                run.stdout.contains("missing") && run.stdout.contains("operation"),
+                "{}",
+                run.stdout
+            );
+        }
         let mut digest = full.clone();
         digest["record_policy"]["fetch"] = serde_json::json!("digest");
         let value = digest["events"][0]
@@ -3417,7 +3663,7 @@ fn finding_1_macos_acl_store_and_parent_are_refused() {
         (&approvals, "everyone allow read", "approvals.toml"),
         (&config, "everyone allow list", "approvals.toml"),
     ] {
-        let chmod = |args: &[&str]| Command::new("chmod").args(args).arg(path).output().expect("chmod");
+        let chmod = |args: &[&str]| test_command("chmod").args(args).arg(path).output().expect("chmod");
         let set = chmod(&["+a", entry]);
         if path == &secrets && !set.status.success() {
             eprintln!(
@@ -4047,6 +4293,74 @@ fn p6s_gate_a1_http_types() -> Value {
         "HttpHeader":{"fields":[["name",text],["value",text]]},
         "HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",{"t":"List","of":{"t":"Record","name":"HttpHeader"}}],["body",text]]}
     })
+}
+
+#[test]
+fn p6s_gate_c4_record_suppression_keeps_existing_record_and_committed_output() {
+    use serde_json::json;
+
+    let dir = copy("add", "record_suppression_keeps_output");
+    let source = "language: velme/0.3
+
+goal Effects(clear: Text, content: Text) -> OutputFile:
+    effects fetch, write
+    plan: \"Write the content.\"
+";
+    fs::write(dir.join("effects.velme"), source).expect("source");
+    fs::write(
+        dir.join("velme.toml"),
+        r#"[effects]
+fetch = ["rates.example"]
+write = ["out"]
+[effects.fetch_auth]
+"rates.example" = { secret = "rates", as = "bearer" }
+"#,
+    )
+    .expect("config");
+    fs::create_dir(dir.join("out")).expect("output directory");
+    let text = json!({"t":"Text"});
+    let mut types = p6s_gate_a1_http_types();
+    types["OutputFile"] = json!({"fields":[["path",text],["text",text]]});
+    let ir = json!({
+        "ir_version":"0.4","builtins_version":"0.4","goal":"Effects","effects":["fetch","write"],
+        "types":types,"domains":{},"inputs":[["clear",text],["content",text]],"output":{"t":"Record","name":"OutputFile"},
+        "body":{"kind":"record","type":"OutputFile","fields":{
+            "path":{"kind":"literal","type":text,"value":"out/result.txt"},"text":{"kind":"input","name":"content"}
+        }}
+    });
+    install(&dir, "effects.velme", &program(source), &ir.to_string());
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    let run = |clear, content| {
+        velme_env(
+            &dir,
+            &[
+                "run",
+                "effects.velme",
+                "--goal",
+                "Effects",
+                "--json",
+                "--record",
+                "run.json",
+                "--arg",
+                clear,
+                "--arg",
+                content,
+            ],
+            &[("VELME_SECRET_RATES", "private-fixture")],
+            b"",
+        )
+    };
+    let recorded = run("clear=\"safe\"", "content=\"first\"");
+    assert_eq!(recorded.code, 0, "{}{}", recorded.stdout, recorded.stderr);
+    let record = dir.join("run.json");
+    let previous = fs::read(&record).expect("previous record");
+    let output = dir.join("out/result.txt");
+    assert_eq!(fs::read_to_string(&output).expect("first output"), "first");
+    let suppressed = run("clear=\"private-fixture\"", "content=\"second\"");
+    replay_code(&suppressed, "VL0901", 64);
+    assert!(!suppressed.stdout.contains("private-fixture") && !suppressed.stderr.contains("private-fixture"));
+    assert_eq!(fs::read(record).expect("unchanged record"), previous);
+    assert_eq!(fs::read_to_string(output).expect("committed output"), "second");
 }
 
 #[test]

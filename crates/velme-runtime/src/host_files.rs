@@ -70,16 +70,29 @@ impl HostFiles {
         if self.0.is_empty() {
             return false;
         }
-        self.contains(&path.join(name))
-            || dir.dir_metadata().ok().is_some_and(|meta| {
-                let id = identity(meta);
+        let parent = dir.dir_metadata().ok().map(identity);
+        let destination = dir.symlink_metadata(name);
+        let is_link = destination.as_ref().is_ok_and(|meta| meta.is_symlink());
+        let same_parent = || {
+            parent.is_some()
+                && Dir::open_ambient_dir(path, cap_std::ambient_authority())
+                    .and_then(|dir| dir.dir_metadata())
+                    .ok()
+                    .map(identity)
+                    == parent
+        };
+        // A link target checked by ambient path only belongs to this destination while the parent still matches.
+        (is_link && !same_parent())
+            || self.contains(&path.join(name))
+            || (is_link && !same_parent())
+            || parent.is_some_and(|id| {
                 self.0.iter().any(|file| {
                     same_name(name, OsStr::new(file.name))
                         && (file.parent == Some(id)
                             || file.path.parent().and_then(ambient_metadata).map(identity) == Some(id))
                 })
             })
-            || dir.symlink_metadata(name).is_ok_and(|meta| {
+            || destination.is_ok_and(|meta| {
                 self.contains_file(&meta)
                     || meta.is_file()
                         && crate::scope::open_file(dir, Path::new(name))

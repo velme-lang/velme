@@ -726,7 +726,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     let mut credentials = None;
     if let Some(record) = &replay_record {
         let prepared = (|| -> Result<(), Vec<Diagnostic>> {
-            registry.as_ref().map_err(Clone::clone)?;
+            let registry = registry.as_ref().map_err(Clone::clone)?;
             let execution = execution_id.ok_or_else(|| vec![Diagnostic::internal_error()])?;
             let one = |d| vec![d];
             record.identity(goal, execution).map_err(one)?;
@@ -747,9 +747,8 @@ fn run(cli: &Cli, traced: bool) -> u8 {
                 // Approval precedes offline refusal (D-205 (17)).
                 let mut approval_cli = cli.clone();
                 approval_cli.offline = false;
-                let transitive_fetch =
-                    effect_preflight(program, id, &settings, &project.root, &approval_cli).map_err(one)?;
-                record.check_fetch_effects(transitive_fetch).map_err(one)?;
+                effect_preflight(program, id, &settings, &project.root, &approval_cli).map_err(one)?;
+                record.check_fetch_events(program, registry, id).map_err(one)?;
                 let live_fetch = record.live_fetch();
                 if cli.offline && live_fetch {
                     return Err(vec![Diagnostic::new(
@@ -854,13 +853,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         let path = redact(path);
         match written {
             Ok(()) => recorded = format!("Recorded {path}\n"),
-            Err(error) => {
-                record_problem = Some(
-                    Diagnostic::new(Code::FileError, Span::default(), format!("I couldn't write `{path}`."))
-                        .with_note(error.to_string())
-                        .with_file(path),
-                );
-            }
+            Err(error) => record_problem = Some(record::write_diagnostic(path, &error)),
         }
     }
     let trace = executed

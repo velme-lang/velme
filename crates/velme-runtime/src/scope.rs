@@ -566,6 +566,19 @@ impl Grants {
         Ok((dir, name.clone()))
     }
 
+    fn follow_file(
+        &self,
+        capability: Capability,
+        dir: &Open,
+        name: &str,
+        guard: Option<&Guard>,
+    ) -> Result<(Open, String), Reach> {
+        if self.host_files.contains_at(&dir.dir, &dir.path, name.as_ref()) {
+            return Err(Reach::Refused(Refusal::HostFile));
+        }
+        self.resolve_file(capability, &dir.path.join(name), guard)
+    }
+
     /// `read_text(path)` (`language/14` §6): `nothing` if the file isn't there, `VL0803` outside the grant, `VL0608`
     /// for a file that isn't regular, is past `read_max_bytes` or isn't UTF-8.
     pub(crate) fn read_text(&self, path: &str) -> Result<Value, Failure> {
@@ -576,27 +589,31 @@ impl Grants {
         if self.host_files.contains(&self.root.join(target)) {
             return Err(out_of_scope("read", target, Capability::Read, Refusal::HostFile));
         }
-        let refused = |refusal| out_of_scope("read", target, Capability::Read, refusal);
-        let failed = |reason: &str| failed("read", target, reason, None);
         let Some((last, dirs)) = checked.below.split_last() else {
-            return Err(failed("it's a directory, not a file"));
+            return Err(failed("read", target, "it's a directory, not a file", None));
         };
         let base = self.open_grant(Capability::Read, checked.grant, false, None, None);
         let dir = match base.and_then(|base| self.walk(Capability::Read, base, dirs, false, None, None)) {
             Ok(dir) => dir,
             Err(Reach::Missing | Reach::NotDir) => return Ok(Value::Nothing),
-            Err(Reach::Refused(refusal)) => return Err(refused(refusal)),
-            Err(Reach::Failed(e)) => return Err(failed(&io_reason(&e))),
+            Err(Reach::Refused(refusal)) => return Err(out_of_scope("read", target, Capability::Read, refusal)),
+            Err(Reach::Failed(e)) => return Err(failed("read", target, &io_reason(&e), None)),
         };
+        self.read_file(target, dir, last)
+    }
+
+    fn read_file(&self, target: &str, dir: Open, last: &str) -> Result<Value, Failure> {
+        let refused = |refusal| out_of_scope("read", target, Capability::Read, refusal);
+        let failed = |reason: &str| failed("read", target, reason, None);
         let (dir, name) = match kind(&dir.dir, last).map_err(|e| failed(&io_reason(&e)))? {
             Entry::Missing => return Ok(Value::Nothing),
-            Entry::Link => match self.resolve_file(Capability::Read, &dir.path.join(last), None) {
+            Entry::Link => match self.follow_file(Capability::Read, &dir, last, None) {
                 Ok(found) => found,
                 Err(Reach::Missing | Reach::NotDir) => return Ok(Value::Nothing),
                 Err(Reach::Refused(refusal)) => return Err(refused(refusal)),
                 Err(Reach::Failed(e)) => return Err(failed(&io_reason(&e))),
             },
-            Entry::File => (dir, last.clone()),
+            Entry::File => (dir, last.to_owned()),
             Entry::Dir | Entry::Other => return Err(not_regular(target)),
         };
         if self.host_files.contains_at(&dir.dir, &dir.path, name.as_ref()) {
@@ -659,6 +676,11 @@ impl Grants {
             Err(Reach::Refused(refusal)) => return Err(out_of_scope("list", target, Capability::Read, refusal)),
             Err(Reach::Failed(e)) => return Err(failed(&io_reason(&e))),
         };
+        self.list_directory(target, dir)
+    }
+
+    fn list_directory(&self, target: &str, dir: Open) -> Result<Value, Failure> {
+        let failed = |reason: &str| failed("list", target, reason, None);
         if self.host_files.contains(&dir.path)
             || dir
                 .dir
@@ -914,7 +936,7 @@ impl Grants {
         let (dir, name) = match kind(&dir.dir, last).map_err(|e| failed(io_reason(&e)))? {
             Entry::Missing | Entry::File => (dir, last.clone()),
             Entry::Link => self
-                .resolve_file(Capability::Write, &dir.path.join(last), Some(guard))
+                .follow_file(Capability::Write, &dir, last, Some(guard))
                 .map_err(from_reach)?,
             Entry::Dir | Entry::Other => return Err(failed("it isn't a regular file".into())),
         };
@@ -1230,6 +1252,49 @@ mod tests {
     fn said(failure: Failure) -> (String, String) {
         let diagnostic = failure.diagnostic("G", Span::default());
         (diagnostic.code.as_str().to_owned(), diagnostic.message)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p6s_gate_c2_goal_access_refuses_a_link_in_a_relocated_parent() {
+        let root = project("relocated-parent").canonicalize().expect("root");
+        let path = root.join("data");
+        let relocated = root.join("relocated");
+        let store = root.join(crate::APPROVALS_FILE);
+        let grants = Grants::new(config(&["data"], &["data"], true), root.clone()).with_host_files(Arc::new(
+            crate::HostFiles::beside_config(Some(&root.join("config.toml"))),
+        ));
+        std::fs::write(&store, "private").expect("store");
+        std::fs::create_dir(&path).expect("data");
+        let pin = || {
+            grants
+                .open_grant(Capability::Read, 0, false, None, None)
+                .expect("pinned directory")
+        };
+        let reads = pin();
+        let writes = pin();
+        let listing = pin();
+        std::fs::rename(&path, &relocated).expect("relocate");
+        std::fs::create_dir(&path).expect("replacement data");
+        std::fs::write(path.join("entry"), "decoy").expect("decoy");
+        std::os::unix::fs::symlink(&store, relocated.join("entry")).expect("store symlink");
+
+        let (code, message) = said(
+            grants
+                .read_file("data/entry", reads, "entry")
+                .expect_err("refused read"),
+        );
+        assert_eq!(code, "VL0803");
+        assert!(message.contains("protected user store"), "{message}");
+        assert_eq!(
+            grants.list_directory("data", listing).expect("listing"),
+            Value::list(vec![])
+        );
+        assert!(matches!(
+            grants.follow_file(Capability::Write, &writes, "entry", Some(&grants.guard())),
+            Err(super::Reach::Refused(Refusal::HostFile))
+        ));
+        assert_eq!(std::fs::read_to_string(&store).expect("store"), "private");
     }
 
     /// Every name under `dir`, recursively, without following links.

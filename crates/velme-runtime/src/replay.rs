@@ -1,21 +1,22 @@
 //! Strict run-record reading and effect replay (R-RUN-38, D-205).
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value as Json, json};
 use velme_builtins::Value;
 use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
 use velme_builtins::execution::{Error, Failure};
+use velme_builtins::limits::MAX_LIST_SIZE;
 use velme_diagnostics::{Code, Diagnostic, Span};
-use velme_ir::{Fingerprint, decode_value, from_json_str};
-use velme_sema::hir::{Program, Type};
+use velme_ir::{Fingerprint, Node, decode_value, from_json_str};
+use velme_sema::hir::{GoalId, Program, Type};
 
 use crate::config::FetchAuthDestinations;
 use crate::events::{PathStep, canonical, event_key_order, failed, internal, path_json};
 use crate::record::BOUND_RUN_FORMAT;
-use crate::{EffectConfig, EffectLimits, FetchAuthBinding, GoalRun, Options, Policy, RecordPolicy};
+use crate::{EffectConfig, EffectLimits, FetchAuthBinding, GoalRun, Options, Policy, RecordPolicy, Registry};
 
 fn unavailable(reason: impl std::fmt::Display) -> Diagnostic {
     Diagnostic::new(
@@ -107,6 +108,37 @@ fn event_order(a: &Json, b: &Json) -> Ordering {
         b_path.iter().map(PathStep::from),
         field(b, "ordinal").as_u64(),
     )
+}
+
+fn invocation_goals(program: &Program, root: GoalId, mut path: &[Json]) -> BTreeSet<GoalId> {
+    let mut goals = BTreeSet::from([root]);
+    while let Some((step, rest)) = path.split_first() {
+        let Some(name) = step.as_str() else {
+            return BTreeSet::new();
+        };
+        let indexed = if let Some((index, tail)) = rest.split_first().filter(|(step, _)| step.is_number()) {
+            if !index.as_u64().is_some_and(|index| index < MAX_LIST_SIZE) {
+                return BTreeSet::new();
+            }
+            path = tail;
+            true
+        } else {
+            path = rest;
+            false
+        };
+        // Conditional arms can share a binding name. Keep every matching callee without evaluating the gate.
+        goals = goals
+            .iter()
+            .filter_map(|id| program.goals.get(id.0))
+            .flat_map(|goal| &goal.bindings)
+            .filter(|binding| binding.name == name && binding.each.is_some() == indexed)
+            .map(|binding| binding.callee)
+            .collect();
+        if goals.is_empty() {
+            break;
+        }
+    }
+    goals
 }
 
 fn policy(document: &Json) -> RecordPolicy {
@@ -301,10 +333,38 @@ impl RunRecord {
             .filter(|event| matches!(string(event, "op"), "fetch" | "fetch_text"))
     }
 
-    /// Reject impossible fetch events before using the record to decide what live replay can do.
-    pub fn check_fetch_effects(&self, transitive_fetch: bool) -> Result<(), Diagnostic> {
-        if !transitive_fetch && self.fetch_events().next().is_some() {
-            return Err(unavailable("a recorded fetch is outside the goal's declared effects"));
+    /// Reject fetch operations absent from every locked body at the recorded invocation path (D-272).
+    pub fn check_fetch_events(&self, program: &Program, registry: &Registry, root: GoalId) -> Result<(), Diagnostic> {
+        let mut operations = BTreeMap::new();
+        let impossible = self
+            .fetch_events()
+            .filter(|event| {
+                let path = field(event, "path").as_array().map(Vec::as_slice).unwrap_or_default();
+                let op = string(event, "op");
+                !invocation_goals(program, root, path).into_iter().any(|id| {
+                    operations
+                        .entry(id)
+                        .or_insert_with(|| {
+                            registry
+                                .get(id)
+                                .into_iter()
+                                .flat_map(|goal| goal.ir.goal().body.preorder())
+                                .filter_map(|node| match node {
+                                    Node::Effect { op, .. } => Some(op.as_str()),
+                                    _ => None,
+                                })
+                                .collect::<BTreeSet<_>>()
+                        })
+                        .contains(op)
+                })
+            })
+            .min_by(|a, b| event_order(a, b));
+        if let Some(event) = impossible {
+            let path = field(event, "path");
+            let op = string(event, "op");
+            return Err(unavailable(format!(
+                "invocation path `{path}` can't perform the recorded `{op}` operation"
+            )));
         }
         Ok(())
     }

@@ -21,7 +21,7 @@ sandbox escape, validator bypass or secret leak.
 | read its inputs | use an effect its signature doesn't declare (`effects`), or one the project doesn't grant or the user hasn't approved |
 | bind local values | read files outside a `read` grant, or write files except by returning `OutputFile` values under a `write` grant |
 | use call bindings of goals in its own `call` block (INV-6) | make any request but an HTTPS GET to a granted host (plain `http` only to a granted loopback port) |
-| use whitelisted built-ins (`language/14`) | read environment variables or secrets, or send authenticated requests (Q-36) |
+| use whitelisted built-ins (`language/14`) | read environment variables or secret values (Q-36) |
 | use whitelisted host functions (`runtime/31`) | spawn processes, write to stdout, use other HTTP methods, or read a live clock (Q-37) |
 | from 0.3, use the effects its signature declares and the project grants in `velme.toml`, within the user's approval (INV-4, D-173) | call any other host API or WASI |
 
@@ -34,9 +34,9 @@ execution; `Call` nodes are rejected in synthesized IR (D-5), and an `effect` no
 `effects` is `VL0801` (stage 5, D-173).
 **R-SEC-04** The capabilities are `clock`, `random`, `read`, `fetch` and `write`, each with a closed set of operations
 that is part of `builtins_version` (`language/14`, D-173). A goal uses one only by declaring it in source (`effects`),
-it appears in the artifact manifest (`runtime/32` R-ART-29), and a new capability or operation needs an RFC. Secrets,
-environment variables and authenticated requests (Q-36), and other HTTP methods, stdout, processes and a live clock
-(Q-37), are Future.
+it appears in the artifact manifest (`runtime/32` R-ART-29), and a new capability or operation needs an RFC. The
+host can attach credentials to approved fetch requests (Q-36, R-SEC-19). Goals have no access to secret values or
+environment variables. Other HTTP methods, stdout, processes and a live clock (Q-37) are Future.
 
 ### 2.1 Effects (0.3)
 
@@ -145,7 +145,7 @@ as Latin-1, and controls are escaped in human output (D-202); `set-cookie` heade
 dropped; a body that isn't UTF-8 is `VL0608`; and effect values shown in human output are escaped like any string Velme
 did not produce (`tooling/40` R-CLI-17, T-13).
 
-**R-SEC-19** Sending fetch credentials (D-264, D-265, RFC 0006 §§4–5). Authenticated fetch uses HTTP/1.1.
+**R-SEC-19** Sending fetch credentials (D-264, D-265, RFC 0006 §§4–5). The host attaches approved credentials and uses HTTP/1.1. Goals have no access to the attached values.
 
 - Match the origin by scheme, case-folded ASCII host and effective numeric port. A bare key grants HTTPS on port
   443. An explicit-port key matches only that port, and the URL must spell out the port even for HTTPS port 443.
@@ -191,6 +191,11 @@ wrong table shape is `VL0902`. Neither diagnostic quotes contents. On Windows Ve
 (`0x21`–`0x7e`); a bearer token must also satisfy RFC 6750's `b64token`. The `VELME_SECRET_*` namespace must not
 pass to child processes or into provider requests.
 
+For a symbolic link in an open directory, the protected-file check can use the ambient link target only when the
+ambient parent matches the open directory's identity. On a mismatch, goal listings skip the entry, goal reads
+refuse it with `VL0803`, goal writes refuse it, and record commit refuses it with `VL0901` (R-SEC-14, R-SEC-15,
+R-CLI-32, D-271).
+
 ## 3. Threat model
 
 | # | Threat | Example | Mitigation | Owning rules |
@@ -216,7 +221,7 @@ pass to child processes or into provider requests.
 | T-19 | Exfiltration of read data through a fetch URL | a goal reads a granted file and puts its text in the query of a fetch to a granted host | residual within the approved hosts; approval names them; effect values never reach a provider | R-SEC-08, R-SEC-15 |
 | T-20 | Resource exhaustion through effects or their config | a loop of fetches, or a project asking for a 1 h fetch budget and 1 GiB of writes | every limit has a fixed ceiling (`VL0902` above it); monotone run counters; per-attempt timeout and total wait; results charged fuel and memory. Residual: a user may approve large values without reading them. Residual: each DNS lookup runs on a detached thread that the fetch stops waiting for at its timeout, bounded only by the system resolver's own timeout | R-SEC-17, D-175, D-181, D-202 |
 | T-21 | Hostile responses | a compressed body that expands to gigabytes, thousands of headers, a `set-cookie`, escape sequences in a body | body cap after decompression, header count and byte caps, `set-cookie` dropped, terminal escaping of displayed values (T-13) | R-SEC-18, D-177 |
-| T-22 | A project steers a user's credential | a clone binds a known name to its own origin, tries to read or replace the secret store, forges approval through a granted write, or records the secret | saved approval shows the origin, name and placement, the secret and approval stores are protected from goal reads, writes and record destinations, and secret values stay in the shared host snapshot with sanitized diagnostics. Future sending defenses are specified in RFC 0006 §7. Residual: any program running as the user can read the store | R-SEC-14, R-SEC-15, R-SEC-20, `runtime/30` R-RUN-41, D-271 |
+| T-22 | A project steers a user's credential | a clone binds a known name to its own origin, tries to read or replace the secret store, forges approval through a granted write, or records the secret | saved approval shows the origin, name and placement. The host attaches credentials under R-SEC-19 and keeps values in the shared host snapshot, inaccessible to goals. The stores are protected from goal reads, writes and record destinations, and diagnostics are sanitized. Residual: any program running as the user can read the store | R-SEC-14, R-SEC-15, R-SEC-19, R-SEC-20, `runtime/30` R-RUN-41, D-271 |
 
 **R-SEC-11** Any change that adds a host function, relaxes a validator rule or raises a system cap is an
 architecture-review change (INV-4/INV-5), with a threat-table update in the same PR.

@@ -89,7 +89,7 @@ pub fn steps(quick: bool) -> Result<Vec<Step>> {
 // The provider settings no step sees (AC-QA-02), kept with the release-mode targets' copy in one file.
 #[path = "../../crates/velme-test-support/src/scrub.rs"]
 mod scrub;
-pub use scrub::scrub_provider_env;
+pub use scrub::{scrub_provider_env, test_command};
 
 /// Numbers the homes of [`in_fresh_home`].
 static HOMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

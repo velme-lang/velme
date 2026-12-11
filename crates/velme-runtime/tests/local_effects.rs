@@ -898,7 +898,7 @@ fn language_14_read_text_and_list_files_semantics() {
 #[test]
 fn ac_run_31_a_fifo_in_the_grant_is_vl0608_without_blocking() {
     let dir = tree("fifo", &[("data/a.txt", b"a")]);
-    let made = std::process::Command::new("mkfifo")
+    let made = velme_test_support::scrub::test_command("mkfifo")
         .arg(dir.join("data/pipe"))
         .status()
         .expect("mkfifo runs");
