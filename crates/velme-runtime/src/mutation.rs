@@ -1,0 +1,464 @@
+//! Read-only locked mutation verification on the reference interpreter (D-257, R-SYNTH-86).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Serialize;
+use velme_builtins::Value;
+use velme_builtins::execution::{Error, Failure};
+use velme_check::{GoalChecks, Invocation};
+use velme_diagnostics::{Code, Diagnostic};
+use velme_ir::mutate::{Outcome, enumerate_watched};
+use velme_ir::{Fingerprint, Origin, Request, ValidIr, contract_key};
+use velme_sema::hir::{Goal, GoalId, Program};
+use velme_synth::{TestInputs, Verdict, VerificationEffects, goal_inputs_watched, verify_from};
+
+use crate::build::verification_invocation;
+use crate::clock::Watchdog;
+use crate::leaf::{example_failures, test_verdict};
+use crate::sched::{EVAL_STACK, VerificationCase, VerificationMeter, run_verification_case};
+use crate::{Backend, Lock, Options, Registry, Store};
+
+#[cfg(test)]
+mod tests;
+
+/// The default command watchdog for locked mutation verification (D-257).
+pub const MUTATION_WALL_CLOCK: Duration = Duration::from_secs(300);
+
+/// One goal's complete report, with valid candidates in catalogue order (R-SYNTH-86).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MutationReport {
+    /// The selected goal.
+    pub goal: GoalId,
+    /// Address of the original locked artifact, even if it has no candidates.
+    pub artifact_hash: Fingerprint,
+    /// Language version of the locked goal.
+    pub language_version: String,
+    /// Number of source examples in the suite.
+    pub examples: usize,
+    /// Number of accepted generated inputs in the suite.
+    pub generated_inputs: usize,
+    /// Valid candidates in typed preorder.
+    pub candidates: Vec<MutationResult>,
+    /// Verdict totals and the catalogue's screening totals.
+    pub counts: MutationCounts,
+}
+
+/// The catalogue site and the result of its replay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MutationResult {
+    /// JSON Pointer rooted at `/body`.
+    pub path: String,
+    /// The catalogue's frozen operator token.
+    pub operator: &'static str,
+    /// The outcome on the original suite.
+    pub verdict: MutationVerdict,
+}
+
+/// The first rejected case, indexed from zero within its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MutationCase {
+    /// A source example.
+    Example {
+        /// Index in source example order.
+        index: usize,
+    },
+    /// An accepted generated input.
+    Generated {
+        /// Index in canonical generated input order.
+        index: usize,
+    },
+}
+
+impl MutationCase {
+    fn at(case: usize, examples: usize) -> Self {
+        if case < examples {
+            Self::Example { index: case }
+        } else {
+            Self::Generated { index: case - examples }
+        }
+    }
+}
+
+/// Only a failing example, check, or output-domain walk is a contract catch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum MutationVerdict {
+    /// The first rejection came from the contract.
+    Caught {
+        /// The example, check, or output-domain diagnostic.
+        code: Code,
+        /// The first rejected case.
+        case: MutationCase,
+    },
+    /// The replay hit a deterministic runtime stop.
+    Stopped {
+        /// The stop's code, independent of any timing-sensitive limit detail.
+        code: Code,
+        /// The first rejected case.
+        case: MutationCase,
+    },
+    /// Every case passed.
+    Survived,
+    /// The suite had no cases.
+    Untested,
+}
+
+/// Outcome counts and catalogue totals. Duplicates have no verdict.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct MutationCounts {
+    /// Candidates rejected by the contract.
+    pub caught: usize,
+    /// Candidates that hit a deterministic runtime stop.
+    pub stopped: usize,
+    /// Candidates that passed all cases.
+    pub survived: usize,
+    /// Candidates with an empty suite.
+    pub untested: usize,
+    /// Slots screened by the catalogue before its cap.
+    pub attempted: usize,
+    /// Distinct candidates rejected by the IR validator.
+    pub invalid: usize,
+    /// Slots skipped as canonical no-ops or repeats.
+    pub duplicates: usize,
+    /// Eligible sites beyond the catalogue cap.
+    pub omitted: usize,
+}
+
+/// Verifies the selected goals from a statically checked `program` and its project lock and store, in source order.
+/// The file's ordinary example consistency checks and every selected goal's reachable locks and baseline must pass
+/// before candidate analysis. Failures return diagnostics and no reports. `command_limit` is the entire operation's
+/// allowance, in addition to `options.max_wall_clock` for each case. Use [`MUTATION_WALL_CLOCK`] for the default.
+#[allow(clippy::too_many_arguments)]
+pub fn test_mutants(
+    program: &Program,
+    goals: &[GoalId],
+    source: &str,
+    file: &str,
+    lock: &Lock,
+    store: &Store,
+    options: &Options,
+    command_limit: Duration,
+) -> Result<Vec<MutationReport>, Vec<Diagnostic>> {
+    let command = Arc::new(Watchdog::with_limit(options, command_limit));
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(EVAL_STACK)
+            .spawn_scoped(scope, || {
+                test_locked(program, goals, source, file, lock, store, options, &command)
+            })
+            .map_err(|_| vec![Diagnostic::internal_error()])?
+            .join()
+            .map_err(|_| vec![Diagnostic::internal_error()])?
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn test_locked(
+    program: &Program,
+    goals: &[GoalId],
+    source: &str,
+    file: &str,
+    lock: &Lock,
+    store: &Store,
+    options: &Options,
+    command: &Arc<Watchdog>,
+) -> Result<Vec<MutationReport>, Vec<Diagnostic>> {
+    let mut goals = goals.to_vec();
+    goals.sort_unstable_by_key(|goal| goal.0);
+    goals.dedup();
+    let selected = goals
+        .into_iter()
+        .map(|id| program.goals.get(id.0).map(|goal| (id, goal)))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| vec![Diagnostic::internal_error()])?;
+    let Some(&(_, first)) = selected.first() else {
+        return Ok(Vec::new());
+    };
+    let original = Arc::new(program.clone());
+    let failures =
+        crate::verification::example_contradictions(&original, source, file, Some(lock), store, options, Some(command));
+    if let Some(diagnostic) = failures.iter().find(|d| d.code == Code::InternalError) {
+        return Err(vec![diagnostic.clone()]);
+    }
+    within(command, first)?;
+    if !failures.is_empty() {
+        return Err(failures);
+    }
+    let mut registries = Vec::with_capacity(selected.len());
+    for &(goal, target) in &selected {
+        within(command, target)?;
+        let registry = Registry::load(program, goal, file, lock, store);
+        if let Err(found) = &registry
+            && let Some(diagnostic) = found.iter().find(|d| d.code == Code::InternalError)
+        {
+            return Err(vec![diagnostic.clone()]);
+        }
+        registries.push(registry);
+    }
+    let options = Options {
+        backend: Backend::Interp,
+        keep_events: false,
+        record_events: false,
+        commit_writes: false,
+        ..options.clone()
+    };
+    let mut prepared = Vec::new();
+    let mut failures = Vec::new();
+    // Keep lock and replay diagnostics in source order for the ordinary command exit precedence.
+    for ((goal, target), registry) in selected.into_iter().zip(&registries) {
+        let registry = match registry {
+            Ok(registry) => registry,
+            Err(found) => {
+                failures.extend(found.iter().cloned());
+                continue;
+            }
+        };
+        let replay = Replay {
+            program: Arc::clone(&original),
+            goal,
+            target,
+            source,
+            registry,
+            options: options.clone(),
+            command,
+        };
+        match within(command, target).and_then(|()| replay.baseline()) {
+            Ok(suite) => prepared.push((replay, suite)),
+            Err(found)
+                if found
+                    .iter()
+                    .any(|d| matches!(d.code, Code::InternalError | Code::Timeout)) =>
+            {
+                return Err(found);
+            }
+            Err(found) => failures.extend(found),
+        }
+    }
+    within(command, first)?;
+    if !failures.is_empty() {
+        return Err(failures);
+    }
+    prepared
+        .into_iter()
+        .map(|(replay, suite)| analyze(&replay, &suite))
+        .collect()
+}
+
+fn analyze(replay: &Replay<'_>, suite: &TestInputs) -> Result<MutationReport, Vec<Diagnostic>> {
+    let Replay {
+        program,
+        goal,
+        target,
+        registry,
+        command,
+        ..
+    } = replay;
+    within(command, target)?;
+    let locked = registry.get(*goal).ok_or_else(|| vec![Diagnostic::internal_error()])?;
+    let catalogue = enumerate_watched(
+        locked.ir.goal(),
+        &Request {
+            program,
+            goal: *goal,
+            calls: &locked.ir.goal().calls,
+            origin: Origin::Complete,
+        },
+        &|| deadline(command, target),
+    )
+    .map_err(|diagnostic| vec![diagnostic])?;
+    let mut report = MutationReport {
+        goal: *goal,
+        artifact_hash: locked.artifact,
+        language_version: locked.manifest.language_version.clone(),
+        examples: suite.examples,
+        generated_inputs: suite.inputs.len() - suite.examples,
+        candidates: Vec::new(),
+        counts: MutationCounts {
+            attempted: catalogue.entries.len(),
+            omitted: catalogue.omitted,
+            ..MutationCounts::default()
+        },
+    };
+    for entry in catalogue.entries {
+        within(command, replay.target)?;
+        let candidate = match entry.outcome {
+            Outcome::Candidate(candidate) => candidate,
+            Outcome::Invalid => {
+                report.counts.invalid += 1;
+                continue;
+            }
+            Outcome::Duplicate => {
+                report.counts.duplicates += 1;
+                continue;
+            }
+        };
+        let verdict = replay.classify(suite, &Arc::from(candidate))?;
+        match verdict {
+            MutationVerdict::Caught { .. } => report.counts.caught += 1,
+            MutationVerdict::Stopped { .. } => report.counts.stopped += 1,
+            MutationVerdict::Survived => report.counts.survived += 1,
+            MutationVerdict::Untested => report.counts.untested += 1,
+        }
+        report.candidates.push(MutationResult {
+            path: entry.path,
+            operator: entry.operator,
+            verdict,
+        });
+    }
+    within(command, target)?;
+    Ok(report)
+}
+
+struct Replay<'a> {
+    program: Arc<Program>,
+    goal: GoalId,
+    target: &'a Goal,
+    source: &'a str,
+    registry: &'a Registry,
+    options: Options,
+    command: &'a Arc<Watchdog>,
+}
+
+impl Replay<'_> {
+    fn baseline(&self) -> Result<TestInputs, Vec<Diagnostic>> {
+        let mut checks = GoalChecks::new(&self.program, self.goal, self.source).map_err(|d| vec![d])?;
+        let mut failures = Vec::new();
+        // Preserve ordinary example diagnostics and their precedence before generation. The generated replay starts
+        // after these examples, so each example's root checks run exactly once.
+        for example in checks.examples().to_vec() {
+            let watchdog = Watchdog::within(&self.options, self.command);
+            checks.watch(Some(watchdog.interrupt()));
+            let found = match self.invoke(
+                None,
+                example.args.clone(),
+                &VerificationEffects::Given(example.stubs.clone()),
+                &watchdog,
+            ) {
+                Ok((invocation, meter)) => {
+                    let (found, fuel) = example_failures(&checks, &example, &invocation);
+                    if let Some(abort) = found
+                        .iter()
+                        .find(|d| matches!(d.code, Code::InternalError | Code::Timeout))
+                    {
+                        return Err(vec![abort.clone()]);
+                    }
+                    meter.finish_checks(fuel).map_or_else(|limit| vec![limit], |()| found)
+                }
+                Err(found) => found,
+            };
+            if found
+                .iter()
+                .any(|d| matches!(d.code, Code::InternalError | Code::Timeout))
+            {
+                return Err(found);
+            }
+            within(&watchdog, self.target)?;
+            failures.extend(found);
+        }
+        if !failures.is_empty() {
+            return Err(failures);
+        }
+        let key = contract_key(&self.program, self.goal).map_err(|_| vec![Diagnostic::internal_error()])?;
+        let suite = goal_inputs_watched(
+            &self.program,
+            self.goal,
+            self.source,
+            key,
+            Some(self.command.interrupt()),
+        )
+        .map_err(|d| vec![d])?;
+        within(self.command, self.target)?;
+        test_verdict(self.target, self.verify(&suite, suite.examples, None).0)?;
+        within(self.command, self.target)?;
+        Ok(suite)
+    }
+
+    fn classify(&self, suite: &TestInputs, candidate: &Arc<ValidIr>) -> Result<MutationVerdict, Vec<Diagnostic>> {
+        if suite.inputs.is_empty() {
+            return Ok(MutationVerdict::Untested);
+        }
+        let (verdict, case) = self.verify(suite, 0, Some(candidate));
+        match verdict {
+            Verdict::Accepted(_) => Ok(MutationVerdict::Survived),
+            Verdict::Rejected(rejection) => {
+                let code = rejection.cause.code;
+                let case = MutationCase::at(case, suite.examples);
+                if matches!(
+                    code,
+                    Code::ExampleFailed | Code::CheckFailed | Code::OutputOutsideDomain
+                ) {
+                    Ok(MutationVerdict::Caught { code, case })
+                } else {
+                    Ok(MutationVerdict::Stopped { code, case })
+                }
+            }
+            Verdict::Watchdog(diagnostic) | Verdict::Internal(diagnostic) => Err(vec![diagnostic]),
+        }
+    }
+
+    fn verify(&self, suite: &TestInputs, first_case: usize, candidate: Option<&Arc<ValidIr>>) -> (Verdict, usize) {
+        let mut last = first_case;
+        let verdict = verify_from(
+            &self.program,
+            self.goal,
+            self.source,
+            suite,
+            first_case,
+            |case, inputs, effects| {
+                last = case;
+                let watchdog = Watchdog::within(&self.options, self.command);
+                let invocation = self.invoke(candidate, inputs, effects, &watchdog);
+                (invocation, Some(watchdog.interrupt()))
+            },
+            Some(VerificationMeter::finish_checks),
+        );
+        (verdict, last)
+    }
+
+    fn invoke(
+        &self,
+        candidate: Option<&Arc<ValidIr>>,
+        inputs: Vec<Value>,
+        effects: &VerificationEffects,
+        watchdog: &Arc<Watchdog>,
+    ) -> Result<(Invocation, VerificationMeter), Vec<Diagnostic>> {
+        within(watchdog, self.target)?;
+        let options = crate::verification::options(&self.program, &self.options, effects);
+        let invocation = verification_invocation(&self.program, self.goal, || {
+            Ok(run_verification_case(
+                &self.program,
+                self.goal,
+                self.source,
+                self.registry,
+                inputs,
+                options,
+                VerificationCase {
+                    candidate: candidate.cloned(),
+                    watchdog: Arc::clone(watchdog),
+                },
+            ))
+        });
+        if !invocation
+            .as_ref()
+            .is_err_and(|found| found.iter().any(|d| d.code == Code::InternalError))
+        {
+            within(watchdog, self.target)?;
+        }
+        let (invocation, meter) = invocation?;
+        let meter = meter.ok_or_else(|| vec![Diagnostic::internal_error()])?;
+        Ok((invocation, meter))
+    }
+}
+
+fn within(watchdog: &Watchdog, goal: &Goal) -> Result<(), Vec<Diagnostic>> {
+    deadline(watchdog, goal).map_err(|d| vec![d])
+}
+
+fn deadline(watchdog: &Watchdog, goal: &Goal) -> Result<(), Diagnostic> {
+    if watchdog.timed_out() {
+        return Err(Failure::from(Error::Interrupted).diagnostic(&goal.name, goal.span));
+    }
+    Ok(())
+}

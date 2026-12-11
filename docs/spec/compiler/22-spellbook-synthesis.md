@@ -1080,6 +1080,40 @@ of the reply's own text is repeated in a hint (R-SYNTH-22) (the failing lines a 
 return. The hint adds about 10–15 tokens to that retry only. It changes the recipe identity. The grammar, which
 accepts `\u000D` and rejects `\r`, and the canonical IR stay the same (D-253).
 
+**R-SYNTH-86** Locked mutation verification requires current locks for every selected goal, the ordinary source
+and lock checks, including example consistency (R-CHK-17), and a passing baseline replay for every selected goal.
+All preconditions must pass before the first candidate replay. Completed ordinary precondition failures keep their
+diagnostics in source order and their R-CLI-16 exit precedence. A precondition failure or abort yields no analysis
+(D-257).
+
+- Each goal has one canonical suite generated from its original contract identity. It starts with all `E` source
+  examples in order, including distinct `given` fixtures, followed by the accepted generated inputs for
+  `G = max(0, 64 − E)` slots (R-SYNTH-18). Generated cases enforce the output domain and checks.
+- Each valid candidate (R-IR-39) is bound ephemerally as the root through the real scheduler, with its children
+  coming from the locked artifacts (R-CMP-20). The reference interpreter always runs the suite. Each replay
+  checks the root once and starts with fresh effective goal budgets and run counters. Root-check fuel counts
+  toward both the invocation budget and the whole-run fuel limit, with that limit resolved before ordinary
+  verdicts (R-CHK-08, R-RUN-31). Each replay uses the original case's
+  verification effect handler, including its exact `given` matching or original contract key and generated-case
+  index. Verification calls no provider, performs no live effect and persists no candidate.
+- The first rejection in suite order classifies the candidate. `VL0501`, `VL0502` and `VL0504` are contract
+  catches. After successful output-domain validation, evaluate the root checks once within the case budget,
+  even if the answer mismatches the example. A deterministic runtime stop in that case, including `VL0601`,
+  `VL0505`, `VL0608` or `VL0611`, takes precedence over a contract catch. If both the check and the example
+  comparison finish and fail, report `VL0501 CheckFailed` ahead of `VL0502 ExampleFailed` (D-258).
+  Both verdicts record the diagnostic code and the rejected case's kind (example or generated) and zero-based
+  index within that kind. `VL0611` carries no winning-limit detail. A candidate with no rejection survives,
+  and a candidate with no cases is untested.
+- One watchdog covers the command, including preflight and baseline replay, and defaults to 300 s.
+  Either the command or a per-case watchdog aborts the analysis with `VL0603` alone, exit 3, and no partial
+  report. An observed `VL0607` or evidence of a live effect takes precedence and aborts with an internal error.
+- Goals, candidates and cases are processed in canonical order, and candidates run serially. Jobs only controls
+  scheduler concurrency and never changes result bytes. Each goal report carries its locked artifact hash and
+  language version, example and generated input counts, attempted, invalid, duplicate and omitted slot counts,
+  and caught, stopped, survived and untested totals. Each attempted slot contributes once, as a valid candidate,
+  an invalid candidate or a duplicate. Each valid candidate carries its catalogue JSON Pointer, operator token
+  and verdict.
+
 ## 6. Verification pipeline
 
 A candidate becomes an artifact only after every step passes, in order:
@@ -1243,7 +1277,8 @@ stream exists.
 
 ### 7.4 Slots, order and de-duplication
 
-**R-SYNTH-18** At most 64 inputs per goal. All `E` examples come first, in source order, and are never dropped; the
+**R-SYNTH-18** Keep all `E` examples first, in source order, even when `E` exceeds 64. When `G = 0`, return the
+examples-only suite without evaluating any generated value set (D-257). The
 `G = max(0, 64 − E)` generated slots are filled in stage order: boundary candidates until `min(G, 16)` generated inputs
 are accepted, then pairwise rows until `min(G, 40)` are, then random attempts until `G` are or 256 attempts have been
 made. A stage's unused slots pass to the next. A candidate is accepted unless its canonical JSON equals an earlier
@@ -1660,3 +1695,6 @@ leaves the machine (tooling/41).
 | AC-SYNTH-117 | A `velme/0.3` project (renewals among them) keeps every goal's `contract_key`, its generated inputs and its `notation` request bytes apart from the grammar and recipe ids; a 0.3 goal declaring `clock` has no `today()` row (D-237, R-SYNTH-84). |
 | AC-SYNTH-118 | The `notation` fuzz target and its corpus cover the Date forms and run clean (R-SYNTH-55, R-SYNTH-82). |
 | AC-SYNTH-119 | A notation reply with `\r` in a Text literal fails with `notation-3` and adds the `\u000D` hint only to its retry. The same reply with `\u000D` lowers to the existing carriage-return IR. A different `notation-3` failure gets no carriage-return hint. The recipe identity changes and the initial request stays the same (R-SYNTH-85). |
+| AC-SYNTH-120 | A stale lock, inconsistent example, check-time fuel stop or failing baseline yields the ordinary diagnostic and no mutation result. The original suite keeps every example, even beyond 64, and uses the original fixtures and generated inputs. Replacement roots execute against the locked children (R-SYNTH-18, R-SYNTH-86). |
+| AC-SYNTH-121 | The first suite rejection determines each verdict. Example, check and output-domain failures are caught. Within one case a deterministic stop wins over an example mismatch, and a completed failed check (`VL0501 CheckFailed`) wins over a completed failed example comparison (`VL0502 ExampleFailed`, D-258). Fuel alone is stopped, including when root-check fuel pushes the replay over the whole-run cap. A catch or stop reports the code and the zero-based case index within its kind. A whole-run stop carries no winning-limit detail. A candidate that passes survives, and an empty suite leaves every valid candidate untested (R-SYNTH-86). |
+| AC-SYNTH-122 | Replay performs no live effects, calls no provider and writes no candidate. A command or per-case watchdog yields VL0603 and no report, and an internal failure aborts. Jobs 1 and 4 produce identical result bytes (R-SYNTH-86). |

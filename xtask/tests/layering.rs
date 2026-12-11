@@ -142,7 +142,7 @@ fn ac_cmp_09_membership_stays_in_velme_check_and_no_backend_reaches_it() {
         "the probe lives in velme-synth and evaluates predicates through velme-check"
     );
     assert!(
-        source("crates/velme-synth/src/generate.rs").contains("membership.member_within("),
+        source("crates/velme-synth/src/generate.rs").contains("membership.member_within"),
         "generated values are held to their domains by velme-check's predicate"
     );
     // The CLI probes while it analyzes, which constructs no provider; the providers come later, in `synth.rs`.
@@ -305,6 +305,7 @@ fn membership_calls(text: &str) -> Vec<MembershipCall> {
     }
     add(".member(", CallKind::Member, &|_| true);
     add(".member_within(", CallKind::Member, &|_| true);
+    add(".member_within_watched(", CallKind::Member, &|_| true);
     add("Membership::new(", CallKind::New, &|_| true);
     found.sort_by_key(|c| c.line);
     found

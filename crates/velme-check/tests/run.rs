@@ -92,6 +92,53 @@ goal Gate(ok: Boolean) -> Number:
         - result > 0 and ok
 "#;
 
+#[test]
+fn watched_example_consistency_reports_an_internal_evaluator_failure() {
+    let source = r#"language: velme/0.3
+
+goal Child() -> Number:
+    plan: "Return one."
+
+goal Root() -> Number:
+    call:
+        x = Child()
+    plan: "Return x."
+    check:
+        - x < 10
+    examples:
+        - Root() == 1
+
+goal Flag() -> Boolean:
+    plan: "Return true."
+
+goal FlagRoot() -> Number:
+    call:
+        x = Flag()
+    plan: "Return one."
+    check:
+        - x
+    examples:
+        - FlagRoot() == 1
+"#;
+    let program = program(source);
+    for (goal, binding) in [
+        ("Root", Value::Boolean(true)),
+        ("FlagRoot", Value::Number(Number::from(1i64))),
+    ] {
+        let checks = GoalChecks::new(&program, goal_id(&program, goal), source).expect("checks");
+        let invalid_binding = |_: &velme_check::ExampleCase| vec![Some(binding.clone())];
+        assert!(checks.example_contradictions(invalid_binding).is_empty(), "{goal}");
+        let checks = checks.watched(Some(Interrupt::new(|| false)));
+        assert!(checks.example_contradictions(|_| vec![None]).is_empty(), "{goal}");
+        let found = checks.example_contradictions(invalid_binding);
+        assert_eq!(
+            found.iter().map(|d| d.code).collect::<Vec<_>>(),
+            [Code::InternalError],
+            "{goal}"
+        );
+    }
+}
+
 /// The JSON `text` decoded as a value of `ty`.
 fn value(program: &Program, text: &str, ty: &velme_sema::hir::Type) -> Value {
     decode_str(text, ty, program).expect("decodes")

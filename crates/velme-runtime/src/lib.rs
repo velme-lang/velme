@@ -15,6 +15,7 @@ mod input;
 mod leaf;
 mod lock;
 mod locked;
+mod mutation;
 mod plan;
 mod record;
 mod registry;
@@ -42,6 +43,9 @@ pub use input::{MAX_INPUT_BYTES, decode_inputs, find_goal, read_input};
 pub use leaf::{Tested, test_goal};
 pub use lock::{Entry, LOCK_FILE, LOCK_VERSION, Lock, LockError, MAX_LOCK_BYTES};
 pub use locked::{Cause, EntryError, LockedGoal, RecordChange, Versioned, load};
+pub use mutation::{
+    MUTATION_WALL_CLOCK, MutationCase, MutationCounts, MutationReport, MutationResult, MutationVerdict, test_mutants,
+};
 pub use record::{RUN_FORMAT, RecordMeta, execution_id_of, record_text, write_record};
 pub use registry::Registry;
 pub use replay::{Replay, RunRecord};

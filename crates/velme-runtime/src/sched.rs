@@ -16,7 +16,7 @@ use velme_builtins::limits::{MAX_GOAL_CALLS, MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES,
 use velme_check::{Membership, Outside, Part, Refused};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_interp::{Budget, Error, Failure, Interrupt, Limits, Spent};
-use velme_ir::{Fingerprint, ValidCalls};
+use velme_ir::{Fingerprint, ValidCalls, ValidIr};
 use velme_sema::hir::{Expr, ExprKind, GateForm, Goal, GoalId, GoalKind, Program};
 use velme_synth::{SystemWallClock, WallClock};
 
@@ -31,7 +31,7 @@ use crate::scope::{Capability, CommitError, Grants, fold, out_of_scope};
 
 /// Stack of each thread that evaluates a goal, as the CLI's is: the limits bound how deep evaluation and value
 /// rendering recurse, and a blocking-pool thread's default stack is smaller than that needs on some platforms.
-const EVAL_STACK: usize = 64 * 1024 * 1024;
+pub(crate) const EVAL_STACK: usize = 64 * 1024 * 1024;
 
 /// How a run is scheduled and watched.
 #[derive(Debug, Clone)]
@@ -506,6 +506,7 @@ struct Shared {
     peak: AtomicUsize,
     /// The goal whose own checks are not run (verification runs them, `compiler/22` §6).
     unchecked: Option<GoalId>,
+    verification: Option<VerificationCase>,
     example_bindings: Option<(GoalId, Arc<ExampleBindings>)>,
     backend: Backend,
     effects: Arc<dyn velme_builtins::effect::EffectHandler>,
@@ -661,16 +662,8 @@ impl RunMeter {
     /// Adds a finished invocation's fuel and output bytes to the run's totals, stopping the run past either limit; once
     /// the watchdog has fired neither counts (D-207).
     fn finish(&mut self, run: &GoalRun, output_bytes: Option<u64>) {
-        #[cfg(test)]
-        if let Some(clock) = &self.test_fuel_clock {
-            clock.fetch_add(run.fuel, Ordering::Relaxed);
-        }
-        if self.late() {
+        if !self.charge_fuel(run.fuel) {
             return;
-        }
-        self.fuel = self.fuel.saturating_add(run.fuel);
-        if self.fuel > self.fuel_limit && self.stopped_by.is_none() {
-            self.stopped_by = Some("max_run_fuel".into());
         }
         if let Some(bytes) = output_bytes {
             self.output = self.output.saturating_add(bytes);
@@ -678,6 +671,34 @@ impl RunMeter {
                 self.stopped_by = Some("max_run_output_bytes".into());
             }
         }
+    }
+
+    fn charge_fuel(&mut self, fuel: u64) -> bool {
+        #[cfg(test)]
+        if let Some(clock) = &self.test_fuel_clock {
+            clock.fetch_add(fuel, Ordering::Relaxed);
+        }
+        if self.late() {
+            return false;
+        }
+        self.fuel = self.fuel.saturating_add(fuel);
+        if self.fuel > self.fuel_limit && self.stopped_by.is_none() {
+            self.stopped_by = Some("max_run_fuel".into());
+        }
+        true
+    }
+}
+
+/// The scheduler's invocation totals, held open for the root checks of a verification replay.
+pub(crate) struct VerificationMeter(RunMeter, Span);
+
+impl VerificationMeter {
+    pub(crate) fn finish_checks(mut self, fuel: u64) -> Result<(), Diagnostic> {
+        self.0.charge_fuel(fuel);
+        if self.0.stopped_by.is_some() {
+            return Err(run_limit_diagnostic(self.1));
+        }
+        Ok(())
     }
 }
 
@@ -707,7 +728,8 @@ pub fn run_goal_peak(
     inputs: Vec<Value>,
     options: Options,
 ) -> (GoalRun, usize) {
-    run_goal_with(program, goal, source, registry, inputs, options, RunPurpose::Checked)
+    let (run, peak, _) = run_goal_with(program, goal, source, registry, inputs, options, RunPurpose::Checked);
+    (run, peak)
 }
 
 /// [`run_goal`] without the checks of `goal` itself, which the caller judges: what verification runs a candidate with
@@ -721,6 +743,33 @@ pub fn run_goal_unchecked(
     options: Options,
 ) -> GoalRun {
     run_goal_with(program, goal, source, registry, inputs, options, RunPurpose::Unchecked).0
+}
+
+/// The root and watchdog of one locked mutation replay. A candidate has no artifact identity.
+pub(crate) struct VerificationCase {
+    pub(crate) candidate: Option<Arc<ValidIr>>,
+    pub(crate) watchdog: Arc<Watchdog>,
+}
+
+pub(crate) fn run_verification_case(
+    program: &Program,
+    goal: GoalId,
+    source: &str,
+    registry: &Registry,
+    inputs: Vec<Value>,
+    options: Options,
+    case: VerificationCase,
+) -> (GoalRun, Option<VerificationMeter>) {
+    let (run, _, meter) = run_goal_with(
+        program,
+        goal,
+        source,
+        registry,
+        inputs,
+        options,
+        RunPurpose::Verification(case),
+    );
+    (run, meter)
 }
 
 /// Replays a verification answer with the allowance shared by the whole rebuild notice pass (R-CLI-35).
@@ -755,13 +804,15 @@ pub(crate) fn run_rebuild_answer(
 enum RunPurpose {
     Checked,
     Unchecked,
+    Verification(VerificationCase),
     Rebuild(Arc<RebuildBudget>),
-    ExampleBindings(Arc<ExampleBindings>),
+    ExampleBindings(Arc<ExampleBindings>, Option<Arc<Watchdog>>),
 }
 
 struct ExampleBindings {
     calls: ValidCalls,
     values: Mutex<Vec<Option<Value>>>,
+    report_aborts: bool,
 }
 
 impl ExampleBindings {
@@ -771,6 +822,7 @@ impl ExampleBindings {
 }
 
 /// Resolves the example's call bindings from already locked callees, without running the goal's body (R-CHK-17).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_example_bindings(
     program: &Program,
     goal: GoalId,
@@ -779,24 +831,32 @@ pub(crate) fn run_example_bindings(
     inputs: Vec<Value>,
     options: Options,
     calls: ValidCalls,
-) -> Vec<Option<Value>> {
+    watchdog: Option<Arc<Watchdog>>,
+) -> Result<Vec<Option<Value>>, Diagnostic> {
     let state = Arc::new(ExampleBindings {
         calls,
         values: Mutex::default(),
+        report_aborts: watchdog.is_some(),
     });
-    let (run, _) = run_goal_with(
+    let (run, _, _) = run_goal_with(
         program,
         goal,
         source,
         registry,
         inputs,
         options,
-        RunPurpose::ExampleBindings(Arc::clone(&state)),
+        RunPurpose::ExampleBindings(Arc::clone(&state), watchdog),
     );
-    if run.stopped_by.is_some() {
-        return Vec::new();
+    if state.report_aborts {
+        if let Some(diagnostic) = verification_abort(&run) {
+            return Err(diagnostic);
+        }
+    } else if run.stopped_by.is_some() {
+        return Ok(Vec::new());
     }
-    std::mem::take(&mut *state.values.lock().unwrap_or_else(|e| e.into_inner()))
+    Ok(std::mem::take(
+        &mut *state.values.lock().unwrap_or_else(|e| e.into_inner()),
+    ))
 }
 
 fn run_goal_with(
@@ -807,7 +867,7 @@ fn run_goal_with(
     inputs: Vec<Value>,
     options: Options,
     purpose: RunPurpose,
-) -> (GoalRun, usize) {
+) -> (GoalRun, usize, Option<VerificationMeter>) {
     let name = program.goals.get(goal.0).map_or("", |g| g.name.as_str());
     let runtime = Builder::new_current_thread()
         .max_blocking_threads(options.jobs.max(1))
@@ -815,9 +875,24 @@ fn run_goal_with(
         .build();
     let (Ok(runtime), Ok(membership)) = (runtime, Membership::new(program, source)) else {
         let kind = program.goals.get(goal.0).map_or(GoalKind::Leaf, |g| g.kind);
-        return (GoalRun::unstarted(name, kind), 0);
+        return (GoalRun::unstarted(name, kind), 0, None);
     };
-    let watchdog = Arc::new(Watchdog::start(&options));
+    let watchdog = match &purpose {
+        RunPurpose::Verification(case) => Arc::clone(&case.watchdog),
+        RunPurpose::ExampleBindings(_, Some(watchdog)) => Arc::clone(watchdog),
+        _ => Arc::new(Watchdog::start(&options)),
+    };
+    let unchecked = matches!(
+        purpose,
+        RunPurpose::Unchecked | RunPurpose::Rebuild(_) | RunPurpose::Verification(_)
+    )
+    .then_some(goal);
+    let (rebuild_budget, verification, example_bindings) = match purpose {
+        RunPurpose::Rebuild(budget) => (Some(budget), None, None),
+        RunPurpose::Verification(case) => (None, Some(case), None),
+        RunPurpose::ExampleBindings(state, _) => (None, None, Some((goal, state))),
+        _ => (None, None, None),
+    };
     let meter = RunMeter {
         effect_limits: options.effect_limits,
         watchdog: Some(Arc::clone(&watchdog)),
@@ -836,17 +911,12 @@ fn run_goal_with(
         registry: registry.clone(),
         origin: Instant::now(),
         watchdog,
-        rebuild_budget: match &purpose {
-            RunPurpose::Rebuild(budget) => Some(Arc::clone(budget)),
-            _ => None,
-        },
+        rebuild_budget,
         in_flight: AtomicUsize::new(0),
         peak: AtomicUsize::new(0),
-        unchecked: matches!(purpose, RunPurpose::Unchecked | RunPurpose::Rebuild(_)).then_some(goal),
-        example_bindings: match purpose {
-            RunPurpose::ExampleBindings(state) => Some((goal, state)),
-            RunPurpose::Checked | RunPurpose::Unchecked | RunPurpose::Rebuild(_) => None,
-        },
+        unchecked,
+        verification,
+        example_bindings,
         backend: options.backend.clone(),
         effects: Arc::clone(&options.effects),
         writes: options.writes.clone(),
@@ -867,36 +937,23 @@ fn run_goal_with(
         Vec::new(),
         Vec::new(),
     ));
-    let stopped = shared
-        .meter
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .stopped_by
-        .clone();
-    if let Some(key) = stopped {
+    let mut meter = shared.meter.lock().unwrap_or_else(|e| e.into_inner());
+    let span = program
+        .goals
+        .get(goal.0)
+        .map_or_else(Span::default, |target| target.span);
+    if let Some(diagnostic) = shared
+        .reports_verification_aborts()
+        .then(|| verification_abort(&run))
+        .flatten()
+    {
+        run.outcome = Err(Failed::new(&run.goal, vec![diagnostic]));
+    } else if let Some(key) = meter.stopped_by.clone() {
         run.calls.clear();
         run.checks.clear();
         run.bindings.clear();
         run.stopped_by = Some(StoppedBy(key));
-        let span = program
-            .goals
-            .get(goal.0)
-            .map_or_else(Span::default, |target| target.span);
-        let calls = grouped(MAX_GOAL_CALLS);
-        let fuel = if MAX_RUN_FUEL.is_multiple_of(1_000_000_000) {
-            format!("{} × 10⁹", MAX_RUN_FUEL / 1_000_000_000)
-        } else {
-            grouped(MAX_RUN_FUEL)
-        };
-        let output = if MAX_RUN_OUTPUT_BYTES.is_multiple_of(velme_builtins::limits::MIB) {
-            format!("{} MiB", MAX_RUN_OUTPUT_BYTES / velme_builtins::limits::MIB)
-        } else {
-            format!("{} bytes", grouped(MAX_RUN_OUTPUT_BYTES))
-        };
-        let diagnostic = Diagnostic::new(Code::RunLimitExceeded, span,
-            "This run went past a whole-run limit and was stopped.")
-            .with_help(format!("The limits are `max_goal_calls` = {calls} invocations, `max_run_fuel` = {fuel} steps, `max_run_output_bytes` = {output} of results, and the project's `read_max_ops`, `fetch_max_ops`, `write_max_files` and `write_max_bytes`, or a goal's `budget calls=`; the four run counters can be raised in `[effects.limits]` up to their ceilings, and a goal's `budget calls=` up to the system cap."));
-        run.outcome = Err(Failed::new(&run.goal, vec![diagnostic]));
+        run.outcome = Err(Failed::new(&run.goal, vec![run_limit_diagnostic(span)]));
     } else if let (Ok(_), Some(writes)) = (&run.outcome, &options.writes) {
         let span = program
             .goals
@@ -938,7 +995,51 @@ fn run_goal_with(
     let mut events = std::mem::take(&mut *shared.events.lock().unwrap_or_else(|e| e.into_inner()));
     events.sort_by(|a, b| crate::events::event_order(a, b));
     run.record_events = events;
-    (run, shared.peak.load(Ordering::SeqCst))
+    let meter = shared
+        .verification
+        .is_some()
+        .then(|| VerificationMeter(std::mem::take(&mut *meter), span));
+    (run, shared.peak.load(Ordering::SeqCst), meter)
+}
+
+fn run_limit_diagnostic(span: Span) -> Diagnostic {
+    let calls = grouped(MAX_GOAL_CALLS);
+    let fuel = if MAX_RUN_FUEL.is_multiple_of(1_000_000_000) {
+        format!("{} × 10⁹", MAX_RUN_FUEL / 1_000_000_000)
+    } else {
+        grouped(MAX_RUN_FUEL)
+    };
+    let output = if MAX_RUN_OUTPUT_BYTES.is_multiple_of(velme_builtins::limits::MIB) {
+        format!("{} MiB", MAX_RUN_OUTPUT_BYTES / velme_builtins::limits::MIB)
+    } else {
+        format!("{} bytes", grouped(MAX_RUN_OUTPUT_BYTES))
+    };
+    Diagnostic::new(Code::RunLimitExceeded, span, "This run went past a whole-run limit and was stopped.")
+        .with_help(format!("The limits are `max_goal_calls` = {calls} invocations, `max_run_fuel` = {fuel} steps, `max_run_output_bytes` = {output} of results, and the project's `read_max_ops`, `fetch_max_ops`, `write_max_files` and `write_max_bytes`, or a goal's `budget calls=`; the four run counters can be raised in `[effects.limits]` up to their ceilings, and a goal's `budget calls=` up to the system cap."))
+}
+
+/// Aborts in any binding from the same wave take precedence over the first failure or a whole-run limit.
+fn verification_abort(run: &GoalRun) -> Option<Diagnostic> {
+    if !run.staged.is_empty() || !run.saved.is_empty() {
+        return Some(Diagnostic::internal_error());
+    }
+    run.outcome
+        .as_ref()
+        .err()
+        .into_iter()
+        .flat_map(Failed::diagnostics)
+        .filter(is_verification_abort)
+        .chain(
+            run.calls
+                .iter()
+                .filter_map(|call| call.run.as_ref())
+                .filter_map(verification_abort),
+        )
+        .min_by_key(|diagnostic| diagnostic.code != Code::InternalError)
+}
+
+fn is_verification_abort(diagnostic: &Diagnostic) -> bool {
+    matches!(diagnostic.code, Code::InternalError | Code::Timeout)
 }
 
 /// The files `run` and the invocations under it staged, in staging order: invocations in invocation-path order (source
@@ -1065,7 +1166,8 @@ impl velme_builtins::effect::EffectHandler for Metered {
             return crate::events::failed(error);
         }
         // Only a fetch stops the watchdog's clock while it waits, bounded by `fetch_max_wait` (R-RUN-24, R-RUN-32).
-        let _waiting = matches!(operation, "fetch" | "fetch_text").then(|| shared.watchdog.waiting());
+        let _waiting = (shared.verification.is_none() && matches!(operation, "fetch" | "fetch_text"))
+            .then(|| shared.watchdog.waiting());
         let mut answer = shared.effects.perform_with_stop(path, ordinal, operation, args, &|| {
             shared
                 .meter
@@ -1075,6 +1177,9 @@ impl velme_builtins::effect::EffectHandler for Metered {
                 .is_some()
                 || shared.timed_out()
         });
+        if shared.verification.is_some() && (answer.proxied || answer.retries != 0) {
+            return crate::events::internal();
+        }
         // A `RunStopped` answer is not the operation's: the run stopped, so there is nothing to show or replay.
         let stopped = matches!(&answer.result, Err(failure) if matches!(failure.error, Error::RunStopped));
         // Stopped by the watchdog rather than a run counter: a timeout (VL0603), as the interpreter reports it.
@@ -1147,11 +1252,32 @@ fn grouped(n: u64) -> String {
 }
 
 impl Shared {
+    fn candidate(&self, goal: GoalId) -> Option<&ValidIr> {
+        self.verification
+            .as_ref()
+            .filter(|_| self.unchecked == Some(goal))?
+            .candidate
+            .as_deref()
+    }
+
+    fn ir(&self, goal: GoalId) -> Option<&ValidIr> {
+        self.candidate(goal)
+            .or_else(|| self.registry.get(goal).map(|locked| &locked.ir))
+    }
+
     fn example_bindings_for(&self, goal: GoalId) -> Option<&ExampleBindings> {
         self.example_bindings
             .as_ref()
             .filter(|(id, _)| *id == goal)
             .map(|(_, state)| state.as_ref())
+    }
+
+    fn reports_verification_aborts(&self) -> bool {
+        self.verification.is_some()
+            || self
+                .example_bindings
+                .as_ref()
+                .is_some_and(|(_, state)| state.report_aborts)
     }
 
     /// Whether the watchdog or rebuild allowance has stopped the run (R-RUN-24, R-CLI-35).
@@ -1176,6 +1302,12 @@ fn fail(shared: &Shared, mut run: GoalRun, started: Duration, failed: Failed) ->
         end: shared.origin.elapsed(),
     };
     run
+}
+
+/// A placeholder for the run meter's stop. `run_goal_with` reports the limit after collecting genuine failures.
+fn limited(goal: &str, span: Span) -> Failed {
+    let diagnostic = Failure::from(Error::RunStopped).diagnostic(goal, span);
+    Failed::new(goal, vec![diagnostic])
 }
 
 /// `run`, its goal declared at `span` and started at `started`, stopped by the watchdog before it finished.
@@ -1232,7 +1364,10 @@ fn invocation(
         // A start refused once the watchdog has fired is uncounted, and the call ends as the timeout `invoke` reports
         // before any work, VL0603 (D-207); one refused by a stop never runs.
         if !started && !shared.timed_out() {
-            return GoalRun::unstarted(&target.name, target.kind);
+            return GoalRun {
+                outcome: Err(limited(&target.name, target.span)),
+                ..GoalRun::unstarted(&target.name, target.kind)
+            };
         }
         #[cfg(test)]
         if shared.test_delay_mid > 0
@@ -1278,7 +1413,12 @@ async fn invoke(
             .map(|param| param.name.clone())
             .zip(inputs.iter().cloned())
             .collect(),
-        artifact: shared.registry.get(goal).map(|locked| locked.artifact),
+        artifact: shared
+            .candidate(goal)
+            .is_none()
+            .then(|| shared.registry.get(goal))
+            .flatten()
+            .map(|locked| locked.artifact),
         calls: target
             .bindings
             .iter()
@@ -1298,7 +1438,16 @@ async fn invoke(
         ..GoalRun::unstarted(name, target.kind)
     };
     let example_bindings = shared.example_bindings_for(goal);
-    if example_bindings.is_none() && shared.registry.get(goal).is_none() {
+    if example_bindings.is_none() && shared.ir(goal).is_none() {
+        if shared.example_bindings.is_some() && shared.reports_verification_aborts() {
+            // Source preflight uses a partial registry. An unavailable callee leaves its binding unbound.
+            let missing = Diagnostic::new(
+                Code::LockStale,
+                target.span,
+                "The callee has no current locked artifact.",
+            );
+            run.outcome = Err(Failed::new(name, vec![missing]));
+        }
         return run;
     }
     // One slot per name the calls make, which arguments, conditions and the body read: a conditional block's names
@@ -1383,8 +1532,9 @@ async fn invoke(
                 let at = run.gates.partition_point(|g| g.block < gate.block);
                 run.gates.insert(at, gate);
             }
-            if example_bindings.is_none()
-                && let Some(diagnostic) = opened.failed
+            if let Some(diagnostic) = opened.failed
+                && (example_bindings.is_none()
+                    || shared.reports_verification_aborts() && is_verification_abort(&diagnostic))
             {
                 // The parent's own failure; a call of the wave that failed before it is a note.
                 let mut failed = Failed::new(name, vec![diagnostic]);
@@ -1444,6 +1594,7 @@ async fn invoke(
                     Err(_) => lost = true,
                 }
             }
+            done.sort_by_key(|(i, index, _)| (*i, *index));
             // P4d2 review F1: a stopped wave must not assemble or open any later work.
             if shared
                 .meter
@@ -1452,10 +1603,24 @@ async fn invoke(
                 .stopped_by
                 .is_some()
             {
-                let failed = Failed::internal(name);
-                return fail(&shared, run, started, failed);
+                if let Some(state) = example_bindings {
+                    // Only use bindings resolved before this wave, whose calls raced for the remaining budget.
+                    state.save(values);
+                }
+                if shared.reports_verification_aborts() {
+                    let abort = if lost {
+                        Some(Diagnostic::internal_error())
+                    } else {
+                        done.iter()
+                            .filter_map(|(_, _, child)| verification_abort(child))
+                            .min_by_key(|diagnostic| diagnostic.code != Code::InternalError)
+                    };
+                    if let Some(diagnostic) = abort {
+                        return fail(&shared, run, started, Failed::new(name, vec![diagnostic]));
+                    }
+                }
+                return fail(&shared, run, started, limited(name, target.span));
             }
-            done.sort_by_key(|(i, index, _)| (*i, *index));
             for (i, index, child) in done {
                 let record = record(&records, i, index).and_then(|r| run.calls.get_mut(r));
                 // A plain call's output is its name's value; a `for` call's is its item's place in the list.
@@ -1544,6 +1709,9 @@ async fn invoke(
     }
     if let Some(state) = example_bindings {
         state.save(values);
+        if state.report_aborts {
+            run.outcome = Ok(Value::Nothing);
+        }
         return run;
     }
     let bindings: Vec<Value> = values.into_iter().flatten().collect();
@@ -1571,12 +1739,12 @@ async fn invoke(
             let now = shared.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             shared.peak.fetch_max(now, Ordering::SeqCst);
             let start = shared.origin.elapsed();
-            let result = match shared.registry.get(goal) {
-                Some(locked) => run_body(
+            let result = match shared.ir(goal) {
+                Some(ir) => run_body(
                     &shared.program,
                     goal,
                     &shared.source,
-                    locked,
+                    ir,
                     inputs,
                     bindings,
                     progress,
@@ -1671,7 +1839,7 @@ async fn open(
         let example = shared.example_bindings_for(goal);
         let ir = match example {
             Some(state) => &state.calls,
-            None => shared.registry.get(goal)?.ir.as_ref(),
+            None => shared.ir(goal)?.as_ref(),
         };
         let unavailable = |failure: &Failure| example.is_some() && failure.error == Error::UnboundLocal;
         let mut out = Opened {
@@ -1682,6 +1850,14 @@ async fn open(
             spent,
         };
         let budget = |spent: Spent| Budget::new(limits).after(spent).watched(Some(interrupt.clone()));
+        let record_failure = |diagnostic, out: &mut Opened| {
+            if example.is_some_and(|state| state.report_aborts) && is_verification_abort(&diagnostic) {
+                out.failed = Some(diagnostic);
+                return false;
+            }
+            out.failed.get_or_insert(diagnostic);
+            example.is_some()
+        };
         // A call's arguments; a `for` binding's list, then each item's arguments, one call per item (R-RUN-30).
         let args = |i: usize, out: &mut Opened| {
             let Some(binding) = target.bindings.get(i) else {
@@ -1706,9 +1882,7 @@ async fn open(
                 }
                 Ok(calls) => out.starts.extend(calls.into_iter().map(|args| (i, None, args))),
                 Err(failure) => {
-                    out.failed
-                        .get_or_insert_with(|| failure.diagnostic(&target.name, target.span));
-                    return example.is_some();
+                    return record_failure(failure.diagnostic(&target.name, target.span), out);
                 }
             }
             true
@@ -1755,10 +1929,8 @@ async fn open(
                     // A value error fails the parent with the condition's own diagnostic (R-CHK-16).
                     Err(failure) => {
                         run.conds.push((text, None));
-                        out.failed
-                            .get_or_insert_with(|| failure.diagnostic(&target.name, cond.span));
                         out.gates.push(run);
-                        if example.is_none() {
+                        if !record_failure(failure.diagnostic(&target.name, cond.span), &mut out) {
                             break 'unit;
                         }
                         continue 'unit;
@@ -1846,6 +2018,7 @@ fn record(records: &[(usize, usize)], i: usize, index: Option<usize>) -> Option<
 mod run_limit_tests {
     #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
     use super::*;
+
     use crate::{Lock, Store, Wasm};
     use serde_json::{Value as Json, json};
     use std::fs;
@@ -1874,6 +2047,7 @@ mod run_limit_tests {
             origin: Instant::now(),
             watchdog: Arc::new(Watchdog::start(&options)),
             rebuild_budget: None,
+            verification: None,
             in_flight: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             unchecked: None,
@@ -1882,6 +2056,7 @@ mod run_limit_tests {
                 Arc::new(ExampleBindings {
                     calls,
                     values: Mutex::default(),
+                    report_aborts: false,
                 }),
             )),
             backend: options.backend,
@@ -1896,6 +2071,25 @@ mod run_limit_tests {
             test_delay_mid: 0,
         });
         (shared, id)
+    }
+
+    #[test]
+    fn verification_abort_keeps_an_internal_failure_observed_after_a_timeout() {
+        let mut root = GoalRun::unstarted("Root", GoalKind::Composite);
+        let timeout = Failure::from(Error::Interrupted).diagnostic("Root", Span::default());
+        root.outcome = Err(Failed::new("Root", vec![timeout]));
+        assert_eq!(verification_abort(&root).map(|d| d.code), Some(Code::Timeout));
+
+        let child = GoalRun::unstarted("Child", GoalKind::Leaf);
+        root.calls.push(CallRun {
+            binding: "x".to_owned(),
+            callee: child.goal.clone(),
+            wave: 1,
+            index: None,
+            args: Vec::new(),
+            run: Some(child),
+        });
+        assert_eq!(verification_abort(&root).map(|d| d.code), Some(Code::InternalError));
     }
 
     #[test]

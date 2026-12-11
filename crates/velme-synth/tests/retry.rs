@@ -5,12 +5,13 @@
 use std::future::Future;
 
 use serde_json::{Value, json};
-use velme_diagnostics::Code;
+use velme_builtins::execution::Interrupt;
+use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::{Fingerprint, contract_key};
 use velme_synth::{
     AttemptDiagnostic, AttemptFeedback, MalformedReason, Outcome, ProviderError, ReplyFormat, RetryHistory, Scripted,
-    Session, Sleeper, Step, SynthLimits, SynthOptions, SynthProvider, SynthReply, SynthRequest, Task, render_with,
-    synthesize, unavailable, with_transport_retries,
+    Session, Sleeper, Step, SynthLimits, SynthOptions, SynthProvider, SynthReply, SynthRequest, Task, Verdict,
+    goal_inputs, render_with, synthesize, unavailable, verify_from, with_transport_retries,
 };
 use velme_test_support::{LeafRunner, RecordingSleeper, goal_id, program};
 
@@ -781,6 +782,49 @@ fn r_synth_14_a_watchdog_stop_is_not_a_verdict() {
     assert_eq!(d.code, Code::Timeout);
     assert_eq!(run.session.calls(), 1);
     assert_eq!(run.provider.remaining(), 1);
+}
+
+#[test]
+fn expired_case_interrupt_takes_precedence_over_a_run_limit() {
+    let program = program(SOURCE);
+    let goal = goal_id(&program, "Double");
+    let key = contract_key(&program, goal).expect("contract key");
+    let suite = goal_inputs(&program, goal, SOURCE, key).expect("suite");
+    let verdict = verify_from::<()>(
+        &program,
+        goal,
+        SOURCE,
+        &suite,
+        0,
+        |case, _, _| {
+            assert_eq!(case, 0);
+            let stop = Diagnostic::new(Code::RunLimitExceeded, Default::default(), "run call limit exceeded");
+            (Err(vec![stop]), Some(Interrupt::new(|| true)))
+        },
+        None,
+    );
+    let Verdict::Watchdog(diagnostic) = verdict else {
+        panic!("an expired case must abort verification: {verdict:?}");
+    };
+    assert_eq!(diagnostic.code, Code::Timeout);
+}
+
+#[test]
+fn an_observed_internal_failure_takes_precedence_over_an_expired_case_interrupt() {
+    let program = program(SOURCE);
+    let goal = goal_id(&program, "Double");
+    let key = contract_key(&program, goal).expect("contract key");
+    let suite = goal_inputs(&program, goal, SOURCE, key).expect("suite");
+    let verdict = verify_from::<()>(
+        &program,
+        goal,
+        SOURCE,
+        &suite,
+        0,
+        |_, _, _| (Err(vec![Diagnostic::internal_error()]), Some(Interrupt::new(|| true))),
+        None,
+    );
+    assert!(matches!(verdict, Verdict::Internal(diagnostic) if diagnostic.code == Code::InternalError));
 }
 
 /// A provider that is unreachable: one call whose transport tries wait 1 s then 2 s on the injected clock, `VL0404`; the

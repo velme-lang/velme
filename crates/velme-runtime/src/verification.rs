@@ -1,6 +1,8 @@
 //! Per-case verification effect sources. No filesystem, network, clock or random source is opened here.
 
-use crate::sched::Options;
+use crate::clock::Watchdog;
+use crate::sched::{Options, run_example_bindings};
+use crate::{Backend, EntryError, Lock, Registry, Store, load};
 use serde_json::json;
 use std::sync::Arc;
 use velme_builtins::effect::{
@@ -8,9 +10,10 @@ use velme_builtins::effect::{
 };
 use velme_builtins::execution::{Error, Failure};
 use velme_builtins::{EFFECT_OPERATIONS, Number, Shape, Value};
-use velme_diagnostics::Diagnostic;
-use velme_ir::{decode_value, display_value, encode_value};
-use velme_sema::hir::{Program, Type, TypeId};
+use velme_check::{GoalChecks, calls};
+use velme_diagnostics::{Code, Diagnostic};
+use velme_ir::{decode_value, display_value, encode_value, validate_calls};
+use velme_sema::hir::{GoalId, GoalKind, Program, Type, TypeId};
 use velme_synth::{Stream, VerificationEffects, draw_value, verification_seed as seed};
 
 /// The example's answers are shared by the entire invocation tree, including `now_ms` and `fresh_seed`.
@@ -240,6 +243,129 @@ pub(crate) fn options(program: &Arc<Program>, original: &Options, source: &Verif
     options.effect_limits = crate::effects::EffectLimits::ceilings();
     options.writes = None;
     options
+}
+
+/// Checks source examples for contradictions (R-CHK-17), using any current locked children. An unavailable lock
+/// or callee leaves its bindings unbound. Callers report lock problems after the source checks pass.
+pub(crate) fn example_contradictions(
+    program: &Arc<Program>,
+    source: &str,
+    file: &str,
+    lock: Option<&Lock>,
+    store: &Store,
+    run: &Options,
+    command: Option<&Arc<Watchdog>>,
+) -> Vec<Diagnostic> {
+    let mut registry = None;
+    let mut diagnostics = Vec::new();
+    for (index, target) in program
+        .goals
+        .iter()
+        .enumerate()
+        .filter(|(_, goal)| !goal.examples.is_empty())
+    {
+        if command.is_some_and(|watchdog| watchdog.timed_out()) {
+            break;
+        }
+        let id = GoalId(index);
+        let checks = match GoalChecks::new(program, id, source) {
+            Ok(checks) => checks.watched(command.map(Watchdog::interrupt)),
+            Err(diagnostic) if command.is_some() && diagnostic.code == Code::InternalError => return vec![diagnostic],
+            Err(diagnostic) => {
+                diagnostics.push(diagnostic);
+                continue;
+            }
+        };
+        let mut wiring = None;
+        let mut abort = None;
+        let found = checks.example_contradictions(|example| {
+            if target.kind == GoalKind::Leaf || abort.is_some() || command.is_some_and(|watchdog| watchdog.timed_out())
+            {
+                return Vec::new();
+            }
+            let ir =
+                wiring.get_or_insert_with(|| calls(program, id).and_then(|calls| validate_calls(program, id, calls)));
+            let ir = match ir {
+                Ok(ir) => ir,
+                Err(diagnostic) => {
+                    if command.is_some() && diagnostic.code == Code::InternalError {
+                        abort = Some(diagnostic.clone());
+                    }
+                    return Vec::new();
+                }
+            };
+            let registry = registry.get_or_insert_with(|| {
+                program
+                    .goals
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, _)| {
+                        let id = GoalId(index);
+                        match load(program, id, file, lock?, store) {
+                            Ok(locked) => Some(Ok((id, locked))),
+                            Err(EntryError::Internal) if command.is_some() => Some(Err(Diagnostic::internal_error())),
+                            Err(_) => None,
+                        }
+                    })
+                    .collect::<Result<_, _>>()
+                    .map(Registry::of)
+            });
+            let registry = match registry {
+                Ok(registry) => registry,
+                Err(diagnostic) => {
+                    abort = Some(diagnostic.clone());
+                    return Vec::new();
+                }
+            };
+            let effects = VerificationEffects::Given(example.stubs.clone());
+            let mut options = options(program, run, &effects);
+            options.backend = Backend::Interp;
+            let watchdog = command.map(|command| Watchdog::within(&options, command));
+            let values = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        run_example_bindings(
+                            program,
+                            id,
+                            source,
+                            registry,
+                            example.args.clone(),
+                            options,
+                            ir.clone(),
+                            watchdog.clone(),
+                        )
+                    })
+                    .join()
+                    .unwrap_or_else(|_| Err(Diagnostic::internal_error()))
+            });
+            let values = match values {
+                Ok(values) => values,
+                Err(diagnostic) => {
+                    if command.is_some() {
+                        abort = Some(diagnostic);
+                    }
+                    Vec::new()
+                }
+            };
+            if abort.is_none() && watchdog.is_some_and(|watchdog| watchdog.timed_out()) {
+                abort = Some(Failure::from(Error::Interrupted).diagnostic(&target.name, target.span));
+            }
+            values
+        });
+        if command.is_some()
+            && let Some(diagnostic) = found.iter().find(|d| d.code == Code::InternalError)
+        {
+            return vec![diagnostic.clone()];
+        }
+        if let Some(diagnostic) = abort {
+            return vec![diagnostic];
+        }
+        diagnostics.extend(found);
+        if let Some(Err(diagnostic)) = wiring {
+            diagnostics.push(diagnostic);
+        }
+    }
+    diagnostics
 }
 
 #[cfg(test)]

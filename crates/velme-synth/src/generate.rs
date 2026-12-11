@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value as Json};
-use velme_builtins::execution::{Error, Failure, Limits};
+use velme_builtins::execution::{Error, Failure, Interrupt, Limits};
 use velme_builtins::{Number, Value};
 use velme_check::{Membership, Refused};
 use velme_diagnostics::{Code, Diagnostic};
@@ -14,7 +14,7 @@ use velme_sema::hir::{DomainId, DomainRule, DomainType, GoalId, Program, Type};
 
 use crate::domain::{Interval, Lengths};
 
-/// The most inputs a goal is checked on, examples included (R-SYNTH-18).
+/// The combined suite size when there are enough inputs and no more than this many examples (R-SYNTH-18).
 const MAX_INPUTS: usize = 64;
 /// The most generated inputs the boundary stage may fill, then the pairwise stage (R-SYNTH-18).
 const BOUNDARY_CAP: usize = 16;
@@ -78,14 +78,19 @@ pub fn test_inputs_within(
     examples: &[Vec<Value>],
     fuel: u64,
 ) -> Result<TestInputs, Diagnostic> {
+    test_inputs_watched(program, goal, source, contract_key, examples, fuel, None)
+}
+
+pub(crate) fn test_inputs_watched(
+    program: &Program,
+    goal: GoalId,
+    source: &str,
+    contract_key: Fingerprint,
+    examples: &[Vec<Value>],
+    fuel: u64,
+    interrupt: Option<Interrupt>,
+) -> Result<TestInputs, Diagnostic> {
     let target = program.goals.get(goal.0).ok_or_else(Diagnostic::internal_error)?;
-    // Only a program with domains has predicates to evaluate (R-SYNTH-63).
-    let membership = if program.domains.is_empty() {
-        None
-    } else {
-        Some(Membership::new(program, source)?)
-    };
-    let mut generator = Generator::new(program, membership.as_ref(), Scope::Goal, fuel);
     let names: Vec<&str> = target.params.iter().map(|p| p.name.as_str()).collect();
     let types: Vec<&Type> = target.params.iter().map(|p| &p.ty).collect();
     let mut set = Accepted {
@@ -113,7 +118,25 @@ pub fn test_inputs_within(
     }
     let e = set.inputs.len();
     let slots = MAX_INPUTS.saturating_sub(e);
+    if slots == 0 {
+        return Ok(TestInputs {
+            inputs: set.inputs,
+            examples: e,
+            boundary: 0,
+            pairwise: 0,
+            random: 0,
+            retries: 0,
+        });
+    }
     let generated = |set: &Accepted<'_>| set.inputs.len() - e;
+    // Only a program with domains has predicates to evaluate (R-SYNTH-63).
+    let membership = if program.domains.is_empty() {
+        None
+    } else {
+        Some(Membership::new(program, source)?)
+    };
+    let mut generator = Generator::new(program, membership.as_ref(), Scope::Goal, fuel);
+    generator.interrupt = interrupt;
 
     // Stage 2: the diagonal of the parameters' boundary sets; none if one of them is empty (R-SYNTH-64).
     let boundary_sets = types
@@ -154,6 +177,9 @@ pub fn test_inputs_within(
     let frame = 1 + names.iter().map(|n| n.len() + 4).sum::<usize>().max(1);
     let mut attempt = 0;
     while generated(&set) < slots && attempt < MAX_RANDOM_ATTEMPTS {
+        if generator.interrupt.as_ref().is_some_and(Interrupt::stopped) {
+            return Err(Failure::from(Error::Interrupted).diagnostic(&target.name, target.span));
+        }
         let mut stream = Stream::new(output(seed, attempt + 1));
         attempt += 1;
         let mut room = MAX_INPUT_BYTES.saturating_sub(frame);
@@ -306,6 +332,7 @@ pub(crate) struct Generator<'a> {
     pub(crate) retries: u64,
     /// One predicate evaluation's fuel: the system's, but for tests.
     fuel: u64,
+    interrupt: Option<Interrupt>,
     /// Which total the evaluations share, and what they have spent of it (R-SYNTH-67).
     scope: Scope,
     spent: u64,
@@ -321,6 +348,7 @@ impl<'a> Generator<'a> {
             sets: HashMap::new(),
             retries: 0,
             fuel: fuel.min(Limits::SYSTEM.fuel),
+            interrupt: None,
             scope,
             spent: 0,
             oversized: false,
@@ -476,7 +504,7 @@ impl<'a> Generator<'a> {
             return Err(self.exhausted(domain, limit));
         }
         let fuel = left.min(self.fuel);
-        let (result, spent) = membership.member_within(id, &value, fuel);
+        let (result, spent) = membership.member_within_watched(id, &value, fuel, self.interrupt.clone());
         self.spent = self.spent.saturating_add(spent);
         match result {
             Ok(()) => Ok(true),

@@ -167,6 +167,9 @@ order, calling `velme-synth` only for goals that need synthesis (D-54). `velme-s
 that `velme-runtime` implements and passes into synthesis, so verification (`compiler/22` R-SYNTH-14) can run a
 composite goal's real, already-accepted children without `velme-synth` depending on the artifact store. The runner
 takes the whole candidate goal and runs it through `velme-runtime`'s scheduler, never one callback per child (D-98).
+Locked mutation verification binds each validated candidate as an ephemeral root in that same scheduler. The
+children still come from the locked artifact registry. The candidate has no artifact or cache identity and is never
+written to the store or lock (R-SYNTH-86, D-257).
 
 ## 7. Acceptance criteria
 
@@ -182,3 +185,4 @@ takes the whole candidate goal and runs it through `velme-runtime`'s scheduler, 
 | AC-CMP-08 | `velme-synth`'s public API takes no `&dyn ArtifactStore`; a `cargo xtask deps` check confirms no new dependency edge outside §2 (D-54). |
 | AC-CMP-09 | Crate-boundary checks keep draws/probe in `velme-synth`, predicate evaluation and membership implementation in `velme-check`, and membership-walk invocation in `velme-runtime`; no backend → check or check → synth edge/import is introduced. `velme check` probes without constructing a provider (R-CMP-01, D-164). Tested by D4 (runtime), D5 (probe). |
 | AC-CMP-10 | `velme-interp` and `velme-wasm` reach effects only through the `EffectHandler` trait of `velme-builtins`; `cargo xtask deps` finds no edge from either to `velme-runtime` or `velme-check` (INV-9, D-184). |
+| AC-CMP-11 | Locked mutation replay executes a replacement root through the scheduler with the original locked children and no artifact or cache identity for the replacement. The replay writes no project, store, lock or cache files (R-CMP-20, R-SYNTH-86). |

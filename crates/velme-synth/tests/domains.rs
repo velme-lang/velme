@@ -541,6 +541,54 @@ fn ac_synth_65_a_value_error_rejects_the_candidate() {
 
 /// A predicate that runs past the system budget.
 const BUSY: &str = "type Busy = Number where every i in range(10000) has every j in range(10000) has i + j >= value";
+const BUSY_EXCEPT_SEVEN: &str =
+    "type Busy = Number where value == 7 or (every i in range(10000) has every j in range(10000) has i + j >= value)";
+
+#[test]
+fn zero_generated_slots_keep_all_examples_without_evaluating_boundary_predicates() {
+    let src = source(BUSY_EXCEPT_SEVEN, "n: Busy");
+    let program = program(&src);
+    let goal = goal_id(&program, "G");
+    let key = KEY.parse().expect("a fingerprint");
+    let args = vec![Value::Number(7_i64.into())];
+    for count in [64, 65] {
+        let examples = vec![args.clone(); count];
+        let suite = test_inputs_within(&program, goal, &src, key, &examples, 1_000).expect("examples only");
+        assert_eq!(
+            suite,
+            TestInputs {
+                inputs: vec![
+                    TestInput {
+                        json: r#"{"n":7}"#.into(),
+                        args: args.clone(),
+                    };
+                    count
+                ],
+                examples: count,
+                boundary: 0,
+                pairwise: 0,
+                random: 0,
+                retries: 0,
+            }
+        );
+    }
+}
+
+#[test]
+fn one_generated_slot_still_reports_boundary_predicate_fuel_exhaustion() {
+    let src = source(BUSY_EXCEPT_SEVEN, "n: Busy");
+    let program = program(&src);
+    let goal = goal_id(&program, "G");
+    let key = KEY.parse().expect("a fingerprint");
+    let examples = vec![vec![Value::Number(7_i64.into())]; 63];
+    // The example value is cheap. Filtering the residual predicate for a boundary value still spends fuel.
+    let failure = test_inputs_within(&program, goal, &src, key, &examples, 1_000).expect_err("boundary fuel");
+    assert_eq!(failure.code, Code::BudgetExceeded);
+    assert_eq!(
+        failure.message,
+        "Checking whether a value is a `Busy` took too many steps."
+    );
+}
 
 /// AC-SYNTH-65, AC-SYNTH-67, F2 and F7 of D5: a predicate out of budget keeps its code, in generation, before any
 /// verification (no verdict on the candidate), and in the probe, which doesn't report it as scarcity; each worded for

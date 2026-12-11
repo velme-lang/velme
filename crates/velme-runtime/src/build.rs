@@ -15,7 +15,7 @@ use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_interp::Budget;
 use velme_ir::{
     Fingerprint, Origin, Request, Synthesis, ValidIr, contract_key, signature, synthesis_key, to_canonical_string,
-    validate, validate_calls,
+    validate,
 };
 use velme_sema::hir::{GoalId, GoalKind, Program};
 use velme_synth::{
@@ -31,7 +31,7 @@ use crate::leaf::limits;
 use crate::lock::{Entry, Lock};
 use crate::locked::{LockedGoal, load, load_for_rebuild};
 use crate::registry::Registry;
-use crate::sched::{Options, generated_outside, run_example_bindings, run_goal_unchecked, run_rebuild_answer};
+use crate::sched::{GoalRun, Options, generated_outside, run_goal_unchecked, run_rebuild_answer};
 use crate::store::{Store, StoreError};
 use crate::synth_log;
 
@@ -250,7 +250,15 @@ impl<'a> Build<'a> {
     }
 
     async fn run(mut self, first_contact: &mut dyn FnMut()) -> BuildReport {
-        let diagnostics = self.example_contradictions();
+        let diagnostics = crate::verification::example_contradictions(
+            &self.verification_program,
+            self.input.source,
+            self.input.file,
+            Some(&self.lock),
+            &self.store,
+            &self.verification,
+            None,
+        );
         if !diagnostics.is_empty() {
             return BuildReport {
                 goals: Vec::new(),
@@ -425,75 +433,6 @@ impl<'a> Build<'a> {
             answers.unavailable_tail.start = index + 1;
         }
         answers
-    }
-
-    fn example_contradictions(&self) -> Vec<Diagnostic> {
-        let input = self.input;
-        let mut registry = None;
-        let mut diagnostics = Vec::new();
-        for (index, target) in input
-            .program
-            .goals
-            .iter()
-            .enumerate()
-            .filter(|(_, goal)| !goal.examples.is_empty())
-        {
-            let id = GoalId(index);
-            match GoalChecks::new(input.program, id, input.source) {
-                Ok(checks) => {
-                    let mut wiring = None;
-                    diagnostics.extend(checks.example_contradictions(|example| {
-                        if target.kind == GoalKind::Leaf {
-                            return Vec::new();
-                        }
-                        let ir = wiring.get_or_insert_with(|| {
-                            calls(input.program, id).and_then(|calls| validate_calls(input.program, id, calls))
-                        });
-                        let Ok(ir) = ir else { return Vec::new() };
-                        let registry = registry.get_or_insert_with(|| {
-                            Registry::of(
-                                input
-                                    .program
-                                    .goals
-                                    .iter()
-                                    .enumerate()
-                                    .filter_map(|(index, _)| {
-                                        let id = GoalId(index);
-                                        load(input.program, id, input.file, &self.lock, &self.store)
-                                            .ok()
-                                            .map(|locked| (id, locked))
-                                    })
-                                    .collect(),
-                            )
-                        });
-                        let effects = VerificationEffects::Given(example.stubs.clone());
-                        let options =
-                            crate::verification::options(&self.verification_program, &self.verification, &effects);
-                        std::thread::scope(|scope| {
-                            scope
-                                .spawn(|| {
-                                    run_example_bindings(
-                                        input.program,
-                                        id,
-                                        input.source,
-                                        registry,
-                                        example.args.clone(),
-                                        options,
-                                        ir.clone(),
-                                    )
-                                })
-                                .join()
-                                .unwrap_or_default()
-                        })
-                    }));
-                    if let Some(Err(diagnostic)) = wiring {
-                        diagnostics.push(diagnostic);
-                    }
-                }
-                Err(diagnostic) => diagnostics.push(diagnostic),
-            }
-        }
-        diagnostics
     }
 
     async fn goal(&mut self, id: GoalId, first_contact: &mut dyn FnMut()) -> GoalOutcome {
@@ -1230,14 +1169,23 @@ pub(crate) fn invoke_registry(
     options: &Options,
     inputs: Vec<Value>,
 ) -> Result<Invocation, Vec<Diagnostic>> {
+    verification_invocation(program, goal, || {
+        Ok((
+            run_goal_unchecked(program, goal, source, registry, inputs, options.clone()),
+            (),
+        ))
+    })
+    .map(|(invocation, ())| invocation)
+}
+
+pub(crate) fn verification_invocation<T: Send>(
+    program: &Program,
+    goal: GoalId,
+    run: impl FnOnce() -> Result<(GoalRun, T), Vec<Diagnostic>> + Send,
+) -> Result<(Invocation, T), Vec<Diagnostic>> {
     let internal = || vec![Diagnostic::internal_error()];
     // The scheduler runs a runtime of its own, which can't start inside the build's.
-    let run = std::thread::scope(|scope| {
-        scope
-            .spawn(|| run_goal_unchecked(program, goal, source, registry, inputs, options.clone()))
-            .join()
-    })
-    .map_err(|_| internal())?;
+    let (run, extra) = std::thread::scope(|scope| scope.spawn(run).join()).map_err(|_| internal())??;
     let result = run.result()?;
     // One value per name, in the order the checks' scope has them (`Goal::names`): a block's name is its taken arm's
     // line, or `nothing` when no arm ran (R-GOAL-28, R-RUN-29); a `for` binding's, the list (R-RUN-30).
@@ -1245,13 +1193,16 @@ pub(crate) fn invoke_registry(
     if run.bindings.len() != target.names().count() {
         return Err(internal());
     }
-    Ok(Invocation {
-        inputs: run.inputs.iter().map(|(_, v)| v.clone()).collect(),
-        bindings: run.bindings.clone(),
-        result,
-        fuel: run.fuel,
-        memory: run.memory,
-    })
+    Ok((
+        Invocation {
+            inputs: run.inputs.iter().map(|(_, v)| v.clone()).collect(),
+            bindings: run.bindings.clone(),
+            result,
+            fuel: run.fuel,
+            memory: run.memory,
+        },
+        extra,
+    ))
 }
 
 #[cfg(test)]

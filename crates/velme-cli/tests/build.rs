@@ -331,8 +331,7 @@ fn p6x_gate_r1_bindings_that_use_the_failed_gate_still_skip() {
     assert_eq!(document["summary"]["calls"], 1, "{document}");
 }
 
-#[test]
-fn p6x_gate_r2_composite_example_check_runs_out_of_fuel_before_synthesis() {
+fn composite_example_check_fuel_fixture() -> (PathBuf, String, String) {
     let dir = project("p6x-gate-r2-composite");
     let cost = ["sum(range(10000))"; 6].join(" + ");
     let check = format!("{cost} > 0 and result == unknown");
@@ -340,6 +339,12 @@ fn p6x_gate_r2_composite_example_check_runs_out_of_fuel_before_synthesis() {
         "language: velme/0.3\n\ngoal Leaf(n: Number) -> Number:\n    plan: \"Return n.\"\n\ngoal Parent(n: Number) -> Number:\n    budget cpu=1ms\n    call:\n        unknown = Leaf(n)\n    plan: \"Return unknown.\"\n    check:\n        - {check}\n        - result == 0\n    examples:\n        - Parent(1) == 1\n"
     );
     fs::write(dir.join("game.velme"), &source).expect("source");
+    (dir, source, check)
+}
+
+#[test]
+fn p6x_gate_r2_composite_example_check_runs_out_of_fuel_before_synthesis() {
+    let (dir, source, check) = composite_example_check_fuel_fixture();
     let args = &["build", "game.velme", "--provider", "scripted", "--json"];
     let document = contract_document(&velme(&dir, args, Some(&script(&dir, &[]))), 3);
     assert_eq!(document["summary"]["calls"], 0, "{document}");
@@ -350,6 +355,21 @@ fn p6x_gate_r2_composite_example_check_runs_out_of_fuel_before_synthesis() {
     let start = exhausted["span"]["start"].as_u64().expect("start") as usize;
     let end = exhausted["span"]["end"].as_u64().expect("end") as usize;
     assert_eq!(&source[start..end], check, "{exhausted}");
+}
+
+#[test]
+fn test_selected_goal_reports_its_missing_lock_before_unselected_source_checks() {
+    let (dir, _, _) = composite_example_check_fuel_fixture();
+    let args = ["test", "game.velme", "--goal", "Leaf", "--json", "--locked"];
+    for args in [&args[..], &args[..args.len() - 1]] {
+        let document = contract_document(&velme(&dir, args, None), 4);
+        let results = document["results"].as_array().expect("results");
+        assert_eq!(results.len(), 1, "{document}");
+        assert_eq!(results[0]["goal"], "Leaf", "{document}");
+        let diagnostics = results[0]["diagnostics"].as_array().expect("diagnostics");
+        assert_eq!(diagnostics.len(), 1, "{document}");
+        assert_eq!(diagnostics[0]["code"], Code::LockStale.as_str(), "{document}");
+    }
 }
 
 #[test]
