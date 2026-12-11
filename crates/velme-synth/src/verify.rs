@@ -132,12 +132,12 @@ pub trait ChildRunner: Send + Sync {
     fn admit(&self, inputs: &[TestInput]) -> Result<(), Diagnostic>;
 }
 
-/// The root checks share the case's watchdog and charge fuel to its whole-run budget.
+/// The root checks share the case's watchdog and close its whole-run meter.
 pub struct CheckMeter {
     /// The interrupt used by the case's body.
     pub interrupt: Interrupt,
-    /// Receives only the fuel spent after the body and output walk.
-    pub charge: Box<dyn FnOnce(u64) -> Result<(), Diagnostic> + Send>,
+    /// Receives the check fuel and whether the root checks passed, so only a passing result counts as retained.
+    pub charge: Box<dyn FnOnce(u64, bool) -> Result<(), Diagnostic> + Send>,
 }
 
 /// What a candidate that passed verification was checked on (`runtime/32` §3 `verification`).
@@ -239,7 +239,7 @@ pub fn verify(
                 .map(|meter| meter.interrupt.clone());
             (invocation, interrupt)
         },
-        |meter, fuel| (meter.charge)(fuel),
+        |meter, fuel, checks_passed| (meter.charge)(fuel, checks_passed),
         false,
     )
 }
@@ -274,7 +274,7 @@ pub fn verify_from<M>(
                 invocation.map(|(invocation, meter)| (invocation, charge_checks.map(|charge| (meter, charge))));
             (invocation, interrupt)
         },
-        |(meter, charge), fuel| charge(meter, fuel),
+        |(meter, charge), fuel, _| charge(meter, fuel),
         true,
     )
 }
@@ -291,7 +291,7 @@ fn verify_cases<M>(
         Vec<Value>,
         &VerificationEffects,
     ) -> (Result<(Invocation, Option<M>), Vec<Diagnostic>>, Option<Interrupt>),
-    charge_checks: impl Fn(M, u64) -> Result<(), Diagnostic>,
+    charge_checks: impl Fn(M, u64, bool) -> Result<(), Diagnostic>,
     mutation_replay: bool,
 ) -> Verdict {
     let Ok(mut checks) = GoalChecks::new(program, goal, source) else {
@@ -376,11 +376,14 @@ fn verify_cases<M>(
         }
         checks.watch(interrupt.clone());
         let (checked, spent) = checks.run_measured(&invocation);
-        let meter_failure =
-            match meter.and_then(|meter| charge_checks(meter, spent.fuel.saturating_sub(invocation.fuel)).err()) {
-                Some(d) if !mutation_replay && d.code == Code::RunLimitExceeded => return Verdict::RunLimit(d),
-                failure => failure,
-            };
+        let checks_passed = checked
+            .as_ref()
+            .is_ok_and(|checked| checked.items.iter().all(|item| item.failure.is_none()));
+        let fuel = spent.fuel.saturating_sub(invocation.fuel);
+        let meter_failure = match meter.and_then(|meter| charge_checks(meter, fuel, checks_passed).err()) {
+            Some(d) if !mutation_replay && d.code == Code::RunLimitExceeded => return Verdict::RunLimit(d),
+            failure => failure,
+        };
         if let Err(stop) = &checked
             && matches!(stop.diagnostic.code, Code::Timeout | Code::InternalError)
         {
@@ -548,7 +551,7 @@ mod tests {
                 let interrupt = Interrupt::new(|| false).with_fuel_meter(|| u64::MAX, |_| false);
                 (Ok((invocation, Some(()))), Some(interrupt))
             },
-            |(), _| Ok(()),
+            |(), _, _| Ok(()),
             false,
         );
         assert!(matches!(verdict, Verdict::Watchdog(d) if d.code == Code::Timeout));
@@ -571,7 +574,7 @@ mod tests {
                 let limit = Diagnostic::new(Code::RunLimitExceeded, Default::default(), "run limit");
                 (Err(vec![limit]), Some(Interrupt::new(|| true)))
             },
-            |(), _| panic!("a stopped body has no root check fuel"),
+            |(), _, _| panic!("a stopped body has no root check fuel"),
             false,
         );
         assert!(matches!(stopped, Verdict::RunLimit(d) if d.code == Code::RunLimitExceeded));
@@ -592,7 +595,7 @@ mod tests {
                     };
                     (Ok((invocation, Some(()))), None)
                 },
-                |(), fuel| {
+                |(), fuel, _| {
                     assert!(fuel > 0);
                     if crosses {
                         Err(Diagnostic::new(Code::RunLimitExceeded, Default::default(), "run limit"))

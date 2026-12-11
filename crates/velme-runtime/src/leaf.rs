@@ -208,8 +208,12 @@ pub fn test_goal(
             }
         };
         checks.watch(meter.interrupt());
-        let (found, fuel) = example_failures(&checks, example, &invocation);
-        failures.extend(meter.finish_checks(fuel).map_or_else(|limit| vec![limit], |()| found));
+        let (found, fuel, checks_passed) = example_failures(&checks, example, &invocation);
+        failures.extend(
+            meter
+                .finish_root_checks(fuel, checks_passed)
+                .map_or_else(|limit| vec![limit], |()| found),
+        );
     }
     if !failures.is_empty() {
         return Err(failures);
@@ -224,14 +228,16 @@ pub(crate) fn example_failures(
     checks: &GoalChecks<'_>,
     example: &velme_check::ExampleCase,
     invocation: &Invocation,
-) -> (Vec<Diagnostic>, u64) {
+) -> (Vec<Diagnostic>, u64, bool) {
     let mut failures: Vec<_> = checks.judge_example(example, invocation).into_iter().collect();
     let (checked, spent) = checks.run_measured(invocation);
-    match checked {
-        Ok(checked) => failures.extend(checked.failures()),
-        Err(stop) => failures.push(stop.diagnostic),
-    }
-    (failures, spent.fuel.saturating_sub(invocation.fuel))
+    let own = match checked {
+        Ok(checked) => checked.failures(),
+        Err(stop) => vec![stop.diagnostic],
+    };
+    let checks_passed = own.is_empty();
+    failures.extend(own);
+    (failures, spent.fuel.saturating_sub(invocation.fuel), checks_passed)
 }
 
 pub(crate) fn test_verdict(target: &Goal, verdict: Verdict) -> Result<Tested, Vec<Diagnostic>> {

@@ -6,7 +6,8 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
-- Root checks now count toward `max_run_fuel` on every path. Runs near the fuel cap may now stop with VL0611 (D-260).
+- Build verification and `velme test` now count root-check fuel toward `max_run_fuel`, matching `velme run`.
+  Verification that crosses the cap stops with `VL0611` (D-260).
 
 ## [0.4.0-alpha.1] - 2026-12-11
 

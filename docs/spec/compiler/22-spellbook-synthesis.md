@@ -1128,6 +1128,10 @@ A candidate becomes an artifact only after every step passes, in order:
 | 8d | every `examples:` item matches (D-7) | `VL0502` |
 | 9 | all `check`s hold for every example and generated input | `VL0501` |
 
+Ordinary verification applies the per-invocation output-size limit (`VL0606`) before evaluating the root's checks.
+A whole-run cap crossed before the watchdog fires takes precedence over an example mismatch or check failure.
+With no cap latched, an observed watchdog abort takes precedence over those failures.
+
 **R-SYNTH-14** Verification executes on the reference interpreter with the goal's effective budget, through the
 `ChildRunner` trait `velme-runtime` implements and passes in, so `velme-synth` never depends on the artifact store
 directly (D-54, `compiler/20` R-CMP-20). The runner takes the whole candidate goal and one input and runs it through
@@ -1144,8 +1148,9 @@ would; this uses up no retry. The learner sees the failure as a note naming the 
 `VL0607`, a Velme bug, not a failed attempt (D-93).
 **R-SYNTH-15** A whole-run cap stops build verification with `VL0611` (R-RUN-31, D-260). The watchdog stops it with
 `VL0603` (R-SYNTH-14), and a budget stop in an input's entry walk ends the goal before its first request (R-SYNTH-63).
-Other failures in steps 8–9 wrap as `VL0503 VerificationFailed` with the first failing case (examples before generated
-inputs, then generation order) as the primary cause.
+The internal aborts `VL0603` and `VL0611` keep their own codes. Other failures in steps 8–9 wrap as
+`VL0503 VerificationFailed` with the first failing case (examples before generated inputs, then generation order)
+as the primary cause.
 **R-SYNTH-16** Only a fully verified candidate is eligible for the artifact store (runtime/32 R-ART-11).
 
 ### 6.1 Effects in verification (v0.3, D-178)

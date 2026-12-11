@@ -528,6 +528,9 @@ struct RunMeter {
     calls: u64,
     fuel: u64,
     output: u64,
+    /// Ordinary verification retains its root's output only after the checks run outside the scheduler.
+    defer_root_output: bool,
+    pending_root_output: Option<u64>,
     /// The effect counters: reads, fetches, staged files and staged bytes (R-RUN-31).
     reads: u64,
     fetches: u64,
@@ -539,6 +542,7 @@ struct RunMeter {
     staged_texts: std::collections::HashSet<(String, blake3::Hash)>,
     effect_limits: EffectLimits,
     stopped_by: Option<String>,
+    finish_timed_out: bool,
     /// The run's watchdog: once it has fired no counter counts, so `stopped_by` is only ever set by a crossing before
     /// the timeout (D-207).
     watchdog: Option<Arc<Watchdog>>,
@@ -554,6 +558,8 @@ impl Default for RunMeter {
             calls: 0,
             fuel: 0,
             output: 0,
+            defer_root_output: false,
+            pending_root_output: None,
             reads: 0,
             fetches: 0,
             files: 0,
@@ -562,6 +568,7 @@ impl Default for RunMeter {
             staged_texts: std::collections::HashSet::new(),
             effect_limits: EffectLimits::default(),
             stopped_by: None,
+            finish_timed_out: false,
             watchdog: None,
             fuel_limit: MAX_RUN_FUEL,
             output_limit: MAX_RUN_OUTPUT_BYTES,
@@ -664,13 +671,18 @@ impl RunMeter {
     /// the watchdog has fired neither counts (D-207).
     fn finish(&mut self, run: &GoalRun, output_bytes: Option<u64>) {
         if !self.charge_fuel(run.fuel) {
+            self.finish_timed_out = true;
             return;
         }
         if let Some(bytes) = output_bytes {
-            self.output = self.output.saturating_add(bytes);
-            if self.output > self.output_limit && self.stopped_by.is_none() {
-                self.stopped_by = Some("max_run_output_bytes".into());
-            }
+            self.retain_output(bytes);
+        }
+    }
+
+    fn retain_output(&mut self, bytes: u64) {
+        self.output = self.output.saturating_add(bytes);
+        if self.output > self.output_limit && self.stopped_by.is_none() {
+            self.stopped_by = Some("max_run_output_bytes".into());
         }
     }
 
@@ -702,8 +714,18 @@ impl VerificationMeter {
         self.meter.watchdog.as_ref().map(|watchdog| watchdog.interrupt())
     }
 
-    pub(crate) fn finish_checks(mut self, fuel: u64) -> Result<(), Diagnostic> {
+    pub(crate) fn finish_checks(self, fuel: u64) -> Result<(), Diagnostic> {
+        self.finish_root_checks(fuel, false)
+    }
+
+    pub(crate) fn finish_root_checks(mut self, fuel: u64, checks_passed: bool) -> Result<(), Diagnostic> {
         let charged = self.meter.charge_fuel(fuel);
+        if charged
+            && checks_passed
+            && let Some(bytes) = self.meter.pending_root_output
+        {
+            self.meter.retain_output(bytes);
+        }
         if self.meter.stopped_by.is_some() {
             return Err(run_limit_diagnostic(self.span));
         }
@@ -909,6 +931,7 @@ fn run_goal_with(
         _ => Arc::new(Watchdog::start(&options)),
     };
     let hold_meter = matches!(purpose, RunPurpose::Metered | RunPurpose::Verification(_));
+    let defer_root_output = matches!(purpose, RunPurpose::Metered);
     let unchecked = matches!(
         purpose,
         RunPurpose::Unchecked | RunPurpose::Metered | RunPurpose::Rebuild(_) | RunPurpose::Verification(_)
@@ -922,6 +945,7 @@ fn run_goal_with(
     };
     let meter = RunMeter {
         effect_limits: options.effect_limits,
+        defer_root_output,
         watchdog: Some(Arc::clone(&watchdog)),
         ..RunMeter::default()
     };
@@ -981,6 +1005,15 @@ fn run_goal_with(
         run.bindings.clear();
         run.stopped_by = Some(StoppedBy(key));
         run.outcome = Err(Failed::new(&run.goal, vec![run_limit_diagnostic(span)]));
+    } else if meter.finish_timed_out {
+        if !run
+            .outcome
+            .as_ref()
+            .is_err_and(|failed| failed.diagnostics.iter().any(is_verification_abort))
+        {
+            let diagnostic = Failure::from(Error::Interrupted).diagnostic(&run.goal, span);
+            run.outcome = Err(Failed::new(&run.goal, vec![diagnostic]));
+        }
     } else if let (Ok(_), Some(writes)) = (&run.outcome, &options.writes) {
         let span = program
             .goals
@@ -1421,11 +1454,13 @@ fn invocation(
             .ok()
             .and_then(|value| velme_ir::encode_value(value).ok())
             .map(|json| json.len() as u64);
-        shared
-            .meter
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .finish(&run, output_bytes);
+        let mut meter = shared.meter.lock().unwrap_or_else(|e| e.into_inner());
+        if entry && meter.defer_root_output {
+            meter.finish(&run, None);
+            meter.pending_root_output = output_bytes;
+        } else {
+            meter.finish(&run, output_bytes);
+        }
         run
     })
 }
@@ -2523,6 +2558,55 @@ mod run_limit_tests {
     impl Clock for FuelClock {
         fn now(&self) -> Duration {
             Duration::from_millis(self.0.load(Ordering::Relaxed).min(1) * (MAX_RUN_FUEL / FUEL_PER_MS))
+        }
+    }
+
+    #[test]
+    fn gate_f1_final_debit_aborts_staged_write_unless_a_cap_already_latched() {
+        let source = "goal Save() -> OutputFile:\n    effects write\n    plan: \"Save hello.\"\n    check:\n        - result.text == \"hello\"\n";
+        let program = program(source);
+        let goal = goal_id(&program, "Save");
+        let mut ir = serde_json::to_value(velme_ir::wired_goal(&program, goal, Vec::new()).expect("goal")).expect("IR");
+        let path = "out/hello.txt";
+        ir["body"] = json!({
+            "kind": "record", "type": "OutputFile",
+            "fields": {
+                "path": {"kind": "literal", "type": {"t": "Text"}, "value": path},
+                "text": {"kind": "literal", "type": {"t": "Text"}, "value": "hello"}
+            }
+        });
+        let config = crate::ProjectConfig::parse("[effects]\nwrite = [\"out\"]\n", "velme.toml")
+            .expect("write grant")
+            .effects;
+        for backend in [Backend::Interp, Backend::Wasm(Arc::new(Wasm::new(None)))] {
+            for (write_max_files, code) in [(1, Code::Timeout), (0, Code::RunLimitExceeded)] {
+                let dir = tempfile::tempdir().expect("project");
+                install(dir.path(), FILE, &program, &ir.to_string());
+                let lock = Lock::require(dir.path()).expect("lock");
+                let registry = Registry::load(&program, goal, FILE, &lock, &Store::new(dir.path())).expect("registry");
+                let fuel = Arc::new(AtomicU64::new(0));
+                let mut options = Options {
+                    backend: backend.clone(),
+                    clock: Arc::new(FuelClock(Arc::clone(&fuel))),
+                    max_wall_clock: Duration::from_millis(1),
+                    test_fuel_clock: Some(Arc::clone(&fuel)),
+                    ..Options::default()
+                }
+                .with_effects(Arc::new(Grants::new(config.clone(), dir.path().to_path_buf())), 0, 0);
+                options.effect_limits.write_max_files = write_max_files;
+                let run = run_goal(&program, goal, source, &registry, Vec::new(), options);
+                assert_eq!(run.result().expect_err("aborted run")[0].code, code);
+                assert!(fuel.load(Ordering::Relaxed) > 0, "clock expired at the only fuel debit");
+                if code == Code::Timeout {
+                    assert_eq!(run.checks.len(), 1);
+                    assert!(run.checks[0].passed);
+                    assert_eq!(run.staged[0].0, path);
+                } else {
+                    assert_eq!(run.stopped_by.expect("latched cap").0, "write_max_files");
+                }
+                assert!(run.saved.is_empty());
+                assert!(!dir.path().join(path).exists(), "aborted run committed {path}");
+            }
         }
     }
 

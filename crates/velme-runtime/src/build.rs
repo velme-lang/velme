@@ -1209,7 +1209,7 @@ pub(crate) fn check_meter(
         invocation,
         Some(velme_synth::CheckMeter {
             interrupt,
-            charge: Box::new(move |fuel| meter.finish_checks(fuel)),
+            charge: Box::new(move |fuel, checks_passed| meter.finish_root_checks(fuel, checks_passed)),
         }),
     ))
 }
@@ -1243,7 +1243,7 @@ pub(crate) fn verification_invocation<T: Send>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use serde_json::json;
@@ -1256,6 +1256,171 @@ mod tests {
 
     const REPLAY_SOURCE: &str = "language: velme/0.3\n\ngoal Compare(a: List<Number>, b: List<Number>) -> Boolean:\n    plan: \"Compare the lists.\"\n";
     const REPLAY_FILE: &str = "compare.velme";
+
+    #[derive(Debug)]
+    struct FinalDebitClock(Arc<AtomicU64>);
+
+    impl Clock for FinalDebitClock {
+        fn now(&self) -> Duration {
+            Duration::from_millis(self.0.load(Ordering::Relaxed).min(1) * 2)
+        }
+    }
+
+    #[test]
+    fn gate_f1_final_debit_supersedes_a_failed_verification_body() {
+        use crate::{run_goal_unchecked, test_goal};
+        use velme_builtins::limits::MAX_LIST_SIZE;
+        use velme_synth::{ReplyFormat, Scripted};
+        use velme_test_support::install;
+
+        let source = "goal Root() -> List<Number>:\n    plan: \"Return too many items.\"\n    check:\n        - sum(result) == 1\n";
+        let program = program(source);
+        let goal = goal_id(&program, "Root");
+        let file = "root.velme";
+        let body = json!({
+            "kind": "builtin", "name": "range",
+            "args": [{"kind": "literal", "type": {"t": "Number"}, "value": MAX_LIST_SIZE + 1}]
+        });
+        let mut ir = serde_json::to_value(velme_ir::wired_goal(&program, goal, Vec::new()).expect("goal")).expect("IR");
+        ir["body"] = body.clone();
+        let locked = tempfile::tempdir().expect("locked project");
+        install(locked.path(), file, &program, &ir.to_string());
+        let lock = Lock::require(locked.path()).expect("lock");
+        let registry = Registry::load(&program, goal, file, &lock, &Store::new(locked.path())).expect("registry");
+        let failed = run_goal_unchecked(&program, goal, source, &registry, Vec::new(), Options::default());
+        assert_eq!(
+            failed.result().expect_err("oversized list")[0].code,
+            Code::SizeLimitExceeded
+        );
+
+        let fuel = Arc::new(AtomicU64::new(0));
+        let options = Options {
+            clock: Arc::new(FinalDebitClock(Arc::clone(&fuel))),
+            max_wall_clock: Duration::from_millis(1),
+            test_fuel_clock: Some(Arc::clone(&fuel)),
+            ..Options::default()
+        };
+        let fresh = tempfile::tempdir().expect("fresh project");
+        let provider = Scripted::replies([json!({"body": body}).to_string()]);
+        for (project, mode, backend) in [
+            (fresh.path(), Mode::Build, Some(&provider as &dyn SynthBackend)),
+            (locked.path(), Mode::Locked, None),
+        ] {
+            fuel.store(0, Ordering::Relaxed);
+            let report = build(
+                &BuildInput {
+                    program: &program,
+                    source,
+                    project,
+                    file,
+                    mode,
+                    backend,
+                    options: SynthOptions {
+                        reply_format: ReplyFormat::IrJson,
+                        max_retries: 0,
+                        ..SynthOptions::default()
+                    },
+                    run: options.clone(),
+                },
+                &mut || {},
+            );
+            assert_eq!(report.goals[0].diagnostics[0].code, Code::Timeout, "{report:#?}");
+            assert!(fuel.load(Ordering::Relaxed) > 0, "clock expired at the only fuel debit");
+        }
+        assert_eq!(provider.calls(), 1);
+        assert!(Lock::read(fresh.path()).expect("read fresh lock").is_none());
+
+        fuel.store(0, Ordering::Relaxed);
+        let failures = test_goal(&program, goal, source, &registry, &options).expect_err("watchdog abort");
+        assert_eq!(failures[0].code, Code::Timeout);
+        assert!(fuel.load(Ordering::Relaxed) > 0, "clock expired at the only fuel debit");
+    }
+
+    #[test]
+    fn gate_f4_verification_retains_root_output_only_after_checks_pass() {
+        use crate::{Wasm, run_goal, test_goal};
+        use velme_synth::{ReplyFormat, Scripted};
+        use velme_test_support::{install, ir_json::literal};
+
+        for (expected, code) in [(1, Code::CheckFailed), (2, Code::RunLimitExceeded)] {
+            let source = format!(
+                "goal Child() -> Number:\n    plan: \"Return one.\"\n\ngoal Root() -> Number:\n    call:\n        child = Child()\n    plan: \"Return two.\"\n    check:\n        - result == {expected}\n"
+            );
+            let program = program(&source);
+            let goal = goal_id(&program, "Root");
+            let file = "root.velme";
+            let dir = tempfile::tempdir().expect("project");
+            let provider = Scripted::replies([1, 2].map(|value| json!({"body": literal(value)}).to_string()));
+            let options = Options {
+                test_limits: (u64::MAX, 1),
+                ..Options::default()
+            };
+            let build_at = |mode, backend: Option<&dyn SynthBackend>| {
+                build(
+                    &BuildInput {
+                        program: &program,
+                        source: &source,
+                        project: dir.path(),
+                        file,
+                        mode,
+                        backend,
+                        options: SynthOptions {
+                            reply_format: ReplyFormat::IrJson,
+                            max_retries: 0,
+                            ..SynthOptions::default()
+                        },
+                        run: options.clone(),
+                    },
+                    &mut || {},
+                )
+            };
+            let report = build_at(Mode::Build, Some(&provider));
+            assert!(matches!(report.goals[0].status, Status::Built(_)), "{report:#?}");
+            let root = &report.goals[1];
+            if code == Code::CheckFailed {
+                assert_eq!(root.diagnostics[0].code, Code::SynthesisFailed, "{report:#?}");
+                assert!(root.attempts[0].starts_with("attempt 1: VL0503"), "{report:#?}");
+                let log = std::fs::read_to_string(dir.path().join(".velme").join(crate::SYNTH_LOG_FILE)).expect("log");
+                let attempt = log
+                    .lines()
+                    .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("log line"))
+                    .find(|entry| entry["goal"] == "Root")
+                    .expect("root attempt");
+                assert_eq!(attempt["outcome"], Code::CheckFailed.as_str());
+            } else {
+                assert_eq!(root.diagnostics[0].code, code, "{report:#?}");
+            }
+
+            let calls = velme_check::calls(&program, goal).expect("calls");
+            let mut ir = serde_json::to_value(velme_ir::wired_goal(&program, goal, calls).expect("goal")).expect("IR");
+            ir["body"] = literal(2);
+            install(dir.path(), file, &program, &ir.to_string());
+            let lock = Lock::require(dir.path()).expect("lock");
+            let registry = Registry::load(&program, goal, file, &lock, &Store::new(dir.path())).expect("registry");
+            let locked = build_at(Mode::Locked, None);
+            let replay_code = if code == Code::CheckFailed {
+                Code::LockStale
+            } else {
+                code
+            };
+            assert_eq!(locked.goals[1].diagnostics[0].code, replay_code, "{locked:#?}");
+            for backend in [Backend::Interp, Backend::Wasm(Arc::new(Wasm::new(None)))] {
+                let options = Options {
+                    backend,
+                    ..options.clone()
+                };
+                let run = run_goal(&program, goal, &source, &registry, Vec::new(), options.clone());
+                assert_eq!(run.result().expect_err("root did not pass")[0].code, code);
+                if code == Code::CheckFailed {
+                    assert!(!run.checks[0].passed);
+                } else {
+                    assert_eq!(run.stopped_by.expect("output cap").0, "max_run_output_bytes");
+                }
+                let tested = test_goal(&program, goal, &source, &registry, &options);
+                assert_eq!(tested.expect_err("test did not pass")[0].code, code);
+            }
+        }
+    }
 
     #[test]
     fn ac_run_58_root_check_fuel_at_the_whole_run_cutoff() {

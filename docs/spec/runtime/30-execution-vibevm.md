@@ -474,7 +474,15 @@ complete total passes it.
 
 Root-check fuel counts toward `max_run_fuel` in build verification, ordinary `velme test`, `velme run` and locked
 replay, on either backend wherever supported (D-260). Fuel equal to the cap is allowed. Fuel over the cap reports
-`VL0611` ahead of example and check failures. Within the cap, each path keeps its existing example and check precedence.
+`VL0611` ahead of example and check failures. Without an abort, each path keeps its existing example and check
+precedence. A watchdog abort discovered during checks can supersede an example mismatch.
+
+In ordinary verification, the root contributes to `max_run_output_bytes` only after its checks pass. Successful
+children's outputs already count toward that total. The per-invocation `VL0606` limit still applies before the root checks.
+
+If the watchdog is observed at the final fuel debit, a checked run reports `VL0603` before accepting the result or
+committing staged files. Ordinary verification also reports `VL0603` if that debit observes the watchdog after the body
+has failed. A cap latched before the watchdog fired still reports `VL0611`.
 
 `[effects.limits]` (`tooling/40` R-CLI-30 owns its syntax and units; a bad value is `VL0902`). Each key has a default and a
 fixed ceiling, and config may widen reach, never change meaning (D-175). An effect result is still charged fuel and
