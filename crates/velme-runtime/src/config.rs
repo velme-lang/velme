@@ -113,20 +113,42 @@ pub struct EffectConfig {
 /// Fetch credential metadata in config and approvals (RFC 0006 §§1, 6).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FetchAuthBinding {
-    /// The configured secret name.
-    pub secret: String,
-    /// The field the credential is bound to.
+    secret: String,
     #[serde(rename = "as")]
-    pub placement: FetchAuthPlacement,
-    /// The host in the matching grant.
-    #[serde(skip)]
-    pub host: String,
-    /// The effective HTTPS port.
-    #[serde(skip)]
-    pub port: u16,
-    /// The grant names a port eligible for the existing cleartext loopback rule.
-    #[serde(skip)]
-    pub cleartext_fixture: bool,
+    placement: FetchAuthPlacement,
+}
+
+impl FetchAuthBinding {
+    /// The configured secret name (R-CLI-30).
+    pub fn secret(&self) -> &str {
+        &self.secret
+    }
+
+    /// The field the credential is bound to (R-CLI-30).
+    pub fn placement(&self) -> &FetchAuthPlacement {
+        &self.placement
+    }
+
+    /// The HTTPS host and port, and whether the grant permits the cleartext fixture (R-CLI-30).
+    pub fn origin(grant: &str) -> Option<(&str, u16, bool)> {
+        let Some((host, raw)) = grant.split_once(':') else {
+            return Some((grant, HTTPS_PORT, false));
+        };
+        let port = raw
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0 && port.to_string() == raw)?;
+        Some((host, port, matches!(host, "localhost" | "127.0.0.1")))
+    }
+
+    /// Whether a secret name has the grammar used by config and the store (R-CLI-30, R-SEC-20).
+    pub fn valid_name(name: &str) -> bool {
+        name.len() <= 63
+            && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    }
 }
 
 /// Supported fields for a fetch credential.
@@ -601,16 +623,8 @@ impl<'a> Reader<'a> {
             if grant.starts_with("*.") || !grants.contains(&grant) {
                 return Err(self.bad(&key, "an exact non-wildcard fetch grant", &format!("{grant:?}")));
             }
-            let (host, port, explicit) = if let Some((host, raw)) = grant.split_once(':') {
-                let port = raw
-                    .parse::<u16>()
-                    .ok()
-                    .filter(|port| *port != 0 && port.to_string() == raw)
-                    .ok_or_else(|| self.bad(&key, "a canonical decimal port from 1 to 65535", &format!("{raw:?}")))?;
-                (host, port, true)
-            } else {
-                (grant.as_str(), HTTPS_PORT, false)
-            };
+            let (host, port, _) = FetchAuthBinding::origin(&grant)
+                .ok_or_else(|| self.bad(&key, "a canonical decimal port from 1 to 65535", &format!("{grant:?}")))?;
             if !destinations.insert((host.to_ascii_lowercase(), port)) {
                 return Err(self.bad(&key, "a distinct credential destination", &format!("{host}:{port}")));
             }
@@ -620,12 +634,7 @@ impl<'a> Reader<'a> {
             let secret = self
                 .string(&mut fields, &key, "secret")?
                 .ok_or_else(|| self.bad(&format!("{key}.secret"), "a secret name", "a missing key"))?;
-            if secret.len() > 63
-                || !secret.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                || !secret
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-            {
+            if !FetchAuthBinding::valid_name(&secret) {
                 return Err(self.bad(
                     &format!("{key}.secret"),
                     "a name matching [a-z][a-z0-9_]{0,62}",
@@ -643,14 +652,7 @@ impl<'a> Reader<'a> {
                 )
             })?;
             self.finish(&fields, &key)?;
-            let binding = FetchAuthBinding {
-                secret,
-                placement,
-                host: host.into(),
-                port,
-                cleartext_fixture: explicit && matches!(host, "localhost" | "127.0.0.1"),
-            };
-            bindings.insert(grant, binding);
+            bindings.insert(grant, FetchAuthBinding { secret, placement });
         }
         Ok(bindings)
     }
@@ -1112,7 +1114,10 @@ mod tests {
             &format!("query:{}", "a".repeat(64)),
         ] {
             let parsed = ProjectConfig::parse(&config(&"a".repeat(63), placement), "velme.toml").expect(placement);
-            assert_eq!(parsed.fetch_auth["xn--bcher-kva.example"].port, 443);
+            assert_eq!(
+                FetchAuthBinding::origin(parsed.fetch_auth.keys().next().expect("grant")),
+                Some(("xn--bcher-kva.example", 443, false))
+            );
         }
         let hosts: Vec<_> = (0..65).map(|i| format!("host{i}.example")).collect();
         let grants: Vec<_> = hosts.iter().map(String::as_str).collect();
@@ -1151,8 +1156,11 @@ mod tests {
             ("127.0.0.1:65535", 65535, true),
             ("dev.localhost:443", 443, false),
         ] {
-            assert_eq!(bindings[key].port, port);
-            assert_eq!(bindings[key].cleartext_fixture, fixture);
+            let (host, actual_port, actual_fixture) =
+                FetchAuthBinding::origin(bindings.get_key_value(key).expect("binding").0).expect("origin");
+            assert_eq!(host, key.split(':').next().expect("host"));
+            assert_eq!(actual_port, port);
+            assert_eq!(actual_fixture, fixture);
         }
     }
 

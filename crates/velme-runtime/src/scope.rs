@@ -10,7 +10,7 @@
 //! is the path used. A write also compares what it reaches with the project's own `velme.toml`, `velme.lock` and
 //! `.velme/` by file identity, which catches spellings the text check can't see (a link, an 8.3 short name).
 
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,6 +22,7 @@ use velme_builtins::Value;
 use velme_builtins::execution::{Error, Failure};
 use velme_builtins::limits::MAX_LIST_SIZE;
 
+use crate::HostFiles;
 use crate::config::EffectConfig;
 
 /// The most bytes an operation path may have (the fixed floor, R-SEC-14).
@@ -58,6 +59,7 @@ pub(crate) enum Refusal {
     WindowsName,
     Outside,
     Protected,
+    HostFile,
     /// A link while the capability's follow option is off.
     Link,
     /// A link whose target isn't inside a grant of the capability, can't be resolved, or changed while it was walked.
@@ -97,6 +99,7 @@ impl Refusal {
                     .into(),
                 None,
             ),
+            Refusal::HostFile => ("it is a protected user store or approval update file".into(), None),
             Refusal::Link => (
                 format!("it goes through a symbolic link, and `{cap}_follow_symlinks` is off"),
                 Some(format!(
@@ -144,6 +147,7 @@ pub struct Grants {
     read_follow: bool,
     write_follow: bool,
     pub(crate) config: EffectConfig,
+    host_files: Arc<HostFiles>,
     #[cfg(all(test, feature = "fetch"))]
     pub(crate) test_fetch_roots: Vec<ureq::tls::Certificate<'static>>,
 }
@@ -177,6 +181,8 @@ pub(crate) enum CommitError {
     Conflict { first: String, path: String },
     /// The path was refused when walked again: `VL0803`, nothing written.
     OutOfScope(String, Refusal),
+    /// A protected host file reached at the final rename.
+    HostFile { path: String, saved: Vec<String> },
     /// A temporary write or a rename failed: `VL0608`. `saved` lists the files already renamed into place, empty unless
     /// a rename failed part-way.
     Failed {
@@ -243,6 +249,25 @@ struct Staged {
     text: Arc<str>,
     /// Permissions to give it after the rename: a replaced read-only file's, off Unix (RR5).
     after: Option<Permissions>,
+}
+
+enum Backup {
+    Missing,
+    Original {
+        temp: String,
+        readonly: Option<Permissions>,
+    },
+}
+
+enum PublishError {
+    Protected,
+    Io(std::io::Error),
+}
+
+impl From<std::io::Error> for PublishError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
 }
 
 /// `text` under NFKC and Unicode default case folding, then NFKC again: how protected names and staged paths are
@@ -312,12 +337,19 @@ impl Grants {
             read_follow: flag("read_follow_symlinks"),
             write_follow: flag("write_follow_symlinks"),
             config,
+            host_files: Arc::default(),
             #[cfg(all(test, feature = "fetch"))]
             test_fetch_roots: Vec::new(),
         }
     }
 
     /// The limit `key` of `[effects.limits]`, resolved.
+    /// Enforce the CLI's user store floor for this run (R-SEC-20, D-271).
+    pub fn with_host_files(mut self, host_files: Arc<HostFiles>) -> Self {
+        self.host_files = host_files;
+        self
+    }
+
     pub(crate) fn limit(&self, key: &str) -> u64 {
         self.config.limits.get(key).copied().unwrap_or(u64::MAX)
     }
@@ -437,6 +469,9 @@ impl Grants {
         guard: Option<&Guard>,
     ) -> Result<Open, Reach> {
         for name in names {
+            if self.host_files.contains_at(&open.dir, &open.path, name.as_ref()) {
+                return Err(Reach::Refused(Refusal::HostFile));
+            }
             open = match kind(&open.dir, name).map_err(Reach::Failed)? {
                 Entry::Dir => child(&open, name)?,
                 Entry::Missing => match created.as_deref_mut() {
@@ -538,6 +573,9 @@ impl Grants {
             .check(Capability::Read, path)
             .map_err(|refusal| out_of_scope("read", path, Capability::Read, refusal))?;
         let target = checked.text.as_str();
+        if self.host_files.contains(&self.root.join(target)) {
+            return Err(out_of_scope("read", target, Capability::Read, Refusal::HostFile));
+        }
         let refused = |refusal| out_of_scope("read", target, Capability::Read, refusal);
         let failed = |reason: &str| failed("read", target, reason, None);
         let Some((last, dirs)) = checked.below.split_last() else {
@@ -561,6 +599,9 @@ impl Grants {
             Entry::File => (dir, last.clone()),
             Entry::Dir | Entry::Other => return Err(not_regular(target)),
         };
+        if self.host_files.contains_at(&dir.dir, &dir.path, name.as_ref()) {
+            return Err(refused(Refusal::HostFile));
+        }
         if matches!(kind(&dir.dir, &name), Ok(Entry::Link)) {
             return Err(refused(Refusal::LinkOutside));
         }
@@ -571,7 +612,11 @@ impl Grants {
             Err(Reach::Failed(e)) => return Err(failed(&io_reason(&e))),
         };
         // Checked on the handle: what was opened is what is read, whatever the name points at now.
-        if !file.metadata().is_ok_and(|m| m.is_file()) {
+        let meta = file.metadata().map_err(|e| failed(&io_reason(&e)))?;
+        if self.host_files.contains_file(&meta) {
+            return Err(refused(Refusal::HostFile));
+        }
+        if !meta.is_file() {
             return Err(not_regular(target));
         }
         let max = self.limit("read_max_bytes");
@@ -602,6 +647,9 @@ impl Grants {
             .check(Capability::Read, path)
             .map_err(|refusal| out_of_scope("list", path, Capability::Read, refusal))?;
         let target = checked.text.as_str();
+        if self.host_files.contains(&self.root.join(target)) {
+            return Err(out_of_scope("list", target, Capability::Read, Refusal::HostFile));
+        }
         let failed = |reason: &str| failed("list", target, reason, None);
         let base = self.open_grant(Capability::Read, checked.grant, false, None, None);
         let dir = match base.and_then(|base| self.walk(Capability::Read, base, &checked.below, false, None, None)) {
@@ -611,6 +659,14 @@ impl Grants {
             Err(Reach::Refused(refusal)) => return Err(out_of_scope("list", target, Capability::Read, refusal)),
             Err(Reach::Failed(e)) => return Err(failed(&io_reason(&e))),
         };
+        if self.host_files.contains(&dir.path)
+            || dir
+                .dir
+                .dir_metadata()
+                .is_ok_and(|meta| self.host_files.contains_file(&meta))
+        {
+            return Err(out_of_scope("list", target, Capability::Read, Refusal::HostFile));
+        }
         let prefix = target.trim_end_matches('/');
         let max_bytes = self.limit("read_max_bytes");
         let mut scanned: u64 = 0;
@@ -635,6 +691,9 @@ impl Grants {
             };
             if names.len() as u64 > MAX_LIST_SIZE || self.check(Capability::Read, &format!("{prefix}/{name}")).is_err()
             {
+                continue;
+            }
+            if self.host_files.contains_at(&dir.dir, &dir.path, name.as_ref()) {
                 continue;
             }
             let listed = match kind(&dir.dir, name).map_err(|e| failed(&io_reason(&e)))? {
@@ -701,23 +760,100 @@ impl Grants {
                 }
             }
         }
-        let mut saved = Vec::new();
-        let mut renames = pending.into_iter();
-        while let Some(staged) = renames.next() {
-            if let Err(e) = rename(&staged) {
-                let _ = staged.dir.dir.remove_file(&staged.temp);
-                let path = staged.path.clone();
-                drop(staged);
-                abandon(renames.collect(), created);
-                return Err(CommitError::Failed {
-                    path,
-                    reason: io_reason(&e),
-                    saved,
-                });
-            }
-            saved.push(staged.path.clone());
+        self.publish(pending, created, |staged| self.protected_destination(staged))
+    }
+
+    fn protected_destination(&self, staged: &Staged) -> bool {
+        self.host_files
+            .contains_at(&staged.dir.dir, &staged.dir.path, staged.name.as_ref())
+    }
+
+    fn publish(
+        &self,
+        pending: Vec<Staged>,
+        created: Vec<(Dir, String)>,
+        mut protected: impl FnMut(&Staged) -> bool,
+    ) -> Result<Vec<String>, CommitError> {
+        if let Some(staged) = pending.iter().find(|staged| protected(staged)) {
+            let path = staged.path.clone();
+            abandon(pending, created);
+            return Err(CommitError::HostFile {
+                path,
+                saved: Vec::new(),
+            });
         }
-        Ok(saved)
+        let mut published = Vec::new();
+        let mut renames = pending.into_iter().peekable();
+        while let Some(staged) = renames.next() {
+            let keep_backup = renames.peek().is_some() && !self.host_files.is_empty();
+            match self.publish_one(&staged, keep_backup, &mut protected) {
+                Ok(backup) => published.push((staged, backup)),
+                Err(error) => {
+                    let path = staged.path.clone();
+                    let error = match error {
+                        PublishError::Protected => CommitError::HostFile {
+                            path,
+                            saved: rollback(published, |file| self.protected_destination(file)),
+                        },
+                        PublishError::Io(error) => CommitError::Failed {
+                            path,
+                            reason: io_reason(&error),
+                            saved: discard_backups(published),
+                        },
+                    };
+                    abandon(std::iter::once(staged).chain(renames).collect(), created);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(discard_backups(published))
+    }
+
+    fn publish_one(
+        &self,
+        staged: &Staged,
+        keep_backup: bool,
+        protected: &mut impl FnMut(&Staged) -> bool,
+    ) -> Result<Option<Backup>, PublishError> {
+        if protected(staged) {
+            return Err(PublishError::Protected);
+        }
+        let dir = &staged.dir.dir;
+        let backup = if keep_backup {
+            Some(match open_file(dir, &staged.name) {
+                Ok(file) => {
+                    let meta = file.metadata()?;
+                    if self.host_files.contains_file(&meta) {
+                        return Err(PublishError::Protected);
+                    }
+                    if !meta.is_file() {
+                        return Err(std::io::Error::other("it isn't a regular file").into());
+                    }
+                    let permissions = kept_permissions(meta.permissions());
+                    let (now, readonly) = if cfg!(unix) {
+                        (Some(permissions), None)
+                    } else {
+                        (None, permissions.readonly().then_some(permissions))
+                    };
+                    let temp = write_temp(dir, file, now)?;
+                    Backup::Original { temp, readonly }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Backup::Missing,
+                Err(error) => return Err(error.into()),
+            })
+        } else {
+            None
+        };
+        let result = if keep_backup && protected(staged) {
+            Err(PublishError::Protected)
+        } else {
+            replace(dir, &staged.temp, &staged.name, staged.after.as_ref()).map_err(PublishError::Io)
+        };
+        if let Err(error) = result {
+            discard_backup(dir, backup);
+            return Err(error);
+        }
+        Ok(backup)
     }
 
     /// The identities of the project's `velme.toml`, `velme.lock` and `.velme/`, those that exist.
@@ -765,6 +901,9 @@ impl Grants {
             Reach::Failed(e) => failed(io_reason(&e)),
         };
         let checked = self.check(Capability::Write, path).map_err(refused)?;
+        if self.host_files.contains(&self.root.join(&checked.text)) {
+            return Err(refused(Refusal::HostFile));
+        }
         let (last, dirs) = checked.below.split_last().ok_or(refused(Refusal::Outside))?;
         let base = self
             .open_grant(Capability::Write, checked.grant, false, Some(created), Some(guard))
@@ -779,6 +918,9 @@ impl Grants {
                 .map_err(from_reach)?,
             Entry::Dir | Entry::Other => return Err(failed("it isn't a regular file".into())),
         };
+        if self.host_files.contains_at(&dir.dir, &dir.path, name.as_ref()) {
+            return Err(refused(Refusal::HostFile));
+        }
         let permissions = match kind(&dir.dir, &name).map_err(|e| failed(io_reason(&e)))? {
             Entry::Missing => None,
             Entry::File => {
@@ -786,6 +928,9 @@ impl Grants {
                     .map_err(|e| unopened(&dir.dir, &name, e))
                     .map_err(from_reach)?;
                 let meta = file.metadata().map_err(|e| failed(io_reason(&e)))?;
+                if self.host_files.contains_file(&meta) {
+                    return Err(refused(Refusal::HostFile));
+                }
                 let id = (meta.dev(), meta.ino());
                 if guard.files.contains(&id) || protected_sibling(&dir.dir, id) {
                     return Err(refused(Refusal::Protected));
@@ -835,18 +980,54 @@ fn abandon(pending: Vec<Staged>, mut created: Vec<(Dir, String)>) {
 
 /// Renames `staged` into place. A replaced read-only file off Unix is made writable just before, and the new file
 /// read-only just after (RR5).
-fn rename(staged: &Staged) -> std::io::Result<()> {
-    let dir = &staged.dir.dir;
-    if let Some(permissions) = &staged.after {
+fn replace(dir: &Dir, temp: &str, name: &str, after: Option<&Permissions>) -> std::io::Result<()> {
+    if let Some(permissions) = after {
         let mut writable = permissions.clone();
         writable.set_readonly(false);
-        dir.set_permissions(&staged.name, writable)?;
+        dir.set_permissions(name, writable)?;
     }
-    dir.rename(&staged.temp, dir, &staged.name)?;
-    match &staged.after {
-        Some(permissions) => dir.set_permissions(&staged.name, permissions.clone()),
+    dir.rename(temp, dir, name)?;
+    match after {
+        Some(permissions) => dir.set_permissions(name, permissions.clone()),
         None => Ok(()),
     }
+}
+
+fn discard_backup(dir: &Dir, backup: Option<Backup>) {
+    if let Some(Backup::Original { temp, .. }) = backup {
+        let _ = dir.remove_file(&temp);
+    }
+}
+
+fn discard_backups(published: Vec<(Staged, Option<Backup>)>) -> Vec<String> {
+    published
+        .into_iter()
+        .map(|(staged, backup)| {
+            discard_backup(&staged.dir.dir, backup);
+            staged.path
+        })
+        .collect()
+}
+
+fn rollback(published: Vec<(Staged, Option<Backup>)>, protected: impl Fn(&Staged) -> bool) -> Vec<String> {
+    let mut saved = Vec::new();
+    for (staged, backup) in published.into_iter().rev() {
+        if protected(&staged) {
+            saved.push(staged.path);
+            continue;
+        }
+        let dir = &staged.dir.dir;
+        let restored = match backup {
+            Some(Backup::Original { temp, readonly }) => replace(dir, &temp, &staged.name, readonly.as_ref()).is_ok(),
+            Some(Backup::Missing) => dir.remove_file(&staged.name).is_ok(),
+            None => false,
+        };
+        if !restored {
+            saved.push(staged.path);
+        }
+    }
+    saved.reverse();
+    saved
 }
 
 /// What the entry `name` of `dir` is, without following a link.
@@ -883,7 +1064,7 @@ fn unopened(dir: &Dir, name: &str, error: std::io::Error) -> Reach {
 }
 
 /// The file `name` in `dir` for reading, never through a link and never blocking on a FIFO.
-fn open_file(dir: &Dir, name: &str) -> std::io::Result<File> {
+pub(super) fn open_file(dir: &Dir, name: impl AsRef<Path>) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
     dir.open_with(name, &options)
@@ -932,7 +1113,11 @@ fn kept_permissions(permissions: Permissions) -> Permissions {
 /// Writes `bytes` to a new temporary file in `dir`, never through a link, and returns its name: a fixed-length name, so
 /// a valid final name never makes it too long. A file that replaces another is created owner-only and then given
 /// `permissions`; a new file gets the default mode less the umask.
-fn write_temp(dir: &Dir, bytes: &[u8], permissions: Option<Permissions>) -> std::io::Result<String> {
+fn write_temp(
+    dir: &Dir,
+    mut contents: impl std::io::Read,
+    permissions: Option<Permissions>,
+) -> std::io::Result<String> {
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let temp = format!(".velme-{:08x}{n:016x}.tmp", std::process::id());
     let mut options = OpenOptions::new();
@@ -943,9 +1128,8 @@ fn write_temp(dir: &Dir, bytes: &[u8], permissions: Option<Permissions>) -> std:
         options.mode(if permissions.is_some() { 0o600 } else { 0o666 });
     }
     let mut file = dir.open_with(&temp, &options)?.into_std();
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| match permissions {
+    let written = std::io::copy(&mut contents, &mut file)
+        .and_then(|_| match permissions {
             Some(permissions) => file.set_permissions(permissions.into_std(&file)?),
             None => Ok(()),
         })
@@ -1070,6 +1254,95 @@ mod tests {
         }
         found.sort();
         found
+    }
+
+    #[test]
+    fn d271_goal_commit_refuses_a_store_hardlink_introduced_after_staging() {
+        let dir = project("d271_commit");
+        let store = dir.join(crate::APPROVALS_FILE);
+        std::fs::write(&store, "keep").expect("approval store");
+        let grants = Grants::new(
+            EffectConfig {
+                write: vec!["out".into()],
+                ..EffectConfig::default()
+            },
+            dir.clone(),
+        )
+        .with_host_files(Arc::new(crate::HostFiles::beside_config(Some(
+            &dir.join("config.toml"),
+        ))));
+        std::fs::create_dir(dir.join("out")).expect("out");
+        let mut created = Vec::new();
+        let staged = grants
+            .stage_on_disk("out/output", "replace", &mut created, &grants.guard())
+            .expect("staged");
+        let destination = dir.join("out/output");
+        std::fs::hard_link(&store, &destination).expect("alias");
+        assert!(
+            matches!(grants.publish(vec![staged], created, |file| grants.protected_destination(file)), Err(CommitError::HostFile { saved, .. }) if saved.is_empty())
+        );
+        assert_eq!(std::fs::read_to_string(destination).expect("store kept"), "keep");
+        assert_eq!(std::fs::read_dir(dir.join("out")).expect("out").count(), 1);
+    }
+
+    #[test]
+    fn ac_run_61_finding_2_commit_time_refusal_rolls_back_preceding_outputs() {
+        for late in [false, true] {
+            for existing in [false, true] {
+                let dir = project("commit_floor_rollback");
+                let store = dir.join(crate::SECRETS_FILE);
+                std::fs::write(&store, "keep secret").expect("secret store");
+                std::fs::create_dir(dir.join("out")).expect("out");
+                let first = dir.join("out/first");
+                let second = dir.join("out/second");
+                if existing {
+                    std::fs::write(&first, "original").expect("first output");
+                }
+                let grants = Grants::new(
+                    EffectConfig {
+                        write: vec!["out".into()],
+                        ..EffectConfig::default()
+                    },
+                    dir.clone(),
+                )
+                .with_host_files(Arc::new(crate::HostFiles::beside_config(Some(
+                    &dir.join("config.toml"),
+                ))));
+                let mut created = Vec::new();
+                let staged = ["out/first", "out/second"].map(|path| {
+                    grants
+                        .stage_on_disk(path, "replacement", &mut created, &grants.guard())
+                        .expect("staged")
+                });
+                if !late {
+                    std::fs::hard_link(&store, &second).expect("after staging");
+                }
+                let error = grants
+                    .publish(staged.into(), created, |entry| {
+                        if late
+                            && entry.path == "out/second"
+                            && std::fs::read_to_string(&first).as_deref().ok() == Some("replacement")
+                        {
+                            std::fs::hard_link(&store, &second).expect("after first rename");
+                        }
+                        grants.protected_destination(entry)
+                    })
+                    .expect_err("protected destination");
+                let (diagnostic, saved) = crate::sched::commit_failure("Effects", Default::default(), error);
+                assert_eq!(diagnostic.code.as_str(), "VL0803");
+                assert!(saved.is_empty(), "{saved:?}");
+                if existing {
+                    assert_eq!(std::fs::read_to_string(&first).expect("restored"), "original");
+                } else {
+                    assert!(!first.exists());
+                }
+                assert_eq!(std::fs::read_to_string(&second).expect("alias kept"), "keep secret");
+                assert_eq!(
+                    std::fs::read_dir(dir.join("out")).expect("out").count(),
+                    if existing { 2 } else { 1 }
+                );
+            }
+        }
     }
 
     /// F1(c), D-201: protected names are compared under NFKC and Unicode case folding, so no spelling a
@@ -1223,7 +1496,7 @@ mod tests {
         let dir = project("temp_names");
         let root = cap_std::fs::Dir::open_ambient_dir(&dir, cap_std::ambient_authority()).expect("dir");
         let names: Vec<String> = (0..3)
-            .map(|_| super::write_temp(&root, b"x", None).expect("written"))
+            .map(|_| super::write_temp(&root, &b"x"[..], None).expect("written"))
             .collect();
         assert!(
             names
@@ -1583,7 +1856,7 @@ mod tests {
                 dir: cap_std::fs::Dir::open_ambient_dir(&dir, cap_std::ambient_authority()).expect("dir"),
                 path: dir.clone(),
             };
-            let temp = super::super::write_temp(&open.dir, b"new", None).expect("temp");
+            let temp = super::super::write_temp(&open.dir, &b"new"[..], None).expect("temp");
             let after = open.dir.metadata("a.txt").expect("file").permissions();
             let staged = super::super::Staged {
                 dir: open,
@@ -1594,7 +1867,7 @@ mod tests {
                 text: Arc::from("new"),
                 after: Some(after),
             };
-            super::super::rename(&staged).expect("renamed");
+            super::super::replace(&staged.dir.dir, &staged.temp, &staged.name, staged.after.as_ref()).expect("renamed");
             assert_eq!(std::fs::read_to_string(dir.join("a.txt")).expect("new"), "new");
             assert!(
                 std::fs::metadata(dir.join("a.txt"))

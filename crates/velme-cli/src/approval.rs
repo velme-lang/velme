@@ -1,10 +1,16 @@
 //! Approval of a project's resolved effects (R-CLI-31).
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 
-use velme_runtime::{EffectConfig, FetchAuthBinding, FetchAuthPlacement, ProjectConfig};
+use velme_runtime::{
+    APPROVALS_LOCK, APPROVALS_TEMP, EffectConfig, FetchAuthBinding, FetchAuthPlacement, ProjectConfig,
+};
+
+use crate::user_store;
+#[cfg(unix)]
+use velme_runtime::APPROVALS_FILE;
 
 pub fn consent(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
@@ -35,87 +41,134 @@ fn hash(config: &ProjectConfig) -> io::Result<String> {
     })
 }
 
-#[cfg(unix)]
-fn trusted(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("untrusted approval path: {}", path.display()),
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn trusted(_path: &Path) -> io::Result<()> {
-    Ok(())
-}
-
 fn root_key(root: &Path) -> io::Result<&str> {
     root.to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "project root is not UTF-8"))
 }
 
-fn read(path: &Path) -> io::Result<BTreeMap<String, String>> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing approval directory"))?;
-    match trusted(dir) {
+fn validate_path<'a>(path: &'a Path, root: &Path, config: &ProjectConfig) -> io::Result<&'a Path> {
+    user_store::outside_project(path, root)?;
+    #[cfg(windows)]
+    user_store::reject_reparse(path)?;
+    if !cfg!(unix) && !config.fetch_auth.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "approval store ownership and write access can't be verified on this platform",
+        ));
+    }
+    path.parent()
+        .ok_or_else(|| io::Error::other("missing approval directory"))
+}
+
+fn read(file: io::Result<std::fs::File>) -> io::Result<BTreeMap<String, String>> {
+    let mut file = match file {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        other => other?,
+        file => file?,
+    };
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    toml::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+#[cfg(unix)]
+fn open(path: &Path, dir: &Path) -> io::Result<std::fs::File> {
+    let dir = user_store::directory(dir, false)?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::other("missing approval name"))?;
+    user_store::open_regular(&dir, name, rustix::fs::OFlags::RDONLY, 0o066)
+}
+
+#[cfg(not(unix))]
+fn open(path: &Path, _dir: &Path) -> io::Result<std::fs::File> {
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the approval store isn't a regular file",
+        ));
     }
-    match trusted(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        other => other?,
-    }
-    match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(e) => Err(e),
-    }
+    Ok(file)
 }
 
 pub fn approved(path: &Path, root: &Path, config: &ProjectConfig) -> io::Result<bool> {
-    Ok(read(path)?.get(root_key(root)?) == Some(&hash(config)?))
+    let dir = validate_path(path, root, config)?;
+    Ok(read(open(path, dir))?.get(root_key(root)?) == Some(&hash(config)?))
 }
 
 pub fn save(path: &Path, root: &Path, config: &ProjectConfig) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing approval directory"))?;
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir)?;
-    trusted(dir)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    // Keep the lock file so concurrent writers always lock the same inode. A stale
-    // temporary file from a crashed writer can be removed once this lock is held.
-    let lock = options.open(dir.join(".approvals.lock"))?;
+    let dir = validate_path(path, root, config)?;
+    let root = root_key(root)?;
+    let hash = hash(config)?;
+    update(path, dir, |mut entries| {
+        entries.insert(root.to_owned(), hash);
+        toml::to_string(&entries).map_err(io::Error::other)
+    })
+}
+
+#[cfg(unix)]
+fn update(
+    _path: &Path,
+    parent: &Path,
+    fill: impl FnOnce(BTreeMap<String, String>) -> io::Result<String>,
+) -> io::Result<()> {
+    use rustix::fs::{AtFlags, OFlags, renameat, unlinkat};
+    let dir = user_store::directory(parent, true)?;
+    // Keep the lock so concurrent writers always lock the same inode.
+    let lock = user_store::open_regular(&dir, APPROVALS_LOCK, OFlags::RDWR | OFlags::CREATE, 0o066)?;
     lock.lock()?;
-    let mut entries = read(path)?;
-    entries.insert(root_key(root)?.to_owned(), hash(config)?);
-    let data = toml::to_string(&entries).map_err(io::Error::other)?;
-    let temp = dir.join(".approvals.tmp");
+    let data = fill(read(user_store::open_regular(
+        &dir,
+        APPROVALS_FILE,
+        OFlags::RDONLY,
+        0o066,
+    ))?)?;
+    match unlinkat(&dir, APPROVALS_TEMP, AtFlags::empty()) {
+        Ok(()) | Err(rustix::io::Errno::NOENT) => (),
+        Err(e) => return Err(e.into()),
+    }
+    let mut file = user_store::open_regular(
+        &dir,
+        APPROVALS_TEMP,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+        0o077,
+    )?;
+    let result = file
+        .write_all(data.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| renameat(&dir, APPROVALS_TEMP, &dir, APPROVALS_FILE).map_err(Into::into));
+    if result.is_err() {
+        let _ = unlinkat(&dir, APPROVALS_TEMP, AtFlags::empty());
+    }
+    result
+}
+
+#[cfg(not(unix))]
+fn update(
+    path: &Path,
+    parent: &Path,
+    fill: impl FnOnce(BTreeMap<String, String>) -> io::Result<String>,
+) -> io::Result<()> {
+    std::fs::create_dir_all(parent)?;
+    let lock_path = parent.join(APPROVALS_LOCK);
+    #[cfg(windows)]
+    user_store::reject_reparse(&lock_path)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    lock.lock()?;
+    let data = fill(read(open(path, parent))?)?;
+    let temp = parent.join(APPROVALS_TEMP);
     match std::fs::remove_file(&temp) {
         Ok(()) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
-    options.create_new(true).truncate(false);
-    let mut file = options.open(&temp)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
     let result = (|| {
         file.write_all(data.as_bytes())?;
         file.sync_all()?;
@@ -150,18 +203,21 @@ pub fn display(project: &ProjectConfig, root: &Path) -> String {
             result.push_str(&format!("{name}: {value}{detail}\n"));
         }
     }
-    for binding in project.fetch_auth.values() {
-        let field = match &binding.placement {
+    for (grant, binding) in &project.fetch_auth {
+        let Some((host, port, cleartext_fixture)) = FetchAuthBinding::origin(grant) else {
+            continue;
+        };
+        let field = match binding.placement() {
             FetchAuthPlacement::Bearer => "bearer token".into(),
             FetchAuthPlacement::Header(name) => format!("header `{name}`"),
             FetchAuthPlacement::Query(name) => format!("query parameter `{name}`"),
         };
-        let authority = format!("{}:{}", binding.host, binding.port);
+        let authority = format!("{host}:{port}");
         result.push_str(&format!(
             "sends secret `{}` to `https://{authority}` as {field}",
-            binding.secret
+            binding.secret()
         ));
-        if binding.cleartext_fixture {
+        if cleartext_fixture {
             result.push_str(&format!(" (also permits cleartext fixture `http://{authority}`)"));
         }
         result.push('\n');

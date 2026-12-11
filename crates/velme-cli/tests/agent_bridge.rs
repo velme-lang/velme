@@ -35,14 +35,28 @@ impl Drop for Bridge {
     }
 }
 
+fn scrub_secrets(command: &mut Command) {
+    let is_secret = |key: &std::ffi::OsStr| key.to_string_lossy().to_ascii_uppercase().starts_with("VELME_SECRET_");
+    let explicit: Vec<_> = command
+        .get_envs()
+        .filter(|(key, _)| is_secret(key))
+        .map(|(key, _)| key.to_owned())
+        .collect();
+    for key in explicit
+        .into_iter()
+        .chain(std::env::vars_os().map(|(key, _)| key).filter(|key| is_secret(key)))
+    {
+        command.env_remove(key);
+    }
+}
+
 fn python() -> &'static str {
     ["python3", "python"]
         .into_iter()
         .find(|p| {
-            Command::new(p)
-                .arg("--version")
-                .output()
-                .is_ok_and(|o| o.status.success())
+            let mut command = Command::new(p);
+            scrub_secrets(&mut command);
+            command.arg("--version").output().is_ok_and(|o| o.status.success())
         })
         .expect("python3 on the PATH (tools/agent-bridge is a Python script)")
 }
@@ -62,6 +76,7 @@ fn start(dir: &Path, token: Option<&str>) -> Bridge {
     if let Some(token) = token {
         command.args(["--token", token]);
     }
+    scrub_secrets(&mut command);
     let mut child = command.spawn().expect("the bridge starts");
     let mut line = String::new();
     BufReader::new(child.stdout.as_mut().expect("stdout"))
@@ -220,4 +235,50 @@ fn p0c_the_bridge_follows_the_request_format_and_survives_a_half_written_answer(
     let mut reply = String::new();
     stream.read_to_string(&mut reply).expect("reads");
     assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+}
+
+#[test]
+fn ac_sec_18_start_scrubs_the_actual_bridge_child_environment() {
+    const MARKER: &str = "VELME_BRIDGE_SCRUB_TEST";
+    const SECRET: &str = "VELME_SECRET_BRIDGE_TEST";
+    const VALUE: &str = "bridgetestprivatefixture";
+    if std::env::var_os(MARKER).is_none() {
+        let probe = project("bridge-environment-probe");
+        // Python imports sitecustomize in the same process that runs bridge.py. Record only marker presence.
+        fs::write(
+            probe.join("sitecustomize.py"),
+            r#"import json, os, pathlib, sys
+if pathlib.Path(sys.argv[0]).name == 'bridge.py':
+    observed = dict(pid=os.getpid(), control=os.environ.get('VELME_BRIDGE_SCRUB_TEST') == 'keep',
+                    secret='VELME_SECRET_BRIDGE_TEST' in os.environ)
+    pathlib.Path(__file__).with_name('environment.json').write_text(json.dumps(observed))
+"#,
+        )
+        .expect("write child environment probe");
+        let status = Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", "ac_sec_18_start_scrubs_the_actual_bridge_child_environment"])
+            .env(MARKER, "keep")
+            .env(SECRET, VALUE)
+            .env("PYTHONPATH", probe)
+            .status()
+            .expect("test subprocess");
+        assert!(status.success());
+        return;
+    }
+
+    let dir = project("no-secret-namespace");
+    let bridge = start(&dir, None);
+    let probe = PathBuf::from(std::env::var_os("PYTHONPATH").expect("probe path"));
+    let observed = fs::read(probe.join("environment.json")).expect("environment from the running bridge");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&observed).expect("child environment"),
+        json!({"pid": bridge.child.id(), "control": true, "secret": false})
+    );
+    let (_, diagnostic) = build(&dir, &bridge.url, None);
+    assert!(
+        diagnostic.contains("VL0408") && !diagnostic.contains(VALUE),
+        "{diagnostic}"
+    );
+    let request = fs::read_to_string(only_file(&dir.join("pending"))).expect("provider request");
+    assert!(!request.contains(SECRET) && !request.contains(VALUE));
 }

@@ -122,9 +122,9 @@ The value is resolved per secret name, in this order:
   of the effective bindings, in canonical binding order, into a run-local snapshot.
 - **Scope:** every binding, not only those for hosts the subtree could reach, because URLs are dynamic.
 - **Failure:** the first missing or unusable value is `VL0804`, exit 3, and no goal runs.
-  - The message names the binding, the source it tried and the fix: "`rates` isn't set. Set the environment variable
-    `VELME_SECRET_RATES`, or add `rates = "…"` under `[secrets]` in `{dir}/secrets.toml`."
-  - An unusable value gets its own wording, and the value is never echoed.
+  - The primary message is "`rates` isn't set." A note names the binding and the sources tried, including whether
+    a value was present but unusable. The help gives the fix: "Set the environment variable `VELME_SECRET_RATES`,
+    or add `rates = "…"` under `[secrets]` in `{dir}/secrets.toml`." The value is never echoed.
 - **Reuse:** the snapshot is reused across `--jobs`, redirect hops and retries. It is never re-read mid-run.
 - **Who resolves values:** only a run that may do live fetch I/O. `velme allow`, build, test, lock verification and
   replay without `--live` never resolve one.
@@ -282,14 +282,15 @@ The architect confirmed it changes no lock; it does change behaviour, so it gets
   - A cloned project binds a well-known secret name to its own host, or to a host the user trusts under a field that
     host logs or echoes.
   - It uses a redirect, a proxy or a port change to carry the key elsewhere.
-  - It uses a goal to read `secrets.toml` or to write it out.
+  - It uses a goal to read or overwrite `secrets.toml`, or forges saved approval by writing to `approvals.toml` (D-271).
   - It records a run to persist the key.
 - **Defences:**
   - Saved approval that spells out origin, name and field.
   - Exact-origin attachment that stops at the first origin change.
   - Credentials only inside verified TLS (or to a loopback fixture), and the `CONNECT` rule.
   - Reflection refusal.
-  - The store protected from goal I/O and records.
+  - The secret store is protected from goal I/O and records, and the approval store and its update files are
+    protected from goal reads, writes and record destinations (D-271).
   - A host-private snapshot on both backends.
   - Sanitized diagnostics and records.
 - **Residual:**

@@ -17,6 +17,7 @@ const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 pub struct Settings {
     pub project: ProjectConfig,
     pub user: UserConfig,
+    pub user_path: Option<PathBuf>,
 }
 
 /// Where the user-level file is kept, by platform (R-CLI-25).
@@ -142,12 +143,14 @@ fn user(path: Option<PathBuf>) -> Result<UserConfig, Diagnostic> {
 /// project's first (R-CLI-25).
 pub fn load(root: &Path, config_flag: Option<&str>) -> Result<Settings, Vec<Diagnostic>> {
     let get = |name: &str| std::env::var_os(name);
-    let (project, user) = (
-        project(root, config_flag),
-        user(user_config_path(&get, Platform::current())),
-    );
+    let user_path = user_config_path(&get, Platform::current());
+    let (project, user) = (project(root, config_flag), user(user_path.clone()));
     match (project, user) {
-        (Ok(project), Ok(user)) => Ok(Settings { project, user }),
+        (Ok(project), Ok(user)) => Ok(Settings {
+            project,
+            user,
+            user_path,
+        }),
         (project, user) => Err(project.err().into_iter().chain(user.err()).collect()),
     }
 }

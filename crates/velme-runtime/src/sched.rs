@@ -28,7 +28,7 @@ use crate::leaf::{Body, Progress, limits, run_body};
 use crate::mutation::BranchObserver;
 use crate::plan::{Unit, lines, steps, waves};
 use crate::registry::Registry;
-use crate::scope::{Capability, CommitError, Grants, fold, out_of_scope};
+use crate::scope::{Capability, CommitError, Grants, Refusal, fold, out_of_scope};
 
 /// Stack of each thread that evaluates a goal, as the CLI's is: the limits bound how deep evaluation and value
 /// rendering recurse, and a blocking-pool thread's default stack is smaller than that needs on some platforms.
@@ -124,17 +124,48 @@ impl Options {
 
     /// Configure effects with proxy settings captured by the caller for this run.
     pub fn with_effects_and_proxy(
-        mut self,
+        self,
         grants: Arc<Grants>,
         run_seed: u64,
         now_ms: u64,
         proxy: crate::effects::ProxyEnvironment,
     ) -> Options {
+        self.with_real_effects(
+            grants,
+            run_seed,
+            now_ms,
+            proxy,
+            #[cfg(feature = "fetch")]
+            None,
+        )
+    }
+
+    /// Configure the shared host handler with this live run's private credential snapshot (R-RUN-41).
+    #[cfg(feature = "fetch")]
+    pub fn with_live_effects(
+        self,
+        grants: Arc<Grants>,
+        run_seed: u64,
+        now_ms: u64,
+        proxy: crate::effects::ProxyEnvironment,
+        credentials: Option<crate::FetchCredentials>,
+    ) -> Options {
+        self.with_real_effects(grants, run_seed, now_ms, proxy, credentials)
+    }
+
+    fn with_real_effects(
+        mut self,
+        grants: Arc<Grants>,
+        run_seed: u64,
+        now_ms: u64,
+        proxy: crate::effects::ProxyEnvironment,
+        #[cfg(feature = "fetch")] credentials: Option<crate::FetchCredentials>,
+    ) -> Options {
         self.effect_limits = EffectLimits::of(&grants.config);
         self.record_policy = crate::events::RecordPolicy::of(&grants.config);
         let handler = crate::effects::RealEffectHandler::for_run(Arc::clone(&grants), run_seed, now_ms);
         #[cfg(feature = "fetch")]
-        let handler = handler.with_proxy_environment(proxy);
+        let handler = handler.with_proxy_environment(proxy).with_credentials(credentials);
         #[cfg(not(feature = "fetch"))]
         let _ = proxy;
         self.effects = Arc::new(handler);
@@ -1162,7 +1193,7 @@ pub(crate) fn deduplicate(
 
 /// The diagnostic of a failed commit of the run of `goal`, declared at `span`, and the files saved before it failed
 /// (`runtime/30` R-RUN-34).
-fn commit_failure(goal: &str, span: Span, error: CommitError) -> (Diagnostic, Vec<String>) {
+pub(super) fn commit_failure(goal: &str, span: Span, error: CommitError) -> (Diagnostic, Vec<String>) {
     match error {
         CommitError::Conflict { first, path } => (
             Diagnostic::new(
@@ -1177,15 +1208,25 @@ fn commit_failure(goal: &str, span: Span, error: CommitError) -> (Diagnostic, Ve
             out_of_scope("save", &path, Capability::Write, refusal).diagnostic(goal, span),
             Vec::new(),
         ),
+        CommitError::HostFile { path, saved } => (
+            commit_note(
+                out_of_scope("save", &path, Capability::Write, Refusal::HostFile).diagnostic(goal, span),
+                &saved,
+            ),
+            saved,
+        ),
         CommitError::Failed { path, reason, saved } => {
-            let mut diagnostic =
-                Failure::from(Error::effect_failed("save", &path, &reason, None)).diagnostic(goal, span);
-            if !saved.is_empty() {
-                diagnostic =
-                    diagnostic.with_note(format!("these files were saved before it failed: {}", saved.join(", ")));
-            }
-            (diagnostic, saved)
+            let diagnostic = Failure::from(Error::effect_failed("save", &path, &reason, None)).diagnostic(goal, span);
+            (commit_note(diagnostic, &saved), saved)
         }
+    }
+}
+
+fn commit_note(diagnostic: Diagnostic, saved: &[String]) -> Diagnostic {
+    if saved.is_empty() {
+        diagnostic
+    } else {
+        diagnostic.with_note(format!("these files were saved before it failed: {}", saved.join(", ")))
     }
 }
 

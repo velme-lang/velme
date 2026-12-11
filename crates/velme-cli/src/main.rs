@@ -1,5 +1,5 @@
 //! `velme` binary: the only crate that prints, reads the environment and picks exit codes (R-CMP-03).
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod approval;
 mod args;
@@ -7,7 +7,9 @@ mod config;
 mod mutants;
 mod project;
 mod record;
+mod secrets;
 mod synth;
+mod user_store;
 
 use std::io::{IsTerminal, Write};
 use std::path::Path;
@@ -668,16 +670,20 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         }
         Err(diag) => return finish(&analyzed, &Outcome::with(vec![diag]), cli),
     };
-    if replay_record.is_none()
-        && let Err(diagnostic) = effect_preflight(program, id, &settings.project, &project.root, cli)
-    {
-        return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
-    }
+    let transitive_fetch = if replay_record.is_none() {
+        match effect_preflight(program, id, &settings, &project.root, cli) {
+            Ok(fetch) => fetch,
+            Err(diagnostic) => return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli),
+        }
+    } else {
+        false
+    };
+    let host_files = Arc::new(velme_runtime::HostFiles::beside_config(settings.user_path.as_deref()));
     // A record path the run reads or keeps is refused before anything runs (R-CLI-32).
     if let Some(diagnostic) = cli
         .record
         .as_deref()
-        .and_then(|path| record::refused(path, &project.root, &project.file))
+        .and_then(|path| record::refused(path, &project.root, &project.file, &host_files))
     {
         return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
     }
@@ -699,17 +705,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     if let Some(built) = built.as_ref().filter(|b| build_stopped(b)) {
         return finish(&analyzed, built, cli);
     }
-    // The seed and the clock are read when execution starts, after any `--build` (`runtime/30` R-RUN-05).
-    let grants = velme_runtime::Grants::new(settings.project.effects.clone(), project.root.clone());
-    let proxy = velme_runtime::ProxyEnvironment {
-        https_proxy: std::env::var("HTTPS_PROXY")
-            .ok()
-            .or_else(|| std::env::var("https_proxy").ok()),
-        no_proxy: std::env::var("NO_PROXY")
-            .ok()
-            .or_else(|| std::env::var("no_proxy").ok()),
-    };
-    let mut options = options.with_effects_and_proxy(Arc::new(grants), run_seed(cli), now_ms(), proxy);
+    let mut options = options;
     // A plain run shows no trace and writes no record, so it holds no events (INV-5).
     options.keep_events = traced || cli.record.is_some();
     options.record_events = cli.record.is_some();
@@ -729,7 +725,6 @@ fn run(cli: &Cli, traced: bool) -> u8 {
             record.payloads(cli.live).map_err(one)?;
             let recorded_config = record.config().map_err(one)?;
             if cli.live {
-                let settings = crate::settings(&analyzed).map_err(|bad| bad.diagnostics)?;
                 if recorded_config != {
                     let mut config = settings.project.effects.clone();
                     config.record = recorded_config.record.clone();
@@ -740,7 +735,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
                 // Full fetch events need no network; approval still precedes offline refusal (D-205 (17)).
                 let mut approval_cli = cli.clone();
                 approval_cli.offline = false;
-                effect_preflight(program, id, &settings.project, &project.root, &approval_cli).map_err(one)?;
+                effect_preflight(program, id, &settings, &project.root, &approval_cli).map_err(one)?;
                 if cli.offline && record.live_fetch() {
                     return Err(vec![Diagnostic::new(
                         Code::EffectNotAllowed,
@@ -749,7 +744,24 @@ fn run(cli: &Cli, traced: bool) -> u8 {
                     )]);
                 }
             }
-            let live = cli.live.then(|| Arc::clone(&options.effects));
+            let live = if cli.live {
+                // velme-run/1 carries grants but no binding metadata to compare with the approved config.
+                if record.live_fetch() && !settings.project.fetch_auth.is_empty() {
+                    return Err(vec![record.config_mismatch()]);
+                }
+                let live = live_options(
+                    options.clone(),
+                    cli,
+                    &project.root,
+                    &settings,
+                    &host_files,
+                    record.live_fetch(),
+                )
+                .map_err(one)?;
+                Some(live.effects)
+            } else {
+                None
+            };
             let handler = Arc::new(record.handler(program, live));
             options = handler.options(options.clone()).map_err(one)?;
             replay = Some(handler);
@@ -762,6 +774,12 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     let mut replay_notes = Vec::new();
     let (executed, result) = match (inputs, registry) {
         (Ok(inputs), Ok(registry)) => {
+            if replay.is_none() {
+                options = match live_options(options, cli, &project.root, &settings, &host_files, transitive_fetch) {
+                    Ok(options) => options,
+                    Err(diagnostic) => return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli),
+                };
+            }
             let mut executed = timed("run", || run_goal(program, id, text, &registry, inputs, options));
             let checked = replay.as_ref().map(|handler| handler.finish(&mut executed)).transpose();
             let result = match checked {
@@ -837,7 +855,9 @@ fn run(cli: &Cli, traced: bool) -> u8 {
                     config,
                     policy: velme_runtime::RecordPolicy::of(config),
                 };
-                record::write(Path::new(path), |out| velme_runtime::write_record(executed, &meta, out))
+                record::write(Path::new(path), &host_files, |out| {
+                    velme_runtime::write_record(executed, &meta, out)
+                })
             }
             None => Err(std::io::Error::other("the goal has no locked artifact")),
         };
@@ -1062,12 +1082,45 @@ fn no_file() -> Analyzed {
     }
 }
 
-/// The approval store lives beside the user-level config.
-fn approval_path() -> std::io::Result<std::path::PathBuf> {
-    let get = |name: &str| std::env::var_os(name);
-    config::user_config_path(&get, config::Platform::current())
-        .map(|p| p.with_file_name("approvals.toml"))
-        .ok_or_else(|| std::io::Error::other("user config directory is unavailable"))
+fn live_options(
+    options: Options,
+    cli: &Cli,
+    root: &Path,
+    settings: &Settings,
+    host_files: &Arc<velme_runtime::HostFiles>,
+    live_fetch: bool,
+) -> Result<Options, Diagnostic> {
+    let credentials = if live_fetch {
+        secrets::snapshot(&settings.project.fetch_auth, root, settings.user_path.as_deref())?
+    } else {
+        None
+    };
+    let grants = velme_runtime::Grants::new(settings.project.effects.clone(), root.to_owned())
+        .with_host_files(Arc::clone(host_files));
+    let proxy = velme_runtime::ProxyEnvironment {
+        https_proxy: std::env::var("HTTPS_PROXY")
+            .ok()
+            .or_else(|| std::env::var("https_proxy").ok()),
+        no_proxy: std::env::var("NO_PROXY")
+            .ok()
+            .or_else(|| std::env::var("no_proxy").ok()),
+    };
+    // The seed and clock are read when execution starts, after any build (R-RUN-05).
+    Ok(options.with_live_effects(Arc::new(grants), run_seed(cli), now_ms(), proxy, credentials))
+}
+
+/// The approval store lives beside the selected user config (R-CLI-31).
+fn approval_path(settings: &Settings) -> Result<std::path::PathBuf, Diagnostic> {
+    settings
+        .user_path
+        .as_ref()
+        .map(|p| p.with_file_name(velme_runtime::APPROVALS_FILE))
+        .ok_or_else(|| {
+            SourceFile::unreadable(
+                velme_runtime::APPROVALS_FILE,
+                &std::io::Error::other("user config directory is unavailable"),
+            )
+        })
 }
 
 fn approval_error(path: &Path, error: &std::io::Error) -> Diagnostic {
@@ -1082,10 +1135,11 @@ fn approval_error(path: &Path, error: &std::io::Error) -> Diagnostic {
 fn effect_preflight(
     program: &Program,
     id: GoalId,
-    project: &velme_runtime::ProjectConfig,
+    settings: &Settings,
     root: &Path,
     cli: &Cli,
-) -> Result<(), Diagnostic> {
+) -> Result<bool, Diagnostic> {
+    let project = &settings.project;
     let mut pending = vec![id];
     let mut visited = std::collections::HashSet::new();
     let mut effects = std::collections::BTreeSet::new();
@@ -1107,7 +1161,8 @@ fn effect_preflight(
             diagnostic
         }
     };
-    if cli.offline && effects.contains("fetch") {
+    let fetch = effects.contains("fetch");
+    if cli.offline && fetch {
         return Err(denied("`fetch` can't be used with `--offline`.".into()));
     }
     let config = &project.effects;
@@ -1141,7 +1196,7 @@ fn effect_preflight(
         })
         .collect();
     if !needs.is_empty() && !cli.allow_effects {
-        let path = approval_path().map_err(|e| SourceFile::unreadable("approvals.toml", &e))?;
+        let path = approval_path(settings)?;
         if !approval::approved(&path, root, project).map_err(|e| approval_error(&path, &e))? {
             return Err(denied(format!(
                 "Run `velme allow` to let this project use: {}.",
@@ -1149,7 +1204,7 @@ fn effect_preflight(
             )));
         }
     }
-    Ok(())
+    Ok(fetch)
 }
 
 fn allow(cli: &Cli) -> u8 {
@@ -1197,7 +1252,7 @@ fn allow(cli: &Cli) -> u8 {
             ));
         };
         if consent {
-            let path = approval_path().map_err(|e| SourceFile::unreadable("approvals.toml", &e))?;
+            let path = approval_path(&settings)?;
             approval::save(&path, &root, &settings.project).map_err(|e| approval_error(&path, &e))?;
             if !cli.yes {
                 print_err(&render::escape(&format!("Approved effects for {}.\n", root.display())));
@@ -1885,14 +1940,7 @@ mod tests {
         let args::Parsed::Run(cli) = parsed else {
             panic!("command")
         };
-        let error = effect_preflight(
-            &program,
-            id,
-            &velme_runtime::ProjectConfig::default(),
-            Path::new("."),
-            &cli,
-        )
-        .expect_err("offline");
+        let error = effect_preflight(&program, id, &Settings::default(), Path::new("."), &cli).expect_err("offline");
         assert!(error.message.contains("can't be used with `--offline`"));
     }
 

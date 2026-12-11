@@ -17,6 +17,7 @@ path = "src/main.rs"
 test-provider = []
 
 [dependencies]
+cap-std.workspace = true
 blake3.workspace = true
 toml.workspace = true
 async-trait.workspace = true
@@ -34,6 +35,9 @@ velme-synth = { workspace = true, features = ["provider-anthropic", "provider-ol
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

@@ -97,6 +97,11 @@ environment variables and authenticated requests (Q-36), and other HTTP methods,
 
 A `velme-run/1` record is created with mode `0600` on Unix; effect events never include a proxy URL, which may contain credentials, and a failure's URL is recorded without userinfo, query and fragment (D-205). The record policy governs only effect payloads: inputs, failure messages and failure targets are kept in clear, and a digest of low-entropy content is no privacy guarantee.
 
+The fixed floor also refuses goal reads and writes to the user secret store, the approval store and its lock and
+temporary update files (D-263, D-271). This applies with or without bindings. Check the resolved
+path and the opened file identity, including followed links and hard links. Check again at write commit through
+the opened parent directory. A floor refusal is `VL0803`.
+
 **R-SEC-15** Approval (D-173, D-175). Before the entry goal runs, the runtime compares its transitive effect set with the
 effective grant: the project grant, narrowed by the user's approval. A missing capability is `VL0802`, and no goal runs.
 `fetch` and `write` always need the user's approval, and `read` does when its grant has an absolute entry, for D-50's
@@ -112,7 +117,12 @@ Rotating a secret value leaves approval valid. `velme allow` lists hosts, direct
 every limit or option that differs from its default. It also shows the secret name, effective scheme, host and
 port, attachment field and any cleartext fixture permission for each binding. It records nothing until the user confirms: "y" at its prompt
 on a terminal, or `--yes` (required off a terminal). `approvals.toml` lives in the user-level config directory, keyed
-by the canonical absolute project root, and is readable and writable by its owner only (`tooling/40` R-CLI-31). On Unix the file and directory must be owned by the effective user, not links or group- or world-writable, else `VL0901` naming the path and nothing approved; the directory is created `0700`. Prompt text and root are escaped (R-CLI-17). A release widening an unchanged value's reach bumps the hash context (D-200).
+by the canonical absolute project root (R-CLI-31). The store must resolve outside the project. On Unix Velme reads
+and updates it through checked directory and file handles and refuses group or other read or write access to the
+store. On macOS it also checks extended ACLs using the opened file and directory handles and refuses entries
+granting access or an ACL it cannot verify. On platforms that cannot verify ownership, write access
+and reparse points, projects with fetch bindings cannot use saved approval and get `VL0901` naming that store
+(D-271). Prompt text and root are escaped (R-CLI-17). A release widening an unchanged value's reach bumps the hash context (D-200).
 **R-SEC-16** Effect imports on WASM (T-15, D-184). An effect import's argument slot and byte range are bounds- and UTF-8-checked
 by the host. The whole Text reaches the handler, which checks the 1 024-byte path / 2 048-byte URL floor before
 any I/O (`VL0803` on both backends, `VL0505` under verification, D-204); its result is written only by `effect_take`, directly after its allocation
@@ -129,6 +139,19 @@ an absent encoding is raw. Any other or stacked encoding is `VL0608`, naming the
 Headers are capped at 64 and at 16 KiB in total (name and value bytes as received, with surrounding whitespace trimmed and without delimiters), and a response past either cap is `VL0608`; values that are not UTF-8 are decoded byte-for-byte as Latin-1, and controls are escaped in human output (D-202); `set-cookie` headers are
 dropped; a body that isn't UTF-8 is `VL0608`; and effect values shown in human output are escaped like any string Velme
 did not produce (`tooling/40` R-CLI-17, T-13).
+
+**R-SEC-20** Secret values (D-263, D-264). For each name, a present `VELME_SECRET_<NAME>` (uppercase name) takes
+precedence even when empty, non-Unicode or invalid. It is then unusable (`VL0804`) and the store is not consulted
+for that name. Otherwise use the `[secrets]` table in the user-level `secrets.toml` beside `config.toml` (R-CLI-25).
+The table maps valid secret names to strings. The file is optional and Velme never writes it. On Unix, open it
+and its ancestors through checked no-follow handles. It must be a regular file outside the project, owned by the
+effective user, with one link and without group or other read or write access. Its parent directory must pass
+R-CLI-31's checks. On macOS the store and the directories in its path are also checked for extended ACL grants
+through the opened handles. An unsafe, unreadable or oversized store (over 512 KiB or 256 entries) is `VL0901`. Bad TOML or a
+wrong table shape is `VL0902`. Neither diagnostic quotes contents. On Windows Velme never reads the file and
+`VL0804` help names the environment as the only source. A usable value is 1–4096 bytes of visible ASCII
+(`0x21`–`0x7e`); a bearer token must also satisfy RFC 6750's `b64token`. The `VELME_SECRET_*` namespace must not
+pass to child processes or into provider requests.
 
 ## 3. Threat model
 
@@ -155,6 +178,7 @@ did not produce (`tooling/40` R-CLI-17, T-13).
 | T-19 | Exfiltration of read data through a fetch URL | a goal reads a granted file and puts its text in the query of a fetch to a granted host | residual within the approved hosts; approval names them; effect values never reach a provider | R-SEC-08, R-SEC-15 |
 | T-20 | Resource exhaustion through effects or their config | a loop of fetches, or a project asking for a 1 h fetch budget and 1 GiB of writes | every limit has a fixed ceiling (`VL0902` above it); monotone run counters; per-attempt timeout and total wait; results charged fuel and memory. Residual: a user may approve large values without reading them. Residual: each DNS lookup runs on a detached thread that the fetch stops waiting for at its timeout, bounded only by the system resolver's own timeout | R-SEC-17, D-175, D-181, D-202 |
 | T-21 | Hostile responses | a compressed body that expands to gigabytes, thousands of headers, a `set-cookie`, escape sequences in a body | body cap after decompression, header count and byte caps, `set-cookie` dropped, terminal escaping of displayed values (T-13) | R-SEC-18, D-177 |
+| T-22 | A project steers a user's credential | a clone binds a known name to its own origin, tries to read or replace the secret store, forges approval through a granted write, or records the secret | saved approval shows the origin, name and placement, the secret and approval stores are protected from goal reads, writes and record destinations, and secret values stay in the shared host snapshot with sanitized diagnostics. Future sending defenses are specified in RFC 0006 §7. Residual: any program running as the user can read the store | R-SEC-14, R-SEC-15, R-SEC-20, `runtime/30` R-RUN-41, D-271 |
 
 **R-SEC-11** Any change that adds a host function, relaxes a validator rule or raises a system cap is an
 architecture-review change (INV-4/INV-5), with a threat-table update in the same PR.
@@ -234,10 +258,12 @@ would contact no provider prints nothing (D-92).
 | AC-SEC-07 | A goal exceeding each budget dimension (fuel, memory, calls, depth, list size, output size) terminates with its specific `VL06xx` code. Calls in a subtree with no `for`, and depth, are static, decided before any backend runs, so "on WASM" covers fuel, memory, list size and output size (D-117); a metered run past `max_goal_calls` is `VL0611` (D-187). |
 | AC-SEC-08 | Oversized or over-deep input JSON is rejected with `VL0902` before type decoding. |
 | AC-SEC-09 | A `velme build` with a scripted provider that makes one request prints the R-SEC-12 notice exactly once; a second, fully cached build prints none. |
-| AC-SEC-10 | A `read_text`, `list_files` or `OutputFile` path with a `..` component, outside its capability's grant, or naming `velme.toml`, `velme.lock`, `.velme/…` or a `*.velme` file for a write, is `VL0803` and nothing is read or written; protected names also fail with different ASCII case (R-SEC-14, D-200). |
+| AC-SEC-10 | A `read_text`, `list_files` or `OutputFile` path with a `..` component, outside its capability's grant, or naming `velme.toml`, `velme.lock`, `.velme/…` or a `*.velme` file for a write, is `VL0803` and nothing is read or written; protected names also fail with different ASCII case (R-SEC-14, D-200). The same refusal protects the user secret file and the approval, lock and temporary update files from reads and writes, including followed links and hard links at staging and commit (D-263, D-271). |
 | AC-SEC-11 | A symbolic link inside a `read` grant pointing outside it is refused with `VL0803` while `read_follow_symlinks` is `false`; with `true` it is followed only when its target resolves inside a `read` grant; `write_follow_symlinks` behaves the same for `write`; this includes links in the relative grant components from the project root (R-SEC-14, D-200). |
 | AC-SEC-12 | A fetch of a literal link-local or metadata address, of `metadata.google.internal`, of a host resolving to such an address, or through a redirect hop to one that the redirect mode would follow, is `VL0803` and no request reaches it; under each mode a hop it won't follow is returned as the 3xx response with no request to it; so is a fetch under `fetch_proxy = "env"` whose host resolves to one, before the proxy is contacted (R-SEC-14). |
 | AC-SEC-13 | Plain `http` to a non-loopback host, or to a loopback port the grant doesn't name, is `VL0803`; `*.example.com` admits `a.example.com` and refuses `example.com`; a request carries no header besides `Host` and the fixed `User-Agent` (R-SEC-14). |
-| AC-SEC-14 | A cloned project whose `velme.toml` grants `fetch` or `write`, or `read` with an absolute entry, fails with `VL0802` before any goal runs until approved, and fails again after any change to `[effects]`, `[effects.limits]`, `[effects.options]` or the effective `[effects.fetch_auth]` bindings; a project granting only `clock`, `random` and project `read` runs without approval (R-SEC-15). |
+| AC-SEC-14 | A cloned project whose `velme.toml` grants `fetch` or `write`, or `read` with an absolute entry, fails with `VL0802` before any goal runs until approved, and fails again after any change to `[effects]`, `[effects.limits]`, `[effects.options]` or the effective `[effects.fetch_auth]` bindings; a project granting only `clock`, `random` and project `read` runs without approval (R-SEC-15). A granted write cannot forge approval for a later bound fetch. On Unix an approval store with group or other read access is refused with `VL0901`. On macOS a grant in a store or parent directory ACL is also refused. A saved approval store inside the project, or unverifiable on a platform for a project with bindings, is refused with `VL0901` naming the file (D-271). |
 | AC-SEC-15 | A `velme build` and `velme test` of goals that declare `read` and `fetch` perform no effect and need no grant, and no provider request contains a value from a real effect (R-SEC-08). |
 | AC-SEC-16 | A response whose body passes `fetch_max_bytes` after decompression, with 65 headers, or with more than 16 KiB of headers is `VL0608`; a `set-cookie` header never appears in an `HttpResponse`; a body holding ESC renders escaped in human output (R-SEC-18). |
+| AC-SEC-17 | A present secret environment value wins over the file, including an empty, non-Unicode or otherwise unusable value. When absent, a private store supplies the value. Malformed content is `VL0902`; an unsafe or oversized store is `VL0901`, including a macOS store with ACL grants. The diagnostics never include the value or file contents (R-SEC-20). |
+| AC-SEC-18 | No `VELME_SECRET_*` variable is inherited by a child started on Velme's behalf, and no secret value appears in a provider request (R-SEC-20). |
