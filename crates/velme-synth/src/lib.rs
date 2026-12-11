@@ -70,7 +70,8 @@ pub use schema::{reply_schema, schema_summary};
 pub use scripted::{ScriptError, Scripted, Step};
 pub use synthesize::{
     Built, CallRecord, Failure, Outcome, ReplyShape, Session, StopReason, SystemWallClock, Task, WallClock, offline,
-    provider_diagnostic, reaches_no_further, stopped_diagnostic, synthesize, unavailable,
+    provider_diagnostic, reaches_no_further, stopped_diagnostic, synthesize, synthesize_with_prior_run_limit,
+    unavailable,
 };
 pub use transport::{Sleeper, StdSleeper, with_generation_retries, with_transport_retries};
 #[cfg(any(feature = "provider-ollama", feature = "provider-external"))]

@@ -253,8 +253,8 @@ pub struct Built {
 /// A goal that ended with no artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
-    /// Why: `VL0403`..`VL0408`, `VL0603`, `VL0607`, or a stop before the first request with its own code, `VL0601` or
-    /// `VL0604` (R-SYNTH-63).
+    /// Why: `VL0403`..`VL0408`, `VL0603`, `VL0607`, `VL0611` (D-261), or a stop before the first request with its own
+    /// code, `VL0601` or `VL0604` (R-SYNTH-63).
     pub diagnostic: Diagnostic,
     /// One line per failed attempt, for `--verbose` (R-SYNTH-13).
     pub attempts: Vec<String>,
@@ -310,7 +310,18 @@ pub async fn synthesize(
     task: &Task<'_>,
     runner: &dyn ChildRunner,
 ) -> Outcome {
-    match run(session, provider, task, runner).await {
+    synthesize_with_prior_run_limit(session, provider, task, runner, None).await
+}
+
+/// Synthesizes after artifact lookup (D-261). `run_limit` holds the last stop if every rejected artifact hit the cap.
+pub async fn synthesize_with_prior_run_limit(
+    session: &mut Session,
+    provider: &dyn SynthProvider,
+    task: &Task<'_>,
+    runner: &dyn ChildRunner,
+    run_limit: Option<Diagnostic>,
+) -> Outcome {
+    match run(session, provider, task, runner, run_limit).await {
         Ok(built) => Outcome::Built(Box::new(built)),
         Err(failure) => Outcome::Failed(Box::new(failure)),
     }
@@ -323,6 +334,7 @@ async fn run(
     provider: &dyn SynthProvider,
     task: &Task<'_>,
     runner: &dyn ChildRunner,
+    mut run_limit: Option<Diagnostic>,
 ) -> Result<Built, Failure> {
     let internal = || Failure::of(Diagnostic::internal_error());
     let goal = task.program.goals.get(task.goal.0).ok_or_else(internal)?;
@@ -336,6 +348,7 @@ async fn run(
     runner.admit(&inputs.inputs).map_err(Failure::of)?;
     let mut history: Vec<Rejection> = Vec::new();
     let mut earlier: Vec<AttemptFeedback> = task.feedback.clone();
+    let mut all_candidates_capped = earlier.is_empty() || run_limit.is_some();
     // An external backend (or a replay of one) is told the format when it is not `ir-json` (R-SYNTH-36, D-156).
     let external = provider.id() == "external";
     let format = options.reply_format;
@@ -376,6 +389,9 @@ async fn run(
         }
         let cap = options.max_calls_per_build as usize;
         if session.calls >= cap {
+            if let Some(d) = run_limit {
+                return Err(Failure::of(d));
+            }
             let d = Diagnostic::new(
                 Code::SynthesisFailed,
                 span,
@@ -440,7 +456,15 @@ async fn run(
                         }
                         record(session, rejection.cause.code.as_str(), Some(rejection.log_cause), seen);
                         history.push(rejection);
-                        if let Some(end) = next(&mut earlier, &history, &options, attempt, name, span) {
+                        if let Some(end) = next(
+                            &mut earlier,
+                            &history,
+                            &options,
+                            attempt,
+                            name,
+                            span,
+                            run_limit.as_ref(),
+                        ) {
                             return Err(end);
                         }
                         continue;
@@ -464,7 +488,7 @@ async fn run(
             calls: &compiler_calls,
             origin: Origin::Candidate,
         };
-        let rejection = match read(&reply.reply_json, format, &base, &ir_request) {
+        let (rejection, completed_candidate) = match read(&reply.reply_json, format, &base, &ir_request) {
             Reply::Question(question) => {
                 record(
                     session,
@@ -481,7 +505,7 @@ async fn run(
                     Some(rejection.log_cause),
                     Some(Response::of(&reply)),
                 );
-                rejection
+                (rejection, false)
             }
             Reply::Internal => {
                 record(
@@ -504,7 +528,7 @@ async fn run(
                         Some(rejection.log_cause),
                         Some(Response::of(&reply)),
                     );
-                    rejection
+                    (rejection, true)
                 }
                 Ok(ir) => match verify(task.program, task.goal, task.source, &inputs, &ir, runner) {
                     Verdict::Accepted(verified) => {
@@ -519,9 +543,24 @@ async fn run(
                             Some(rejection.log_cause),
                             Some(Response::of(&reply)),
                         );
-                        rejection
+                        (rejection, true)
                     }
-                    Verdict::Watchdog(d) | Verdict::RunLimit(d) => {
+                    Verdict::RunLimit(mut d) => {
+                        d.span = span;
+                        let mut rejection = Rejection::run_limit(&d);
+                        rejection.reply = reply.reply_json.clone();
+                        record(
+                            session,
+                            rejection.cause.code.as_str(),
+                            Some(rejection.log_cause),
+                            Some(Response::of(&reply)),
+                        );
+                        if all_candidates_capped {
+                            run_limit = Some(d);
+                        }
+                        (rejection, true)
+                    }
+                    Verdict::Watchdog(d) => {
                         let mut d = d;
                         d.span = span;
                         record(
@@ -544,8 +583,20 @@ async fn run(
                 },
             },
         };
+        if completed_candidate && rejection.cause.code != Code::RunLimitExceeded {
+            all_candidates_capped = false;
+            run_limit = None;
+        }
         history.push(rejection);
-        if let Some(end) = next(&mut earlier, &history, &options, attempt, name, span) {
+        if let Some(end) = next(
+            &mut earlier,
+            &history,
+            &options,
+            attempt,
+            name,
+            span,
+            run_limit.as_ref(),
+        ) {
             return Err(end);
         }
     }
@@ -561,6 +612,7 @@ fn next(
     attempt: u32,
     name: &str,
     span: Span,
+    run_limit: Option<&Diagnostic>,
 ) -> Option<Failure> {
     let verbose = || {
         history
@@ -575,7 +627,9 @@ fn next(
         && matches!(history.iter().rev().map(|r| &r.cause).collect::<Vec<_>>().as_slice(), [a, b, ..] if a == b);
     if last || repeat {
         return Some(Failure {
-            diagnostic: summary(name, history, repeat && !last, span),
+            diagnostic: run_limit
+                .cloned()
+                .unwrap_or_else(|| summary(name, history, repeat && !last, span)),
             attempts: verbose(),
         });
     }

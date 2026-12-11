@@ -394,7 +394,8 @@ unless it is `ir-json` (§3.2) and the reply is read by the same code (D-156, D-
 **R-SYNTH-37** `retry_history = "latest"` (default): a retry turn carries only the latest failed reply plus the primary
 diagnostic (R-SYNTH-31) of every earlier attempt, so later attempts cost about as much as the second. `"all"` carries
 every earlier reply, as R-SYNTH-11 describes. With `stop_on_repeat = true` (default), the loop stops when two attempts
-in a row share a cause (R-SYNTH-31), and the goal fails with `VL0403` at once.
+in a row share a cause (R-SYNTH-31), and the goal fails with `VL0403` at once, or `VL0611` if every completed
+candidate crossed the whole-run cap (D-261).
 **R-SYNTH-38** `max_prompt_examples` (default 8, 0..=64) bounds the examples sent. Every example still runs locally
 (§6); a candidate that fails one left out gets it, with its values, in the next retry turn. An example's `given`
 results are shown up to 1024 bytes on a UTF-8 character boundary, then `…`. Each example shows at most 16 stub
@@ -1018,7 +1019,9 @@ failures the input, the assertion and the actual values) are appended as a new t
 real conversation turns: each carried reply as an assistant turn, then one user turn with the diagnostics, rendered
 by the template's retry text (D-95); `anthropic` sends a carried reply as the tool call it was and the diagnostics as
 that call's result (R-SYNTH-44, D-150).
-At most `max_retries` (default and cap: 3) retries follow the first attempt.
+At most `max_retries` (default and cap: 3) retries follow the first attempt. A whole-run cap rejects the candidate
+with `VL0611` in the retry feedback. If retries end and every completed candidate crossed the cap, the goal fails
+with `VL0611` (D-261).
 **R-SYNTH-12** Transport errors (`RateLimited`, `Unavailable`, `Timeout`) are retried up to 2 times per attempt and do
 not consume a synthesis retry, except that the LLM providers (`anthropic`, `ollama`) never retry a `Timeout` that struck
 after the request was sent: a generation that ran out of time would only run out again, so the attempt ends with
@@ -1144,13 +1147,15 @@ generated handler for a generated input (R-SYNTH-73), never the real one (R-SYNT
 **R-SYNTH-46** When re-verification after a child changed (runtime/32 R-ART-22) fails, the ancestor's first request
 carries the previous artifact's IR and that failure's diagnostics as an earlier attempt in `attempts`, as a retry turn
 would; this uses up no retry. The learner sees the failure as a note naming the child that changed (D-95).
+This also applies when the previous artifact crosses the whole-run cap (`VL0611`, D-261).
 **R-SYNTH-47** A candidate that passes verification but that the store then refuses (runtime/32 R-ART-10, R-ART-11) is
 `VL0607`, a Velme bug, not a failed attempt (D-93).
-**R-SYNTH-15** A whole-run cap stops build verification with `VL0611` (R-RUN-31, D-260). The watchdog stops it with
-`VL0603` (R-SYNTH-14), and a budget stop in an input's entry walk ends the goal before its first request (R-SYNTH-63).
-The internal aborts `VL0603` and `VL0611` keep their own codes. Other failures in steps 8–9 wrap as
-`VL0503 VerificationFailed` with the first failing case (examples before generated inputs, then generation order)
-as the primary cause.
+**R-SYNTH-15** A whole-run cap ends the verification case with `VL0611` (R-RUN-31, D-260). An unlocked build can
+try later store hits and continue to synthesis under the ordinary retry limits (R-SYNTH-11, D-261). Locked build
+surfaces `VL0611` directly. The watchdog stops verification and aborts the goal with `VL0603` (R-SYNTH-14), and a
+budget stop in an input's entry walk ends the goal before its first request (R-SYNTH-63). Other failures in steps 8–9
+wrap as `VL0503 VerificationFailed` with the first failing case (examples before generated inputs, then generation
+order) as the primary cause.
 **R-SYNTH-16** Only a fully verified candidate is eligible for the artifact store (runtime/32 R-ART-11).
 
 ### 6.1 Effects in verification (v0.3, D-178)

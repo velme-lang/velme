@@ -28,16 +28,19 @@ All hashes are BLAKE3 over canonical JSON (21 R-IR-21), written `b3:<hex>`.
 leaves `BuildPlayerSummary`'s keys and artifact unchanged; only its `execution_id` changes.
 **R-ART-22** When `velme build` changes a child's artifact, it re-runs every ancestor composite's `examples` and
 `check`s against the new children, with no LLM call (D-55). An ancestor that now fails is stale and goes through
-ordinary synthesis (`compiler/22`); its diagnostic names the child that changed. If that synthesis fails too, the
-build drops that ancestor's lock entry (only where its locked artifact failed an example or check in this build, not on
-a watchdog stop or internal error, which fail the goal and keep the entry, INV-3). Goals above it are blocked and keep
-theirs; `velme run` fails on them naming the goal with no entry (`VL0702`, R-ART-16, D-100). A goal whose own contract
-changed and whose synthesis failed keeps its stale entry. This way a lock never pins a tree that was not verified
-together. Re-verification never performs an effect and needs no grant: examples answer effects from their `given`
-stubs and generated inputs from generated results (`compiler/22` R-SYNTH-72–74), so it keeps INV-7.
+ordinary synthesis (`compiler/22`); its diagnostic names the child that changed. If recovery finds no verified
+replacement after the locked artifact failed an example or check or crossed the whole-run cap (`VL0611`, D-261), the
+build drops the ancestor entry in the same lock write as the rebuilt child. A watchdog stop or internal error on the
+recheck fails the goal and keeps the entry (INV-3). Goals above a dropped entry are blocked and keep theirs;
+`velme run` fails on them naming the goal with no entry (`VL0702`, R-ART-16, D-100). A goal whose own contract
+changed and whose synthesis failed keeps its stale entry. Re-verification never performs an effect and needs no
+grant: examples answer effects from their `given` stubs and generated inputs from generated results
+(`compiler/22` R-SYNTH-72–74), so it keeps INV-7.
 A leaf goal's lock hit is checked the same way: its examples, checks and generated inputs run again against the locked
 IR with no provider call, and a leaf that fails is stale and goes through ordinary synthesis (D-100). An unchanged,
-passing project still makes no provider call (AC-RDM-08). Because every build re-verifies every locked leaf, a fully
+passing project still makes no provider call (AC-RDM-08). A capped leaf pin stays when recovery exhausts its retries
+with `VL0611` or when the build has no provider backend (D-261). In either case the goal fails with `VL0611`.
+Because every build re-verifies every locked leaf, a fully
 locked build on a slow machine can stop with `VL0603` (the watchdog); the goal fails and its lock entry is kept. Under `--offline` a lock hit that fails re-verification also keeps its entry (D-106).
 **R-ART-03** A verified artifact stays valid when only the prompt, compiler patch/minor, provider or model changes:
 those enter `synthesis_key` (cache reuse) but not `contract_key` (validity). Switching models never forces
@@ -224,6 +227,8 @@ and entries for deleted goals are ignored (D-106). CI runs with `--locked`.
 **R-ART-16** `velme run`/`velme test` never synthesize implicitly unless the user passes `--build`; by default a stale or
 missing lock entry is `VL0702`, and a missing or damaged artifact file `VL0701`/`VL0703`, each with a hint to run `velme build`
 (D-106). (Keeps "run" free of surprise LLM cost.)
+This includes `velme run` reaching an ancestor entry dropped after a child rebuild and a capped recheck (R-ART-22,
+D-261).
 
 ## 6. Reproducibility & cache tests (AC-RDM-08, AC-RDM-09)
 
