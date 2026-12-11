@@ -1,0 +1,9 @@
+---
+source: crates/velme-cli/tests/locked.rs
+expression: human.stdout
+---
+Add  ✓ 3 examples, 61 generated inputs
+  Mutations that passed every test: 0
+  Caught by the contract: 1 [VL0501]
+  Stopped during execution: 0
+  Branch coverage: no IR body branches

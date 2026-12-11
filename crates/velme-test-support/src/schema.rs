@@ -111,6 +111,23 @@ fn check(root: &Value, schema: &Value, instance: &Value, path: &str, out: &mut V
                     }
                 }
             }
+            "not" => {
+                let mut errors = Vec::new();
+                check(root, rule, instance, path, &mut errors);
+                if errors.is_empty() {
+                    out.push(format!("{path}: should not match {rule}"));
+                }
+            }
+            "if" => {
+                let mut errors = Vec::new();
+                check(root, rule, instance, path, &mut errors);
+                if errors.is_empty()
+                    && let Some(consequence) = schema.get("then")
+                {
+                    check(root, consequence, instance, path, out);
+                }
+            }
+            "then" => {}
             "properties" => {
                 if let Some(object) = instance.as_object() {
                     for (name, sub) in rule.as_object().into_iter().flatten() {
@@ -175,9 +192,15 @@ fn check(root: &Value, schema: &Value, instance: &Value, path: &str, out: &mut V
     }
 }
 
-/// Whether `text` matches `pattern`, of the form `^` then literal characters and `[class]{n}` runs, then `$`: all the
-/// published schema uses.
+/// Checks the report pointer pattern and the fixed-width patterns used by the schemas.
 fn matches(pattern: &str, text: &str) -> bool {
+    if pattern == "^/body(/([^~/]|~[01])*)*$" {
+        return text == "/body"
+            || text.strip_prefix("/body/").is_some_and(|tail| {
+                tail.split('/')
+                    .all(|token| token.split('~').skip(1).all(|escape| escape.starts_with(['0', '1'])))
+            });
+    }
     let body = pattern
         .strip_prefix('^')
         .and_then(|p| p.strip_suffix('$'))

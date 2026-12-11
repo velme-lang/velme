@@ -23,7 +23,7 @@ against a current lock) — INV-7. From 0.3 the one exception is a `run` or `tra
 | `velme check FILE` | parse, name/type check, call-graph check, example consistency checks (R-CHK-17), validate locked IR if present | never | nothing |
 | `velme build FILE` | `check`, then check composite examples as in R-CHK-17 and synthesize + verify every goal whose lock entry is missing or stale | yes, stale goals only | `.velme/artifacts/`, `velme.lock` |
 | `velme run FILE --goal G [input]` | execute `G` with the locked artifacts; a stale/missing goal is `VL0702`/`VL0701` with a hint to run `velme build` (R-ART-16) | only with `--build` | artifacts/lock if it built; from 0.3, the files a successful run saves (R-CLI-27) and a `--record` file (R-CLI-32) |
-| `velme test FILE [--goal G]` | run every `examples:` item, then the generated-input check suite (`compiler/22`), for leaf and composite goals alike, through the verifier `build` uses (R-CLI-04, D-107) | only with `--build` | artifacts/lock if it built |
+| `velme test FILE [--goal G] [--mutants]` | run every `examples:` item, then the generated-input check suite (`compiler/22`), for leaf and composite goals alike, through the verifier `build` uses (R-CLI-04, D-107); with `--mutants`, analyze the current locked bodies (R-CLI-36) | only with `--build` | artifacts/lock if it built |
 | `velme explain FILE --goal G` | render the call DAG as plain-language steps (§3.4) | never | nothing |
 | `velme trace FILE --goal G [input]` | `run` with the full execution trace printed (`runtime/30`) | as `run` | as `run` |
 | `velme artifact FILE --goal G` | show the locked artifact: hash, manifest lines, then the IR as pretty JSON (R-CLI-22, D-107) | never | nothing |
@@ -73,6 +73,7 @@ spelling suggestion.
 | `--external-url URL` | `VELME_EXTERNAL_URL` / user config | the base URL of the `external` backend's service (`compiler/22` §3.2, D-101); see R-CLI-13 |
 | `--ollama-url URL` | `VELME_OLLAMA_URL` / user config | the base URL of the Ollama server; same source and URL rules as `--external-url` (R-CLI-13) |
 | `--locked` | off | see R-CLI-04 |
+| `--mutants` | off | `test` only: report mutations and branch coverage, with current locks on the interpreter (R-CLI-36) |
 | `--offline` | off | see R-CLI-05 |
 | `--build` | off | let `run`/`test`/`trace` synthesize stale goals and update the lock first (D-28); together with `--locked` is a usage error (R-CLI-14); the provider flags (`--provider`, `--model`, `--external-url`, `--ollama-url`) are valid only on `build` or together with `--build` (R-CLI-21) |
 | `--jobs N` | available CPUs | worker count for the DAG scheduler (`runtime/30` R-RUN-07); results are identical for every value, including 1 (INV-3) |
@@ -174,6 +175,49 @@ the user config path, `velme.lock`, or the empty string when there is none) and 
 schema as "no place" (D-111). Human output names the same file, or has no file header when there is none. Changes within `velme-cli/1` are additive only, as `runtime/30` R-RUN-19 already requires for the
 trace schema; a breaking change ships as `velme-cli/2` (`delivery/52` R-REL-08).
 
+**R-CLI-36** `velme test --mutants` requires current locks and implies `--locked`. Explicit `--locked`,
+`--offline` and `--backend interp` are accepted. With `--build`, `--backend wasm` or `--backend auto` it returns
+`VL0902` and exits 64 before reading locks or setting up a backend or provider. For either rejected backend the
+help is "Use `--backend interp` with `--mutants`, or omit `--backend`". Lock problems keep `VL0701`/`VL0702`/`VL0703`
+and their exits. One command-scoped analysis covers all selected goals. Its 300 s watchdog starts at runtime
+analysis entry, after the project lock has been read and before artifact loading and replay (D-257). A per-case
+watchdog can also abort the analysis. It calls no provider, performs no live effects and persists no candidates.
+Either watchdog expiry returns `VL0603` alone, exits 3 and shows no partial report. An observed internal
+failure takes precedence and returns `VL0607` with its usual exit. File and command diagnostics stay top level.
+Goal-specific lock and baseline failures belong to the failed goal result, as in ordinary locked `test`, with R-CLI-16
+precedence and exit codes. A completed analysis exits 0 even if mutants survive. Under `-v`, the lock and
+artifact reads are timed as `load` and replay and analysis as `test`.
+
+Human output shows both reports for each goal, including under `-q`: the example and generated-input counts;
+surviving mutation paths and operators; counts caught by the contract and stopped during execution, with the
+diagnostic codes; untested paths and operators if any; the omitted count when positive; and branch outcomes
+covered out of the total, with each uncovered site's path and missing outcome labels. Zero outcomes reads
+"no IR body branches". Ordinary `velme test` output is unchanged.
+
+Under `--json`, the optional `results[].mutation` and `results[].branch_coverage` fields appear together on a
+completed analysis with successful result and envelope statuses. Both are absent from every result of ordinary
+`test` and of a failed analysis. Goal results are in source order. The envelope and `notices[]` are unchanged.
+Neither field includes input values, effect payloads or timings. Completed JSON reports are byte-identical across
+`--jobs`.
+
+- `mutation` holds `artifact_hash`, `language_version`, `examples`, `generated_inputs`, `attempted`, `invalid`,
+  `duplicates`, `omitted`, and four arrays in R-IR-39 candidate order: `survivors`, `untested`,
+  `caught_by_contract`, and `stopped_by_runtime`. Every attempted slot is accounted for once by `invalid`,
+  `duplicates` or an array entry. An entry holds `path` and `operator`; catches and stops also hold `code` and
+  `case: {kind, index}`. The zero-based index refers to the goal's source examples for `example`, or to its
+  accepted generated-input sequence for `generated`. `language_version` is the bare manifest version,
+  for example `"0.3"`. Contract catches use `VL0501`, `VL0502` or `VL0504`. Runtime stops use a diagnostic code
+  of the form `VL` followed by four digits, excluding the command-aborting `VL0603`.
+- `branch_coverage` holds `covered`, `total` and `sites`. The total counts every outcome at every site,
+  including unreachable sites. The covered count sums the covered outcomes across sites. A body with no sites gives
+  `{"covered": 0, "total": 0, "sites": []}`. Each site has `path`, `kind` and a `covered` array of outcome
+  strings. Sites stay in frozen path order. The closed kind and outcome vocabularies (D-111, D-259) are
+  `if` (then, else), `and` and `or` (rhs, skipped), `unwrap_or` (present, default), and
+  `filter`, `find`, `all` and `any` ("true", "false"), with outcomes in the order shown.
+
+Every report `path` is a JSON Pointer under `/body` in the original artifact identified by the sibling
+`mutation.artifact_hash` (D-257, D-259).
+
 ### 3.3 Sample output (F-2)
 
 ```text
@@ -248,7 +292,7 @@ length/format rule for that one field, not a substitute for this one.
 
 | Code | Meaning |
 |---|---|
-| `0` | success (and all checks/examples passed) |
+| `0` | success (and all checks/examples passed); a completed `test --mutants` succeeds even with survivors (R-CLI-36) |
 | `1` | the program is invalid: `VL01xx`–`VL03xx` (from 0.3, `VL0309`–`VL0311` too), or `VL0506` (R-CHK-17) |
 | `2` | build could not produce an accepted artifact: `VL04xx`, `VL0503` |
 | `3` | execution failed from a check/example failure (`VL0501/0502/0504`, from 0.3 `VL0505`, or `VL0601` during example consistency checks under R-CHK-17) or a runtime failure (`VL06xx` except `VL0607`, from 0.3 `VL0608`–`VL0612` too, `VL0801`, and from 0.3 `VL0802`, `VL0803`) |
@@ -535,3 +579,6 @@ and `read` with only project entries need no approval.
 | AC-CLI-42 | `--seed`, `--record`, `--replay`, `--live` and `--allow-effects` on `check`, `build`, `test`, `explain`, `artifact`, `gc` or `cache`, `--live` without `--replay`, `--seed`, `--record`, `--input`, `--arg` or `--build` with `--replay`, and `--allow-effects` with `--replay` but no `--live` each fail with `VL0902`, exit 64, and are never ignored (R-CLI-21). |
 | AC-CLI-43 | `velme allow sub/main.velme` run from outside the project approves that file's project and `velme allow` with no FILE the current directory's; on a terminal it prints the grant and asks "Allow these effects for {root}? [y/N]", recording nothing on `n` or an empty answer and the grant's hash on `y`; with standard input not a terminal it fails with `VL0902` ("`velme allow` needs `--yes` outside a terminal") and records nothing, while `--yes` records without asking; `approvals.toml` is created in the user-level config directory, keyed by the canonical project root, with mode `0600` on Unix; `--yes` on `run` is `VL0902` (R-CLI-31, R-CLI-21). |
 | AC-CLI-44 | Replacing a lock entry with the same signature lists the verification inputs whose answers changed, omitting unchanged answers. The build succeeds without confirmation and puts the notice in `notices[]` under `--json`. Replacing an entry with a changed signature produces no rebuild notice (R-CLI-35). |
+| AC-CLI-45 | `test --mutants` implies `--locked` and accepts explicit `--locked`, `--offline` and `--backend interp`. With `--build`, `--backend wasm` or `--backend auto` it returns `VL0902`, exit 64, before reading locks or setting up a backend or provider, with the interpreter correction for both backends. Lock errors retain their ordinary codes and exits (R-CLI-36). |
+| AC-CLI-46 | Human `test --mutants` shows case counts, the mutation verdicts and codes, omissions and branch coverage, including missing outcomes and the no-branch wording, also under `-q`. JSON adds both reports together on successful analysis in the documented shape, order and closed vocabularies, with pointers resolving under `/body` in the original artifact, zero coverage for a body without branch sites, and no input values, effect payloads or timings. Ordinary test output is unchanged and contains neither field (R-CLI-36). |
+| AC-CLI-47 | A completed `test --mutants` with survivors exits 0; a watchdog stop exits 3 with `VL0603` alone and neither report field. Completed JSON reports match byte-for-byte at `--jobs 1` and `--jobs 4` (R-CLI-36). |

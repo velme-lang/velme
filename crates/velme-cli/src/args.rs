@@ -87,6 +87,7 @@ pub struct Cli {
     pub external_url: Option<String>,
     pub ollama_url: Option<String>,
     pub locked: bool,
+    pub mutants: bool,
     pub offline: bool,
     pub allow_effects: bool,
     /// The run seed `fresh_seed()` derives from (`--seed N`, `run`/`trace` only; `tooling/40` §2.1).
@@ -210,6 +211,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         external_url: None,
         ollama_url: None,
         locked: false,
+        mutants: false,
         offline: false,
         allow_effects: false,
         seed: None,
@@ -284,6 +286,10 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
             "--locked" => {
                 only(arg, cmd.takes_file() && cmd != Cmd::Allow, &run_only, &file)?;
                 cli.locked = true;
+            }
+            "--mutants" => {
+                only(arg, cmd == Cmd::Test, "only `velme test` takes it", &file)?;
+                cli.mutants = true;
             }
             "--offline" => {
                 only(arg, cmd.takes_file() && cmd != Cmd::Allow, &run_only, &file)?;
@@ -457,6 +463,22 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
                 ));
             }
         }
+    }
+    if cli.mutants {
+        if cli.build {
+            return Err(bad(
+                file.as_deref(),
+                misuse("--build", "it can't be combined with `--mutants`"),
+            ));
+        }
+        if matches!(cli.backend, Some(Backend::Wasm | Backend::Auto)) {
+            return Err(bad(
+                file.as_deref(),
+                misuse("--backend", "this backend can't be used with `--mutants`")
+                    .with_help("Use `--backend interp` with `--mutants`, or omit `--backend`"),
+            ));
+        }
+        cli.locked = true;
     }
     if cli.build && cli.locked {
         return Err(bad(

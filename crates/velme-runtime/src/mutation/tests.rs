@@ -557,7 +557,7 @@ fn unselected_example_preflight_aborts_on_worker_panic() {
         ..Options::default()
     };
     let command = Arc::new(Watchdog::start(&options));
-    let diagnostics = test_locked(
+    let failures = test_locked(
         &project.program,
         &[goal_id(&project.program, "Selected")],
         &project.source,
@@ -566,9 +566,14 @@ fn unselected_example_preflight_aborts_on_worker_panic() {
         &project.store,
         &options,
         &command,
+        &mut Duration::default(),
     )
     .expect_err("unselected goal's preflight worker panicked");
-    assert_eq!(codes(diagnostics), [Code::InternalError]);
+    let attributed: Vec<_> = failures
+        .into_iter()
+        .map(|failure| (failure.goal, failure.diagnostic.code))
+        .collect();
+    assert_eq!(attributed, [(None, Code::InternalError)]);
     assert!(
         crate::verification::example_contradictions(
             &Arc::new(project.program.clone()),

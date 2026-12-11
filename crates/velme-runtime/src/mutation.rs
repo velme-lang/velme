@@ -147,16 +147,67 @@ pub fn test_mutants(
     options: &Options,
     command_limit: Duration,
 ) -> Result<Vec<MutationReport>, Vec<Diagnostic>> {
+    test_mutants_with_details(
+        program,
+        goals,
+        source,
+        file,
+        lock,
+        store,
+        options,
+        command_limit,
+        &mut Duration::default(),
+    )
+    .map_err(|failures| failures.into_iter().map(|failure| failure.diagnostic).collect())
+}
+
+/// A failed analysis diagnostic and the selected goal that owns it, if any.
+pub struct MutationFailure {
+    /// The root goal being tested, or none for a command-level abort.
+    pub goal: Option<GoalId>,
+    /// The diagnostic emitted by the analysis.
+    pub diagnostic: Diagnostic,
+}
+
+impl MutationFailure {
+    fn command(diagnostic: Diagnostic) -> Self {
+        Self { goal: None, diagnostic }
+    }
+
+    fn for_goal(goal: GoalId, diagnostic: Diagnostic) -> Self {
+        match diagnostic.code {
+            Code::InternalError | Code::Timeout => Self::command(diagnostic),
+            _ => Self {
+                goal: Some(goal),
+                diagnostic,
+            },
+        }
+    }
+}
+
+/// Like [`test_mutants`], with goal attribution and accumulated artifact load time for the CLI.
+#[allow(clippy::too_many_arguments)]
+pub fn test_mutants_with_details(
+    program: &Program,
+    goals: &[GoalId],
+    source: &str,
+    file: &str,
+    lock: &Lock,
+    store: &Store,
+    options: &Options,
+    command_limit: Duration,
+    load_time: &mut Duration,
+) -> Result<Vec<MutationReport>, Vec<MutationFailure>> {
     let command = Arc::new(Watchdog::with_limit(options, command_limit));
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(EVAL_STACK)
             .spawn_scoped(scope, || {
-                test_locked(program, goals, source, file, lock, store, options, &command)
+                test_locked(program, goals, source, file, lock, store, options, &command, load_time)
             })
-            .map_err(|_| vec![Diagnostic::internal_error()])?
+            .map_err(|_| vec![MutationFailure::command(Diagnostic::internal_error())])?
             .join()
-            .map_err(|_| vec![Diagnostic::internal_error()])?
+            .map_err(|_| vec![MutationFailure::command(Diagnostic::internal_error())])?
     })
 }
 
@@ -170,7 +221,8 @@ fn test_locked(
     store: &Store,
     options: &Options,
     command: &Arc<Watchdog>,
-) -> Result<Vec<MutationReport>, Vec<Diagnostic>> {
+    load_time: &mut Duration,
+) -> Result<Vec<MutationReport>, Vec<MutationFailure>> {
     let mut goals = goals.to_vec();
     goals.sort_unstable_by_key(|goal| goal.0);
     goals.dedup();
@@ -178,28 +230,44 @@ fn test_locked(
         .into_iter()
         .map(|id| program.goals.get(id.0).map(|goal| (id, goal)))
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| vec![Diagnostic::internal_error()])?;
+        .ok_or_else(|| vec![MutationFailure::command(Diagnostic::internal_error())])?;
     let Some(&(_, first)) = selected.first() else {
         return Ok(Vec::new());
     };
     let original = Arc::new(program.clone());
-    let failures =
-        crate::verification::example_contradictions(&original, source, file, Some(lock), store, options, Some(command));
-    if let Some(diagnostic) = failures.iter().find(|d| d.code == Code::InternalError) {
-        return Err(vec![diagnostic.clone()]);
+    let failures = crate::verification::example_contradictions_by_goal(
+        &original,
+        source,
+        file,
+        Some(lock),
+        store,
+        options,
+        Some(command),
+        load_time,
+    );
+    if let Some(diagnostic) = failures
+        .iter()
+        .find_map(|(_, d)| (d.code == Code::InternalError).then_some(d))
+    {
+        return Err(vec![MutationFailure::command(diagnostic.clone())]);
     }
-    within(command, first)?;
+    within(command, first).map_err(command_failure)?;
     if !failures.is_empty() {
-        return Err(failures);
+        return Err(failures
+            .into_iter()
+            .map(|(goal, diagnostic)| MutationFailure::for_goal(goal, diagnostic))
+            .collect());
     }
     let mut registries = Vec::with_capacity(selected.len());
     for &(goal, target) in &selected {
-        within(command, target)?;
+        within(command, target).map_err(command_failure)?;
+        let start = std::time::Instant::now();
         let registry = Registry::load(program, goal, file, lock, store);
+        *load_time += start.elapsed();
         if let Err(found) = &registry
             && let Some(diagnostic) = found.iter().find(|d| d.code == Code::InternalError)
         {
-            return Err(vec![diagnostic.clone()]);
+            return Err(vec![MutationFailure::command(diagnostic.clone())]);
         }
         registries.push(registry);
     }
@@ -217,7 +285,7 @@ fn test_locked(
         let registry = match registry {
             Ok(registry) => registry,
             Err(found) => {
-                failures.extend(found.iter().cloned());
+                failures.extend(found.iter().cloned().map(|d| MutationFailure::for_goal(goal, d)));
                 continue;
             }
         };
@@ -237,19 +305,30 @@ fn test_locked(
                     .iter()
                     .any(|d| matches!(d.code, Code::InternalError | Code::Timeout)) =>
             {
-                return Err(found);
+                return Err(found.into_iter().map(|d| MutationFailure::for_goal(goal, d)).collect());
             }
-            Err(found) => failures.extend(found),
+            Err(found) => failures.extend(found.into_iter().map(|d| MutationFailure::for_goal(goal, d))),
         }
     }
-    within(command, first)?;
+    within(command, first).map_err(command_failure)?;
     if !failures.is_empty() {
         return Err(failures);
     }
     prepared
         .into_iter()
-        .map(|(replay, suite, coverage)| analyze(&replay, &suite, coverage))
+        .map(|(replay, suite, coverage)| {
+            analyze(&replay, &suite, coverage).map_err(|found| {
+                found
+                    .into_iter()
+                    .map(|d| MutationFailure::for_goal(replay.goal, d))
+                    .collect()
+            })
+        })
         .collect()
+}
+
+fn command_failure(found: Vec<Diagnostic>) -> Vec<MutationFailure> {
+    found.into_iter().map(MutationFailure::command).collect()
 }
 
 fn analyze(
