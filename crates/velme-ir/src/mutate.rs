@@ -136,7 +136,13 @@ pub fn enumerate_watched(
         result: Mutations::default(),
         poll,
     };
-    enumeration.walk(&baseline.goal().body, &mut vec!["body".to_owned()])?;
+    walk_body(&baseline.goal().body, |node, path| -> Result<(), Diagnostic> {
+        poll()?;
+        for operator in enumeration.catalogue {
+            operator.visit(node, path, &mut enumeration)?;
+        }
+        Ok(())
+    })?;
     Ok(enumeration.result)
 }
 
@@ -286,99 +292,110 @@ impl Enumeration<'_> {
         self.seen.insert(candidate);
         Ok(outcome)
     }
+}
 
-    fn child(&mut self, path: &mut Vec<String>, keys: &[&str], node: &Node) -> Result<(), Diagnostic> {
-        let depth = path.len();
-        path.extend(keys.iter().map(|key| (*key).to_owned()));
-        let result = self.walk(node, path);
-        path.truncate(depth);
-        result
-    }
+/// Visits a goal's body in R-IR-39 typed preorder, with its JSON Pointer segments starting at `body`.
+pub fn walk_body<'a, E>(body: &'a Node, mut visit: impl FnMut(&'a Node, &[String]) -> Result<(), E>) -> Result<(), E> {
+    walk(body, &mut vec!["body".to_owned()], &mut visit)
+}
 
-    fn walk(&mut self, node: &Node, path: &mut Vec<String>) -> Result<(), Diagnostic> {
-        (self.poll)()?;
-        for operator in self.catalogue {
-            operator.visit(node, path, self)?;
-        }
-        // Child order is the order of their JSON keys and array indices.
-        match node {
-            Node::Literal { .. } | Node::Input { .. } | Node::Local { .. } | Node::Call(_) => {}
-            Node::Record { fields, .. } => {
-                for (name, field) in fields {
-                    self.child(path, &["fields", name], field)?;
-                }
-            }
-            Node::List { items, .. } => {
-                for (index, item) in items.iter().enumerate() {
-                    self.child(path, &["items", &index.to_string()], item)?;
-                }
-            }
-            Node::FieldGet { of, .. } => self.child(path, &["of"], of)?,
-            Node::Decode { text, .. } => self.child(path, &["text"], text)?,
-            Node::BinaryOp { left, right, .. } => {
-                self.child(path, &["left"], left)?;
-                self.child(path, &["right"], right)?;
-            }
-            Node::UnaryOp { arg, .. } => self.child(path, &["arg"], arg)?,
-            Node::Let { bind, body } => {
-                for (index, (_, value)) in bind.iter().enumerate() {
-                    self.child(path, &["bind", &index.to_string(), "1"], value)?;
-                }
-                self.child(path, &["body"], body)?;
-            }
-            Node::Condition { cond, then, otherwise } => {
-                self.child(path, &["cond"], cond)?;
-                self.child(path, &["else"], otherwise)?;
-                self.child(path, &["then"], then)?;
-            }
-            Node::Narrow { of, default } => {
-                self.child(path, &["default"], default)?;
-                self.child(path, &["of"], of)?;
-            }
-            Node::Map { list, func, .. }
-            | Node::GroupBy { list, func }
-            | Node::Filter { list, func }
-            | Node::Find { list, func }
-            | Node::All { list, func }
-            | Node::Any { list, func } => {
-                self.child(path, &["fn", "body"], &func.body)?;
-                self.child(path, &["list"], list)?;
-            }
-            Node::ToMap { list, func, .. } => {
-                self.child(path, &["fn", "key"], &func.key)?;
-                self.child(path, &["fn", "value"], &func.value)?;
-                self.child(path, &["list"], list)?;
-            }
-            Node::MapLit { entries, .. } => {
-                for (index, (key, value)) in entries.iter().enumerate() {
-                    let index = index.to_string();
-                    self.child(path, &["entries", &index, "0"], key)?;
-                    self.child(path, &["entries", &index, "1"], value)?;
-                }
-            }
-            Node::Reduce { list, init, func } => {
-                self.child(path, &["fn", "body"], &func.body)?;
-                self.child(path, &["init"], init)?;
-                self.child(path, &["list"], list)?;
-            }
-            Node::Sort { list, key, .. } => {
-                self.child(path, &["key", "body"], &key.body)?;
-                self.child(path, &["list"], list)?;
-            }
-            Node::Builtin { args, .. } | Node::Effect { args, .. } | Node::Apply { args, .. } => {
-                for (index, arg) in args.iter().enumerate() {
-                    self.child(path, &["args", &index.to_string()], arg)?;
-                }
-            }
-            Node::LetFn { fns, body } => {
-                self.child(path, &["body"], body)?;
-                for (index, function) in fns.iter().enumerate() {
-                    self.child(path, &["fns", &index.to_string(), "body"], &function.body)?;
-                }
+fn walk_child<'a, E>(
+    path: &mut Vec<String>,
+    keys: &[&str],
+    node: &'a Node,
+    visit: &mut impl FnMut(&'a Node, &[String]) -> Result<(), E>,
+) -> Result<(), E> {
+    let depth = path.len();
+    path.extend(keys.iter().map(|key| (*key).to_owned()));
+    let result = walk(node, path, visit);
+    path.truncate(depth);
+    result
+}
+
+fn walk<'a, E>(
+    node: &'a Node,
+    path: &mut Vec<String>,
+    visit: &mut impl FnMut(&'a Node, &[String]) -> Result<(), E>,
+) -> Result<(), E> {
+    visit(node, path)?;
+    // Child order is the order of their JSON keys and array indices.
+    match node {
+        Node::Literal { .. } | Node::Input { .. } | Node::Local { .. } | Node::Call(_) => {}
+        Node::Record { fields, .. } => {
+            for (name, field) in fields {
+                walk_child(path, &["fields", name], field, visit)?;
             }
         }
-        Ok(())
+        Node::List { items, .. } => {
+            for (index, item) in items.iter().enumerate() {
+                walk_child(path, &["items", &index.to_string()], item, visit)?;
+            }
+        }
+        Node::FieldGet { of, .. } => walk_child(path, &["of"], of, visit)?,
+        Node::Decode { text, .. } => walk_child(path, &["text"], text, visit)?,
+        Node::BinaryOp { left, right, .. } => {
+            walk_child(path, &["left"], left, visit)?;
+            walk_child(path, &["right"], right, visit)?;
+        }
+        Node::UnaryOp { arg, .. } => walk_child(path, &["arg"], arg, visit)?,
+        Node::Let { bind, body } => {
+            for (index, (_, value)) in bind.iter().enumerate() {
+                walk_child(path, &["bind", &index.to_string(), "1"], value, visit)?;
+            }
+            walk_child(path, &["body"], body, visit)?;
+        }
+        Node::Condition { cond, then, otherwise } => {
+            walk_child(path, &["cond"], cond, visit)?;
+            walk_child(path, &["else"], otherwise, visit)?;
+            walk_child(path, &["then"], then, visit)?;
+        }
+        Node::Narrow { of, default } => {
+            walk_child(path, &["default"], default, visit)?;
+            walk_child(path, &["of"], of, visit)?;
+        }
+        Node::Map { list, func, .. }
+        | Node::GroupBy { list, func }
+        | Node::Filter { list, func }
+        | Node::Find { list, func }
+        | Node::All { list, func }
+        | Node::Any { list, func } => {
+            walk_child(path, &["fn", "body"], &func.body, visit)?;
+            walk_child(path, &["list"], list, visit)?;
+        }
+        Node::ToMap { list, func, .. } => {
+            walk_child(path, &["fn", "key"], &func.key, visit)?;
+            walk_child(path, &["fn", "value"], &func.value, visit)?;
+            walk_child(path, &["list"], list, visit)?;
+        }
+        Node::MapLit { entries, .. } => {
+            for (index, (key, value)) in entries.iter().enumerate() {
+                let index = index.to_string();
+                walk_child(path, &["entries", &index, "0"], key, visit)?;
+                walk_child(path, &["entries", &index, "1"], value, visit)?;
+            }
+        }
+        Node::Reduce { list, init, func } => {
+            walk_child(path, &["fn", "body"], &func.body, visit)?;
+            walk_child(path, &["init"], init, visit)?;
+            walk_child(path, &["list"], list, visit)?;
+        }
+        Node::Sort { list, key, .. } => {
+            walk_child(path, &["key", "body"], &key.body, visit)?;
+            walk_child(path, &["list"], list, visit)?;
+        }
+        Node::Builtin { args, .. } | Node::Effect { args, .. } | Node::Apply { args, .. } => {
+            for (index, arg) in args.iter().enumerate() {
+                walk_child(path, &["args", &index.to_string()], arg, visit)?;
+            }
+        }
+        Node::LetFn { fns, body } => {
+            walk_child(path, &["body"], body, visit)?;
+            for (index, function) in fns.iter().enumerate() {
+                walk_child(path, &["fns", &index.to_string(), "body"], &function.body, visit)?;
+            }
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]

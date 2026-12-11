@@ -10,7 +10,7 @@ use velme_check::{GoalChecks, Invocation};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::mutate::{Outcome, enumerate_watched};
 use velme_ir::{Fingerprint, Origin, Request, ValidIr, contract_key};
-use velme_sema::hir::{Goal, GoalId, Program};
+use velme_sema::hir::{Goal, GoalId, GoalKind, Program};
 use velme_synth::{TestInputs, Verdict, VerificationEffects, goal_inputs_watched, verify_from};
 
 use crate::build::verification_invocation;
@@ -19,8 +19,12 @@ use crate::leaf::{example_failures, test_verdict};
 use crate::sched::{EVAL_STACK, VerificationCase, VerificationMeter, run_verification_case};
 use crate::{Backend, Lock, Options, Registry, Store};
 
+mod coverage;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use coverage::BranchObserver;
+pub use coverage::{BranchCoverage, BranchKind, BranchSite};
 
 /// The default command watchdog for locked mutation verification (D-257).
 pub const MUTATION_WALL_CLOCK: Duration = Duration::from_secs(300);
@@ -42,6 +46,8 @@ pub struct MutationReport {
     pub candidates: Vec<MutationResult>,
     /// Verdict totals and the catalogue's screening totals.
     pub counts: MutationCounts,
+    /// Branch outcomes selected by the original body on the baseline suite.
+    pub branch_coverage: BranchCoverage,
 }
 
 /// The catalogue site and the result of its replay.
@@ -225,7 +231,7 @@ fn test_locked(
             command,
         };
         match within(command, target).and_then(|()| replay.baseline()) {
-            Ok(suite) => prepared.push((replay, suite)),
+            Ok((suite, coverage)) => prepared.push((replay, suite, coverage)),
             Err(found)
                 if found
                     .iter()
@@ -242,11 +248,15 @@ fn test_locked(
     }
     prepared
         .into_iter()
-        .map(|(replay, suite)| analyze(&replay, &suite))
+        .map(|(replay, suite, coverage)| analyze(&replay, &suite, coverage))
         .collect()
 }
 
-fn analyze(replay: &Replay<'_>, suite: &TestInputs) -> Result<MutationReport, Vec<Diagnostic>> {
+fn analyze(
+    replay: &Replay<'_>,
+    suite: &TestInputs,
+    branch_coverage: BranchCoverage,
+) -> Result<MutationReport, Vec<Diagnostic>> {
     let Replay {
         program,
         goal,
@@ -275,6 +285,7 @@ fn analyze(replay: &Replay<'_>, suite: &TestInputs) -> Result<MutationReport, Ve
         examples: suite.examples,
         generated_inputs: suite.inputs.len() - suite.examples,
         candidates: Vec::new(),
+        branch_coverage,
         counts: MutationCounts {
             attempted: catalogue.entries.len(),
             omitted: catalogue.omitted,
@@ -322,7 +333,15 @@ struct Replay<'a> {
 }
 
 impl Replay<'_> {
-    fn baseline(&self) -> Result<TestInputs, Vec<Diagnostic>> {
+    fn baseline(&self) -> Result<(TestInputs, BranchCoverage), Vec<Diagnostic>> {
+        let locked = self
+            .registry
+            .get(self.goal)
+            .ok_or_else(|| vec![Diagnostic::internal_error()])?;
+        let observer = (self.target.kind != GoalKind::Wired)
+            .then(|| BranchObserver::new(&locked.ir, || deadline(self.command, self.target)).map(Arc::new))
+            .transpose()
+            .map_err(|d| vec![d])?;
         let mut checks = GoalChecks::new(&self.program, self.goal, self.source).map_err(|d| vec![d])?;
         let mut failures = Vec::new();
         // Preserve ordinary example diagnostics and their precedence before generation. The generated replay starts
@@ -332,6 +351,7 @@ impl Replay<'_> {
             checks.watch(Some(watchdog.interrupt()));
             let found = match self.invoke(
                 None,
+                observer.as_ref(),
                 example.args.clone(),
                 &VerificationEffects::Given(example.stubs.clone()),
                 &watchdog,
@@ -370,16 +390,24 @@ impl Replay<'_> {
         )
         .map_err(|d| vec![d])?;
         within(self.command, self.target)?;
-        test_verdict(self.target, self.verify(&suite, suite.examples, None).0)?;
+        test_verdict(
+            self.target,
+            self.verify(&suite, suite.examples, None, observer.as_ref()).0,
+        )?;
         within(self.command, self.target)?;
-        Ok(suite)
+        Ok((
+            suite,
+            observer
+                .as_deref()
+                .map_or_else(BranchCoverage::default, BranchObserver::report),
+        ))
     }
 
     fn classify(&self, suite: &TestInputs, candidate: &Arc<ValidIr>) -> Result<MutationVerdict, Vec<Diagnostic>> {
         if suite.inputs.is_empty() {
             return Ok(MutationVerdict::Untested);
         }
-        let (verdict, case) = self.verify(suite, 0, Some(candidate));
+        let (verdict, case) = self.verify(suite, 0, Some(candidate), None);
         match verdict {
             Verdict::Accepted(_) => Ok(MutationVerdict::Survived),
             Verdict::Rejected(rejection) => {
@@ -398,7 +426,13 @@ impl Replay<'_> {
         }
     }
 
-    fn verify(&self, suite: &TestInputs, first_case: usize, candidate: Option<&Arc<ValidIr>>) -> (Verdict, usize) {
+    fn verify(
+        &self,
+        suite: &TestInputs,
+        first_case: usize,
+        candidate: Option<&Arc<ValidIr>>,
+        observer: Option<&Arc<BranchObserver>>,
+    ) -> (Verdict, usize) {
         let mut last = first_case;
         let verdict = verify_from(
             &self.program,
@@ -409,7 +443,7 @@ impl Replay<'_> {
             |case, inputs, effects| {
                 last = case;
                 let watchdog = Watchdog::within(&self.options, self.command);
-                let invocation = self.invoke(candidate, inputs, effects, &watchdog);
+                let invocation = self.invoke(candidate, observer, inputs, effects, &watchdog);
                 (invocation, Some(watchdog.interrupt()))
             },
             Some(VerificationMeter::finish_checks),
@@ -420,6 +454,7 @@ impl Replay<'_> {
     fn invoke(
         &self,
         candidate: Option<&Arc<ValidIr>>,
+        observer: Option<&Arc<BranchObserver>>,
         inputs: Vec<Value>,
         effects: &VerificationEffects,
         watchdog: &Arc<Watchdog>,
@@ -436,6 +471,7 @@ impl Replay<'_> {
                 options,
                 VerificationCase {
                     candidate: candidate.cloned(),
+                    observer: observer.cloned(),
                     watchdog: Arc::clone(watchdog),
                 },
             ))

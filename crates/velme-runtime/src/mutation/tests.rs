@@ -9,15 +9,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
+use velme_builtins::Value as Input;
 use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
 use velme_diagnostics::{Code, Diagnostic};
+use velme_interp::Spent;
 use velme_ir::mutate::enumerate;
 use velme_ir::{Fingerprint, contract_key};
 use velme_sema::hir::Program;
 use velme_test_support::{goal_id, install, program, wired_goal};
 
 use super::*;
-use crate::{Clock, EffectConfig, Grants, Wasm, test_goal};
+use crate::{Clock, EffectConfig, GoalRun, Grants, Wasm, test_goal};
 
 const FILE: &str = "mutation.velme";
 const HEADER: &str = "language: velme/0.3\n\n";
@@ -33,8 +35,12 @@ struct Project {
 
 impl Project {
     fn new(source: &str, bodies: &[(&str, Value)]) -> Self {
+        Self::with_header(HEADER, source, bodies)
+    }
+
+    fn with_header(header: &str, source: &str, bodies: &[(&str, Value)]) -> Self {
         let dir = tempfile::tempdir().expect("project");
-        let source = format!("{HEADER}{source}");
+        let source = format!("{header}{source}");
         fs::write(dir.path().join(FILE), &source).expect("source");
         let program = program(&source);
         let artifacts = bodies
@@ -195,6 +201,7 @@ fn ac_cmp_11_the_scheduler_uses_an_ephemeral_root_with_locked_children() {
         options,
         VerificationCase {
             candidate: Some(candidate),
+            observer: None,
             watchdog,
         },
     );
@@ -432,21 +439,28 @@ fn assert_baseline_failures() {
     assert_eq!(codes(result.expect_err("fuel in source check")), [Code::BudgetExceeded]);
 
     let generated = Project::new(
-        "goal Bad(n: Number) -> Number:
+        "goal Good() -> Number:
+    plan: \"Return one.\"
+
+goal Bad(n: Number) -> Number:
     plan: \"Return a positive number.\"
     check:
         - result > 0
 ",
-        &[("Bad", literal(0))],
+        &[
+            ("Good", condition(boolean(true), literal(1), literal(2))),
+            ("Bad", condition(boolean(true), literal(0), literal(1))),
+        ],
     );
     let options = Options::default();
     let id = goal_id(&generated.program, "Bad");
     let registry = Registry::load(&generated.program, id, FILE, &generated.lock, &generated.store).expect("registry");
     let ordinary =
         test_goal(&generated.program, id, &generated.source, &registry, &options).expect_err("ordinary failure");
+    assert_eq!(generated.report("Good").branch_coverage.covered, 1);
     let mutation = generated
-        .verify("Bad", &options, MUTATION_WALL_CLOCK)
-        .expect_err("mutation baseline failure");
+        .verify_goals(&["Good", "Bad"], &options, MUTATION_WALL_CLOCK)
+        .expect_err("failed baseline suppresses every report, including Good's observed hit");
     assert_eq!(mutation, ordinary);
 }
 
@@ -701,6 +715,7 @@ goal Root(ns: List<Number>) -> Number:
         options.clone(),
         VerificationCase {
             candidate: None,
+            observer: None,
             watchdog: Arc::new(Watchdog::start(&options)),
         },
     );
@@ -728,8 +743,14 @@ fn assert_large_suite() {
     let key = contract_key(&project.program, id).expect("contract");
     let suite = velme_synth::goal_inputs(&project.program, id, &project.source, key).expect("suite");
     assert_eq!((suite.examples, suite.inputs.len()), (65, 65));
+    let report = project.report("Last");
+    assert_eq!(report.generated_inputs, 0);
     assert_eq!(
-        verdict(&project.report("Last"), "/body/then", "literal.nonzero_to_zero"),
+        report.branch_coverage.sites,
+        [branch_site("/body", BranchKind::If, &["then", "else"])]
+    );
+    assert_eq!(
+        verdict(&report, "/body/then", "literal.nonzero_to_zero"),
         MutationVerdict::Caught {
             code: Code::ExampleFailed,
             case: MutationCase::Example { index: 64 }
@@ -807,9 +828,9 @@ fn replacement_generated_effects_keep_the_original_key_index_and_fresh_state() {
         options,
         command: &command,
     };
-    let suite = replay.baseline().expect("baseline with generated effects");
+    let (suite, _) = replay.baseline().expect("baseline with generated effects");
     let candidate = first_candidate(&project.program, goal, &registry);
-    let (verdict, case) = replay.verify(&suite, 0, Some(&candidate));
+    let (verdict, case) = replay.verify(&suite, 0, Some(&candidate), None);
     let Verdict::Rejected(rejection) = verdict else {
         panic!("replacement should fail the check at n = 1")
     };
@@ -905,7 +926,7 @@ fn mutation_report_json_shape() {
     let artifact_hash = "b3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         .parse()
         .expect("fingerprint");
-    let report = |goal, examples, generated_inputs, candidates, counts| MutationReport {
+    let report = |goal, examples, generated_inputs, candidates, counts, branch_coverage| MutationReport {
         goal: GoalId(goal),
         artifact_hash,
         language_version: "0.3".to_owned(),
@@ -913,6 +934,7 @@ fn mutation_report_json_shape() {
         generated_inputs,
         candidates,
         counts,
+        branch_coverage,
     };
     let candidate = |path: &str, operator, verdict| MutationResult {
         path: path.to_owned(),
@@ -953,6 +975,15 @@ fn mutation_report_json_shape() {
                 duplicates: 1,
                 omitted: 2,
             },
+            BranchCoverage {
+                covered: 3,
+                total: 6,
+                sites: vec![
+                    branch_site("/body", BranchKind::If, &["then", "else"]),
+                    branch_site("/body/else", BranchKind::Any, &[]),
+                    branch_site("/body/then", BranchKind::UnwrapOr, &["present"]),
+                ],
+            },
         ),
         report(
             1,
@@ -964,8 +995,9 @@ fn mutation_report_json_shape() {
                 attempted: 1,
                 ..MutationCounts::default()
             },
+            BranchCoverage::default(),
         ),
-        report(2, 1, 63, vec![], MutationCounts::default()),
+        report(2, 1, 63, vec![], MutationCounts::default(), BranchCoverage::default()),
     ];
     assert_eq!(
         serde_json::to_string(&reports).expect("JSON report"),
@@ -977,14 +1009,18 @@ fn mutation_report_json_shape() {
             r#"{"path":"/body/lhs","operator":"literal.nonzero_to_zero","verdict":{"status":"stopped","code":"VL0611","#,
             r#""case":{"kind":"generated","index":2}}},"#,
             r#"{"path":"/body/rhs","operator":"literal.zero_to_one","verdict":{"status":"survived"}}],"#,
-            r#""counts":{"caught":1,"stopped":1,"survived":1,"untested":0,"attempted":64,"invalid":60,"duplicates":1,"omitted":2}},"#,
+            r#""counts":{"caught":1,"stopped":1,"survived":1,"untested":0,"attempted":64,"invalid":60,"duplicates":1,"omitted":2},"#,
+            r#""branch_coverage":{"covered":3,"total":6,"sites":[{"path":"/body","kind":"if","covered":["then","else"]},"#,
+            r#"{"path":"/body/else","kind":"any","covered":[]},{"path":"/body/then","kind":"unwrap_or","covered":["present"]}]}},"#,
             r#"{"goal":1,"artifact_hash":"b3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","#,
             r#""language_version":"0.3","examples":0,"generated_inputs":0,"candidates":["#,
             r#"{"path":"/body","operator":"literal.bool_flip","verdict":{"status":"untested"}}],"#,
-            r#""counts":{"caught":0,"stopped":0,"survived":0,"untested":1,"attempted":1,"invalid":0,"duplicates":0,"omitted":0}},"#,
+            r#""counts":{"caught":0,"stopped":0,"survived":0,"untested":1,"attempted":1,"invalid":0,"duplicates":0,"omitted":0},"#,
+            r#""branch_coverage":{"covered":0,"total":0,"sites":[]}},"#,
             r#"{"goal":2,"artifact_hash":"b3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","#,
             r#""language_version":"0.3","examples":1,"generated_inputs":63,"candidates":[],"#,
-            r#""counts":{"caught":0,"stopped":0,"survived":0,"untested":0,"attempted":0,"invalid":0,"duplicates":0,"omitted":0}}]"#,
+            r#""counts":{"caught":0,"stopped":0,"survived":0,"untested":0,"attempted":0,"invalid":0,"duplicates":0,"omitted":0},"#,
+            r#""branch_coverage":{"covered":0,"total":0,"sites":[]}}]"#,
         )
     );
 }
@@ -1064,6 +1100,7 @@ goal Empty(n: Never) -> Number:
     let report = project.report("Empty");
     assert_eq!(report.counts.untested, 1);
     assert_eq!(report.candidates[0].verdict, MutationVerdict::Untested);
+    assert_eq!(report.branch_coverage, BranchCoverage::default());
 }
 
 fn assert_same_case_verdict_precedence() {
@@ -1164,7 +1201,11 @@ goal Root() -> Number:
             &registry,
             Vec::new(),
             options,
-            VerificationCase { candidate, watchdog },
+            VerificationCase {
+                candidate,
+                observer: None,
+                watchdog,
+            },
         );
         let child = run.calls[0].run.as_ref().expect("child ran").fuel;
         let invocation = Invocation {
@@ -1384,7 +1425,8 @@ fn watchdog_after_first_candidate_discards_accumulated_verdicts() {
         options: options.clone(),
         command: &command,
     };
-    let suite = replay.baseline().expect("baseline");
+    let (suite, coverage) = replay.baseline().expect("baseline");
+    assert_eq!(coverage.sites, [branch_site("/body", BranchKind::If, &["then"])]);
     let first = first_candidate(&project.program, goal, &registry);
     assert_eq!(
         replay.classify(&suite, &first).expect("first verdict"),
@@ -1394,7 +1436,7 @@ fn watchdog_after_first_candidate_discards_accumulated_verdicts() {
     let limit = Duration::from_nanos(fuel.swap(0, Ordering::Relaxed));
     let errors = project
         .verify("Equal", &options, limit)
-        .expect_err("second candidate timed out");
+        .expect_err("a later timeout suppresses the completed baseline's coverage report");
     assert_eq!(codes(errors), [Code::Timeout]);
     assert!(options.clock.now() > limit);
 }
@@ -1416,6 +1458,7 @@ fn assert_proxy_evidence_aborts(project: &Project) {
         options,
         VerificationCase {
             candidate: Some(first_candidate(&project.program, goal, &registry)),
+            observer: None,
             watchdog,
         },
     );
@@ -1439,7 +1482,7 @@ fn assert_candidate_internal_error_aborts(project: &Project) {
         options,
         command: &command,
     };
-    let mut suite = replay.baseline().expect("baseline");
+    let (mut suite, _) = replay.baseline().expect("baseline");
     let candidate = first_candidate(&project.program, goal, &registry);
     // Simulate a broken generator. The scheduler refuses the replay with VL0607 before any mutant verdict exists.
     suite.inputs[0].args[0] = velme_builtins::Value::Number(0_i64.into());
@@ -1448,4 +1491,484 @@ fn assert_candidate_internal_error_aborts(project: &Project) {
         codes(result.expect_err("internal scheduler failure")),
         [Code::InternalError]
     );
+}
+
+fn branch_site(path: &str, kind: BranchKind, covered: &[&'static str]) -> BranchSite {
+    BranchSite {
+        path: path.to_owned(),
+        kind,
+        covered: covered.to_vec(),
+    }
+}
+
+fn coverage_project(header: &str) -> Project {
+    let numbers = |items: &[i64]| json!({"kind":"list","of":{"t":"Number"},"items":items.iter().copied().map(literal).collect::<Vec<_>>()});
+    let predicate = |kind, items: &[i64]| {
+        json!({"kind":kind,"list":numbers(items),"fn":{"param":"x","body":
+            condition(binary("gt", local("x"), literal(0)), boolean(true), boolean(false))}})
+    };
+    let narrow = |of, default| json!({"kind":"unwrap_or","of":of,"default":default});
+    let divide = || binary("div", literal(1), literal(0));
+    let args = [
+        binary(
+            "and",
+            input("flag"),
+            condition(boolean(true), boolean(true), boolean(false)),
+        ),
+        binary(
+            "or",
+            input("flag"),
+            condition(boolean(false), boolean(true), boolean(false)),
+        ),
+    ];
+    let logic = json!({
+        "kind":"letfn",
+        "fns":[{"name":"choose","params":[["a",{"t":"Boolean"}],["b",{"t":"Boolean"}]],
+            "output":{"t":"Boolean"},"body":condition(local("a"), local("b"), boolean(false))}],
+        "body":condition(
+            json!({"kind":"apply","fn":"choose","args":args}),
+            narrow(input("opt"), condition(boolean(true), literal(10), literal(11))),
+            narrow(predicate("find", &[4, 0]), condition(boolean(false), literal(0), divide())),
+        )
+    });
+    let collections = json!({"kind":"let","bind":[
+        ["kept", predicate("filter", &[0, 1, 0, 1])],
+        ["first", predicate("find", &[1, 0])],
+        ["every", predicate("all", &[0, 1])],
+        ["some", predicate("any", &[1, 0])],
+        ["empty", predicate("filter", &[])],
+        ["later_first", predicate("find", &[0, 1])],
+        ["later_every", predicate("all", &[1, 0])],
+        ["later_some", predicate("any", &[0, 1])],
+    ],"body":local("some")});
+    Project::with_header(
+        header,
+        "goal Logic(flag: Boolean, opt: Number?) -> Number:
+    plan: \"Choose a number.\"
+    examples:
+        - Logic(true, 7) == 7
+        - Logic(true, nothing) == 10
+
+goal Collections() -> Boolean:
+    plan: \"Visit predicates.\"
+
+goal Mid(n: Number) -> Number:
+    plan: \"Return the input.\"
+
+goal Root(n: Number) -> Number:
+    call:
+        a = Mid(n)
+        b = Mid(0)
+        when n > 0 or n == 0:
+            v = Logic(true, n)
+        otherwise:
+            v = Logic(false, nothing)
+    plan: \"Return the value.\"
+    check:
+        - result > 0 or result == 0
+    examples:
+        - Root(2) == 2
+
+goal Fail(flag: Boolean) -> Number:
+    plan: \"Fail when the flag is true.\"
+",
+        &[
+            ("Logic", logic),
+            ("Collections", collections),
+            ("Mid", input("n")),
+            (
+                "Root",
+                condition(binary("gt", local("a"), local("b")), local("v"), literal(4)),
+            ),
+            ("Fail", condition(input("flag"), divide(), literal(3))),
+        ],
+    )
+}
+
+#[test]
+fn ac_run_56_locked_branch_sites_and_hits_follow_the_baseline() {
+    let project = coverage_project(HEADER);
+    assert_branch_coverage_golden(&project, "0.3");
+    assert_branch_coverage_golden(&coverage_project("language: velme/0.4\n\n"), "0.4");
+    assert_root_coverage_across_jobs(&project);
+    assert_branch_decision_timing();
+    assert_recursive_branch_identity();
+    assert_coverage_has_no_mutant_cap();
+    assert_eq!(
+        serde_json::to_value(project.report("Mid").branch_coverage).expect("coverage JSON"),
+        json!({"covered": 0, "total": 0, "sites": []})
+    );
+}
+
+fn assert_branch_coverage_golden(project: &Project, language_version: &str) {
+    use BranchKind::*;
+    let report = project.report("Logic");
+    assert_eq!((report.examples, report.generated_inputs), (2, 62));
+    assert_eq!(report.artifact_hash, project.artifacts["Logic"]);
+    assert_eq!(report.language_version, language_version);
+    assert_resolvable_branch_paths(project, &report);
+    assert_eq!(
+        report.branch_coverage,
+        BranchCoverage {
+            covered: 16,
+            total: 24,
+            sites: vec![
+                branch_site("/body/body", If, &["then", "else"]),
+                branch_site("/body/body/cond/args/0", And, &["rhs", "skipped"]),
+                branch_site("/body/body/cond/args/0/right", If, &["then"]),
+                branch_site("/body/body/cond/args/1", Or, &["rhs", "skipped"]),
+                branch_site("/body/body/cond/args/1/right", If, &["else"]),
+                branch_site("/body/body/else", UnwrapOr, &["present"]),
+                branch_site("/body/body/else/default", If, &[]),
+                branch_site("/body/body/else/of", Find, &["true"]),
+                branch_site("/body/body/else/of/fn/body", If, &["then"]),
+                branch_site("/body/body/then", UnwrapOr, &["present", "default"]),
+                branch_site("/body/body/then/default", If, &["then"]),
+                branch_site("/body/fns/0/body", If, &["then", "else"]),
+            ],
+        }
+    );
+    let report = project.report("Collections");
+    assert_eq!(report.artifact_hash, project.artifacts["Collections"]);
+    assert_eq!(report.language_version, language_version);
+    assert_resolvable_branch_paths(project, &report);
+    assert_eq!(
+        report.branch_coverage,
+        BranchCoverage {
+            covered: 22,
+            total: 32,
+            sites: vec![
+                branch_site("/body/bind/0/1", Filter, &["true", "false"]),
+                branch_site("/body/bind/0/1/fn/body", If, &["then", "else"]),
+                branch_site("/body/bind/1/1", Find, &["true"]),
+                branch_site("/body/bind/1/1/fn/body", If, &["then"]),
+                branch_site("/body/bind/2/1", All, &["false"]),
+                branch_site("/body/bind/2/1/fn/body", If, &["else"]),
+                branch_site("/body/bind/3/1", Any, &["true"]),
+                branch_site("/body/bind/3/1/fn/body", If, &["then"]),
+                branch_site("/body/bind/4/1", Filter, &[]),
+                branch_site("/body/bind/4/1/fn/body", If, &[]),
+                branch_site("/body/bind/5/1", Find, &["true", "false"]),
+                branch_site("/body/bind/5/1/fn/body", If, &["then", "else"]),
+                branch_site("/body/bind/6/1", All, &["true", "false"]),
+                branch_site("/body/bind/6/1/fn/body", If, &["then", "else"]),
+                branch_site("/body/bind/7/1", Any, &["true", "false"]),
+                branch_site("/body/bind/7/1/fn/body", If, &["then", "else"]),
+            ],
+        }
+    );
+}
+
+fn assert_resolvable_branch_paths(project: &Project, report: &MutationReport) {
+    let artifact = project.store.get(report.artifact_hash).expect("original artifact");
+    let encoded = serde_json::to_value(&artifact.ir).expect("original IR JSON");
+    for site in &report.branch_coverage.sites {
+        assert!(encoded.pointer(&site.path).is_some(), "{}", site.path);
+    }
+}
+
+fn assert_root_coverage_across_jobs(project: &Project) {
+    let goal = goal_id(&project.program, "Root");
+    let registry = Registry::load(&project.program, goal, FILE, &project.lock, &project.store).expect("registry");
+    let root = |jobs, test_delay_mid| {
+        let options = Options {
+            jobs,
+            test_delay_mid,
+            ..Options::default()
+        };
+        let run = crate::run_goal(
+            &project.program,
+            goal,
+            &project.source,
+            &registry,
+            vec![velme_builtins::Value::Number(2_i64.into())],
+            options.clone(),
+        );
+        assert!(run.result().is_ok());
+        let (a, b) = (&run.calls[0], &run.calls[1]);
+        assert_eq!((a.binding.as_str(), b.binding.as_str()), ("a", "b"));
+        assert_eq!(a.wave, b.wave);
+        let a_end = a.run.as_ref().expect("first child ran").timing.end;
+        let b_end = b.run.as_ref().expect("second child ran").timing.end;
+        if test_delay_mid == 0 {
+            assert!(a_end < b_end, "first child should finish first");
+        } else {
+            assert!(b_end < a_end, "delayed first child should finish last");
+        }
+        project
+            .verify("Root", &options, MUTATION_WALL_CLOCK)
+            .expect("composite report")
+    };
+    let single = root(1, 0);
+    assert_resolvable_branch_paths(project, &single);
+    assert_eq!(
+        single.branch_coverage,
+        BranchCoverage {
+            covered: 2,
+            total: 2,
+            sites: vec![branch_site("/body", BranchKind::If, &["then", "else"])],
+        }
+    );
+    assert_eq!(
+        serde_json::to_vec(&single).unwrap(),
+        serde_json::to_vec(&root(4, 50)).unwrap()
+    );
+}
+
+fn coverage_failure_project() -> Project {
+    let divide_by_zero = || binary("div", literal(1), literal(0));
+    let compare_quotient = |op| binary(op, binary("div", literal(1), input("n")), literal(0));
+    let failing_boolean = || binary("gt", divide_by_zero(), literal(0));
+    let numbers = json!({"kind":"list","of":{"t":"Number"},"items":[literal(1)]});
+    let expensive = (0..6).fold(literal(0), |sum, _| {
+        let range = json!({"kind":"builtin","name":"range","args":[literal(10000)]});
+        binary("add", sum, json!({"kind":"builtin","name":"sum","args":[range]}))
+    });
+    Project::new(
+        "goal IfFails(n: Number) -> Number:
+    plan: \"Evaluate a fallible condition and arm.\"
+
+goal AndFails(n: Number) -> Boolean:
+    plan: \"Evaluate a fallible conjunction.\"
+
+goal OrFails(n: Number) -> Boolean:
+    plan: \"Evaluate a fallible disjunction.\"
+
+goal NarrowFails(n: Number) -> Number:
+    plan: \"Evaluate a fallible optional and default.\"
+
+goal PredicateFails(xs: List<Number>) -> List<Number>:
+    plan: \"Keep numbers with a positive reciprocal.\"
+
+goal FuelFails() -> Number:
+    budget cpu=1ms
+    plan: \"Sum large ranges.\"
+",
+        &[
+            (
+                "IfFails",
+                condition(compare_quotient("gt"), divide_by_zero(), literal(0)),
+            ),
+            ("AndFails", binary("and", compare_quotient("gt"), failing_boolean())),
+            ("OrFails", binary("or", compare_quotient("lt"), failing_boolean())),
+            (
+                "NarrowFails",
+                json!({"kind":"unwrap_or", "default": divide_by_zero(), "of": {
+                    "kind":"find", "list": numbers, "fn":{"param":"x","body":compare_quotient("lt")}
+                }}),
+            ),
+            (
+                "PredicateFails",
+                json!({"kind":"filter", "list":input("xs"), "fn":{"param":"x","body":
+                    binary("gt", binary("div", literal(1), local("x")), literal(0))}}),
+            ),
+            ("FuelFails", condition(boolean(true), expensive, divide_by_zero())),
+        ],
+    )
+}
+
+fn run_coverage_case(
+    project: &Project,
+    name: &str,
+    inputs: &[Input],
+    backend: Backend,
+    observe: bool,
+) -> (GoalRun, Option<BranchCoverage>) {
+    let goal = goal_id(&project.program, name);
+    let registry = Registry::load(&project.program, goal, FILE, &project.lock, &project.store).expect("registry");
+    let observer = observe.then(|| {
+        let locked = registry.get(goal).expect("locked goal");
+        Arc::new(BranchObserver::new(&locked.ir, || Ok(())).expect("observer"))
+    });
+    let options = Options {
+        backend,
+        ..Options::default()
+    };
+    let watchdog = Arc::new(Watchdog::start(&options));
+    let (run, _) = run_verification_case(
+        &project.program,
+        goal,
+        &project.source,
+        &registry,
+        inputs.to_vec(),
+        options,
+        VerificationCase {
+            candidate: None,
+            observer: observer.clone(),
+            watchdog,
+        },
+    );
+    (run, observer.as_deref().map(BranchObserver::report))
+}
+
+fn numbers_input(numbers: &[i64]) -> Input {
+    Input::list(numbers.iter().map(|&n| Input::Number(n.into())).collect())
+}
+
+fn assert_branch_decision_timing() {
+    use BranchKind::*;
+    let project = coverage_failure_project();
+    for (name, kind, hit) in [
+        ("IfFails", If, "then"),
+        ("AndFails", And, "rhs"),
+        ("OrFails", Or, "rhs"),
+        ("NarrowFails", UnwrapOr, "default"),
+    ] {
+        for (operand, outcomes) in [(0_i64, &[][..]), (1, &[hit][..])] {
+            let inputs = [Input::Number(operand.into())];
+            let (run, coverage) = run_coverage_case(&project, name, &inputs, Backend::Interp, true);
+            assert_eq!(codes(run.result().expect_err(name)), [Code::ArithmeticError]);
+            assert_eq!(
+                coverage.expect("coverage").sites[0],
+                branch_site("/body", kind, outcomes),
+                "{name}"
+            );
+        }
+    }
+    for (items, outcomes) in [
+        (&[0, 1][..], &[][..]),
+        (&[1, 0, -1][..], &["true"][..]),
+        (&[-1, 0, 1][..], &["false"][..]),
+    ] {
+        let inputs = [numbers_input(items)];
+        let (run, coverage) = run_coverage_case(&project, "PredicateFails", &inputs, Backend::Interp, true);
+        assert_eq!(codes(run.result().expect_err("failing visit")), [Code::ArithmeticError]);
+        assert_eq!(
+            coverage.expect("coverage").sites,
+            [branch_site("/body", Filter, outcomes)]
+        );
+    }
+}
+
+fn assert_recursive_branch_identity() {
+    let apply = |arg| json!({"kind":"apply","fn":"visit","args":[arg]});
+    let recurse = apply(binary("sub", local("n"), literal(1)));
+    let project = Project::new(
+        "goal Twice() -> Number:
+    plan: \"Call the same function from two places.\"
+",
+        &[(
+            "Twice",
+            json!({"kind":"letfn", "fns":[{
+                "name":"visit", "params":[["n",{"t":"Number"}]], "output":{"t":"Number"},
+                "body":condition(binary("gt", local("n"), literal(0)), recurse, literal(1))
+            }], "body":binary("add", apply(literal(0)), apply(literal(1)))}),
+        )],
+    );
+    assert_eq!(
+        project.report("Twice").branch_coverage.sites,
+        [branch_site("/body/fns/0/body", BranchKind::If, &["then", "else"])]
+    );
+}
+
+fn assert_coverage_has_no_mutant_cap() {
+    let items: Vec<_> = (0..65)
+        .map(|_| condition(input("flag"), literal(1), literal(0)))
+        .collect();
+    let project = Project::new(
+        "type Never = Number where value >= 1 and value <= 6 and value is whole and (value > 100 or value < 0)
+
+goal Wide(n: Never, flag: Boolean) -> List<Number>:
+    plan: \"Return one number per condition.\"
+",
+        &[("Wide", json!({"kind":"list","of":{"t":"Number"},"items":items}))],
+    );
+    let report = project.report("Wide");
+    assert_eq!((report.examples, report.generated_inputs), (0, 0));
+    assert_eq!(report.counts.attempted, 64);
+    assert!(report.counts.omitted > 0);
+    assert_eq!(
+        report.branch_coverage,
+        BranchCoverage {
+            covered: 0,
+            total: 130,
+            sites: (0..65)
+                .map(|i| branch_site(&format!("/body/items/{i}"), BranchKind::If, &[]))
+                .collect(),
+        }
+    );
+}
+
+#[test]
+fn ac_run_57_branch_observation_preserves_execution() {
+    let project = coverage_project(HEADER);
+    let failures = coverage_failure_project();
+    let wasm = Backend::Wasm(Arc::new(Wasm::new(None)));
+    for (project, name, inputs, failure) in [
+        (
+            &project,
+            "Logic",
+            vec![Input::Boolean(true), Input::Number(7_i64.into())],
+            None,
+        ),
+        (&project, "Logic", vec![Input::Boolean(true), Input::Nothing], None),
+        (&project, "Logic", vec![Input::Boolean(false), Input::Nothing], None),
+        (&project, "Collections", vec![], None),
+        (&project, "Root", vec![Input::Number(5_i64.into())], None),
+        (&project, "Root", vec![Input::Number((-1_i64).into())], None),
+        (
+            &project,
+            "Fail",
+            vec![Input::Boolean(true)],
+            Some(Code::ArithmeticError),
+        ),
+        (&project, "Fail", vec![Input::Boolean(false)], None),
+        (
+            &failures,
+            "PredicateFails",
+            vec![numbers_input(&[1, 0, -1])],
+            Some(Code::ArithmeticError),
+        ),
+        (&failures, "FuelFails", vec![], Some(Code::BudgetExceeded)),
+    ] {
+        let run = |backend, observe| run_coverage_case(project, name, &inputs, backend, observe);
+        let (plain, _) = run(Backend::Interp, false);
+        let (observed, coverage) = run(Backend::Interp, true);
+        assert!(coverage.expect("coverage").covered > 0, "{name}");
+        assert_eq!(plain.outcome, observed.outcome, "{name}");
+        assert_eq!(plain.result(), observed.result(), "{name}");
+        assert_eq!(
+            Spent {
+                fuel: plain.fuel,
+                memory: plain.memory
+            },
+            Spent {
+                fuel: observed.fuel,
+                memory: observed.memory
+            },
+            "{name}"
+        );
+        fn without_timings(run: &GoalRun) -> Value {
+            fn strip(event: &mut Value) {
+                if let Some(event) = event.as_object_mut() {
+                    for key in ["start_us", "end_us", "duration_us"] {
+                        event.remove(key);
+                    }
+                    if let Some(calls) = event.get_mut("calls").and_then(Value::as_array_mut) {
+                        for call in calls {
+                            if let Some(run) = call.get_mut("run") {
+                                strip(run);
+                            }
+                        }
+                    }
+                }
+            }
+            let mut trace = run.trace(FILE).to_json();
+            assert!(trace["goal"].is_object(), "goal event");
+            strip(&mut trace["goal"]);
+            trace
+        }
+        assert_eq!(without_timings(&plain), without_timings(&observed), "{name}");
+        assert_eq!(plain.trace_text(), observed.trace_text(), "{name}");
+        if let Some(code) = failure {
+            let diagnostics = plain.result().expect_err(name);
+            assert_eq!(diagnostics.first().map(|d| d.code), Some(code), "{name}");
+            continue;
+        }
+        let value = plain.result().expect("successful corpus case");
+        let goal = goal_id(&project.program, name);
+        if project.program.goals[goal.0].kind == GoalKind::Leaf {
+            assert_eq!(run(wasm.clone(), false).0.result(), Ok(value), "{name} on WASM");
+        }
+    }
 }

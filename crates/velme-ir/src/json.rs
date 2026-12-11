@@ -189,7 +189,7 @@ pub(crate) fn canonical_number(text: &str) -> Option<String> {
 }
 
 /// A JSON Pointer (RFC 6901) for `path`.
-pub(crate) fn pointer(path: &[String]) -> String {
+pub fn pointer(path: &[String]) -> String {
     path.iter()
         .map(|segment| format!("/{}", segment.replace('~', "~0").replace('/', "~1")))
         .collect()

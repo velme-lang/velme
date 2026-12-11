@@ -16,6 +16,27 @@ use velme_ir::{
 
 use crate::{Budget, Error, Failure, Interrupt, Limits, POLL_FUEL, Spent};
 
+/// An outcome selected at a branch site (R-RUN-40).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchOutcome {
+    /// The true arm of `if`.
+    Then,
+    /// The false arm of `if`.
+    Else,
+    /// The right operand of `and` or `or`.
+    Rhs,
+    /// The right operand was short-circuited.
+    Skipped,
+    /// The optional operand of `unwrap_or` held a value.
+    Present,
+    /// The default operand of `unwrap_or`.
+    Default,
+    /// A predicate returned true.
+    True,
+    /// A predicate returned false.
+    False,
+}
+
 /// Sees what an evaluation computes, for reports that show the values behind a result (`language/13` R-CHK-10).
 pub trait Probe {
     /// `node` evaluated to `value`.
@@ -26,6 +47,10 @@ pub trait Probe {
 
     /// `node` failed: first the node where the failure arose, then each enclosing node.
     fn failed(&mut self, node: &Node, failure: &Failure);
+
+    /// `node` selected `outcome` (R-RUN-40).
+    #[inline]
+    fn branch(&mut self, _node: &Node, _outcome: BranchOutcome) {}
 }
 
 /// A [`Probe`] that looks at nothing.
@@ -483,11 +508,11 @@ impl<'ir> Evaluator<'ir> {
             Node::Record { ty, fields } => self.record(ty, fields, probe),
             Node::List { items, of } => self.list_node(items, of, probe),
             Node::FieldGet { of, field } => self.field(of, field, probe),
-            Node::BinaryOp { op, left, right } => self.binary(*op, left, right, probe),
+            Node::BinaryOp { op, left, right } => self.binary(node, *op, left, right, probe),
             Node::UnaryOp { op, arg } => self.unary(*op, arg, probe),
             Node::Let { bind, body } => self.let_in(bind, body, probe),
-            Node::Condition { cond, then, otherwise } => self.condition(cond, then, otherwise, probe),
-            Node::Narrow { of, default } => self.narrow(of, default, probe),
+            Node::Condition { cond, then, otherwise } => self.condition(node, cond, then, otherwise, probe),
+            Node::Narrow { of, default } => self.narrow(node, of, default, probe),
             Node::Map { list, func, items } => self.map(node, list, func, items, probe),
             Node::Filter { list, func } => self.filter(node, list, func, probe),
             Node::Find { list, func } => self.find(node, list, func, probe),
@@ -575,19 +600,34 @@ impl<'ir> Evaluator<'ir> {
         self.probed(body, probe)
     }
 
-    fn condition<P: Probe>(&mut self, cond: &'ir Node, then: &'ir Node, otherwise: &'ir Node, probe: &mut P) -> Eval {
+    fn condition<P: Probe>(
+        &mut self,
+        node: &Node,
+        cond: &'ir Node,
+        then: &'ir Node,
+        otherwise: &'ir Node,
+        probe: &mut P,
+    ) -> Eval {
         if truth(self.probed(cond, probe)?)? {
+            probe.branch(node, BranchOutcome::Then);
             self.probed(then, probe)
         } else {
+            probe.branch(node, BranchOutcome::Else);
             self.probed(otherwise, probe)
         }
     }
 
     /// `default` only when it is needed, so a narrowed path never evaluates it (R-IR-05).
-    fn narrow<P: Probe>(&mut self, of: &'ir Node, default: &'ir Node, probe: &mut P) -> Eval {
+    fn narrow<P: Probe>(&mut self, node: &Node, of: &'ir Node, default: &'ir Node, probe: &mut P) -> Eval {
         match self.probed(of, probe)? {
-            Value::Nothing => self.probed(default, probe),
-            present => Ok(present),
+            Value::Nothing => {
+                probe.branch(node, BranchOutcome::Default);
+                self.probed(default, probe)
+            }
+            present => {
+                probe.branch(node, BranchOutcome::Present);
+                Ok(present)
+            }
         }
     }
 
@@ -737,7 +777,7 @@ impl<'ir> Evaluator<'ir> {
             let optional = list.optional_items();
             let mut out = Vec::new();
             for (i, element) in list.iter().enumerate() {
-                if truth(this.visit(node, func, i, element, probe)?)? {
+                if this.predicate(node, func, i, element, probe)? {
                     out.push(element.clone());
                 }
             }
@@ -751,7 +791,7 @@ impl<'ir> Evaluator<'ir> {
         let list = self.list(list, probe)?;
         self.framed(list.len(), |this| {
             for (i, element) in list.iter().enumerate() {
-                if truth(this.visit(node, func, i, element, probe)?)? {
+                if this.predicate(node, func, i, element, probe)? {
                     return Ok(element.clone());
                 }
             }
@@ -771,7 +811,7 @@ impl<'ir> Evaluator<'ir> {
         let list = self.list(list, probe)?;
         self.framed(list.len(), |this| {
             for (i, element) in list.iter().enumerate() {
-                if truth(this.visit(node, func, i, element, probe)?)? == decides {
+                if this.predicate(node, func, i, element, probe)? == decides {
                     return Ok(Value::Boolean(decides));
                 }
             }
@@ -919,13 +959,22 @@ impl<'ir> Evaluator<'ir> {
 
     /// Its operands evaluated here and combined by [`Evaluator::combine`], which holds what only the combining
     /// needs, so the frame each operand's evaluation stands on stays small (R-RUN-25).
-    fn binary<P: Probe>(&mut self, op: BinaryOperator, left: &'ir Node, right: &'ir Node, probe: &mut P) -> Eval {
+    fn binary<P: Probe>(
+        &mut self,
+        node: &Node,
+        op: BinaryOperator,
+        left: &'ir Node,
+        right: &'ir Node,
+        probe: &mut P,
+    ) -> Eval {
         let left = self.probed(left, probe)?;
         if let BinaryOperator::And | BinaryOperator::Or = op {
             // `and` stops at `false`, `or` at `true`.
             if truth(left)? == (op == BinaryOperator::Or) {
+                probe.branch(node, BranchOutcome::Skipped);
                 return Ok(Value::Boolean(op == BinaryOperator::Or));
             }
+            probe.branch(node, BranchOutcome::Rhs);
             return self.probed(right, probe);
         }
         let right = self.probed(right, probe)?;
@@ -1001,6 +1050,26 @@ impl<'ir> Evaluator<'ir> {
             failure.elements.push(index);
             failure
         })
+    }
+
+    fn predicate<P: Probe>(
+        &mut self,
+        node: &Node,
+        func: &'ir Lambda,
+        index: usize,
+        element: &Value,
+        probe: &mut P,
+    ) -> Result<bool, Failure> {
+        let selected = truth(self.visit(node, func, index, element, probe)?)?;
+        probe.branch(
+            node,
+            if selected {
+                BranchOutcome::True
+            } else {
+                BranchOutcome::False
+            },
+        );
+        Ok(selected)
     }
 
     fn reduce<P: Probe>(

@@ -8,7 +8,7 @@ use velme_builtins::Value;
 use velme_builtins::limits::FUEL_PER_MS;
 use velme_ir::{ValidCalls, ValidIr};
 
-pub use eval::{Evaluator, NoProbe, Probe};
+pub use eval::{BranchOutcome, Evaluator, NoProbe, Probe};
 // Shared with the WASM backend, so both report the same failures in the same words (D-114).
 pub use velme_builtins::execution::{Error, Failure, Interrupt, Limits, Spent};
 
@@ -100,6 +100,19 @@ pub fn run_measured_with_effects(
     handler: Option<&dyn velme_builtins::effect::EffectHandler>,
     path: &[velme_builtins::effect::InvocationStep],
 ) -> (Result<Value, Failure>, Spent) {
+    run_measured_probed_with_effects(ir, inputs, bindings, budget, handler, path, &mut NoProbe)
+}
+
+/// [`run_measured_with_effects`] with an observer of the validated body.
+pub fn run_measured_probed_with_effects<P: Probe>(
+    ir: &ValidIr,
+    inputs: Vec<Value>,
+    bindings: Vec<Value>,
+    budget: Budget,
+    handler: Option<&dyn velme_builtins::effect::EffectHandler>,
+    path: &[velme_builtins::effect::InvocationStep],
+    probe: &mut P,
+) -> (Result<Value, Failure>, Spent) {
     let spent = budget.spent;
     let goal = ir.goal();
     if inputs.len() != goal.inputs.len() || bindings.len() != goal.names().count() {
@@ -115,7 +128,7 @@ pub fn run_measured_with_effects(
     for (name, value) in goal.names().zip(bindings) {
         evaluator.bind_local(name, value);
     }
-    let value = evaluator.eval(ir.body());
+    let value = evaluator.eval_probed(ir.body(), probe);
     (value, evaluator.spent())
 }
 

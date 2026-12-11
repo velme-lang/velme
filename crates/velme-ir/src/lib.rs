@@ -14,6 +14,7 @@ pub use fingerprint::{
     Declarations, Fingerprint, FingerprintError, Reachability, Synthesis, compatibility, contract_key,
     declaration_document, declaration_hash, declarations, execution_id, signature, signature_document, synthesis_key,
 };
+pub use json::pointer as json_pointer;
 pub use json::{CanonicalError, MAX_JSON_DEPTH, ParseError, from_json_str, from_json_str_within, to_canonical_string};
 pub use lower::{Tables, body_type, calls, fetch_result_type, goal_tables, ir_type, placeholder, wired_goal};
 pub use mapping::{

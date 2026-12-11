@@ -47,15 +47,18 @@ module cache (R-SBX-13) may be written. Call arguments, composite tails, build v
 re-verification stay on the interpreter, whatever `--backend` says (D-80, D-117). From 0.3, a leaf that declares
 effects runs its examples and generated cases on the selected backend too, with the stub or generated effect handler
 (§5.1), so effectful leaves are covered by the differential suite; build and test never perform an effect (D-178,
-D-184).
-**R-SBX-18** Output is byte-identical for all three values: stdout, the diagnostics on stderr, the exit code, `--json`,
-and `trace --json` with its fuel and memory figures, for a success and for every deterministic failure, except a leaf
-the WASM backend can't run under `wasm` (R-SBX-02), which is `VL0607` or `VL0801`, and the note on stderr, or under
+D-184). Mutation and branch coverage analysis run on the interpreter only (D-257, R-RUN-40).
+**R-SBX-18** For invocations accepted on all backends, output is byte-identical for all three values: stdout, the
+diagnostics on stderr, the exit code, `--json`, and `trace --json` with its fuel and memory figures, for a success
+and for every deterministic failure, except a leaf the WASM backend can't run under `wasm` (R-SBX-02), which is
+`VL0607` or `VL0801`, and the note on stderr, or under
 `--json` in `notices[]` (D-136), of a leaf `auto` ran on the interpreter because of a bug in Velme (D-123). Timings and
 `VL0603` are excluded, and `--verbose` notes are outside this rule. Waiting for one of the `MAX_WASM_RUNS` places counts
 against the run's wall clock, so `VL0603` can come earlier on WASM. Neither `velme-cli/1` nor the trace has a `backend`
 field (D-117, D-121). A run on which a backstop fired (R-SBX-12) is a bug in Velme and is outside this rule; its note is
 given as R-SBX-12 says. On a run with neither kind of bug, `notices[]` is byte-identical across backends.
+`--mutants` is accepted under `--backend interp`. With `--backend wasm` or `--backend auto`, it returns `VL0902`
+(D-257 (4)).
 
 ## 3. Value layout (ABI)
 
