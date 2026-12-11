@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::{Error, Function, Number};
+use crate::{ArithmeticOp, Error, Function, Number};
 
 /// A proleptic Gregorian day, stored as the day number since 1970-01-01 (R-TYP-35).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -180,15 +180,21 @@ pub(crate) fn construct(year: Number, month: Number, day: Number) -> Result<Date
         month as i32,
         day.to_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(0),
     )
-    .map_err(|error| Error::arithmetic(format!("{year:04}-{month:02}-{day:0>2} isn't a date: {error}")))
+    .map_err(|error| {
+        Error::arithmetic(ArithmeticOp::with_operands(
+            [("", format!("{year:04}-{month:02}-{day:0>2}"))],
+            &format!(" isn't a date: {error}"),
+        ))
+    })
 }
 
 fn whole(value: Number, part: &str, name: &str) -> Result<Number, Error> {
     if value.is_integer() {
         Ok(value)
     } else {
-        Err(Error::arithmetic(format!(
-            "use {value} as the {part} in `{name}` (it must be a whole number)"
+        Err(Error::arithmetic(ArithmeticOp::with_operands(
+            [("use ", value.to_string())],
+            &format!(" as the {part} in `{name}` (it must be a whole number)"),
         )))
     }
 }
@@ -277,7 +283,7 @@ mod builtin_tests {
     fn error(f: Function, args: &[Value], expected: &str) {
         let e = f.call(args, 100, 100).expect_err("bad date");
         assert_eq!(e.code(), Code::ArithmeticError);
-        assert!(matches!(e, Error::Arithmetic { op } if op.contains(expected)));
+        assert!(matches!(e, Error::Arithmetic { op } if op.as_str().contains(expected)));
     }
 
     #[test]

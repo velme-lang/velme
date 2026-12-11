@@ -145,7 +145,7 @@ as Latin-1, and controls are escaped in human output (D-202); `set-cookie` heade
 dropped; a body that isn't UTF-8 is `VL0608`; and effect values shown in human output are escaped like any string Velme
 did not produce (`tooling/40` R-CLI-17, T-13).
 
-**R-SEC-19** Sending fetch credentials (D-264, D-265, RFC 0006 §4). Authenticated fetch uses HTTP/1.1.
+**R-SEC-19** Sending fetch credentials (D-264, D-265, RFC 0006 §§4–5). Authenticated fetch uses HTTP/1.1.
 
 - Match the origin by scheme, case-folded ASCII host and effective numeric port. A bare key grants HTTPS on port
   443. An explicit-port key matches only that port, and the URL must spell out the port even for HTTPS port 443.
@@ -165,9 +165,13 @@ did not produce (`tooling/40` R-CLI-17, T-13).
   credential only on the initial exact origin until the first scheme, host or port change. Every later hop in that
   fetch is anonymous, including returns to the initial origin or visits to another bound destination. A separate
   fetch uses its own binding. A followed same-origin redirect naming the bound query parameter yields `VL0803`
-  before DNS. Refuse any `Location` reflecting the active credential with nonretryable `VL0608` before following
-  it, even when the destination would be anonymous. Check the raw and resolved forms and one percent-decoded
-  view of each.
+  before DNS.
+- Refuse a reflected active credential with nonretryable `VL0608`: "The server sent this request's credential back.
+  Velme stopped the fetch." Scan exposed headers in every response header block, including informational responses.
+  Check raw and resolved `Location` values even if the redirect is unfollowed or its destination would be anonymous.
+  Scan decompressed bodies. Match the raw value, the sent query encoding, or an equivalent percent spelling in
+  bounded work over bounded data, before exposing anything to the goal or record. This applies to both fetch
+  operations and both backends. Short or public keys can cause false refusals. The check cannot prevent T-22.
 - For proxied HTTPS, send CONNECT to the checked, pinned address and numeric port with tunnel metadata and any
   separately configured proxy authentication. Send the origin credential only on the origin-form GET inside TLS
   verified for the original host. Tunnel or TLS failure never falls back to cleartext or a forward-proxy GET.

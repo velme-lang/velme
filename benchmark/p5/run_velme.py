@@ -17,9 +17,12 @@ from fixture_http import FixtureServer
 from harness import PROGRAM_NAMES, ROOT, cases, clean_env, metadata, p1, program, velme
 
 
-def grant(project, url):
+def grant(project, url, authenticated):
     path = project / "velme.toml"
-    text = re.sub(r'^fetch\s*=.*$', f'fetch = ["{urlsplit(url).netloc}"]', path.read_text(), flags=re.M)
+    host = urlsplit(url).netloc
+    text = re.sub(r'^fetch\s*=.*$', f'fetch = ["{host}"]', path.read_text(), flags=re.M)
+    if authenticated:
+        text += f'\n[effects.fetch_auth]\n"{host}" = {{ secret = "price_alert", as = "bearer" }}\n'
     path.write_text(text)
 
 
@@ -45,20 +48,34 @@ def run_outcome(result, goal):
     return "harness_error"
 
 
-def run_case(args, descriptor, case, project, root, server):
+def run_case(args, descriptor, case, project, root, server, bearer):
     work = root / case["id"]
     shutil.copytree(project, work)
     materialize(case, work)
     command = [str(args.velme), "run", descriptor["source"], "--goal", descriptor["goal"],
-               "--allow-effects", "--locked", "--json"]
+               "--locked", "--json"]
+    env = clean_env()
+    if bearer is None:
+        command += ["--allow-effects"]
+    else:
+        config_home = root / "config" / case["id"]
+        config_home.mkdir(parents=True)
+        env["XDG_CONFIG_HOME"] = str(config_home.resolve())
     for key, mapping in descriptor["args"].items():
         value = server.url(case) if mapping["source"] == "fixture" else case["args"].get(mapping["source"], mapping.get("default"))
         if key == "url":
-            grant(work, value)
+            grant(work, value, bearer is not None)
         argument = json.dumps(value) if mapping["type"] in ("text", "date") else value
         command += ["--arg", f"{key}={argument}"]
     try:
-        result = subprocess.run(command, cwd=work, env=clean_env(), capture_output=True, text=True, timeout=args.timeout)
+        if bearer is not None:
+            approved = subprocess.run([str(args.velme), "allow", "--yes"], cwd=work, env=env,
+                                      capture_output=True, text=True, timeout=args.timeout)
+            if approved.returncode:
+                return dict(id=case["id"], output=None, error="fixture approval failed",
+                            diagnostic=(approved.stdout + approved.stderr)[-12000:])
+            env["VELME_SECRET_PRICE_ALERT"] = bearer
+        result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, timeout=args.timeout)
         output = dict(outcome=run_outcome(result, descriptor["goal"]), files=snapshot(work))
         return dict(id=case["id"], output=output, error=None,
                     diagnostic=(result.stdout + result.stderr)[-12000:] if result.returncode else "")
@@ -66,7 +83,7 @@ def run_case(args, descriptor, case, project, root, server):
         return dict(id=case["id"], output=None, error=type(error).__name__)
 
 
-def trial(args, descriptor, k):
+def trial(args, descriptor, k, bearer=None):
     start = time.monotonic()
     name = descriptor["id"]
     inputs = cases(name)
@@ -124,8 +141,8 @@ def trial(args, descriptor, k):
         if (project / ".velme/synth-log.jsonl").exists():
             (project / ".velme/synth-log.jsonl").unlink()
         if meta["build_ok"]:
-            with FixtureServer(inputs) as server, ThreadPoolExecutor(args.jobs) as pool:
-                rows = list(pool.map(lambda case: run_case(args, descriptor, case, project, root, server), inputs))
+            with FixtureServer(inputs, bearer) as server, ThreadPoolExecutor(args.jobs) as pool:
+                rows = list(pool.map(lambda case: run_case(args, descriptor, case, project, root, server, bearer), inputs))
         else:
             rows = [dict(id=case["id"], output=None, error="build failed") for case in inputs]
     meta["wall_s"] = round(time.monotonic() - start, 3)
@@ -145,9 +162,15 @@ def main():
     parser.add_argument("--timeout", type=float, default=60)
     parser.add_argument("--build-timeout", type=float, default=1800)
     parser.add_argument("--probe-lock", action="store_true")
+    parser.add_argument("--fixture-auth", action="store_true",
+                        help="require the bearer key from VELME_SECRET_PRICE_ALERT for the price_alert fixture")
     parser.add_argument("--no-prompt-cache", action="store_true")
     parser.add_argument("--reply-format", choices=["ir-json", "notation"])
     args = parser.parse_args()
+    bearer = os.environ.get("VELME_SECRET_PRICE_ALERT") if args.fixture_auth else None
+    if args.fixture_auth and (args.program != "price_alert" or not bearer or len(bearer) > 4096
+                              or any(not 33 <= ord(char) <= 126 for char in bearer)):
+        parser.error("--fixture-auth requires price_alert and a printable ASCII VELME_SECRET_PRICE_ALERT")
     if args.probe_lock:
         args.model = args.model or "probe-lock"
     else:
@@ -160,7 +183,7 @@ def main():
         parser.error("trials, jobs and timeouts must be positive")
     args.velme = args.velme.resolve()
     for k in range(1, args.trials + 1):
-        rows, meta = trial(args, program(args.program), k)
+        rows, meta = trial(args, program(args.program), k, bearer)
         p1.write_trial(p1.trial_dir(args.out, args.program, "velme", args.model, k), rows, meta)
         print(f"{args.program} trial {k}: build_ok={meta['build_ok']} cases={len(rows)} calls={meta['calls']}")
 

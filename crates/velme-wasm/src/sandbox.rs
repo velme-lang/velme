@@ -15,7 +15,7 @@ use velme_builtins::effect::{EffectHandler, InvocationStep, effect_size};
 use velme_builtins::execution::{Error, Failure, Interrupt, Limits, Spent};
 use velme_builtins::limits::{MAX_LIST_SIZE, MAX_MEMORY, MAX_RECURSION_DEPTH, MIB, SCRATCH_STACK_BYTES};
 use velme_builtins::memory::charged_bytes;
-use velme_builtins::{Function, Number, TEXT_BLOCK_BYTES, Value, range_length};
+use velme_builtins::{ArithmeticOp, Function, Number, TEXT_BLOCK_BYTES, Value, range_length};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use wasmparser::{Parser, Payload};
 use wasmtime::{
@@ -1503,15 +1503,11 @@ fn classify(
                 };
                 let number = |i| Number::from_bits(word(i)?, word(i + 1)?).ok();
                 let op = match Reason::from_code(reason)? {
-                    Reason::EmptyReplacement => "replace an empty text".to_owned(),
-                    Reason::FractionalIndex => "a list index must be a whole number".to_owned(),
-                    Reason::IndexOutOfRange => format!(
-                        "list index {} is out of range for a list of {} items",
-                        number(0)?,
-                        word(2)?
-                    ),
-                    Reason::FractionalBound => "slice a list with a bound that is not a whole number".to_owned(),
-                    Reason::InvalidPlaces => format!("round {} to {} places", number(0)?, number(2)?),
+                    Reason::EmptyReplacement => "replace an empty text".into(),
+                    Reason::FractionalIndex => "a list index must be a whole number".into(),
+                    Reason::IndexOutOfRange => ArithmeticOp::list_index(number(0)?, word(2)?),
+                    Reason::FractionalBound => "slice a list with a bound that is not a whole number".into(),
+                    Reason::InvalidPlaces => ArithmeticOp::round(number(0)?, number(2)?),
                     date_reason => {
                         // Only render a trapped arithmetic error. A successful or invalidly encoded call is corrupt.
                         let (function, args) = match date_reason {

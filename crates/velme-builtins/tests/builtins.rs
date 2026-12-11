@@ -435,12 +435,11 @@ fn length_is_empty_and_concat() {
 fn ac_typ_06_division_by_zero() {
     let error = num("1").checked_div(Number::ZERO).expect_err("no answer");
     assert_eq!(error.code(), Code::ArithmeticError);
-    assert_eq!(
-        error,
-        Error::Arithmetic {
-            op: "divide 1 by 0".to_owned()
-        }
-    );
+    let Error::Arithmetic { op } = error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(op.as_str(), "divide 1 by 0");
+    assert_eq!(op.operands(), &[7..8, 12..13]);
 }
 
 #[test]
@@ -548,7 +547,7 @@ fn number_parse_is_strict_json() {
 #[test]
 fn arithmetic_errors_name_the_operation() {
     let op = |name: &str, args: &[Value]| match call(name, args) {
-        Err(Error::Arithmetic { op }) => op,
+        Err(Error::Arithmetic { op }) => op.to_string(),
         other => panic!("{other:?}"),
     };
     // Each completes "`Goal` tried to {op}, which has no answer." (reference/90).

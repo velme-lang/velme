@@ -5,7 +5,7 @@ use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 
 use velme_runtime::{
-    APPROVALS_LOCK, APPROVALS_TEMP, EffectConfig, FetchAuthBinding, FetchAuthPlacement, ProjectConfig,
+    APPROVALS_LOCK, APPROVALS_TEMP, ApprovalDocument, EffectConfig, FetchAuthBinding, FetchAuthPlacement, ProjectConfig,
 };
 
 use crate::user_store;
@@ -16,23 +16,12 @@ pub fn consent(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-#[derive(serde::Serialize)]
-struct ApprovalDocument<'a> {
-    #[serde(flatten)]
-    effects: &'a EffectConfig,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    fetch_auth: &'a BTreeMap<String, FetchAuthBinding>,
-}
-
 /// Hash canonical JSON with lexically sorted object keys, omitting an empty binding map (D-266);
 /// all limits and options include defaults, sizes are bytes, times milliseconds, and arrays retain their order.
 /// Recording settings and the project root are excluded. Hash the UTF-8 JSON bytes using BLAKE3 derive-key context `velme 2026 effect approval v1`.
 /// Bump the context when a release widens what an unchanged value reaches.
 fn hash(config: &ProjectConfig) -> io::Result<String> {
-    let document = ApprovalDocument {
-        effects: &config.effects,
-        fetch_auth: &config.fetch_auth,
-    };
+    let document = ApprovalDocument::new(&config.effects, &config.fetch_auth);
     let json = velme_ir::to_canonical_string(&document).map_err(io::Error::other)?;
     Ok({
         let mut hasher = blake3::Hasher::new_derive_key("velme 2026 effect approval v1");

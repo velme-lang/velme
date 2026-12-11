@@ -459,7 +459,7 @@ fn stopped(found: Vec<Diagnostic>, input: &TestInput, names: &[&str]) -> Verdict
     }
     let id = LogCause::Runtime(first.code);
     let name = if first.code == Code::EffectNotGiven {
-        first.effect_call.as_deref().cloned().unwrap_or_default()
+        first.effect_call().unwrap_or_default().to_owned()
     } else {
         String::new()
     };
@@ -616,12 +616,12 @@ mod tests {
     #[test]
     fn p4o_r1_f1_missing_effect_causes_preserve_structured_calls() {
         let cause = |call: &str, input: &str| {
-            let mut diagnostic = Diagnostic::new(
+            let diagnostic = Diagnostic::new(
                 Code::EffectNotGiven,
                 Default::default(),
                 format!("`Parent` failed because `Read` failed: This example doesn't say what `{call}` gives."),
-            );
-            diagnostic.effect_call = Some(Box::new(call.to_owned()));
+            )
+            .with_effect_call(call);
             let input = TestInput {
                 json: input.to_owned(),
                 args: Vec::new(),

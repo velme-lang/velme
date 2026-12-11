@@ -212,7 +212,12 @@ impl<'p> GoalChecks<'p> {
                     CheckOutcome::Failed(cause) => {
                         let label = cause.map_or_else(
                             || "This check is false for the example.".to_owned(),
-                            |cause| format!("This check failed for the example: {}", cause_text(&cause)),
+                            |cause| {
+                                format!(
+                                    "This check failed for the example: {}",
+                                    cause_text(&cause, &str::to_owned)
+                                )
+                            },
                         );
                         diagnostics.push(contradiction().with_label(check.span, label));
                     }
@@ -268,6 +273,16 @@ impl<'p> GoalChecks<'p> {
     /// [`GoalChecks::run`], and what the checks spent whether they finished or not: the invocation's budget covers
     /// them too (R-CHK-08), so a trace's figures include it. A run that stops keeps the items it finished first.
     pub fn run_measured(&self, invocation: &Invocation) -> (Result<Checked, Stopped>, Spent) {
+        self.run_measured_with(invocation, &display_value, &str::to_owned)
+    }
+
+    /// Format diagnostic data at the point it is rendered, without changing any check inputs or outcomes.
+    pub fn run_measured_with(
+        &self,
+        invocation: &Invocation,
+        show: &dyn Fn(&Value) -> String,
+        show_text: &dyn Fn(&str) -> String,
+    ) -> (Result<Checked, Stopped>, Spent) {
         let mut evaluator = match self.scope(invocation) {
             Ok(evaluator) => evaluator,
             Err(diagnostic) => {
@@ -283,7 +298,7 @@ impl<'p> GoalChecks<'p> {
             }
         };
         let mut items = Vec::with_capacity(self.checks.len());
-        let outcome = self.run_in(&mut evaluator, invocation, &mut items);
+        let outcome = self.run_in(&mut evaluator, invocation, &mut items, show, show_text);
         let spent = evaluator.spent();
         let checked = match outcome {
             Ok(()) => Ok(Checked {
@@ -304,6 +319,8 @@ impl<'p> GoalChecks<'p> {
         evaluator: &mut Evaluator<'s>,
         invocation: &Invocation,
         items: &mut Vec<ItemReport>,
+        show: &dyn Fn(&Value) -> String,
+        show_text: &dyn Fn(&str) -> String,
     ) -> Result<(), Diagnostic> {
         for (check, lowered) in self.goal.checks.iter().zip(&self.checks) {
             let start = evaluator.spent();
@@ -337,7 +354,7 @@ impl<'p> GoalChecks<'p> {
             items.push(ItemReport {
                 span: check.span,
                 parts: report.parts(check),
-                failure: Some(report.failure(self.goal, check, cause.as_ref(), invocation)),
+                failure: Some(report.failure(self.goal, check, cause.as_ref(), invocation, show, show_text)),
             });
         }
         Ok(())
@@ -656,17 +673,21 @@ impl<'r> Report<'r> {
     }
 
     /// The `VL0501` of `check`, which was false or failed with `cause`.
-    fn failure(&self, goal: &Goal, check: &Expr, cause: Option<&Failure>, invocation: &Invocation) -> Diagnostic {
-        let mut diag = Diagnostic::new(
-            Code::CheckFailed,
-            check.span,
-            format!(
-                "`{}` didn't pass its check: `{}`.",
-                goal.name,
-                text(self.source, check.span)
-            ),
-        );
-        if let Some((op, received, expected)) = self.comparison(self.deciding(check)) {
+    fn failure(
+        &self,
+        goal: &Goal,
+        check: &Expr,
+        cause: Option<&Failure>,
+        invocation: &Invocation,
+        show: &dyn Fn(&Value) -> String,
+        show_text: &dyn Fn(&str) -> String,
+    ) -> Diagnostic {
+        let prefix = format!("`{}` didn't pass its check: `", goal.name);
+        let expression = text(self.source, check.span);
+        let field = prefix.len()..prefix.len() + expression.len();
+        let mut diag = Diagnostic::new(Code::CheckFailed, check.span, format!("{prefix}{expression}`."))
+            .with_message_fields([field]);
+        if let Some((op, received, expected)) = self.comparison(self.deciding(check), show) {
             diag = diag
                 .with_note(format!("Expected: {op}{expected}"))
                 .with_note(format!("Received: {received}"));
@@ -692,16 +713,16 @@ impl<'r> Report<'r> {
             };
             diag = diag.with_note(format!(
                 "`{}[{index}]` = {} {verdict} `{}`",
-                text(self.source, collection.span),
-                display_value(element),
-                text(self.source, body.span)
+                show_text(text(self.source, collection.span)),
+                show(element),
+                show_text(text(self.source, body.span))
             ));
         }
         let parts = self.parts(check);
         for part in &parts {
             diag = diag.with_note(match &part.value {
-                Some(value) => format!("`{}` = {}", part.text, display_value(value)),
-                None => format!("`{}` was not evaluated", part.text),
+                Some(value) => format!("`{}` = {}", show_text(&part.text), show(value)),
+                None => format!("`{}` was not evaluated", show_text(&part.text)),
             });
         }
         if let Some(cause) = cause {
@@ -714,8 +735,8 @@ impl<'r> Report<'r> {
                 .unwrap_or(check.span);
             diag = diag.with_note(format!(
                 "could not evaluate `{}`: {} [{}]",
-                text(self.source, at),
-                cause_text(cause),
+                show_text(text(self.source, at)),
+                cause_text(cause, show_text),
                 cause.code().as_str()
             ));
             let mut within = Vec::new();
@@ -724,8 +745,8 @@ impl<'r> Report<'r> {
                 if let ExprKind::Quantified { collection, .. } = &q.kind {
                     diag = diag.with_note(format!(
                         "this happened at `{}[{index}]` = {}",
-                        text(self.source, collection.span),
-                        display_value(element)
+                        show_text(text(self.source, collection.span)),
+                        show(element)
                     ));
                 }
             }
@@ -734,12 +755,12 @@ impl<'r> Report<'r> {
         let named = |name: &str| parts.iter().any(|part| part.text == name && part.value.is_some());
         for (param, value) in goal.params.iter().zip(&invocation.inputs) {
             if !named(&param.name) {
-                diag = diag.with_note(format!("input `{}` = {}", param.name, display_value(value)));
+                diag = diag.with_note(format!("input `{}` = {}", show_text(&param.name), show(value)));
             }
         }
         for ((_, binding), value) in goal.names().zip(&invocation.bindings) {
             if !named(&binding.name) {
-                diag = diag.with_note(format!("call `{}` = {}", binding.name, display_value(value)));
+                diag = diag.with_note(format!("call `{}` = {}", show_text(&binding.name), show(value)));
             }
         }
         diag
@@ -764,7 +785,7 @@ impl<'r> Report<'r> {
 
     /// For a comparison with both sides evaluated: how the expected side is written, the received (left) value and the
     /// expected (right) value.
-    fn comparison(&self, e: &Expr) -> Option<(&'static str, String, String)> {
+    fn comparison(&self, e: &Expr, show: &dyn Fn(&Value) -> String) -> Option<(&'static str, String, String)> {
         let ExprKind::Binary { op, lhs, rhs } = &e.kind else {
             return None;
         };
@@ -780,7 +801,7 @@ impl<'r> Report<'r> {
         let (Seen::Value(received), Seen::Value(expected)) = (self.seen(lhs), self.seen(rhs)) else {
             return None;
         };
-        Some((op, display_value(received), display_value(expected)))
+        Some((op, show(received), show(expected)))
     }
 }
 
@@ -801,9 +822,12 @@ fn text(source: &str, span: Span) -> &str {
 }
 
 /// Why an item could not be evaluated, in `reference/90`'s words (only `VL0602` fails an item, R-CHK-07).
-fn cause_text(cause: &Failure) -> String {
+fn cause_text(cause: &Failure, show: &dyn Fn(&str) -> String) -> String {
     match &cause.error {
-        Error::Builtin(velme_builtins::Error::Arithmetic { op }) => format!("it tried to {op}, which has no answer"),
+        Error::Builtin(velme_builtins::Error::Arithmetic { op }) => {
+            let operation = velme_diagnostics::render_fields(op.as_str(), op.operands(), show);
+            format!("it tried to {operation}, which has no answer")
+        }
         Error::Builtin(_)
         | Error::Internal(_)
         | Error::UnboundLocal

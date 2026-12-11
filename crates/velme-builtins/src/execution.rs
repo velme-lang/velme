@@ -313,22 +313,25 @@ impl Failure {
                 } else {
                     "…"
                 };
-                let mut diagnostic = Diagnostic::new(
+                Diagnostic::new(
                     Code::EffectNotGiven,
                     span,
                     format!("This example doesn't say what `{call}` gives."),
                 )
-                .with_help(format!("Add `given:` with `{call} == {result}`."));
-                diagnostic.effect_call = Some(Box::new(call.clone()));
-                diagnostic
+                .with_help(format!("Add `given:` with `{call} == {result}`."))
+                .with_effect_call(call.clone())
             }
             Error::EffectFailed(failure) => {
                 let EffectFailure { at, reason, help } = failure.as_ref();
+                let punctuation = if reason.ends_with('.') { "" } else { "." };
+                let prefix = format!("`{goal}` couldn't {} `", at.action);
+                let target = prefix.len()..prefix.len() + at.target.len();
                 let diag = Diagnostic::new(
                     Code::EffectFailed,
                     span,
-                    format!("`{goal}` couldn't {} `{}`: {reason}.", at.action, at.target),
-                );
+                    format!("{prefix}{}`: {reason}{punctuation}", at.target),
+                )
+                .with_message_fields([target]);
                 match help {
                     Some(help) => diag.with_help(help.clone()),
                     None => diag,
@@ -336,14 +339,14 @@ impl Failure {
             }
             Error::EffectOutOfScope(refusal) => {
                 let EffectFailure { at, reason, help } = refusal.as_ref();
+                let prefix = format!("`{goal}` tried to {} `", at.action);
+                let target = prefix.len()..prefix.len() + at.target.len();
                 let diag = Diagnostic::new(
                     Code::EffectOutOfScope,
                     span,
-                    format!(
-                        "`{goal}` tried to {} `{}`, which this project doesn't allow: {reason}.",
-                        at.action, at.target
-                    ),
-                );
+                    format!("{prefix}{}`, which this project doesn't allow: {reason}.", at.target),
+                )
+                .with_message_fields([target]);
                 match help {
                     Some(help) => diag.with_help(help.clone()),
                     None => diag,
@@ -371,16 +374,22 @@ impl Failure {
                 span,
                 "This run went past a whole-run limit and was stopped.",
             ),
-            Error::Builtin(crate::Error::Arithmetic { op })
-                if op.starts_with("list index ") || op == "a list index must be a whole number" =>
-            {
-                Diagnostic::new(Code::ArithmeticError, span, op.clone())
+            Error::Builtin(crate::Error::Arithmetic { op }) => {
+                let text = op.as_str();
+                if text.starts_with("list index ") || text == "a list index must be a whole number" {
+                    Diagnostic::new(Code::ArithmeticError, span, text)
+                        .with_message_fields(op.operands().iter().cloned())
+                } else {
+                    let prefix = format!("`{goal}` tried to ");
+                    let offset = prefix.len();
+                    Diagnostic::new(
+                        Code::ArithmeticError,
+                        span,
+                        format!("{prefix}{op}, which has no answer."),
+                    )
+                    .with_message_fields(op.operands().iter().map(|r| r.start + offset..r.end + offset))
+                }
             }
-            Error::Builtin(crate::Error::Arithmetic { op }) => Diagnostic::new(
-                Code::ArithmeticError,
-                span,
-                format!("`{goal}` tried to {op}, which has no answer."),
-            ),
             Error::Builtin(crate::Error::ListTooLong { length }) => Diagnostic::new(
                 Code::SizeLimitExceeded,
                 span,

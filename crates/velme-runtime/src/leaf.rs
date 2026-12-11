@@ -40,6 +40,8 @@ pub(crate) struct Progress {
     pub(crate) observer: Option<Arc<BranchObserver>>,
     pub(crate) effects: Option<Arc<dyn velme_builtins::effect::EffectHandler>>,
     pub(crate) path: Vec<velme_builtins::effect::InvocationStep>,
+    #[cfg(feature = "fetch")]
+    pub(crate) fetch_credentials: Option<crate::FetchCredentials>,
 }
 
 /// What running a body left, for the goal's trace event (`runtime/30` §8 `goal`, `check`).
@@ -98,6 +100,8 @@ pub(crate) fn run_body(
         Err(diagnostic) => return Body::failed(diagnostic, progress.spent),
     };
     let interrupt = progress.interrupt.clone();
+    #[cfg(feature = "fetch")]
+    let credentials = progress.fetch_credentials.clone();
     let invoked = invoke(program, goal, ir, inputs, bindings, progress)
         .and_then(|invocation| member(program, goal, &membership, invocation, interrupt));
     let Some(checks) = checks else {
@@ -122,6 +126,16 @@ pub(crate) fn run_body(
         Ok(invocation) => invocation,
         Err(stopped) => return Body::failed(stopped.0, stopped.1),
     };
+    #[cfg(feature = "fetch")]
+    let (checked, spent) = match credentials {
+        Some(credentials) => {
+            checks.run_measured_with(&invocation, &|value| credentials.display_value(value), &|text| {
+                credentials.redact(text).into_owned()
+            })
+        }
+        None => checks.run_measured(&invocation),
+    };
+    #[cfg(not(feature = "fetch"))]
     let (checked, spent) = checks.run_measured(&invocation);
     let (items, stopped) = match checked {
         Ok(checked) => (checked.items, None),

@@ -193,6 +193,25 @@ fn part(item: &str, text: &str, value: Option<Value>) -> Part {
 const LINA: &str = r#"{"name": "Lina", "score": 820}"#;
 
 #[test]
+fn diagnostic_value_renderer_preserves_the_check_and_formats_its_raw_values() {
+    let program = program(SOURCE);
+    let goal = "BuildPlayerSummary";
+    let invocation = invocation(&program, goal, &[LINA], &["820", "4"], r#"{"score": 820, "rank": 3}"#);
+    let checks = checks(&program, goal);
+    let baseline = checks.run(&invocation).expect("baseline");
+    let (checked, _) = checks.run_measured_with(
+        &invocation,
+        &|value| format!("<{}>", velme_ir::display_value(value)),
+        &str::to_owned,
+    );
+    let checked = checked.expect("rendered check");
+    assert_eq!(checked.items[1].parts, baseline.items[1].parts);
+    let notes = &checked.items[1].failure.as_ref().expect("rank check").notes;
+    assert!(notes.iter().any(|note| note == "Received: <3>"));
+    assert!(notes.iter().any(|note| note == "Expected: <4>"));
+}
+
+#[test]
 fn ac_chk_04_failed_equality_shows_expected_received_and_bindings() {
     // AC-RDM-06 on hand-written values: the assertion, Expected/Received and the values behind them.
     let checked = check(
@@ -265,6 +284,27 @@ fn ac_chk_07_implication_with_a_false_condition_holds_without_its_then_side() {
             part(ITEM, "result is empty", None)
         ]
     );
+}
+
+#[test]
+fn s2c_review_3_check_operands_and_expression_redacted() {
+    let program = program(SOURCE);
+    let invocation = invocation(&program, "Average", &["583731", "0"], &[], "5");
+    let redact = |text: &str| {
+        text.replace("583731", "«rates»")
+            .replace("total / count", "«expression»")
+    };
+    let (checked, _) = checks(&program, "Average").run_measured_with(
+        &invocation,
+        &|value| redact(&velme_ir::display_value(value)),
+        &redact,
+    );
+    let checked = checked.expect("runs");
+    let notes = &failures(&checked)[0].notes;
+    assert!(notes.iter().any(|note| {
+        note == "could not evaluate `«expression»`: it tried to divide «rates» by 0, which has no answer [VL0602]"
+    }));
+    assert!(notes.iter().all(|note| !note.contains("583731")));
 }
 
 #[test]

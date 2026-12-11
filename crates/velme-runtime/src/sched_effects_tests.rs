@@ -123,24 +123,20 @@ fn f4_duplicates_and_conflicts_are_found_before_the_commit() {
             .map(|(path, text)| ((*path).to_owned(), Arc::from(*text)))
             .collect()
     };
-    let kept = deduplicate(
-        files(&[("out/b", "x"), ("out/a", "y"), ("out/b", "x")]),
-        Span::default(),
-    )
-    .expect("kept");
+    let kept = deduplicate(files(&[("out/b", "x"), ("out/a", "y"), ("out/b", "x")])).expect("kept");
     assert_eq!(kept, files(&[("out/b", "x"), ("out/a", "y")]));
-    let conflict = deduplicate(
-        files(&[("out/a", "x"), ("out/b", "z"), ("out/a", "y")]),
-        Span::default(),
-    )
-    .expect_err("two texts");
+    let conflict = deduplicate(files(&[("out/a", "x"), ("out/b", "z"), ("out/a", "y")]))
+        .expect_err("two texts")
+        .diagnostic(Span::default(), &str::to_owned);
     assert_eq!(conflict.code, Code::WriteConflict);
     assert_eq!(
         conflict.message,
         "Different texts were saved to `out/a`, so nothing was saved."
     );
     for (first, second) in [("out/Report.txt", "out/report.txt"), ("out/K.txt", "out/\u{212a}.txt")] {
-        let spelled = deduplicate(files(&[(first, "x"), (second, "x")]), Span::default()).expect_err("two spellings");
+        let spelled = deduplicate(files(&[(first, "x"), (second, "x")]))
+            .expect_err("two spellings")
+            .diagnostic(Span::default(), &str::to_owned);
         assert_eq!(spelled.code, Code::WriteConflict);
         assert_eq!(
             spelled.message,
@@ -149,7 +145,41 @@ fn f4_duplicates_and_conflicts_are_found_before_the_commit() {
     }
     // Many distinct paths are all kept.
     let many: Vec<(String, Arc<str>)> = (0..20_000).map(|i| (format!("out/{i}"), Arc::from("x"))).collect();
-    assert_eq!(deduplicate(many, Span::default()).expect("distinct").len(), 20_000);
+    assert_eq!(deduplicate(many).expect("distinct").len(), 20_000);
+}
+
+#[cfg(feature = "fetch")]
+#[test]
+fn s2c_review_5_commit_conflict_and_partial_save_paths_redacted() {
+    use std::collections::BTreeMap;
+
+    let credentials =
+        crate::FetchCredentials::new(BTreeMap::new(), BTreeMap::from([("wire".into(), "example-key".into())]));
+    let show = |text: &str| credentials.redact(text).into_owned();
+    let conflict = CommitError::Conflict {
+        first: "out/example-key.txt".into(),
+        path: "/project/out/example-key.txt".into(),
+    };
+    let rendered = commit_diagnostic("Save", Span::default(), &conflict, &show);
+    assert_eq!(rendered.code, Code::WriteConflict);
+    assert_eq!(
+        rendered.message,
+        "Different texts were saved to `out/«wire».txt` and `/project/out/«wire».txt`, so nothing was saved."
+    );
+    let (raw, _) = commit_failure("Save", Span::default(), conflict);
+    assert!(raw.message.contains("out/example-key.txt"));
+
+    let partial = CommitError::Failed {
+        path: "out/example-key.txt".into(),
+        reason: "the rename failed".into(),
+        saved: vec!["out/first-example-key.txt".into()],
+    };
+    let rendered = commit_diagnostic("Save", Span::default(), &partial, &show);
+    assert!(rendered.message.contains("out/«wire».txt"));
+    assert_eq!(
+        rendered.notes,
+        ["these files were saved before it failed: out/first-«wire».txt"]
+    );
 }
 
 #[cfg(feature = "fetch")]

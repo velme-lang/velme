@@ -6,7 +6,7 @@ use std::ops::Neg;
 
 use num_bigint::BigUint;
 
-use crate::Error;
+use crate::{ArithmeticOp, Error};
 
 /// Every coefficient is below 2^96 (R-TYP-04 range).
 const COEFFICIENT_LIMIT: u128 = 1 << 96;
@@ -183,7 +183,7 @@ impl Number {
 
     /// Rounds to fractional `places` using one of R-BLT-29's seven modes.
     pub fn round_places(self, places: u32, mode: &str) -> Result<Number, Error> {
-        let error = || Error::arithmetic(format!("round {self} to {places} places"));
+        let error = || Error::arithmetic(ArithmeticOp::round(self, places));
         if places > MAX_SCALE || !crate::ROUND_MODES.contains(&mode) {
             return Err(error());
         }
@@ -209,14 +209,22 @@ impl Number {
     /// `self + other`, rounded half-to-even to the largest scale that fits (R-TYP-04); `VL0602` if the integer part
     /// doesn't fit (R-TYP-05).
     pub fn checked_add(self, other: Number) -> Result<Number, Error> {
-        self.sum(other)
-            .ok_or_else(|| Error::arithmetic(format!("add {self} and {other}")))
+        self.sum(other).ok_or_else(|| {
+            Error::arithmetic(ArithmeticOp::with_operands(
+                [("add ", self.to_string()), (" and ", other.to_string())],
+                "",
+            ))
+        })
     }
 
     /// `self - other`, as [`Number::checked_add`].
     pub fn checked_sub(self, other: Number) -> Result<Number, Error> {
-        self.sum(-other)
-            .ok_or_else(|| Error::arithmetic(format!("subtract {other} from {self}")))
+        self.sum(-other).ok_or_else(|| {
+            Error::arithmetic(ArithmeticOp::with_operands(
+                [("subtract ", other.to_string()), (" from ", self.to_string())],
+                "",
+            ))
+        })
     }
 
     fn sum(self, other: Number) -> Option<Number> {
@@ -239,14 +247,23 @@ impl Number {
             Wide::product(self.magnitude(), other.magnitude()),
             self.scale + other.scale,
         )
-        .ok_or_else(|| Error::arithmetic(format!("multiply {self} by {other}")))
+        .ok_or_else(|| {
+            Error::arithmetic(ArithmeticOp::with_operands(
+                [("multiply ", self.to_string()), (" by ", other.to_string())],
+                "",
+            ))
+        })
     }
 
     /// `self / other`, the quotient rounded half-to-even to the largest scale that fits (R-TYP-04); `VL0602` for a
     /// zero divisor or an integer part that doesn't fit (R-TYP-05).
     pub fn checked_div(self, other: Number) -> Result<Number, Error> {
-        self.quotient(other)
-            .ok_or_else(|| Error::arithmetic(format!("divide {self} by {other}")))
+        self.quotient(other).ok_or_else(|| {
+            Error::arithmetic(ArithmeticOp::with_operands(
+                [("divide ", self.to_string()), (" by ", other.to_string())],
+                "",
+            ))
+        })
     }
 
     fn quotient(self, other: Number) -> Option<Number> {
@@ -335,7 +352,12 @@ impl Number {
     }
 
     pub(crate) fn pow_measured(self, n: Number, spent: &mut u64) -> Result<Number, Error> {
-        let err = || Error::arithmetic(format!("raise {self} to the power {n}"));
+        let err = || {
+            Error::arithmetic(ArithmeticOp::with_operands(
+                [("raise ", self.to_string()), (" to the power ", n.to_string())],
+                "",
+            ))
+        };
         if !n.is_integer() {
             return Err(err());
         }
