@@ -161,6 +161,29 @@ fn t21_rejects_excess_headers() {
 }
 
 #[test]
+fn r_sec_18_refuses_oversized_headers_before_redirects_and_retries() {
+    for status in ["302 Found\r\nLocation: /next", "503 Unavailable\r\nRetry-After: 0"] {
+        let count_overflow = "x-header: x\r\n".repeat(65);
+        let size_overflow = format!("x-header: {}\r\n", "x".repeat(16 * 1024));
+        for headers in [&count_overflow, &size_overflow] {
+            let response = format!("HTTP/1.1 {status}\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n");
+            for response in [format!("\n{}", response.replace("\r\n", "\n")), response] {
+                let (handler, url, worker) = server(response, 1);
+                let outcome = handler.perform_with_outcome(&[], 0, "fetch_text", &[Value::text(&url)]);
+                let failure = outcome.result.expect_err("intermediate header cap");
+                assert!(matches!(failure.error, Error::EffectFailed(_)));
+                assert!(
+                    format!("{failure:?}").contains("response headers exceed"),
+                    "{failure:?}"
+                );
+                assert_eq!(outcome.retries, 0);
+                assert_eq!(worker.join().expect("server completes"), 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn t21_rejects_unknown_encoding() {
     let (handler, url, worker) = server(
         "HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",

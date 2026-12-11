@@ -79,12 +79,13 @@ environment variables and authenticated requests (Q-36), and other HTTP methods,
   metadata answers before sending the request through the proxy. The refused addresses are `169.254.0.0/16`,
   `fe80::/10`, their IPv4-mapped, IPv4-compatible and NAT64 (`64:ff9b::/96`) forms, `fd00:ec2::254` and
   `100.100.100.200`. The refused names are `metadata.google.internal`, `metadata.goog` and `metadata`, compared
-  case-insensitively with a trailing dot ignored. Private ranges remain allowed when granted (D-202). Requests send only
-  a fixed `User-Agent`, `velme/<version>` with the Velme release version; redirects and proxies follow
-  `[effects.options]`. A redirect hop the options won't follow (another host under `same-host`, a host the grant
-  doesn't admit under `granted-hosts`, any hop under `none`) is returned as the 3xx response itself, with no request to
-  it; a hop they would follow is checked against the floor, re-resolved, and refused with `VL0803` when the floor
-  refuses it (D-202).
+  case-insensitively with a trailing dot ignored. Private ranges remain allowed when granted (D-202). The complete
+  origin request header set is `Host`, the fixed `User-Agent` (`velme/<version>` with the Velme release version),
+  and at most one bound credential header under R-SEC-19. Requests send no `Referer`, `Cookie`, or
+  `Accept-Encoding`. Redirects and proxies follow `[effects.options]`. A redirect hop the options won't follow
+  (another host under `same-host`, a host the grant doesn't admit under `granted-hosts`, any hop under `none`) is
+  returned as the 3xx response itself, with no request to it; a hop they would follow is checked against the floor,
+  re-resolved, and refused with `VL0803` when the floor refuses it (D-202).
 - **The fixed floor**, which no config changes: protected files are never writable; link-local and metadata addresses
   are always refused; `..` in an operation's argument is always refused; plain `http` goes only to a granted loopback
   port; paths are at most 1 024 bytes and URLs at most 2 048 bytes; the semantics are fixed (a missing file is
@@ -136,9 +137,42 @@ by `fetch_timeout`, and the wall time with at least one fetch in flight by `fetc
 **R-SEC-18** Hostile responses (T-21, D-177). A response body is capped at `fetch_max_bytes` after decompression;
 no `Accept-Encoding` is sent. `gzip`, `x-gzip` and `deflate` content encodings are decoded as a stream; `identity` or
 an absent encoding is raw. Any other or stacked encoding is `VL0608`, naming the encoding (D-202).
-Headers are capped at 64 and at 16 KiB in total (name and value bytes as received, with surrounding whitespace trimmed and without delimiters), and a response past either cap is `VL0608`; values that are not UTF-8 are decoded byte-for-byte as Latin-1, and controls are escaped in human output (D-202); `set-cookie` headers are
+Headers are capped at 64 and at 16 KiB in total (name and value bytes as received, with surrounding whitespace
+trimmed and without delimiters). Both caps apply to every response before it is used for a redirect, a retry or the
+result, whether the fetch uses credentials or not. A response past either cap is nonretryable `VL0608`.
+The body cap applies to every body returned to the goal. Header values that are not UTF-8 are decoded byte-for-byte
+as Latin-1, and controls are escaped in human output (D-202); `set-cookie` headers are
 dropped; a body that isn't UTF-8 is `VL0608`; and effect values shown in human output are escaped like any string Velme
 did not produce (`tooling/40` R-CLI-17, T-13).
+
+**R-SEC-19** Sending fetch credentials (D-264, D-265, RFC 0006 §4). Authenticated fetch uses HTTP/1.1.
+
+- Match the origin by scheme, case-folded ASCII host and effective numeric port. A bare key grants HTTPS on port
+  443. An explicit-port key matches only that port, and the URL must spell out the port even for HTTPS port 443.
+  Unicode, escaped and trailing-dot authorities never receive credentials. Plain HTTP can receive credentials only
+  for an explicitly granted `localhost` or `127.0.0.1` port with exclusively loopback DNS answers.
+  `dev.localhost:443` grants HTTPS only.
+- The 2,048-byte input URL floor is checked before attachment. The final wire URL is capped at 16 KiB and the
+  request header block at 8 KiB. Overflow is nonretryable `VL0803` before I/O. The request adds at most one
+  credential header, sends neither cookies nor `Accept-Encoding`, and omits the URL fragment.
+- For query placement, split the original query at `&` and each field at its first `=`. Percent-decode each name
+  once and compare case-sensitively. Any occurrence of the bound name (including empty or duplicate fields), any
+  malformed escape in a name, or a raw `;` gives nonretryable `VL0803` with reason "`{param}` is set by Velme for
+  this host". Preserve the original query bytes and append exactly one field, encoding each byte outside the
+  RFC 3986 unreserved set with uppercase `%HH`.
+- Resolve each `Location` against the URL before attachment, keeping explicit ports for the grant check. Respect
+  the configured redirect mode and hop cap. Recheck the URL floor and DNS on each followed hop. Send the
+  credential only on the initial exact origin until the first scheme, host or port change. Every later hop in that
+  fetch is anonymous, including returns to the initial origin or visits to another bound destination. A separate
+  fetch uses its own binding. A followed same-origin redirect naming the bound query parameter yields `VL0803`
+  before DNS. Refuse any `Location` reflecting the active credential with nonretryable `VL0608` before following
+  it, even when the destination would be anonymous. Check the raw and resolved forms and one percent-decoded
+  view of each.
+- For proxied HTTPS, send CONNECT to the checked, pinned address and numeric port with tunnel metadata and any
+  separately configured proxy authentication. Send the origin credential only on the origin-form GET inside TLS
+  verified for the original host. Tunnel or TLS failure never falls back to cleartext or a forward-proxy GET.
+  `NO_PROXY` matching is unchanged and a loopback HTTP fixture always bypasses the proxy.
+- Apply R-SEC-18's response caps before redirects and retries, and R-RUN-32's retry and accounting rules.
 
 **R-SEC-20** Secret values (D-263, D-264). For each name, a present `VELME_SECRET_<NAME>` (uppercase name) takes
 precedence even when empty, non-Unicode or invalid. It is then unusable (`VL0804`) and the store is not consulted
@@ -261,7 +295,7 @@ would contact no provider prints nothing (D-92).
 | AC-SEC-10 | A `read_text`, `list_files` or `OutputFile` path with a `..` component, outside its capability's grant, or naming `velme.toml`, `velme.lock`, `.velme/…` or a `*.velme` file for a write, is `VL0803` and nothing is read or written; protected names also fail with different ASCII case (R-SEC-14, D-200). The same refusal protects the user secret file and the approval, lock and temporary update files from reads and writes, including followed links and hard links at staging and commit (D-263, D-271). |
 | AC-SEC-11 | A symbolic link inside a `read` grant pointing outside it is refused with `VL0803` while `read_follow_symlinks` is `false`; with `true` it is followed only when its target resolves inside a `read` grant; `write_follow_symlinks` behaves the same for `write`; this includes links in the relative grant components from the project root (R-SEC-14, D-200). |
 | AC-SEC-12 | A fetch of a literal link-local or metadata address, of `metadata.google.internal`, of a host resolving to such an address, or through a redirect hop to one that the redirect mode would follow, is `VL0803` and no request reaches it; under each mode a hop it won't follow is returned as the 3xx response with no request to it; so is a fetch under `fetch_proxy = "env"` whose host resolves to one, before the proxy is contacted (R-SEC-14). |
-| AC-SEC-13 | Plain `http` to a non-loopback host, or to a loopback port the grant doesn't name, is `VL0803`; `*.example.com` admits `a.example.com` and refuses `example.com`; a request carries no header besides `Host` and the fixed `User-Agent` (R-SEC-14). |
+| AC-SEC-13 | Plain `http` to a non-loopback host, or to a loopback port the grant doesn't name, is `VL0803`; `*.example.com` admits `a.example.com` and refuses `example.com`; an anonymous request carries no header besides `Host` and the fixed `User-Agent` (R-SEC-14). |
 | AC-SEC-14 | A cloned project whose `velme.toml` grants `fetch` or `write`, or `read` with an absolute entry, fails with `VL0802` before any goal runs until approved, and fails again after any change to `[effects]`, `[effects.limits]`, `[effects.options]` or the effective `[effects.fetch_auth]` bindings; a project granting only `clock`, `random` and project `read` runs without approval (R-SEC-15). A granted write cannot forge approval for a later bound fetch. On Unix an approval store with group or other read access is refused with `VL0901`. On macOS a grant in a store or parent directory ACL is also refused. A saved approval store inside the project, or unverifiable on a platform for a project with bindings, is refused with `VL0901` naming the file (D-271). |
 | AC-SEC-15 | A `velme build` and `velme test` of goals that declare `read` and `fetch` perform no effect and need no grant, and no provider request contains a value from a real effect (R-SEC-08). |
 | AC-SEC-16 | A response whose body passes `fetch_max_bytes` after decompression, with 65 headers, or with more than 16 KiB of headers is `VL0608`; a `set-cookie` header never appears in an `HttpResponse`; a body holding ESC renders escaped in human output (R-SEC-18). |
