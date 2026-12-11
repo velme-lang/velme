@@ -1098,7 +1098,8 @@ diagnostics in source order and their R-CLI-16 exit precedence. A precondition f
   index. Verification calls no provider, performs no live effect and persists no candidate.
 - The first rejection in suite order classifies the candidate. `VL0501`, `VL0502` and `VL0504` are contract
   catches. After successful output-domain validation, evaluate the root checks once within the case budget,
-  even if the answer mismatches the example. A deterministic runtime stop in that case, including `VL0601`,
+  even if the answer mismatches the example. The JSON output-size cap (`VL0606`) is part of output-domain
+  validation and is enforced before the root checks. A deterministic runtime stop in that case, including `VL0601`,
   `VL0505`, `VL0608` or `VL0611`, takes precedence over a contract catch. If both the check and the example
   comparison finish and fail, report `VL0501 CheckFailed` ahead of `VL0502 ExampleFailed` (D-258).
   Both verdicts record the diagnostic code and the rejected case's kind (example or generated) and zero-based

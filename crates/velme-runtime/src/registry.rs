@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use velme_diagnostics::Diagnostic;
-use velme_sema::hir::{GoalId, Program};
+use velme_sema::hir::{Goal, GoalId, Program};
 
 use crate::lock::Lock;
 use crate::locked::{LockedGoal, load};
@@ -29,10 +29,8 @@ impl Registry {
     ) -> Result<Registry, Vec<Diagnostic>> {
         let mut goals = BTreeMap::new();
         let mut failures = Vec::new();
-        let mut seen = vec![goal];
-        let mut pending = vec![goal];
-        while let Some(id) = pending.pop() {
-            let Some(target) = program.goals.get(id.0) else {
+        for (id, target) in reachable_goals(program, goal) {
+            let Some(target) = target else {
                 failures.push(Diagnostic::internal_error());
                 continue;
             };
@@ -41,13 +39,6 @@ impl Registry {
                     goals.insert(id, locked);
                 }
                 Err(error) => failures.push(error.diagnostic(&target.name, target.span)),
-            }
-            // Pushed in reverse, so the first call of the block is walked next.
-            for binding in target.bindings.iter().rev() {
-                if !seen.contains(&binding.callee) {
-                    seen.push(binding.callee);
-                    pending.push(binding.callee);
-                }
             }
         }
         if failures.is_empty() {
@@ -66,4 +57,24 @@ impl Registry {
     pub fn get(&self, goal: GoalId) -> Option<&LockedGoal> {
         self.goals.get(&goal)
     }
+}
+
+/// Walks the root and each reachable goal once, in the order locked loading reports failures.
+pub(crate) fn reachable_goals(program: &Program, root: GoalId) -> impl Iterator<Item = (GoalId, Option<&Goal>)> {
+    let mut seen = vec![root];
+    let mut pending = vec![root];
+    std::iter::from_fn(move || {
+        let id = pending.pop()?;
+        let target = program.goals.get(id.0);
+        if let Some(target) = target {
+            // Pushed in reverse, so the first call of the block is walked next.
+            for binding in target.bindings.iter().rev() {
+                if !seen.contains(&binding.callee) {
+                    seen.push(binding.callee);
+                    pending.push(binding.callee);
+                }
+            }
+        }
+        Some((id, target))
+    })
 }

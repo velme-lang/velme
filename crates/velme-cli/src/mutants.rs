@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use velme_diagnostics::{Code, Diagnostic};
-use velme_runtime::{BranchKind, MutationCase, MutationReport, MutationVerdict, Store, test_mutants_with_details};
+use velme_runtime::{MutationCase, MutationReport, MutationVerdict, Store, test_mutants_with_details};
 use velme_sema::hir::{GoalId, Program};
 
 use crate::{Cli, GoalResult, Outcome, Project, counted, read_lock, record_timing, run_options, timed};
@@ -176,13 +176,9 @@ fn append_report(out: &mut String, goal: &str, report: &MutationReport) {
         coverage.covered, coverage.total
     );
     for site in &coverage.sites {
-        let outcomes = match site.kind {
-            BranchKind::If => ["then", "else"],
-            BranchKind::And | BranchKind::Or => ["rhs", "skipped"],
-            BranchKind::UnwrapOr => ["present", "default"],
-            BranchKind::Filter | BranchKind::Find | BranchKind::All | BranchKind::Any => ["true", "false"],
-        };
-        let missing: Vec<_> = outcomes
+        let missing: Vec<_> = site
+            .kind
+            .outcome_names()
             .into_iter()
             .filter(|outcome| !site.covered.contains(outcome))
             .collect();
@@ -205,6 +201,7 @@ fn append_rejections(out: &mut String, label: &str, rejections: &[Rejection<'_>]
 mod tests {
     use serde_json::{Value, json};
     use velme_ir::Fingerprint;
+    use velme_runtime::BranchKind;
     use velme_runtime::{BranchCoverage, BranchSite, MutationCounts, MutationResult};
     use velme_test_support::{install, program, read, repo};
 

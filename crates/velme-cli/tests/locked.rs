@@ -280,7 +280,7 @@ fn mutants_dependency_lock_failure_belongs_to_selected_root_goal() {
 }
 
 #[test]
-fn ac_cli_47_mutants_keep_completed_lock_failures_after_source_preflight_fails() {
+fn ac_cli_47_mutants_attribute_a_stale_dependency_to_each_selected_root() {
     let dir = copy("add", "mutants_preflight_mixed_failures");
     let file = "mutation.velme";
     let sum = ["sum(range(10000))"; 6].join(" + ");
@@ -306,10 +306,15 @@ goal Heavy(ns: List<Number>) -> Number:
         - current == 1 and {sum} > 0
     examples:
         - Heavy([]) == 1
+
+goal Shared() -> Number:
+    call:
+        heavy = Heavy([])
+    plan: "Return heavy."
 "#
     );
     let program = program(&source);
-    for goal in ["Stale", "Current", "Unrelated", "Heavy"] {
+    for goal in ["Stale", "Current", "Unrelated", "Heavy", "Shared"] {
         let mut ir =
             serde_json::to_value(wired_goal(&program, goal_id(&program, goal)).expect("IR shell")).expect("JSON");
         ir["body"] = json!({"kind":"literal","type":{"t":"Number"},"value":1});
@@ -317,6 +322,18 @@ goal Heavy(ns: List<Number>) -> Number:
     }
     let source = source.replace("Return the old value.", "Return a new value.");
     fs::write(dir.join(file), &source).expect("stale source");
+
+    let ordinary = velme(&dir, &["test", file, "--json", "--goal", "Heavy"]);
+    let ordinary_json = json_of(&ordinary);
+    let ordinary_results = ordinary_json["results"].as_array().expect("ordinary results");
+    assert_eq!(ordinary.code, 4, "{ordinary_json}");
+    assert_eq!(ordinary_results.len(), 1);
+    assert_eq!(ordinary_results[0]["goal"], "Heavy");
+    let stale = &ordinary_results[0]["diagnostics"][0];
+    assert_eq!(stale["code"], Code::LockStale.as_str());
+    let start = stale["span"]["start"].as_u64().expect("span start") as usize;
+    let end = stale["span"]["end"].as_u64().expect("span end") as usize;
+    assert!(source[start..end].starts_with("goal Stale()"));
 
     let args = ["test", file, "--mutants", "--json"];
     let all = velme(&dir, &args);
@@ -327,25 +344,39 @@ goal Heavy(ns: List<Number>) -> Number:
     .expect("unrelated stale source");
     let selected = velme(&dir, &[args.as_slice(), &["--goal", "Heavy"]].concat());
 
-    for run in [all, selected] {
-        let envelope = json_of(&run);
-        assert_eq!(run.code, 4, "{envelope}");
+    let assert_failure = |run: &Run, exit, expected: &[(&str, &[Code])]| {
+        let envelope = json_of(run);
+        assert_eq!(run.code, exit, "{envelope}");
         assert_eq!(envelope["diagnostics"], json!([]));
         let results = envelope["results"].as_array().expect("results");
-        assert_eq!(results.len(), 2);
-        for (result, (goal, code)) in results
-            .iter()
-            .zip([("Stale", Code::LockStale), ("Heavy", Code::BudgetExceeded)])
-        {
-            assert_eq!(result["goal"], goal);
+        assert_eq!(results.len(), expected.len(), "{envelope}");
+        for (result, &(goal, codes)) in results.iter().zip(expected) {
+            assert_eq!(result["goal"], goal, "{envelope}");
             assert_eq!(result["status"], "failed");
             let diagnostics = result["diagnostics"].as_array().expect("goal diagnostics");
-            assert_eq!(diagnostics.len(), 1);
-            assert_eq!(diagnostics[0]["code"], code.as_str());
+            assert_eq!(diagnostics.len(), codes.len(), "{result}");
+            for (diagnostic, code) in diagnostics.iter().zip(codes) {
+                assert_eq!(diagnostic["code"], code.as_str());
+                if *code == Code::LockStale {
+                    assert_eq!(diagnostic, stale);
+                }
+            }
             assert!(result.get("mutation").is_none());
             assert!(result.get("branch_coverage").is_none());
         }
-    }
+    };
+    assert_failure(&selected, 4, &[("Heavy", &[Code::LockStale, Code::BudgetExceeded])]);
+    assert_failure(
+        &all,
+        4,
+        &[
+            ("Stale", &[Code::LockStale]),
+            ("Heavy", &[Code::LockStale, Code::BudgetExceeded]),
+            ("Shared", &[Code::LockStale]),
+        ],
+    );
+    let current = velme(&dir, &[args.as_slice(), &["--goal", "Current"]].concat());
+    assert_failure(&current, 3, &[("Heavy", &[Code::BudgetExceeded])]);
 }
 
 fn assert_report_paths(dir: &Path, result: &Value) {
