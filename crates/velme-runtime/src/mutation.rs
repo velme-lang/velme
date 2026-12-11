@@ -1,6 +1,6 @@
 //! Read-only locked mutation verification on the reference interpreter (D-257, R-SYNTH-86).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use velme_synth::{TestInputs, Verdict, VerificationEffects, goal_inputs_watched,
 use crate::build::verification_invocation;
 use crate::clock::Watchdog;
 use crate::leaf::{example_failures, test_verdict};
+use crate::registry::reachable_goals;
 use crate::sched::{EVAL_STACK, VerificationCase, VerificationMeter, run_verification_case};
 use crate::verification::{PreflightLoads, example_contradictions_by_goal};
 use crate::{Backend, Lock, Options, Registry, Store};
@@ -258,16 +259,16 @@ fn test_locked(
     within(command, first).map_err(command_failure)?;
     if !failures.is_empty() {
         if !loads.failures.is_empty() && !failures.iter().any(|(_, d)| d.code == Code::Timeout) {
-            let mut pending: Vec<_> = selected.iter().map(|&(id, _)| id).collect();
-            let mut reachable = BTreeSet::new();
-            while let Some(id) = pending.pop() {
-                if reachable.insert(id)
-                    && let Some(goal) = program.goals.get(id.0)
-                {
-                    pending.extend(goal.bindings.iter().map(|binding| binding.callee));
-                }
+            let loaded_failures: BTreeMap<_, _> = loads.failures.into_iter().collect();
+            let mut lock_failures = Vec::new();
+            for &(root, _) in &selected {
+                lock_failures.extend(
+                    reachable_goals(program, root)
+                        .filter_map(|(id, _)| loaded_failures.get(&id).map(|diagnostic| (root, diagnostic.clone()))),
+                );
             }
-            failures.extend(loads.failures.into_iter().filter(|(goal, _)| reachable.contains(goal)));
+            lock_failures.append(&mut failures);
+            failures = lock_failures;
             failures.sort_by_key(|(goal, _)| goal.0);
         }
         return Err(failures

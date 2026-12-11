@@ -54,6 +54,11 @@ pub enum BranchKind {
 }
 
 impl BranchKind {
+    /// The outcome names in branch coverage report order (R-RUN-40).
+    pub fn outcome_names(self) -> [&'static str; 2] {
+        self.outcomes().map(|(_, name)| name)
+    }
+
     fn of(node: &Node) -> Option<Self> {
         match node {
             Node::Condition { .. } => Some(Self::If),

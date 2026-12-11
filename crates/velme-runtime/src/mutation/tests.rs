@@ -1174,6 +1174,53 @@ fn replacement_run_limit_is_stopped_and_serializes_only_its_diagnostic_code() {
 }
 
 #[test]
+fn ac_synth_121_oversized_mutant_output_stops_before_root_checks() {
+    use velme_builtins::limits::MAX_OUTPUT_BYTES;
+
+    let cost = ["sum(range(10000))"; 6].join(" + ");
+    let source = format!(
+        "goal Sized() -> Text:
+    budget cpu=1ms
+    plan: \"Return empty text.\"
+    check:
+        - result == \"\" or {cost} > 0
+"
+    );
+    let bytes = usize::try_from(MAX_OUTPUT_BYTES).expect("output cap fits usize");
+    let text = |value: &str| json!({"kind":"literal","type":{"t":"Text"},"value":value});
+    let mut bindings = vec![json!(["chunk", text(&"x".repeat(bytes / 16))])];
+    for (part, doubled) in [
+        ("chunk", "twice"),
+        ("twice", "four"),
+        ("four", "eight"),
+        ("eight", "full"),
+    ] {
+        bindings.push(json!([doubled, binary("add", local(part), local(part))]));
+    }
+    let too_large = json!({"kind":"let", "bind":bindings, "body":local("full")});
+    let body = condition(boolean(true), text(""), too_large);
+    let project = Project::new(&source, &[("Sized", body)]);
+    let goal = goal_id(&project.program, "Sized");
+    let checks = GoalChecks::new(&project.program, goal, &project.source).expect("root checks");
+    let invocation = Invocation {
+        inputs: Vec::new(),
+        bindings: Vec::new(),
+        result: Input::Text("x".repeat(bytes).into()),
+        fuel: 0,
+        memory: 0,
+    };
+    let error = checks.run(&invocation).expect_err("root check would exhaust fuel");
+    assert_eq!(error.code, Code::BudgetExceeded);
+    assert_eq!(
+        verdict(&project.report("Sized"), "/body/cond", "literal.bool_flip"),
+        MutationVerdict::Stopped {
+            code: Code::SizeLimitExceeded,
+            case: MutationCase::Generated { index: 0 },
+        }
+    );
+}
+
+#[test]
 fn root_checks_can_push_the_combined_child_and_body_fuel_over_the_run_cap() {
     let project = Project::new(
         "goal Child() -> Number:
