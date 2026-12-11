@@ -1368,7 +1368,9 @@ fn tree(path: &Path) -> BTreeMap<PathBuf, (SystemTime, Option<Vec<u8>>)> {
     for entry in fs::read_dir(path).expect("directory") {
         let entry = entry.expect("directory entry");
         let path = entry.path();
-        let meta = entry.metadata().expect("metadata");
+        // fs::metadata, not DirEntry::metadata: on Windows the latter reads the parent listing's cached directory
+        // times, which lag (a `.velme\tmp` mtime changed between two snapshots in CI).
+        let meta = fs::metadata(&path).expect("metadata");
         let data = (!meta.is_dir()).then(|| fs::read(&path).expect("file"));
         result.insert(path.clone(), (meta.modified().expect("mtime"), data));
         if meta.is_dir() {
