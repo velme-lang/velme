@@ -1,5 +1,6 @@
 //! Read-only locked mutation verification on the reference interpreter (D-257, R-SYNTH-86).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use crate::build::verification_invocation;
 use crate::clock::Watchdog;
 use crate::leaf::{example_failures, test_verdict};
 use crate::sched::{EVAL_STACK, VerificationCase, VerificationMeter, run_verification_case};
+use crate::verification::{PreflightLoads, example_contradictions_by_goal};
 use crate::{Backend, Lock, Options, Registry, Store};
 
 mod coverage;
@@ -161,9 +163,9 @@ pub fn test_mutants(
     .map_err(|failures| failures.into_iter().map(|failure| failure.diagnostic).collect())
 }
 
-/// A failed analysis diagnostic and the selected goal that owns it, if any.
+/// A failed analysis diagnostic and the goal that owns it, if any.
 pub struct MutationFailure {
-    /// The root goal being tested, or none for a command-level abort.
+    /// The goal associated with the failure, or none for a command-level abort.
     pub goal: Option<GoalId>,
     /// The diagnostic emitted by the analysis.
     pub diagnostic: Diagnostic,
@@ -235,7 +237,8 @@ fn test_locked(
         return Ok(Vec::new());
     };
     let original = Arc::new(program.clone());
-    let failures = crate::verification::example_contradictions_by_goal(
+    let mut loads = PreflightLoads::default();
+    let mut failures = example_contradictions_by_goal(
         &original,
         source,
         file,
@@ -243,8 +246,9 @@ fn test_locked(
         store,
         options,
         Some(command),
-        load_time,
+        &mut loads,
     );
+    *load_time += loads.time;
     if let Some(diagnostic) = failures
         .iter()
         .find_map(|(_, d)| (d.code == Code::InternalError).then_some(d))
@@ -253,6 +257,19 @@ fn test_locked(
     }
     within(command, first).map_err(command_failure)?;
     if !failures.is_empty() {
+        if !loads.failures.is_empty() && !failures.iter().any(|(_, d)| d.code == Code::Timeout) {
+            let mut pending: Vec<_> = selected.iter().map(|&(id, _)| id).collect();
+            let mut reachable = BTreeSet::new();
+            while let Some(id) = pending.pop() {
+                if reachable.insert(id)
+                    && let Some(goal) = program.goals.get(id.0)
+                {
+                    pending.extend(goal.bindings.iter().map(|binding| binding.callee));
+                }
+            }
+            failures.extend(loads.failures.into_iter().filter(|(goal, _)| reachable.contains(goal)));
+            failures.sort_by_key(|(goal, _)| goal.0);
+        }
         return Err(failures
             .into_iter()
             .map(|(goal, diagnostic)| MutationFailure::for_goal(goal, diagnostic))

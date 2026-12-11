@@ -115,8 +115,7 @@ pub fn enumerate_watched(
         ..*request
     };
     let canonical = canonical(locked)?;
-    let baseline = validate(&canonical, &request);
-    poll()?;
+    let baseline = validate_watched(&canonical, &request, poll)?;
     let baseline = baseline.map_err(|diags| diags.into_iter().next().unwrap_or_else(Diagnostic::internal_error))?;
     if request
         .program
@@ -144,6 +143,21 @@ pub fn enumerate_watched(
         Ok(())
     })?;
     Ok(enumeration.result)
+}
+
+fn validate_watched(
+    text: &str,
+    request: &Request<'_>,
+    poll: &dyn Fn() -> Result<(), Diagnostic>,
+) -> Result<Result<ValidIr, Vec<Diagnostic>>, Diagnostic> {
+    let validated = validate(text, request);
+    if let Err(diags) = &validated
+        && let Some(internal) = diags.iter().find(|diag| diag.code == Code::InternalError)
+    {
+        return Err(internal.clone());
+    }
+    poll()?;
+    Ok(validated)
 }
 
 impl Operator {
@@ -278,16 +292,9 @@ impl Enumeration<'_> {
             return Ok(Outcome::Duplicate);
         }
         (self.poll)()?;
-        let validated = validate(&candidate, &self.request);
-        (self.poll)()?;
-        let outcome = match validated {
+        let outcome = match validate_watched(&candidate, &self.request, self.poll)? {
             Ok(valid) => Outcome::Candidate(Box::new(valid)),
-            Err(diags) => {
-                if let Some(internal) = diags.into_iter().find(|diag| diag.code == Code::InternalError) {
-                    return Err(internal);
-                }
-                Outcome::Invalid
-            }
+            Err(_) => Outcome::Invalid,
         };
         self.seen.insert(candidate);
         Ok(outcome)
@@ -484,11 +491,60 @@ mod tests {
     fn ac_ir_42_validator_internal_error_aborts_candidate_screening() {
         let program = boolean_program();
         let mut enumeration = boolean_enumeration(&program);
-        // An unknown goal makes the validator fail during screening of a distinct edit.
+        let polls = std::cell::Cell::new(0);
+        let poll = || {
+            polls.set(polls.get() + 1);
+            if polls.get() >= 2 {
+                Err(Diagnostic::new(Code::Timeout, Default::default(), "watchdog expired"))
+            } else {
+                Ok(())
+            }
+        };
+        enumeration.poll = &poll;
+        // The validator returns an internal error before the next poll would time out.
         enumeration.request.goal = GoalId(1);
         let error = enumeration
             .screen("/body", literal(Type::Boolean {}, json!(true)))
             .expect_err("validator internal error while screening the candidate");
         assert_eq!(error.code, Code::InternalError);
+        assert_eq!(polls.get(), 1);
+
+        let locked = serde_json::from_value(enumeration.document.clone()).expect("locked goal");
+        polls.set(0);
+        let error =
+            enumerate_watched(&locked, &enumeration.request, &poll).expect_err("validator internal error on baseline");
+        assert_eq!(error.code, Code::InternalError);
+        assert_eq!(polls.get(), 1);
+    }
+
+    #[test]
+    fn ac_ir_42_watchdog_supersedes_ordinary_validation_failures() {
+        let program = boolean_program();
+        let mut enumeration = boolean_enumeration(&program);
+        let mut locked: Goal = serde_json::from_value(enumeration.document.clone()).expect("locked goal");
+        locked.body = literal(Type::Number {}, json!(0));
+        let error = enumerate(&locked, &enumeration.request).expect_err("invalid baseline");
+        assert_eq!(error.code, Code::IRInvalid);
+
+        let polls = std::cell::Cell::new(0);
+        let poll = || {
+            polls.set(polls.get() + 1);
+            if polls.get() >= 2 {
+                Err(Diagnostic::new(Code::Timeout, Default::default(), "watchdog expired"))
+            } else {
+                Ok(())
+            }
+        };
+        let error = enumerate_watched(&locked, &enumeration.request, &poll).expect_err("expired after baseline");
+        assert_eq!(error.code, Code::Timeout);
+        assert_eq!(polls.get(), 2);
+
+        polls.set(0);
+        enumeration.poll = &poll;
+        let error = enumeration
+            .screen("/body", locked.body)
+            .expect_err("expired after rejected candidate");
+        assert_eq!(error.code, Code::Timeout);
+        assert_eq!(polls.get(), 2);
     }
 }

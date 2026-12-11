@@ -246,7 +246,7 @@ pub(crate) fn options(program: &Arc<Program>, original: &Options, source: &Verif
 }
 
 /// Checks source examples for contradictions (R-CHK-17), using any current locked children. An unavailable lock
-/// or callee leaves its bindings unbound. Callers report lock problems after the source checks pass.
+/// or callee leaves its bindings unbound. This wrapper reports source diagnostics only.
 pub(crate) fn example_contradictions(
     program: &Arc<Program>,
     source: &str,
@@ -280,7 +280,7 @@ pub(crate) fn example_contradictions_by_goal(
     store: &Store,
     run: &Options,
     command: Option<&Arc<Watchdog>>,
-    load_time: &mut std::time::Duration,
+    loads: &mut PreflightLoads,
 ) -> Vec<(GoalId, Diagnostic)> {
     let mut registry = None;
     let mut diagnostics = Vec::new();
@@ -328,17 +328,21 @@ pub(crate) fn example_contradictions_by_goal(
                     .goals
                     .iter()
                     .enumerate()
-                    .filter_map(|(index, _)| {
+                    .filter_map(|(index, goal)| {
                         let id = GoalId(index);
                         match load(program, id, file, lock?, store) {
                             Ok(locked) => Some(Ok((id, locked))),
                             Err(EntryError::Internal) if command.is_some() => Some(Err(Diagnostic::internal_error())),
+                            Err(error) if command.is_some() => {
+                                loads.failures.push((id, error.diagnostic(&goal.name, goal.span)));
+                                None
+                            }
                             Err(_) => None,
                         }
                     })
                     .collect::<Result<_, _>>()
                     .map(Registry::of);
-                *load_time += start.elapsed();
+                loads.time += start.elapsed();
                 loaded
             });
             let registry = match registry {
@@ -397,6 +401,12 @@ pub(crate) fn example_contradictions_by_goal(
         }
     }
     diagnostics
+}
+
+#[derive(Default)]
+pub(crate) struct PreflightLoads {
+    pub(crate) time: std::time::Duration,
+    pub(crate) failures: Vec<(GoalId, Diagnostic)>,
 }
 
 #[cfg(test)]
