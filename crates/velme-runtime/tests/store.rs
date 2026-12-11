@@ -367,7 +367,7 @@ fn links_in_the_store_are_refused() {
     );
     // A FIFO is refused without blocking the read.
     fs::remove_file(&path).expect("unlinked");
-    let made = std::process::Command::new("mkfifo")
+    let made = velme_test_support::scrub::test_command("mkfifo")
         .arg(&path)
         .status()
         .expect("mkfifo runs");

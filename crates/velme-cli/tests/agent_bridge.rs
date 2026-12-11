@@ -7,9 +7,10 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 use serde_json::json;
+use velme_test_support::scrub::test_command;
 use velme_test_support::{repo, velme_command};
 
 const SOURCE: &str = "language: velme/0.3
@@ -35,34 +36,20 @@ impl Drop for Bridge {
     }
 }
 
-fn scrub_secrets(command: &mut Command) {
-    let is_secret = |key: &std::ffi::OsStr| key.to_string_lossy().to_ascii_uppercase().starts_with("VELME_SECRET_");
-    let explicit: Vec<_> = command
-        .get_envs()
-        .filter(|(key, _)| is_secret(key))
-        .map(|(key, _)| key.to_owned())
-        .collect();
-    for key in explicit
-        .into_iter()
-        .chain(std::env::vars_os().map(|(key, _)| key).filter(|key| is_secret(key)))
-    {
-        command.env_remove(key);
-    }
-}
-
 fn python() -> &'static str {
     ["python3", "python"]
         .into_iter()
         .find(|p| {
-            let mut command = Command::new(p);
-            scrub_secrets(&mut command);
-            command.arg("--version").output().is_ok_and(|o| o.status.success())
+            test_command(p)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
         })
         .expect("python3 on the PATH (tools/agent-bridge is a Python script)")
 }
 
 fn start(dir: &Path, token: Option<&str>) -> Bridge {
-    let mut command = Command::new(python());
+    let mut command = test_command(python());
     command
         .arg(repo("tools/agent-bridge/bridge.py"))
         .arg("--answers")
@@ -76,7 +63,6 @@ fn start(dir: &Path, token: Option<&str>) -> Bridge {
     if let Some(token) = token {
         command.args(["--token", token]);
     }
-    scrub_secrets(&mut command);
     let mut child = command.spawn().expect("the bridge starts");
     let mut line = String::new();
     BufReader::new(child.stdout.as_mut().expect("stdout"))
@@ -255,7 +241,7 @@ if pathlib.Path(sys.argv[0]).name == 'bridge.py':
 "#,
         )
         .expect("write child environment probe");
-        let status = Command::new(std::env::current_exe().expect("test executable"))
+        let status = test_command(std::env::current_exe().expect("test executable"))
             .args(["--exact", "ac_sec_18_start_scrubs_the_actual_bridge_child_environment"])
             .env(MARKER, "keep")
             .env(SECRET, VALUE)

@@ -11,6 +11,12 @@ use cap_std::{
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_runtime::HostFiles;
 
+pub fn write_diagnostic(path: String, error: &std::io::Error) -> Diagnostic {
+    Diagnostic::new(Code::FileError, Span::default(), format!("I couldn't write `{path}`."))
+        .with_note(error.to_string())
+        .with_file(path)
+}
+
 /// `VL0902` if `record` resolves to the project's `velme.toml` or `velme.lock`, the source file, or anything under
 /// `.velme`, before the run starts (D-205 (15)). Names are compared case-insensitively, as on every platform the
 /// write sandbox does (`tooling/41` R-SEC-14), and links are followed.
@@ -182,6 +188,31 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         assert_eq!(std::fs::read_to_string(record).expect("record alias"), "keep");
         assert_eq!(std::fs::read_dir(&dir).expect("directory").count(), 3);
+        #[cfg(unix)]
+        {
+            // p6s_gate_c2: the path and open handle see different directories at commit.
+            let parent = dir.join("records");
+            let relocated = dir.join("relocated");
+            std::fs::create_dir(&parent).expect("records directory");
+            let record = parent.join("run.json");
+            let alias = relocated.join("run.json");
+            let error = write(&record, &protected, |out| {
+                out.write_all(b"record")?;
+                std::fs::rename(&parent, &relocated)?;
+                std::fs::create_dir(&parent)?;
+                std::os::unix::fs::symlink(&store, &alias)
+            })
+            .expect_err("protected at commit after relocation");
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!(
+                write_diagnostic(record.display().to_string(), &error).code.as_str(),
+                "VL0901"
+            );
+            assert_eq!(std::fs::read_link(&alias).expect("untouched symlink"), store);
+            assert_eq!(std::fs::read_to_string(&store).expect("store"), "keep");
+            assert_eq!(std::fs::read_dir(relocated).expect("relocated directory").count(), 1);
+            assert_eq!(std::fs::read_dir(parent).expect("replacement directory").count(), 0);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

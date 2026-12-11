@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use xtask::workspace_root;
+use xtask::{verify::test_command, workspace_root};
 
 /// The guard on every real-release job: a push of a `v*` tag; a manual run is always a dry run (D-149).
 const REAL_RELEASE: &str = "if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}";
@@ -353,7 +353,7 @@ fn ac_rel_06_spec_mirror_matches_docs_spec_language() {
 #[test]
 fn ac_rel_06_spec_0_2_stays_frozen_as_released() {
     let tag = "v0.2.0-alpha.1";
-    let rev_check = std::process::Command::new("git")
+    let rev_check = test_command("git")
         .args(["rev-parse", "--verify", tag])
         .current_dir(workspace_root().expect("root"))
         .output()
@@ -364,7 +364,7 @@ fn ac_rel_06_spec_0_2_stays_frozen_as_released() {
         String::from_utf8_lossy(&rev_check.stderr)
     );
 
-    let output = std::process::Command::new("git")
+    let output = test_command("git")
         .args(["diff", "--exit-code", tag, "--", "language/spec/0.2"])
         .current_dir(workspace_root().expect("root"))
         .output()
@@ -380,7 +380,7 @@ fn ac_rel_06_spec_0_2_stays_frozen_as_released() {
 #[test]
 fn ac_rel_06_spec_0_3_stays_frozen_as_released() {
     let tag = "v0.3.1-alpha.1";
-    let rev_check = std::process::Command::new("git")
+    let rev_check = test_command("git")
         .args(["rev-parse", "--verify", tag])
         .current_dir(workspace_root().expect("root"))
         .output()
@@ -391,7 +391,7 @@ fn ac_rel_06_spec_0_3_stays_frozen_as_released() {
         String::from_utf8_lossy(&rev_check.stderr)
     );
 
-    let output = std::process::Command::new("git")
+    let output = test_command("git")
         .args(["diff", "--exit-code", tag, "--", "language/spec/0.3"])
         .current_dir(workspace_root().expect("root"))
         .output()

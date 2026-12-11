@@ -9,7 +9,7 @@ use std::process::Command;
 use velme_test_support::repo;
 
 fn cargo() -> Command {
-    Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    velme_test_support::scrub::test_command(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
 fn probe(manifest: &str, source: &str) -> tempfile::TempDir {

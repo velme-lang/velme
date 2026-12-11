@@ -44,7 +44,7 @@ pub fn velme_command(exe: &str, tmp: &str) -> std::process::Command {
     let binary = std::env::current_exe().expect("the test binary's path");
     let name = binary.file_stem().expect("a file name");
     let cache = Path::new(tmp).join("velme-cache").join(name);
-    let mut command = std::process::Command::new(exe);
+    let mut command = scrub::test_command(exe);
     command.env("XDG_CACHE_HOME", &cache).env("LOCALAPPDATA", &cache);
     command
 }

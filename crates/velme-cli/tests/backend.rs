@@ -8,9 +8,10 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use velme_test_support::repo;
+use velme_test_support::scrub::test_command;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Out {
@@ -33,7 +34,7 @@ fn scratch(name: &str) -> PathBuf {
 /// Runs `velme` from the repository root with `stdin`, its user-level caches under `cache`, never the user's own
 /// (R-SBX-20).
 fn velme(cache: &Path, args: &[&str], stdin: &[u8]) -> Out {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_velme"))
+    let mut child = test_command(env!("CARGO_BIN_EXE_velme"))
         .args(args)
         .current_dir(repo(""))
         .env_remove("NO_COLOR")
