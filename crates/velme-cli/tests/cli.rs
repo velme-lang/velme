@@ -4041,6 +4041,221 @@ fn ac_run_60_build_and_locked_test_of_fetch_goal_do_not_preflight_secrets() {
     }
 }
 
+fn p6s_gate_a1_http_types() -> Value {
+    let text = serde_json::json!({"t":"Text"});
+    serde_json::json!({
+        "HttpHeader":{"fields":[["name",text],["value",text]]},
+        "HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",{"t":"List","of":{"t":"Record","name":"HttpHeader"}}],["body",text]]}
+    })
+}
+
+#[test]
+fn p6s_gate_a1_secondary_read_note_in_human_and_json() {
+    use serde_json::json;
+    use velme_test_support::ir_json::{input, literal, number};
+
+    const KEY: &str = "secondary-read-fixture";
+    let dir = copy("add", "p6s_gate_a1_secondary_read_note");
+    let source = "language: velme/0.3
+
+goal Read(path: Text) -> Text?:
+    effects read
+    plan: \"Read the path.\"
+
+goal Fetch(url: Text) -> Text?:
+    effects fetch
+    plan: \"Fetch the URL.\"
+
+goal Pass(n: Number, padding: List<Number>) -> Number:
+    plan: \"Return n.\"
+
+goal Items() -> List<Number>:
+    plan: \"Return 64 ones.\"
+
+goal Main(n: Number, path: Text, url: Text) -> Number:
+    effects read, fetch
+    budget memory=1kb
+    call:
+        when n > 0:
+            read = Read(path)
+            prior = Items()
+            later = for item in prior: Pass(item, [1, 1, 1, 1])
+        when n < 0:
+            fetched = Fetch(url)
+    plan: \"Return seven.\"
+";
+    fs::write(
+        dir.join("velme.toml"),
+        "[effects]\nread = [\"data\"]\nfetch = [\"rates.example\"]\n[effects.fetch_auth]\n\"rates.example\" = { secret = \"rates\", as = \"bearer\" }\n",
+    )
+    .expect("effect grants");
+    fs::write(dir.join("gates.velme"), source).expect("source");
+    let program = program(source);
+    let text = json!({"t":"Text"});
+    let optional = json!({"t":"Optional", "of":text});
+    let http_types = p6s_gate_a1_http_types();
+    let goals = [
+        (
+            "Read",
+            json!({}),
+            json!([["path", text]]),
+            optional.clone(),
+            json!({"kind":"effect","op":"read_text","args":[input("path")]}),
+        ),
+        (
+            "Fetch",
+            http_types.clone(),
+            json!([["url", text]]),
+            optional,
+            json!({"kind":"effect","op":"fetch_text","args":[input("url")]}),
+        ),
+        (
+            "Pass",
+            json!({}),
+            json!([["n", number()], ["padding", {"t":"List","of":number()}]]),
+            number(),
+            input("n"),
+        ),
+        (
+            "Items",
+            json!({}),
+            json!([]),
+            json!({"t":"List","of":number()}),
+            json!({"kind":"list","of":number(),"items":vec![literal(1); 64]}),
+        ),
+        (
+            "Main",
+            http_types,
+            json!([["n", number()], ["path", text], ["url", text]]),
+            number(),
+            literal(7),
+        ),
+    ];
+    for (goal, types, inputs, output, body) in goals {
+        let id = velme_test_support::goal_id(&program, goal);
+        let effects = &program.goals[id.0].effects;
+        let calls = velme_check::calls(&program, id).expect("calls");
+        let ir = json!({"ir_version":velme_ir::IR_VERSION,"builtins_version":velme_builtins::BUILTINS_VERSION,
+            "goal":goal,"effects":effects,"types":types,"domains":{},"inputs":inputs,"output":output,"calls":calls,"body":body});
+        install(&dir, "gates.velme", &program, &ir.to_string());
+    }
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    fs::create_dir_all(dir.join("data").join(KEY)).expect("the read target is a directory");
+    let path = format!("path=\"data/{KEY}\"");
+    let args = [
+        "run",
+        "gates.velme",
+        "--goal",
+        "Main",
+        "--arg",
+        "n=1",
+        "--arg",
+        &path,
+        "--arg",
+        "url=\"unused\"",
+    ];
+    let env = [("VELME_SECRET_RATES", KEY)];
+    let human = velme_env(&dir, &args, &env, b"");
+    assert_eq!(human.code, 3, "{}{}", human.stdout, human.stderr);
+    let note = "`Main` also failed because `Read` failed";
+    assert!(human.stderr.contains("VL0604"), "{}", human.stderr);
+    assert!(
+        human
+            .stderr
+            .lines()
+            .any(|line| line.contains(note) && line.contains("data/«rates»") && line.contains("[VL0608]")),
+        "{}",
+        human.stderr
+    );
+    assert!(!format!("{}{}", human.stdout, human.stderr).contains(KEY));
+
+    let machine = velme_env(&dir, &[args.as_slice(), &["--json"]].concat(), &env, b"");
+    assert_eq!(machine.code, 3, "{}{}", machine.stdout, machine.stderr);
+    let doc: Value = serde_json::from_str(&machine.stdout).expect("JSON run");
+    let diagnostic = &doc["results"][0]["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "VL0604");
+    assert!(
+        diagnostic["notes"].as_array().expect("notes").iter().any(|line| {
+            let text = line.as_str().expect("note");
+            text.contains(note) && text.contains("data/«rates»") && text.contains("[VL0608]")
+        }),
+        "{diagnostic}"
+    );
+    assert!(!format!("{}{}", machine.stdout, machine.stderr).contains(KEY));
+}
+
+#[cfg(feature = "test-provider")]
+#[test]
+fn p6s_gate_a1_run_build_masks_buffered_human_progress_and_json_notices() {
+    use serde_json::json;
+    use velme_test_support::ir_json::{literal, number};
+
+    const KEY: &str = "BufferedBuildCredential";
+    let dir = copy("add", "p6s_gate_a1_run_build");
+    fs::write(
+        dir.join("velme.toml"),
+        "[effects]\nfetch = [\"rates.example\"]\n[effects.fetch_auth]\n\"rates.example\" = { secret = \"rates\", as = \"bearer\" }\n",
+    )
+    .expect("effect grants");
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    let source = "language: velme/0.3\n\ngoal Main() -> Number:\n    effects fetch\n    plan: \"Return seven.\"\n";
+    let with_marker = |value| {
+        format!(
+            "{source}\ngoal {KEY}() -> Number:\n    plan: \"Return {value}.\"\n    examples:\n        - {KEY}() == {value}\n"
+        )
+    };
+    let baseline = with_marker(0);
+    fs::write(dir.join("gates.velme"), &baseline).expect("initial source");
+    let program = program(&baseline);
+    let main = json!({"ir_version":velme_ir::IR_VERSION,"builtins_version":velme_builtins::BUILTINS_VERSION,
+        "goal":"Main","effects":["fetch"],"types":p6s_gate_a1_http_types(),"domains":{},"inputs":[],"output":number(),"body":literal(7)});
+    let ir = json!({"ir_version":velme_ir::IR_VERSION,"builtins_version":velme_builtins::BUILTINS_VERSION,
+        "goal":KEY,"effects":[],"types":{},"domains":{},"inputs":[],"output":number(),"body":literal(0)});
+    install(&dir, "gates.velme", &program, &main.to_string());
+    install(&dir, "gates.velme", &program, &ir.to_string());
+    let script = dir.join("build-script.json");
+    let env = [
+        ("VELME_SECRET_RATES", KEY),
+        ("VELME_SYNTH_SCRIPT", script.to_str().expect("script path")),
+    ];
+    let args = [
+        "run",
+        "gates.velme",
+        "--goal",
+        "Main",
+        "--build",
+        "--provider",
+        "scripted",
+    ];
+    for (value, format) in [(1, &[][..]), (2, &["--json"][..])] {
+        fs::write(dir.join("gates.velme"), with_marker(value)).expect("changed goal plan");
+        fs::write(&script, json!([{"body":format!("return {value}")}]).to_string()).expect("script");
+        let run = velme_env(&dir, &[args.as_slice(), format].concat(), &env, b"");
+        assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+        assert!(!run.stdout.contains(KEY), "{}", run.stdout);
+        if format.is_empty() {
+            assert!(run.stderr.contains(&format!("Rebuilt `{KEY}`")), "{}", run.stderr);
+            assert!(
+                run.stdout.contains("«rates»  ✓ built") && run.stdout.contains("Result:\n7"),
+                "{}",
+                run.stdout
+            );
+        } else {
+            let doc: Value = serde_json::from_str(&run.stdout).expect("JSON run");
+            assert_eq!(doc["results"][0]["result"], 7);
+            assert_eq!(doc["summary"]["calls"], 1);
+            assert!(
+                doc["notices"]
+                    .as_array()
+                    .expect("notices")
+                    .iter()
+                    .any(|line| { line.as_str().expect("notice").starts_with("Rebuilt `«rates»`") }),
+                "{doc}"
+            );
+        }
+    }
+}
+
 #[cfg(unix)]
 fn s2c_review_fetch_project(test: &str, fail_check: bool) -> (PathBuf, std::net::TcpListener) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");

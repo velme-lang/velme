@@ -2,8 +2,10 @@
 //! and never by completion time. Everything in it but the `*_us` timing fields is the same for every `--jobs` and every
 //! run (R-RUN-12); comparisons ignore those.
 
+use std::borrow::Cow;
 use std::cell::Cell;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
+use std::io;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -11,11 +13,77 @@ use serde::ser::{Error as _, SerializeMap, SerializeSeq as _, Serializer};
 use serde_json::Value as Json;
 use velme_builtins::Value;
 use velme_builtins::effect::InvocationStep;
-use velme_builtins::limits::MAX_TRACE_VALUE_BYTES;
-use velme_ir::{display_value, encode_value};
+use velme_builtins::limits::{MAX_OUTPUT_BYTES, MAX_TRACE_VALUE_BYTES};
+use velme_ir::display_value;
 
 use crate::events::{EffectEvent, EventArgs, EventFailure, EventResult};
 use crate::sched::{CallRun, CallStatus, CheckRun, GateRun, GoalRun};
+
+#[cfg(feature = "fetch")]
+type Credentials = crate::FetchCredentials;
+#[cfg(not(feature = "fetch"))]
+type Credentials = ();
+
+#[derive(Debug, Clone, Copy, Default)]
+struct DisplayFields<'a>(Option<&'a Credentials>);
+
+impl DisplayFields<'_> {
+    fn text(self, text: &str) -> Cow<'_, str> {
+        #[cfg(feature = "fetch")]
+        if let Some(snapshot) = self.0 {
+            return snapshot.redact(text);
+        }
+        Cow::Borrowed(text)
+    }
+
+    fn human_value(self, value: &Value) -> String {
+        #[cfg(feature = "fetch")]
+        if let Some(snapshot) = self.0 {
+            return snapshot.display_value(value);
+        }
+        display_value(value)
+    }
+
+    fn failure(self, failed: &crate::sched::Failed) -> Cow<'_, crate::sched::Failed> {
+        #[cfg(feature = "fetch")]
+        if let Some(snapshot) = self.0 {
+            let mut failed = failed.clone();
+            failed.redact(snapshot);
+            return Cow::Owned(failed);
+        }
+        Cow::Borrowed(failed)
+    }
+
+    fn number<T: Copy + fmt::Display>(self, number: Option<T>) -> Option<T> {
+        #[cfg(feature = "fetch")]
+        if let Some(snapshot) = self.0 {
+            return number.filter(|n| !snapshot.contains_in(&n.to_string()));
+        }
+        number
+    }
+}
+
+struct DisplayText<'a>(&'a str, DisplayFields<'a>);
+
+impl fmt::Display for DisplayText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[cfg(feature = "fetch")]
+        if let Some(snapshot) = self.1.0 {
+            return snapshot.write_redacted(self.0, f);
+        }
+        f.write_str(self.0)
+    }
+}
+
+impl Serialize for DisplayText<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.1.0.is_some() {
+            serializer.collect_str(self)
+        } else {
+            serializer.serialize_str(self.0)
+        }
+    }
+}
 
 /// The version of the trace JSON, which changes only by adding fields (R-RUN-19).
 pub const TRACE_VERSION: u32 = 1;
@@ -26,29 +94,59 @@ pub const TRACE_VERSION: u32 = 1;
 #[derive(Debug, Clone, Copy)]
 pub struct OrderedValue<'a>(pub &'a Value);
 
+#[cfg(feature = "fetch")]
+impl<'a> OrderedValue<'a> {
+    /// Serialize a display value with credentials masked, without copying the value tree (R-CLI-17).
+    pub fn redacting(self, credentials: Option<&'a crate::FetchCredentials>) -> DisplayValue<'a> {
+        DisplayValue(self.0, DisplayFields(credentials))
+    }
+}
+
 impl Serialize for OrderedValue<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        DisplayValue(self.0, DisplayFields::default()).serialize(serializer)
+    }
+}
+
+/// A borrowed JSON value for display, with optional credential redaction (R-CLI-17).
+pub struct DisplayValue<'a>(&'a Value, DisplayFields<'a>);
+
+impl Serialize for DisplayValue<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.0 {
             Value::Number(n) => {
-                let number: serde_json::Number = n.to_string().parse().map_err(S::Error::custom)?;
+                let spelling = n.to_string();
+                let shown = self.1.text(&spelling);
+                if shown != spelling {
+                    return serializer.serialize_str(&shown);
+                }
+                let number: serde_json::Number = spelling.parse().map_err(S::Error::custom)?;
                 number.serialize(serializer)
             }
-            Value::Text(text) => serializer.serialize_str(text),
-            Value::Date(date) => serializer.collect_str(date),
-            Value::Boolean(b) => serializer.serialize_bool(*b),
+            Value::Text(text) => DisplayText(text, self.1).serialize(serializer),
+            Value::Date(date) => DisplayText(&date.to_string(), self.1).serialize(serializer),
+            Value::Boolean(b) => {
+                let spelling = if *b { "true" } else { "false" };
+                let shown = self.1.text(spelling);
+                if shown != spelling {
+                    serializer.serialize_str(&shown)
+                } else {
+                    serializer.serialize_bool(*b)
+                }
+            }
             Value::Nothing => serializer.serialize_none(),
             Value::Map(_) | Value::Entry(_) => Err(S::Error::custom("body-only map values have no JSON mapping")),
             Value::List(items) => {
                 let mut seq = serializer.serialize_seq(Some(items.len()))?;
                 for item in items.iter() {
-                    seq.serialize_element(&OrderedValue(item))?;
+                    seq.serialize_element(&DisplayValue(item, self.1))?;
                 }
                 seq.end()
             }
             Value::Record(record) => {
                 let mut map = serializer.serialize_map(Some(record.fields.len()))?;
                 for (name, item) in &record.fields {
-                    map.serialize_entry(name, &OrderedValue(item))?;
+                    map.serialize_entry(&DisplayText(name, self.1), &DisplayValue(item, self.1))?;
                 }
                 map.end()
             }
@@ -64,9 +162,51 @@ impl Serialize for OrderedValue<'_> {
 pub struct Trace<'a> {
     run: &'a GoalRun,
     file: &'a str,
+    fields: DisplayFields<'a>,
 }
 
-impl Trace<'_> {
+impl<'a> Trace<'a> {
+    /// Use the run's credential snapshot when rendering this trace (R-CLI-17).
+    #[cfg(feature = "fetch")]
+    pub fn redacting(mut self, credentials: Option<&'a crate::FetchCredentials>) -> Self {
+        self.fields = DisplayFields(credentials);
+        self
+    }
+
+    /// The failed run's diagnostics as shown to the user (R-RUN-09, R-CLI-17).
+    pub fn diagnostics(&self) -> Vec<velme_diagnostics::Diagnostic> {
+        match &self.run.outcome {
+            Ok(_) => Vec::new(),
+            Err(failed) => self.fields.failure(failed).diagnostics(),
+        }
+    }
+
+    /// The seed, if it can be shown (R-CLI-17, D-201).
+    pub fn seed(&self) -> Option<u64> {
+        self.fields.number(self.run.run_seed)
+    }
+
+    /// The run limit reached, with its goal name safe for display (R-CLI-17, D-187).
+    pub fn stopped_by(&self) -> Option<Cow<'a, str>> {
+        let stopped = &self.run.stopped_by.as_ref()?.0;
+        if let Some(goal) = stopped.strip_prefix("calls:")
+            && let Cow::Owned(goal) = self.fields.text(goal)
+        {
+            return Some(Cow::Owned(format!("calls:{goal}")));
+        }
+        Some(Cow::Borrowed(stopped))
+    }
+
+    /// The human trace, indented by nesting and without timings (R-RUN-19, R-RUN-20).
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        if !self.run.reproducible() {
+            out.push_str("This run isn't reproducible: it was stopped by the clock.\n");
+        }
+        goal_text(self.run, 0, &mut out, self.fields);
+        out
+    }
+
     /// The trace as a `serde_json::Value`, whose object keys are sorted: for looking at, not for output.
     pub fn to_json(&self) -> Json {
         serde_json::to_value(self).unwrap_or(Json::Null)
@@ -74,24 +214,23 @@ impl Trace<'_> {
 
     #[cfg(test)]
     pub(crate) fn goal_json_with_limit(&self, limit: u64) -> Json {
-        serde_json::to_value(GoalEvent(self.run, &ValueBudget::new(limit))).unwrap_or(Json::Null)
+        serde_json::to_value(GoalEvent(self.run, &ValueBudget::with_fields(limit, self.fields))).unwrap_or(Json::Null)
     }
 }
 
 impl GoalRun {
     /// This run's trace, for `file` (project-relative).
     pub fn trace<'a>(&'a self, file: &'a str) -> Trace<'a> {
-        Trace { run: self, file }
+        Trace {
+            run: self,
+            file,
+            fields: DisplayFields::default(),
+        }
     }
 
     /// The trace for a person, indented by nesting and without timings (`runtime/30` R-RUN-19, R-RUN-20).
     pub fn trace_text(&self) -> String {
-        let mut out = String::new();
-        if !self.reproducible() {
-            out.push_str("This run isn't reproducible: it was stopped by the clock.\n");
-        }
-        goal_text(self, 0, &mut out);
-        out
+        self.trace("").to_text()
     }
 
     /// Hands this run to `write` to be stored — as a cached result, a verification verdict or a saved trace — unless it
@@ -106,19 +245,19 @@ impl Serialize for Trace<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(4))?;
         map.serialize_entry("version", &TRACE_VERSION)?;
-        map.serialize_entry("file", self.file)?;
+        map.serialize_entry("file", &self.fields.text(self.file))?;
         map.serialize_entry("reproducible", &self.run.reproducible())?;
-        if let Some(stopped) = &self.run.stopped_by {
+        if let Some(stopped) = self.stopped_by() {
             map.serialize_entry("stopped", &true)?;
-            map.serialize_entry("stopped_by", &stopped.0)?;
+            map.serialize_entry("stopped_by", &stopped)?;
         }
-        if let Some(seed) = self.run.run_seed {
+        if let Some(seed) = self.seed() {
             map.serialize_entry("run_seed", &seed)?;
         }
-        if let Some(now) = self.run.now_ms {
+        if let Some(now) = self.fields.number(self.run.now_ms) {
             map.serialize_entry("now_ms", &now)?;
         }
-        let budget = ValueBudget::new(MAX_TRACE_VALUE_BYTES);
+        let budget = ValueBudget::with_fields(MAX_TRACE_VALUE_BYTES, self.fields);
         map.serialize_entry("goal", &GoalEvent(self.run, &budget))?;
         map.end()
     }
@@ -131,16 +270,23 @@ fn micros(d: Duration) -> u64 {
 
 /// The shared budget for value entries, which become `truncated` when oversized or past the budget (R-RUN-20): never
 /// `null`, which is what `nothing` is.
-struct ValueBudget {
+struct ValueBudget<'a> {
     remaining: Cell<u64>,
     cut: Cell<bool>,
+    fields: DisplayFields<'a>,
 }
 
-impl ValueBudget {
+impl<'a> ValueBudget<'a> {
+    #[cfg(test)]
     fn new(bytes: u64) -> Self {
+        Self::with_fields(bytes, DisplayFields::default())
+    }
+
+    fn with_fields(bytes: u64, fields: DisplayFields<'a>) -> Self {
         Self {
             remaining: Cell::new(bytes),
             cut: Cell::new(false),
+            fields,
         }
     }
 
@@ -148,16 +294,35 @@ impl ValueBudget {
         if self.cut.get() {
             return false;
         }
-        let Ok(encoded) = encode_value(value) else {
+        // Measure the masked JSON without allocating it. An individually oversized slot is skipped without spending
+        // the shared budget, as before, so the measure must distinguish the two limits.
+        let mut size = ValueSize(0);
+        if serde_json::to_writer(&mut size, &DisplayValue(value, self.fields)).is_err() {
             return false;
-        };
-        let size = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
-        if size > self.remaining.get() {
+        }
+        if size.0 > self.remaining.get() {
             self.cut.set(true);
             return false;
         }
-        self.remaining.set(self.remaining.get() - size);
+        self.remaining.set(self.remaining.get() - size.0);
         true
+    }
+}
+
+struct ValueSize(u64);
+
+impl io::Write for ValueSize {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if len > MAX_OUTPUT_BYTES - self.0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        self.0 += len;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -168,20 +333,20 @@ fn entry<M: SerializeMap>(map: &mut M, value: &Value, budget: &ValueBudget) -> R
 /// [`entry`] under the member name `key`: an effect event's `result` is cut like a goal's `value`.
 fn entry_as<M: SerializeMap>(map: &mut M, key: &str, value: &Value, budget: &ValueBudget) -> Result<(), M::Error> {
     if budget.keep(value) {
-        map.serialize_entry(key, &OrderedValue(value))
+        map.serialize_entry(key, &DisplayValue(value, budget.fields))
     } else {
         map.serialize_entry("truncated", &true)
     }
 }
 
 /// A value in a list of an event, with its name if it has one.
-struct Slot<'a>(Option<&'a str>, &'a Value, &'a ValueBudget);
+struct Slot<'a>(Option<&'a str>, &'a Value, &'a ValueBudget<'a>);
 
 impl Serialize for Slot<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         if let Some(name) = self.0 {
-            map.serialize_entry("name", name)?;
+            map.serialize_entry("name", &self.2.fields.text(name))?;
         }
         entry(&mut map, self.1, self.2)?;
         map.end()
@@ -190,8 +355,8 @@ impl Serialize for Slot<'_> {
 
 /// A serializable view of one event of the trace.
 enum Event<'a> {
-    Call(&'a CallRun, &'a ValueBudget),
-    Check(&'a CheckRun, &'a ValueBudget),
+    Call(&'a CallRun, &'a ValueBudget<'a>),
+    Check(&'a CheckRun, &'a ValueBudget<'a>),
     Slot(Slot<'a>),
 }
 
@@ -205,14 +370,14 @@ impl Serialize for Event<'_> {
     }
 }
 
-struct GoalEvent<'a>(&'a GoalRun, &'a ValueBudget);
+struct GoalEvent<'a>(&'a GoalRun, &'a ValueBudget<'a>);
 
 impl Serialize for GoalEvent<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let run = self.0;
         let budget = self.1;
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("goal", &run.goal)?;
+        map.serialize_entry("goal", &budget.fields.text(&run.goal))?;
         map.serialize_entry("artifact", &run.artifact.map(|a| a.to_string()))?;
         map.serialize_entry("kind", &run.kind)?;
         let inputs: Vec<Event<'_>> = run
@@ -233,6 +398,7 @@ impl Serialize for GoalEvent<'_> {
             }
             Err(failed) => {
                 map.serialize_entry("outcome", "failed")?;
+                let failed = budget.fields.failure(failed);
                 if let Some(first) = failed.diagnostics().first() {
                     map.serialize_entry(
                         "failure",
@@ -254,7 +420,7 @@ impl Serialize for GoalEvent<'_> {
         map.serialize_entry("calls", &calls)?;
         // 0.3's optional `gates[]`, present when a conditional block was evaluated (R-RUN-29, D-189).
         if !run.gates.is_empty() {
-            let gates: Vec<GateEvent<'_>> = run.gates.iter().map(GateEvent).collect();
+            let gates: Vec<GateEvent<'_>> = run.gates.iter().map(|gate| GateEvent(gate, budget.fields)).collect();
             map.serialize_entry("gates", &gates)?;
         }
         let checks: Vec<Event<'_>> = run.checks.iter().map(|check| Event::Check(check, budget)).collect();
@@ -266,13 +432,14 @@ impl Serialize for GoalEvent<'_> {
 /// An `effect` entry of a goal's `effects[]` (`runtime/30` R-RUN-37, D-205): `path`, `ordinal`, `op`, `args` (or
 /// `args_digest` under `none`), then `result`, `digest` or `failure`, `status` for a fetch's digest, `retries` and
 /// `proxy`. Without a budget nothing is cut, as in a record (D-191).
-struct EffectView<'a>(&'a EffectEvent, Option<&'a ValueBudget>);
+struct EffectView<'a>(&'a EffectEvent, Option<&'a ValueBudget<'a>>);
 
 impl Serialize for EffectView<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let (event, budget) = (self.0, self.1);
+        let fields = budget.map_or_else(DisplayFields::default, |budget| budget.fields);
         let mut map = serializer.serialize_map(None)?;
-        let path: Vec<PathStep<'_>> = event.path.iter().map(PathStep).collect();
+        let path: Vec<PathStep<'_>> = event.path.iter().map(|step| PathStep(step, fields)).collect();
         map.serialize_entry("path", &path)?;
         map.serialize_entry("ordinal", &event.ordinal)?;
         map.serialize_entry("op", &event.op)?;
@@ -284,7 +451,7 @@ impl Serialize for EffectView<'_> {
             }
         }
         match &event.outcome {
-            Err(failure) => map.serialize_entry("failure", &FailureView(failure))?,
+            Err(failure) => map.serialize_entry("failure", &FailureView(failure, fields))?,
             Ok(EventResult::Value(value)) => match budget {
                 Some(budget) => entry_as(&mut map, "result", value, budget)?,
                 None => map.serialize_entry("result", &OrderedValue(value))?,
@@ -292,7 +459,7 @@ impl Serialize for EffectView<'_> {
             Ok(EventResult::Digest { digest, bytes, status }) => {
                 map.serialize_entry("digest", &serde_json::json!({"digest": digest, "bytes": bytes}))?;
                 if let Some(status) = status {
-                    map.serialize_entry("status", &OrderedValue(status))?;
+                    map.serialize_entry("status", &DisplayValue(status, fields))?;
                 }
             }
         }
@@ -307,19 +474,19 @@ impl Serialize for EffectView<'_> {
 }
 
 /// One step of an invocation path: a binding name, or a `for` iteration's index (`language/14` §6).
-struct PathStep<'a>(&'a InvocationStep);
+struct PathStep<'a>(&'a InvocationStep, DisplayFields<'a>);
 
 impl Serialize for PathStep<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.0 {
-            InvocationStep::Binding(name) => serializer.serialize_str(name),
+            InvocationStep::Binding(name) => serializer.serialize_str(&self.1.text(name)),
             InvocationStep::Index(index) => serializer.serialize_u64(u64::try_from(*index).unwrap_or(u64::MAX)),
         }
     }
 }
 
 /// An argument as a value slot: `{"value": …}`, or `{"truncated": true}` past the budget.
-struct Cut<'a>(&'a Value, Option<&'a ValueBudget>);
+struct Cut<'a>(&'a Value, Option<&'a ValueBudget<'a>>);
 
 impl Serialize for Cut<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -333,7 +500,7 @@ impl Serialize for Cut<'_> {
 }
 
 /// An effect's structured failure (D-205 (3)): kept in full under every policy.
-struct FailureView<'a>(&'a EventFailure);
+struct FailureView<'a>(&'a EventFailure, DisplayFields<'a>);
 
 impl Serialize for FailureView<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -348,7 +515,7 @@ impl Serialize for FailureView<'_> {
                 ..
             } => {
                 map.serialize_entry("action", action)?;
-                map.serialize_entry("target", target)?;
+                map.serialize_entry("target", &self.1.text(target))?;
                 map.serialize_entry("reason", reason)?;
                 if let Some(help) = help {
                     map.serialize_entry("help", help)?;
@@ -363,7 +530,7 @@ impl Serialize for FailureView<'_> {
 
 /// A structured effect failure as JSON (D-205 (3)).
 pub(crate) fn failure_json(failure: &EventFailure) -> Json {
-    serde_json::to_value(FailureView(failure)).unwrap_or(Json::Null)
+    serde_json::to_value(FailureView(failure, DisplayFields::default())).unwrap_or(Json::Null)
 }
 
 /// `event` as JSON with nothing cut, for a record (`runtime/30` R-RUN-38): its keys are sorted when the document is
@@ -374,21 +541,21 @@ pub(crate) fn effect_json(event: &EffectEvent) -> Result<Json, crate::events::En
 
 /// A `gate` entry (`runtime/30` §8): `form`, `conds` as `{text, value}` (no `value` on a failing one), `taken` unless
 /// no arm was, and `not_taken` as `{arm, binding, goal}` (D-192).
-struct GateEvent<'a>(&'a GateRun);
+struct GateEvent<'a>(&'a GateRun, DisplayFields<'a>);
 
 impl Serialize for GateEvent<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct Cond<'a> {
-            text: &'a str,
+            text: Cow<'a, str>,
             #[serde(skip_serializing_if = "Option::is_none")]
             value: Option<bool>,
         }
         #[derive(Serialize)]
         struct Line<'a> {
             arm: usize,
-            binding: &'a str,
-            goal: &'a str,
+            binding: Cow<'a, str>,
+            goal: Cow<'a, str>,
         }
         let gate = self.0;
         let mut map = serializer.serialize_map(None)?;
@@ -396,7 +563,10 @@ impl Serialize for GateEvent<'_> {
         let conds: Vec<Cond<'_>> = gate
             .conds
             .iter()
-            .map(|(text, value)| Cond { text, value: *value })
+            .map(|(text, value)| Cond {
+                text: self.1.text(text),
+                value: *value,
+            })
             .collect();
         map.serialize_entry("conds", &conds)?;
         if let Some(taken) = gate.taken {
@@ -407,8 +577,8 @@ impl Serialize for GateEvent<'_> {
             .iter()
             .map(|line| Line {
                 arm: line.arm,
-                binding: &line.binding,
-                goal: &line.goal,
+                binding: self.1.text(&line.binding),
+                goal: self.1.text(&line.goal),
             })
             .collect();
         map.serialize_entry("not_taken", &not_taken)?;
@@ -425,8 +595,8 @@ struct Failure<'a> {
 
 fn call_event<S: Serializer>(call: &CallRun, budget: &ValueBudget, serializer: S) -> Result<S::Ok, S::Error> {
     let mut map = serializer.serialize_map(None)?;
-    map.serialize_entry("binding", &call.binding)?;
-    map.serialize_entry("goal", &call.callee)?;
+    map.serialize_entry("binding", &budget.fields.text(&call.binding))?;
+    map.serialize_entry("goal", &budget.fields.text(&call.callee))?;
     map.serialize_entry("wave", &call.wave)?;
     if let Some(index) = call.index {
         map.serialize_entry("index", &index)?;
@@ -449,7 +619,7 @@ fn call_event<S: Serializer>(call: &CallRun, budget: &ValueBudget, serializer: S
 
 fn check_event<S: Serializer>(check: &CheckRun, budget: &ValueBudget, serializer: S) -> Result<S::Ok, S::Error> {
     let mut map = serializer.serialize_map(None)?;
-    map.serialize_entry("text", &check.text)?;
+    map.serialize_entry("text", &budget.fields.text(&check.text))?;
     map.serialize_entry(
         "span",
         &Span {
@@ -474,12 +644,12 @@ struct Span {
 }
 
 /// A path or helper call of a failed check and its value, if it was evaluated.
-struct Part<'a>(&'a str, Option<&'a Value>, &'a ValueBudget);
+struct Part<'a>(&'a str, Option<&'a Value>, &'a ValueBudget<'a>);
 
 impl Serialize for Part<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("text", self.0)?;
+        map.serialize_entry("text", &self.2.fields.text(self.0))?;
         if let Some(value) = self.1 {
             entry(&mut map, value, self.2)?;
         }
@@ -500,7 +670,7 @@ fn mark(ok: bool) -> &'static str {
 }
 
 /// One goal event and everything under it, `depth` levels in. Values are cut as R-RUN-20 says.
-fn goal_text(run: &GoalRun, depth: usize, out: &mut String) {
+fn goal_text(run: &GoalRun, depth: usize, out: &mut String, fields: DisplayFields<'_>) {
     let pad = "  ".repeat(depth);
     let kind = serde_json::to_value(run.kind)
         .ok()
@@ -509,7 +679,7 @@ fn goal_text(run: &GoalRun, depth: usize, out: &mut String) {
     let _ = writeln!(
         out,
         "{pad}{}  {kind}  {}  fuel {}, memory {} bytes",
-        run.goal,
+        fields.text(&run.goal),
         mark(run.outcome.is_ok()),
         run.fuel,
         run.memory
@@ -518,29 +688,38 @@ fn goal_text(run: &GoalRun, depth: usize, out: &mut String) {
         let _ = writeln!(out, "{pad}  artifact {artifact}");
     }
     for (name, value) in &run.inputs {
-        let _ = writeln!(out, "{pad}  input {name} = {}", display_value(value));
+        let _ = writeln!(
+            out,
+            "{pad}  input {} = {}",
+            fields.text(name),
+            fields.human_value(value)
+        );
     }
     for effect in &run.effects {
-        let _ = writeln!(out, "{pad}  effect {}", effect.line());
+        let _ = writeln!(
+            out,
+            "{pad}  effect {}",
+            effect.line_with(&|value| fields.human_value(value))
+        );
     }
     for call in &run.calls {
         let shown = match (&call.run, call.status()) {
-            (Some(GoalRun { outcome: Ok(value), .. }), _) => format!("{}  {}", mark(true), display_value(value)),
+            (Some(GoalRun { outcome: Ok(value), .. }), _) => format!("{}  {}", mark(true), fields.human_value(value)),
             (Some(_), _) => mark(false).to_owned(),
             (None, _) => "skipped".to_owned(),
         };
-        let args: Vec<String> = call.args.iter().map(display_value).collect();
+        let args: Vec<String> = call.args.iter().map(|value| fields.human_value(value)).collect();
         let index = call.index.map(|k| format!("[{k}]")).unwrap_or_default();
         let _ = writeln!(
             out,
             "{pad}  wave {}: {}{index} = {}({})  {shown}",
             call.wave,
-            call.binding,
-            call.callee,
+            fields.text(&call.binding),
+            fields.text(&call.callee),
             args.join(", ")
         );
         if let Some(child) = &call.run {
-            goal_text(child, depth + 2, out);
+            goal_text(child, depth + 2, out, fields);
         }
     }
     for gate in &run.gates {
@@ -548,38 +727,54 @@ fn goal_text(run: &GoalRun, depth: usize, out: &mut String) {
             .conds
             .iter()
             .map(|(text, value)| match value {
-                Some(value) => format!("`{text}` = {value}"),
-                None => format!("`{text}` failed"),
+                Some(value) => format!("`{}` = {value}", fields.text(text)),
+                None => format!("`{}` failed", fields.text(text)),
             })
             .collect();
         let _ = writeln!(out, "{pad}  {}: {}", gate.form.as_str(), conds.join(", "));
         for line in &gate.not_taken {
-            let _ = writeln!(out, "{pad}    {} = {}(…)  not taken", line.binding, line.goal);
+            let _ = writeln!(
+                out,
+                "{pad}    {} = {}(…)  not taken",
+                fields.text(&line.binding),
+                fields.text(&line.goal)
+            );
         }
     }
     for check in &run.checks {
-        let _ = writeln!(out, "{pad}  check `{}`  {}", check.text, mark(check.passed));
+        let _ = writeln!(
+            out,
+            "{pad}  check `{}`  {}",
+            fields.text(&check.text),
+            mark(check.passed)
+        );
         for part in &check.values {
             match &part.value {
                 Some(value) => {
-                    let _ = writeln!(out, "{pad}    `{}` = {}", part.text, display_value(value));
+                    let _ = writeln!(
+                        out,
+                        "{pad}    `{}` = {}",
+                        fields.text(&part.text),
+                        fields.human_value(value)
+                    );
                 }
                 None => {
-                    let _ = writeln!(out, "{pad}    `{}` was not evaluated", part.text);
+                    let _ = writeln!(out, "{pad}    `{}` was not evaluated", fields.text(&part.text));
                 }
             }
         }
     }
-    if let Err(failed) = &run.outcome
-        && let Some(first) = failed.diagnostics().first()
-    {
-        let _ = writeln!(
-            out,
-            "{pad}  {}  [{}]  ({})",
-            first.message,
-            first.code.as_str(),
-            failed.path().join(" › ")
-        );
+    if let Err(failed) = &run.outcome {
+        let failed = fields.failure(failed);
+        if let Some(first) = failed.diagnostics().first() {
+            let _ = writeln!(
+                out,
+                "{pad}  {}  [{}]  ({})",
+                first.message,
+                first.code.as_str(),
+                failed.path().join(" › ")
+            );
+        }
     }
 }
 
@@ -601,6 +796,45 @@ mod tests {
         );
     }
     use velme_sema::hir::GoalKind;
+
+    #[cfg(feature = "fetch")]
+    #[test]
+    fn p6s_gate_a2_large_masked_text_obeys_trace_budgets_and_human_cutoff() {
+        use std::collections::BTreeMap;
+        use velme_builtins::limits::MAX_OUTPUT_BYTES;
+
+        let name = "b".repeat(63);
+        let credentials = crate::FetchCredentials::new(BTreeMap::new(), BTreeMap::from([(name.clone(), "x".into())]));
+        let raw_len = usize::try_from(MAX_OUTPUT_BYTES - 2).expect("value limit fits usize");
+        let mut run = GoalRun::unstarted("Main", GoalKind::Leaf);
+        run.inputs = vec![
+            ("payload".into(), Value::text(&"x".repeat(raw_len))),
+            ("cutoff".into(), Value::text(&format!("{}%78", "a".repeat(79)))),
+            ("after".into(), Value::text("ok")),
+        ];
+        let trace = run.trace("test.velme").redacting(Some(&credentials));
+
+        let bytes = serde_json::to_vec(&trace).expect("trace JSON");
+        let size = bytes.len() as u64;
+        assert!(size < 1024, "rendered {size} bytes");
+        let json: serde_json::Value = serde_json::from_slice(&bytes).expect("valid trace JSON");
+        let slots = &json["goal"]["inputs"];
+        assert_eq!(slots[0], json!({"name":"payload","truncated":true}));
+        assert_eq!(slots[1]["value"], format!("{}«{name}»", "a".repeat(79)));
+        assert_eq!(slots[2]["value"], "ok");
+        let limited = trace.goal_json_with_limit(100);
+        assert_eq!(limited["inputs"][1], json!({"name":"cutoff","truncated":true}));
+        assert_eq!(limited["inputs"][2], json!({"name":"after","truncated":true}));
+
+        let human = trace.to_text();
+        let elided = raw_len * (name.len() + 2) - 80;
+        assert!(human.contains(&format!(
+            "input payload = \"«{name}»«{}\"…(+{elided} characters)",
+            "b".repeat(14)
+        )));
+        assert!(human.contains(&format!("input cutoff = \"{}«\"…(+64 characters)", "a".repeat(79))));
+        assert!(!human.contains('%') && human.len() < 1024, "{human}");
+    }
 
     #[test]
     fn body_only_maps_and_entries_have_no_trace_json_mapping() {

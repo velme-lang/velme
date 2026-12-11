@@ -68,4 +68,6 @@ pub use sched::{
 pub use scope::Grants;
 pub use store::{ARTIFACTS_DIR, GC_MIN_AGE, LoadError, MAX_ARTIFACT_BYTES, Store, StoreError, TMP_DIR, VELME_DIR};
 pub use synth_log::SYNTH_LOG_FILE;
+#[cfg(feature = "fetch")]
+pub use trace::DisplayValue;
 pub use trace::{OrderedValue, TRACE_VERSION, Trace};

@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::fmt;
 use std::ops::Range;
 
 use memchr::{memchr, memmem};
@@ -81,6 +82,39 @@ fn match_spans<'a>(
 impl FetchCredentials {
     /// Redact the credential spellings in a data field before formatting it for display.
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        let mut out = String::new();
+        let offset = self
+            .replacements(text, |prefix, name| {
+                out.push_str(prefix);
+                out.push('«');
+                out.push_str(name);
+                out.push('»');
+                Ok(())
+            })
+            .unwrap_or_default();
+        if offset == 0 {
+            return Cow::Borrowed(text);
+        }
+        out.push_str(text.get(offset..).unwrap_or_default());
+        Cow::Owned(out)
+    }
+
+    /// Write masked text in chunks, allowing the renderer to stop at its own limit.
+    pub(crate) fn write_redacted(&self, text: &str, out: &mut impl fmt::Write) -> fmt::Result {
+        let offset = self.replacements(text, |prefix, name| {
+            out.write_str(prefix)?;
+            out.write_str("«")?;
+            out.write_str(name)?;
+            out.write_str("»")
+        })?;
+        out.write_str(text.get(offset..).unwrap_or_default())
+    }
+
+    fn replacements(
+        &self,
+        text: &str,
+        mut replace: impl FnMut(&str, &str) -> fmt::Result,
+    ) -> Result<usize, fmt::Error> {
         let bytes = text.as_bytes();
         let escaped = (memchr(b'%', bytes).is_some()).then(|| {
             let (mut offsets, decoded): (Vec<_>, Vec<_>) =
@@ -102,9 +136,6 @@ impl FetchCredentials {
                 matches.push(Reverse((start, Reverse(end), *name, i)));
             }
         }
-        if matches.is_empty() {
-            return Cow::Borrowed(text);
-        }
         let mut next_match = || {
             let Reverse((start, Reverse(end), name, i)) = matches.pop()?;
             if let Some((start, end)) = streams.get_mut(i).and_then(|(_, stream)| stream.next()) {
@@ -112,7 +143,6 @@ impl FetchCredentials {
             }
             Some((start, end, name))
         };
-        let mut out = String::new();
         let mut offset = 0;
         let mut matches = std::iter::from_fn(&mut next_match).peekable();
         while let Some((start, mut end, name)) = matches.next() {
@@ -122,14 +152,10 @@ impl FetchCredentials {
                 end = end.max(*next_end);
                 matches.next();
             }
-            out.push_str(text.get(offset..start).unwrap_or_default());
-            out.push('«');
-            out.push_str(name);
-            out.push('»');
+            replace(text.get(offset..start).unwrap_or_default(), name)?;
             offset = end;
         }
-        out.push_str(text.get(offset..).unwrap_or_default());
-        Cow::Owned(out)
+        Ok(offset)
     }
 
     /// Sanitize a completed run used for human and JSON presentation.
@@ -218,10 +244,30 @@ impl FetchCredentials {
         }
     }
 
-    pub(crate) fn display_value(&self, value: &velme_builtins::Value) -> String {
-        let mut value = value.clone();
-        self.redact_value(&mut value);
-        velme_ir::display_value(&value)
+    /// The bounded human rendering of a value, with its credential spellings masked (R-RUN-20, R-CLI-17).
+    pub fn display_value(&self, value: &velme_builtins::Value) -> String {
+        velme_ir::display_value_with(value, &|text, limit| {
+            let mut prefix = String::new();
+            let mut chars = 0;
+            let mut count = |part: &str| {
+                prefix.extend(part.chars().take(limit.saturating_sub(chars)));
+                chars += part.chars().count();
+            };
+            let offset = self
+                .replacements(text, |before, name| {
+                    count(before);
+                    count("«");
+                    count(name);
+                    count("»");
+                    Ok(())
+                })
+                .unwrap_or_default();
+            if offset == 0 {
+                return None;
+            }
+            count(text.get(offset..).unwrap_or_default());
+            Some((prefix, chars))
+        })
     }
 
     fn redact_value(&self, value: &mut velme_builtins::Value) {
@@ -276,7 +322,8 @@ impl FetchCredentials {
         }
     }
 
-    pub(crate) fn contains_in(&self, text: &str) -> bool {
+    /// Whether a data field contains a credential spelling (R-CLI-17).
+    pub fn contains_in(&self, text: &str) -> bool {
         self.values()
             .any(|(_, value)| contains_credential(text.as_bytes(), value))
     }

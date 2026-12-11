@@ -12,6 +12,7 @@ mod synth;
 mod user_store;
 
 use std::io::{IsTerminal, Write};
+use std::ops::Range;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -22,9 +23,9 @@ use velme_builtins::Value;
 use velme_diagnostics::render::{self, JsonDiagnostic, LineIndex};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_runtime::{
-    ARTIFACT_FORMAT, Backend, BuildInput, CallStatus, EntryError, GoalRun, Lock, LockedGoal, Mode, Options,
-    OrderedValue, Registry, Source, Status, Store, Trace, Wasm, decode_inputs, explain, find_goal, load, run_goal,
-    test_goal,
+    ARTIFACT_FORMAT, Backend, BuildInput, CallStatus, EntryError, FetchCredentials, GoalRun, Lock, LockedGoal, Mode,
+    Options, OrderedValue, Registry, Source, Status, Store, Trace, Wasm, decode_inputs, explain, find_goal, load,
+    run_goal, test_goal,
 };
 use velme_sema::hir::{GoalId, Program};
 use velme_syntax::SourceFile;
@@ -284,6 +285,7 @@ fn analyze(cli: &Cli) -> Analyzed {
 struct Outcome {
     /// Printed to stdout in human mode, above the diagnostics: the lines that tell how it went, which `-q` drops (R-CLI-24).
     progress: String,
+    build_progress_fields: Vec<Range<usize>>,
     /// What the command was asked for, printed to stdout in human mode after `progress`: a result, an explanation, an
     /// artifact. `-q` keeps it.
     shown: String,
@@ -299,6 +301,8 @@ struct Outcome {
     after_errors: String,
     /// One per goal the command reports on.
     results: Vec<GoalResult>,
+    /// The run's credential snapshot, used when serializing results and traces (R-CLI-17).
+    credentials: Option<FetchCredentials>,
 }
 
 /// What a command found for one goal (R-CLI-15).
@@ -553,7 +557,8 @@ fn build_untimed(cli: &Cli, analyzed: &Analyzed, file: (&Program, &str, &Project
             Status::Pending => ("… waiting for an answer", "pending"),
             Status::Blocked => ("– not built", "blocked"),
         };
-        outcome.progress.push_str(&format!("{}  {line}\n", goal.goal));
+        outcome.push_build_progress_field(&goal.goal);
+        outcome.progress.push_str(&format!("  {line}\n"));
         let mut diagnostics = goal.diagnostics.clone();
         reword_not_configured(&mut diagnostics, name, &model, unusable, &goal.goal);
         // The checked-again note stays; only the per-attempt lines wait for `-v` (R-SYNTH-13, R-SYNTH-46).
@@ -565,7 +570,9 @@ fn build_untimed(cli: &Cli, analyzed: &Analyzed, file: (&Program, &str, &Project
             first.notes.extend(notes);
         } else {
             for note in notes {
-                outcome.progress.push_str(&format!("  note: {note}\n"));
+                outcome.progress.push_str("  note: ");
+                outcome.push_build_progress_field(&note);
+                outcome.progress.push('\n');
             }
         }
         outcome
@@ -779,7 +786,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     }
     let mut replay_notes = Vec::new();
     let mut replay_verified = true;
-    let (mut executed, mut result) = match (inputs, registry) {
+    let (executed, mut result) = match (inputs, registry) {
         (Ok(inputs), Ok(registry)) => {
             if replay.is_none() {
                 options = match live_options(options, cli, &project.root, &settings, &host_files, transitive_fetch) {
@@ -856,54 +863,64 @@ fn run(cli: &Cli, traced: bool) -> u8 {
             }
         }
     }
-    if let (Some(snapshot), Some(executed)) = (&credentials, &mut executed) {
-        snapshot.redact_run(executed);
-        if replay_verified {
-            result = executed.result().map(Some);
-        }
+    let trace = executed
+        .as_ref()
+        .map(|run| run.trace(&analyzed.path).redacting(credentials.as_ref()));
+    if let Some(trace) = &trace
+        && credentials.is_some()
+        && replay_verified
+        && result.is_err()
+    {
+        result = Err(trace.diagnostics());
     }
     let mut progress = match &executed {
-        Some(executed) if !traced => call_lines(executed),
+        Some(executed) if !traced && !cli.json && !cli.quiet => call_lines(executed, credentials.as_ref()),
         Some(_) => String::new(),
-        None => format!("{goal}  ✗\n"),
+        None => format!("{}  ✗\n", redact(goal)),
     };
-    let mut shown = match &executed {
-        Some(executed) if traced => executed.trace_text(),
+    let mut shown = match &trace {
+        Some(trace) if traced && !cli.json => trace.to_text(),
         _ => String::new(),
     };
     // Each file the run saved, in staging order, kept under `-q` like the result (`tooling/40` R-CLI-27, `runtime/30`
     // R-RUN-34, D-201).
     let mut saved = String::new();
-    for path in executed.iter().flat_map(|executed| &executed.saved) {
-        saved.push_str(&format!("Saved {path}\n"));
+    if !cli.json {
+        for path in executed.iter().flat_map(|executed| &executed.saved) {
+            saved.push_str(&format!("Saved {}\n", redact(path)));
+        }
     }
     shown.push_str(&saved);
-    if let Ok(Some(value)) = &result {
+    if !cli.json
+        && let Ok(Some(value)) = &result
+    {
         // The blank line sits between the lines before it and the value.
         if traced || !saved.is_empty() {
             shown.push('\n');
         } else {
             progress.push('\n');
         }
-        shown.push_str(&format!("Result:\n{}\n", pretty(value)));
+        shown.push_str(&format!("Result:\n{}\n", pretty(value, credentials.as_ref())));
     }
     // A failed run of a goal declaring `random` names its seed beside the failure, so it can be run again (D-201).
-    let after_errors = match (&result, executed.as_ref().and_then(|executed| executed.run_seed)) {
+    let after_errors = match (&result, trace.as_ref().and_then(Trace::seed)) {
         (Err(_), Some(seed)) if replay_record.is_none() => format!("run seed {seed} (rerun with `--seed {seed}`)\n"),
         _ => String::new(),
     };
     let mut goal_result = GoalResult::new(&redact(goal), result);
     if let Some(executed) = &executed {
-        goal_result.calls = executed.calls.iter().map(CallJson::of).collect();
-        goal_result.stopped_by = executed.stopped_by.as_ref().map(|stopped| stopped.0.clone());
-        goal_result.saved = executed
-            .saved
-            .iter()
-            .map(|path| SavedJson { path: path.clone() })
-            .collect();
+        goal_result.stopped_by = trace.as_ref().and_then(Trace::stopped_by).map(|key| key.into_owned());
+        if cli.json {
+            goal_result.calls = executed.calls.iter().map(|call| CallJson::of(call, &redact)).collect();
+            goal_result.saved = executed
+                .saved
+                .iter()
+                .map(|path| SavedJson { path: redact(path) })
+                .collect();
+        }
     }
-    if traced {
-        goal_result.trace = executed.map(|executed| (executed, redact(&analyzed.path)));
+    if traced && cli.json {
+        goal_result.trace = executed.map(|executed| (executed, analyzed.path.clone()));
     }
     let mut outcome = Outcome {
         progress,
@@ -914,7 +931,10 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         results: vec![goal_result],
         ..Outcome::default()
     };
-    if let Some(built) = built {
+    if let Some(mut built) = built {
+        if credentials.is_some() {
+            built.redact_build(&redact);
+        }
         outcome.merge_built(built);
     }
     let run_exit = record_problem.as_ref().map(|_| {
@@ -935,11 +955,12 @@ fn run(cli: &Cli, traced: bool) -> u8 {
             && analyzed
                 .text
                 .as_deref()
-                .is_some_and(|source| snapshot.redact(source) != source)
+                .is_some_and(|source| snapshot.contains_in(source))
         {
             analyzed.text = None;
         }
     }
+    outcome.credentials = credentials;
     let exit = finish(&analyzed, &outcome, cli);
     // Kept under `-q`, like the `Saved` lines (D-205 (16)).
     print_err(&recorded);
@@ -953,44 +974,56 @@ fn run(cli: &Cli, traced: bool) -> u8 {
 /// The call-by-call view of a run (`tooling/40` §3.3): each call of the goal in source order with ✓ or ✗, then the
 /// lines of conditional arms not taken, marked "not taken" (`runtime/30` R-RUN-29), then the goal itself; on failure
 /// the values of the calls that ran follow their marks, cut as `runtime/30` R-RUN-20 says.
-fn call_lines(run: &GoalRun) -> String {
+fn call_lines(run: &GoalRun, credentials: Option<&FetchCredentials>) -> String {
     let failed = run.outcome.is_err();
-    let not_taken: Vec<&str> = run
+    let redact = |text: &str| match credentials {
+        Some(snapshot) => snapshot.redact(text).into_owned(),
+        None => text.to_owned(),
+    };
+    let not_taken: Vec<String> = run
         .gates
         .iter()
-        .flat_map(|gate| gate.not_taken.iter().map(|line| line.goal.as_str()))
+        .flat_map(|gate| gate.not_taken.iter().map(|line| redact(&line.goal)))
         .collect();
     // A `for` binding's calls are told apart by their item's index (`runtime/30` R-RUN-30).
-    let called = |call: &velme_runtime::CallRun| match call.index {
-        Some(k) => format!("{}[{k}]", call.callee),
-        None => call.callee.clone(),
-    };
-    let width = run
+    let called: Vec<String> = run
         .calls
         .iter()
-        .map(|call| called(call).chars().count())
+        .map(|call| match call.index {
+            Some(k) => format!("{}[{k}]", redact(&call.callee)),
+            None => redact(&call.callee),
+        })
+        .collect();
+    let goal = redact(&run.goal);
+    let width = called
+        .iter()
+        .map(|name| name.chars().count())
         .chain(not_taken.iter().map(|goal| goal.chars().count()))
-        .chain([run.goal.chars().count()])
+        .chain([goal.chars().count()])
         .max()
         .unwrap_or(0)
         + 2;
     let mut out = String::new();
-    for call in &run.calls {
+    for (name, call) in called.iter().zip(&run.calls) {
         let shown = match (call.status(), &call.run) {
             (CallStatus::Skipped, _) => "skipped".to_owned(),
             (CallStatus::Failed, _) => "✗".to_owned(),
             (CallStatus::Ok, Some(GoalRun { outcome: Ok(value), .. })) if failed => {
-                format!("✓ {}", velme_ir::display_value(value))
+                let value = match credentials {
+                    Some(snapshot) => snapshot.display_value(value),
+                    None => velme_ir::display_value(value),
+                };
+                format!("✓ {value}")
             }
             (CallStatus::Ok, _) => "✓".to_owned(),
         };
-        out.push_str(&format!("{:<width$}{shown}\n", called(call)));
+        out.push_str(&format!("{name:<width$}{shown}\n"));
     }
     for goal in not_taken {
         out.push_str(&format!("{goal:<width$}not taken\n"));
     }
     let mark = if failed { "✗" } else { "✓" };
-    out.push_str(&format!("{:<width$}{mark}\n", run.goal));
+    out.push_str(&format!("{goal:<width$}{mark}\n"));
     out
 }
 
@@ -1590,11 +1623,40 @@ fn read_input(input: &str) -> Result<String, Diagnostic> {
 }
 
 /// A value as pretty JSON, by the one mapping (`tooling/40` §3.2, D-23): records' fields in declaration order.
-fn pretty(value: &Value) -> String {
-    serde_json::to_string_pretty(&OrderedValue(value)).unwrap_or_default()
+fn pretty(value: &Value, credentials: Option<&FetchCredentials>) -> String {
+    serde_json::to_string_pretty(&OrderedValue(value).redacting(credentials)).unwrap_or_default()
 }
 
 impl Outcome {
+    fn push_build_progress_field(&mut self, field: &str) {
+        let start = self.progress.len();
+        self.progress.push_str(field);
+        self.build_progress_fields.push(start..self.progress.len());
+    }
+
+    /// Mask buffered build fields before they are merged into an authenticated run's report (R-CLI-17).
+    fn redact_build(&mut self, redact: &impl Fn(&str) -> String) {
+        self.progress = velme_diagnostics::render_fields(&self.progress, &self.build_progress_fields, redact);
+        for notice in &mut self.notices {
+            *notice = redact(notice);
+        }
+        for diagnostic in &mut self.diagnostics {
+            diagnostic.render_message_fields(redact);
+            for label in &mut diagnostic.labels {
+                label.text = redact(&label.text);
+            }
+            for note in &mut diagnostic.notes {
+                *note = redact(note);
+            }
+            if let Some(help) = &mut diagnostic.help {
+                *help = redact(help).into_boxed_str();
+            }
+            if let Some(file) = &mut diagnostic.file {
+                **file = redact(file);
+            }
+        }
+    }
+
     /// Puts what `--build` did in front of this outcome.
     fn merge_built(&mut self, built: Outcome) {
         self.progress.insert_str(0, &format!("{}\n", built.progress.trim_end()));
@@ -1710,13 +1772,19 @@ fn json_outcome(
                 .iter()
                 .map(|d| JsonDiagnostic::new(d, path, &lines))
                 .collect(),
-            result: r.result.as_ref().map(OrderedValue),
+            result: r
+                .result
+                .as_ref()
+                .map(|value| OrderedValue(value).redacting(outcome.credentials.as_ref())),
             artifact: r.artifact.as_ref().map(|a| ArtifactJson {
                 artifact: a.artifact.to_string(),
                 manifest: &a.manifest,
                 ir: a.ir.goal(),
             }),
-            trace: r.trace.as_ref().map(|(run, file)| run.trace(file)),
+            trace: r
+                .trace
+                .as_ref()
+                .map(|(run, file)| run.trace(file).redacting(outcome.credentials.as_ref())),
             mutation: r.mutation_report.as_ref().map(mutants::MutationJson::from),
             branch_coverage: r.mutation_report.as_ref().map(|report| &report.branch_coverage),
             calls: r.calls.clone(),
@@ -1838,7 +1906,7 @@ struct JsonResult<'a> {
     status: &'static str,
     diagnostics: Vec<JsonDiagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    result: Option<OrderedValue<'a>>,
+    result: Option<velme_runtime::DisplayValue<'a>>,
     /// What `velme artifact` shows, beside `result`, which is only ever a goal's value (D-111).
     #[serde(skip_serializing_if = "Option::is_none")]
     artifact: Option<ArtifactJson<'a>>,
@@ -1874,10 +1942,10 @@ struct CallJson {
 }
 
 impl CallJson {
-    fn of(call: &velme_runtime::CallRun) -> CallJson {
+    fn of(call: &velme_runtime::CallRun, redact: &impl Fn(&str) -> String) -> CallJson {
         CallJson {
-            binding: call.binding.clone(),
-            goal: call.callee.clone(),
+            binding: redact(&call.binding),
+            goal: redact(&call.callee),
             index: call.index,
             status: match call.status() {
                 CallStatus::Ok => "ok",

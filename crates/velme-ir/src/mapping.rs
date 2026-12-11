@@ -286,8 +286,13 @@ pub const SHOWN_TOTAL: usize = 1000;
 /// whole cut after [`SHOWN_TOTAL`] bytes. Check reports and traces both render values this way; `--json` output keeps
 /// them whole.
 pub fn display_value(value: &Value) -> String {
+    display_value_with(value, &|_, _| None)
+}
+
+/// Render a human value with a masked prefix and full character count for each changed field (R-RUN-20, R-CLI-17).
+pub fn display_value_with(value: &Value, mask: &impl Fn(&str, usize) -> Option<(String, usize)>) -> String {
     let mut sink = Sink::new(SHOWN_TOTAL);
-    if display_into(value, &mut sink).is_err() {
+    if display_into(value, &mut sink, mask).is_err() {
         let mut end = SHOWN_TOTAL;
         while !sink.out.is_char_boundary(end) {
             end -= 1;
@@ -337,21 +342,42 @@ impl Sink {
     }
 }
 
-fn display_into(value: &Value, out: &mut Sink) -> Result<(), Full> {
+fn display_text(out: &mut Sink, prefix: &str, chars: usize) -> Result<(), Full> {
+    out.string(prefix)?;
+    if chars > SHOWN_CHARS {
+        out.push(&format!("…(+{} characters)", chars - SHOWN_CHARS))?;
+    }
+    Ok(())
+}
+
+fn display_into(
+    value: &Value,
+    out: &mut Sink,
+    mask: &impl Fn(&str, usize) -> Option<(String, usize)>,
+) -> Result<(), Full> {
+    let scalar = |out: &mut Sink, spelling: &str, quoted| match mask(spelling, SHOWN_CHARS) {
+        Some((prefix, chars)) => display_text(out, &prefix, chars),
+        None if quoted => out.string(spelling),
+        None => out.push(spelling),
+    };
     match value {
-        Value::Text(t) if t.chars().count() > SHOWN_CHARS => {
-            let shown: String = t.chars().take(SHOWN_CHARS).collect();
-            out.string(&shown)?;
-            let more = t.chars().count() - SHOWN_CHARS;
-            out.push(&format!("…(+{more} characters)"))
-        }
+        Value::Text(text) => match mask(text, SHOWN_CHARS) {
+            Some((prefix, chars)) => display_text(out, &prefix, chars),
+            None => {
+                let end = text.char_indices().nth(SHOWN_CHARS).map_or(text.len(), |(end, _)| end);
+                display_text(out, text.get(..end).unwrap_or_default(), text.chars().count())
+            }
+        },
+        Value::Number(number) => scalar(out, &number.to_string(), false),
+        Value::Date(date) => scalar(out, &date.to_string(), true),
+        Value::Boolean(boolean) => scalar(out, if *boolean { "true" } else { "false" }, false),
         Value::List(items) => {
             out.push("[")?;
             for (i, item) in items.iter().take(SHOWN_ITEMS).enumerate() {
                 if i > 0 {
                     out.push(",")?;
                 }
-                display_into(item, out)?;
+                display_into(item, out, mask)?;
             }
             if items.len() > SHOWN_ITEMS {
                 out.push(&format!(",…(+{} items)", items.len() - SHOWN_ITEMS))?;
@@ -364,9 +390,10 @@ fn display_into(value: &Value, out: &mut Sink) -> Result<(), Full> {
                 if i > 0 {
                     out.push(",")?;
                 }
-                out.string(name)?;
+                let masked = mask(name, SHOWN_TOTAL + 1);
+                out.string(masked.as_ref().map_or(name, |(prefix, _)| prefix))?;
                 out.push(":")?;
-                display_into(item, out)?;
+                display_into(item, out, mask)?;
             }
             out.push("}")
         }

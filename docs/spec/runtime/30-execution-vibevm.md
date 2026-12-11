@@ -604,10 +604,13 @@ run-wide cap (R-RUN-31) the trace holds only the root event, and the `trace` obj
 stopped run.
 **R-RUN-20** Values in the human view are truncated (lists > 10 items, text > 80 chars) with a count of what was
 elided, and a whole value is cut after 1 000 bytes of its rendering, ending in `…`, so a deep value renders in bounded
-time; the JSON form is complete up to `max_output_bytes`, and encoding stops once it passes that. A whole trace's
-rendered values are bounded too (INV-5, D-191): the value slots (each goal event's `inputs` and `value`, each call
-event's `args` and `value`, each check's values and each `effect` event's `args` and `result`) are rendered in the
-trace's source order (for each goal event: its inputs, its effects in ordinal order, its value, its calls in order,
+time; the JSON form is complete up to `max_output_bytes`, and encoding stops once it passes that. Trace `Text`
+values are masked as they are rendered when a credential snapshot is available (R-CLI-17). The renderer masks a
+whole match even where a cutoff falls within it. A JSON `Text` slot exceeding `max_output_bytes` after masking keeps
+`"truncated": true` and spends none of the whole-trace budget.
+The whole trace's rendered values are bounded too (INV-5, D-191): the value slots (each goal event's `inputs` and
+`value`, each call event's `args` and `value`, each check's values and each `effect` event's `args` and `result`) are
+rendered in the trace's source order (for each goal event: its inputs, its effects in ordinal order, its value, its calls in order,
 each call's `args` and `value` and then that invocation's goal event the same way, its gates, which hold no value
 slot, then its checks; a leaf has no calls or gates), and once their JSON reaches `MAX_TRACE_VALUE_BYTES` = 256 MiB in total, the slot that would
 pass it and every later one keeps `"truncated": true` and drops its value. The cut depends only on values and source

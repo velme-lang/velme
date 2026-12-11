@@ -264,13 +264,17 @@ impl EffectEvent {
     /// The event for a person (`runtime/30` R-RUN-37): `op(args) → value`, or `✗ VLxxxx reason`; a digest is `b3:` and
     /// 12 hex digits with its byte count.
     pub fn line(&self) -> String {
+        self.line_with(&display_value)
+    }
+
+    pub(crate) fn line_with(&self, show: &impl Fn(&Value) -> String) -> String {
         let args = match &self.args {
             EventArgs::Digest(digest) => format!("{}…", &digest[..15]),
-            EventArgs::Values(values) => values.iter().map(display_value).collect::<Vec<_>>().join(", "),
+            EventArgs::Values(values) => values.iter().map(show).collect::<Vec<_>>().join(", "),
         };
         let shown = match &self.outcome {
             Err(failure) => format!("✗ {}", failure.short()),
-            Ok(EventResult::Value(value)) => display_value(value),
+            Ok(EventResult::Value(value)) => show(value),
             Ok(EventResult::Digest { digest, bytes, .. }) => format!("{}… ({bytes} bytes)", &digest[..15]),
         };
         format!("{}({args}) → {shown}", self.op)
