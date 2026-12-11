@@ -1396,6 +1396,47 @@ mod tests {
     }
 
     #[test]
+    fn gate_review_1_call_quota_after_capped_candidate_reports_vl0403() {
+        use velme_synth::Scripted;
+        use velme_test_support::ir_json::literal;
+
+        let dir = tempfile::tempdir().expect("project");
+        let provider = Scripted::replies([gate_f2_expensive(2), literal(2)].map(gate_f2_reply));
+        let report = build(
+            &BuildInput {
+                program: &program(GATE_F2_LEAF),
+                source: GATE_F2_LEAF,
+                project: dir.path(),
+                file: GATE_F2_FILE,
+                mode: Mode::Build,
+                backend: Some(&provider),
+                options: SynthOptions {
+                    reply_format: velme_synth::ReplyFormat::IrJson,
+                    max_retries: 1,
+                    max_calls_per_build: 1,
+                    ..SynthOptions::default()
+                },
+                run: Options {
+                    test_limits: (1, u64::MAX),
+                    ..Options::default()
+                },
+            },
+            &mut || {},
+        );
+
+        assert_eq!(provider.calls(), 1);
+        assert_eq!(report.goals[0].status, Status::Failed);
+        let diagnostic = &report.goals[0].diagnostics[0];
+        assert_eq!(diagnostic.code, Code::SynthesisFailed);
+        assert!(
+            diagnostic
+                .notes
+                .iter()
+                .any(|note| note.contains("`max_calls_per_build` = 1"))
+        );
+    }
+
+    #[test]
     fn gate_f2_mixed_candidate_failures_keep_the_synthesis_summary() {
         use velme_synth::Scripted;
         use velme_test_support::ir_json::input;

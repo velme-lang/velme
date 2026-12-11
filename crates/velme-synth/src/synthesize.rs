@@ -389,9 +389,6 @@ async fn run(
         }
         let cap = options.max_calls_per_build as usize;
         if session.calls >= cap {
-            if let Some(d) = run_limit {
-                return Err(Failure::of(d));
-            }
             let d = Diagnostic::new(
                 Code::SynthesisFailed,
                 span,
