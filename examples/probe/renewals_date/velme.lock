@@ -7,39 +7,39 @@ file          = "renewals_date.velme"
 name          = "Assess"
 signature     = "b3:c8ed9f5aa5692243046d1042ce750ba31a822c7679db02762b3c98219aa5ca13"
 contract_key  = "b3:40cd0a5286c57beec834d47143802b32e84c5067a2896831c948d61c7f3630f1"
-artifact      = "b3:be313b76d0d712d76482b4950038599d92c7b6792280e67208fba27687c091ea"
+artifact      = "b3:ddc5f42d8f7f81f4bcad1b5194101fcb63b71e99007b1e0a76f649d6019ccb8f"
 
 [[goal]]
 file          = "renewals_date.velme"
 name          = "DueSoon"
 signature     = "b3:3caec6141a35f1a764adfe6134e533a6f164578431d64985b5e88af936aaf80a"
 contract_key  = "b3:74a7f101328732e59dfbf6a415b0688520403a25738e212e14fcc762b37642fb"
-artifact      = "b3:64bab3f16b23c3b501f18a216806cee049b375892d736b095f434ec55cd62d03"
+artifact      = "b3:675de17546b9b7e5974cab7c5787477b71b6fddf87986ca907f75bc11af31d16"
 
 [[goal]]
 file          = "renewals_date.velme"
 name          = "ParseSubscription"
 signature     = "b3:b747850f022c701520739f19267e04db4e2e42a390b79c89290ea7ab5315b390"
 contract_key  = "b3:11ce6cc7ee23ee37a8e734f1be8d32871f254036e37353151257574982238987"
-artifact      = "b3:a020ab50cb758eba3fd63b87ce0c128072d0db4933185e534218b130da58fd22"
+artifact      = "b3:2776e6d225765279a4fa6d9b788a18e8812bd2f4fc6530a9d6bca59cb43b9db4"
 
 [[goal]]
 file          = "renewals_date.velme"
 name          = "ReadLines"
 signature     = "b3:105f591a190a3ad1862129d4f5d7cbc18b7728076680af0acc7bdf0560764779"
 contract_key  = "b3:97d1a500403afbc0d3aa19e7ff7ee92c77f97c9c54f27df6703499e02e4cc364"
-artifact      = "b3:e9d3ff865ceb44ed4ef04237cdcd4220f8e6031f03e011c0f038ed6c2936b20c"
+artifact      = "b3:6c6a257788907b3168d793c200cd54f5cea68101dc20c4d4c9dd8ecba258e316"
 
 [[goal]]
 file          = "renewals_date.velme"
 name          = "Reminders"
 signature     = "b3:8cd396e9def278dfaef49e0a89ed8d51112a5c35be4822d05b8faa4bee6c96d9"
 contract_key  = "b3:0c341b7a568416d154b8940aeb601d807793466dee523ac476e9c68f8a493c86"
-artifact      = "b3:788433f60e532074028e19a9e2505b49a75ca29d858b219229bae7616b3892eb"
+artifact      = "b3:056ce64c6a561e3b960bc6065384bcb9c5540ba3200d6750c083eedfca3336c1"
 
 [[goal]]
 file          = "renewals_date.velme"
 name          = "RenderReminders"
 signature     = "b3:40428632c1beff9024c099b6bc869905e7dd65ef6a7ced3186c72e580a23acee"
 contract_key  = "b3:ffaa90934376be959cb8acef11e1eee59de55594668d5a32c396ecfece2e8ae4"
-artifact      = "b3:438e7db3eb93d2ac754beb65850eec2934bf72b273159dc0e7743daa1e2914ac"
+artifact      = "b3:793dd0efb4f4635e608379564478c2149860518c41cd95b2b36c69a5db803dc7"

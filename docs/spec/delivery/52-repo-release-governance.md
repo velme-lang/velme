@@ -106,11 +106,11 @@ by commit SHA.
 
 | Version | Example | Bumped when |
 |---|---|---|
-| Language | `velme/0.3` | syntax or semantics change (RFC) |
-| Compiler/CLI | `0.3.1-alpha.1` (semver) | any release |
-| IR | `ir/0.3` | IR schema changes (`compiler/21`) |
-| Builtins | `builtins/0.3` | builtin or effect operation added/changed (`language/14`) |
-| Notation grammar | `2` | reply notation grammar changes (`compiler/22`) |
+| Language | `velme/0.4` | syntax or semantics change (RFC) |
+| Compiler/CLI | `0.4.0-alpha.1` (semver) | any release |
+| IR | `ir/0.4` | IR schema changes (`compiler/21`) |
+| Builtins | `builtins/0.4` | builtin or effect operation added/changed (`language/14`) |
+| Notation grammar | `5` | reply notation grammar changes (`compiler/22`) |
 | Prompt | `prompt/3` | prompt template changes (`compiler/22`) |
 
 **R-REL-07** Versions are independent and all recorded in every artifact manifest (INV-8). Any bump that changes a
@@ -136,7 +136,7 @@ break (RFC 0002, D-185): it accepts only `velme/0.3`, IR `0.3`, builtins `0.3` a
 provider calls, invalidates `0.2` locks once, and gets `language/spec/0.3/`, created in P4a (`0.2/` stays frozen as released). Its CHANGELOG entry says
 **invalidates locks: yes** and links RFC 0002.
 
-**R-REL-15** Release `0.4.0-alpha.1` uses IR `0.4`, builtins `0.4` (Text/CSV included, added before the tag per D-232), notation grammar `4` and a new synthesis recipe. It invalidates locks: yes; stale-lock diagnostics name the IR/builtins change even before the header changes. Re-bless fixtures without provider calls. The CHANGELOG links [RFC 0003](../../../rfc/0003-maps-and-group.md) and [RFC 0004](../../../rfc/0004-text-and-csv.md). The source header becomes `velme/0.4` with Date/Duration in the same release (D-217).
+**R-REL-15** Release `0.4.0-alpha.1` uses IR `0.4`, builtins `0.4` (Text/CSV included, added before the tag per D-232), notation grammar `5` (Dates, D-241) and a new synthesis recipe. It invalidates locks: yes; stale-lock diagnostics name the IR/builtins change even before the header changes. Re-bless fixtures without provider calls. The CHANGELOG links [RFC 0003](../../../rfc/0003-maps-and-group.md), [RFC 0004](../../../rfc/0004-text-and-csv.md) and [RFC 0005](../../../rfc/0005-dates.md). The `velme/0.4` header, beside `velme/0.3`, adds `Date` in the same release (D-217, D-237); Instant, Duration and DateTime are deferred (D-242).
 
 ## 6. Distribution and docs
 

@@ -1238,11 +1238,11 @@ fn ac_rel_06_source_release_and_current_ir_versions_are_reported() {
     assert_eq!(manifest["language_version"], "0.3");
     assert_eq!(manifest["ir_version"], "0.4");
     assert_eq!(manifest["builtins_version"], "0.4");
-    // The fixture lock records the compiler that built it; a 0.3.x patch never re-keys it (R-ART-04).
+    // The fixture lock records the compiler that built it; a 0.4.x patch never re-keys it (R-ART-04).
     assert!(
         manifest["compiler_version"]
             .as_str()
-            .is_some_and(|v| v.starts_with("0.3.")),
+            .is_some_and(|v| v.starts_with("0.4.")),
         "{manifest}"
     );
 }
