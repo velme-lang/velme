@@ -1029,9 +1029,14 @@ after the request was sent: a generation that ran out of time would only run out
 fires long before the operating system's, so it strikes mid-exchange (D-129). The waits are 1 s then 2 s with no jitter;
 a `RateLimited` with `retry_after` waits that long instead, at most 30 s. The sleep is injected, so tests take no wall
 time (D-95).
-**R-SYNTH-13** After the last retry the goal fails with `VL0403`, whose message states the cause (R-SYNTH-31);
-`--verbose` adds every attempt's diagnostics. The source `plan` is never modified; nothing is written to the artifact
-store or the lock.
+**R-SYNTH-13** When the goal's own retries end, it fails with `VL0403`, whose message states the cause (R-SYNTH-31).
+If every completed candidate crossed the whole-run cap, the goal diagnostic is `VL0611` instead (R-SYNTH-11, D-261).
+If the project-wide provider call quota prevents the next retry, the goal fails with `VL0403` naming
+`max_calls_per_build` (R-SYNTH-21), even if every completed candidate crossed the whole-run cap. `--verbose` adds
+every attempt's diagnostics when the goal's own retries end. Failed synthesis leaves the source `plan` unchanged and
+writes no candidate to the artifact store or lock. Under R-ART-22, if a rebuilt child causes a locked ancestor to
+cross the whole-run cap and recovery finds no verified replacement, the build pins the rebuilt child and drops the
+capped ancestor in the same lock write (D-261).
 **R-SYNTH-31** The learner never needs `--verbose` to know what to fix. Each failed attempt has one primary diagnostic
 (R-SYNTH-15 for verification, otherwise the first in R-CMP-16 order). Two attempts share a cause when that diagnostic
 has the same code and names the same check, example or validator rule (same stage and rule name, whatever the JSON
