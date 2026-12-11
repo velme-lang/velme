@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use velme_diagnostics::Code;
 use velme_ir::Fingerprint;
 use velme_runtime::{Lock, Store};
 use velme_test_support::{goal_id, install, program, read, repo, velme_command, wired_goal};
@@ -276,6 +277,75 @@ fn mutants_dependency_lock_failure_belongs_to_selected_root_goal() {
     assert_eq!(json_of(&mutants), json_of(&ordinary));
     assert_eq!(json_of(&mutants)["results"][0]["goal"], "Main");
     assert_eq!(codes(&json_of(&mutants)), ["VL0701"]);
+}
+
+#[test]
+fn ac_cli_47_mutants_keep_completed_lock_failures_after_source_preflight_fails() {
+    let dir = copy("add", "mutants_preflight_mixed_failures");
+    let file = "mutation.velme";
+    let sum = ["sum(range(10000))"; 6].join(" + ");
+    let source = format!(
+        r#"language: velme/0.3
+
+goal Stale() -> Number:
+    plan: "Return the old value."
+
+goal Current() -> Number:
+    plan: "Return one."
+
+goal Unrelated() -> Number:
+    plan: "Return a separate value."
+
+goal Heavy(ns: List<Number>) -> Number:
+    budget cpu=1ms
+    call:
+        current = Current()
+        unused = for n in ns: Stale()
+    plan: "Return current."
+    check:
+        - current == 1 and {sum} > 0
+    examples:
+        - Heavy([]) == 1
+"#
+    );
+    let program = program(&source);
+    for goal in ["Stale", "Current", "Unrelated", "Heavy"] {
+        let mut ir =
+            serde_json::to_value(wired_goal(&program, goal_id(&program, goal)).expect("IR shell")).expect("JSON");
+        ir["body"] = json!({"kind":"literal","type":{"t":"Number"},"value":1});
+        install(&dir, file, &program, &ir.to_string());
+    }
+    let source = source.replace("Return the old value.", "Return a new value.");
+    fs::write(dir.join(file), &source).expect("stale source");
+
+    let args = ["test", file, "--mutants", "--json"];
+    let all = velme(&dir, &args);
+    fs::write(
+        dir.join(file),
+        source.replace("Return a separate value.", "Return another value."),
+    )
+    .expect("unrelated stale source");
+    let selected = velme(&dir, &[args.as_slice(), &["--goal", "Heavy"]].concat());
+
+    for run in [all, selected] {
+        let envelope = json_of(&run);
+        assert_eq!(run.code, 4, "{envelope}");
+        assert_eq!(envelope["diagnostics"], json!([]));
+        let results = envelope["results"].as_array().expect("results");
+        assert_eq!(results.len(), 2);
+        for (result, (goal, code)) in results
+            .iter()
+            .zip([("Stale", Code::LockStale), ("Heavy", Code::BudgetExceeded)])
+        {
+            assert_eq!(result["goal"], goal);
+            assert_eq!(result["status"], "failed");
+            let diagnostics = result["diagnostics"].as_array().expect("goal diagnostics");
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(diagnostics[0]["code"], code.as_str());
+            assert!(result.get("mutation").is_none());
+            assert!(result.get("branch_coverage").is_none());
+        }
+    }
 }
 
 fn assert_report_paths(dir: &Path, result: &Value) {

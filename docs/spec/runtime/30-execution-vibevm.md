@@ -258,8 +258,9 @@ statically typed inter-goal arguments; every producer's output is checked as abo
 **R-RUN-40** Locked branch coverage (D-257 (3)). The reference interpreter observes the selected goal's original
 locked leaf body or composite tail, including nested expression bodies, lambdas and local functions. Wired goals
 have no sites. Compiler-owned call gates, call arguments, checks, child bodies and builtin internals are outside
-the report. Each site's `path` is a JSON Pointer into the IR of the original locked artifact identified by the sibling
-`artifact_hash`. It may be `/body` itself or a pointer below it. The hash and path together identify the site.
+the report. Each site's `path` is a JSON Pointer into the IR of the original locked artifact identified by the CLI
+result's `mutation.artifact_hash` (R-CLI-36). It may be `/body` itself or a pointer below it. The hash and path together
+identify the site.
 Use R-IR-39's path spelling and typed preorder. The `kind` values and outcome strings are closed under D-259
 and D-111. Report the outcomes as strings in the order shown, including `"true"` and `"false"`:
 

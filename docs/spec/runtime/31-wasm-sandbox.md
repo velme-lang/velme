@@ -48,12 +48,12 @@ re-verification stay on the interpreter, whatever `--backend` says (D-80, D-117)
 effects runs its examples and generated cases on the selected backend too, with the stub or generated effect handler
 (§5.1), so effectful leaves are covered by the differential suite; build and test never perform an effect (D-178,
 D-184). Mutation and branch coverage analysis run on the interpreter only (D-257, R-RUN-40).
-**R-SBX-18** For invocations accepted on all backends, output is byte-identical for all three values: stdout, the
-diagnostics on stderr, the exit code, `--json`, and `trace --json` with its fuel and memory figures, for a success
-and for every deterministic failure, except a leaf the WASM backend can't run under `wasm` (R-SBX-02), which is
-`VL0607` or `VL0801`, and the note on stderr, or under
-`--json` in `notices[]` (D-136), of a leaf `auto` ran on the interpreter because of a bug in Velme (D-123). Timings and
-`VL0603` are excluded, and `--verbose` notes are outside this rule. Waiting for one of the `MAX_WASM_RUNS` places counts
+**R-SBX-18** Output is byte-identical for all three backend values: stdout, the diagnostics on stderr, the exit code,
+`--json`, and `trace --json` with its fuel and memory figures, for a success and for every deterministic failure,
+except a leaf the WASM backend can't run under `wasm` (R-SBX-02), which is `VL0607` or `VL0801`, and the note on stderr,
+or under `--json` in `notices[]` (D-136), of a leaf `auto` ran on the interpreter because of a bug in Velme (D-123).
+The `test --mutants` rejection of `--backend wasm` and `--backend auto` (`VL0902`, R-CLI-36) is also an exception.
+Timings, `VL0603` and `--verbose` notes are outside this rule. Waiting for one of the `MAX_WASM_RUNS` places counts
 against the run's wall clock, so `VL0603` can come earlier on WASM. Neither `velme-cli/1` nor the trace has a `backend`
 field (D-117, D-121). A run on which a backstop fired (R-SBX-12) is a bug in Velme and is outside this rule; its note is
 given as R-SBX-12 says. On a run with neither kind of bug, `notices[]` is byte-identical across backends.
