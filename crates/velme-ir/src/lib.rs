@@ -19,7 +19,7 @@ pub use json::{CanonicalError, MAX_JSON_DEPTH, ParseError, from_json_str, from_j
 pub use lower::{Tables, body_type, calls, fetch_result_type, goal_tables, ir_type, placeholder, wired_goal};
 pub use mapping::{
     Canonical, DecodeError, DecodeProblem, OutputTooBig, SHOWN_CHARS, SHOWN_ITEMS, SHOWN_TOTAL, decode_str,
-    decode_value, display_value, encode_canonical, encode_value, json_kind,
+    decode_value, display_value, display_value_with, encode_canonical, encode_value, json_kind,
 };
 pub use node::{
     ArmCall, BinaryOperator, Bound, Call, CallNode, Domain, FOR_ITEM, ForEach, Gate, GateArm, GateForm, Goal,

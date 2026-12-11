@@ -291,6 +291,9 @@ length/format rule for that one field, not a substitute for this one.
 
 Credential-bearing data fields are sanitized before escaping, truncation, JSON, trace or stderr. The exact value
 and equivalent percent spellings render as `«<name>»` using the binding's secret name, such as `«rates»`.
+The scheduler masks a secondary child read failure or `for` list-assembly failure before flattening it into a note.
+`run --build` masks buffered build progress and notices with the run's credential snapshot. Human build and rebuild
+notices print their fixed wording and goal names before fetch credentials are resolved.
 If a run seed or clock value contains a credential, omit that numeric field from traces and omit the seed's rerun
 hint. Fixed diagnostic wording is preserved (RFC 0006 §5).
 

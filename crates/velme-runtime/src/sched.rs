@@ -279,21 +279,25 @@ impl Failed {
             }
             return;
         }
-        let goal = self.path.last();
         for diagnostic in &mut self.diagnostics {
-            diagnostic.render_message_fields(&|text| credentials.redact(text).into_owned());
-            if let Some(file) = &mut diagnostic.file {
-                credentials.redact_string(file);
-            }
-            if let Some(goal) = goal
-                && diagnostic.message.starts_with(&format!("`{goal}`"))
-            {
-                let replacement = credentials.redact(goal).into_owned();
-                diagnostic.message.replace_range(1..goal.len() + 1, &replacement);
-            }
+            Self::redact_diagnostic(diagnostic, self.path.last().map(String::as_str), credentials);
         }
         for goal in &mut self.path {
             credentials.redact_string(goal);
+        }
+    }
+
+    #[cfg(feature = "fetch")]
+    fn redact_diagnostic(diagnostic: &mut Diagnostic, goal: Option<&str>, credentials: &crate::FetchCredentials) {
+        diagnostic.render_message_fields(&|text| credentials.redact(text).into_owned());
+        if let Some(file) = &mut diagnostic.file {
+            credentials.redact_string(file);
+        }
+        if let Some(goal) = goal
+            && diagnostic.message.starts_with(&format!("`{goal}`"))
+        {
+            let replacement = credentials.redact(goal).into_owned();
+            diagnostic.message.replace_range(1..goal.len() + 1, &replacement);
         }
     }
 
@@ -309,7 +313,17 @@ impl Failed {
 
     /// The failure as notes of the goal `parent`, which it didn't stop: one line per diagnostic, `A failed because B
     /// failed: …` and its code, then the notes it carries of its own failed calls.
-    fn as_notes(&self, parent: &str) -> Vec<String> {
+    fn into_notes(
+        mut self,
+        parent: &str,
+        #[cfg(feature = "fetch")] credentials: Option<&crate::FetchCredentials>,
+    ) -> Vec<String> {
+        #[cfg(feature = "fetch")]
+        if let Some(snapshot) = credentials {
+            self.redact(snapshot);
+        }
+        #[cfg(feature = "fetch")]
+        let parent = crate::credentials::redacted(credentials, parent);
         let mut notes: Vec<String> = self
             .diagnostics
             .iter()
@@ -321,7 +335,7 @@ impl Failed {
                 )
             })
             .collect();
-        notes.extend(self.notes.iter().cloned());
+        notes.append(&mut self.notes);
         notes
     }
 }
@@ -359,28 +373,30 @@ fn first_failure(
         }
         Err(diagnostic) => Failed::new(name, vec![diagnostic]),
     };
-    #[cfg(feature = "fetch")]
-    let shown_name = crate::credentials::redacted(credentials, name);
-    #[cfg(feature = "fetch")]
-    let name = shown_name.as_ref();
     for cause in causes {
         match cause {
-            Ok(other) => {
+            Ok(other) => failed.notes.extend(other.into_notes(
+                name,
                 #[cfg(feature = "fetch")]
-                let other = {
-                    let mut other = other;
-                    if let Some(snapshot) = credentials {
-                        other.redact(snapshot);
-                    }
-                    other
-                };
-                failed.notes.extend(other.as_notes(name));
-            }
-            Err(diagnostic) => failed.notes.push(format!(
-                "`{name}` also failed: {} [{}]",
-                diagnostic.message,
-                diagnostic.code.as_str()
+                credentials,
             )),
+            Err(diagnostic) => {
+                #[cfg(feature = "fetch")]
+                let diagnostic = {
+                    let mut diagnostic = diagnostic;
+                    if let Some(snapshot) = credentials {
+                        Failed::redact_diagnostic(&mut diagnostic, Some(name), snapshot);
+                    }
+                    diagnostic
+                };
+                #[cfg(feature = "fetch")]
+                let name = crate::credentials::redacted(credentials, name);
+                failed.notes.push(format!(
+                    "`{name}` also failed: {} [{}]",
+                    diagnostic.message,
+                    diagnostic.code.as_str()
+                ));
+            }
         }
     }
     Some(failed)
@@ -1758,8 +1774,12 @@ async fn invoke(
             {
                 // The parent's own failure; a call of the wave that failed before it is a note.
                 let mut failed = Failed::new(name, vec![diagnostic]);
-                for (_, other) in &failures {
-                    failed.notes.extend(other.as_notes(name));
+                for (_, other) in failures {
+                    failed.notes.extend(other.into_notes(
+                        name,
+                        #[cfg(feature = "fetch")]
+                        shared.fetch_credentials.as_ref(),
+                    ));
                 }
                 return fail(&shared, run, started, failed);
             }
@@ -2267,6 +2287,41 @@ mod run_limit_tests {
 
     const SOURCE: &str = "language: velme/0.3\n\ngoal Work(n: Number) -> Number:\n    plan: \"Divide 100 by n.\"\n\ngoal Main(xs: List<Number>) -> List<Number>:\n    call:\n        ys = for x in xs: Work(x)\n    plan: \"Return ys.\"\n\ngoal Small(text: Text) -> Number:\n    plan: \"Return one.\"\n\ngoal TraceMany(text: Text, xs: List<Number>) -> Number:\n    call:\n        ys = for x in xs: Small(text)\n    plan: \"Return one.\"\n\ngoal ReturnText(text: Text) -> Text:\n    plan: \"Return text.\"\n\ngoal BigOutputs(text: Text, xs: List<Number>) -> Number:\n    call:\n        ys = for x in xs: ReturnText(text)\n    plan: \"Return one.\"\n\ngoal Mid(n: Number, xs: List<Number>) -> List<Number>:\n    call:\n        ys = for x in xs: Work(x)\n    plan: \"Return ys.\"\n\ngoal Total(xss: List<List<Number>>) -> Number:\n    plan: \"Return one.\"\n\ngoal GateRoot(n: Number, xs: List<Number>) -> Number:\n    call:\n        when n > 0:\n            ys = for x in xs: Mid(x, xs)\n        otherwise:\n            ys = for x in xs: Mid(x, xs)\n        z = Total(ys)\n    plan: \"Return z.\"\n";
     const FILE: &str = "limits.velme";
+
+    #[cfg(feature = "fetch")]
+    #[test]
+    fn p6s_gate_a1_secondary_for_assembly_note_masks_goal() {
+        let goal = "AssembleCredential";
+        let credentials = crate::FetchCredentials::new(
+            Default::default(),
+            std::collections::BTreeMap::from([("rates".into(), goal.into())]),
+        );
+        let span = Span::default();
+        let limits = Limits {
+            memory: 1,
+            ..Limits::SYSTEM
+        };
+        let (list, _) = velme_interp::assemble(vec![Value::from(Number::ONE)], false, Budget::new(limits));
+        let assembly = list
+            .expect_err("the list exceeds the memory limit")
+            .diagnostic(goal, span);
+        let child = Failed::new(
+            "Child",
+            vec![Diagnostic::new(Code::CheckFailed, span, "A check failed.")],
+        );
+        let failure = first_failure(
+            goal,
+            vec![((0, Some(0)), child)],
+            Some((1, assembly)),
+            Some(&credentials),
+        )
+        .expect("the child failure stays primary");
+        assert_eq!(failure.code(), Some(Code::CheckFailed));
+        assert_eq!(failure.path(), [goal, "Child"]);
+        let note = &failure.diagnostics()[0].notes[0];
+        assert!(note.starts_with("`«rates»` also failed: `«rates»`"), "{note}");
+        assert!(note.ends_with("[VL0604]") && !note.contains(goal), "{note}");
+    }
 
     fn preflight_fixture() -> (Arc<Shared>, GoalId) {
         let source = "language: velme/0.3\n\ngoal Missing(n: Number) -> Number:\n    plan: \"Return n.\"\n\ngoal Pair(n: Number, other: Number) -> Number:\n    plan: \"Add the inputs.\"\n\ngoal Parent(n: Number) -> Number:\n    call:\n        unknown = Missing(n)\n        choose:\n            when sum(range(3)) < 0:\n                got = Missing(n)\n            when unknown > 0:\n                got = Missing(n)\n            otherwise:\n                got = Missing(n)\n        next = Pair(n, unknown)\n    plan: \"Return got.\"\n";
