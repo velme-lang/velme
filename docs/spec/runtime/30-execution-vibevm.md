@@ -442,7 +442,7 @@ effect operations, staged files), so a cap crossed before it still reports `VL06
 otherwise (D-207). Its clock is injectable, so tests drive it with
 a fake clock instead of real time (R-QA-02).
 
-**R-RUN-31** Run limits (D-181, D-175, D-187, D-188). Four kinds of run-wide counter only grow during a run: the goal
+**R-RUN-31** Run limits (D-181, D-175, D-187, D-188, D-260). Four kinds of run-wide counter only grow during a run: the goal
 invocations started (`max_goal_calls` = 10 000, tightened by a goal's `calls=` for its subtree), the fuel every
 invocation spends (`max_run_fuel` = 5 × 10⁹), the output bytes the run retains (`max_run_output_bytes` = 256 MiB: the
 sum of every invocation's canonical output size, already measured for `max_output_bytes`), and the effect counters of
@@ -471,6 +471,10 @@ object is marked `"stopped": true`, since which calls happened to run depends on
 apply), and the human view lists no calls. The root event keeps its own `inputs`, `fuel` and `memory` and its
 `gates[]` and `effects[]`: they are deterministic, because the first wave of the root in which a cap is crossed is the first whose
 complete total passes it.
+
+Root-check fuel counts toward `max_run_fuel` in build verification, ordinary `velme test`, `velme run` and locked
+replay, on either backend wherever supported (D-260). Fuel equal to the cap is allowed. Fuel over the cap reports
+`VL0611` ahead of example and check failures. Within the cap, each path keeps its existing example and check precedence.
 
 `[effects.limits]` (`tooling/40` R-CLI-30 owns its syntax and units; a bad value is `VL0902`). Each key has a default and a
 fixed ceiling, and config may widen reach, never change meaning (D-175). An effect result is still charged fuel and
@@ -672,3 +676,4 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-55 | Under `velme/0.4`, `today()` and `now_ms()` in one run agree (the date of the reading); `today()` counts one ordinal step, so a later `read_text` in the same invocation records ordinal 1; a recording of a run calling `today()` holds `now_ms` and no `today` event, and its replay returns the same date; `format_date` one fuel short of its output terms is `VL0601` before memory is charged (R-RUN-04, R-RUN-05, D-240). |
 | AC-RUN-56 | The locked report covers both `if` arms, observes the lazy default of `unwrap_or` and the short-circuit of `and` and `or`, and leaves empty collections' predicates uncovered. It records no hit for a failed decision operand or a failing predicate visit and records a resolved choice before its selected expression runs. It includes sites inside lambdas and local functions in typed preorder, combines repeated visits to the same lexical site, and counts unreachable sites in the denominator. It preserves site paths, kinds and order across equivalent bodies in the 0.3 and 0.4 codecs, reports zero sites explicitly, and lists all sites past 64 (R-RUN-40, D-259). |
 | AC-RUN-57 | A corpus of bodies gives the same values, fuel and memory spent, and traces with and without branch observation. For deterministic failures, the first failure and its diagnostic code, trace, fuel and memory are identical. Its deterministically terminating leaf bodies give the same values on the interpreter and on WASM (R-RUN-40). |
+| AC-RUN-58 | A root whose body fits, but whose body plus own checks cost one fuel unit over `max_run_fuel`, stops with `VL0611` in build verification, locked build replay, `velme test`, and `velme run`. At exactly the cap, build accepts and run and test pass against the resulting lock on both backends. Covers suites with and without examples (R-CHK-08, R-RUN-31, D-260). |

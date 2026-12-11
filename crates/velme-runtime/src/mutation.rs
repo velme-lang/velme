@@ -519,7 +519,9 @@ impl Replay<'_> {
                     Ok(MutationVerdict::Stopped { code, case })
                 }
             }
-            Verdict::Watchdog(diagnostic) | Verdict::Internal(diagnostic) => Err(vec![diagnostic]),
+            Verdict::Watchdog(diagnostic) | Verdict::Internal(diagnostic) | Verdict::RunLimit(diagnostic) => {
+                Err(vec![diagnostic])
+            }
         }
     }
 

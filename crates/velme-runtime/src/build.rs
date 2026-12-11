@@ -31,7 +31,7 @@ use crate::leaf::limits;
 use crate::lock::{Entry, Lock};
 use crate::locked::{LockedGoal, load, load_for_rebuild};
 use crate::registry::Registry;
-use crate::sched::{GoalRun, Options, generated_outside, run_goal_unchecked, run_rebuild_answer};
+use crate::sched::{GoalRun, Options, VerificationMeter, generated_outside, run_goal_metered, run_rebuild_answer};
 use crate::store::{Store, StoreError};
 use crate::synth_log;
 
@@ -83,6 +83,7 @@ pub enum Mode {
     Offline,
     /// `--locked`: no synthesis and no write. A goal whose lock entry is missing or changed, or whose locked artifact
     /// no longer passes its examples, is `VL0702`; a missing or damaged artifact file is `VL0701`/`VL0703`.
+    /// Crossing a whole-run cap during verification reports `VL0611`.
     Locked,
 }
 
@@ -482,7 +483,9 @@ impl<'a> Build<'a> {
                     notes.push(self.recheck_note(id, &rejection.line));
                     feedback.push(previous(&candidate, &rejection));
                 }
-                Verdict::Watchdog(d) => return outcome(&name, Status::Failed, vec![retarget(d, span)]),
+                Verdict::Watchdog(d) | Verdict::RunLimit(d) => {
+                    return outcome(&name, Status::Failed, vec![retarget(d, span)]);
+                }
                 Verdict::Internal(d) => return outcome(&name, Status::Failed, vec![d]),
             }
         }
@@ -553,7 +556,7 @@ impl<'a> Build<'a> {
                 .with_note(rejection.line);
                 outcome(name, Status::Failed, vec![d])
             }
-            Verdict::Watchdog(d) => outcome(name, Status::Failed, vec![retarget(d, span)]),
+            Verdict::Watchdog(d) | Verdict::RunLimit(d) => outcome(name, Status::Failed, vec![retarget(d, span)]),
             Verdict::Internal(d) => outcome(name, Status::Failed, vec![d]),
         }
     }
@@ -667,7 +670,9 @@ impl<'a> Build<'a> {
                 .with_help("check the goal's examples and checks against what its calls give");
                 return outcome(name, Status::Failed, vec![d]);
             }
-            Verdict::Watchdog(d) => return outcome(name, Status::Failed, vec![retarget(d, span)]),
+            Verdict::Watchdog(d) | Verdict::RunLimit(d) => {
+                return outcome(name, Status::Failed, vec![retarget(d, span)]);
+            }
             Verdict::Internal(d) => return outcome(name, Status::Failed, vec![d]),
         };
         let synthesis = Synthesis {
@@ -763,7 +768,7 @@ impl<'a> Build<'a> {
                         feedback.push(previous(&locked.ir, &rejection));
                         continue;
                     }
-                    Verdict::Watchdog(d) => return fail(retarget(d, span)),
+                    Verdict::Watchdog(d) | Verdict::RunLimit(d) => return fail(retarget(d, span)),
                     Verdict::Internal(d) => return fail(d),
                 }
                 // A locked build writes nothing, not even a modification time (D-111).
@@ -1049,6 +1054,16 @@ impl ChildRunner for Runner<'_, '_> {
         inputs: Vec<Value>,
         effects: &velme_synth::VerificationEffects,
     ) -> Result<Invocation, Vec<Diagnostic>> {
+        self.run_metered(candidate, inputs, effects)
+            .map(|(invocation, _)| invocation)
+    }
+
+    fn run_metered(
+        &self,
+        candidate: &ValidIr,
+        inputs: Vec<Value>,
+        effects: &velme_synth::VerificationEffects,
+    ) -> Result<(Invocation, Option<velme_synth::CheckMeter>), Vec<Diagnostic>> {
         let input = self.build.input;
         let stand_in =
             manifest(input.program, self.goal, candidate, Fingerprint::of_bytes(b"candidate")).map_err(|d| vec![d])?;
@@ -1063,7 +1078,7 @@ impl ChildRunner for Runner<'_, '_> {
         );
         let registry = Registry::of(goals);
         let options = crate::verification::options(&self.build.verification_program, &self.build.verification, effects);
-        invoke_registry(input.program, self.goal, input.source, &registry, &options, inputs)
+        invoke_registry(input.program, self.goal, input.source, &registry, &options, inputs).and_then(check_meter)
     }
 
     fn admit(&self, inputs: &[TestInput]) -> Result<(), Diagnostic> {
@@ -1168,14 +1183,35 @@ pub(crate) fn invoke_registry(
     registry: &Registry,
     options: &Options,
     inputs: Vec<Value>,
-) -> Result<Invocation, Vec<Diagnostic>> {
+) -> Result<(Invocation, VerificationMeter), Vec<Diagnostic>> {
     verification_invocation(program, goal, || {
-        Ok((
-            run_goal_unchecked(program, goal, source, registry, inputs, options.clone()),
-            (),
+        Ok(run_goal_metered(
+            program,
+            goal,
+            source,
+            registry,
+            inputs,
+            options.clone(),
         ))
     })
-    .map(|(invocation, ())| invocation)
+    .and_then(|(invocation, meter)| {
+        meter
+            .map(|meter| (invocation, meter))
+            .ok_or_else(|| vec![Diagnostic::internal_error()])
+    })
+}
+
+pub(crate) fn check_meter(
+    (invocation, meter): (Invocation, VerificationMeter),
+) -> Result<(Invocation, Option<velme_synth::CheckMeter>), Vec<Diagnostic>> {
+    let interrupt = meter.interrupt().ok_or_else(|| vec![Diagnostic::internal_error()])?;
+    Ok((
+        invocation,
+        Some(velme_synth::CheckMeter {
+            interrupt,
+            charge: Box::new(move |fuel| meter.finish_checks(fuel)),
+        }),
+    ))
 }
 
 pub(crate) fn verification_invocation<T: Send>(
@@ -1220,6 +1256,90 @@ mod tests {
 
     const REPLAY_SOURCE: &str = "language: velme/0.3\n\ngoal Compare(a: List<Number>, b: List<Number>) -> Boolean:\n    plan: \"Compare the lists.\"\n";
     const REPLAY_FILE: &str = "compare.velme";
+
+    #[test]
+    fn ac_run_58_root_check_fuel_at_the_whole_run_cutoff() {
+        use crate::{Wasm, run_goal, run_goal_unchecked, test_goal};
+        use velme_synth::{ReplyFormat, Scripted};
+
+        for examples in ["", "    examples:\n        - Root() == 1\n"] {
+            let source = format!(
+                "goal Root() -> Number:\n    plan: \"Return one.\"\n    check:\n        - sum(range(64)) > 0 and result == 1\n{examples}"
+            );
+            let program = program(&source);
+            let goal = goal_id(&program, "Root");
+            let dir = tempfile::tempdir().expect("project");
+            let file = "root.velme";
+            let provider = || Scripted::replies([r#"{"body":{"kind":"literal","type":{"t":"Number"},"value":1}}"#]);
+            let build_at = |project: &Path, backend: Option<&dyn SynthBackend>, mode, cap| {
+                build(
+                    &BuildInput {
+                        program: &program,
+                        source: &source,
+                        project,
+                        file,
+                        mode,
+                        backend,
+                        options: SynthOptions {
+                            reply_format: ReplyFormat::IrJson,
+                            ..SynthOptions::default()
+                        },
+                        run: Options {
+                            test_limits: (cap, u64::MAX),
+                            ..Options::default()
+                        },
+                    },
+                    &mut || {},
+                )
+            };
+            let initial = build_at(dir.path(), Some(&provider()), Mode::Build, u64::MAX);
+            assert!(matches!(initial.goals[0].status, Status::Built(_)), "{initial:#?}");
+            let lock = Lock::read(dir.path()).expect("read lock").expect("lock");
+            let registry = Registry::load(&program, goal, file, &lock, &Store::new(dir.path())).expect("registry");
+            let body = run_goal_unchecked(&program, goal, &source, &registry, Vec::new(), Options::default());
+            let total = run_goal(&program, goal, &source, &registry, Vec::new(), Options::default()).fuel;
+            assert!(body.result().is_ok() && body.fuel < total);
+
+            for (cap, passes) in [(total, true), (total - 1, false)] {
+                let fresh = tempfile::tempdir().expect("fresh project");
+                for report in [
+                    build_at(fresh.path(), Some(&provider()), Mode::Build, cap),
+                    build_at(dir.path(), None, Mode::Locked, cap),
+                ] {
+                    if passes {
+                        assert!(matches!(report.goals[0].status, Status::Built(_)), "{report:#?}");
+                    } else {
+                        assert_eq!(report.goals[0].diagnostics[0].code, Code::RunLimitExceeded);
+                    }
+                }
+                let fresh_lock = Lock::read(fresh.path()).expect("read new lock");
+                assert_eq!(fresh_lock.is_some(), passes);
+                let registry = fresh_lock.map_or_else(
+                    || registry.clone(),
+                    |lock| {
+                        Registry::load(&program, goal, file, &lock, &Store::new(fresh.path())).expect("fresh registry")
+                    },
+                );
+                for backend in [Backend::Interp, Backend::Wasm(Arc::new(Wasm::new(None)))] {
+                    let options = Options {
+                        backend,
+                        test_limits: (cap, u64::MAX),
+                        ..Options::default()
+                    };
+                    let run = run_goal(&program, goal, &source, &registry, Vec::new(), options.clone());
+                    let tested = test_goal(&program, goal, &source, &registry, &options);
+                    if passes {
+                        assert_eq!(run.result(), body.result());
+                        assert!(tested.is_ok(), "{tested:?}");
+                    } else {
+                        assert_eq!(run.stopped_by.as_ref().expect("stopped").0, "max_run_fuel");
+                        assert_eq!(run.result().expect_err("run capped")[0].code, Code::RunLimitExceeded);
+                        assert_eq!(tested.expect_err("test capped")[0].code, Code::RunLimitExceeded);
+                    }
+                }
+            }
+        }
+    }
 
     #[derive(Debug, Default)]
     struct ReplayClock {

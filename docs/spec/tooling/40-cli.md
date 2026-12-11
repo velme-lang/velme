@@ -36,8 +36,9 @@ writer of `velme.lock` (D-12). Without `--build`, those commands never synthesiz
 **R-CLI-04** `--locked` forbids synthesis and any write to the lock; a missing or changed lock entry fails with `VL0702
 LockStale` naming the goal, while an artifact file that is missing or damaged is `VL0701` or `VL0703` (`runtime/32`
 R-ART-10, D-106). `build --locked` re-verifies every lock hit as `build` does, with no provider call; a goal that
-no longer passes its examples or checks fails with `VL0702` and the cause "no longer passes its examples", and nothing is
-dropped or written. Lock entries for goals no longer in the source are ignored, not an error. On `test`, `--locked`
+no longer passes its examples or checks fails with `VL0702` and the cause "no longer passes its examples". A whole-run
+cap during verification reports `VL0611` (R-RUN-31, D-260). In either case, nothing is dropped or written.
+Lock entries for goals no longer in the source are ignored, not an error. On `test`, `--locked`
 only forbids `--build` and any write; the verification runs as always (D-107). A generated input that fails by a runtime failure is reported as that failure, with its own code and exit code, and a failed check as `VL0501`; `VL0503` is a build's alone. CI is expected to run `velme test --locked` (D-46), not only `velme run --locked`: when
 `build` accepts a goal's artifact from the store unchanged (no synthesis needed) and whenever `velme test --locked`
 runs, Velme re-runs that goal's `examples:` and generated-input suite before trusting it (D-46, `runtime/32` R-ART-14);

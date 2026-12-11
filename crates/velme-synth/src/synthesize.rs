@@ -521,7 +521,7 @@ async fn run(
                         );
                         rejection
                     }
-                    Verdict::Watchdog(d) => {
+                    Verdict::Watchdog(d) | Verdict::RunLimit(d) => {
                         let mut d = d;
                         d.span = span;
                         record(

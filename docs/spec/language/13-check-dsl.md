@@ -87,8 +87,9 @@ other value error — make **that item fail**. The goal fails with `VL0501 Check
 underlying code as the cause ("could not evaluate `a / b`: VL0602 division by zero"). Rationale: a check that cannot be
 shown true is not satisfied, and learners see one failure kind for a broken contract.
 
-**R-CHK-08** Check evaluation is charged to the goal invocation's budget. Exhausting a budget during checks is the
-budget failure (`VL0601`, `VL0603`, `VL0604`, `VL0606`), not `VL0501` — the run was stopped, the check did not fail.
+**R-CHK-08** Check evaluation is charged to the goal invocation's budget. The root goal's own checks also count
+toward `max_run_fuel` on every path (D-260, R-RUN-31). Exhausting a budget during checks reports the budget failure
+(`VL0601`, `VL0603`, `VL0604`, `VL0606`, or `VL0611`).
 
 **R-CHK-09** If several items fail, all are reported in source order; the goal's failure (and its trace entry, D-9)
 cites the first.

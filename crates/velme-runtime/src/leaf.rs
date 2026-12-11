@@ -15,8 +15,7 @@ use velme_synth::{ChildRunner, Verdict, goal_inputs, verify};
 use std::sync::Arc;
 
 use crate::backend::Backend;
-use crate::build::invoke_registry;
-use crate::clock::Watchdog;
+use crate::build::{check_meter, invoke_registry};
 use crate::mutation::BranchObserver;
 use crate::registry::Registry;
 use crate::sched::{CheckRun, Options};
@@ -198,9 +197,7 @@ pub fn test_goal(
     let mut failures = Vec::new();
     for example in &examples {
         // Each example is its own run, with its own wall-clock allowance (D-51).
-        checks.watch(Some(Arc::new(Watchdog::start(options)).interrupt()));
-        let invocation = match runner.run(
-            &locked.ir,
+        let (invocation, meter) = match runner.invoke(
             example.args.clone(),
             &velme_synth::VerificationEffects::Given(example.stubs.clone()),
         ) {
@@ -210,7 +207,9 @@ pub fn test_goal(
                 continue;
             }
         };
-        failures.extend(example_failures(&checks, example, &invocation).0);
+        checks.watch(meter.interrupt());
+        let (found, fuel) = example_failures(&checks, example, &invocation);
+        failures.extend(meter.finish_checks(fuel).map_or_else(|limit| vec![limit], |()| found));
     }
     if !failures.is_empty() {
         return Err(failures);
@@ -258,7 +257,7 @@ pub(crate) fn test_verdict(target: &Goal, verdict: Verdict) -> Result<Tested, Ve
             };
             Err(vec![d.with_note(format!("input: {}", rejection.input))])
         }
-        Verdict::Watchdog(diagnostic) => Err(vec![diagnostic]),
+        Verdict::Watchdog(diagnostic) | Verdict::RunLimit(diagnostic) => Err(vec![diagnostic]),
         Verdict::Internal(diagnostic) => Err(vec![diagnostic]),
     }
 }
@@ -273,6 +272,17 @@ struct RegistryRunner<'a> {
     options: &'a Options,
 }
 
+impl RegistryRunner<'_> {
+    fn invoke(
+        &self,
+        inputs: Vec<Value>,
+        effects: &velme_synth::VerificationEffects,
+    ) -> Result<(Invocation, crate::sched::VerificationMeter), Vec<Diagnostic>> {
+        let options = crate::verification::options(&self.program, self.options, effects);
+        invoke_registry(&self.program, self.goal, self.source, self.registry, &options, inputs)
+    }
+}
+
 impl ChildRunner for RegistryRunner<'_> {
     fn run(
         &self,
@@ -280,8 +290,16 @@ impl ChildRunner for RegistryRunner<'_> {
         inputs: Vec<Value>,
         effects: &velme_synth::VerificationEffects,
     ) -> Result<Invocation, Vec<Diagnostic>> {
-        let options = crate::verification::options(&self.program, self.options, effects);
-        invoke_registry(&self.program, self.goal, self.source, self.registry, &options, inputs)
+        self.invoke(inputs, effects).map(|(invocation, _)| invocation)
+    }
+
+    fn run_metered(
+        &self,
+        _candidate: &ValidIr,
+        inputs: Vec<Value>,
+        effects: &velme_synth::VerificationEffects,
+    ) -> Result<(Invocation, Option<velme_synth::CheckMeter>), Vec<Diagnostic>> {
+        self.invoke(inputs, effects).and_then(check_meter)
     }
 
     /// `velme test` bills nothing, so it has nothing to stop early for: a walk that stops in a run is reported with its
