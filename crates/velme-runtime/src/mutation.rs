@@ -454,7 +454,7 @@ impl Replay<'_> {
                 &watchdog,
             ) {
                 Ok((invocation, meter)) => {
-                    let (found, fuel) = example_failures(&checks, &example, &invocation);
+                    let (found, fuel, _) = example_failures(&checks, &example, &invocation);
                     if let Some(abort) = found
                         .iter()
                         .find(|d| matches!(d.code, Code::InternalError | Code::Timeout))
