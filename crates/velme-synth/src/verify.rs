@@ -115,10 +115,29 @@ pub trait ChildRunner: Send + Sync {
         effects: &VerificationEffects,
     ) -> Result<Invocation, Vec<Diagnostic>>;
 
+    /// Runs the body and optionally holds its whole-run meter open for the root checks.
+    fn run_metered(
+        &self,
+        candidate: &ValidIr,
+        inputs: Vec<Value>,
+        effects: &VerificationEffects,
+    ) -> Result<(Invocation, Option<CheckMeter>), Vec<Diagnostic>> {
+        self.run(candidate, inputs, effects)
+            .map(|invocation| (invocation, None))
+    }
+
     /// Walks each of the goal's `inputs` for membership on the goal's own budget, before its first provider request: a
     /// stop ends the goal with its own code and no billed call (`compiler/22` R-SYNTH-63, D-167). A non-member is no stop;
     /// [`ChildRunner::run`] reports it (`VL0607`). Only the runtime calls the walk (`runtime/30` R-RUN-27, INV-9).
     fn admit(&self, inputs: &[TestInput]) -> Result<(), Diagnostic>;
+}
+
+/// The root checks share the case's watchdog and charge fuel to its whole-run budget.
+pub struct CheckMeter {
+    /// The interrupt used by the case's body.
+    pub interrupt: Interrupt,
+    /// Receives only the fuel spent after the body and output walk.
+    pub charge: Box<dyn FnOnce(u64) -> Result<(), Diagnostic> + Send>,
 }
 
 /// What a candidate that passed verification was checked on (`runtime/32` §3 `verification`).
@@ -141,6 +160,8 @@ pub enum Verdict {
     Accepted(Verified),
     /// A verdict on the candidate: it is not correct.
     Rejected(Rejection),
+    /// The run-wide cap stopped an ordinary verification case (D-260).
+    RunLimit(Diagnostic),
     /// The watchdog stopped a run (`VL0603`): never a verdict on the candidate (D-51, R-SYNTH-14).
     Watchdog(Diagnostic),
     /// A bug of ours (`VL0607`), with its notes: the runtime's entry walk names the input and domain it refused.
@@ -203,21 +224,23 @@ pub fn verify(
     candidate: &ValidIr,
     runner: &dyn ChildRunner,
 ) -> Verdict {
-    verify_from(
+    verify_cases(
         program,
         goal,
         source,
         generated,
         0,
         |_, inputs, effects| {
-            (
-                runner
-                    .run(candidate, inputs, effects)
-                    .map(|invocation| (invocation, ())),
-                None,
-            )
+            let invocation = runner.run_metered(candidate, inputs, effects);
+            let interrupt = invocation
+                .as_ref()
+                .ok()
+                .and_then(|(_, meter)| meter.as_ref())
+                .map(|meter| meter.interrupt.clone());
+            (invocation, interrupt)
         },
-        None,
+        |meter, fuel| (meter.charge)(fuel),
+        false,
     )
 }
 
@@ -238,6 +261,38 @@ pub fn verify_from<M>(
         &VerificationEffects,
     ) -> (Result<(Invocation, M), Vec<Diagnostic>>, Option<Interrupt>),
     charge_checks: Option<ChargeChecks<M>>,
+) -> Verdict {
+    verify_cases(
+        program,
+        goal,
+        source,
+        generated,
+        first_case,
+        |case, inputs, effects| {
+            let (invocation, interrupt) = run(case, inputs, effects);
+            let invocation =
+                invocation.map(|(invocation, meter)| (invocation, charge_checks.map(|charge| (meter, charge))));
+            (invocation, interrupt)
+        },
+        |(meter, charge), fuel| charge(meter, fuel),
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_cases<M>(
+    program: &Program,
+    goal: GoalId,
+    source: &str,
+    generated: &TestInputs,
+    first_case: usize,
+    mut run: impl FnMut(
+        usize,
+        Vec<Value>,
+        &VerificationEffects,
+    ) -> (Result<(Invocation, Option<M>), Vec<Diagnostic>>, Option<Interrupt>),
+    charge_checks: impl Fn(M, u64) -> Result<(), Diagnostic>,
+    mutation_replay: bool,
 ) -> Verdict {
     let Ok(mut checks) = GoalChecks::new(program, goal, source) else {
         return Verdict::Internal(Diagnostic::internal_error());
@@ -287,6 +342,12 @@ pub fn verify_from<M>(
         }
         let timed_out = || interrupt.as_ref().is_some_and(Interrupt::stopped);
         let timeout = || Verdict::Watchdog(Failure::from(Error::Interrupted).diagnostic(&target.name, target.span));
+        if !mutation_replay
+            && let Err(found) = &invocation
+            && let Some(limit) = found.first().filter(|d| d.code == Code::RunLimitExceeded)
+        {
+            return Verdict::RunLimit(limit.clone());
+        }
         if timed_out() {
             return timeout();
         }
@@ -308,14 +369,18 @@ pub fn verify_from<M>(
         if timed_out() {
             return timeout();
         }
-        if charge_checks.is_none()
+        if meter.is_none()
             && let Some(mismatch) = mismatch
         {
             return effects.annotate(mismatch);
         }
         checks.watch(interrupt.clone());
         let (checked, spent) = checks.run_measured(&invocation);
-        let limit = charge_checks.and_then(|charge| charge(meter, spent.fuel.saturating_sub(invocation.fuel)).err());
+        let meter_failure =
+            match meter.and_then(|meter| charge_checks(meter, spent.fuel.saturating_sub(invocation.fuel)).err()) {
+                Some(d) if !mutation_replay && d.code == Code::RunLimitExceeded => return Verdict::RunLimit(d),
+                failure => failure,
+            };
         if let Err(stop) = &checked
             && matches!(stop.diagnostic.code, Code::Timeout | Code::InternalError)
         {
@@ -324,8 +389,11 @@ pub fn verify_from<M>(
         if timed_out() {
             return timeout();
         }
-        if let Some(limit) = limit {
-            return effects.annotate(stopped(vec![limit], input, &names));
+        if let Some(diagnostic) = meter_failure {
+            return effects.annotate(stopped(vec![diagnostic], input, &names));
+        }
+        if !mutation_replay && let Some(mismatch) = mismatch {
+            return effects.annotate(mismatch);
         }
         max_fuel = max_fuel.max(spent.fuel);
         match checked {
@@ -454,6 +522,93 @@ fn wrap(code: Code, name: String, id: LogCause, inner: &Diagnostic, input: &Test
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p6f_r1_check_watchdog_outranks_example_mismatch() {
+        let source = "goal Root() -> Number:\n    plan: \"Return one.\"\n    check:\n        - result == 1\n    examples:\n        - Root() == 1\n";
+        let program = velme_test_support::program(source);
+        let goal = GoalId(0);
+        let key = velme_ir::contract_key(&program, goal).expect("contract key");
+        let suite = goal_inputs(&program, goal, source, key).expect("suite");
+        let verdict = verify_cases(
+            &program,
+            goal,
+            source,
+            &suite,
+            0,
+            |_, inputs, _| {
+                let invocation = Invocation {
+                    inputs,
+                    bindings: Vec::new(),
+                    result: Value::Number(2_i64.into()),
+                    fuel: 1,
+                    memory: 0,
+                };
+                // The watchdog allows the body and example comparison, then interrupts check evaluation.
+                let interrupt = Interrupt::new(|| false).with_fuel_meter(|| u64::MAX, |_| false);
+                (Ok((invocation, Some(()))), Some(interrupt))
+            },
+            |(), _| Ok(()),
+            false,
+        );
+        assert!(matches!(verdict, Verdict::Watchdog(d) if d.code == Code::Timeout));
+    }
+
+    #[test]
+    fn r_run_31_run_limit_outranks_other_failures() {
+        let source = "goal Root() -> Number:\n    plan: \"Return one.\"\n    check:\n        - result == 1\n    examples:\n        - Root() == 1\n";
+        let program = velme_test_support::program(source);
+        let goal = GoalId(0);
+        let key = velme_ir::contract_key(&program, goal).expect("contract key");
+        let suite = goal_inputs(&program, goal, source, key).expect("suite");
+        let stopped = verify_cases(
+            &program,
+            goal,
+            source,
+            &suite,
+            0,
+            |_, _, _| {
+                let limit = Diagnostic::new(Code::RunLimitExceeded, Default::default(), "run limit");
+                (Err(vec![limit]), Some(Interrupt::new(|| true)))
+            },
+            |(), _| panic!("a stopped body has no root check fuel"),
+            false,
+        );
+        assert!(matches!(stopped, Verdict::RunLimit(d) if d.code == Code::RunLimitExceeded));
+        for crosses in [false, true] {
+            let verdict = verify_cases(
+                &program,
+                goal,
+                source,
+                &suite,
+                0,
+                |_, inputs, _| {
+                    let invocation = Invocation {
+                        inputs,
+                        bindings: Vec::new(),
+                        result: Value::Number(2_i64.into()),
+                        fuel: 1,
+                        memory: 0,
+                    };
+                    (Ok((invocation, Some(()))), None)
+                },
+                |(), fuel| {
+                    assert!(fuel > 0);
+                    if crosses {
+                        Err(Diagnostic::new(Code::RunLimitExceeded, Default::default(), "run limit"))
+                    } else {
+                        Ok(())
+                    }
+                },
+                false,
+            );
+            if crosses {
+                assert!(matches!(verdict, Verdict::RunLimit(d) if d.code == Code::RunLimitExceeded));
+            } else {
+                assert!(matches!(verdict, Verdict::Rejected(r) if r.cause.code == Code::ExampleFailed));
+            }
+        }
+    }
 
     #[test]
     fn p4o_r1_f1_missing_effect_causes_preserve_structured_calls() {

@@ -76,5 +76,6 @@ pub use transport::{Sleeper, StdSleeper, with_generation_retries, with_transport
 #[cfg(any(feature = "provider-ollama", feature = "provider-external"))]
 pub use url::{ExternalUrl, UrlError};
 pub use verify::{
-    ChildRunner, Verdict, VerificationEffects, Verified, goal_inputs, goal_inputs_watched, verify, verify_from,
+    CheckMeter, ChildRunner, Verdict, VerificationEffects, Verified, goal_inputs, goal_inputs_watched, verify,
+    verify_from,
 };

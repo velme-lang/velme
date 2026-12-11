@@ -1142,9 +1142,10 @@ carries the previous artifact's IR and that failure's diagnostics as an earlier 
 would; this uses up no retry. The learner sees the failure as a note naming the child that changed (D-95).
 **R-SYNTH-47** A candidate that passes verification but that the store then refuses (runtime/32 R-ART-10, R-ART-11) is
 `VL0607`, a Velme bug, not a failed attempt (D-93).
-**R-SYNTH-15** Any failure in steps 8–9 but `VL0603` (R-SYNTH-14) and a budget stop in an input's entry walk, which ends
-the goal before its first request (R-SYNTH-63), wraps as `VL0503 VerificationFailed` with the first failing case
-(examples before generated inputs, then generation order) as the primary cause.
+**R-SYNTH-15** A whole-run cap stops build verification with `VL0611` (R-RUN-31, D-260). The watchdog stops it with
+`VL0603` (R-SYNTH-14), and a budget stop in an input's entry walk ends the goal before its first request (R-SYNTH-63).
+Other failures in steps 8–9 wrap as `VL0503 VerificationFailed` with the first failing case (examples before generated
+inputs, then generation order) as the primary cause.
 **R-SYNTH-16** Only a fully verified candidate is eligible for the artifact store (runtime/32 R-ART-11).
 
 ### 6.1 Effects in verification (v0.3, D-178)

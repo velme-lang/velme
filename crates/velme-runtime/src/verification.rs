@@ -632,7 +632,7 @@ mod tests {
                     &options,
                     inputs,
                 )
-                .map(|mut invocation| {
+                .map(|(mut invocation, _)| {
                     invocation.bindings.clear();
                     invocation
                 })
@@ -735,7 +735,7 @@ mod tests {
                 },
                 &source_effects,
             );
-            let invocation = crate::build::invoke_registry(
+            let (invocation, _) = crate::build::invoke_registry(
                 &program,
                 goal_id(&program, "Parent"),
                 source,
@@ -946,7 +946,7 @@ goal Day(n: Number) -> ClockRead:
                 ..Options::default()
             }
             .with_effects(grants.clone(), 7, reading);
-            let invocation =
+            let (invocation, _) =
                 crate::build::invoke_registry(&p, id, source, &registry, &options, vec![Value::Number(1_i64.into())])
                     .expect("live clock");
             assert_eq!(
@@ -1018,7 +1018,8 @@ goal Day(n: Number) -> ClockRead:
             let options = super::options(&Arc::new(p.clone()), &options, &missing);
             let failed =
                 crate::build::invoke_registry(&p, id, source, &registry, &options, vec![Value::Number(1_i64.into())])
-                    .expect_err("missing stub");
+                    .err()
+                    .expect("missing stub");
             assert_eq!(failed[0].code, velme_diagnostics::Code::EffectNotGiven);
             // P4p R1 finding 6: examples, generated draws and missing stubs never reach the supplied real handler.
             assert_eq!(performed.load(Ordering::SeqCst), 0);

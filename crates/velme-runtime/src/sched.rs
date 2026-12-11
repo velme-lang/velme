@@ -690,14 +690,25 @@ impl RunMeter {
     }
 }
 
-/// The scheduler's invocation totals, held open for the root checks of a verification replay.
-pub(crate) struct VerificationMeter(RunMeter, Span);
+/// The scheduler's invocation totals, held open for verification's root checks.
+pub(crate) struct VerificationMeter {
+    meter: RunMeter,
+    goal: String,
+    span: Span,
+}
 
 impl VerificationMeter {
+    pub(crate) fn interrupt(&self) -> Option<velme_interp::Interrupt> {
+        self.meter.watchdog.as_ref().map(|watchdog| watchdog.interrupt())
+    }
+
     pub(crate) fn finish_checks(mut self, fuel: u64) -> Result<(), Diagnostic> {
-        self.0.charge_fuel(fuel);
-        if self.0.stopped_by.is_some() {
-            return Err(run_limit_diagnostic(self.1));
+        let charged = self.meter.charge_fuel(fuel);
+        if self.meter.stopped_by.is_some() {
+            return Err(run_limit_diagnostic(self.span));
+        }
+        if !charged {
+            return Err(Failure::from(Error::Interrupted).diagnostic(&self.goal, self.span));
         }
         Ok(())
     }
@@ -744,6 +755,18 @@ pub fn run_goal_unchecked(
     options: Options,
 ) -> GoalRun {
     run_goal_with(program, goal, source, registry, inputs, options, RunPurpose::Unchecked).0
+}
+
+pub(crate) fn run_goal_metered(
+    program: &Program,
+    goal: GoalId,
+    source: &str,
+    registry: &Registry,
+    inputs: Vec<Value>,
+    options: Options,
+) -> (GoalRun, Option<VerificationMeter>) {
+    let (run, _, meter) = run_goal_with(program, goal, source, registry, inputs, options, RunPurpose::Metered);
+    (run, meter)
 }
 
 /// The root and watchdog of one locked mutation replay. A candidate has no artifact identity.
@@ -806,6 +829,7 @@ pub(crate) fn run_rebuild_answer(
 enum RunPurpose {
     Checked,
     Unchecked,
+    Metered,
     Verification(VerificationCase),
     Rebuild(Arc<RebuildBudget>),
     ExampleBindings(Arc<ExampleBindings>, Option<Arc<Watchdog>>),
@@ -884,9 +908,10 @@ fn run_goal_with(
         RunPurpose::ExampleBindings(_, Some(watchdog)) => Arc::clone(watchdog),
         _ => Arc::new(Watchdog::start(&options)),
     };
+    let hold_meter = matches!(purpose, RunPurpose::Metered | RunPurpose::Verification(_));
     let unchecked = matches!(
         purpose,
-        RunPurpose::Unchecked | RunPurpose::Rebuild(_) | RunPurpose::Verification(_)
+        RunPurpose::Unchecked | RunPurpose::Metered | RunPurpose::Rebuild(_) | RunPurpose::Verification(_)
     )
     .then_some(goal);
     let (rebuild_budget, verification, example_bindings) = match purpose {
@@ -997,10 +1022,11 @@ fn run_goal_with(
     let mut events = std::mem::take(&mut *shared.events.lock().unwrap_or_else(|e| e.into_inner()));
     events.sort_by(|a, b| crate::events::event_order(a, b));
     run.record_events = events;
-    let meter = shared
-        .verification
-        .is_some()
-        .then(|| VerificationMeter(std::mem::take(&mut *meter), span));
+    let meter = hold_meter.then(|| VerificationMeter {
+        meter: std::mem::take(&mut *meter),
+        goal: run.goal.clone(),
+        span,
+    });
     (run, shared.peak.load(Ordering::SeqCst), meter)
 }
 
@@ -2305,6 +2331,32 @@ mod run_limit_tests {
     impl Clock for Seconds {
         fn now(&self) -> Duration {
             Duration::from_secs(self.0.fetch_add(1, Ordering::SeqCst))
+        }
+    }
+
+    #[test]
+    fn p6f_r1_closing_example_meter_reports_late_watchdog() {
+        for (fuel_limit, expected) in [(1, Code::Timeout), (0, Code::RunLimitExceeded)] {
+            let options = Options {
+                clock: Arc::new(Seconds::default()),
+                max_wall_clock: Duration::from_secs(1),
+                ..Options::default()
+            };
+            let mut meter = RunMeter {
+                watchdog: Some(Arc::new(Watchdog::start(&options))),
+                fuel_limit,
+                ..RunMeter::default()
+            };
+            assert!(meter.charge_fuel(1), "the body finishes while the watchdog is live");
+            let meter = VerificationMeter {
+                meter,
+                goal: "Root".into(),
+                span: Span::default(),
+            };
+            let diagnostic = meter
+                .finish_checks(0)
+                .expect_err("the watchdog fires before the example closes");
+            assert_eq!(diagnostic.code, expected);
         }
     }
 
