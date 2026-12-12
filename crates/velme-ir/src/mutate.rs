@@ -127,7 +127,7 @@ pub fn enumerate_watched(
     }
     let mut enumeration = Enumeration {
         catalogue: match request.program.version() {
-            LanguageVersion::V03 | LanguageVersion::V04 => CATALOGUE,
+            LanguageVersion::V03 | LanguageVersion::V04 | LanguageVersion::V05 => CATALOGUE,
         },
         request,
         document: json_value(baseline.goal())?,

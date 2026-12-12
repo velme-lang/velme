@@ -17,6 +17,61 @@ use crate::hir::{
 };
 use crate::resolve::{Declared, DomainSource, Rule, Scope};
 
+fn literal_text(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Text { value } => Some(value),
+        _ => None,
+    }
+}
+
+fn text_args(args: &[Expr]) -> Vec<&str> {
+    args.iter().filter_map(literal_text).collect()
+}
+
+fn send_response_fits(expr: &Expr) -> bool {
+    let ExprKind::Record { fields, .. } = &expr.kind else {
+        return false;
+    };
+    let [
+        Expr {
+            kind: ExprKind::Number { text },
+            ..
+        },
+        Expr {
+            kind: ExprKind::List { items },
+            ..
+        },
+        body,
+    ] = fields.as_slice()
+    else {
+        return false;
+    };
+    if !velme_builtins::Number::parse(text).is_some_and(velme_builtins::send::final_status) {
+        return false;
+    }
+    let bytes = items.iter().try_fold(0usize, |bytes, item| {
+        let ExprKind::Record { fields, .. } = &item.kind else {
+            return None;
+        };
+        let [name, value] = fields.as_slice() else {
+            return None;
+        };
+        let name = literal_text(name)?;
+        if !velme_builtins::send::response_header_allowed(name) {
+            return None;
+        }
+        Some(
+            bytes
+                .saturating_add(name.len())
+                .saturating_add(literal_text(value)?.len())
+                .saturating_add(4),
+        )
+    });
+    bytes
+        .zip(literal_text(body))
+        .is_some_and(|(bytes, body)| velme_builtins::send::response_fits(body.len(), items.len(), bytes))
+}
+
 /// Checks every domain declaration (`language/11` §7.1): its closed set, or its condition in R-CHK-13's scope with
 /// the simple constraints split off (R-CHK-14). Every error is `VL0209` (R-TYP-29).
 pub(crate) fn check_domains(
@@ -1081,16 +1136,15 @@ impl<'f, 'a> Body<'f, 'a> {
         let mut out: Vec<crate::hir::GivenStub> = Vec::new();
         for stub in stubs {
             let name = &stub.op.name;
-            let Some(op) = velme_builtins::EFFECT_OPERATIONS
-                .iter()
-                .find(|op| op.name == name && op.signature.available(self.file.scope.features.dates))
+            let Some(op) =
+                velme_builtins::effect_operations(self.file.scope.features.dates, self.file.scope.features.send)
+                    .find(|op| op.name == name)
             else {
-                let operations = velme_builtins::EFFECT_OPERATIONS
-                    .iter()
-                    .filter(|op| op.signature.available(self.file.scope.features.dates))
-                    .map(|op| op.name)
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let operations =
+                    velme_builtins::effect_operations(self.file.scope.features.dates, self.file.scope.features.send)
+                        .map(|op| op.name)
+                        .collect::<Vec<_>>()
+                        .join(", ");
                 self.diags.push(Diagnostic::new(
                     Code::InvalidEffects,
                     stub.op.span,
@@ -1135,17 +1189,37 @@ impl<'f, 'a> Body<'f, 'a> {
             if self.diags.len() != before {
                 continue;
             }
-            // Catalog arguments are Text (or absent), so equality is their decoded literal text (R-GOAL-31).
-            let key = |args: &[Expr]| {
-                args.iter()
-                    .filter_map(|e| match &e.kind {
-                        ExprKind::Text { value } => Some(value.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\0")
-            };
-            if let Some(first) = out.iter().find(|s| s.op == *name && key(&s.args) == key(&args)) {
+            if op.capability == velme_builtins::send::CAPABILITY {
+                let args_text = text_args(&args);
+                let invalid = velme_builtins::send::operands(name, &args_text)
+                    .err()
+                    .map(|(index, message)| (args.get(index).map_or(stub.span, |arg| arg.span), message));
+                let invalid = invalid.or_else(|| {
+                    let message = if name == velme_builtins::send::REQUEST {
+                        (!send_response_fits(&result))
+                            .then_some("The response must have a final status, use only content-type, location, or retry-after headers, and fit the fixed send fixture limits.")
+                    } else {
+                        (!matches!(result.kind, ExprKind::Bool { value: true }))
+                            .then_some("A staged send stub must answer true.")
+                    };
+                    message.map(|message| (result.span, message))
+                });
+                if let Some((span, message)) = invalid {
+                    self.diags.push(Diagnostic::new(Code::TypeMismatch, span, message));
+                    continue;
+                }
+            }
+            if let Some(first) = out.iter().find(|s| {
+                if s.op != *name {
+                    return false;
+                }
+                let (first, args) = (text_args(&s.args), text_args(&args));
+                if op.capability == velme_builtins::send::CAPABILITY {
+                    first == args
+                } else {
+                    first.join("\0") == args.join("\0")
+                }
+            }) {
                 let line = velme_diagnostics::render::LineIndex::new(self.file.text)
                     .locate(first.span)
                     .line;
@@ -1546,9 +1620,8 @@ impl<'f, 'a> Body<'f, 'a> {
                             callee.span,
                             format!("I don't know what `{name}` is here."),
                         );
-                        if let Some(op) = velme_builtins::EFFECT_OPERATIONS
-                            .iter()
-                            .find(|op| op.name == name && op.signature.available(dates))
+                        if let Some(op) = velme_builtins::effect_operations(dates, self.file.scope.features.send)
+                            .find(|op| op.name == name)
                         {
                             let capability = op.capability;
                             diag = diag.with_help(if self.in_condition {

@@ -239,6 +239,10 @@ impl Failed {
         }
     }
 
+    fn is_send_omission(&self) -> bool {
+        self.diagnostics.first().is_some_and(Diagnostic::is_send_omission)
+    }
+
     fn internal(goal: &str) -> Failed {
         Failed::new(goal, vec![Diagnostic::internal_error()])
     }
@@ -357,7 +361,7 @@ fn first_failure(
         .map(|(at, failed)| (at, Ok(failed)))
         .chain(own.map(|(i, diagnostic)| ((i, None), Err(diagnostic))))
         .collect();
-    causes.sort_by_key(|(at, _)| *at);
+    causes.sort_by_key(|(at, cause)| (cause.as_ref().is_ok_and(Failed::is_send_omission), *at));
     let mut causes = causes.into_iter().map(|(_, cause)| cause);
     let mut failed = match causes.next()? {
         Ok(first) => {
@@ -375,6 +379,7 @@ fn first_failure(
     };
     for cause in causes {
         match cause {
+            Ok(other) if other.is_send_omission() => {}
             Ok(other) => failed.notes.extend(other.into_notes(
                 name,
                 #[cfg(feature = "fetch")]
@@ -643,7 +648,8 @@ struct RunMeter {
     /// Ordinary verification retains its root's output only after the checks run outside the scheduler.
     defer_root_output: bool,
     pending_root_output: Option<u64>,
-    /// The effect counters: reads, fetches, staged files and staged bytes (R-RUN-31).
+    /// The effect counters (R-RUN-31). Outbound reservations are enabled only in verification.
+    sends: Option<u64>,
     reads: u64,
     fetches: u64,
     files: u64,
@@ -672,6 +678,7 @@ impl Default for RunMeter {
             output: 0,
             defer_root_output: false,
             pending_root_output: None,
+            sends: None,
             reads: 0,
             fetches: 0,
             files: 0,
@@ -734,7 +741,16 @@ impl RunMeter {
         let (count, limit, key) = match operation {
             "read_text" | "list_files" => (&mut self.reads, self.effect_limits.read_max_ops, "read_max_ops"),
             "fetch" | "fetch_text" => (&mut self.fetches, self.effect_limits.fetch_max_ops, "fetch_max_ops"),
-            _ => return true,
+            _ => match &mut self.sends {
+                Some(count)
+                    if velme_builtins::send::OPERATIONS
+                        .iter()
+                        .any(|entry| entry.name == operation) =>
+                {
+                    (count, velme_builtins::send::MAX_OPS, "send_max_ops")
+                }
+                _ => return true,
+            },
         };
         if *count >= limit {
             self.stopped_by = Some(key.into());
@@ -838,8 +854,8 @@ impl VerificationMeter {
         {
             self.meter.retain_output(bytes);
         }
-        if self.meter.stopped_by.is_some() {
-            return Err(run_limit_diagnostic(self.span));
+        if let Some(key) = &self.meter.stopped_by {
+            return Err(run_limit_diagnostic(self.span, key));
         }
         if !charged {
             return Err(Failure::from(Error::Interrupted).diagnostic(&self.goal, self.span));
@@ -1057,6 +1073,7 @@ fn run_goal_with(
     };
     let meter = RunMeter {
         effect_limits: options.effect_limits,
+        sends: (program.version().features().send && (hold_meter || example_bindings.is_some())).then_some(0),
         defer_root_output,
         watchdog: Some(Arc::clone(&watchdog)),
         ..RunMeter::default()
@@ -1117,8 +1134,8 @@ fn run_goal_with(
         run.calls.clear();
         run.checks.clear();
         run.bindings.clear();
+        run.outcome = Err(Failed::new(&run.goal, vec![run_limit_diagnostic(span, &key)]));
         run.stopped_by = Some(StoppedBy(key));
-        run.outcome = Err(Failed::new(&run.goal, vec![run_limit_diagnostic(span)]));
     } else if meter.finish_timed_out {
         if !run
             .outcome
@@ -1201,7 +1218,18 @@ fn run_goal_with(
     (run, shared.peak.load(Ordering::SeqCst), meter)
 }
 
-fn run_limit_diagnostic(span: Span) -> Diagnostic {
+fn run_limit_diagnostic(span: Span, key: &str) -> Diagnostic {
+    let diagnostic = Diagnostic::new(
+        Code::RunLimitExceeded,
+        span,
+        "This run went past a whole-run limit and was stopped.",
+    );
+    if key == "send_max_ops" {
+        return diagnostic.with_help(format!(
+            "Verification allows up to {} outbound operations per case.",
+            velme_builtins::send::MAX_OPS
+        ));
+    }
     let calls = grouped(MAX_GOAL_CALLS);
     let fuel = if MAX_RUN_FUEL.is_multiple_of(1_000_000_000) {
         format!("{} × 10⁹", MAX_RUN_FUEL / 1_000_000_000)
@@ -1213,8 +1241,7 @@ fn run_limit_diagnostic(span: Span) -> Diagnostic {
     } else {
         format!("{} bytes", grouped(MAX_RUN_OUTPUT_BYTES))
     };
-    Diagnostic::new(Code::RunLimitExceeded, span, "This run went past a whole-run limit and was stopped.")
-        .with_help(format!("The limits are `max_goal_calls` = {calls} invocations, `max_run_fuel` = {fuel} steps, `max_run_output_bytes` = {output} of results, and the project's `read_max_ops`, `fetch_max_ops`, `write_max_files` and `write_max_bytes`, or a goal's `budget calls=`; the four run counters can be raised in `[effects.limits]` up to their ceilings, and a goal's `budget calls=` up to the system cap."))
+    diagnostic.with_help(format!("The limits are `max_goal_calls` = {calls} invocations, `max_run_fuel` = {fuel} steps, `max_run_output_bytes` = {output} of results, and the project's `read_max_ops`, `fetch_max_ops`, `write_max_files` and `write_max_bytes`, or a goal's `budget calls=`; the four run counters can be raised in `[effects.limits]` up to their ceilings, and a goal's `budget calls=` up to the system cap."))
 }
 
 /// Aborts in any binding from the same wave take precedence over the first failure or a whole-run limit.
@@ -1744,6 +1771,7 @@ async fn invoke(
             return fail(&shared, run, started, Failed::new(name, vec![diagnostic]));
         }
     }
+    let mut omission: Option<Failed> = None;
     for wave in waves(target) {
         // The arms taken in this wave, whose later sub-waves run after its first (R-RUN-29).
         let mut arms: Vec<(usize, usize)> = Vec::new();
@@ -1758,7 +1786,20 @@ async fn invoke(
             }
             // Arguments and conditions are evaluated first, on the parent's budget. A regular wave starts only if
             // all of it can; preflight keeps the calls whose arguments could be opened.
-            let Some(opened) = open(&shared, goal, limits, spent, &inputs, &values, work).await else {
+            let Some(opened) = open(
+                &shared,
+                goal,
+                limits,
+                spent,
+                &inputs,
+                &values,
+                (
+                    work,
+                    omission.is_some() || failures.iter().any(|(_, failed)| failed.is_send_omission()),
+                ),
+            )
+            .await
+            else {
                 return run;
             };
             // Spent whether everything evaluated or not: a failure's figures are what it spent before stopping.
@@ -1794,6 +1835,9 @@ async fn invoke(
                 // The parent's own failure; a call of the wave that failed before it is a note.
                 let mut failed = Failed::new(name, vec![diagnostic]);
                 for (_, other) in failures {
+                    if other.is_send_omission() {
+                        continue;
+                    }
                     failed.notes.extend(other.into_notes(
                         name,
                         #[cfg(feature = "fetch")]
@@ -1976,8 +2020,50 @@ async fn invoke(
                 shared.fetch_credentials.as_ref(),
             )
         {
-            return fail(&shared, run, started, failed);
+            if !failed.is_send_omission() {
+                return fail(&shared, run, started, failed);
+            }
+            omission.get_or_insert(failed);
         }
+    }
+    if let Some(mut failed) = omission {
+        let Some(ir) = shared.ir(goal) else {
+            return fail(&shared, run, started, Failed::internal(name));
+        };
+        let handler = Metered {
+            shared: Arc::clone(&shared),
+            sink: Arc::default(),
+        };
+        let (result, spent) = velme_interp::run_with_partial_bindings(
+            ir,
+            inputs.clone(),
+            values.iter().cloned(),
+            Budget::new(limits).after(spent).watched(Some(watchdog(&shared))),
+            &handler,
+            &path,
+        );
+        (run.fuel, run.memory) = (spent.fuel, spent.memory);
+        let result = match result {
+            Ok(result) => Some(result),
+            Err(failure) if matches!(failure.error, Error::UnboundLocal | Error::SendOmission) => None,
+            Err(failure) => {
+                let diagnostic = failure.diagnostic(name, target.span);
+                return fail(&shared, run, started, Failed::new(name, vec![diagnostic]));
+            }
+        };
+        let checks = velme_check::GoalChecks::new(&shared.program, goal, &shared.source)
+            .map(|checks| checks.watched(Some(watchdog(&shared))));
+        match checks {
+            Ok(checks) => {
+                let (diagnostic, spent) = checks.after_omission(&inputs, &values, result.as_ref(), spent);
+                (run.fuel, run.memory) = (spent.fuel, spent.memory);
+                if let Some(diagnostic) = diagnostic {
+                    failed = Failed::new(name, vec![diagnostic]);
+                }
+            }
+            Err(diagnostic) => failed = Failed::new(name, vec![diagnostic]),
+        }
+        return fail(&shared, run, started, failed);
     }
     if let Some(state) = example_bindings {
         state.save(values);
@@ -2103,7 +2189,7 @@ async fn open(
     spent: Spent,
     inputs: &[Value],
     values: &[Option<Value>],
-    work: Vec<Unit>,
+    (work, missing): (Vec<Unit>, bool),
 ) -> Option<Opened> {
     let shared = Arc::clone(shared);
     let (inputs, values) = (inputs.to_vec(), values.to_vec());
@@ -2116,7 +2202,7 @@ async fn open(
             Some(state) => &state.calls,
             None => shared.ir(goal)?.as_ref(),
         };
-        let unavailable = |failure: &Failure| example.is_some() && failure.error == Error::UnboundLocal;
+        let unavailable = |failure: &Failure| (example.is_some() || missing) && failure.error == Error::UnboundLocal;
         let mut out = Opened {
             starts: Vec::new(),
             loops: Vec::new(),
@@ -2431,7 +2517,7 @@ mod run_limit_tests {
                 before,
                 &inputs,
                 &values,
-                vec![Unit::Gate(0)],
+                (vec![Unit::Gate(0)], false),
             ))
             .expect("opened wave");
         assert!(opened.failed.is_none());
@@ -2464,7 +2550,7 @@ mod run_limit_tests {
                 before,
                 std::slice::from_ref(&input),
                 &[None, None, None],
-                vec![Unit::Gate(0), Unit::Call(binding)],
+                (vec![Unit::Gate(0), Unit::Call(binding)], false),
             ))
             .expect("opened wave");
         assert_eq!(opened.failed.expect("failed condition").code, Code::MemoryLimitExceeded);
@@ -2498,7 +2584,7 @@ mod run_limit_tests {
                 before,
                 &inputs,
                 &[None, None, None],
-                vec![Unit::Call(binding)],
+                (vec![Unit::Call(binding)], false),
             ))
             .expect("opened wave");
         assert_eq!(

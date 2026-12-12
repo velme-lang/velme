@@ -39,6 +39,20 @@ impl Program {
         crate::LanguageVersion::parse("velme", &self.language_version).unwrap_or(crate::LanguageVersion::DEFAULT)
     }
 
+    /// The catalog selected for this checked goal (D-281).
+    pub fn builtins_version(&self, goal: &Goal) -> &'static str {
+        if self.version().features().send
+            && goal
+                .effects
+                .iter()
+                .any(|effect| effect == velme_builtins::send::CAPABILITY)
+        {
+            velme_builtins::SEND_BUILTINS_VERSION
+        } else {
+            velme_builtins::BUILTINS_VERSION
+        }
+    }
+
     /// The record type `id`.
     pub fn record(&self, id: TypeId) -> Option<&RecordType> {
         self.types.get(id.0)

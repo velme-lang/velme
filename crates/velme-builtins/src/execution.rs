@@ -163,6 +163,8 @@ pub enum Error {
         /// The call in pasteable Velme source syntax.
         call: String,
     },
+    /// A valid outbound call in a generated verification case has no fixture.
+    SendOmission,
     /// `VL0609`: the fetch wall-time limit ran out.
     EffectLimitExceeded {
         /// The configured cap, in milliseconds.
@@ -285,7 +287,7 @@ impl Failure {
         match &self.error {
             Error::Internal(_) | Error::UnboundLocal | Error::EffectUnavailable { .. } => Code::InternalError,
             Error::EffectFailed(_) => Code::EffectFailed,
-            Error::EffectNotGiven { .. } => Code::EffectNotGiven,
+            Error::EffectNotGiven { .. } | Error::SendOmission => Code::EffectNotGiven,
             Error::EffectLimitExceeded { .. } => Code::EffectLimitExceeded,
             Error::EffectOutOfScope(_) => Code::EffectOutOfScope,
             Error::RunStopped => Code::RunLimitExceeded,
@@ -307,11 +309,15 @@ impl Failure {
                     "effect operation `{operation}` is not available until a later slice"
                 ));
             }
+            Error::SendOmission => {
+                Diagnostic::new(Code::EffectNotGiven, span, "This generated input needs a send fixture.")
+                    .with_send_omission()
+            }
             Error::EffectNotGiven { call } => {
-                let result = if call.starts_with("fetch(") {
-                    "HttpResponse(status: 200, headers: [], body: \"…\")"
-                } else {
-                    "…"
+                let result = match call.split_once('(').map(|(operation, _)| operation) {
+                    Some("fetch" | crate::send::REQUEST) => "HttpResponse(status: 200, headers: [], body: \"…\")",
+                    Some(operation) if crate::send::is_operation(operation) => "true",
+                    _ => "…",
                 };
                 Diagnostic::new(
                     Code::EffectNotGiven,

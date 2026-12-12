@@ -305,14 +305,14 @@ fn d_147_the_security_baseline_is_in_place() {
     assert!(analyze.contains("    permissions:\n      contents: read\n      security-events: write\n"));
 }
 
-/// AC-REL-06: The current release publishes the `language/spec/0.4/` mirror (0.4 from P6m0; `0.2/` and `0.3/` stay frozen as released), which must be byte-identical
+/// AC-REL-06: The current release publishes the `language/spec/0.5/` mirror (0.5 from P6o S1, the first language-0.5 change; `0.2/`, `0.3/` and `0.4/` stay frozen), which must be byte-identical
 /// to `docs/spec/language/*.md` (R-REL-02, R-REL-15).
 #[test]
 fn ac_rel_06_spec_mirror_matches_docs_spec_language() {
-    let mirror_dir = path("language/spec/0.4");
+    let mirror_dir = path("language/spec/0.5");
     assert!(
         mirror_dir.join("README.md").is_file(),
-        "language/spec/0.4/README.md is missing"
+        "language/spec/0.5/README.md is missing"
     );
     let docs_dir = path("docs/spec/language");
     let mut files = Vec::new();
@@ -329,24 +329,41 @@ fn ac_rel_06_spec_mirror_matches_docs_spec_language() {
         let doc_bytes = std::fs::read(docs_dir.join(file)).unwrap_or_else(|e| panic!("docs/spec/language/{file}: {e}"));
         let mirror_path = mirror_dir.join(file);
         let mirror_bytes = std::fs::read(&mirror_path).unwrap_or_else(|_| {
-            panic!("language/spec/0.4/{file} is missing: re-copy with `cp docs/spec/language/*.md language/spec/0.4/`")
+            panic!("language/spec/0.5/{file} is missing: re-copy with `cp docs/spec/language/*.md language/spec/0.5/`")
         });
         assert_eq!(
             doc_bytes, mirror_bytes,
-            "language/spec/0.4/{file} differs from docs/spec/language/{file}: re-copy with `cp docs/spec/language/*.md language/spec/0.4/`"
+            "language/spec/0.5/{file} differs from docs/spec/language/{file}: re-copy with `cp docs/spec/language/*.md language/spec/0.5/`"
         );
     }
-    for entry in std::fs::read_dir(&mirror_dir).expect("read language/spec/0.4") {
+    for entry in std::fs::read_dir(&mirror_dir).expect("read language/spec/0.5") {
         let entry = entry.expect("dir entry");
         let name = entry.file_name();
         let name_str = name.to_string_lossy().to_string();
         if name_str.ends_with(".md") && name_str != "README.md" {
             assert!(
                 docs_dir.join(&name_str).is_file(),
-                "language/spec/0.4/{name_str} does not exist in docs/spec/language/: chapter removed or renamed in docs"
+                "language/spec/0.5/{name_str} does not exist in docs/spec/language/: chapter removed or renamed in docs"
             );
         }
     }
+}
+
+/// AC-REL-06: `language/spec/0.4/` stays frozen at its state before the first language-0.5 change (main `e3ca0cc`,
+/// after `v0.4.0-alpha.1` and its 0.4 fixes; RFC 0007 S1 opened `0.5/`) (R-REL-02).
+#[test]
+fn ac_rel_06_spec_0_4_stays_frozen_before_language_0_5() {
+    let base = "e3ca0cc";
+    let output = test_command("git")
+        .args(["diff", "--exit-code", base, "--", "language/spec/0.4"])
+        .current_dir(workspace_root().expect("root"))
+        .output()
+        .expect("git diff succeeds");
+    assert!(
+        output.status.success(),
+        "language/spec/0.4 has changed since {base} (needs full history: `git fetch --unshallow`):\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 
 /// AC-REL-06: `language/spec/0.2/` stays frozen as released at `v0.2.0-alpha.1` (R-REL-02, R-REL-14, D-185).

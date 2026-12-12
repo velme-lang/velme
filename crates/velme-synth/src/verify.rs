@@ -3,11 +3,12 @@
 //! the store (R-SYNTH-16).
 
 use crate::attempt::fill_text;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use velme_builtins::Value;
 use velme_builtins::effect::EffectStub;
 use velme_builtins::execution::{Error, Failure, Interrupt, Limits};
+use velme_builtins::{Value, send};
 use velme_check::{GoalChecks, Invocation};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::{Fingerprint, ValidIr, display_value};
@@ -54,6 +55,24 @@ pub enum VerificationEffects {
         /// Drawn answers, never values from real effects.
         results: Arc<Mutex<Vec<EffectStub>>>,
     },
+    /// A verification case that may exercise send anywhere in its tree.
+    Send {
+        /// The underlying source for the whole tree.
+        source: Box<VerificationEffects>,
+        /// The case's shared outbound meter and coverage.
+        trace: Arc<Mutex<SendTrace>>,
+        /// One-based index in the canonical test suite.
+        index: usize,
+    },
+}
+
+/// The outbound operations reached within one verification case.
+#[derive(Debug, Default)]
+pub struct SendTrace {
+    /// Outbound operation names reached, without any operands.
+    pub reached: BTreeSet<&'static str>,
+    /// Outbound operations satisfied by an exact fixture at the root.
+    pub root: BTreeSet<&'static str>,
 }
 
 impl VerificationEffects {
@@ -62,6 +81,24 @@ impl VerificationEffects {
             return verdict;
         };
         let (label, answers) = match self {
+            Self::Send { source, index, trace } => {
+                let Verdict::Rejected(mut rejection) = source.annotate(Verdict::Rejected(rejection)) else {
+                    return Verdict::Internal(Diagnostic::internal_error());
+                };
+                let Ok(trace) = trace.lock() else {
+                    return Verdict::Internal(Diagnostic::internal_error());
+                };
+                rejection.diagnostics = vec![AttemptDiagnostic {
+                    code: rejection.cause.code.as_str().to_owned(),
+                    message: format!("Verification case {index} failed. Check the outbound operation and its fixture."),
+                    path: None,
+                    detail: Some(trace.reached.iter().copied().collect::<Vec<_>>().join(", ")),
+                    at: None,
+                    quote: Vec::new(),
+                }];
+                return Verdict::Rejected(rejection);
+            }
+
             Self::Given(stubs) => (GIVEN, crate::given::answers(stubs)),
             Self::Generated { results, .. } => {
                 if !matches!(
@@ -147,6 +184,8 @@ pub struct Verified {
     pub examples: u64,
     /// Generated inputs the checks ran on.
     pub generated_inputs: u64,
+    /// Generated cases omitted because they reached a valid outbound call.
+    pub omitted_inputs: u64,
     /// The fingerprint of the whole input set: the list of the inputs' canonical JSON.
     pub input_set: Fingerprint,
     /// The most fuel one run took, its checks included.
@@ -241,6 +280,7 @@ pub fn verify(
         },
         |meter, fuel, checks_passed| (meter.charge)(fuel, checks_passed),
         false,
+        Some(candidate),
     )
 }
 
@@ -276,6 +316,7 @@ pub fn verify_from<M>(
         },
         |(meter, charge), fuel, _| charge(meter, fuel),
         true,
+        None,
     )
 }
 
@@ -293,6 +334,7 @@ fn verify_cases<M>(
     ) -> (Result<(Invocation, Option<M>), Vec<Diagnostic>>, Option<Interrupt>),
     charge_checks: impl Fn(M, u64, bool) -> Result<(), Diagnostic>,
     mutation_replay: bool,
+    candidate: Option<&ValidIr>,
 ) -> Verdict {
     let Ok(mut checks) = GoalChecks::new(program, goal, source) else {
         return Verdict::Internal(Diagnostic::internal_error());
@@ -305,6 +347,9 @@ fn verify_cases<M>(
         return Verdict::Internal(Diagnostic::internal_error());
     };
     let mut max_fuel = 0;
+    let mut omitted = 0;
+    let mut covered = BTreeSet::new();
+    let has_send = target.effects.iter().any(|cap| cap == send::CAPABILITY);
     for (i, input) in generated.inputs.iter().enumerate().skip(first_case) {
         let effects = if let Some(example) = checks.examples().get(i) {
             VerificationEffects::Given(example.stubs.clone())
@@ -333,6 +378,15 @@ fn verify_cases<M>(
         } else {
             input
         };
+        let effects = if has_send {
+            VerificationEffects::Send {
+                source: Box::new(effects),
+                trace: Arc::default(),
+                index: i + 1,
+            }
+        } else {
+            effects
+        };
         let (invocation, interrupt) = run(i, input.args.clone(), &effects);
         if interrupt.is_some()
             && let Err(found) = &invocation
@@ -353,7 +407,11 @@ fn verify_cases<M>(
         }
         let (invocation, meter) = match invocation {
             Ok(invocation) => invocation,
-            Err(found) => return effects.annotate(stopped(found, input, &names)),
+            Err(found) if i >= generated.examples && found.first().is_some_and(Diagnostic::is_send_omission) => {
+                omitted += 1;
+                continue;
+            }
+            Err(found) => return effects.annotate(stopped(found, input, &names, has_send)),
         };
         let mismatch = checks.examples().get(i).and_then(|example| {
             let diagnostic = checks.judge_example(example, &invocation)?;
@@ -369,7 +427,8 @@ fn verify_cases<M>(
         if timed_out() {
             return timeout();
         }
-        if meter.is_none()
+        if !has_send
+            && meter.is_none()
             && let Some(mismatch) = mismatch
         {
             return effects.annotate(mismatch);
@@ -387,15 +446,18 @@ fn verify_cases<M>(
         if let Err(stop) = &checked
             && matches!(stop.diagnostic.code, Code::Timeout | Code::InternalError)
         {
-            return effects.annotate(stopped(vec![stop.diagnostic.clone()], input, &names));
+            return effects.annotate(stopped(vec![stop.diagnostic.clone()], input, &names, has_send));
         }
         if timed_out() {
             return timeout();
         }
         if let Some(diagnostic) = meter_failure {
-            return effects.annotate(stopped(vec![diagnostic], input, &names));
+            return effects.annotate(stopped(vec![diagnostic], input, &names, has_send));
         }
-        if !mutation_replay && let Some(mismatch) = mismatch {
+        if !has_send
+            && !mutation_replay
+            && let Some(mismatch) = mismatch
+        {
             return effects.annotate(mismatch);
         }
         max_fuel = max_fuel.max(spent.fuel);
@@ -410,20 +472,61 @@ fn verify_cases<M>(
                 {
                     let name = text(source, &failure);
                     let id = LogCause::Check(n + 1);
-                    return effects.annotate(Verdict::Rejected(wrap(
-                        Code::CheckFailed,
-                        name,
-                        id,
-                        &failure,
-                        input,
-                        &names,
-                    )));
+                    let mut rejection = wrap(Code::CheckFailed, name, id, &failure, input, &names);
+                    if has_send {
+                        rejection.local_details(&failure);
+                    }
+                    return effects.annotate(Verdict::Rejected(rejection));
                 }
             }
-            Err(stop) => return effects.annotate(stopped(vec![stop.diagnostic], input, &names)),
+            Err(stop) => return effects.annotate(stopped(vec![stop.diagnostic], input, &names, has_send)),
         }
         if let Some(mismatch) = mismatch {
             return effects.annotate(mismatch);
+        }
+        if i < generated.examples
+            && let VerificationEffects::Send { trace, .. } = &effects
+        {
+            let Ok(trace) = trace.lock() else {
+                return Verdict::Internal(Diagnostic::internal_error());
+            };
+            covered.extend(&trace.root);
+        }
+    }
+    if has_send && let Some(candidate) = candidate {
+        let mut required = BTreeSet::new();
+        let _: Result<(), std::convert::Infallible> =
+            velme_ir::mutate::walk_body(candidate.body().node(), |node, _| {
+                if let velme_ir::Node::Effect { op, .. } = node
+                    && send::is_operation(op)
+                {
+                    required.insert(op.as_str());
+                }
+                Ok(())
+            });
+        if let Some(op) = required.difference(&covered).next() {
+            let diagnostic = Diagnostic::new(
+                Code::EffectNotGiven,
+                target.span,
+                format!("Add a passing example that exercises `{op}` with its exact `given:` fixture."),
+            )
+            .with_effect_call(*op);
+            let input = TestInput {
+                json: "{}".to_owned(),
+                args: Vec::new(),
+            };
+            let Verdict::Rejected(mut rejection) = stopped(vec![diagnostic], &input, &names, has_send) else {
+                return Verdict::Internal(Diagnostic::internal_error());
+            };
+            rejection.diagnostics = vec![AttemptDiagnostic {
+                code: Code::EffectNotGiven.as_str().to_owned(),
+                message: format!("Missing passing author fixture for `{op}`. Generated cases omitted: {omitted}."),
+                path: None,
+                detail: None,
+                at: None,
+                quote: Vec::new(),
+            }];
+            return Verdict::Rejected(rejection);
         }
     }
     let identities: Vec<_> = generated.inputs.iter().map(|input| &input.json).collect();
@@ -432,7 +535,8 @@ fn verify_cases<M>(
     };
     Verdict::Accepted(Verified {
         examples: generated.examples as u64,
-        generated_inputs: (generated.inputs.len() - generated.examples) as u64,
+        generated_inputs: (generated.inputs.len() - generated.examples) as u64 - omitted,
+        omitted_inputs: omitted,
         input_set,
         max_fuel_observed: max_fuel,
     })
@@ -447,7 +551,7 @@ fn text(source: &str, diagnostic: &Diagnostic) -> String {
 }
 
 /// A run that failed: the watchdog and bugs are not verdicts; anything else is `VL0503` with the failure as its cause.
-fn stopped(found: Vec<Diagnostic>, input: &TestInput, names: &[&str]) -> Verdict {
+fn stopped(found: Vec<Diagnostic>, input: &TestInput, names: &[&str], has_send: bool) -> Verdict {
     if let Some(d) = found.iter().find(|d| d.code == Code::Timeout) {
         return Verdict::Watchdog(d.clone());
     }
@@ -464,6 +568,11 @@ fn stopped(found: Vec<Diagnostic>, input: &TestInput, names: &[&str]) -> Verdict
         String::new()
     };
     let mut rejection = wrap(first.code, name, id, first, input, names);
+    if has_send {
+        for diagnostic in &found {
+            rejection.local_details(diagnostic);
+        }
+    }
     if first.code == Code::EffectNotGiven
         && let (Some(help), Some(diagnostic)) = (&first.help, rejection.diagnostics.first_mut())
     {
@@ -486,6 +595,17 @@ fn given(input: &TestInput, names: &[&str]) -> String {
         "no input".to_owned()
     } else {
         parts.join(" and ")
+    }
+}
+
+impl Rejection {
+    fn local_details(&mut self, diagnostic: &Diagnostic) {
+        let details = std::iter::once(diagnostic.message.as_str())
+            .chain(diagnostic.notes.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.line.push_str(&format!(" {details}"));
+        self.verbose.push_str(&format!(" {details}"));
     }
 }
 
@@ -553,6 +673,7 @@ mod tests {
             },
             |(), _, _| Ok(()),
             false,
+            None,
         );
         assert!(matches!(verdict, Verdict::Watchdog(d) if d.code == Code::Timeout));
     }
@@ -576,6 +697,7 @@ mod tests {
             },
             |(), _, _| panic!("a stopped body has no root check fuel"),
             false,
+            None,
         );
         assert!(matches!(stopped, Verdict::RunLimit(d) if d.code == Code::RunLimitExceeded));
         for crosses in [false, true] {
@@ -604,6 +726,7 @@ mod tests {
                     }
                 },
                 false,
+                None,
             );
             if crosses {
                 assert!(matches!(verdict, Verdict::RunLimit(d) if d.code == Code::RunLimitExceeded));
@@ -626,7 +749,7 @@ mod tests {
                 json: input.to_owned(),
                 args: Vec::new(),
             };
-            let Verdict::Rejected(rejection) = stopped(vec![diagnostic], &input, &[]) else {
+            let Verdict::Rejected(rejection) = stopped(vec![diagnostic], &input, &[], false) else {
                 panic!("a missing effect rejects the candidate");
             };
             rejection.cause
@@ -651,7 +774,7 @@ mod tests {
             Code::EffectNotGiven,
         ] {
             let diagnostic = Diagnostic::new(code, Default::default(), "stopped").with_help("unique help");
-            let Verdict::Rejected(rejection) = stopped(vec![diagnostic], &input, &[]) else {
+            let Verdict::Rejected(rejection) = stopped(vec![diagnostic], &input, &[], false) else {
                 panic!("rejected")
             };
             assert_eq!(
@@ -690,7 +813,7 @@ mod tests {
             Code::Timeout,
         ] {
             let diagnostic = Diagnostic::new(code, Default::default(), "stopped");
-            let annotated = source.annotate(stopped(vec![diagnostic.clone()], &input, &[]));
+            let annotated = source.annotate(stopped(vec![diagnostic.clone()], &input, &[], false));
             match annotated {
                 Verdict::Rejected(rejection) => {
                     let value_rejection = matches!(
@@ -728,7 +851,7 @@ mod tests {
             args: vec![],
         };
         let diagnostic = Diagnostic::new(Code::CheckFailed, Default::default(), "failed");
-        let Verdict::Rejected(rejection) = source.annotate(stopped(vec![diagnostic], &input, &[])) else {
+        let Verdict::Rejected(rejection) = source.annotate(stopped(vec![diagnostic], &input, &[], false)) else {
             panic!("rejected")
         };
         assert_eq!(*results.lock().unwrap(), vec![answer("a"), answer("b")]);

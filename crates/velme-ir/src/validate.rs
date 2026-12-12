@@ -22,7 +22,7 @@ use crate::limits::{
     MAX_COLLECTION_NESTING, MAX_DEPTH, MAX_FN_DEPTH, MAX_IR_BYTES, MAX_LIST_ITEMS, MAX_MAP_PAIRS, MAX_NODES,
     MAX_TEXT_BYTES,
 };
-use crate::lower::{body_type, domain_entry, fetch_result_type, ir_type, wired_goal};
+use crate::lower::{body_type, domain_entry, http_result_type, ir_type, wired_goal};
 use crate::mapping::{DecodeProblem, decode_value};
 use crate::node::{
     ArmCall, BinaryOperator, Call, CallNode, Domain, Gate, GateForm, Goal, Lambda, LiteralValue, LocalFn, MapLambda,
@@ -811,7 +811,7 @@ impl<'a> Validator<'a> {
             "builtins_version",
             "built-ins version",
             &goal.builtins_version,
-            BUILTINS_VERSION,
+            self.program.builtins_version(self.target),
         );
     }
 
@@ -923,10 +923,10 @@ impl<'a> Validator<'a> {
             }
             self.path.pop();
         }
-        if let Ok(Some(result)) = fetch_result_type(self.program, self.target)
-            && let Some(fetch_types) = declarations(self.program, [&result], Reachability::Ir)
+        if let Ok(Some(result)) = http_result_type(self.program, self.target)
+            && let Some(http_types) = declarations(self.program, [&result], Reachability::Ir)
         {
-            for id in fetch_types.records {
+            for id in http_types.records {
                 if let Some(record) = self.program.record(id)
                     && !goal.types.contains_key(&record.name)
                 {
@@ -934,8 +934,13 @@ impl<'a> Validator<'a> {
                         Stage::Names,
                         "names-19",
                         format!(
-                            "it doesn't describe the record type `{}`, which `fetch` uses",
-                            record.name
+                            "it doesn't describe the record type `{}`, which `{}` uses",
+                            record.name,
+                            if self.target.effects.iter().any(|effect| effect == "fetch") {
+                                "fetch"
+                            } else {
+                                velme_builtins::send::CAPABILITY
+                            }
                         ),
                     );
                 }
@@ -954,12 +959,12 @@ impl<'a> Validator<'a> {
             .iter()
             .flat_map(CallNode::calls)
             .filter_map(|call| self.program.goals.iter().find(|g| g.name == call.goal));
-        let fetch_result = fetch_result_type(self.program, target).ok().flatten();
+        let http_result = http_result_type(self.program, target).ok().flatten();
         let roots = [target]
             .into_iter()
             .chain(callees)
             .flat_map(|goal| goal.params.iter().map(|p| &p.ty).chain([&goal.output]))
-            .chain(fetch_result.iter());
+            .chain(http_result.iter());
         declarations(self.program, roots, Reachability::Ir).unwrap_or_default()
     }
 
@@ -2773,9 +2778,11 @@ impl<'a> Validator<'a> {
             Some("a call's result")
         } else if Builtin::find(name).is_some_and(|b| b.available(self.dates_available())) {
             Some("a built-in")
-        } else if velme_builtins::EFFECT_OPERATIONS
-            .iter()
-            .any(|op| op.name == name && op.signature.available(self.dates_available()))
+        } else if velme_builtins::effect_operations(
+            true,
+            self.program.builtins_version(self.target) == velme_builtins::SEND_BUILTINS_VERSION,
+        )
+        .any(|op| op.name == name && op.signature.available(self.dates_available()))
         {
             Some("an effect operation")
         } else {
@@ -2880,7 +2887,11 @@ impl<'a> Validator<'a> {
             .map(|(i, arg)| self.expected_child(&i.to_string(), arg, depth, nesting, None))
             .collect();
         self.path.pop();
-        let Some(op) = velme_builtins::EFFECT_OPERATIONS.iter().find(|op| op.name == name) else {
+        let Some(op) = velme_builtins::effect_operations(
+            true,
+            self.program.builtins_version(self.target) == velme_builtins::SEND_BUILTINS_VERSION,
+        )
+        .find(|op| op.name == name) else {
             self.find_at(
                 &["op"],
                 Stage::Names,

@@ -203,7 +203,7 @@ impl<'p> GoalChecks<'p> {
                 None => cases.push(example),
             }
             let bindings = call_values(example);
-            let mut evaluator = self.evaluator(&example.args, &example.expected, Spent::default());
+            let mut evaluator = self.evaluator(&example.args, Some(&example.expected), Spent::default());
             self.bind_calls(&mut evaluator, bindings.iter().map(Option::as_ref));
             // Unavailable calls are left unbound. The evaluator only errors if the check actually reads one.
             for (check, lowered) in self.goal.checks.iter().zip(&self.checks) {
@@ -354,10 +354,56 @@ impl<'p> GoalChecks<'p> {
             items.push(ItemReport {
                 span: check.span,
                 parts: report.parts(check),
-                failure: Some(report.failure(self.goal, check, cause.as_ref(), invocation, show, show_text)),
+                failure: Some(report.failure(
+                    self.goal,
+                    check,
+                    cause.as_ref(),
+                    (&invocation.inputs, invocation.bindings.iter().map(Some)),
+                    show,
+                    show_text,
+                )),
             });
         }
         Ok(())
+    }
+
+    /// Runs checks whose execution needs only the available result and call bindings.
+    pub fn after_omission(
+        &self,
+        inputs: &[Value],
+        bindings: &[Option<Value>],
+        result: Option<&Value>,
+        spent: Spent,
+    ) -> (Option<Diagnostic>, Spent) {
+        let mut evaluator = self.evaluator(inputs, result, spent);
+        self.bind_calls(&mut evaluator, bindings.iter().map(Option::as_ref));
+        for (check, lowered) in self.goal.checks.iter().zip(&self.checks) {
+            let start = evaluator.spent();
+            let mut recorder = Recorder::default();
+            let outcome = check_outcome(evaluator.eval_probed(lowered.node.trusted(), &mut recorder));
+            let diagnostic = match outcome {
+                CheckOutcome::Passed => continue,
+                CheckOutcome::Error(failure) if failure.error == Error::UnboundLocal => {
+                    evaluator = evaluator.with_spent(start);
+                    continue;
+                }
+                CheckOutcome::Error(failure) => failure.diagnostic(&self.goal.name, check.span),
+                CheckOutcome::Invalid => Diagnostic::internal_error(),
+                CheckOutcome::Failed(cause) => {
+                    let report = Report::new(self.source, lowered, recorder);
+                    report.failure(
+                        self.goal,
+                        check,
+                        cause.as_ref(),
+                        (inputs, bindings.iter().map(Option::as_ref)),
+                        &display_value,
+                        &str::to_owned,
+                    )
+                }
+            };
+            return (Some(diagnostic), evaluator.spent());
+        }
+        (None, evaluator.spent())
     }
 
     /// The parts of check item `index` evaluated on `invocation` (R-CHK-10), whether it holds or not: which values it
@@ -407,12 +453,12 @@ impl<'p> GoalChecks<'p> {
             fuel: invocation.fuel,
             memory: invocation.memory,
         };
-        let mut evaluator = self.evaluator(&invocation.inputs, &invocation.result, spent);
+        let mut evaluator = self.evaluator(&invocation.inputs, Some(&invocation.result), spent);
         self.bind_calls(&mut evaluator, invocation.bindings.iter().map(Some));
         Ok(evaluator)
     }
 
-    fn evaluator(&self, inputs: &[Value], result: &Value, spent: Spent) -> Evaluator<'_> {
+    fn evaluator(&self, inputs: &[Value], result: Option<&Value>, spent: Spent) -> Evaluator<'_> {
         let mut evaluator = Evaluator::new(Limits {
             fuel: self.goal.budget.max_fuel,
             memory: self.goal.budget.max_memory,
@@ -422,7 +468,9 @@ impl<'p> GoalChecks<'p> {
         for (param, value) in self.goal.params.iter().zip(inputs) {
             evaluator.bind_input(&param.name, value.clone());
         }
-        evaluator.bind_local(result_local(), result.clone());
+        if let Some(result) = result {
+            evaluator.bind_local(result_local(), result.clone());
+        }
         evaluator
     }
 
@@ -673,12 +721,12 @@ impl<'r> Report<'r> {
     }
 
     /// The `VL0501` of `check`, which was false or failed with `cause`.
-    fn failure(
+    fn failure<'v>(
         &self,
         goal: &Goal,
         check: &Expr,
         cause: Option<&Failure>,
-        invocation: &Invocation,
+        (inputs, bindings): (&[Value], impl Iterator<Item = Option<&'v Value>>),
         show: &dyn Fn(&Value) -> String,
         show_text: &dyn Fn(&str) -> String,
     ) -> Diagnostic {
@@ -753,13 +801,13 @@ impl<'r> Report<'r> {
         }
         // What the item names is listed above with its value; only the rest of the invocation is added.
         let named = |name: &str| parts.iter().any(|part| part.text == name && part.value.is_some());
-        for (param, value) in goal.params.iter().zip(&invocation.inputs) {
+        for (param, value) in goal.params.iter().zip(inputs) {
             if !named(&param.name) {
                 diag = diag.with_note(format!("input `{}` = {}", show_text(&param.name), show(value)));
             }
         }
-        for ((_, binding), value) in goal.names().zip(&invocation.bindings) {
-            if !named(&binding.name) {
+        for ((_, binding), value) in goal.names().zip(bindings) {
+            if let Some(value) = value.filter(|_| !named(&binding.name)) {
                 diag = diag.with_note(format!("call `{}` = {}", show_text(&binding.name), show(value)));
             }
         }
@@ -832,6 +880,7 @@ fn cause_text(cause: &Failure, show: &dyn Fn(&str) -> String) -> String {
         | Error::Internal(_)
         | Error::UnboundLocal
         | Error::EffectUnavailable { .. }
+        | Error::SendOmission
         | Error::EffectNotGiven { .. }
         | Error::EffectFailed(_)
         | Error::EffectLimitExceeded { .. }

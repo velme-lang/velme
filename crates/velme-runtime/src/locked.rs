@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use velme_builtins::BUILTINS_VERSION;
 use velme_builtins::limits::MAX_CALL_DEPTH;
 use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic, Span};
@@ -86,9 +85,20 @@ impl RebuildHistory<'_> {
             return *done;
         }
         let artifact = self.store.get(entry.artifact).ok()?;
+        let catalog = if self.source.version().features().send
+            && artifact
+                .ir
+                .effects
+                .iter()
+                .any(|effect| effect == velme_builtins::send::CAPABILITY)
+        {
+            velme_builtins::SEND_BUILTINS_VERSION
+        } else {
+            velme_builtins::BUILTINS_VERSION
+        };
         if self.budget.stopped()
             || artifact.ir.goal != entry.name
-            || !versions(&artifact.manifest, self.source).is_empty()
+            || !versions_for(&artifact.manifest, self.source, catalog).is_empty()
             || !mismatches(&artifact.manifest, entry, &artifact.ir.effects).is_empty()
             || !recorded_calls_match(&artifact.manifest, &artifact.ir, self.file, self.lock, self.budget)
         {
@@ -211,7 +221,7 @@ pub fn load(program: &Program, goal: GoalId, file: &str, lock: &Lock, store: &St
                 .manifest(entry.artifact)
                 .ok()
                 .filter(|manifest| manifest.goal == target.name)
-                .map(|manifest| versions(&manifest, program))
+                .map(|manifest| versions(&manifest, program, target))
                 .filter(|causes| !causes.is_empty())
                 .unwrap_or_else(|| vec![Cause::Source]);
             return Err(EntryError::Stale(causes));
@@ -222,7 +232,7 @@ pub fn load(program: &Program, goal: GoalId, file: &str, lock: &Lock, store: &St
         let causes = if manifest.goal != target.name
             || (manifest.signature == computed_signature && manifest.contract_key == computed_contract)
         {
-            let mut causes = versions(manifest, program);
+            let mut causes = versions(manifest, program, target);
             causes.extend(mismatches(manifest, entry, &target.effects));
             causes
         } else {
@@ -236,7 +246,7 @@ pub fn load(program: &Program, goal: GoalId, file: &str, lock: &Lock, store: &St
             .manifest(entry.artifact)
             .ok()
             .filter(|manifest| manifest.goal == target.name)
-            .map(|manifest| versions(&manifest, program))
+            .map(|manifest| versions(&manifest, program, target))
             .unwrap_or_default();
         if causes.is_empty() {
             EntryError::Load(error)
@@ -244,7 +254,7 @@ pub fn load(program: &Program, goal: GoalId, file: &str, lock: &Lock, store: &St
             EntryError::Stale(causes)
         }
     })?;
-    let mut mismatches = versions(&artifact.manifest, program);
+    let mut mismatches = versions(&artifact.manifest, program, target);
     mismatches.extend(self::mismatches(&artifact.manifest, entry, &target.effects));
     if !mismatches.is_empty() {
         return Err(EntryError::Stale(mismatches));
@@ -323,7 +333,7 @@ fn mismatches(manifest: &Manifest, entry: &Entry, effects: &[String]) -> Vec<Cau
 /// (R-ART-14); empty if only the parts it doesn't record changed. `None` for HIR `analyze` doesn't return.
 fn changes(program: &Program, id: GoalId, goal: &hir::Goal, artifact: &Artifact) -> Option<Vec<Cause>> {
     let ir = &artifact.ir;
-    let mut causes = versions(&artifact.manifest, program);
+    let mut causes = versions(&artifact.manifest, program, goal);
     for (name, built) in &ir.types {
         let Some(record) = program.types.iter().find(|r| &r.name == name) else {
             causes.push(Cause::Record {
@@ -411,7 +421,11 @@ fn changes(program: &Program, id: GoalId, goal: &hir::Goal, artifact: &Artifact)
 }
 
 /// The versions `manifest` was built for that differ from the current ones (R-ART-14).
-fn versions(manifest: &Manifest, program: &Program) -> Vec<Cause> {
+fn versions(manifest: &Manifest, program: &Program, goal: &hir::Goal) -> Vec<Cause> {
+    versions_for(manifest, program, program.builtins_version(goal))
+}
+
+fn versions_for(manifest: &Manifest, program: &Program, catalog: &str) -> Vec<Cause> {
     let mut causes = Vec::new();
     let versions = [
         (
@@ -427,7 +441,7 @@ fn versions(manifest: &Manifest, program: &Program) -> Vec<Cause> {
         (
             Versioned::Builtins,
             compatibility(&manifest.builtins_version),
-            compatibility(BUILTINS_VERSION),
+            compatibility(catalog),
         ),
     ];
     for (of, built, current) in versions {

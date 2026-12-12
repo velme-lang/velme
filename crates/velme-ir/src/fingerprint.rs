@@ -11,7 +11,6 @@ use std::str::FromStr;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value as Json, json};
-use velme_builtins::BUILTINS_VERSION;
 use velme_builtins::limits::{
     MAX_LIST_SIZE, MAX_OUTPUT_BYTES, MAX_RECURSION_DEPTH, MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES, SCRATCH_STACK_BYTES,
 };
@@ -624,7 +623,7 @@ impl<'p> Contract<'p> {
             "budget": budget_document(&goal.budget, &Caps::SYSTEM),
             "language_version": self.program.language_version,
             "ir_compatibility": compatibility(IR_VERSION),
-            "builtins_compatibility": compatibility(BUILTINS_VERSION),
+            "builtins_compatibility": compatibility(self.program.builtins_version(goal)),
         }))
     }
 

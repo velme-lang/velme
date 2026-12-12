@@ -4,17 +4,17 @@ use crate::clock::Watchdog;
 use crate::sched::{Options, run_example_bindings};
 use crate::{Backend, EntryError, Lock, Registry, Store, load};
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use velme_builtins::effect::{
     EffectHandler, EffectOutcome, EffectStub, InvocationStep, StopCheck, effect_call as call,
 };
 use velme_builtins::execution::{Error, Failure};
-use velme_builtins::{EFFECT_OPERATIONS, Number, Shape, Value};
+use velme_builtins::{EFFECT_OPERATIONS, Number, Shape, Value, send};
 use velme_check::{GoalChecks, calls};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::{decode_value, display_value, encode_value, validate_calls};
 use velme_sema::hir::{GoalId, GoalKind, Program, Type, TypeId};
-use velme_synth::{Stream, VerificationEffects, draw_value, verification_seed as seed};
+use velme_synth::{SendTrace, Stream, VerificationEffects, draw_value, verification_seed as seed};
 
 /// The example's answers are shared by the entire invocation tree, including `now_ms` and `fresh_seed`.
 #[derive(Debug)]
@@ -231,15 +231,96 @@ fn sized(op: &str, args: &[Value], value: Value) -> Result<Value, Failure> {
     Ok(value)
 }
 
+#[derive(Debug)]
+struct SendHandler {
+    other: Arc<dyn EffectHandler>,
+    given: bool,
+    trace: Arc<Mutex<SendTrace>>,
+}
+
+impl EffectHandler for SendHandler {
+    fn perform_with_stop(
+        &self,
+        path: &[InvocationStep],
+        ordinal: u64,
+        op: &str,
+        args: &[Value],
+        stopped: &StopCheck<'_>,
+    ) -> EffectOutcome {
+        let Some(operation) = send::OPERATIONS.iter().find(|entry| entry.name == op) else {
+            return self.other.perform_with_stop(path, ordinal, op, args, stopped);
+        };
+        let refused = |reason| Error::out_of_scope(op, "send fixture", reason, None);
+        let result = (|| {
+            if stopped() {
+                return Err(Error::RunStopped.into());
+            }
+            {
+                let mut trace = self
+                    .trace
+                    .lock()
+                    .map_err(|_| Error::Internal(Box::new(Diagnostic::internal_error())))?;
+                trace.reached.insert(operation.name);
+            }
+            let texts: Option<Vec<&str>> = args
+                .iter()
+                .map(|arg| match arg {
+                    Value::Text(text) => Some(text.as_ref()),
+                    _ => None,
+                })
+                .collect();
+            let texts = texts.ok_or_else(|| refused("The operands must be Text."))?;
+            send::operands(op, &texts).map_err(|(_, reason)| refused(reason))?;
+            if !self.given {
+                return Err(Error::SendOmission.into());
+            }
+            let value = self.other.perform_with_stop(path, ordinal, op, args, stopped).result?;
+            if !send::result_fits(op, &value) {
+                return Err(refused("The outbound fixture result does not fit its operation.").into());
+            }
+            if path.is_empty() {
+                self.trace
+                    .lock()
+                    .map_err(|_| Error::Internal(Box::new(Diagnostic::internal_error())))?
+                    .root
+                    .insert(operation.name);
+            }
+            Ok(value)
+        })();
+        EffectOutcome {
+            result,
+            retries: 0,
+            proxied: false,
+        }
+    }
+}
+
 pub(crate) fn options(program: &Arc<Program>, original: &Options, source: &VerificationEffects) -> Options {
     let mut options = original.clone();
-    options.effects = match source {
+    let (source, trace) = match source {
+        VerificationEffects::Send { source, trace, .. } => {
+            options = options.with_jobs(1);
+            (source.as_ref(), Some(Arc::clone(trace)))
+        }
+        _ if program.version().features().send => (source, Some(Arc::default())),
+        _ => (source, None),
+    };
+    let mut handler: Arc<dyn EffectHandler> = match source {
         VerificationEffects::Given(stubs) => Arc::new(GivenHandler(stubs.clone())),
         VerificationEffects::Generated { .. } => Arc::new(GeneratedHandler {
             program: Arc::clone(program),
             source: source.clone(),
         }),
+        VerificationEffects::Send { .. } => return options,
     };
+    if let Some(trace) = trace {
+        handler = Arc::new(SendHandler {
+            other: handler,
+            given: matches!(source, VerificationEffects::Given(_)),
+            trace,
+        });
+    }
+    options.effects = handler;
     options.effect_limits = crate::effects::EffectLimits::ceilings();
     options.writes = None;
     options
@@ -425,6 +506,52 @@ mod tests {
                 case: 3,
                 results: Arc::new(Mutex::new(Vec::new())),
             },
+        }
+    }
+
+    #[test]
+    fn outbound_runtime_fixture_rejects_unexposed_response_headers() {
+        let args = ["alerts", "DELETE", "{}", ""].map(Value::text).to_vec();
+        for (name, allowed) in [("set-cookie", false), ("content-type", true)] {
+            let header = Value::record(
+                "HttpHeader",
+                vec![
+                    ("name".to_owned(), Value::text(name)),
+                    ("value".to_owned(), Value::text("x")),
+                ],
+            );
+            let result = Value::record(
+                "HttpResponse",
+                vec![
+                    (
+                        "status".to_owned(),
+                        Value::Number(velme_builtins::Number::parse("200").expect("status")),
+                    ),
+                    ("headers".to_owned(), Value::list(vec![header])),
+                    ("body".to_owned(), Value::text("")),
+                ],
+            );
+            let handler = SendHandler {
+                other: Arc::new(GivenHandler(vec![EffectStub {
+                    op: send::REQUEST.to_owned(),
+                    args: args.clone(),
+                    result: result.clone(),
+                }])),
+                given: true,
+                trace: Arc::default(),
+            };
+            let answer = handler.perform(&[], 0, send::REQUEST, &args);
+            if allowed {
+                assert_eq!(answer.expect("allowed fixture"), result);
+            } else {
+                assert_eq!(
+                    answer
+                        .expect_err("unexposed header")
+                        .diagnostic("test", velme_diagnostics::Span::default())
+                        .code,
+                    Code::EffectOutOfScope
+                );
+            }
         }
     }
 

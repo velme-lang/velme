@@ -123,6 +123,47 @@ pub fn prompt_version() -> String {
     VERSION.clone()
 }
 
+/// The recipe identity for one goal, with a separate namespace for outbound prompts.
+pub fn goal_input_version(base: &str, builtins_version: &str) -> String {
+    if builtins_version == velme_builtins::SEND_BUILTINS_VERSION {
+        format!("{base}+{}", *SEND_VERSION)
+    } else {
+        base.to_owned()
+    }
+}
+
+#[allow(clippy::expect_used)] // Fixed outbound policy and signatures are canonical JSON.
+static SEND_VERSION: LazyLock<String> = LazyLock::new(|| {
+    let operations: BTreeMap<_, _> = velme_builtins::send::OPERATIONS
+        .iter()
+        .map(|op| (op.name, send_signature(op.name)))
+        .collect();
+    let hash = Fingerprint::of(&json!({
+        "rules": SEND_RULES,
+        "operations": operations,
+        "fixtures": "structural-only-v1",
+    }))
+    .expect("fixed outbound prompt values are canonical JSON")
+    .hex();
+    format!("send-1:{hash}")
+});
+
+pub(crate) fn send_signature(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "notify" => "(dest: Text, path_args: Text, message: Text) -> Boolean [stages POST with a nonempty message]",
+        "post_json" => "(dest: Text, path_args: Text, body: Text) -> Boolean [stages POST]",
+        "put_json" => "(dest: Text, path_args: Text, body: Text) -> Boolean [stages PUT]",
+        "patch_json" => "(dest: Text, path_args: Text, body: Text) -> Boolean [stages PATCH]",
+        "delete" => "(dest: Text, path_args: Text) -> Boolean [stages DELETE without a body]",
+        "request" => {
+            "(dest: Text, method: Text, path_args: Text, body: Text) -> HttpResponse [immediate POST, PUT, PATCH or DELETE with an empty body]"
+        }
+        _ => return None,
+    })
+}
+
+const SEND_RULES: &str = "Use a lowercase destination label and a JSON object for path_args. Bodies are JSON except the notify message and the empty DELETE body. Staged operations return true when prepared. Use author fixtures to verify outbound operations.";
+
 /// The line after the Types section of a goal that reaches a domain (R-SYNTH-60); part of [`prompt_version`].
 const DOMAIN_RULE: &str = "\nDeclared types are their base in the body.";
 
@@ -291,7 +332,10 @@ fn fields(request: &SynthRequest, options: &PromptOptions) -> Result<BTreeMap<&'
         let value: Value = velme_ir::from_json_str(text).map_err(|_| Diagnostic::internal_error())?;
         fields.insert(name, canonical(&value)?);
     }
-    fields.insert("prompt_version", prompt_version());
+    fields.insert(
+        "prompt_version",
+        goal_input_version(&prompt_version(), &request.builtins_version),
+    );
     fields.insert("ir_version", request.ir_version.clone());
     fields.insert("builtins_version", request.builtins_version.clone());
     // The `effect` node's line is never in the fixed prefix, which is then the same for every goal (R-SYNTH-34): an
@@ -358,6 +402,13 @@ fn fields(request: &SynthRequest, options: &PromptOptions) -> Result<BTreeMap<&'
                 .flat_map(|op| op.signatures.iter().map(move |sig| format!("- {}{sig}", op.name))),
         );
         lines.push(EFFECT_RULES.to_owned());
+        if request
+            .effects
+            .iter()
+            .any(|effect| effect == velme_builtins::send::CAPABILITY)
+        {
+            lines.push(SEND_RULES.to_owned());
+        }
         format!("\n\nEffects:\n{}", lines.join("\n"))
     };
     fields.insert("effects", effects);

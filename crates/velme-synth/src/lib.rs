@@ -54,7 +54,7 @@ pub use options::{PromptOptions, ReplyFormat, RetryHistory, SchemaInPrompt, Synt
 pub use probe::{
     PROBE_DRAWS, PROBE_MIN_VALID, Probe, ProbeDraw, domain_passes, probe, probe_domain, probe_domain_within,
 };
-pub use prompt::{Prompt, Role, Turn, prompt_version, render, render_with};
+pub use prompt::{Prompt, Role, Turn, goal_input_version, prompt_version, render, render_with};
 pub use provider::{
     Called, DEFAULT_MAX_OUTPUT_TOKENS, Identity, MalformedReason, ProviderError, ReplyMeta, Seen, SynthBackend,
     SynthLimits, SynthProvider, SynthReply, Usage,
@@ -77,6 +77,6 @@ pub use transport::{Sleeper, StdSleeper, with_generation_retries, with_transport
 #[cfg(any(feature = "provider-ollama", feature = "provider-external"))]
 pub use url::{ExternalUrl, UrlError};
 pub use verify::{
-    CheckMeter, ChildRunner, Verdict, VerificationEffects, Verified, goal_inputs, goal_inputs_watched, verify,
-    verify_from,
+    CheckMeter, ChildRunner, SendTrace, Verdict, VerificationEffects, Verified, goal_inputs, goal_inputs_watched,
+    verify, verify_from,
 };

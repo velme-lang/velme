@@ -106,6 +106,7 @@ fn ac_synth_82_whole_stubs_are_external_and_only_bounded_stubs_enter_the_prompt(
     }];
     let text = render(&request).expect("prompt").task;
     assert!(text.contains("… and 1 more given"));
+    send_catalog_and_private_givens_are_goal_scoped();
 }
 
 struct Offered {
@@ -204,6 +205,7 @@ fn ac_synth_83_effects_require_the_flag_and_pure_requests_omit_all_effect_member
             .iter()
             .all(|e| e.get("given").is_none())
     );
+    send_catalog_and_private_givens_are_goal_scoped();
 }
 
 struct Missing;
@@ -224,4 +226,88 @@ impl velme_synth::ChildRunner for Missing {
     fn admit(&self, _: &[velme_synth::TestInput]) -> Result<(), velme_diagnostics::Diagnostic> {
         Ok(())
     }
+}
+
+#[test]
+fn ac_ir_43_send_body_and_prompt_reach_http_response_types() {
+    let source = "language: velme/0.5
+goal Send() -> Text:
+    effects send
+    plan: \"Return the response body.\"
+    examples:
+        - Send() == \"fixture body\" given:
+            request(\"test\", \"POST\", \"{}\", \"{}\") == HttpResponse(status: 201, headers: [], body: \"fixture body\")
+";
+    let program = program(source);
+    let goal = goal_id(&program, "Send");
+    let request = build_request(&program, goal, source).expect("request");
+    assert_eq!(request.ir_version, "0.4");
+    assert_eq!(request.builtins_version, "0.5");
+    let args = ["test", "POST", "{}", "{}"].map(|text| json!({"kind":"literal","type":{"t":"Text"},"value":text}));
+    let effect = json!({"kind":"effect","op":"request","args":args});
+    let mut shell = serde_json::to_value(wired_goal(&program, goal).expect("shell")).expect("json");
+    shell["body"] = json!({"kind":"field","of": effect,"field":"body"});
+    let ir = valid_ir(&program, &shell.to_string());
+    for name in ["HttpResponse", "HttpHeader"] {
+        assert!(ir.goal().types.contains_key(name), "{name}");
+        assert!(render(&request).expect("prompt").first_turn().contains(name), "{name}");
+    }
+}
+
+fn send_catalog_and_private_givens_are_goal_scoped() {
+    let source = "language: velme/0.5
+goal Plain() -> Text:
+    plan: \"Return text.\"
+goal Parent() -> Text:
+    effects send
+    call:
+        text = Plain()
+    plan: \"Return text.\"
+    examples:
+        - Parent() == \"yes\" given:
+            notify(\"test\", \"{}\", \"PRIVATE-FIXTURE\") == true
+";
+    let program = program(source);
+    let plain = build_request(&program, goal_id(&program, "Plain"), source).expect("plain request");
+    assert_eq!(plain.builtins_version, "0.4");
+    assert!(plain.effect_operations.is_empty());
+    let send = build_request(&program, goal_id(&program, "Parent"), source).expect("send request");
+    assert_eq!(send.builtins_version, "0.5");
+    assert_eq!(
+        send.effect_operations
+            .iter()
+            .map(|op| op.name.as_str())
+            .collect::<Vec<_>>(),
+        ["post_json", "notify", "put_json", "patch_json", "delete", "request"]
+    );
+    assert!(send.examples[0].given.is_empty());
+    assert!(
+        !serde_json::to_string(&send)
+            .expect("serialize request")
+            .contains("PRIVATE-FIXTURE")
+    );
+    let external = send
+        .clone()
+        .for_external(velme_synth::ReplyFormat::Notation, program.version());
+    assert!(
+        !serde_json::to_string(&external)
+            .expect("external")
+            .contains("PRIVATE-FIXTURE")
+    );
+    assert!(!render(&send).expect("prompt").first_turn().contains("PRIVATE-FIXTURE"));
+    assert!(!render(&plain).expect("prompt").first_turn().contains("post_json"));
+    // Captured on pre-slice 207d5df for the standalone velme/0.4 Plain goal.
+    assert_eq!(
+        blake3::hash(&serde_json::to_vec(&plain).expect("plain"))
+            .to_hex()
+            .as_str(),
+        "cb32f813627846cefcd766485d54f36a44546a7bd6e59d1d3b175996ced09d99"
+    );
+    let prompt = render(&plain).expect("plain prompt");
+    assert_eq!(
+        blake3::hash(prompt.first_turn().as_bytes()).to_hex().as_str(),
+        "89df2ff37535211ecaefd074b635d19df277f21b40f12106b1bee4a4099aba4e"
+    );
+    let send_prompt = render(&send).expect("send prompt");
+    assert_ne!(send_prompt.first_turn(), prompt.first_turn());
 }

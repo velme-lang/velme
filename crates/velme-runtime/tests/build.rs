@@ -1123,3 +1123,551 @@ goal Hidden(xs: List<Number>) -> Boolean:
     }
     assert!(wasm.notes().is_empty(), "{:?}", wasm.notes());
 }
+
+fn outbound_text(text: &str) -> Value {
+    json!({"kind":"literal","type":{"t":"Text"},"value":text})
+}
+
+fn outbound_effect(op: &str, args: &[&str]) -> Value {
+    json!({"kind":"effect","op":op,"args":args.iter().map(|value| outbound_text(value)).collect::<Vec<_>>()})
+}
+
+fn outbound_body() -> Value {
+    let call = outbound_effect("request", &["test", "POST", "{}", "{}"]);
+    json!({"kind":"field","of":call,"field":"body"})
+}
+
+fn outbound_replies(bodies: impl IntoIterator<Item = Value>) -> Scripted {
+    Scripted::replies(bodies.into_iter().map(|body| json!({"body": body}).to_string()))
+}
+
+#[test]
+fn outbound_omission_keeps_independent_sibling_and_caller_checks() {
+    let source = r#"language: velme/0.5
+goal Writer() -> Boolean:
+    effects send
+    plan: "Notify test."
+    examples:
+        - Writer() == true given:
+            notify("test", "{}", "hello") == true
+
+goal Sibling(flag: Boolean) -> Boolean:
+    plan: "Return flag."
+    examples:
+        - Sibling(true) == true
+
+goal Parent(flag: Boolean) -> Boolean:
+    effects send
+    call:
+        written = Writer()
+        checked = Sibling(flag)
+    plan: "Return written."
+    check:
+        - checked == true
+    examples:
+        - Parent(true) == true given:
+            notify("test", "{}", "hello") == true
+"#;
+    let dir = project("outbound-independent-sibling");
+    let provider = outbound_replies([
+        outbound_effect("notify", &["test", "{}", "hello"]),
+        json!({"kind":"input","name":"flag"}),
+        json!({"kind":"local","name":"written"}),
+    ]);
+    let built = build_with(
+        &dir,
+        source,
+        Some(&provider),
+        SynthOptions {
+            max_retries: 0,
+            ..SynthOptions::default()
+        },
+    );
+    assert_eq!(
+        status(&built, "Writer"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        built.report
+    );
+    assert_eq!(
+        status(&built, "Sibling"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        built.report
+    );
+    let details = format!("{:?}", diagnostics(&built, "Parent"));
+    assert!(details.contains("checked == true"), "{details}");
+
+    let program = program(source);
+    let lock = velme_runtime::Lock::read(&dir).expect("read lock").expect("lock");
+    let store = velme_runtime::Store::new(&dir);
+    for (goal, builtins) in [("Writer", "0.5"), ("Sibling", "0.4")] {
+        let id = velme_test_support::goal_id(&program, goal);
+        let registry = velme_runtime::Registry::load(&program, id, FILE, &lock, &store).expect("registry");
+        let manifest = &registry.get(id).expect("goal").manifest;
+        assert_eq!(manifest.builtins_version, builtins);
+        assert_eq!(manifest.ir_version, "0.4");
+        assert_eq!(
+            manifest.prompt_version.as_deref(),
+            Some(velme_synth::goal_input_version(&velme_synth::prompt_version(), builtins).as_str())
+        );
+    }
+}
+
+#[test]
+fn ac_synth_123_child_fixture_diagnostics_stay_local_across_retries() {
+    const SECRET: &str = "private-child-fixture-sentinel";
+    let child = r#"language: velme/0.5
+goal Child() -> Text:
+    effects send
+    plan: "Read the response body."
+    check:
+        - result == "ok"
+    examples:
+        - Child() == "ok" given:
+            request("test", "POST", "{}", "{}") == HttpResponse(status: 200, headers: [], body: "FIXTURE")
+"#;
+    let local = child.replace("FIXTURE", SECRET);
+    let dir = project("outbound-child-local");
+    let provider = outbound_replies([outbound_body()]);
+    let options = SynthOptions {
+        max_retries: 0,
+        ..SynthOptions::default()
+    };
+    let failed = build_with(&dir, &local, Some(&provider), options);
+    assert_eq!(provider.requests().len(), 1);
+    let local_diagnostics = diagnostics(&failed, "Child")
+        .into_iter()
+        .map(|d| d.message)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(local_diagnostics.contains("result == \"ok\""), "{local_diagnostics}");
+    assert!(local_diagnostics.contains(SECRET), "{local_diagnostics}");
+    assert!(
+        !serde_json::to_string(&provider.requests())
+            .expect("requests")
+            .contains(SECRET)
+    );
+
+    for nested in [false, true] {
+        let child = if nested {
+            child.replace("FIXTURE", "ok")
+        } else {
+            child
+                .replace("    check:\n        - result == \"ok\"\n", "")
+                .replace("FIXTURE", "ok")
+        };
+        let text = format!(
+            "{child}{}",
+            r#"
+goal Parent() -> Text:
+    effects send
+    call:
+        value = Child()
+    plan: "Return the child value."
+    check:
+        - result == "ok"
+    examples:
+        - Parent() == "ok" given:
+            request("test", "POST", "{}", "{}") == HttpResponse(status: 200, headers: [], body: "FIXTURE")
+"#
+            .replace("FIXTURE", SECRET)
+        );
+        let dir = project(if nested { "outbound-nested" } else { "outbound-caller" });
+        let provider = outbound_replies([
+            outbound_body(),
+            json!({"kind":"local","name":"value"}),
+            outbound_text("ok"),
+        ]);
+        let built = build_with(&dir, &text, Some(&provider), SynthOptions::default());
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 3, "{:?}", built.report);
+        assert_eq!(requests[1].goal, "Parent");
+        assert_eq!(requests[2].goal, "Parent");
+        assert!(!requests[2].attempts.is_empty());
+        let captured = serde_json::to_string(&requests).expect("requests");
+        assert!(!captured.contains(SECRET), "{captured}");
+    }
+    let text = child
+        .replace("Child()", "Child(flag: Boolean)")
+        .replace("- Child(flag: Boolean)", "- Child(true)")
+        .replace("FIXTURE", SECRET)
+        .replace("    check:\n        - result == \"ok\"\n", "")
+        .replace("Child(true) == \"ok\"", "Child(true) == \"safe\"");
+    let call = outbound_effect("request", &["test", "POST", "{}", "{}"]);
+    let gives_safe = |cond| json!({"kind":"if","cond":cond,"then":outbound_text("safe"),"else":outbound_text("other")});
+    let condition =
+        json!({"kind":"binary","op":"eq","left":{"kind":"field","of":call,"field":"status"},"right":literal(200)});
+    let branches = |otherwise| {
+        json!({
+            "kind":"if","cond":{"kind":"input","name":"flag"},"then":gives_safe(condition.clone()),"else":otherwise,
+        })
+    };
+    let provider = outbound_replies([
+        branches(gives_safe(outbound_effect("delete", &["test", "{}"]))),
+        branches(outbound_text("other")),
+    ]);
+    let dir = project("outbound-omission-retry");
+    let built = build_with(&dir, &text, Some(&provider), SynthOptions::default());
+    assert_eq!(
+        status(&built, "Child"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        built.report
+    );
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].attempts[0].diagnostics[0].message.contains("delete"));
+    assert!(!serde_json::to_string(&requests).expect("requests").contains(SECRET));
+}
+
+#[test]
+fn outbound_fixtures_validate_before_omission_and_require_root_coverage() {
+    let base = r#"language: velme/0.5
+goal Alert(flag: Boolean) -> Boolean:
+    effects send
+    plan: "Notify the recipient."
+    examples:
+        - Alert(true) == true given:
+            notify("alerts", "{}", "fixture") == true
+            delete("unused", "{}") == true
+"#;
+    let happy = outbound_effect("notify", &["alerts", "{}", "fixture"]);
+    let conditional = |other| {
+        json!({
+            "kind":"if", "cond":{"kind":"input","name":"flag"},
+            "then": happy, "else":other,
+        })
+    };
+
+    let dir = project("outbound-accepted");
+    let provider = outbound_replies([happy.clone()]);
+    let built = build_with(&dir, base, Some(&provider), SynthOptions::default());
+    assert_eq!(
+        status(&built, "Alert"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        built.report
+    );
+    assert!(format!("{:?}", built.report).contains("Omitted"));
+    let locked = build_mode(&dir, base, None, SynthOptions::default(), Mode::Locked);
+    assert_eq!(status(&locked, "Alert"), Status::Built(Source::Lock));
+    assert!(format!("{:?}", locked.report).contains("Omitted"));
+    let program = program(base);
+    let id = velme_test_support::goal_id(&program, "Alert");
+    let lock = velme_runtime::Lock::read(&dir).expect("read lock").expect("lock");
+    let registry =
+        velme_runtime::Registry::load(&program, id, FILE, &lock, &velme_runtime::Store::new(&dir)).expect("registry");
+    assert!(matches!(
+        velme_wasm::emit(&registry.get(id).expect("Alert").ir),
+        Err(velme_wasm::EmitError::Declined("send effects"))
+    ));
+    let tested = velme_runtime::test_goal(&program, id, base, &registry, &Options::default()).expect("test");
+    assert_eq!(tested.examples, 1);
+    assert!(tested.omitted_inputs > 0);
+
+    let missing = outbound_effect("notify", &["alerts", "{}", "different"]);
+    let provider = outbound_replies([missing]);
+    let built = build_with(
+        &project("outbound-missing"),
+        base,
+        Some(&provider),
+        SynthOptions {
+            max_retries: 0,
+            ..SynthOptions::default()
+        },
+    );
+    let missing_details = format!("{:?}", diagnostics(&built, "Alert"));
+    assert!(
+        missing_details.contains("VL0505") && missing_details.contains("different"),
+        "{missing_details}"
+    );
+
+    let checked = base.replace("    examples:", "    check:\n        - flag == true\n    examples:");
+    let provider = outbound_replies([happy.clone()]);
+    let built = build_with(
+        &project("outbound-independent-check"),
+        &checked,
+        Some(&provider),
+        SynthOptions {
+            max_retries: 0,
+            ..SynthOptions::default()
+        },
+    );
+    let check_details = format!("{:?}", diagnostics(&built, "Alert"));
+    assert!(check_details.contains("flag == true"), "{check_details}");
+
+    for (name, otherwise, expected) in [
+        ("coverage", outbound_effect("delete", &["alerts", "{}"]), "delete"),
+        ("malformed", outbound_effect("delete", &["Bad", "{}"]), "destination"),
+        (
+            "overcap",
+            json!({"kind":"effect","op":"notify","args":[
+                outbound_text("alerts"),outbound_text("{}"),
+                json!({"kind":"binary","op":"add","left":outbound_text(&"x".repeat(32768)),"right":outbound_text(&"x".repeat(32769))})
+            ]}),
+            "64 KiB",
+        ),
+    ] {
+        let dir = project(&format!("outbound-{name}"));
+        let provider = outbound_replies([conditional(otherwise)]);
+        let options = SynthOptions {
+            max_retries: 0,
+            ..SynthOptions::default()
+        };
+        let built = build_with(&dir, base, Some(&provider), options);
+        let diagnostics = format!("{:?}", diagnostics(&built, "Alert"));
+        assert!(diagnostics.contains(expected), "{name}: {diagnostics}");
+    }
+}
+
+#[test]
+fn outbound_child_omission_does_not_hide_a_caller_body_division_by_zero() {
+    let source = r#"language: velme/0.5
+goal Child() -> HttpResponse:
+    effects send
+    plan: "Make the request."
+    examples:
+        - Child() == HttpResponse(status: 200, headers: [], body: "ok") given:
+            request("test", "POST", "{}", "{}") == HttpResponse(status: 200, headers: [], body: "ok")
+goal Parent(flag: Boolean) -> Number:
+    effects send
+    call:
+        response = Child()
+    plan: "Use the response status only when flag is true."
+    examples:
+        - Parent(true) == 200 given:
+            request("test", "POST", "{}", "{}") == HttpResponse(status: 200, headers: [], body: "ok")
+"#;
+    let body = json!({"kind":"if","cond":{"kind":"input","name":"flag"},
+        "then":{"kind":"field","of":{"kind":"local","name":"response"},"field":"status"},
+        "else":{"kind":"binary","op":"div","left":literal(1),"right":literal(0)}});
+    let provider = outbound_replies([
+        outbound_effect("request", &["test", "POST", "{}", "{}"]),
+        body.clone(),
+        body,
+    ]);
+    let built = build_with(
+        &project("outbound-independent-body"),
+        source,
+        Some(&provider),
+        SynthOptions {
+            max_retries: 1,
+            ..SynthOptions::default()
+        },
+    );
+    assert_eq!(
+        status(&built, "Child"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        built.report
+    );
+    assert_eq!(status(&built, "Parent"), Status::Failed, "{:?}", built.report);
+    let diagnostics = format!("{:?}", diagnostics(&built, "Parent"));
+    assert!(diagnostics.contains("divide 1 by 0"), "{diagnostics}");
+    let requests = provider.requests();
+    let feedback = &requests[2].attempts[0].diagnostics;
+    assert!(feedback.iter().any(|d| d.code == "VL0602"), "{feedback:?}");
+}
+
+#[test]
+fn outbound_fixture_operation_501_stops_the_whole_verification_case() {
+    for count in [500, 501] {
+        let source = format!(
+            r#"language: velme/0.5
+goal Alert() -> Number:
+    effects send
+    plan: "Notify once per item and count the results."
+    examples:
+        - Alert() == {count} given:
+            notify("alerts", "{{}}", "fixture") == true
+"#
+        );
+        let body = json!({"kind":"builtin","name":"length","args":[{"kind":"map",
+            "list":{"kind":"list","of":{"t":"Number"},"items":vec![literal(1); count]},
+            "fn":{"param":"x","body":outbound_effect("notify", &["alerts", "{}", "fixture"])}
+        }]});
+        let provider = outbound_replies([body]);
+        let built = build_with(
+            &project(&format!("outbound-operations-{count}")),
+            &source,
+            Some(&provider),
+            SynthOptions {
+                max_retries: 0,
+                ..SynthOptions::default()
+            },
+        );
+        if count == 500 {
+            assert_eq!(
+                status(&built, "Alert"),
+                Status::Built(Source::Synthesized),
+                "{:?}",
+                built.report
+            );
+        } else {
+            assert_eq!(status(&built, "Alert"), Status::Failed, "{:?}", built.report);
+            assert_eq!(diagnostics(&built, "Alert")[0].code, Code::RunLimitExceeded);
+        }
+    }
+}
+
+#[test]
+fn repeated_missing_send_fixture_keeps_the_response_derived_call_local() {
+    const SECRET: &str = "sentinel-from-child-fixture";
+    let source = r#"language: velme/0.5
+goal Child() -> Text:
+    effects send
+    plan: "Return the response body."
+    examples:
+        - Child() == "ok" given:
+            request("test", "POST", "{}", "{}") == HttpResponse(status: 200, headers: [], body: "ok")
+goal Parent() -> Boolean:
+    effects send
+    call:
+        message = Child()
+    plan: "Notify with the response body."
+    examples:
+        - Parent() == true given:
+            request("test", "POST", "{}", "{}") == HttpResponse(status: 200, headers: [], body: "SENTINEL")
+"#
+    .replace("SENTINEL", SECRET);
+    let body = json!({"kind":"effect","op":"notify","args":[outbound_text("alerts"),outbound_text("{}"),
+        {"kind":"local","name":"message"}]});
+    let provider = outbound_replies([outbound_body(), body.clone(), body]);
+    let built = build_with(
+        &project("outbound-repeat-private-stub"),
+        &source,
+        Some(&provider),
+        SynthOptions::default(),
+    );
+    assert_eq!(
+        status(&built, "Child"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        built.report
+    );
+    assert_eq!(status(&built, "Parent"), Status::Failed, "{:?}", built.report);
+    let local = diagnostics(&built, "Parent")
+        .into_iter()
+        .map(|d| d.message)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        local.contains(&format!(r#"notify("alerts", "{{}}", "{SECRET}")"#)),
+        "{local}"
+    );
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        !serde_json::to_string(&requests)
+            .expect("provider requests")
+            .contains(SECRET)
+    );
+}
+
+#[test]
+fn outbound_root_loads_legacy_child_with_preslice_identity_and_rejects_swapped_catalogs() {
+    let source = r#"language: velme/0.5
+goal Plain() -> Text:
+    plan: "Return text."
+goal Parent() -> Text:
+    effects send
+    call:
+        text = Plain()
+    plan: "Notify and return the child's text."
+    examples:
+        - Parent() == "yes" given:
+            notify("alerts", "{}", "fixture") == true
+"#;
+    let dir = project("outbound-mixed-catalogs");
+    let provider = outbound_replies([
+        outbound_text("yes"),
+        json!({"kind":"if","cond":outbound_effect("notify", &["alerts", "{}", "fixture"]),
+            "then":{"kind":"local","name":"text"},"else":outbound_text("no")}),
+    ]);
+    let built = build_with(&dir, source, Some(&provider), SynthOptions::default());
+    assert_eq!(
+        status(&built, "Parent"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        built.report
+    );
+    let requests = provider.requests();
+    assert_eq!(requests[0].goal, "Plain");
+    // Built with the pre-slice code at 207d5df, with Plain alone under velme/0.4.
+    assert_eq!(
+        velme_ir::Fingerprint::of_bytes(&serde_json::to_vec(&requests[0]).expect("request bytes")).to_string(),
+        "b3:cb32f813627846cefcd766485d54f36a44546a7bd6e59d1d3b175996ced09d99",
+    );
+    let p = program(source);
+    let parent = velme_test_support::goal_id(&p, "Parent");
+    let lock = Lock::read(&dir).expect("read lock").expect("lock");
+    let registry = velme_runtime::Registry::load(&p, parent, FILE, &lock, &velme_runtime::Store::new(&dir))
+        .expect("load the send root and its legacy child");
+    for (name, catalog, swapped) in [("Plain", "0.4", "0.5"), ("Parent", "0.5", "0.4")] {
+        let id = velme_test_support::goal_id(&p, name);
+        let locked = registry.get(id).expect("reachable goal");
+        assert_eq!(locked.manifest.builtins_version, catalog);
+        assert_eq!(locked.manifest.ir_version, "0.4");
+        if name == "Plain" {
+            assert_eq!(
+                locked.manifest.prompt_version.as_deref(),
+                Some("prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4"),
+            );
+        }
+        let mut ir = locked.ir.goal().clone();
+        ir.builtins_version = swapped.to_owned();
+        let calls = velme_check::calls(&p, id).expect("compiler calls");
+        let request = velme_ir::Request {
+            program: &p,
+            goal: id,
+            calls: &calls,
+            origin: velme_ir::Origin::Complete,
+        };
+        let diagnostics =
+            velme_ir::validate(&serde_json::to_string(&ir).expect("IR JSON"), &request).expect_err("swapped catalog");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.message.contains(&format!("built-ins version {swapped}"))),
+            "{diagnostics:?}"
+        );
+    }
+
+    // An explicit language-header migration changes the contract key even for a legacy-catalog goal.
+    let legacy_source = "language: velme/0.4\ngoal Plain() -> Text:\n    plan: \"Return text.\"\n";
+    let legacy_dir = project("outbound-preslice-identity");
+    let legacy_provider = outbound_replies([outbound_text("yes")]);
+    let legacy = build_with(
+        &legacy_dir,
+        legacy_source,
+        Some(&legacy_provider),
+        SynthOptions::default(),
+    );
+    assert_eq!(
+        status(&legacy, "Plain"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        legacy.report
+    );
+    let legacy_program = program(legacy_source);
+    let plain = velme_test_support::goal_id(&legacy_program, "Plain");
+    let lock = Lock::read(&legacy_dir).expect("read lock").expect("lock");
+    let registry = velme_runtime::Registry::load(
+        &legacy_program,
+        plain,
+        FILE,
+        &lock,
+        &velme_runtime::Store::new(&legacy_dir),
+    )
+    .expect("load standalone legacy goal");
+    let manifest = &registry.get(plain).expect("legacy goal").manifest;
+    assert_eq!(
+        manifest.contract_key.to_string(),
+        "b3:dadcd7b867564f29ccf40a62dc213543d48e5e079c2835a085735293627998f9"
+    );
+    assert_eq!(
+        manifest.synthesis_key.to_string(),
+        "b3:97b641c05602c422eaf70d8e230edfdb225c3456347d5f0e4eef5360a0bb5b2f"
+    );
+}

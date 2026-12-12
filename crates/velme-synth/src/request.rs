@@ -7,12 +7,12 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use velme_builtins::{BUILTINS_VERSION, CATALOG, Shape, limits as caps};
+use velme_builtins::{CATALOG, Shape, limits as caps};
 use velme_check::{GoalChecks, lower_check};
 use velme_diagnostics::{Diagnostic, Span};
 use velme_ir::{
     CheckScope, Domain, Fingerprint, IR_VERSION, Reachability, SignatureType, Type, declarations, encode_value,
-    fetch_result_type, goal_tables, ir_type, signature_type, to_canonical_string,
+    goal_tables, http_result_type, ir_type, signature_type, to_canonical_string,
 };
 use velme_sema::hir::{self, GoalId, GoalKind, Program, Type as HirType};
 
@@ -411,19 +411,26 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
     let examples = cases
         .examples()
         .iter()
-        .map(|case| {
+        .zip(&hir.examples)
+        .map(|(case, example)| {
+            let mut span = case.span;
+            let mut stubs = case.stubs.clone();
+            stubs.retain(|stub| !velme_builtins::send::is_operation(&stub.op));
+            if stubs.len() != case.stubs.len() {
+                span.end = example.expected.span.end;
+            }
             Ok(Example {
-                source: text(source, case.span)?.to_owned(),
+                source: text(source, span)?.to_owned(),
                 args: case.args.iter().map(json).collect::<Result<_, _>>()?,
                 expected: json(&case.expected)?,
-                given: crate::given::answers(&case.stubs)?,
+                given: crate::given::answers(&stubs)?,
             })
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
     let (locals, gates) = bindings(program, hir, source)?;
-    let fetch_result = fetch_result_type(program, hir)?;
+    let http_result = http_result_type(program, hir)?;
     let mut roots: Vec<&HirType> = hir.params.iter().map(|p| &p.ty).chain([&hir.output]).collect();
-    roots.extend(fetch_result.iter());
+    roots.extend(http_result.iter());
     for binding in &hir.bindings {
         roots.push(&binding.ty);
         if let Some(child) = program.goals.get(binding.callee.0) {
@@ -436,7 +443,7 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
     Ok(SynthRequest {
         request_version: REQUEST_VERSION.to_owned(),
         ir_version: IR_VERSION.to_owned(),
-        builtins_version: BUILTINS_VERSION.to_owned(),
+        builtins_version: program.builtins_version(hir).to_owned(),
         task,
         goal: hir.name.clone(),
         effects: hir.effects.clone(),
@@ -606,14 +613,16 @@ pub(crate) fn available_builtins(dates: bool) -> Vec<BuiltinSig> {
 /// The effect operations of the capabilities `effects`, in catalog order (`language/14` §6, D-199): `fetch_text` with
 /// the one signature `(Text) -> Text?`. A goal declaring only `write` has none.
 fn effect_operations(effects: &[String], dates: bool) -> Vec<BuiltinSig> {
-    velme_builtins::EFFECT_OPERATIONS
-        .iter()
-        .filter(|op| op.signature.available(dates) && effects.iter().any(|cap| cap == op.capability))
+    velme_builtins::effect_operations(dates, effects.iter().any(|cap| cap == velme_builtins::send::CAPABILITY))
+        .filter(|op| effects.iter().any(|cap| cap == op.capability))
         .map(|op| {
             let params: Vec<String> = op.signature.params.iter().map(shape).collect();
             BuiltinSig {
                 name: op.name.to_owned(),
-                signatures: vec![format!("({}) -> {}", params.join(", "), shape(&op.signature.output))],
+                signatures: match crate::prompt::send_signature(op.name) {
+                    Some(signature) => vec![signature.to_owned()],
+                    None => vec![format!("({}) -> {}", params.join(", "), shape(&op.signature.output))],
+                },
             }
         })
         .collect()

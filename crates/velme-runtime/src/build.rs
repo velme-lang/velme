@@ -62,10 +62,10 @@ impl Provenance<'_> {
     };
 
     /// An artifact a provider wrote, under `identity`.
-    fn of(identity: &Identity) -> Provenance<'_> {
+    fn of<'a>(identity: &'a Identity, input_version: &str) -> Provenance<'a> {
         Provenance {
             provider: &identity.provider,
-            prompt_version: Some(identity.input_version.clone()),
+            prompt_version: Some(input_version.to_owned()),
             model_version: Some(identity.model.clone()),
             backend: identity.backend.clone(),
         }
@@ -149,6 +149,20 @@ pub struct GoalOutcome {
     pub notes: Vec<String>,
     /// One line per failed attempt, for `--verbose` (R-SYNTH-13).
     pub attempts: Vec<String>,
+    /// Generated inputs omitted because they reached an outbound operation.
+    pub omitted_inputs: u64,
+}
+
+impl GoalOutcome {
+    fn with_omissions(mut self, count: u64) -> Self {
+        self.omitted_inputs = count;
+        if count != 0 {
+            self.notes.push(format!(
+                "Omitted {count} generated inputs. Add examples with send fixtures."
+            ));
+        }
+        self
+    }
 }
 
 /// The build summary (`compiler/22` R-SYNTH-21).
@@ -460,7 +474,7 @@ impl<'a> Build<'a> {
                 Err(d) => return outcome(&name, Status::Failed, vec![d]),
             };
             match verdict {
-                Verdict::Accepted(_) => {
+                Verdict::Accepted(verified) => {
                     self.summary.lock_hits += 1;
                     // Only a goal with a callee that changed is itself changed for the note of its own callers.
                     if target_calls(program, id).any(|c| self.touched.contains(&c)) {
@@ -472,7 +486,7 @@ impl<'a> Build<'a> {
                     } else {
                         Source::Reverified
                     };
-                    return done(&name, Status::Built(source), notes);
+                    return done(&name, Status::Built(source), notes).with_omissions(verified.omitted_inputs);
                 }
                 Verdict::Rejected(rejection) => {
                     // Offline nothing is synthesized, so the entry isn't dropped: only a failed re-verification and a
@@ -548,7 +562,7 @@ impl<'a> Build<'a> {
             Err(d) => return outcome(name, Status::Failed, vec![d]),
         };
         match verdict {
-            Verdict::Accepted(_) => {
+            Verdict::Accepted(verified) => {
                 self.summary.lock_hits += 1;
                 let source = if program.goals.get(id.0).is_some_and(|g| g.bindings.is_empty()) {
                     Source::Lock
@@ -556,7 +570,7 @@ impl<'a> Build<'a> {
                     Source::Reverified
                 };
                 self.built.insert(id, locked);
-                done(name, Status::Built(source), Vec::new())
+                done(name, Status::Built(source), Vec::new()).with_omissions(verified.omitted_inputs)
             }
             Verdict::Rejected(rejection) => {
                 let d = Diagnostic::new(
@@ -692,8 +706,9 @@ impl<'a> Build<'a> {
             provider: COMPILER,
             model: "",
         };
+        let omitted = verified.omitted_inputs;
         match self.store_artifact(id, name, span, ir, verified, &synthesis, Provenance::COMPILER) {
-            Ok(()) => done(name, Status::Built(Source::Compiler), Vec::new()),
+            Ok(()) => done(name, Status::Built(Source::Compiler), Vec::new()).with_omissions(omitted),
             Err(d) => outcome(name, Status::Failed, vec![d]),
         }
     }
@@ -741,8 +756,12 @@ impl<'a> Build<'a> {
             return fail(Diagnostic::internal_error());
         };
         let pinned = self.lock.entry(self.input.file, name).map(|e| e.artifact);
+        let Some(goal) = program.goals.get(id.0) else {
+            return fail(Diagnostic::internal_error());
+        };
+        let input_version = velme_synth::goal_input_version(&identity.input_version, program.builtins_version(goal));
         let synthesis = Synthesis {
-            input_version: &identity.input_version,
+            input_version: &input_version,
             compiler_version: COMPILER_VERSION,
             provider: &identity.provider,
             model: &identity.model,
@@ -774,8 +793,8 @@ impl<'a> Build<'a> {
                     Ok(verdict) => verdict,
                     Err(d) => return fail(d),
                 };
-                match verdict {
-                    Verdict::Accepted(_) => {}
+                let omitted = match verdict {
+                    Verdict::Accepted(verified) => verified.omitted_inputs,
                     Verdict::Rejected(rejection) => {
                         notes.push(self.stored_note(id, &rejection.line));
                         feedback.push(previous(&locked.ir, &rejection));
@@ -793,7 +812,7 @@ impl<'a> Build<'a> {
                     }
                     Verdict::Watchdog(d) => return fail(retarget(d, span)),
                     Verdict::Internal(d) => return fail(d),
-                }
+                };
                 // A locked build writes nothing, not even a modification time (D-111).
                 if self.input.mode != Mode::Locked {
                     self.store.touch(artifact);
@@ -802,7 +821,7 @@ impl<'a> Build<'a> {
                 self.built.insert(id, locked);
                 self.summary.store_hits += 1;
                 // The stored versions that failed before this one are of no interest once one is taken.
-                return done(name, Status::Built(Source::Store), Vec::new());
+                return done(name, Status::Built(Source::Store), Vec::new()).with_omissions(omitted);
             }
         }
         // Step 3: after one `VL0404` the provider is contacted no more, so every goal that gets this far ends with it and
@@ -858,6 +877,7 @@ impl<'a> Build<'a> {
                 result
             }
             Outcome::Built(built) => {
+                let omitted = built.verified.omitted_inputs;
                 let stored = self.store_artifact(
                     id,
                     name,
@@ -865,7 +885,7 @@ impl<'a> Build<'a> {
                     built.ir,
                     built.verified,
                     &synthesis,
-                    Provenance::of(&identity),
+                    Provenance::of(&identity, &input_version),
                 );
                 match stored {
                     Ok(()) => {
@@ -873,7 +893,7 @@ impl<'a> Build<'a> {
                             self.inputs.insert(id, Ok(Arc::new(built.inputs)));
                         }
                         self.summary.synthesized += 1;
-                        done(name, Status::Built(Source::Synthesized), notes)
+                        done(name, Status::Built(Source::Synthesized), notes).with_omissions(omitted)
                     }
                     Err(d) => noted(fail(d), notes),
                 }
@@ -967,6 +987,7 @@ fn outcome(goal: &str, status: Status, diagnostics: Vec<Diagnostic>) -> GoalOutc
         diagnostics,
         notes: Vec::new(),
         attempts: Vec::new(),
+        omitted_inputs: 0,
     }
 }
 
@@ -977,6 +998,7 @@ fn done(goal: &str, status: Status, notes: Vec<String>) -> GoalOutcome {
         diagnostics: Vec::new(),
         notes,
         attempts: Vec::new(),
+        omitted_inputs: 0,
     }
 }
 
