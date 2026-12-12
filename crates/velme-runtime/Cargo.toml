@@ -41,7 +41,7 @@ fetch = ["dep:flate2", "dep:memchr", "dep:ureq", "dep:url"]
 
 [dev-dependencies]
 # The local TLS server in the P4p stack-headroom test; already used transitively by ureq.
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 # Self-signed localhost certificate for that server, generated per test run (no key committed).
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
 tempfile = "=3.27.0"
