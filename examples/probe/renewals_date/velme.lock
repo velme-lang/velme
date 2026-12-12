@@ -20,8 +20,8 @@ artifact      = "b3:675de17546b9b7e5974cab7c5787477b71b6fddf87986ca907f75bc11af3
 file          = "renewals_date.velme"
 name          = "ParseSubscription"
 signature     = "b3:b747850f022c701520739f19267e04db4e2e42a390b79c89290ea7ab5315b390"
-contract_key  = "b3:11ce6cc7ee23ee37a8e734f1be8d32871f254036e37353151257574982238987"
-artifact      = "b3:2776e6d225765279a4fa6d9b788a18e8812bd2f4fc6530a9d6bca59cb43b9db4"
+contract_key  = "b3:c02b02078f533307d443bf0c27fe9643f9262c7eb153c0797e96a1fe62d9809d"
+artifact      = "b3:519e13ef9610f0b62df52c7efb28d68c7f29025d9d6ab658bdd34e392ec21abd"
 
 [[goal]]
 file          = "renewals_date.velme"

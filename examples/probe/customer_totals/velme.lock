@@ -13,8 +13,8 @@ artifact      = "b3:83ad3c7352a5446eb18d67271950d4f2e8e33d3c7dc3236315a0e0eae362
 file          = "customer_totals.velme"
 name          = "ReadOrders"
 signature     = "b3:da156292a63903f3bff340aea663a590c3d03362382595cbdcb8931400468cf5"
-contract_key  = "b3:58a29e83cd5a4b5663935341d40695be43fd46420b6e9ac949f77b223c907abb"
-artifact      = "b3:d3e1d1b8da507793db5ade45a818f94d270473b9e8befdd49371c952713e6686"
+contract_key  = "b3:a65dd42e7b2f5491a99ff25fb80e3d45561f083bf01a372df5cded0e797b22f8"
+artifact      = "b3:3ec63adffe6a720a9e98cdb83dd59bd72e219c8a62edfbfa8aedb77b61487a73"
 
 [[goal]]
 file          = "customer_totals.velme"
@@ -27,5 +27,5 @@ artifact      = "b3:02e0ace1eec78f9f1b09b5f0649f3092aeaab6198562c97e6572b17a200b
 file          = "customer_totals.velme"
 name          = "TotalOrders"
 signature     = "b3:ed1ac9f0d08ea2b3cf819b3e1c38f8e3b32946254f55db95771d760e1b318005"
-contract_key  = "b3:0057740eb525625ae8025e249b870d82741c5ca73d87bd030f9f9d9d4a14f842"
-artifact      = "b3:264866a9c23753368fd1833ca118c8df559e21d6b377883ce134e9010c99e3c2"
+contract_key  = "b3:d2a204d2f3c407ca3188f84de6065429f93c000a0339962e622ee810b0813b72"
+artifact      = "b3:181c06713c85ff289d53b5a75d941fc1ac2333acdcc4f2391ec1134be1a15411"
