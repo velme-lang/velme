@@ -34,7 +34,8 @@ goal ReadLines(today: Text) -> RenewalInput:
 goal ParseSubscription(line: Text) -> Subscription:
     plan: |
         Use split_csv(line) and fields[i] for id, service, renews and price.
-        Parse renews as a YYYY-MM-DD Date. Use parse_number for price, defaulting invalid or missing prices to 0.
+        Every line has all four fields and renews is always a real YYYY-MM-DD date, so parse it as a Date with no
+        fallback. Use parse_number for price, defaulting invalid or missing prices to 0.
     examples:
         - ParseSubscription("s1,Radio,2026-03-20,5.5") == Subscription(id: "s1", service: "Radio", renews: "2026-03-20", price: 5.5)
 

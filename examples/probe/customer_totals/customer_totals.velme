@@ -26,6 +26,8 @@ goal ReadOrders() -> List<Order>:
             read_text("data/orders.csv") == nothing
         - ReadOrders() == [Order(column: 3, order_id: "1", customer: "Ada", amount: 1.25, valid: true)] given:
             read_text("data/orders.csv") == "order_id,customer,amount\n1,Ada,1.25\n"
+        - ReadOrders() == [Order(column: 4, order_id: "1", customer: "Ada", amount: 1, valid: true)] given:
+            read_text("data/orders.csv") == "order_id,customer,amount\n1,Ada,1,extra\n"
 
 goal TotalOrders(rows: List<Order>) -> List<CustomerTotal>:
     plan: |
@@ -35,6 +37,7 @@ goal TotalOrders(rows: List<Order>) -> List<CustomerTotal>:
     examples:
         - TotalOrders([]) == []
         - TotalOrders([Order(column: 3, order_id: "1", customer: "Ada", amount: 1.25, valid: true), Order(column: 3, order_id: "2", customer: "Ada", amount: -0.25, valid: true)]) == [CustomerTotal(customer: "Ada", orders: 2, total: 1)]
+        - TotalOrders([Order(column: 4, order_id: "1", customer: "Ada", amount: 1, valid: true), Order(column: 3, order_id: "2", customer: "Bob", amount: 2, valid: true)]) == [CustomerTotal(customer: "Bob", orders: 1, total: 2)]
 
 goal RenderTotals(totals: List<CustomerTotal>) -> OutputFile:
     plan: |
