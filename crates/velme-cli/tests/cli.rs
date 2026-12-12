@@ -2655,6 +2655,7 @@ fn put_record(dir: &Path, record: &Value) {
     fs::write(dir.join("run.json"), serde_json::to_string(record).expect("JSON")).expect("record");
 }
 
+#[cfg(unix)]
 fn record_with_injected_fetch(test: &str, capability: &str) -> (PathBuf, Value) {
     let dir = copy("add", test);
     let source = format!(
@@ -2715,6 +2716,8 @@ fetch = "none"
     (dir, record)
 }
 
+// Saved fetch_auth approvals are refused on Windows (VL0901: store can't be verified).
+#[cfg(unix)]
 #[test]
 fn p6s_gate_c1_replay_rejects_fetch_absent_from_locked_body() {
     for capability in ["fetch", "clock"] {
@@ -2735,6 +2738,8 @@ fn p6s_gate_c1_replay_rejects_fetch_absent_from_locked_body() {
     }
 }
 
+// Saved fetch_auth approvals are refused on Windows (VL0901: store can't be verified).
+#[cfg(unix)]
 #[test]
 fn s2c_arch_2_replay_validates_nested_input_before_fetch_events() {
     let (dir, mut record) = record_with_injected_fetch("invalid_replay_input", "fetch");
@@ -4287,6 +4292,7 @@ fn ac_run_60_build_and_locked_test_of_fetch_goal_do_not_preflight_secrets() {
     }
 }
 
+#[cfg(unix)]
 fn p6s_gate_a1_http_types() -> Value {
     let text = serde_json::json!({"t":"Text"});
     serde_json::json!({
@@ -4295,6 +4301,8 @@ fn p6s_gate_a1_http_types() -> Value {
     })
 }
 
+// Saved fetch_auth approvals are refused on Windows (VL0901: store can't be verified).
+#[cfg(unix)]
 #[test]
 fn p6s_gate_c4_record_suppression_keeps_existing_record_and_committed_output() {
     use serde_json::json;
@@ -4363,6 +4371,8 @@ write = ["out"]
     assert_eq!(fs::read_to_string(output).expect("committed output"), "second");
 }
 
+// Saved fetch_auth approvals are refused on Windows (VL0901: store can't be verified).
+#[cfg(unix)]
 #[test]
 fn p6s_gate_a1_secondary_read_note_in_human_and_json() {
     use serde_json::json;
@@ -4498,7 +4508,7 @@ goal Main(n: Number, path: Text, url: Text) -> Number:
     assert!(!format!("{}{}", machine.stdout, machine.stderr).contains(KEY));
 }
 
-#[cfg(feature = "test-provider")]
+#[cfg(all(unix, feature = "test-provider"))]
 #[test]
 fn p6s_gate_a1_run_build_masks_buffered_human_progress_and_json_notices() {
     use serde_json::json;
