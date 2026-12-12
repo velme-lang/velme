@@ -105,7 +105,18 @@ fn update(
     use rustix::fs::{AtFlags, OFlags, renameat, unlinkat};
     let dir = user_store::directory(parent, true)?;
     // Keep the lock so concurrent writers always lock the same inode.
-    let lock = user_store::open_regular(&dir, APPROVALS_LOCK, OFlags::RDWR | OFlags::CREATE, 0o066)?;
+    // Darwin can fail a concurrent O_CREAT in a just-created directory with ENOENT although the directory is live
+    // (reproduced outside Velme with 8 processes); retry a bounded number of times. Other errors return at once.
+    let mut attempts = 0;
+    let lock = loop {
+        match user_store::open_regular(&dir, APPROVALS_LOCK, OFlags::RDWR | OFlags::CREATE, 0o066) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && attempts < 16 => {
+                attempts += 1;
+                std::thread::yield_now();
+            }
+            result => break result?,
+        }
+    };
     lock.lock()?;
     let data = fill(read(user_store::open_regular(
         &dir,
