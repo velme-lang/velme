@@ -11,6 +11,7 @@
 //! `.velme/` by file identity, which catches spellings the text check can't see (a link, an 8.3 short name).
 
 use std::io::Read as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -183,13 +184,24 @@ pub(crate) enum CommitError {
     OutOfScope(String, Refusal),
     /// A protected host file reached at the final rename.
     HostFile { path: String, saved: Vec<String> },
-    /// A temporary write or a rename failed: `VL0608`. `saved` lists the files already renamed into place, empty unless
-    /// a rename failed part-way.
+    /// A temporary write or publication failed: `VL0608`. `saved` lists the files already renamed into place.
     Failed {
         path: String,
         reason: String,
         saved: Vec<String>,
     },
+    /// A commit failure followed by an incomplete restoration (D-273).
+    Rollback {
+        cause: Box<Self>,
+        unrestored: Vec<Unrestored>,
+    },
+}
+
+/// A destination whose pre-commit state could not be restored (R-RUN-34).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unrestored {
+    pub(crate) path: String,
+    pub(crate) set_aside: Option<PathBuf>,
 }
 
 /// What an entry in a directory is, as its entry says without following a link.
@@ -251,12 +263,19 @@ struct Staged {
     after: Option<Permissions>,
 }
 
-enum Backup {
-    Missing,
-    Original {
-        temp: String,
-        readonly: Option<Permissions>,
-    },
+struct Publication {
+    staged: Staged,
+    original: Option<SetAside>,
+    output: Option<Identity>,
+    renamed: bool,
+}
+
+struct SetAside {
+    temp: String,
+    // Keep the inode alive until the set-aside entry has been restored or discarded.
+    file: File,
+    id: Identity,
+    linked: bool,
 }
 
 enum PublishError {
@@ -796,86 +815,233 @@ impl Grants {
         created: Vec<(Dir, String)>,
         mut protected: impl FnMut(&Staged) -> bool,
     ) -> Result<Vec<String>, CommitError> {
-        if let Some(staged) = pending.iter().find(|staged| protected(staged)) {
-            let path = staged.path.clone();
-            abandon(pending, created);
-            return Err(CommitError::HostFile {
-                path,
-                saved: Vec::new(),
-            });
-        }
-        let mut published = Vec::new();
-        let mut renames = pending.into_iter().peekable();
-        while let Some(staged) = renames.next() {
-            let keep_backup = renames.peek().is_some() && !self.host_files.is_empty();
-            match self.publish_one(&staged, keep_backup, &mut protected) {
-                Ok(backup) => published.push((staged, backup)),
-                Err(error) => {
-                    let path = staged.path.clone();
-                    let error = match error {
-                        PublishError::Protected => CommitError::HostFile {
-                            path,
-                            saved: rollback(published, |file| self.protected_destination(file)),
-                        },
-                        PublishError::Io(error) => CommitError::Failed {
-                            path,
-                            reason: io_reason(&error),
-                            saved: discard_backups(published),
-                        },
-                    };
-                    abandon(std::iter::once(staged).chain(renames).collect(), created);
-                    return Err(error);
+        let mut files: Vec<_> = pending
+            .into_iter()
+            .map(|staged| Publication {
+                staged,
+                original: None,
+                output: None,
+                renamed: false,
+            })
+            .collect();
+        let result = self.publish_all(&mut files, &mut protected);
+        let keep_published = !matches!(result, Err((_, PublishError::Protected)));
+        let mut saved = Vec::new();
+        let mut unrestored = Vec::new();
+        for file in files.into_iter().rev() {
+            let staged = &file.staged;
+            if file.renamed && keep_published {
+                if let Some(original) = &file.original {
+                    self.discard_original(staged, original);
+                }
+                saved.push(file.staged.path);
+            } else {
+                if (file.renamed || file.original.is_some()) && self.restore(&file).is_err() {
+                    unrestored.push(Unrestored {
+                        path: staged.path.clone(),
+                        set_aside: file
+                            .original
+                            .as_ref()
+                            .map(|original| staged.dir.path.join(&original.temp)),
+                    });
+                }
+                if !file.renamed {
+                    let _ = staged.dir.dir.remove_file(&staged.temp);
                 }
             }
         }
-        Ok(discard_backups(published))
+        saved.reverse();
+        unrestored.reverse();
+        let cause = match result {
+            Ok(()) => return Ok(saved),
+            Err((path, PublishError::Protected)) => CommitError::HostFile { path, saved },
+            Err((path, PublishError::Io(error))) => CommitError::Failed {
+                path,
+                reason: io_reason(&error),
+                saved,
+            },
+        };
+        abandon(Vec::new(), created);
+        if unrestored.is_empty() {
+            Err(cause)
+        } else {
+            Err(CommitError::Rollback {
+                cause: Box::new(cause),
+                unrestored,
+            })
+        }
+    }
+
+    fn publish_all(
+        &self,
+        files: &mut [Publication],
+        protected: &mut impl FnMut(&Staged) -> bool,
+    ) -> Result<(), (String, PublishError)> {
+        if let Some(file) = files.iter().find(|file| protected(&file.staged)) {
+            return Err((file.staged.path.clone(), PublishError::Protected));
+        }
+        let prepare_rollback = !self.host_files.is_empty();
+        if prepare_rollback {
+            for file in &mut *files {
+                self.set_aside(file)
+                    .map_err(|error| (file.staged.path.clone(), error))?;
+            }
+        }
+        for file in files {
+            self.publish_one(file, prepare_rollback, protected)
+                .map_err(|error| (file.staged.path.clone(), error))?;
+        }
+        Ok(())
+    }
+
+    fn set_aside(&self, file: &mut Publication) -> Result<(), PublishError> {
+        let staged = &file.staged;
+        if self.protected_destination(staged) {
+            return Err(PublishError::Protected);
+        }
+        let dir = &staged.dir.dir;
+        let original = match open_file(dir, &staged.name) {
+            Ok(original) => original,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        let meta = original.metadata()?;
+        if self.host_files.contains_file(&meta) {
+            return Err(PublishError::Protected);
+        }
+        if !meta.is_file() {
+            return Err(std::io::Error::other("it isn't a regular file").into());
+        }
+        let id = (meta.dev(), meta.ino());
+        let (temp, linked) = rename_aside(dir, &staged.name, id)?;
+        let protected = self.host_files.contains_at(dir, &staged.dir.path, temp.as_ref());
+        let found = regular_identity(dir, &temp);
+        file.original = Some(SetAside {
+            temp,
+            file: original,
+            id,
+            linked,
+        });
+        if protected {
+            return Err(PublishError::Protected);
+        }
+        if found? != Some(id) {
+            return Err(destination_changed().into());
+        }
+        Ok(())
     }
 
     fn publish_one(
         &self,
-        staged: &Staged,
-        keep_backup: bool,
+        file: &mut Publication,
+        prepare_rollback: bool,
         protected: &mut impl FnMut(&Staged) -> bool,
-    ) -> Result<Option<Backup>, PublishError> {
+    ) -> Result<(), PublishError> {
+        let staged = &file.staged;
         if protected(staged) {
             return Err(PublishError::Protected);
         }
         let dir = &staged.dir.dir;
-        let backup = if keep_backup {
-            Some(match open_file(dir, &staged.name) {
-                Ok(file) => {
-                    let meta = file.metadata()?;
-                    if self.host_files.contains_file(&meta) {
-                        return Err(PublishError::Protected);
-                    }
-                    if !meta.is_file() {
-                        return Err(std::io::Error::other("it isn't a regular file").into());
-                    }
-                    let permissions = kept_permissions(meta.permissions());
-                    let (now, readonly) = if cfg!(unix) {
-                        (Some(permissions), None)
-                    } else {
-                        (None, permissions.readonly().then_some(permissions))
-                    };
-                    let temp = write_temp(dir, file, now)?;
-                    Backup::Original { temp, readonly }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Backup::Missing,
-                Err(error) => return Err(error.into()),
-            })
+        if !prepare_rollback {
+            replace(dir, &staged.temp, &staged.name, staged.after.as_ref())?;
+            file.renamed = true;
+            return Ok(());
+        }
+        let linked = file.original.as_ref().filter(|original| original.linked);
+        if regular_identity(dir, &staged.name)? != linked.map(|original| original.id) {
+            return Err(destination_changed().into());
+        }
+        let output =
+            regular_identity(dir, &staged.temp)?.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+        let readonly = if let Some(original) = linked
+            && !cfg!(unix)
+        {
+            let permissions = original.file.metadata()?.permissions();
+            permissions.readonly().then_some(permissions)
         } else {
             None
         };
-        let result = if keep_backup && protected(staged) {
-            Err(PublishError::Protected)
-        } else {
-            replace(dir, &staged.temp, &staged.name, staged.after.as_ref()).map_err(PublishError::Io)
-        };
-        if let Err(error) = result {
-            discard_backup(dir, backup);
-            return Err(error);
+        if self.protected_destination(staged) {
+            return Err(PublishError::Protected);
         }
-        Ok(backup)
+        with_writable(dir, &staged.name, readonly.as_ref(), || {
+            dir.rename(&staged.temp, dir, &staged.name)
+        })?;
+        file.renamed = true;
+        file.output = Some(output);
+        if let (Some(original), Some(permissions)) = (linked, readonly) {
+            if self
+                .host_files
+                .contains_at(dir, &staged.dir.path, original.temp.as_ref())
+            {
+                return Err(PublishError::Protected);
+            }
+            check_original(dir, &original.temp, original.id)?;
+            dir.set_symlink_permissions(&original.temp, permissions)?;
+        }
+        if let Some(permissions) = &staged.after {
+            dir.set_symlink_permissions(&staged.name, permissions.clone())?;
+        }
+        Ok(())
+    }
+
+    fn restore(&self, file: &Publication) -> std::io::Result<()> {
+        let staged = &file.staged;
+        let dir = &staged.dir.dir;
+        if self.protected_destination(staged) {
+            return Err(destination_changed());
+        }
+        let current = regular_identity(dir, &staged.name)?;
+        if let Some(original) = &file.original {
+            if current == Some(original.id) {
+                self.discard_original(staged, original);
+                return Ok(());
+            }
+            if regular_identity(dir, &original.temp)? != Some(original.id)
+                || self
+                    .host_files
+                    .contains_at(dir, &staged.dir.path, original.temp.as_ref())
+            {
+                return Err(destination_changed());
+            }
+        }
+        if current.is_some() && current != file.output {
+            return Err(destination_changed());
+        }
+        let readonly = current.and(staged.after.as_ref());
+        match &file.original {
+            Some(original) => with_writable(dir, &staged.name, readonly, || {
+                dir.rename(&original.temp, dir, &staged.name)
+            }),
+            None if current.is_some() => with_writable(dir, &staged.name, readonly, || dir.remove_file(&staged.name)),
+            None => Ok(()),
+        }
+    }
+
+    fn discard_original(&self, staged: &Staged, original: &SetAside) {
+        let dir = &staged.dir.dir;
+        if regular_identity(dir, &original.temp).ok() != Some(Some(original.id))
+            || self
+                .host_files
+                .contains_at(dir, &staged.dir.path, original.temp.as_ref())
+        {
+            return;
+        }
+        if !cfg!(unix)
+            && let Ok(meta) = original.file.metadata()
+        {
+            let permissions = meta.permissions();
+            if permissions.readonly() {
+                let removed = with_writable(dir, &original.temp, Some(&permissions), || {
+                    dir.remove_file(&original.temp)
+                });
+                if removed.is_ok() && meta.nlink() > 1 {
+                    let _ = original.file.set_permissions(permissions);
+                }
+                return;
+            }
+        }
+        let _ = dir.remove_file(&original.temp);
     }
 
     /// The identities of the project's `velme.toml`, `velme.lock` and `.velme/`, those that exist.
@@ -1015,41 +1181,78 @@ fn replace(dir: &Dir, temp: &str, name: &str, after: Option<&Permissions>) -> st
     }
 }
 
-fn discard_backup(dir: &Dir, backup: Option<Backup>) {
-    if let Some(Backup::Original { temp, .. }) = backup {
-        let _ = dir.remove_file(&temp);
+/// Windows requires a writable target for removal or replacement, including when undoing a publish (D-273).
+fn with_writable(
+    dir: &Dir,
+    name: &str,
+    readonly: Option<&Permissions>,
+    operation: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if let Some(permissions) = readonly {
+        let mut writable = permissions.clone();
+        writable.set_readonly(false);
+        dir.set_symlink_permissions(name, writable)?;
+    }
+    let result = operation();
+    if let (Err(_), Some(permissions)) = (&result, readonly) {
+        let _ = dir.set_symlink_permissions(name, permissions.clone());
+    }
+    result
+}
+
+fn destination_changed() -> std::io::Error {
+    std::io::Error::other("the destination changed while files were being saved")
+}
+
+/// An absent entry or the identity of a regular file, refusing a concurrently installed link or directory.
+fn regular_identity(dir: &Dir, name: &str) -> std::io::Result<Option<Identity>> {
+    let meta = match dir.symlink_metadata(name) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !meta.is_file() {
+        return Err(destination_changed());
+    }
+    #[cfg(not(unix))]
+    let meta = {
+        let meta = open_file(dir, name)?.metadata()?;
+        if !meta.is_file() {
+            return Err(destination_changed());
+        }
+        meta
+    };
+    Ok(Some((meta.dev(), meta.ino())))
+}
+
+fn check_original(dir: &Dir, name: &str, id: Identity) -> std::io::Result<()> {
+    if regular_identity(dir, name)? == Some(id) {
+        Ok(())
+    } else {
+        Err(destination_changed())
     }
 }
 
-fn discard_backups(published: Vec<(Staged, Option<Backup>)>) -> Vec<String> {
-    published
-        .into_iter()
-        .map(|(staged, backup)| {
-            discard_backup(&staged.dir.dir, backup);
-            staged.path
-        })
-        .collect()
-}
-
-fn rollback(published: Vec<(Staged, Option<Backup>)>, protected: impl Fn(&Staged) -> bool) -> Vec<String> {
-    let mut saved = Vec::new();
-    for (staged, backup) in published.into_iter().rev() {
-        if protected(&staged) {
-            saved.push(staged.path);
-            continue;
-        }
-        let dir = &staged.dir.dir;
-        let restored = match backup {
-            Some(Backup::Original { temp, readonly }) => replace(dir, &temp, &staged.name, readonly.as_ref()).is_ok(),
-            Some(Backup::Missing) => dir.remove_file(&staged.name).is_ok(),
-            None => false,
-        };
-        if !restored {
-            saved.push(staged.path);
+/// Set aside the existing directory entry without reading its contents (D-273).
+fn rename_aside(dir: &Dir, name: &str, id: Identity) -> std::io::Result<(String, bool)> {
+    let (temp, placeholder) = new_temp(dir, true)?;
+    drop(placeholder);
+    match check_original(dir, name, id).and_then(|()| dir.rename(name, dir, &temp)) {
+        Ok(()) => Ok((temp, false)),
+        Err(error) => {
+            let _ = dir.remove_file(&temp);
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+            ) {
+                let link = temp_name();
+                check_original(dir, name, id)?;
+                dir.hard_link(name, dir, &link)?;
+                return Ok((link, true));
+            }
+            Err(error)
         }
     }
-    saved.reverse();
-    saved
 }
 
 /// What the entry `name` of `dir` is, without following a link.
@@ -1132,27 +1335,33 @@ fn kept_permissions(permissions: Permissions) -> Permissions {
     }
 }
 
-/// Writes `bytes` to a new temporary file in `dir`, never through a link, and returns its name: a fixed-length name, so
-/// a valid final name never makes it too long. A file that replaces another is created owner-only and then given
-/// `permissions`; a new file gets the default mode less the umask.
-fn write_temp(
-    dir: &Dir,
-    mut contents: impl std::io::Read,
-    permissions: Option<Permissions>,
-) -> std::io::Result<String> {
+fn temp_name() -> String {
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = format!(".velme-{:08x}{n:016x}.tmp", std::process::id());
+    format!(".velme-{:08x}{n:016x}.tmp", std::process::id())
+}
+
+fn new_temp(dir: &Dir, _owner_only: bool) -> std::io::Result<(String, File)> {
+    let temp = temp_name();
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).follow(FollowSymlinks::No);
     #[cfg(unix)]
     {
         use cap_std::fs::OpenOptionsExt as _;
-        options.mode(if permissions.is_some() { 0o600 } else { 0o666 });
+        options.mode(if _owner_only { 0o600 } else { 0o666 });
     }
-    let mut file = dir.open_with(&temp, &options)?.into_std();
-    let written = std::io::copy(&mut contents, &mut file)
-        .and_then(|_| match permissions {
-            Some(permissions) => file.set_permissions(permissions.into_std(&file)?),
+    let file = dir.open_with(&temp, &options)?;
+    Ok((temp, file))
+}
+
+/// Writes `bytes` to a new temporary file in `dir`, never through a link, and returns its name: a fixed-length name, so
+/// a valid final name never makes it too long. A file that replaces another is created owner-only and then given
+/// `permissions`; a new file gets the default mode less the umask.
+fn write_temp(dir: &Dir, bytes: &[u8], permissions: Option<Permissions>) -> std::io::Result<String> {
+    let (temp, mut file) = new_temp(dir, permissions.is_some())?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| match permissions {
+            Some(permissions) => file.set_permissions(permissions),
             None => Ok(()),
         })
         .and_then(|()| file.sync_all());
@@ -1239,6 +1448,16 @@ mod tests {
 
     fn grants(dir: &Path) -> Grants {
         Grants::new(config(&["data"], &["out"], false), dir.to_path_buf())
+    }
+
+    fn protected_writes(test: &str) -> (PathBuf, Grants) {
+        let dir = project(test);
+        std::fs::write(dir.join(crate::SECRETS_FILE), "keep secret").expect("secret store");
+        std::fs::create_dir(dir.join("out")).expect("out");
+        let grants = grants(&dir).with_host_files(Arc::new(crate::HostFiles::beside_config(Some(
+            &dir.join("config.toml"),
+        ))));
+        (dir, grants)
     }
 
     fn staged(paths: &[&str]) -> Vec<(String, Arc<str>)> {
@@ -1351,7 +1570,7 @@ mod tests {
     }
 
     #[test]
-    fn ac_run_61_finding_2_commit_time_refusal_rolls_back_preceding_outputs() {
+    fn p6s_gate_b_early_or_late_store_refusal_rolls_back_preceding_outputs() {
         for late in [false, true] {
             for existing in [false, true] {
                 let dir = project("commit_floor_rollback");
@@ -1408,6 +1627,148 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ac_run_61_p6s_gate_b_restores_original_inodes_or_reports_interference() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        for interference in [None, Some(false), Some(true)] {
+            let (dir, grants) = protected_writes("p6s_gate_b_rollback");
+            let out = dir.join("out");
+            let first = out.join("first");
+            let second = out.join("second");
+            let new = out.join("new");
+            let refused = out.join("refused");
+            let old_sizes = [1 << 20, 2 << 20];
+            let ids = [(&first, old_sizes[0]), (&second, old_sizes[1])].map(|(path, size)| {
+                let old = std::fs::File::create(path).expect("old output");
+                old.set_len(size).expect("large old output");
+                let meta = old.metadata().expect("old identity");
+                (meta.dev(), meta.ino())
+            });
+            let paths = ["out/first", "out/second", "out/new", "out/refused"];
+            let mut created = Vec::new();
+            let pending = paths.map(|path| {
+                grants
+                    .stage_on_disk(path, "x", &mut created, &grants.guard())
+                    .expect("one-byte output")
+            });
+            let mut set_asides = Vec::new();
+            let error = grants
+                .publish(pending.into(), created, |entry| {
+                    if entry.path == paths[3] && new.exists() {
+                        for (path, size) in [&first, &second].into_iter().zip(old_sizes) {
+                            assert_eq!(std::fs::read(path).expect("already published"), b"x");
+                            let aside = std::fs::read_dir(&out)
+                                .expect("out")
+                                .map(|entry| entry.expect("entry"))
+                                .find(|entry| entry.metadata().expect("metadata").len() == size)
+                                .expect("old file set aside");
+                            let meta = aside.metadata().expect("aside identity");
+                            set_asides.push((aside.path(), (meta.dev(), meta.ino())));
+                        }
+                        if let Some(replace) = interference {
+                            let path = &set_asides[0].0;
+                            std::fs::remove_file(path).expect("remove original");
+                            if replace {
+                                std::fs::write(path, "interfering file").expect("replace original");
+                            }
+                        }
+                        std::fs::hard_link(dir.join(crate::SECRETS_FILE), &refused).expect("late store alias");
+                    }
+                    grants.protected_destination(entry)
+                })
+                .expect_err("late refusal");
+            let (diagnostic, saved) = crate::sched::commit_failure("Effects", Span::default(), error);
+            assert_eq!(diagnostic.code, velme_diagnostics::Code::EffectOutOfScope);
+            assert!(saved.is_empty(), "{saved:?}");
+            assert!(!new.exists(), "rolled back the previously absent output");
+            assert_eq!(std::fs::read_to_string(&refused).expect("alias kept"), "keep secret");
+            for (index, path) in [&first, &second].into_iter().enumerate() {
+                if index == 0 && interference.is_some() {
+                    assert_eq!(std::fs::read(path).expect("published file remains"), b"x");
+                } else {
+                    let meta = std::fs::metadata(path).expect("restored output");
+                    assert_eq!((meta.dev(), meta.ino()), ids[index], "restored inode of {path:?}");
+                    assert_eq!(meta.len(), old_sizes[index]);
+                }
+                let (aside, aside_id) = &set_asides[index];
+                assert_eq!(*aside_id, ids[index], "set aside the original inode without a copy");
+                if index == 0 && interference == Some(true) {
+                    assert_eq!(
+                        std::fs::read(aside).expect("interfering file kept"),
+                        b"interfering file"
+                    );
+                } else {
+                    assert!(!aside.exists(), "no set-aside left at {aside:?}");
+                }
+            }
+            if interference.is_some() {
+                let aside = set_asides[0].0.display();
+                assert_eq!(
+                    diagnostic.notes,
+                    [format!("couldn't restore `out/first` (set-aside path: `{aside}`)")]
+                );
+            } else {
+                assert!(diagnostic.notes.is_empty());
+                assert_eq!(listing(&out), ["first", "refused", "second"]);
+            }
+        }
+    }
+
+    #[test]
+    fn p6s_gate_b_publication_io_failure_restores_unpublished_originals() {
+        let (dir, grants) = protected_writes("p6s_gate_b_io");
+        let out = dir.join("out");
+        let paths = ["out/first", "out/second", "out/third"];
+        let mut created = Vec::new();
+        let pending = paths.map(|path| {
+            std::fs::write(dir.join(path), path).expect("original");
+            grants
+                .stage_on_disk(path, "published", &mut created, &grants.guard())
+                .expect("staged")
+        });
+        let second_temp = out.join(&pending[1].temp);
+        let mut first_checks = 0;
+        let error = grants
+            .publish(pending.into(), created, |entry| {
+                if entry.path == paths[0] {
+                    first_checks += 1;
+                    if first_checks == 2 {
+                        assert!(
+                            paths.iter().all(|path| !dir.join(path).exists()),
+                            "all originals set aside before the first publication"
+                        );
+                    }
+                }
+                if entry.path == paths[1] && std::fs::read(out.join("first")).as_deref().ok() == Some(b"published") {
+                    std::fs::remove_file(&second_temp).expect("inject rename failure");
+                }
+                grants.protected_destination(entry)
+            })
+            .expect_err("mid-publication I/O failure");
+        assert_eq!(first_checks, 2, "initial and final protection checks ran");
+        let (diagnostic, saved) = crate::sched::commit_failure("Effects", Span::default(), error);
+        assert_eq!(diagnostic.code, velme_diagnostics::Code::EffectFailed);
+        assert!(diagnostic.message.contains(paths[1]));
+        assert_eq!(saved, [paths[0]]);
+        assert_eq!(diagnostic.notes, ["these files were saved before it failed: out/first"]);
+        assert_eq!(std::fs::read(out.join("first")).expect("saved"), b"published");
+        for path in &paths[1..] {
+            assert_eq!(std::fs::read_to_string(dir.join(path)).expect("restored"), *path);
+        }
+        assert_eq!(listing(&out), ["first", "second", "third"]);
+    }
+
+    #[test]
+    fn p6s_gate_b_one_replacement_with_protection_leaves_no_temp() {
+        let (dir, grants) = protected_writes("p6s_gate_b_one_file");
+        std::fs::write(dir.join("out/file"), "old").expect("original");
+        assert_eq!(grants.commit(&staged(&["out/file"])).expect("saved"), ["out/file"]);
+        assert_eq!(std::fs::read(dir.join("out/file")).expect("new file"), b"new");
+        assert_eq!(listing(&dir.join("out")), ["file"]);
     }
 
     /// F1(c), D-201: protected names are compared under NFKC and Unicode case folding, so no spelling a
