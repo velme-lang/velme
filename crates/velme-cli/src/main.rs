@@ -867,7 +867,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         result = Err(trace.diagnostics());
     }
     let mut progress = match &executed {
-        Some(executed) if !traced && !cli.json && !cli.quiet => call_lines(executed, credentials.as_ref()),
+        Some(executed) if !traced && !cli.json && !cli.quiet => call_lines(executed, credentials.as_ref(), &redact),
         Some(_) => String::new(),
         None => format!("{}  ✗\n", redact(goal)),
     };
@@ -967,12 +967,8 @@ fn run(cli: &Cli, traced: bool) -> u8 {
 /// The call-by-call view of a run (`tooling/40` §3.3): each call of the goal in source order with ✓ or ✗, then the
 /// lines of conditional arms not taken, marked "not taken" (`runtime/30` R-RUN-29), then the goal itself; on failure
 /// the values of the calls that ran follow their marks, cut as `runtime/30` R-RUN-20 says.
-fn call_lines(run: &GoalRun, credentials: Option<&FetchCredentials>) -> String {
+fn call_lines(run: &GoalRun, credentials: Option<&FetchCredentials>, redact: &impl Fn(&str) -> String) -> String {
     let failed = run.outcome.is_err();
-    let redact = |text: &str| match credentials {
-        Some(snapshot) => snapshot.redact(text).into_owned(),
-        None => text.to_owned(),
-    };
     let not_taken: Vec<String> = run
         .gates
         .iter()
