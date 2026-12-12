@@ -349,18 +349,25 @@ directory is `VL0608` and is not created. A temporary file has a fixed-length na
 the replaced file's permission bits, less setuid, setgid and sticky, before the rename, and a new file gets the default
 mode less the umask. Off Unix the only such bit is read-only: a replaced read-only file is made writable just before
 its rename and the new file read-only just after, so the replacement succeeds as on Unix. A path refused there is `VL0803` and a failed temporary write `VL0608`, each naming the path;
-either way every temporary file and every directory the commit created is removed, and nothing is written. Then all
-are renamed into place, replacing existing files. Check every destination against the user-store floor before the
-first rename, then check each again before publishing it. A protected destination is `VL0803`. If a final check
-refuses a destination after earlier renames, restore the earlier destinations to their previous contents or
-absence before reporting the failure. A rename failing part-way (rare) is `VL0608` naming the path, the
-files already saved being listed in `saved` and in a note; the remaining temporary files are removed, and so are the
-directories the commit created that are left empty. Before the commit, in one pass over the staging order: identical
+either way every temporary file and every directory the commit created is removed, and nothing is written. Check
+every destination against the user-store floor before setting anything aside, then check each again before
+publishing it. With user-store protection configured, set the existing destinations aside in their pinned
+directories under the same temporary-name convention before publishing any output (D-273). The old contents are
+kept in their original files and do not count toward the run's write quota. Publish the staged files by rename
+and remove the set-aside entries on success.
+
+A protected destination is `VL0803`. If a final check refuses a destination, restore the set-aside files by rename,
+preserving their identity, and remove published outputs whose destinations were previously absent. A rename failing
+part-way is `VL0608` naming the path. Completed publications remain listed in `saved` and in a note, and set-aside
+files for unpublished destinations are restored. If concurrent interference prevents restoration, retain the
+original diagnostic code and name each unrestored destination with its set-aside path, when present, in a note.
+Exclude those destinations from `saved`. Remove remaining staged files and any directories the commit created that
+are left empty. Before the commit, in one pass over the staging order: identical
 duplicates (same path, same text) collapse into the first; two different texts for one path, or two spellings of one
 path equal under R-SEC-14's folding whatever their texts, are `VL0612`, on every platform, and nothing is written
 (D-201). At commit, two paths that reach one file by another route (an absolute spelling of a project path, a
 followed link), compared by the directory's identity and the folded final name, are one file: equal texts are written
-once and listed once, at the first path; different texts are `VL0612` naming both paths, and nothing is written. A run that fails writes nothing. Reads never see this run's writes, so effectful goals stay free to run concurrently. Text only, and no
+once and listed once, at the first path; different texts are `VL0612` naming both paths, and nothing is written. A run that fails before commit writes nothing. Reads never see this run's writes, so effectful goals stay free to run concurrently. Text only, and no
 append mode. Each saved file is listed in the run's output (`Saved out/paris.txt`; `--json` `results[].saved`,
 `tooling/40` R-CLI-27).
 
@@ -726,4 +733,4 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-58 | A root whose body fits, but whose body plus own checks cost one fuel unit over `max_run_fuel`, stops with `VL0611` in build verification, locked build replay, `velme test`, and `velme run`. At exactly the cap, build accepts and run and test pass against the resulting lock on both backends. Covers suites with and without examples (R-CHK-08, R-RUN-31, D-260). |
 | AC-RUN-59 | On interp and wasm a bound live fetch refuses a missing or unusable secret before the request. A usable value passes preflight on both backends and produces the same result and HTTP method, path, headers and body, allowing for the loopback port. A shared value accepted by an earlier header placement and rejected by a later bearer placement names the bearer binding. An approved live replay cannot reissue a fetch from a record with absent binding metadata (R-RUN-41). |
 | AC-RUN-60 | Approval, build and locked test of a fetch-declaring goal, and replay without live I/O, do not resolve a secret, even when its environment entry is unusable (R-RUN-41). |
-| AC-RUN-61 | If a later staged destination becomes an alias of a user store, `VL0803` leaves earlier destinations unchanged, even if they were already published at the time of the refusal (R-RUN-34). |
+| AC-RUN-61 | If a later staged destination becomes an alias of a user store, `VL0803` restores the original identities of replaced files and removes earlier published outputs that were previously absent. If interference prevents restoration, `VL0803` names each unrestored destination and its recorded set-aside path in a note, and omits it from `saved` (R-RUN-34). |

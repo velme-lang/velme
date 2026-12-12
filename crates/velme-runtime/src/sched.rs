@@ -1309,11 +1309,15 @@ impl StagingConflict {
 /// (`runtime/30` R-RUN-34).
 pub(super) fn commit_failure(goal: &str, span: Span, error: CommitError) -> (Diagnostic, Vec<String>) {
     let diagnostic = commit_diagnostic(goal, span, &error, &str::to_owned);
-    let saved = match error {
+    (diagnostic, commit_saved(error))
+}
+
+fn commit_saved(error: CommitError) -> Vec<String> {
+    match error {
         CommitError::HostFile { saved, .. } | CommitError::Failed { saved, .. } => saved,
+        CommitError::Rollback { cause, .. } => commit_saved(*cause),
         _ => Vec::new(),
-    };
-    (diagnostic, saved)
+    }
 }
 
 fn commit_diagnostic(goal: &str, span: Span, error: &CommitError, show: &dyn Fn(&str) -> String) -> Diagnostic {
@@ -1340,6 +1344,21 @@ fn commit_diagnostic(goal: &str, span: Span, error: &CommitError, show: &dyn Fn(
             let diagnostic =
                 Failure::from(Error::effect_failed("save", &show(path), reason, None)).diagnostic(goal, span);
             commit_note(diagnostic, saved, show)
+        }
+        CommitError::Rollback { cause, unrestored } => {
+            let mut diagnostic = commit_diagnostic(goal, span, cause, show);
+            for file in unrestored {
+                let path = show(&file.path);
+                let note = match &file.set_aside {
+                    Some(set_aside) => format!(
+                        "couldn't restore `{path}` (set-aside path: `{}`)",
+                        show(&set_aside.to_string_lossy())
+                    ),
+                    None => format!("couldn't restore `{path}` (it had no previous file)"),
+                };
+                diagnostic = diagnostic.with_note(note);
+            }
+            diagnostic
         }
     }
 }

@@ -180,6 +180,32 @@ fn s2c_review_5_commit_conflict_and_partial_save_paths_redacted() {
         rendered.notes,
         ["these files were saved before it failed: out/first-«wire».txt"]
     );
+
+    // P6s gate B also reports paths that an interrupted rollback could not restore.
+    let rollback = CommitError::Rollback {
+        cause: Box::new(partial),
+        unrestored: vec![
+            crate::scope::Unrestored {
+                path: "out/second-example-key.txt".into(),
+                set_aside: Some("/project/example-key/.velme-test.tmp".into()),
+            },
+            crate::scope::Unrestored {
+                path: "out/third-example-key.txt".into(),
+                set_aside: None,
+            },
+        ],
+    };
+    let rendered = commit_diagnostic("Save", Span::default(), &rollback, &show);
+    assert_eq!(rendered.code, Code::EffectFailed);
+    assert_eq!(
+        rendered.notes,
+        [
+            "these files were saved before it failed: out/first-«wire».txt",
+            "couldn't restore `out/second-«wire».txt` (set-aside path: `/project/«wire»/.velme-test.tmp`)",
+            "couldn't restore `out/third-«wire».txt` (it had no previous file)",
+        ]
+    );
+    assert_eq!(commit_saved(rollback), ["out/first-example-key.txt"]);
 }
 
 #[cfg(feature = "fetch")]

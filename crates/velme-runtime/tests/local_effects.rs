@@ -15,7 +15,7 @@ use velme_builtins::{BUILTINS_VERSION, Number, Value};
 use velme_diagnostics::Code;
 use velme_ir::IR_VERSION;
 use velme_runtime::{
-    Clock, EffectConfig, GoalRun, Grants, Lock, Options, ProjectConfig, RealEffectHandler, Registry, Store,
+    Clock, EffectConfig, GoalRun, Grants, HostFiles, Lock, Options, ProjectConfig, RealEffectHandler, Registry, Store,
     StubEffectHandler, fresh_seed, run_goal,
 };
 use velme_sema::hir::Program;
@@ -1046,6 +1046,36 @@ fn ac_run_32_staged_files_are_saved_after_the_run_in_staging_order() {
             None => saved = Some(done.saved.clone()),
         }
     }
+}
+
+#[test]
+fn p6s_gate_b_large_existing_files_do_not_count_against_the_write_quota() {
+    let (dir, program) = fixture("p6s_gate_b_write_quota");
+    std::fs::create_dir_all(dir.join("out/new")).expect("output directories");
+    let paths = ["out/new/b.txt", "out/a.txt"];
+    for path in paths {
+        std::fs::File::create(dir.join(path))
+            .expect("existing file")
+            .set_len(1 << 20)
+            .expect("old output larger than the quota");
+    }
+    let toml = format!("{WRITE}[effects.limits]\nwrite_max_bytes = \"2 B\"\n");
+    let grants = Grants::new(config(&toml), dir.clone())
+        .with_host_files(Arc::new(HostFiles::beside_config(Some(&dir.join("config.toml")))));
+    let done = run(
+        &dir,
+        &program,
+        "SaveTwo",
+        vec![Value::text("x")],
+        Options::default().with_effects(Arc::new(grants), 7, 1234),
+    );
+    done.result().expect("two bytes fit the quota exactly");
+    assert_eq!(done.saved, paths);
+    for path in paths {
+        assert_eq!(content(&dir, path).as_deref(), Some("x"));
+    }
+    assert_eq!(names(&dir), ["a.txt", "new"]);
+    assert_eq!(std::fs::read_dir(dir.join("out/new")).expect("out/new").count(), 1);
 }
 
 #[test]
