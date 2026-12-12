@@ -748,7 +748,7 @@ fn read_body(
             false,
         )
     };
-    let encodings = response
+    let header_values = response
         .headers()
         .get_all("content-encoding")
         .iter()
@@ -758,11 +758,12 @@ fn read_body(
                 .map(str::to_ascii_lowercase)
                 .map_err(|_| failed("invalid Content-Encoding"))
         })
-        .collect::<Result<Vec<_>, _>>()?
+        .collect::<Result<Vec<_>, _>>()?;
+    let encodings = header_values
         .iter()
         // Each listed coding by name; an empty one is shown as `""` so the message still names it.
-        .flat_map(|value| value.split(',').map(str::trim).map(str::to_owned).collect::<Vec<_>>())
-        .map(|name| if name.is_empty() { "\"\"".to_owned() } else { name })
+        .flat_map(|value| value.split(',').map(str::trim))
+        .map(|name| if name.is_empty() { "\"\"" } else { name })
         .collect::<Vec<_>>();
     let encoding = if encodings.is_empty() {
         "identity".to_owned()

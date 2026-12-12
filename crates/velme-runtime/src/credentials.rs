@@ -158,86 +158,6 @@ impl FetchCredentials {
         Ok(offset)
     }
 
-    /// Sanitize a completed run used for human and JSON presentation.
-    pub fn redact_run(&self, run: &mut crate::GoalRun) {
-        use crate::{EventArgs, EventFailure, EventResult};
-
-        self.redact_string(&mut run.goal);
-        for (name, value) in &mut run.inputs {
-            self.redact_string(name);
-            self.redact_value(value);
-        }
-        for call in &mut run.calls {
-            self.redact_string(&mut call.binding);
-            self.redact_string(&mut call.callee);
-            for value in &mut call.args {
-                self.redact_value(value);
-            }
-            if let Some(run) = &mut call.run {
-                self.redact_run(run);
-            }
-        }
-        for gate in &mut run.gates {
-            for (text, _) in &mut gate.conds {
-                self.redact_string(text);
-            }
-            for line in &mut gate.not_taken {
-                self.redact_string(&mut line.binding);
-                self.redact_string(&mut line.goal);
-            }
-        }
-        for check in &mut run.checks {
-            self.redact_string(&mut check.text);
-            for part in &mut check.values {
-                self.redact_string(&mut part.text);
-                if let Some(value) = &mut part.value {
-                    self.redact_value(value);
-                }
-            }
-        }
-        for path in &mut run.saved {
-            self.redact_string(path);
-        }
-        // Trace metadata stays numeric. Omit sensitive values here, after the record check and before rendering.
-        run.run_seed = run.run_seed.filter(|seed| !self.contains_in(&seed.to_string()));
-        run.now_ms = run.now_ms.filter(|now| !self.contains_in(&now.to_string()));
-        if let Some(stopped) = &mut run.stopped_by
-            && let Some(goal) = stopped.0.strip_prefix("calls:")
-            && let Cow::Owned(redacted) = self.redact(goal)
-        {
-            stopped.0 = format!("calls:{redacted}");
-        }
-        match &mut run.outcome {
-            Ok(value) => self.redact_value(value),
-            Err(failure) => failure.redact(self),
-        }
-        for event in &mut run.effects {
-            let event = std::sync::Arc::make_mut(event);
-            for step in &mut event.path {
-                if let velme_builtins::effect::InvocationStep::Binding(binding) = step {
-                    self.redact_string(binding);
-                }
-            }
-            if let EventArgs::Values(args) = &mut event.args {
-                for value in args {
-                    self.redact_value(value);
-                }
-            }
-            match &mut event.outcome {
-                Ok(EventResult::Value(value))
-                | Ok(EventResult::Digest {
-                    status: Some(value), ..
-                }) => {
-                    self.redact_value(value);
-                }
-                Err(EventFailure::Effect { target, .. }) => {
-                    self.redact_string(target);
-                }
-                _ => {}
-            }
-        }
-    }
-
     pub(crate) fn redact_string(&self, text: &mut String) {
         if let Cow::Owned(redacted) = self.redact(text) {
             *text = redacted;
@@ -268,44 +188,6 @@ impl FetchCredentials {
             count(text.get(offset..).unwrap_or_default());
             Some((prefix, chars))
         })
-    }
-
-    fn redact_value(&self, value: &mut velme_builtins::Value) {
-        use std::sync::Arc;
-        use velme_builtins::Value;
-
-        let scalar = match value {
-            Value::Text(text) => {
-                if let Cow::Owned(redacted) = self.redact(text) {
-                    *text = Arc::from(redacted);
-                }
-                return;
-            }
-            Value::List(items) => {
-                let mut redacted = items.to_vec();
-                for item in &mut redacted {
-                    self.redact_value(item);
-                }
-                *value = Value::list_of(redacted, items.optional_items());
-                return;
-            }
-            Value::Record(record) => {
-                let record = Arc::make_mut(record);
-                self.redact_string(&mut record.name);
-                for (name, item) in &mut record.fields {
-                    self.redact_string(name);
-                    self.redact_value(item);
-                }
-                return;
-            }
-            Value::Number(number) => number.to_string(),
-            Value::Date(date) => date.to_string(),
-            Value::Boolean(boolean) => boolean.to_string(),
-            Value::Nothing | Value::Map(_) | Value::Entry(_) => return,
-        };
-        if let Cow::Owned(redacted) = self.redact(&scalar) {
-            *value = Value::Text(Arc::from(redacted));
-        }
     }
 
     pub(crate) fn contains_json(&self, value: &serde_json::Value) -> bool {
@@ -366,11 +248,17 @@ mod tests {
         let mut run = crate::GoalRun::unstarted("Fetch", velme_sema::hir::GoalKind::Leaf);
         run.run_seed = Some(583_731);
         run.now_ms = Some(1_705_583_731_001);
-        credentials.redact_run(&mut run);
-        assert_eq!((run.run_seed, run.now_ms), (None, None));
+        let trace = run.trace("test.velme").redacting(Some(&credentials));
+        assert_eq!(trace.seed(), None);
+        let json = trace.to_json();
+        assert!(json.get("run_seed").is_none());
+        assert!(json.get("now_ms").is_none());
         run.run_seed = Some(7);
         run.now_ms = Some(1_705_000_000_001);
-        credentials.redact_run(&mut run);
-        assert_eq!((run.run_seed, run.now_ms), (Some(7), Some(1_705_000_000_001)));
+        let trace = run.trace("test.velme").redacting(Some(&credentials));
+        assert_eq!(trace.seed(), Some(7));
+        let json = trace.to_json();
+        assert_eq!(json["run_seed"], 7);
+        assert_eq!(json["now_ms"], 1_705_000_000_001_u64);
     }
 }

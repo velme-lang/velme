@@ -1863,7 +1863,7 @@ fn r_run_38_checks_raw_failure_fields_even_when_arguments_are_digests() {
         retries: 0,
         proxied: false,
     };
-    let (mut done, document) = recorded(
+    let (done, document) = recorded(
         &dir,
         &program,
         "Reads",
@@ -1887,8 +1887,7 @@ fn r_run_38_checks_raw_failure_fields_even_when_arguments_are_digests() {
     );
     let error = check_record_credentials(&done, &meta, &credentials).expect_err("suppress the record");
     assert_eq!(error.to_string(), "the record would contain a fetch credential");
-    credentials.redact_run(&mut done);
-    let diagnostics = done.outcome.expect_err("failed run").diagnostics();
+    let diagnostics = done.trace("test.velme").redacting(Some(&credentials)).diagnostics();
     assert!(diagnostics[0].message.contains("`data/«key»`: connection failed."));
 }
 

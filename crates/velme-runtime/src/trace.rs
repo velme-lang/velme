@@ -30,10 +30,13 @@ struct DisplayFields<'a>(Option<&'a Credentials>);
 impl DisplayFields<'_> {
     fn text(self, text: &str) -> Cow<'_, str> {
         #[cfg(feature = "fetch")]
-        if let Some(snapshot) = self.0 {
-            return snapshot.redact(text);
+        {
+            crate::credentials::redacted(self.0, text)
         }
-        Cow::Borrowed(text)
+        #[cfg(not(feature = "fetch"))]
+        {
+            Cow::Borrowed(text)
+        }
     }
 
     fn human_value(self, value: &Value) -> String {
@@ -703,10 +706,10 @@ fn goal_text(run: &GoalRun, depth: usize, out: &mut String, fields: DisplayField
         );
     }
     for call in &run.calls {
-        let shown = match (&call.run, call.status()) {
-            (Some(GoalRun { outcome: Ok(value), .. }), _) => format!("{}  {}", mark(true), fields.human_value(value)),
-            (Some(_), _) => mark(false).to_owned(),
-            (None, _) => "skipped".to_owned(),
+        let shown = match &call.run {
+            Some(GoalRun { outcome: Ok(value), .. }) => format!("{}  {}", mark(true), fields.human_value(value)),
+            Some(_) => mark(false).to_owned(),
+            None => "skipped".to_owned(),
         };
         let args: Vec<String> = call.args.iter().map(|value| fields.human_value(value)).collect();
         let index = call.index.map(|k| format!("[{k}]")).unwrap_or_default();
