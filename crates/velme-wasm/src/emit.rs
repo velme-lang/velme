@@ -59,6 +59,13 @@ pub(crate) fn module(goal: &Goal, body: &Node) -> Result<(Vec<u8>, u32, Signatur
     if !goal.calls.is_empty() {
         return Err(EmitError::NotLeaf);
     }
+    if goal
+        .effects
+        .iter()
+        .any(|capability| capability == velme_builtins::send::CAPABILITY)
+    {
+        return Err(EmitError::Declined("send effects"));
+    }
     let types = Types::new(goal)?;
     let mut inputs = Vec::with_capacity(goal.inputs.len());
     let mut offset = 0u32;

@@ -195,6 +195,7 @@ pub struct Diagnostic {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Details {
     effect_call: Option<String>,
+    send_omission: bool,
     message_fields: Box<[std::ops::Range<usize>]>,
 }
 
@@ -236,6 +237,17 @@ impl Diagnostic {
     /// The structured missing-effect call, when this diagnostic has one.
     pub fn effect_call(&self) -> Option<&str> {
         self.details.as_ref()?.effect_call.as_deref()
+    }
+
+    /// Mark a generated verification omission for scheduler precedence.
+    pub fn with_send_omission(mut self) -> Self {
+        self.details.get_or_insert_default().send_omission = true;
+        self
+    }
+
+    /// Whether the diagnostic represents a generated verification omission.
+    pub fn is_send_omission(&self) -> bool {
+        self.details.as_ref().is_some_and(|details| details.send_omission)
     }
 
     /// Mark ordered, disjoint UTF-8 ranges containing data in the message.

@@ -235,10 +235,7 @@ impl Lower<'_> {
             "minimum" | "maximum" => Form::Extremum,
             _ => Form::Other,
         };
-        let node = if velme_builtins::EFFECT_OPERATIONS
-            .iter()
-            .any(|op| op.name == name && op.signature.available(self.dates))
-        {
+        let node = if self.effect_name(name) {
             Node::Effect {
                 op: name.to_owned(),
                 args: nodes,
@@ -298,6 +295,14 @@ impl Lower<'_> {
         }
         Ok(())
     }
+    fn effect_name(&self, name: &str) -> bool {
+        velme_builtins::effect_operations(
+            self.dates,
+            self.request.builtins_version == velme_builtins::SEND_BUILTINS_VERSION,
+        )
+        .any(|op| op.name == name)
+    }
+
     fn date_name(&self, name: &str) -> bool {
         self.dates
             && (velme_builtins::Builtin::find(name).is_some_and(|builtin| !builtin.available(false))
@@ -311,9 +316,7 @@ impl Lower<'_> {
         let name = word(&function.name);
         if FORM_NAMES.contains(&name)
             || self.date_name(name)
-            || velme_builtins::EFFECT_OPERATIONS
-                .iter()
-                .any(|op| op.name == name && op.signature.available(self.dates))
+            || self.effect_name(name)
             || earlier.iter().any(|f| word(&f.name) == name)
         {
             return Err(self.binding_rejection(&function.name));

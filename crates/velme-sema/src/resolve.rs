@@ -371,11 +371,13 @@ fn goal_signature(decl: &ast::GoalDecl, scope: &Scope<'_>, lines: &LineIndex<'_>
         .collect();
     let mut effects = BTreeSet::new();
     for effect in decl.effects.iter().flatten() {
-        let message = if !velme_builtins::CAPABILITIES.contains(&effect.name.as_str()) {
+        let message = if !velme_builtins::capabilities(scope.features.send).any(|name| name == effect.name) {
             format!(
                 "`{}` isn't an effect Velme knows. Effects are: {}.",
                 effect.name,
-                velme_builtins::CAPABILITIES.join(", ")
+                velme_builtins::capabilities(scope.features.send)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         } else if !effects.insert(effect.name.clone()) {
             format!(

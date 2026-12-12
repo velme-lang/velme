@@ -100,10 +100,31 @@ pub(crate) fn run_body(
         Err(diagnostic) => return Body::failed(diagnostic, progress.spent),
     };
     let interrupt = progress.interrupt.clone();
+    let omission_interrupt = interrupt.clone();
     #[cfg(feature = "fetch")]
     let credentials = progress.fetch_credentials.clone();
+    let omitted_scope = ir
+        .goal()
+        .effects
+        .iter()
+        .any(|effect| effect == velme_builtins::send::CAPABILITY)
+        .then(|| (inputs.clone(), bindings.iter().cloned().map(Some).collect::<Vec<_>>()));
     let invoked = invoke(program, goal, ir, inputs, bindings, progress)
         .and_then(|invocation| member(program, goal, &membership, invocation, interrupt));
+    if let Err(stopped) = &invoked
+        && stopped.0.is_send_omission()
+        && let Some((inputs, bindings)) = omitted_scope
+    {
+        let checks = match checks {
+            Some(checks) => Ok(checks),
+            None => GoalChecks::new(program, goal, source).map(|checks| checks.watched(omission_interrupt)),
+        };
+        let (failure, spent) = match checks {
+            Ok(checks) => checks.after_omission(&inputs, &bindings, None, stopped.1),
+            Err(failure) => (Some(failure), stopped.1),
+        };
+        return Body::failed(failure.unwrap_or_else(|| stopped.0.clone()), spent);
+    }
     let Some(checks) = checks else {
         return match invoked {
             Ok(invocation) if let Some(diagnostic) = oversized(program, goal, &invocation.result) => Body::failed(
@@ -181,6 +202,8 @@ pub struct Tested {
     pub examples: usize,
     /// The generated inputs run besides them (`compiler/22` §7).
     pub generated_inputs: usize,
+    /// Generated cases requiring an authored outbound fixture.
+    pub omitted_inputs: usize,
 }
 
 /// Runs the examples of `goal`, leaf or composite, then its generated-input suite, through the verifier `velme build` uses
@@ -259,13 +282,22 @@ pub(crate) fn test_verdict(target: &Goal, verdict: Verdict) -> Result<Tested, Ve
         Verdict::Accepted(verified) => Ok(Tested {
             examples: usize::try_from(verified.examples).unwrap_or(usize::MAX),
             generated_inputs: usize::try_from(verified.generated_inputs).unwrap_or(usize::MAX),
+            omitted_inputs: usize::try_from(verified.omitted_inputs).unwrap_or(usize::MAX),
         }),
         Verdict::Rejected(rejection) => {
             let d = if rejection.cause.code == Code::CheckFailed {
                 Diagnostic::new(
                     Code::CheckFailed,
                     target.span,
-                    format!("`{}` didn't pass its check: `{}`.", target.name, rejection.cause.name),
+                    if target
+                        .effects
+                        .iter()
+                        .any(|effect| effect == velme_builtins::send::CAPABILITY)
+                    {
+                        rejection.line
+                    } else {
+                        format!("`{}` didn't pass its check: `{}`.", target.name, rejection.cause.name)
+                    },
                 )
             } else {
                 // Not `VL0503`, which is a build's: a run that failed on an input is that failure, with its own code (D-107).

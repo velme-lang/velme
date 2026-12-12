@@ -360,7 +360,9 @@ the top level or in an arm; `effects` uses the same form with its member). The c
 `for` (AC-SYNTH-84, AC-SYNTH-85). They cost about 15 prompt tokens per `for` line, about 5 more than a plain call line, and per arm line, uncached and
 repeated on retries.
 
-**R-SYNTH-68** Effects section (D-173, D-199). Only a goal that declares effects gets an **Effects** section, about 25
+**R-SYNTH-68** Effects section (D-173, D-199). A declared `send` adds its six signatures and methods, with
+at most one short synthetic example for each. Its reachable types include `HttpResponse` and `HttpHeader`
+even when the response is consumed in the body. Only a goal that declares effects gets an **Effects** section, about 25
 tokens per operation, rendered from the request's `effect_operations` (R-SYNTH-61): under `ir-json` first the `effect`
 node's schema summary line, which is never in the fixed prefix (R-SYNTH-34), then that goal's operations with their
 signatures, plus two rule lines, "tests give made-up results of these
@@ -403,7 +405,8 @@ lines or 4096 rendered bytes, whichever comes first, then `… and N more given`
 (R-SYNTH-74, D-203).
 **R-SYNTH-39** `retry_model` (optional) is the model used for retries; attempt 0 uses `model`. When set, `model()` is
 `<model>+<retry_model>` (Ollama: each with its digest), so the pair enters `synthesis_key` (runtime/32 §2).
-**R-SYNTH-40** For LLM providers, `input_version` resolves `prompt_version` with BLAKE3 identities of
+**R-SYNTH-40** Goals on catalog 0.5 resolve a per-goal recipe that includes the outbound prompt and fixture
+feedback policy. Other goals retain the existing recipe bytes and identities (D-281). For LLM providers, `input_version` resolves `prompt_version` with BLAKE3 identities of
 `schema_in_prompt`, `reply_format`, `retry_history`, `max_prompt_examples`, and the provider's own envelope: system
 text if sent, tool definitions as sent (their request-independent descriptions and schema templates), reply schema,
 resolved `max_output_tokens` (a user ceiling that lowers it re-keys `synthesis_key`; locks use `contract_key` and are unaffected), `tool_choice` and any sampling, thinking or effort setting sent. It also covers fixed
@@ -1165,19 +1168,26 @@ order) as the primary cause.
 
 ### 6.1 Effects in verification (v0.3, D-178)
 
-**R-SYNTH-72** `given` stubs. An example's `given:` lines (`language/10` R-SYN-28: `op(literals) == literal`, typed
-against the operation catalog) answer effect operations by (operation, arguments) for the whole run tree of that
+**R-SYNTH-72** `given` stubs. For `send`, match the exact operation and operands over the example tree.
+Each outbound operation kind used by a goal must run at its root in a passing author example with its
+exact fixture. Missing coverage is VL0505 naming the operation. An example's `given:` lines
+(`language/10` R-SYN-28: `op(literals) == literal`, typed against the operation catalog) answer effect operations by (operation, arguments) for the whole run tree of that
 example, its children's invocations included. An effect the example performs with no matching stub is `VL0505`,
 quoting the exact call so it can be copied; the rule is strict for `now_ms` and `fresh_seed` too (P-3). Unused stubs
 are not an error. A stub naming an effect outside the goal's subtree is `VL0310`, found by `velme check`. In a build,
-a `VL0505` is a failed attempt, like `VL0502`: wrapped in `VL0503` and retried, its feedback quoting the call and the
-stubs given (the candidate may have built a URL the author didn't stub). R-SYNTH-31's same-cause rule ends the goal
-with `VL0403` at once when two attempts in a row miss the same call, since that is likely the author's omission,
+a `VL0505` is a failed attempt, like `VL0502`: wrapped in `VL0503` and retried. Legacy provider feedback
+quotes the call and the stubs given (the candidate may have built a URL the author didn't stub). For a send
+verification case, provider feedback follows R-SYNTH-74 and the exact call and stubs stay in local diagnostics.
+R-SYNTH-31's same-cause rule ends the goal with `VL0403` at once when two attempts in a row miss the same call, since that is likely the author's omission,
 naming `VL0505` and the call. Its same-cause key is VL0505 plus operation and canonical arguments across
 examples; it obeys `stop_on_repeat` (R-SYNTH-37). Calls use pasteable Velme source escapes. Help supplies `…`, or
 `HttpResponse(status: 200, headers: [], body: "…")` for `fetch`; only the first missing call in D-9 order is quoted.
 Under `velme test` against a lock it is `VL0505`, exit 3.
-**R-SYNTH-73** Generated effect results. In a generated case (§7 stages 2–4), each `read_text`, `list_files`,
+**R-SYNTH-73** Generated effect results. A valid `send` in a generated case stops dependent work and
+requests omission. Independent work continues in deterministic failure order. A reached check or
+evaluation failure, including malformed or over-cap outbound operands, takes precedence. The fixed whole-case
+outbound operation ceiling is 500 under RFC 0007 §6; crossing it stops the verification run with VL0611. Report
+the goal and omitted count with a hint to add author examples in human and JSON output. In a generated case (§7 stages 2–4), each `read_text`, `list_files`,
 `fetch_text` and `fetch` is answered by a draw from a stream seeded by the goal's `contract_key`, the case index, the
 operation and its canonical arguments only (R-SYNTH-17), never the invocation path or ordinal. The same operation with
 the same arguments therefore answers alike in that case whichever invocation asks first, so memoization holds by
@@ -1201,7 +1211,11 @@ the stub and generated handlers, need no grant, and keep INV-7. An example's stu
 Each line is `op(args) == result`, the result canonical JSON cut only when over 1024 bytes, at the last UTF-8
 character boundary at or below 1024 bytes, with `…` appended; arguments are never cut. Show at most 16 lines or
 4096 rendered bytes per example, whichever comes first, then `… and N more given`. External `given` values are
-sent whole. Missing-call feedback uses these same caps (R-SYNTH-38, D-203).
+sent whole for the legacy effects. Exact authored `send` operands and results stay local. Provider
+feedback for cases touching outbound fixtures, including caller checks, nested failures and omission
+retries, contains only case indices, codes, fixed labels and fixed notes of at most 256 bytes per
+operation (RFC 0007 §10). Exact diagnostics stay local. Legacy missing-call feedback uses the same
+caps (R-SYNTH-38, D-203).
 Verification applies every `[effects.limits]` key at its fixed ceiling (`runtime/30` R-RUN-31), never the project's
 value, so a verdict depends only on `contract_key` (D-175, D-178); a `velme run` applies the project's values.
 Ceilings rather than defaults, so a goal that legitimately needs more than the default can still be built.
@@ -1674,8 +1688,8 @@ leaves the machine (tooling/41).
 | AC-SYNTH-79 | `notation.txt`'s first part holds the `def` form line, one `def` example and "prefer comprehensions, `def` only for recursion", and AC-SYNTH-55's bounds hold for it (R-SYNTH-71). |
 | AC-SYNTH-80 | An example whose run performs `fetch_text` with no matching stub fails with `VL0505` quoting the exact call; one performing `now_ms` with no stub fails likewise; a stub on the parent's example answers a child's operation; an unused stub is no error; in a build, a candidate missing a stub is a failed attempt retried with feedback quoting the call and the stubs, and two attempts in a row missing the same call end the goal with `VL0403` naming `VL0505` and the call (R-SYNTH-72). |
 | AC-SYNTH-81 | Generated cases draw effect results as R-SYNTH-73 lists, the same on every build and machine; within one case the same operation and arguments answer alike, whichever invocation asks first, across 100 runs with random scheduling delays; `fetch` statuses come only from the listed set; with a real handler that panics on use, building and testing a project whose goals declare every capability perform no effect and write no file (R-SYNTH-73, R-SYNTH-74). |
-| AC-SYNTH-82 | An example's 2 KiB `given` value appears in the prompt as its first 1 KiB then `…`; no request body of a build holds a value from a real effect (R-SYNTH-74, R-SYNTH-08). |
-| AC-SYNTH-83 | The external request of a pure goal has no `effects` or `effect_operations` member and no example `given`, and is otherwise byte-identical to the same build's request before effects (fully byte-identical to 0.2's under `notation`; under `ir-json` its `output_schema` is the reply schema, which gained the `effect` node, D-199); one of a goal declaring `fetch` carries `effects` and each example's `given`, and is sent only to a backend whose `describe` has `"effects": true`; against a backend without it the goal ends with `VL0406` before any `synthesize` request (R-SYNTH-61). |
+| AC-SYNTH-82 | An example's 2 KiB `given` value appears in the prompt as its first 1 KiB then `…`; no request body of a build holds a value from a real effect or the exact operands or responses of a send fixture (R-SYNTH-74, R-SYNTH-08). |
+| AC-SYNTH-83 | The external request of a pure goal has no `effects` or `effect_operations` member and no example `given`, and is otherwise byte-identical to the same build's request before effects (fully byte-identical to 0.2's under `notation`; under `ir-json` its `output_schema` is the reply schema, which gained the `effect` node, D-199); one of a goal declaring `fetch` carries `effects` and each example's `given`, and is sent only to a backend whose `describe` has `"effects": true`; against a backend without it the goal ends with `VL0406` before any `synthesize` request (R-SYNTH-61). A send root lists only its declared effect operations and its no-send children retain the legacy request and prompt bytes. |
 | AC-SYNTH-84 | A composite with a `when`/`otherwise` block gets a prompt whose Locals section renders the condition lines with each arm's bindings beneath, typed by their join, where the block stands among the other bindings in source order, and an external request carrying `gates` with each block's `after` (its place among `locals`, two blocks in a row sharing it in source order) and the arms' `cond` (one line, comments stripped) and `locals`, its bindings absent from `locals`; it is sent only to a backend whose `describe` has `"call_forms": true`, else ends with `VL0406` before any `synthesize` request, a replay of that build likewise; a `describe` whose `call_forms` is not `true` or `false` is `VL0406`; a composite without the form keeps 0.2's request bytes (R-SYNTH-26, R-SYNTH-61, D-190, D-193). |
 | AC-SYNTH-85 | A composite with `reports = for c in cities: CityReport(c)` gets the Locals line `reports: List<Report> = for c in cities: CityReport(c)` and an external request whose `LocalBinding` carries `for: {item, list}` and type `List<Report>`; without `"call_forms": true` the goal ends with `VL0406` before any request (R-SYNTH-61, D-190). |
 | AC-SYNTH-86 | A goal whose one example performs 300 `read_text` operations with stubs verifies under a project's default `read_max_ops` (256), since verification applies the ceiling; changing the project's `read_max_ops` leaves its `contract_key` and its re-verification verdict unchanged (R-SYNTH-74, D-178). |
@@ -1715,3 +1729,4 @@ leaves the machine (tooling/41).
 | AC-SYNTH-120 | A stale lock, inconsistent example, check-time fuel stop or failing baseline yields the ordinary diagnostic and no mutation result. The original suite keeps every example, even beyond 64, and uses the original fixtures and generated inputs. Replacement roots execute against the locked children (R-SYNTH-18, R-SYNTH-86). |
 | AC-SYNTH-121 | The first suite rejection determines each verdict. Example, check and output-domain failures are caught. Within one case a deterministic stop wins over an example mismatch, and a completed failed check (`VL0501 CheckFailed`) wins over a completed failed example comparison (`VL0502 ExampleFailed`, D-258). Fuel alone is stopped, including when root-check fuel pushes the replay over the whole-run cap. A catch or stop reports the code and the zero-based case index within its kind. A whole-run stop carries no winning-limit detail. A candidate that passes survives, and an empty suite leaves every valid candidate untested (R-SYNTH-86). |
 | AC-SYNTH-122 | Replay performs no live effects, calls no provider and writes no candidate. A command or per-case watchdog yields VL0603 and no report, and an internal failure aborts. Jobs 1 and 4 produce identical result bytes (R-SYNTH-86). |
+| AC-SYNTH-123 | A child fixture sentinel appears in the exact local failed check and in no provider request, including caller, nested-failure and omission retries. |

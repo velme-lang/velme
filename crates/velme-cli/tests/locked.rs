@@ -960,6 +960,15 @@ fn ac_art_07_a_committed_built_project_runs_locked_and_offline_to_the_golden_tra
         .expect("lock")
         .expect("a lock");
     assert_eq!(lock.entries().len(), goals);
+    let built = velme(elsewhere, &["build", file, "--locked", "--offline"]);
+    assert_eq!((built.code, built.stderr.as_str()), (0, ""), "{}", built.stdout);
+    assert!(
+        built.stdout.contains(&format!(
+            "0 provider calls, 0 tokens in, 0 out; {goals} goals up to date"
+        )),
+        "{}",
+        built.stdout
+    );
 }
 
 /// `--offline` and `--locked` construct no provider but still check the provider name and the flag values, with the
@@ -1146,4 +1155,57 @@ artifact      = \"b3:7b756ed60601cf9dcce52d56990bd5a94c9f2b926cf64629d44fa1d5361
 
     assert_eq!(lock_first, lock_second, "lock is byte-identical after second build");
     assert_eq!(art_first, art_second, "artifacts are byte-identical after second build");
+}
+
+#[test]
+fn outbound_omission_counts_and_hints_are_reported_in_human_and_json() {
+    let dir = copy("add", "outbound_omission_json");
+    let file = "alert.velme";
+    let source = r#"language: velme/0.5
+goal Alert(flag: Boolean) -> Boolean:
+    effects send
+    plan: "Notify the recipient."
+    examples:
+        - Alert(true) == true given:
+            notify("alerts", "{}", "fixture") == true
+"#;
+    fs::write(dir.join(file), source).expect("source");
+    let program = program(source);
+    let mut ir =
+        serde_json::to_value(wired_goal(&program, goal_id(&program, "Alert")).expect("IR shell")).expect("JSON");
+    let args = ["alerts", "{}", "fixture"].map(|text| json!({"kind":"literal","type":{"t":"Text"},"value":text}));
+    ir["body"] = json!({"kind":"effect","op":"notify","args":args});
+    install(&dir, file, &program, &ir.to_string());
+
+    for command in ["test", "build"] {
+        let human = velme(&dir, &[command, file, "--locked"]);
+        assert_eq!(human.code, 0, "{command}: {}", human.stdout);
+        assert!(
+            human.stdout.contains("Add examples with send fixtures."),
+            "{}",
+            human.stdout
+        );
+        let machine = velme(&dir, &[command, file, "--locked", "--json"]);
+        assert_eq!(machine.code, 0, "{command}: {}", machine.stdout);
+        let output = json_of(&machine);
+        let count = output["notices"]
+            .as_array()
+            .expect("notices")
+            .iter()
+            .find_map(|line| {
+                line.as_str()?
+                    .strip_prefix("Alert: Omitted ")?
+                    .strip_suffix(" generated inputs. Add examples with send fixtures.")?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .expect("omission notice for Alert");
+        assert!(count > 0);
+        let expected = if command == "test" {
+            format!("{count} omitted.")
+        } else {
+            format!("Omitted {count} generated inputs.")
+        };
+        assert!(human.stdout.contains(&expected), "{}", human.stdout);
+    }
 }

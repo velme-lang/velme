@@ -48,7 +48,8 @@ re-synthesis of a locked project.
 **R-ART-04** Compiler patch versions never enter any key; `compiler_version` is recorded in the manifest only.
 **R-ART-23** `contract_key` hashes `{signature, plan, calls, checks, examples, budget, language_version,
 ir_compatibility, builtins_compatibility}` (D-81), the last two each version's compatibility unit — MAJOR, or
-MAJOR.MINOR while MAJOR is 0 (D-85). Source enters as span-free structure, so layout and comments never change it; a
+MAJOR.MINOR while MAJOR is 0 (D-85). The builtin compatibility unit is selected per goal from
+its transitive effects (R-BLT-09, D-281). IR remains 0.4. Source enters as span-free structure, so layout and comments never change it; a
 quantifier variable is its nesting depth, a number literal its R-TYP-08 value, an operator or quantifier its surface
 spelling, a record by its type and field names; `calls` hold each binding, callee name, callee `signature` and
 arguments; a gate block holds its `form`, its arms in source order and its `otherwise` arm, each condition normalized as

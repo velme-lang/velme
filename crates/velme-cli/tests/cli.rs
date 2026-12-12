@@ -1186,7 +1186,7 @@ fn ac_err_06_legacy_headers_get_migration_help() {
 /// versions have no downgrade help (R-CLI-29, R-SYN-15).
 fn project_language_and_header_migration(test: &str) {
     let dir = copy("add", test);
-    for version in ["0.1", "0.2", "0.5"] {
+    for version in ["0.1", "0.2", "0.6"] {
         write_project_config(&dir, &format!("[project]\nlanguage = \"velme/{version}\"\n"));
         let run = velme(&dir, &["check", ADD, "--json"]);
         assert_eq!(run.code, 64, "{}", run.stderr);
@@ -1194,7 +1194,7 @@ fn project_language_and_header_migration(test: &str) {
         assert_eq!(codes(&envelope), ["VL0902"]);
         assert_eq!(
             envelope["diagnostics"][0]["help"].as_str(),
-            (version != "0.5").then_some("Change `project.language` to `velme/0.4` and rebuild the lock.")
+            (version != "0.6").then_some("Change `project.language` to `velme/0.4` and rebuild the lock.")
         );
 
         write_project_config(&dir, "[project]\nlanguage = \"velme/0.4\"\n");
@@ -1204,7 +1204,7 @@ fn project_language_and_header_migration(test: &str) {
         assert_eq!(codes(&envelope), ["VL0106"]);
         assert_eq!(
             envelope["diagnostics"][0]["help"].as_str(),
-            (version != "0.5").then_some("Change the header to `language: velme/0.4` and rebuild the lock.")
+            (version != "0.6").then_some("Change the header to `language: velme/0.4` and rebuild the lock.")
         );
     }
 

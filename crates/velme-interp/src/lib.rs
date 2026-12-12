@@ -113,6 +113,40 @@ pub fn run_measured_probed_with_effects<P: Probe>(
     path: &[velme_builtins::effect::InvocationStep],
     probe: &mut P,
 ) -> (Result<Value, Failure>, Spent) {
+    run_body_in_scope(
+        ir,
+        inputs,
+        bindings.into_iter().map(Some),
+        budget,
+        (handler, path),
+        probe,
+    )
+}
+
+/// Evaluates a body during verification with the bindings that survived an omitted call.
+pub fn run_with_partial_bindings(
+    ir: &ValidIr,
+    inputs: Vec<Value>,
+    bindings: impl ExactSizeIterator<Item = Option<Value>>,
+    budget: Budget,
+    handler: &dyn velme_builtins::effect::EffectHandler,
+    path: &[velme_builtins::effect::InvocationStep],
+) -> (Result<Value, Failure>, Spent) {
+    run_body_in_scope(ir, inputs, bindings, budget, (Some(handler), path), &mut NoProbe)
+}
+
+fn run_body_in_scope<P: Probe>(
+    ir: &ValidIr,
+    inputs: Vec<Value>,
+    bindings: impl ExactSizeIterator<Item = Option<Value>>,
+    budget: Budget,
+    effects: (
+        Option<&dyn velme_builtins::effect::EffectHandler>,
+        &[velme_builtins::effect::InvocationStep],
+    ),
+    probe: &mut P,
+) -> (Result<Value, Failure>, Spent) {
+    let (handler, path) = effects;
     let spent = budget.spent;
     let goal = ir.goal();
     if inputs.len() != goal.inputs.len() || bindings.len() != goal.names().count() {
@@ -126,7 +160,9 @@ pub fn run_measured_probed_with_effects<P: Probe>(
         evaluator.bind_input(name, value);
     }
     for (name, value) in goal.names().zip(bindings) {
-        evaluator.bind_local(name, value);
+        if let Some(value) = value {
+            evaluator.bind_local(name, value);
+        }
     }
     let value = evaluator.eval_probed(ir.body(), probe);
     (value, evaluator.spent())

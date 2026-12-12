@@ -12,6 +12,8 @@ pub enum LanguageVersion {
     V03,
     /// `velme/0.4`.
     V04,
+    /// `velme/0.5`.
+    V05,
 }
 
 /// Source features selected by a header (D-237).
@@ -19,6 +21,8 @@ pub enum LanguageVersion {
 pub struct Features {
     /// Date types, literals and operations (R-TYP-35–37).
     pub dates: bool,
+    /// The outbound operation catalog (D-274).
+    pub send: bool,
     /// IR type tags that the shared IR version defines but this language version does not admit.
     pub unavailable_ir_types: &'static [&'static str],
     /// Reservation of the Map and Date names (R-TYP-19).
@@ -34,7 +38,12 @@ impl LanguageVersion {
 
     /// The supported header spellings for diagnostics (R-SYN-15).
     pub fn supported_headers() -> String {
-        format!("`velme/{}` and `velme/{}`", Self::V03.as_str(), Self::V04.as_str())
+        format!(
+            "`velme/{}`, `velme/{}` and `velme/{}`",
+            Self::V03.as_str(),
+            Self::V04.as_str(),
+            Self::V05.as_str()
+        )
     }
 
     /// The help for a Date feature used in an older file (D-237).
@@ -51,12 +60,12 @@ impl LanguageVersion {
             .unwrap_or(Self::DEFAULT)
     }
 
-    /// A supported header or config version, compared as text (R-SYN-21, D-246).
+    /// A supported source header version, compared as text (R-SYN-21).
     pub fn parse(language: &str, version: &str) -> Option<Self> {
         if language != "velme" {
             return None;
         }
-        [Self::V03, Self::V04]
+        [Self::V03, Self::V04, Self::V05]
             .into_iter()
             .find(|candidate| candidate.as_str() == version)
     }
@@ -64,7 +73,12 @@ impl LanguageVersion {
     /// A version spelling from `project.language` (D-246).
     pub fn parse_setting(setting: &str) -> Option<Self> {
         let (language, version) = setting.split_once('/')?;
-        Self::parse(language, version)
+        Self::parse(language, version).filter(|version| *version != Self::V05)
+    }
+
+    /// The versions supported by `project.language` (D-246).
+    pub fn supported_settings() -> String {
+        format!("`velme/{}` and `velme/{}`", Self::V03.as_str(), Self::V04.as_str())
     }
 
     /// Whether a version diagnostic gets migration help (R-SYN-15).
@@ -84,6 +98,7 @@ impl LanguageVersion {
         match self {
             Self::V03 => "0.3",
             Self::V04 => "0.4",
+            Self::V05 => "0.5",
         }
     }
 
@@ -92,11 +107,13 @@ impl LanguageVersion {
         match self {
             Self::V03 => Features {
                 dates: false,
+                send: false,
                 unavailable_ir_types: &["Date"],
                 reserve_map_and_date: false,
             },
-            Self::V04 => Features {
+            Self::V04 | Self::V05 => Features {
                 dates: true,
+                send: matches!(self, Self::V05),
                 unavailable_ir_types: &[],
                 reserve_map_and_date: true,
             },

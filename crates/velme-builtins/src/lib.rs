@@ -10,6 +10,7 @@ mod function;
 pub mod limits;
 pub mod memory;
 mod number;
+pub mod send;
 mod text;
 mod value;
 
@@ -24,9 +25,16 @@ pub use value::{Entry, List, Map, MapKey, Record, Value};
 
 /// The catalog's version, recorded in every artifact manifest and synthesis cache key (R-BLT-09).
 pub const BUILTINS_VERSION: &str = "0.4";
+/// The outbound catalog's version (D-281).
+pub const SEND_BUILTINS_VERSION: &str = "0.5";
 
 /// The capability names accepted by `effects` (`language/12` R-GOAL-24).
 pub const CAPABILITIES: &[&str] = &["clock", "random", "read", "fetch", "write"];
+
+/// Capabilities available under the source header.
+pub fn capabilities(send: bool) -> impl Iterator<Item = &'static str> {
+    CAPABILITIES.iter().copied().chain(send.then_some(send::CAPABILITY))
+}
 
 /// An effect operation and its signature (`language/14` §6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +90,14 @@ pub const EFFECT_OPERATIONS: &[EffectOperation] = &[
         signature: sig(&[TEXT], Shape::Optional(&TEXT)),
     },
 ];
+
+/// Operations available under the source header.
+pub fn effect_operations(dates: bool, send: bool) -> impl Iterator<Item = &'static EffectOperation> {
+    EFFECT_OPERATIONS
+        .iter()
+        .chain(send::OPERATIONS.iter().filter(move |_| send))
+        .filter(move |op| op.signature.available(dates))
+}
 
 /// A type in a built-in's signature. `T` and `U` stand for any type, the same one wherever they repeat in one
 /// signature.

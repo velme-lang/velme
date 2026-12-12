@@ -332,6 +332,8 @@ fn ac_syn_08_header_version() {
         Some("Change the header to `language: velme/0.4` and rebuild the lock.")
     );
     let (_, diags) = parse_str("language: velme/0.5\n");
+    assert!(diags.is_empty(), "{diags:?}");
+    let (_, diags) = parse_str("language: velme/0.6\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
 }
@@ -597,7 +599,7 @@ fn legacy_header_migration_help() {
     let (_, diags) = parse_str("language: velme/0.30\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
-    let (_, diags) = parse_str("language: velme/0.5\n");
+    let (_, diags) = parse_str("language: velme/0.6\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
 }

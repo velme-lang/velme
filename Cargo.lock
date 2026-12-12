@@ -2111,6 +2111,7 @@ version = "0.4.0-alpha.1"
 dependencies = [
  "num-bigint",
  "proptest",
+ "serde_json",
  "velme-diagnostics",
 ]
 

@@ -170,7 +170,7 @@ locale formatting are deferred (`language/14` R-BLT-03). Full MVP list and exclu
 
 | Artifact | Owner |
 |---|---|
-| Language semantics | this spec tree (D1 published `language/spec/0.2/` at `0.2.0-alpha.1`; P4a creates `language/spec/0.3/` for `0.3.0-alpha.1`, and `0.2/` stays frozen as released, `delivery/52`) |
+| Language semantics | this spec tree (D1 published `language/spec/0.2/` at `0.2.0-alpha.1`; P4a creates `language/spec/0.3/` for `0.3.0-alpha.1`, and `0.2/` stays frozen as released; `language/spec/0.5/` holds the upcoming language 0.5 and `0.4/` is frozen, `delivery/52`) |
 | Accepted implementation of a goal | the locked IR artifact (`runtime/32`) |
 | Whether a result passes | runtime membership and check evaluation (`velme-check`, invoked by `velme-runtime`; INV-2, INV-9) |
 | Diagnostic codes | `reference/90` |

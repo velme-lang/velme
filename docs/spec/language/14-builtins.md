@@ -367,6 +367,10 @@ built-ins additive (R-BLT-09): a program never breaks because a later `builtins_
 **R-BLT-09** The catalog, including §6's operation catalog, has a version `builtins_version` (`MAJOR.MINOR`, starting
 `0.1`; `0.4` in release 0.4, D-217), recorded in every artifact manifest and in the synthesis cache key (D-11, INV-8).
 
+Catalog 0.5 applies per goal with transitive `send` under explicit `velme/0.5` (D-281). Every other goal
+uses the frozen 0.4 catalog, including a child with no `send` under a `send` root. The invalidation rules
+below apply when a goal selects a different compatibility unit.
+
 | Change | Version effect |
 |---|---|
 | add a built-in | MINOR bump — from 1.0, existing artifacts stay valid; while MAJOR is 0 the compatibility unit is MAJOR.MINOR (D-85), so they are stale |
@@ -417,6 +421,25 @@ response whatever its status. A 3xx whose hop the redirect options won't follow 
 under `same-host`, a host the grant doesn't admit under `granted-hosts`) is returned as it is, with no request to that
 hop; a hop they would follow and the floor refuses is `VL0803` (D-202). Paths, hosts, limits, retries and failures are `runtime/30` R-RUN-31–32 and `tooling/41`
 R-SEC-14–15; fuel and memory for a result are `compiler/21` R-IR-28.
+
+### Outbound fixture operations (RFC 0007)
+
+Every operand is `Text`. The destination matches `[a-z][a-z0-9_]{0,62}`. The path arguments are a JSON
+object. JSON bodies are a complete value. Both accept up to 128 nesting levels, require valid escapes
+and paired escaped surrogates, and reject duplicate object keys after decoding.
+
+| Operation | Result | Method and body |
+|---|---|---|
+| `post_json(destination, path_args, body)` | `Boolean` | POST JSON |
+| `notify(destination, path_args, message)` | `Boolean` | POST nonempty text |
+| `put_json(destination, path_args, body)` | `Boolean` | PUT JSON |
+| `patch_json(destination, path_args, body)` | `Boolean` | PATCH JSON |
+| `delete(destination, path_args)` | `Boolean` | DELETE with no body |
+| `request(destination, method, path_args, body)` | `HttpResponse` | POST, PUT or PATCH JSON, or DELETE with an empty Text body |
+
+Fixture verification applies RFC 0007 §6's fixed limits, including 500 calls per case, 4 KiB path arguments,
+64 KiB each for request and response bodies, and 64 response headers within 16 KiB. Fixtures are
+the only source of outbound responses in verification (R-SYNTH-74).
 
 ## 7. Acceptance criteria
 

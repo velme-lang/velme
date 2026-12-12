@@ -44,17 +44,18 @@ its inputs and the goals it calls (INV-3, INV-4). `pure` stays reserved, with no
 ### 2.1 Effects (D-173)
 
 **R-GOAL-24** The `effects` line (`language/10` R-SYN-25) declares the capabilities a goal may use: `clock`, `random`,
-`read`, `fetch` and `write`, each with the closed set of operations in `language/14` §6. An unknown or repeated
+`read`, `fetch`, `write` and, under explicit `velme/0.5`, `send`, each with the closed set of operations in `language/14` §6. An unknown or repeated
 capability name is `VL0310 InvalidEffects`. A goal's synthesized IR may perform only the operations of its declared
 capabilities (`effect` nodes, `compiler/21`; any other is `VL0801`), and a goal that declares `write` saves the
 `OutputFile` values in its output (`language/11` R-TYP-34, `runtime/30` R-RUN-33).
 
 **R-GOAL-25** Declaration is **transitive**: a goal's set must contain every effect its `call` children declare.
 Otherwise `VL0309 EffectNotDeclared`, with help naming the child and the missing word. So a goal with no `effects` line
-is pure in its whole subtree.
+is pure in its whole subtree. The same transitive declaration applies to `send`.
 
 **R-GOAL-26** The effect set, sorted in byte order, is a signature member, `effects`, omitted when empty (the D-165
-pattern). It therefore enters the goal's `contract_key` and its callers' keys. The project's grants, limits and options
+pattern). It therefore enters the goal's `contract_key` and its callers' keys. Each goal's transitive
+effect set also selects its catalog version (R-BLT-09). The project's grants, limits and options
 in `velme.toml` and the user's approval decide whether the entry goal may run (`tooling/41` R-SEC-14–15, `tooling/40`
 R-CLI-30–31); they never enter any goal's keys.
 
@@ -206,7 +207,10 @@ example input.
 **R-GOAL-31** An example's effect results are stated by its `given:` stubs (`language/10` R-SYN-28, D-178); build and
 test never perform an effect ([22-spellbook-synthesis](../compiler/22-spellbook-synthesis.md) R-SYNTH-72–74). Each
 stub `op(literals) == literal` is typed against the operation catalog (`language/14` §6, `VL0204`); a `fetch` stub's
-literal is an `HttpResponse` record. Stubs are taken verbatim (D-203). A name not in the operation catalog is
+literal is an `HttpResponse` record. A `request` stub supplies a bounded `HttpResponse` literal exposing only `content-type`, `location` and
+`retry-after` headers (RFC 0007 §5). A staged
+`send` stub must supply `true` (`false` is VL0204). Check the fixed operand ceilings and JSON rules in
+`language/14` §6 without project configuration. Stubs are taken verbatim (D-203). A name not in the operation catalog is
 VL0310, wrong arity VL0302; check name, arity, capability (VL0310), types (VL0204), then duplicates (VL0203).
 A stub naming an effect outside the goal's subtree is `VL0310`. Stubs answer by
 (operation, arguments) for the whole run tree of that example; a second stub for the same operation and arguments is

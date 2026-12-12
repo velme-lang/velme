@@ -575,6 +575,9 @@ fn build_untimed(cli: &Cli, analyzed: &Analyzed, file: (&Program, &str, &Project
                 outcome.progress.push('\n');
             }
         }
+        if goal.omitted_inputs != 0 {
+            outcome.notices.push(omission_notice(&goal.goal, goal.omitted_inputs));
+        }
         outcome
             .results
             .push(GoalResult::with_status(&goal.goal, status, diagnostics));
@@ -595,7 +598,7 @@ fn build_untimed(cli: &Cli, analyzed: &Analyzed, file: (&Program, &str, &Project
         "store_hits": summary.store_hits,
         "synthesized": summary.synthesized,
     }));
-    outcome.notices = notices;
+    outcome.notices.splice(..0, notices);
     outcome
 }
 
@@ -1078,7 +1081,18 @@ fn test(cli: &Cli) -> u8 {
         let tested = registry(project, program, id)
             .and_then(|registry| timed("test", || test_goal(program, id, text, &registry, &options)));
         let line = match &tested {
-            Ok(t) => format!("✓ {}", counted(t.examples, t.generated_inputs)),
+            Ok(t) => {
+                let counts = counted(t.examples, t.generated_inputs);
+                if t.omitted_inputs == 0 {
+                    format!("✓ {counts}")
+                } else {
+                    outcome.notices.push(omission_notice(&g.name, t.omitted_inputs));
+                    format!(
+                        "✓ {counts}, {} omitted. Add examples with send fixtures.",
+                        t.omitted_inputs
+                    )
+                }
+            }
             Err(_) => "✗".to_owned(),
         };
         outcome.progress.push_str(&format!("{}  {line}\n", g.name));
@@ -1088,6 +1102,10 @@ fn test(cli: &Cli) -> u8 {
         outcome.merge_built(built);
     }
     finish(&analyzed, &outcome, cli)
+}
+
+fn omission_notice(goal: &str, count: impl std::fmt::Display) -> String {
+    format!("{goal}: Omitted {count} generated inputs. Add examples with send fixtures.")
 }
 
 /// "2 examples, 14 generated inputs" for what a passing `velme test` ran.
@@ -1649,7 +1667,7 @@ impl Outcome {
     /// Puts what `--build` did in front of this outcome.
     fn merge_built(&mut self, built: Outcome) {
         self.progress.insert_str(0, &format!("{}\n", built.progress.trim_end()));
-        self.notices = built.notices;
+        self.notices.splice(..0, built.notices);
         self.summary = built.summary;
         self.diagnostics = built.diagnostics;
     }

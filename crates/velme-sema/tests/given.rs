@@ -82,3 +82,112 @@ fn every_catalog_result_is_typed_and_stub_values_are_verbatim() {
         "`absent` isn't an effect operation. Operations are: now_ms, fresh_seed, read_text, list_files, fetch, fetch_text."
     );
 }
+
+#[test]
+fn send_effect_and_stubs_require_the_explicit_header() {
+    for header in ["", "language: velme/0.4\n"] {
+        let source = format!(
+            "{header}{}",
+            source("send", "            delete(\"alerts\", \"{}\") == true\n")
+        );
+        let (_, diagnostics) = analyze(&SourceFile::new("given.velme", source));
+        assert_eq!(diagnostics[0].code, Code::InvalidEffects);
+    }
+    let valid = format!(
+        "language: velme/0.5\n{}",
+        source(
+            "send",
+            "            delete(\"alerts\", \"{}\") == true\n            request(\"alerts\", \"DELETE\", \"{}\", \"\") == HttpResponse(status: 404, headers: [], body: \"missing\")\n"
+        )
+    );
+    assert!(analyze(&SourceFile::new("given.velme", valid)).1.is_empty());
+}
+
+#[test]
+fn send_checks_each_operation_and_fixture_without_project_settings() {
+    let mut cases = vec![
+        (r#"post_json("UPPER", "{}", "{}") == true"#, Code::TypeMismatch),
+        (r#"notify("alerts", "[]", "message") == true"#, Code::TypeMismatch),
+        (r#"put_json("alerts", "{}", "{") == true"#, Code::TypeMismatch),
+        (
+            r#"patch_json("alerts", "{}", "null trailing") == true"#,
+            Code::TypeMismatch,
+        ),
+        (r#"delete("alerts", "{}", "") == true"#, Code::CallArityMismatch),
+        (r#"delete("alerts", "{}") == false"#, Code::TypeMismatch),
+        (r#"delete("alerts", 1) == true"#, Code::TypeMismatch),
+        (
+            r#"request("alerts", "delete", "{}", "") == HttpResponse(status: 200, headers: [], body: "")"#,
+            Code::TypeMismatch,
+        ),
+        (
+            r#"request("alerts", "DELETE", "{}", "{}") == HttpResponse(status: 200, headers: [], body: "")"#,
+            Code::TypeMismatch,
+        ),
+        (r#"request("alerts", "POST", "{}", "{}") == true"#, Code::TypeMismatch),
+        (
+            r#"request("alerts", "POST", "{}", "{}") == HttpResponse(status: 100, headers: [], body: "")"#,
+            Code::TypeMismatch,
+        ),
+    ]
+    .into_iter()
+    .map(|(stub, code)| (stub.to_owned(), code))
+    .collect::<Vec<_>>();
+    cases.push((
+        format!("notify(\"alerts\", \"{}\", \"message\") == true", " ".repeat(4097)),
+        Code::TypeMismatch,
+    ));
+    cases.push((
+        format!("notify(\"alerts\", \"{{}}\", \"{}\") == true", "x".repeat(65537)),
+        Code::TypeMismatch,
+    ));
+    cases.push((
+        format!(
+            "request(\"alerts\", \"DELETE\", \"{{}}\", \"\") == HttpResponse(status: 200, headers: [], body: \"{}\")",
+            "x".repeat(65537)
+        ),
+        Code::TypeMismatch,
+    ));
+    for (stub, expected) in cases {
+        let text = format!(
+            "language: velme/0.5\n{}",
+            source("send", &format!("            {stub}\n"))
+        );
+        let (_, diagnostics) = analyze(&SourceFile::new("given.velme", text));
+        assert_eq!(
+            diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(),
+            [expected],
+            "{:.128}",
+            stub
+        );
+    }
+}
+
+#[test]
+fn send_is_contextual_and_transitive() {
+    let text = r#"language: velme/0.5
+goal Child(send: Text) -> Text:
+    effects send
+    plan: "Do the operation."
+goal Parent(send: Text) -> Text:
+    call:
+        result = Child(send)
+"#;
+    let (_, diagnostics) = analyze(&SourceFile::new("given.velme", text));
+    assert_eq!(
+        diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(),
+        [Code::EffectNotDeclared]
+    );
+}
+
+#[test]
+fn outbound_response_fixture_rejects_unexposed_headers_during_check() {
+    for (header, expected) in [("set-cookie", vec![Code::TypeMismatch]), ("content-type", vec![])] {
+        let stub = format!(
+            "            request(\"alerts\", \"DELETE\", \"{{}}\", \"\") == HttpResponse(status: 200, headers: [HttpHeader(name: \"{header}\", value: \"x\")], body: \"\")\n"
+        );
+        let text = format!("language: velme/0.5\n{}", source("send", &stub));
+        let (_, diagnostics) = analyze(&SourceFile::new("given.velme", text));
+        assert_eq!(diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(), expected);
+    }
+}

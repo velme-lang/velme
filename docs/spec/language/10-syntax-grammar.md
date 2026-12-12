@@ -183,10 +183,10 @@ arg            = [ NAME ":" ] expr ;          (* named ⇒ record literal; sema 
 
 **R-SYN-15** `T??` is `VL0101`. A header naming another language or a version this compiler doesn't support is
 `VL0106 UnsupportedLanguageVersion`, and so is a version written in another form, such as `velme/1`. The accepted
-headers are `language: velme/0.3` and `language: velme/0.4` (D-237); no header means 0.3, recorded in the artifact
+headers are `language: velme/0.3`, `language: velme/0.4` and `language: velme/0.5` (D-237, D-274); no header means 0.3, recorded in the artifact
 (INV-8). The header selects the language version's feature set through one `language_version` feature gate
-(`language/11` R-TYP-35, D-237): `Date`, its builtins, `today()` and the `Map`/`Date` reservations exist only under
-`velme/0.4`. The header enters `contract_key` (R-ART-23), so moving a program from `velme/0.3` to `velme/0.4` re-keys
+(`language/11` R-TYP-35, D-237): `Date`, its builtins, `today()` and the `Map`/`Date` reservations are enabled under
+`velme/0.4` and `velme/0.5`. Only explicit `velme/0.5` enables the `send` capability (R-SYN-25). The header enters `contract_key` (R-ART-23), so moving a program from `velme/0.3` to `velme/0.4` re-keys
 every goal and needs a rebuild. Every older known header, `velme/0.1` and `velme/0.2`, is `VL0106` with help "Change
 the header to `language: velme/0.4` and rebuild the lock." (D-185, the D-160 pattern). That migration help applies only to older known versions; newer or unknown versions
 retain the version diagnostic without advice to downgrade (P-6).
@@ -217,7 +217,8 @@ named `value`. `is whole` has comparison precedence and cannot chain, just like 
 
 **R-SYN-25** The `effects` line is the first line of a goal's body, before `budget` (R-SYN-14): `effects` followed by
 one or more capability names separated by commas, e.g. `effects fetch, write`. `effects` is a keyword; the capability
-names `clock`, `random`, `read`, `fetch` and `write` are contextual and remain legal names elsewhere. An unknown or
+names `clock`, `random`, `read`, `fetch`, `write` and `send` are contextual and remain legal names elsewhere.
+Only an explicit `velme/0.5` header enables `send` in an effects line (RFC 0007). An unknown or
 repeated capability name is `VL0310 InvalidEffects` (`language/12` R-GOAL-24).
 
 **R-SYN-26** A `call` block may hold conditional blocks between its bindings (D-180):

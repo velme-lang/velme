@@ -370,7 +370,7 @@ impl ProjectConfig {
         {
             let mut diag = r.bad(
                 "project.language",
-                &format!("one of {}", LanguageVersion::supported_headers()),
+                &format!("one of {}", LanguageVersion::supported_settings()),
                 &format!("{lang:?}"),
             );
             if LanguageVersion::is_legacy_setting(&lang) {
@@ -1000,6 +1000,12 @@ fn describe(value: &toml::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_language_does_not_enable_send() {
+        let error = ProjectConfig::parse("[project]\nlanguage = \"velme/0.5\"", "velme.toml").unwrap_err();
+        assert!(error.message.contains("one of `velme/0.3` and `velme/0.4`"));
+    }
 
     fn fetch_auth_config(grants: &[&str], bindings: &str) -> String {
         format!("[effects]\nfetch = {grants:?}\n[effects.fetch_auth]\n{bindings}")
