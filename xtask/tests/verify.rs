@@ -12,6 +12,7 @@ fn ac_qa_01_verify_runs_every_gate_step() {
             "fmt",
             "clippy",
             "clippy-cli",
+            "check-runtime-core",
             "test",
             "doc",
             "deny",
@@ -19,6 +20,19 @@ fn ac_qa_01_verify_runs_every_gate_step() {
             "features",
             "ac-audit"
         ]
+    );
+}
+
+#[test]
+fn p7b1a_review_verify_checks_runtime_core_without_default_features() {
+    let steps = verify::steps(false).expect("steps");
+    let check = steps
+        .iter()
+        .find(|s| s.name == "check-runtime-core")
+        .expect("a standalone runtime core check");
+    assert_eq!(
+        check.args,
+        ["check", "--locked", "-p", "velme-runtime-core", "--no-default-features"]
     );
 }
 
@@ -33,7 +47,7 @@ fn ac_qa_03_verify_runs_the_audit_strict() {
 #[test]
 fn ac_qa_01_quick_verify_skips_the_slow_steps() {
     let names: Vec<&str> = verify::steps(true).expect("steps").iter().map(|s| s.name).collect();
-    assert_eq!(names, ["fmt", "clippy", "clippy-cli", "test"]);
+    assert_eq!(names, ["fmt", "clippy", "clippy-cli", "check-runtime-core", "test"]);
 }
 
 #[test]

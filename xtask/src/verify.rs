@@ -68,6 +68,11 @@ pub fn steps(quick: bool) -> Result<Vec<Step>> {
             "clippy-cli",
             &["clippy", "-p", "velme-cli", "--all-targets", "--", "-D", "warnings"],
         ),
+        // Workspace feature unification can enable native providers that the portable core must build without.
+        cargo_step(
+            "check-runtime-core",
+            &["check", "--locked", "-p", "velme-runtime-core", "--no-default-features"],
+        ),
         cargo_step(
             "test",
             &["test", "--workspace", "--all-targets", "--features", TEST_PROVIDER],

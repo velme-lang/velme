@@ -1,7 +1,9 @@
 //! The provider interface (`compiler/22` §3.1, D-13, D-14, D-92): plain Rust and `serde_json`, with no vendor type in a
 //! signature (R-SYNTH-04).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
+use std::time::Instant;
 
 use async_trait::async_trait;
 use velme_ir::Fingerprint;
@@ -115,6 +117,7 @@ pub struct Called {
     pub seen: Option<Seen>,
 }
 
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
 impl Called {
     /// A call that got no response to read: nothing was seen.
     pub(crate) fn unsent(error: ProviderError) -> Self {
@@ -149,12 +152,15 @@ impl Called {
 }
 
 /// A response that gave no reply: why, and what it showed if it was read (D-155).
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
 pub(crate) type Unread = (ProviderError, Option<Seen>);
 
 /// The reply, usage and shape of a response that held one.
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
 pub(crate) type Read = Result<(String, Usage, ReplyMeta), Unread>;
 
 /// A failure after the response was read, which still shows how it looked and what it billed.
+#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
 pub(crate) fn unread(why: ProviderError, meta: &ReplyMeta, usage: Usage) -> Unread {
     let seen = Seen {
         meta: meta.clone(),

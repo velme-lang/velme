@@ -41,6 +41,12 @@ impl Default for SystemClock {
     }
 }
 
+impl velme_synth::MonotonicClock for SystemClock {
+    fn monotonic(&self) -> Duration {
+        self.now()
+    }
+}
+
 impl Clock for SystemClock {
     fn now(&self) -> Duration {
         self.origin.elapsed()
