@@ -690,8 +690,8 @@ impl SendHost {
         let display = SendDisplay {
             label: label.to_owned(),
             method,
-            origin: destination.origin().to_owned(),
-            template: destination.path().to_owned(),
+            origin: origin.to_owned(),
+            template: template.to_owned(),
             substitutions,
             private_route_verified: public_path.is_none(),
             public_path,
