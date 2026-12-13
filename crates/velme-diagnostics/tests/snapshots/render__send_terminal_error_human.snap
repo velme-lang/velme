@@ -1,0 +1,7 @@
+---
+source: crates/velme-diagnostics/tests/render.rs
+expression: "render::render_human(&[diagnostic], \"send.velme\", None, false)"
+---
+Error: Velme couldn't open the trusted terminal for send consent.  [VL0805]
+   ╭─[ send.velme ]
+───╯

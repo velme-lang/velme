@@ -107,6 +107,7 @@ codes! {
     EffectNotAllowed = "VL0802", Error;
     EffectOutOfScope = "VL0803", Error;
     SecretMissing = "VL0804", Error;
+    SendNotConfirmed = "VL0805", Error;
     FileError = "VL0901", Error;
     InvalidInput = "VL0902", Error;
     GoalNotFound = "VL0903", Error;

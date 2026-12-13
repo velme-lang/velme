@@ -125,15 +125,22 @@ alerts = { origin = "https://hooks.example.net", path = "/services/{secret_path}
    fetch grants that can supply data. Explain that immediate requests can leave before checks and
    unattended pairs can send without a preview. Repeat `velme allow --unattended LABEL:METHOD` to select
    pairs, replacing the prior set. Reject duplicate, ungranted or out-of-command uses with VL0902.
-   Plain `allow` or revocation clears these opt-ins. `--yes` approves the displayed grant and explicitly
+   Plain `allow` or revocation (`velme allow --revoke`) clears these opt-ins. When the user-level
+   `[send] allowed_origins` ceiling is set, refuse any project destination outside it with VL0902.
+   An absent ceiling imposes no additional restriction. The ceiling never grants approval (D-284). `--yes` approves the displayed grant and explicitly
    selected pairs. Resolve only URL secrets and show whether each pinned route is new, unchanged or
    changed. Ask users to verify new or changed routes in their secret store. Approval makes no network calls.
 2. Canonicalize the grant with a `send` map by label, each origin, template, sorted types and method set,
    binding metadata and resolved limits in bytes and milliseconds. Lowercase credential header names.
    For absent or empty `send`, keep the exact pre-RFC approval document bytes and hash context, including
    the existing `fetch_auth` variant (D-266). Reject limit overrides without send destinations. For a
-   nonempty table hash `{grant, unattended}` under R-CLI-31 with a send-specific context and sorted
-   `[label, method]` pairs.
+   nonempty table hash `{grant, unattended}` under R-CLI-31 with a send-specific context. Sort methods
+   by uppercase wire spelling and unattended pairs by label, then wire spelling.
+   Save one TOML string per project. A send v1 string is `send/1:` followed by canonical JSON with
+   `hash`, `unattended` and `pins` fields. The per-user pin key is also a top-level string. Older
+   readers can parse the whole store and still use unrelated legacy approvals. An unknown send entry
+   version grants no authority for that project (VL0802 with `allow` help, D-286). Widening authority
+   requires a fresh hash context and consent (D-200).
    Keep pairs outside project config. Atomically save each URL pin as HMAC-SHA-256 of project identity,
    grant hash, label and canonical private URL with domain separation and a random user key in the D-271
    protected approval store. Keep pins and keys out of project files, displays and records. A missing or
@@ -144,9 +151,11 @@ alerts = { origin = "https://hooks.example.net", path = "/services/{secret_path}
    VL0805. A live send with terminal stdin and `--input -` gives VL0902. Redirected stdin can be read to
    completion. Consent uses a separate trusted terminal handle. `--build` retains normal synthesis and
    lock handling after preflight. Build never dispatches.
-4. After evaluation passes, a terminal sees the exact staged batch in dispatch order. With no terminal,
-   admit the batch only if every label and method is opted in and the whole batch fits the remaining
-   unattended allowance (§6). Count an empty batch as requiring no consent. An immediate request may
+4. After evaluation passes, a terminal sees the exact staged batch in dispatch order. When every label
+   and method is opted in, the batch skips the prompt on a terminal as well as off it (D-285) and must
+   fit the remaining unattended allowance (§6). Otherwise a terminal must confirm the batch and a run
+   without a terminal must refuse it. Print the full batch on a terminal before dispatch in either case.
+   Count an empty batch as requiring no consent. An immediate request may
    use its saved unattended opt-in, including from a terminal, or take a fresh per-request prompt at
    the call. Use the opt-in if present. Refuse before DNS with VL0805 when its allowance is exhausted
    or both opt-in and terminal are absent. Failed or declined prompts never fall back to unattended.
@@ -355,8 +364,8 @@ delivery `unknown`.
   comparisons. Render staged consent, publication and staged-dispatch failures or stops from history.
   Reconstruct safe route substitutions for matched requests. For an unmatched stopped-run item, report
   its label and digest and mark its substitutions unavailable. Replay needs no secrets, sockets or writes, including
-  caches. GETs and reads with successful results in a mixed record still need full payloads for offline
-  replay. D-283 leaves open whether to accept mixed records without those payloads.
+  caches. GETs and reads with successful results in a mixed record need full payloads for offline
+  replay. A mixed record with digest-only reads is audit-only (D-283).
 - Refuse `--replay --live` with VL0904 for any transitive `send` root or record containing send events or
   outcomes, before approval, lookup or effect I/O. A /3 record with unused send grants remains eligible
   for live GET/read replay if the validated root has no send authority and the record has no send
@@ -438,7 +447,7 @@ Extend the R-SEC-08 runtime carve-out to staged and immediate dispatch admitted 
 
 ## 11. Owner decisions
 
-D-274–D-283 were decided on 2026-12-12. Options are ranked by the workflows they enable within the security constraints.
+D-274–D-285 were decided on 2026-12-12. Options are ranked by the workflows they enable within the security constraints.
 
 | Proposed id | Decision |
 |---|---|
@@ -458,6 +467,13 @@ D-274–D-283 were decided on 2026-12-12. Options are ranked by the workflows th
 D-279 forbids its live replay. Velme labels such a record audit-only and offers offline replay when the relevant
 recording policies are explicitly `full`. Scheduled jobs keep lightweight receipts; users opt into reproduction.
 The alternative, requiring `full` before a mixed `--record` run, would give up digest-only receipts.
+
+### D-284 and D-285
+
+The user can set `[send] allowed_origins` in the user-level `config.toml` to cap which origins can be
+approved. Each project still requires approval (D-284). A saved unattended pair also skips staged
+terminal consent when every pair in the batch is opted in, and the terminal still shows the full
+batch before dispatch (D-285, amending D-276).
 
 ## Alternatives and drawbacks
 

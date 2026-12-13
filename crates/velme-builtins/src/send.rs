@@ -41,6 +41,70 @@ const MAX_HEADER_BYTES: usize = 16 << 10;
 const MAX_HEADERS: usize = 64;
 const MAX_DEPTH: usize = 128;
 
+/// Methods granted by a send destination, ordered by their wire spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Method {
+    /// Delete a resource.
+    Delete,
+    /// Partially update a resource.
+    Patch,
+    /// Submit data.
+    Post,
+    /// Replace a resource.
+    Put,
+}
+
+impl Method {
+    /// Parse the exact uppercase wire spelling.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "DELETE" => Some(Self::Delete),
+            "PATCH" => Some(Self::Patch),
+            "POST" => Some(Self::Post),
+            "PUT" => Some(Self::Put),
+            _ => None,
+        }
+    }
+
+    /// The uppercase wire spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Delete => "DELETE",
+            Self::Patch => "PATCH",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+        }
+    }
+}
+
+/// Whether a destination or placeholder name follows the outbound label grammar.
+pub fn valid_label(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= 63
+        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Validate the config-independent shape, size and decoded key uniqueness of path arguments.
+pub fn path_args_shape(path: &str) -> Result<(), &'static str> {
+    path_args_size(path)?;
+    path_args_object(path)
+}
+
+fn path_args_size(path: &str) -> Result<(), &'static str> {
+    (path.len() <= MAX_PATH_BYTES)
+        .then_some(())
+        .ok_or("Path arguments must fit in 4 KiB.")
+}
+
+fn path_args_object(path: &str) -> Result<(), &'static str> {
+    if !path.trim_start_matches(json_space).starts_with('{') || !valid_json(path) {
+        return Err("Path arguments must be a JSON object with unique keys.");
+    }
+    Ok(())
+}
+
 /// Whether this name is reserved by the outbound catalog.
 pub fn is_operation(op: &str) -> bool {
     OPERATIONS.iter().any(|entry| entry.name == op)
@@ -50,35 +114,27 @@ pub fn is_operation(op: &str) -> bool {
 pub fn operands(op: &str, args: &[&str]) -> Result<(), (usize, &'static str)> {
     let (destination, method, path, body, path_index) = match (op, args) {
         (REQUEST, [destination, method, path, body]) => {
-            if !matches!(*method, "POST" | "PUT" | "PATCH" | "DELETE") {
+            if Method::parse(method).is_none() {
                 return Err((1, "The method must be POST, PUT, PATCH or DELETE."));
             }
             (*destination, *method, *path, *body, 2)
         }
-        (DELETE, [destination, path]) => (*destination, "DELETE", *path, "", 1),
+        (DELETE, [destination, path]) => (*destination, Method::Delete.as_str(), *path, "", 1),
         (_, [destination, path, body]) => (*destination, "", *path, *body, 1),
         _ => return Err((0, "The operation has the wrong number of inputs.")),
     };
-    let mut label = destination.bytes();
-    if destination.len() > 63
-        || !label.next().is_some_and(|b| b.is_ascii_lowercase())
-        || !label.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
+    if !valid_label(destination) {
         return Err((
             0,
             "The destination must be a lowercase label of at most 63 ASCII bytes.",
         ));
     }
-    if path.len() > MAX_PATH_BYTES {
-        return Err((path_index, "Path arguments must fit in 4 KiB."));
-    }
+    path_args_size(path).map_err(|reason| (path_index, reason))?;
     if body.len() > MAX_BODY_BYTES {
         return Err((path_index + 1, "The body must fit in 64 KiB."));
     }
-    if !path.trim_start_matches(json_space).starts_with('{') || !valid_json(path) {
-        return Err((path_index, "Path arguments must be a JSON object with unique keys."));
-    }
-    let invalid = if method == "DELETE" {
+    path_args_object(path).map_err(|reason| (path_index, reason))?;
+    let invalid = if method == Method::Delete.as_str() {
         (!body.is_empty()).then_some("DELETE requires an empty body.")
     } else if op == NOTIFY {
         body.is_empty().then_some("The notification message must be nonempty.")

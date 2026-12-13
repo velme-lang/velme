@@ -132,6 +132,24 @@ fn secret_missing_renders_in_human_and_json() {
 }
 
 #[test]
+fn send_terminal_error_renders_in_human_and_json() {
+    let diagnostic = Diagnostic::new(
+        Code::SendNotConfirmed,
+        Span::default(),
+        "Velme couldn't open the trusted terminal for send consent.",
+    );
+    let json = JsonDiagnostic::new(&diagnostic, "send.velme", &LineIndex::new(""));
+    insta::assert_snapshot!(
+        "send_terminal_error_json",
+        serde_json::to_string_pretty(&json).expect("JSON")
+    );
+    insta::assert_snapshot!(
+        "send_terminal_error_human",
+        render::render_human(&[diagnostic], "send.velme", None, false)
+    );
+}
+
+#[test]
 fn human_output_stops_after_the_cap() {
     let text = "x\n".repeat(30);
     let diags: Vec<_> = (0..25)

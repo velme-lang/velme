@@ -51,7 +51,7 @@ capabilities (`effect` nodes, `compiler/21`; any other is `VL0801`), and a goal 
 
 **R-GOAL-25** Declaration is **transitive**: a goal's set must contain every effect its `call` children declare.
 Otherwise `VL0309 EffectNotDeclared`, with help naming the child and the missing word. So a goal with no `effects` line
-is pure in its whole subtree. The same transitive declaration applies to `send`.
+is pure in its whole subtree. The same transitive declaration applies to `send`. Live outbound approval and consent follow `tooling/40` R-CLI-31 and R-CLI-37.
 
 **R-GOAL-26** The effect set, sorted in byte order, is a signature member, `effects`, omitted when empty (the D-165
 pattern). It therefore enters the goal's `contract_key` and its callers' keys. Each goal's transitive
