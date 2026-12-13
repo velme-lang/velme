@@ -803,7 +803,7 @@ fn goal_text(run: &GoalRun, depth: usize, out: &mut String, fields: DisplayField
 #[cfg(test)]
 mod tests {
     use super::{GoalEvent, Part, Slot, ValueBudget};
-    use crate::sched::{CallRun, GoalRun, Timing};
+    use crate::sched::{CallRun, GoalRun};
     use serde_json::json;
     use velme_builtins::Value;
 
@@ -899,29 +899,9 @@ mod tests {
     fn iterations_consume_value_budget_in_trace_order() {
         let value = Value::text("x");
         let child = GoalRun {
-            goal: "Child".into(),
-            artifact: None,
-            kind: GoalKind::Leaf,
             inputs: vec![("x".into(), value.clone())],
-            calls: vec![],
-            gates: vec![],
-            checks: vec![],
-            bindings: vec![],
-            fuel: 0,
-            memory: 0,
             outcome: Ok(value.clone()),
-            timing: Timing::default(),
-            stopped_by: None,
-            staged: vec![],
-            had_staged_files: false,
-            saved: vec![],
-            run_seed: None,
-            now_ms: None,
-            effects: vec![],
-            record_events: vec![],
-            send_execution: None,
-            commit_failed: false,
-            local_publication: None,
+            ..GoalRun::unstarted("Child", GoalKind::Leaf)
         };
         let mut root = child.clone();
         root.inputs.clear();
@@ -949,29 +929,9 @@ mod tests {
     fn ac_run_45_three_hundred_large_arguments_cut_in_iteration_order() {
         let text = Value::text(&"x".repeat(1024 * 1024 - 2));
         let child = GoalRun {
-            goal: "Child".into(),
-            artifact: None,
-            kind: GoalKind::Leaf,
             inputs: vec![("x".into(), text.clone())],
-            calls: vec![],
-            gates: vec![],
-            checks: vec![],
-            bindings: vec![],
-            fuel: 0,
-            memory: 0,
             outcome: Ok(Value::Nothing),
-            timing: Timing::default(),
-            stopped_by: None,
-            staged: vec![],
-            had_staged_files: false,
-            saved: vec![],
-            run_seed: None,
-            now_ms: None,
-            effects: vec![],
-            record_events: vec![],
-            send_execution: None,
-            commit_failed: false,
-            local_publication: None,
+            ..GoalRun::unstarted("Child", GoalKind::Leaf)
         };
         let mut root = child.clone();
         root.inputs.clear();

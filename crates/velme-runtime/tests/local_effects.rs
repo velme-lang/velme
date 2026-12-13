@@ -1456,6 +1456,7 @@ fn recorded(
         execution_id: execution_id_of(program, &registry, id).expect("an execution id"),
         config: &config,
         fetch_auth: &Default::default(),
+        send: &Default::default(),
         policy: RecordPolicy::of(&config),
     };
     let text = record_text(&done, &meta).expect("a record");
@@ -1804,6 +1805,7 @@ fn r_run_38_checks_clear_byte_counts_alongside_digests() {
         execution_id: velme_ir::Fingerprint::of_bytes(b"record_credential_count"),
         config: &config,
         fetch_auth: &BTreeMap::new(),
+        send: &Default::default(),
         policy: RecordPolicy::of(&config),
     };
     let event_bytes = &document["events"][0]["digest"]["bytes"];
@@ -1879,6 +1881,7 @@ fn r_run_38_checks_raw_failure_fields_even_when_arguments_are_digests() {
         execution_id: velme_ir::Fingerprint::of_bytes(b"record_failure_credential"),
         config: &config,
         fetch_auth: &BTreeMap::new(),
+        send: &Default::default(),
         policy: RecordPolicy::of(&config),
     };
     let credentials = FetchCredentials::new(
@@ -1983,6 +1986,7 @@ fn streamed_and_canonical(
         execution_id: execution_id_of(program, &registry, id).expect("an id"),
         config: &config,
         fetch_auth: &Default::default(),
+        send: &Default::default(),
         policy: RecordPolicy::of(&config),
     };
     let text = record_text(&done, &meta).expect("a record");
@@ -2262,9 +2266,30 @@ fn replay_round_trip_clock_seed_payloads_and_canonical_golden() {
             execution_id: execution_id_of(&program, &registry, id).expect("identity"),
             config: &conf,
             fetch_auth: &Default::default(),
+            send: &Default::default(),
             policy: RecordPolicy::of(&conf),
         };
         assert_eq!(record_text(&done, &meta).expect("record"), format!("{}\n", document));
+        let bound = velme_runtime::ProjectConfig::parse(
+            &format!("{toml}fetch = [\"rates.example\"]\n[effects.fetch_auth]\n\"rates.example\" = {{ secret = \"rates\", as = \"bearer\" }}\n"),
+            "velme.toml",
+        ).expect("bound config");
+        let bound_meta = RecordMeta {
+            config: &bound.effects,
+            fetch_auth: &bound.fetch_auth,
+            ..meta
+        };
+        let expected = document
+            .to_string()
+            .replace(
+                r#""fetch":[],"#,
+                r#""fetch":["rates.example"],"fetch_auth":{"rates.example":{"as":"bearer","secret":"rates"}},"#,
+            )
+            .replace("velme-run/1", "velme-run/2");
+        let text = record_text(&done, &bound_meta).expect("bound record");
+        assert_eq!(text, format!("{expected}\n"));
+        let legacy = velme_runtime::RunRecord::parse(&text).expect("legacy format with a fetch binding");
+        assert!(legacy.check_send_root(true, true).is_err());
     }
     let (original, document) = recorded(
         &dir,

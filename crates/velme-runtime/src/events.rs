@@ -134,7 +134,9 @@ impl EventFailure {
                 reason: f.reason.clone(),
                 help: f.help.clone(),
             },
-            Error::EffectLimitExceeded { cap_ms, .. } => EventFailure::Limit { cap_ms: *cap_ms },
+            Error::EffectLimitExceeded { cap_ms, .. } | Error::SendWaitExceeded { limit_ms: cap_ms } => {
+                EventFailure::Limit { cap_ms: *cap_ms }
+            }
             _ => EventFailure::Other { code },
         }
     }

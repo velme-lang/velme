@@ -17,6 +17,11 @@ use velme_test_support::scrub::test_command;
 use velme_test_support::workload::user_cache;
 use velme_test_support::{install, program, read, repo};
 
+#[path = "support/record_host.rs"]
+mod record_host;
+#[path = "support/send_fixture.rs"]
+mod send_fixture;
+
 struct Run {
     stdout: String,
     stderr: String,
@@ -2718,7 +2723,6 @@ fetch = "none"
 
 // Saved fetch_auth approvals are refused on Windows (VL0901: store can't be verified).
 #[cfg(unix)]
-#[test]
 fn p6s_gate_c1_replay_rejects_fetch_absent_from_locked_body() {
     for capability in ["fetch", "clock"] {
         let (dir, record) = record_with_injected_fetch(&format!("impossible_replay_{capability}"), capability);
@@ -2988,7 +2992,11 @@ fn s2c_arch_4_unsupported_format_names_both_supported_versions() {
     put_record(&dir, &record);
     let run = replay_json(&dir, false, "interp");
     replay_code(&run, "VL0904", 64);
-    assert!(run.stdout.contains("velme-run/1 and velme-run/2"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("velme-run/1, velme-run/2 and velme-run/3"),
+        "{}",
+        run.stdout
+    );
 }
 
 fn replay_code(run: &Run, code: &str, exit: i32) -> Value {
@@ -3244,15 +3252,24 @@ fn ac_cli_38_record_replay_contract() {
 
 #[test]
 fn ac_cli_39_replay_validation_live_limits_and_failed_records() {
+    // Finding 9: the tagged test covers both legacy and /3 replay.
     replay_live_contract("replay_cli39");
+    p6s_gate_c1_replay_rejects_fetch_absent_from_locked_body();
+    #[cfg(unix)]
+    p6s_gate_c4_record_suppression_keeps_existing_record_and_committed_output();
+    unused_send_grant_allows_live_digest_read_replay();
+    replay_fetch_full_digest_failures_and_offline_order();
+    replay_fetch_snapshot_excludes_send_bindings();
+    replay_send_acceptance("replay_cli39_send");
 }
 
 #[cfg(unix)]
 #[test]
 fn ac_run_42_replay_contract() {
-    // Finding 8: each complete AC needs its own test name for the strict audit.
+    // Finding 9: exercise /3 in the tagged acceptance test alongside the legacy contract.
     replay_full_contract("replay_run42");
     replay_live_contract("replay_run42_live");
+    replay_send_acceptance("replay_run42_send");
     let (dir, original, _) = recorded_read("replay_stopped_cli", "full");
     for code in ["VL0611", "VL0603"] {
         let mut record = original.clone();
@@ -3270,29 +3287,36 @@ fn ac_run_42_replay_contract() {
     fs::create_dir_all(save.join("data")).expect("data directory");
     fs::write(save.join("data/target.txt"), "keep").expect("target");
     std::os::unix::fs::symlink("../../data/target.txt", save.join("out/sub/a.txt")).expect("link outside write grant");
-    let original = velme(
-        &save,
-        &[
-            "run",
-            "effects.velme",
-            "--goal",
-            "Save",
-            "--arg",
-            "t=\"kept\"",
-            "--allow-effects",
-            "--record",
-            "run.json",
-            "--json",
-        ],
-    );
+    let args = [
+        "run",
+        "effects.velme",
+        "--goal",
+        "Save",
+        "--arg",
+        "t=\"kept\"",
+        "--allow-effects",
+        "--record",
+        "run.json",
+        "--json",
+    ];
+    let original = velme(&save, &args);
     assert_eq!(original.code, 3, "{}", original.stdout);
     let record: Value =
         serde_json::from_str(&fs::read_to_string(save.join("run.json")).expect("record")).expect("JSON");
     assert_eq!(record["outcome"]["commit"], true);
     let failure = record["outcome"]["code"].as_str().expect("code");
     assert_eq!(failure, "VL0803");
+    // Finding 8: the precommit-success exception applies only to legacy records.
+    let config = read(&save.join("velme.toml"));
+    fs::write(save.join("velme.toml"), format!("{config}\n{UNUSED_SEND_GRANT}")).expect("unused send grant");
+    replay_code(&velme(&save, &args), "VL0803", 3);
+    let send_record: Value = serde_json::from_str(&read(&save.join("run.json"))).expect("JSON");
+    assert_eq!(send_record["format"], "velme-run/3");
+    assert_eq!(send_record["outcome"]["failure_phase"], "local_commit");
     fs::remove_dir_all(save.join("out")).expect("remove out");
     fs::write(save.join("velme.toml"), "").expect("no grants");
+    replay_code(&replay_json(&save, false, "interp"), "VL0803", 3);
+    put_record(&save, &record);
     let replay = replay_json(&save, false, "interp");
     assert_eq!(replay.code, 0, "{}", replay.stdout);
     assert!(replay.stdout.contains(failure) || replay.stderr.contains(failure));
@@ -3302,6 +3326,188 @@ fn ac_run_42_replay_contract() {
             .as_array()
             .is_none_or(Vec::is_empty)
     );
+}
+
+fn replay_send_acceptance(test: &str) {
+    use send_fixture::{FILE, install_batch};
+    use serde_json::json;
+    use std::sync::Arc;
+    use velme_builtins::execution::Error;
+    use velme_runtime::{Grants, Options, ProjectConfig, RecordMeta, Registry, execution_id_of, record_text, run_goal};
+
+    let dir = copy("add", test);
+    let (source, program) = install_batch(&dir, true);
+    fs::write(dir.join("out/data"), "private file contents").expect("read input");
+    let config_text = r#"[effects]
+read = ["out"]
+write = ["out"]
+[effects.send]
+events = { origin = "https://api.example.net", path = "/events/{id}", params = { id = "uint" }, methods = ["POST", "DELETE"] }
+"#;
+    fs::write(dir.join("velme.toml"), config_text).expect("config");
+    let config = ProjectConfig::parse(config_text, "velme.toml").expect("config");
+    let lock = Lock::read(&dir).expect("lock").expect("installed");
+    let record = |name: &str, error: Option<Error>, refuse_at: Option<usize>| -> Value {
+        let goal = velme_test_support::goal_id(&program, name);
+        let registry = Registry::load(&program, goal, FILE, &lock, &Store::new(&dir)).expect("registry");
+        let mut options =
+            Options::default().with_effects(Arc::new(Grants::new(config.effects.clone(), dir.clone())), 0, 0);
+        options.record_events = true;
+        options.live_send = Some(Arc::new(record_host::RecordHost::new(
+            config.send.clone(),
+            error,
+            refuse_at,
+        )));
+        let run = run_goal(&program, goal, source, &registry, vec![], options);
+        let bytes = record_text(
+            &run,
+            &RecordMeta {
+                goal: name,
+                execution_id: execution_id_of(&program, &registry, goal).expect("execution ID"),
+                config: &config.effects,
+                fetch_auth: &config.fetch_auth,
+                send: &config.send,
+                policy: Default::default(),
+            },
+        )
+        .expect("record");
+        let record: Value = serde_json::from_str(&bytes).expect("JSON");
+        assert_eq!(record["format"], "velme-run/3");
+        record
+    };
+    let replay = |record: &Value, live: bool| {
+        put_record(&dir, record);
+        let mut args = vec!["trace", FILE, "--replay", "run.json", "--json"];
+        if live {
+            args.extend(["--live", "--offline"]);
+        }
+        velme(&dir, &args)
+    };
+
+    let immediate = record("Erase", None, None);
+    assert_eq!(immediate["outcome"]["code"], "ok", "{immediate}");
+    let result = replay(&immediate, false);
+    assert_eq!(result.code, 0, "{}", result.stdout);
+    assert_eq!(parsed(&result)["results"][0]["result"]["body"], "screened response");
+    let live = replay(&immediate, true);
+    replay_code(&live, "VL0904", 64);
+    assert!(live.stdout.contains("live replay cannot"), "{}", live.stdout);
+
+    let refused = record("ReplayTimeout", None, Some(0));
+    let result = replay(&refused, false);
+    replay_code(&result, "VL0805", 3);
+    let shown = parsed(&result);
+    let history = &shown["results"][0]["historical_send"]["send_outcomes"];
+    assert_eq!(history[0]["invocation"], json!(["first"]));
+    assert_eq!(history[0]["ordinal"], 0);
+    assert_eq!(history[0]["historical_delivery"]["reason"], "declined");
+    assert_eq!(history[1]["invocation"], json!(["second"]));
+    assert_eq!(history[1]["ordinal"], 0);
+    assert_eq!(history[1]["historical_delivery"]["reason"], "gate_closed");
+    let mut wrong_gate = refused;
+    wrong_gate["historical_send"]["gate_closure"]["invocation"] = json!(["required"]);
+    let divergence = replay(&wrong_gate, false);
+    replay_code(&divergence, "VL0607", 70);
+    assert!(
+        divergence.stdout.contains("send gate closure changed"),
+        "{}",
+        divergence.stdout
+    );
+
+    // Finding 1: replay reaches the second send after the first response returns ahead of the watchdog.
+    let mut stopped = record("ReplayTimeout", None, None);
+    stopped["events"].as_array_mut().expect("events").truncate(1);
+    stopped["send_outcomes"].as_array_mut().expect("receipts").truncate(1);
+    stopped["historical_send"] = json!({
+        "approval": {"state": "not_reached"}, "local_publication": "not_started",
+        "gate_closure": {"invocation": ["required"], "next_encounter_index": 1}
+    });
+    stopped.as_object_mut().expect("record").remove("precommit_result");
+    stopped["outcome"] = json!({
+        "code":"VL0603", "failure_phase":"evaluation", "failure":{"code":"VL0603","message":"recorded watchdog stop"}
+    });
+    let stopped = replay(&stopped, false);
+    replay_code(&stopped, "VL0603", 3);
+    assert!(stopped.stdout.contains("recorded watchdog stop"), "{}", stopped.stdout);
+
+    for (error, code) in [
+        (
+            Error::effect_failed("send", "events", "transport failed", None),
+            "VL0608",
+        ),
+        (Error::Interrupted, "VL0603"),
+    ] {
+        let mut staged = record("Main", Some(error), None);
+        assert_eq!(staged["outcome"]["failure_phase"], "dispatch");
+        fs::write(dir.join("out/report"), "after the original run").expect("sentinel");
+        let result = replay(&staged, false);
+        replay_code(&result, code, 3);
+        let result = parsed(&result);
+        assert_eq!(
+            result["results"][0]["historical_send"]["local_publication"],
+            "committed"
+        );
+        assert!(result["results"][0].get("outbound").is_none());
+        assert_eq!(read(&dir.join("out/report")), "after the original run");
+        staged["precommit_result"]["bytes"] = json!(18);
+        let divergence = replay(&staged, false);
+        replay_code(&divergence, "VL0607", 70);
+        assert!(
+            divergence.stdout.contains("precommit result changed"),
+            "{}",
+            divergence.stdout
+        );
+    }
+    let mixed = record("Mixed", None, None);
+    let result = replay(&mixed, false);
+    replay_code(&result, "VL0904", 64);
+    assert!(result.stdout.contains("audit-only"), "{}", result.stdout);
+}
+
+#[test]
+fn s4b_finding_2_unused_send_grant_preserves_a_staging_conflict() {
+    let dir = local_effects("record_staging_conflict");
+    let config = fs::read_to_string(dir.join("velme.toml")).expect("original grants");
+    let args = [
+        "run",
+        "effects.velme",
+        "--goal",
+        "Clash",
+        "--allow-effects",
+        "--record",
+        "run.json",
+        "--json",
+    ];
+    for (grant, format) in [("", "velme-run/1"), (UNUSED_SEND_GRANT, "velme-run/3")] {
+        fs::write(dir.join("velme.toml"), format!("{config}{grant}")).expect("grant");
+        replay_code(&velme(&dir, &args), "VL0612", 3);
+        let record: Value = serde_json::from_slice(&fs::read(dir.join("run.json")).expect("record")).expect("JSON");
+        assert_eq!(record["format"], format);
+        assert!(record["outcome"].get("commit").is_none());
+        if grant.is_empty() {
+            assert!(record["outcome"].get("failure_phase").is_none());
+            assert!(record.get("precommit_result").is_none());
+        } else {
+            assert_eq!(record["outcome"]["failure_phase"], "local_commit");
+            assert!(record["precommit_result"]["digest"].is_string());
+            let mut forged = record.clone();
+            forged["outcome"]["code"] = serde_json::json!("VL0805");
+            forged["outcome"]["failure"]["code"] = serde_json::json!("VL0805");
+            assert_eq!(
+                velme_runtime::RunRecord::parse(&forged.to_string())
+                    .expect_err("impossible local commit code")
+                    .code
+                    .as_str(),
+                "VL0904"
+            );
+        }
+        replay_code(
+            &velme(&dir, &["run", "effects.velme", "--replay", "run.json", "--json"]),
+            "VL0612",
+            3,
+        );
+        assert!(!dir.join("out/c.txt").exists());
+    }
 }
 
 /// One loopback response, with a watchdog and bounded accept/read waits; no request can escape this test's port.
@@ -3357,20 +3563,116 @@ fn replay_http(listener: std::net::TcpListener, body: &'static str) -> std::thre
     })
 }
 
-#[test]
+const UNUSED_SEND_GRANT: &str = r#"[effects.send]
+unused = { origin = "https://unused.example", path = "/outbox", methods = ["POST"], secret = "unavailable", as = "bearer" }
+"#;
+
+fn replay_fetch_snapshot_excludes_send_bindings() {
+    // Finding 6: a repeated GET snapshots the whole approved fetch map, including unused entries.
+    let (dir, listener) = s2c_review_fetch_project("replay_fetch_snapshot", false);
+    let address = listener.local_addr().expect("address");
+    let config = fs::read_to_string(dir.join("velme.toml")).expect("config");
+    let config = config.replace(
+        &format!("fetch = [\"{address}\"]"),
+        &format!("fetch = [\"{address}\", \"rates.example\"]"),
+    );
+    fs::write(
+        dir.join("velme.toml"),
+        format!(
+            "{config}\"rates.example\" = {{ secret = \"missing_replay_fetch\", as = \"bearer\" }}\n\
+             {UNUSED_SEND_GRANT}[effects.record]\nfetch = \"digest\"\n"
+        ),
+    )
+    .expect("config");
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    let credentials = [
+        ("VELME_SECRET_WIRE", "wire-replay-token"),
+        ("VELME_SECRET_MISSING_REPLAY_FETCH", "rates-replay-token"),
+        ("VELME_SECRET_UNAVAILABLE", ""),
+    ];
+    let server = replay_http(listener.try_clone().expect("listener"), "fetch response");
+    let url = format!("url=\"http://{address}/data\"");
+    let original = velme_env(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--goal",
+            "Effects",
+            "--arg",
+            &url,
+            "--record",
+            "run.json",
+            "--json",
+        ],
+        &credentials,
+        b"",
+    );
+    assert_eq!(original.code, 0, "{}", original.stdout);
+    server.join().expect("server");
+    let record: Value = serde_json::from_str(&fs::read_to_string(dir.join("run.json")).expect("record")).expect("JSON");
+    assert_eq!(record["format"], "velme-run/3");
+    let args = ["run", "effects.velme", "--replay", "run.json", "--live", "--json"];
+    let mut missing = credentials;
+    missing[1].1 = "";
+    let failed = velme_env(&dir, &args, &missing, b"");
+    replay_code(&failed, "VL0804", 3);
+    assert!(failed.stdout.contains("missing_replay_fetch"), "{}", failed.stdout);
+    let server = replay_http(listener, "fetch response");
+    let replay = velme_env(&dir, &args, &credentials, b"");
+    assert_eq!(replay.code, 0, "{}", replay.stdout);
+    let request = server.join().expect("server").to_ascii_lowercase();
+    assert!(request.contains("authorization: bearer wire-replay-token"));
+}
+
+fn unused_send_grant_allows_live_digest_read_replay() {
+    let dir = read_project(
+        "replay_unused_send",
+        &format!("[effects.record]\nread = \"digest\"\n{UNUSED_SEND_GRANT}"),
+    );
+    let original = velme(
+        &dir,
+        &[
+            "trace",
+            "effects.velme",
+            "--goal",
+            "Effects",
+            "--record",
+            "run.json",
+            "--json",
+        ],
+    );
+    assert_eq!(original.code, 0, "{}{}", original.stdout, original.stderr);
+    let record: Value =
+        serde_json::from_slice(&fs::read(dir.join("run.json")).expect("run record")).expect("record JSON");
+    assert_eq!(record["format"], "velme-run/3");
+    // Round 2: an unused send grant does not select the send catalog.
+    assert_eq!(record["versions"]["builtins_version"], "0.4");
+    assert_eq!(record["send_outcomes"], serde_json::json!([]));
+    assert!(record.get("historical_send").is_none());
+    velme_test_support::schema::assert_run_record(&record);
+    replay_code(&replay_json(&dir, false, "interp"), "VL0904", 64);
+    let live = replay_json(&dir, true, "interp");
+    assert_eq!(live.code, 0, "{}{}", live.stdout, live.stderr);
+    fs::write(dir.join("data/a.txt"), "changed").expect("change read payload");
+    let changed = replay_json(&dir, true, "interp");
+    replay_code(&changed, "VL0904", 64);
+    assert!(changed.stdout.contains("data/a.txt"));
+}
+
 fn replay_fetch_full_digest_failures_and_offline_order() {
-    for op in ["fetch", "fetch_text"] {
+    for (op, unused_grant) in [("fetch", ""), ("fetch_text", ""), ("fetch_text", UNUSED_SEND_GRANT)] {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
         let address = listener.local_addr().expect("address");
         let url = format!("http://{address}/data");
-        let dir = copy("add", &format!("replay_http_{op}"));
+        let dir = copy("add", &format!("replay_http_{op}_{}", !unused_grant.is_empty()));
         let output = if op == "fetch" { "HttpResponse" } else { "Text?" };
         let source = format!(
             "language: velme/0.3\n\ngoal Effects() -> {output}:\n    effects fetch\n    plan: \"Fetch local text.\"\n"
         );
         fs::write(dir.join("effects.velme"), &source).expect("source");
         let config = format!(
-            "[effects]\nfetch = [\"{address}\"]\n[effects.limits]\nfetch_retries = 0\nfetch_timeout = \"1s\"\n"
+            "[effects]\nfetch = [\"{address}\"]\n[effects.limits]\nfetch_retries = 0\nfetch_timeout = \"1s\"\n{unused_grant}"
         );
         fs::write(
             dir.join("velme.toml"),
@@ -3398,6 +3700,14 @@ fn replay_fetch_full_digest_failures_and_offline_order() {
         assert_eq!(original.code, 0, "{}{}", original.stdout, original.stderr);
         let full: Value =
             serde_json::from_str(&fs::read_to_string(dir.join("run.json")).expect("record")).expect("JSON");
+        assert_eq!(
+            full["format"],
+            if unused_grant.is_empty() {
+                "velme-run/1"
+            } else {
+                "velme-run/3"
+            }
+        );
         // A dead port and --offline cannot affect a full event, even in live mode.
         let replay = velme(
             &dir,
@@ -4303,7 +4613,6 @@ fn p6s_gate_a1_http_types() -> Value {
 
 // Saved fetch_auth approvals are refused on Windows (VL0901: store can't be verified).
 #[cfg(unix)]
-#[test]
 fn p6s_gate_c4_record_suppression_keeps_existing_record_and_committed_output() {
     use serde_json::json;
 
@@ -5869,14 +6178,6 @@ fn ac_run_65_live_send_preflight() {
     let approve = |env| velme_env(&dir, &["allow", "--yes"], env, b"");
     let execute = |args: &[&str], env| velme_env(&dir, args, env, b"");
     // The evaluated consent and trace cases use the injected terminal in outbound::live_tests.
-    let mut record = run.to_vec();
-    record.extend(["--record", "refused-send.json"]);
-    expect_diagnostic(
-        execute(&record, &[]),
-        "VL0902",
-        "Recording of send runs is not available yet",
-    );
-    assert!(!dir.join("refused-send.json").exists());
     for args in [&run[..], &trace] {
         expect_diagnostic(execute(args, &SEND_SECRETS), "VL0802", "velme allow");
         let mut once = args.to_vec();

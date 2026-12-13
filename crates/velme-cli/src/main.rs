@@ -333,6 +333,7 @@ struct GoalResult {
     saved: Vec<SavedJson>,
     outbound_preview: Option<preview::Report>,
     outbound: Option<outbound::Report>,
+    historical_send: Option<serde_json::Value>,
     local_publication: Option<velme_runtime::PublicationState>,
 }
 
@@ -355,6 +356,7 @@ impl GoalResult {
             saved: Vec::new(),
             outbound_preview: None,
             outbound: None,
+            historical_send: None,
             local_publication: None,
         }
     }
@@ -660,7 +662,7 @@ fn run_with_outbound(
         .transpose()
     {
         Ok(record) => record,
-        Err(diagnostic) => return finish(&no_file(), &Outcome::with(vec![diagnostic]), cli),
+        Err(diagnostic) => return finish_run(&no_file(), &Outcome::with(vec![diagnostic]), cli),
     };
     let mut analyzed = analyze_run(cli);
     let settings = match settings(&analyzed) {
@@ -757,8 +759,20 @@ fn run_with_outbound(
         let prepared = (|| -> Result<(), Vec<Diagnostic>> {
             let registry = registry.as_ref().map_err(Clone::clone)?;
             let execution = execution_id.ok_or_else(|| vec![Diagnostic::internal_error()])?;
+            let target = program
+                .goals
+                .get(id.0)
+                .ok_or_else(|| vec![Diagnostic::internal_error()])?;
             let one = |d| vec![d];
-            record.identity(goal, execution).map_err(one)?;
+            record
+                .identity(goal, execution, program.builtins_version(target))
+                .map_err(one)?;
+            record
+                .check_send_root(
+                    velme_runtime::transitive_effects(program, id).contains(velme_builtins::send::CAPABILITY),
+                    cli.live,
+                )
+                .map_err(one)?;
             record.payloads(cli.live).map_err(one)?;
             let recorded_config = record.config().map_err(one)?;
             let live_fetch = if cli.live {
@@ -769,20 +783,15 @@ fn run_with_outbound(
                     let mut config = settings.project.effects.clone();
                     config.record = recorded_config.record.clone();
                     config
-                } {
+                } || record.send_config() != &settings.project.send
+                {
                     return Err(vec![record.config_mismatch()]);
                 }
                 inputs.as_ref().map_err(Clone::clone)?;
                 // Approval precedes offline refusal (D-205 (17)).
                 let mut approval_cli = cli.clone();
                 approval_cli.offline = false;
-                if effect_preflight(program, id, &settings, &project.root, &approval_cli)
-                    .map_err(one)?
-                    .send
-                    .is_some()
-                {
-                    return Err(one(send_disabled()));
-                }
+                effect_preflight(program, id, &settings, &project.root, &approval_cli).map_err(one)?;
                 record.check_fetch_events(program, registry, id).map_err(one)?;
                 let live_fetch = record.live_fetch();
                 if cli.offline && live_fetch {
@@ -815,7 +824,7 @@ fn run_with_outbound(
             Ok(())
         })();
         if let Err(diagnostics) = prepared {
-            return finish(&analyzed, &Outcome::with(diagnostics), cli);
+            return finish_run(&analyzed, &Outcome::with(diagnostics), cli);
         }
     }
     let mut preview = None;
@@ -910,16 +919,11 @@ fn run_with_outbound(
                     execution_id,
                     config,
                     fetch_auth: &settings.project.fetch_auth,
+                    send: &settings.project.send,
                     policy: velme_runtime::RecordPolicy::of(config),
                 };
-                let checked = credentials.as_ref().map_or(Ok(()), |snapshot| {
-                    velme_runtime::check_record_credentials(executed, &meta, snapshot)
-                });
-                checked.and_then(|()| {
-                    record::write(Path::new(path), &host_files, |out| {
-                        velme_runtime::write_record(executed, &meta, out)
-                    })
-                })
+                velme_runtime::prepare_record(executed, &meta)
+                    .and_then(|checked| record::write(Path::new(path), &host_files, |out| checked.write(out)))
             }
             None => Err(std::io::Error::other("the goal has no locked artifact")),
         };
@@ -999,6 +1003,62 @@ fn run_with_outbound(
             }
             goal_result.outbound = Some(report);
             goal_result.local_publication = executed.local_publication;
+        }
+        if replay_verified && let Some(history) = replay.as_ref().and_then(|handler| handler.historical_send()) {
+            if !cli.json {
+                let mut text = String::new();
+                use std::fmt::Write as _;
+                let _ = writeln!(
+                    text,
+                    "Recorded outbound consent: {}",
+                    history
+                        .pointer("/approval/state")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                );
+                let _ = writeln!(
+                    text,
+                    "Recorded local publication: {}",
+                    history
+                        .get("local_publication")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                );
+                for request in history
+                    .get("send_outcomes")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let _ = writeln!(
+                        text,
+                        "  {} {} ({}): {}",
+                        request
+                            .get("method")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default(),
+                        request
+                            .get("label")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default(),
+                        request
+                            .get("request_digest")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default(),
+                        request
+                            .pointer("/historical_delivery/state")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                    );
+                    if let Some(values) = request.pointer("/substitutions/values") {
+                        let _ = writeln!(text, "    Substitutions: {values}");
+                    } else {
+                        text.push_str("    Substitutions unavailable\n");
+                    }
+                }
+                shown.insert_str(0, &text);
+            }
+            goal_result.historical_send = Some(history);
         }
         goal_result.stopped_by = trace.as_ref().and_then(Trace::stopped_by).map(|key| key.into_owned());
         if cli.json {
@@ -1268,6 +1328,7 @@ fn live_options(
     live_fetch: bool,
 ) -> Result<(Options, Option<velme_runtime::FetchCredentials>), Diagnostic> {
     let credentials = if live_fetch {
+        // R-RUN-41 snapshots all effective fetch bindings. Replay never resolves send bindings.
         secrets::snapshot(&settings.project.fetch_auth, root, settings.user_path.as_deref())?
     } else {
         None
@@ -1325,14 +1386,6 @@ struct LiveEffects {
     send: Option<Box<approval::ApprovedSend>>,
 }
 
-fn send_disabled() -> Diagnostic {
-    Diagnostic::new(
-        Code::EffectNotAllowed,
-        Span::default(),
-        "Live send dispatch is disabled.",
-    )
-}
-
 fn send_pin_refusal() -> Diagnostic {
     Diagnostic::new(
         Code::EffectNotAllowed,
@@ -1372,18 +1425,7 @@ fn effect_preflight(
 ) -> Result<LiveEffects, Diagnostic> {
     use velme_builtins::send::CAPABILITY as SEND;
     let project = &settings.project;
-    let mut pending = vec![id];
-    let mut visited = std::collections::HashSet::new();
-    let mut effects = std::collections::BTreeSet::new();
-    while let Some(id) = pending.pop() {
-        if !visited.insert(id.0) {
-            continue;
-        }
-        if let Some(goal) = program.goals.get(id.0) {
-            effects.extend(goal.effects.iter().map(String::as_str));
-            pending.extend(goal.bindings.iter().map(|binding| binding.callee));
-        }
-    }
+    let effects = velme_runtime::transitive_effects(program, id);
     let needs_saved_approval = cli.allow_effects && !project.fetch_auth.is_empty();
     let denied = |message: String| {
         let diagnostic = Diagnostic::new(Code::EffectNotAllowed, Span::default(), message);
@@ -1395,14 +1437,6 @@ fn effect_preflight(
     };
     let fetch = effects.contains("fetch");
     let send = effects.contains(SEND);
-    // S4b: Remove this refusal when send recording is available.
-    if send && !cli.dry_run && cli.replay.is_none() && cli.record.is_some() {
-        return Err(Diagnostic::new(
-            Code::InvalidInput,
-            Span::default(),
-            "Recording of send runs is not available yet.",
-        ));
-    }
     if send && cli.allow_effects {
         return Err(denied("`--allow-effects` can't be used with `send`.".into())
             .with_help("Run `velme allow` to approve this project's send grants."));
@@ -2041,6 +2075,7 @@ fn json_outcome(
             saved: r.saved.clone(),
             outbound_preview: r.outbound_preview.as_ref(),
             outbound: r.outbound.as_ref(),
+            historical_send: r.historical_send.as_ref(),
             local_publication: r.local_publication,
         })
         .collect();
@@ -2189,6 +2224,8 @@ struct JsonResult<'a> {
     outbound_preview: Option<&'a preview::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
     outbound: Option<&'a outbound::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    historical_send: Option<&'a serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     local_publication: Option<velme_runtime::PublicationState>,
 }

@@ -14,6 +14,7 @@ pub fn assert_run_record(record: &Value) {
     let path = match record.get("format").and_then(Value::as_str) {
         Some("velme-run/1") => "docs/schemas/velme-run-1.schema.json",
         Some("velme-run/2") => "docs/schemas/velme-run-2.schema.json",
+        Some("velme-run/3") => "docs/schemas/velme-run-3.schema.json",
         _ => panic!("unknown run record format"),
     };
     let schema: Value = serde_json::from_str(&crate::read(&crate::repo(path))).expect("the schema is JSON");
@@ -518,6 +519,14 @@ mod tests {
         assert_eq!(
             violations(bindings, &Value::Object(map)),
             ["$: should contain at most 64 properties"]
+        );
+    }
+
+    #[test]
+    fn published_send_run_schema_matches_the_decoder_schema() {
+        assert_eq!(
+            crate::read(&crate::repo("docs/schemas/velme-run-3.schema.json")),
+            include_str!("../../velme-runtime/schemas/velme-run-3.schema.json")
         );
     }
 

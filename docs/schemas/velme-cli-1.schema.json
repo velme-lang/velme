@@ -65,6 +65,7 @@
         "branch_coverage": { "$ref": "#/$defs/branchCoverage", "description": "Completed `velme test --mutants` only (R-CLI-36)." },
         "outbound": { "$ref": "#/$defs/outbound", "description": "Prepared requests of a live send run (R-CLI-37)." },
         "local_publication": { "enum": ["not_started", "committed", "rolled_back", "incomplete"], "description": "Local file publication in a live send run (R-CLI-37)." },
+        "historical_send": { "$ref": "#/$defs/historicalSend", "description": "Outbound claims reconstructed from the record. Replay checks their consistency. Authenticity and current state are outside those checks (R-CLI-33)." },
         "outbound_preview": { "$ref": "#/$defs/outboundPreview", "description": "Evaluated `velme run --dry-run` only (R-CLI-37)." },
         "calls": {
           "type": "array",
@@ -94,6 +95,62 @@
     "invocationPath": {
       "type": "array",
       "items": { "anyOf": [{ "type": "string" }, { "type": "integer", "minimum": 0 }] }
+    },
+    "historicalSend": {
+      "type": "object",
+      "required": ["approval", "local_publication", "send_outcomes"],
+      "additionalProperties": false,
+      "properties": {
+        "approval": {"$ref": "#/$defs/outboundApproval", "description": "A confirmed state claims historical consent in the record."},
+        "local_publication": {"enum": ["not_started", "committed", "rolled_back", "incomplete"], "description": "A committed state claims historical publication in the record."},
+        "gate_closure": {
+          "type": "object", "additionalProperties": false, "required": ["invocation", "next_encounter_index"],
+          "properties": {
+            "invocation": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "integer", "minimum": 0}]}},
+            "next_encounter_index": {"type": "integer", "minimum": 0}
+          }
+        },
+        "send_outcomes": {"type": "array", "items": {"$ref": "#/$defs/historicalSendOutcome"}}
+      }
+    },
+    "historicalSendOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "allOf": [{"$ref": "#/$defs/sendOperation"}],
+      "required": ["encounter_index", "invocation", "ordinal", "operation", "mode", "label", "method", "request_digest", "substitutions", "historical_delivery"],
+      "properties": {
+        "encounter_index": {"type": "integer", "minimum": 0},
+        "invocation": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "integer", "minimum": 0}]}},
+        "ordinal": {"type": "integer", "minimum": 0},
+        "operation": {"enum": ["request", "notify", "post_json", "put_json", "patch_json", "delete"]},
+        "mode": {"enum": ["immediate", "staged"]},
+        "label": {"type": "string"},
+        "method": {"enum": ["POST", "PUT", "PATCH", "DELETE"]},
+        "request_digest": {"type": "string", "pattern": "^b3:[0-9a-f]{64}$"},
+        "substitutions": {
+          "oneOf": [
+            {"type": "object", "additionalProperties": false, "required": ["state"], "properties": {"state": {"const": "unavailable"}}},
+            {"type": "object", "additionalProperties": false, "required": ["state", "values"], "properties": {
+              "state": {"const": "available"},
+              "values": {"type": "object", "additionalProperties": {"$ref": "#/$defs/outboundSubstitution"}}
+            }}
+          ]
+        },
+        "historical_delivery": {
+          "type": "object",
+          "required": ["state", "authority", "unattended_charge"],
+          "additionalProperties": false,
+          "properties": {
+            "state": {"enum": ["acknowledged", "rejected", "unknown", "not_sent"]},
+            "authority": {"enum": ["unattended", "confirmed", null], "description": "Authority claimed by the record for the historical attempt."},
+            "unattended_charge": {"type": "boolean"},
+            "attempt_index": {"type": "integer", "minimum": 0},
+            "staged_index": {"type": "integer", "minimum": 0},
+            "status": {"type": "integer", "minimum": 200, "maximum": 599, "description": "HTTP status claimed by the record for the historical attempt."},
+            "reason": {"enum": ["unavailable", "declined", "failed", "unattended_cap", "gate_closed", "watchdog"]}
+          }
+        }
+      }
     },
     "outboundPreview": {
       "type": "object",

@@ -15,7 +15,10 @@ use velme_sema::hir::{GoalId, Program, Type};
 
 use crate::config::FetchAuthDestinations;
 use crate::events::{PathStep, canonical, event_key_order, failed, internal, path_json};
-use crate::record::BOUND_RUN_FORMAT;
+use crate::record::{BOUND_RUN_FORMAT, SEND_RUN_FORMAT};
+use crate::send as outbound;
+
+mod send;
 use crate::{EffectConfig, EffectLimits, FetchAuthBinding, GoalRun, Options, Policy, RecordPolicy, Registry};
 
 fn unavailable(reason: impl std::fmt::Display) -> Diagnostic {
@@ -149,12 +152,13 @@ fn policy(document: &Json) -> RecordPolicy {
     }
 }
 
-/// A schema-checked `velme-run/1` or `velme-run/2` record, with policy-dependent shapes checked too (R-RUN-38).
+/// A schema-checked `velme-run/1`, `velme-run/2` or `velme-run/3` record, with policy and send checks (R-RUN-38).
 #[derive(Debug, Clone)]
 pub struct RunRecord {
     document: Json,
     event_index: HashMap<(String, u64), usize>,
     fetch_auth: BTreeMap<String, FetchAuthBinding>,
+    send: outbound::SendConfig,
 }
 
 impl RunRecord {
@@ -165,14 +169,25 @@ impl RunRecord {
         let schema = match format {
             crate::RUN_FORMAT => include_str!("../schemas/velme-run-1.schema.json"),
             BOUND_RUN_FORMAT => include_str!("../schemas/velme-run-2.schema.json"),
+            SEND_RUN_FORMAT => include_str!("../schemas/velme-run-3.schema.json"),
             _ => {
                 return Err(unavailable(format_args!(
-                    "the supported formats are {} and {BOUND_RUN_FORMAT}",
+                    "the supported formats are {}, {BOUND_RUN_FORMAT} and {SEND_RUN_FORMAT}",
                     crate::RUN_FORMAT
                 )));
             }
         };
         let schema: Json = serde_json::from_str(schema).map_err(unavailable)?;
+        if format == SEND_RUN_FORMAT {
+            for event in field(&document, "events").as_array().into_iter().flatten() {
+                if string(event, "op") == velme_builtins::send::REQUEST
+                    && let Some(response) = event.get("result")
+                    && !conforms(&schema, field(field(&schema, "$defs"), "response"), response)
+                {
+                    return Err(send::response_type_error(event));
+                }
+            }
+        }
         if !conforms(&schema, &schema, &document) {
             return Err(unavailable(format!("the format or schema doesn't match {format}")));
         }
@@ -191,9 +206,22 @@ impl RunRecord {
             destinations.insert(grant, granted).map_err(|_| invalid_binding())?;
             fetch_auth.insert(grant.clone(), binding);
         }
+        let send = if format == SEND_RUN_FORMAT {
+            let send = send::config(config)?;
+            send::validate(&document, &send)?;
+            send
+        } else {
+            outbound::SendConfig::default()
+        };
         let policies = policy(&document);
         for event in field(&document, "events").as_array().into_iter().flatten() {
             let op = string(event, "op");
+            if velme_builtins::send::is_operation(op) {
+                if format != SEND_RUN_FORMAT {
+                    return Err(unavailable("legacy run records cannot contain send events"));
+                }
+                continue;
+            }
             let fetch = matches!(op, "fetch" | "fetch_text");
             let p = policies.of_op(op);
             let failure = event.get("failure");
@@ -249,6 +277,7 @@ impl RunRecord {
             document,
             event_index,
             fetch_auth,
+            send,
         };
         record.config()?;
         Ok(record)
@@ -265,14 +294,17 @@ impl RunRecord {
     }
 
     /// Check the locked execution identity and runtime versions, after artifacts have loaded.
-    pub fn identity(&self, goal: &str, execution: Fingerprint) -> Result<(), Diagnostic> {
+    pub fn identity(&self, goal: &str, execution: Fingerprint, root_catalog: &str) -> Result<(), Diagnostic> {
         if self.goal() != goal || string(&self.document, "execution_id") != execution.to_string() {
             return Err(unavailable("the goal or execution_id changed"));
         }
         let versions = field(&self.document, "versions");
-        if string(versions, "ir_version") != velme_ir::IR_VERSION
-            || string(versions, "builtins_version") != velme_builtins::BUILTINS_VERSION
-        {
+        let catalog = if string(&self.document, "format") == SEND_RUN_FORMAT {
+            root_catalog
+        } else {
+            velme_builtins::BUILTINS_VERSION
+        };
+        if string(versions, "ir_version") != velme_ir::IR_VERSION || string(versions, "builtins_version") != catalog {
             return Err(unavailable("the IR or builtins version changed"));
         }
         Ok(())
@@ -300,6 +332,9 @@ impl RunRecord {
                 .collect();
         }
         for (key, v) in field(value, "limits").as_object().into_iter().flatten() {
+            if self.send.limits.contains_key(key) {
+                continue;
+            }
             let limit = v
                 .as_u64()
                 .ok_or_else(|| unavailable("a limit isn't an unsigned integer"))?;
@@ -319,10 +354,33 @@ impl RunRecord {
         Ok(config)
     }
 
+    /// Validate the recorded send boundary before looking up credentials or requesting approval.
+    pub fn check_send_root(&self, root_sends: bool, live: bool) -> Result<(), Diagnostic> {
+        let has_history = self.document.get("historical_send").is_some();
+        if live && (root_sends || has_history) {
+            return Err(unavailable(
+                "live replay cannot run a goal or record with send activity",
+            ));
+        }
+        if has_history != root_sends {
+            return Err(unavailable("send history does not match the root's capabilities"));
+        }
+        Ok(())
+    }
+
+    /// The canonical outbound grant, including an unused grant eligible for live GET or read replay.
+    pub fn send_config(&self) -> &outbound::SendConfig {
+        &self.send
+    }
+
     /// Require available payloads, before live config and approval.
     pub fn payloads(&self, live: bool) -> Result<(), Diagnostic> {
         if !live && self.events().iter().any(|e| e.get("digest").is_some()) {
-            return Err(unavailable("read or fetch payloads need `--live`"));
+            return Err(unavailable(if self.document.get("historical_send").is_some() {
+                "a mixed record with digest-only read or fetch results is audit-only"
+            } else {
+                "read or fetch payloads need `--live`"
+            }));
         }
         Ok(())
     }
@@ -411,6 +469,8 @@ impl RunRecord {
                 used: vec![false; self.events().len()],
                 issues: Vec::new(),
                 missing_stop: false,
+                substitutions: Vec::new(),
+                send_stopped: false,
             }),
         }
     }
@@ -422,6 +482,8 @@ struct State {
     /// Each divergence found, with the (path, ordinal) of the operation it was found at.
     issues: Vec<(Json, Diagnostic)>,
     missing_stop: bool,
+    substitutions: Vec<BTreeMap<String, outbound::Substitution>>,
+    send_stopped: bool,
 }
 
 /// Answers effect calls from a record, retaining divergence for the CLI (R-RUN-38).
@@ -453,6 +515,13 @@ impl Replay {
         let config = self.record.config()?;
         options.effect_limits = EffectLimits::of(&config);
         options.effects = Arc::clone(self) as Arc<dyn EffectHandler>;
+        if self.record.document.get("historical_send").is_some() {
+            self.record.check_send_root(true, self.live.is_some())?;
+            options.live_send = Some(Arc::clone(self) as Arc<dyn outbound::LiveSend>);
+        }
+        if string(&self.record.document, "format") == SEND_RUN_FORMAT {
+            options.record_events = true;
+        }
         #[cfg(feature = "fetch")]
         {
             options.fetch_credentials = self.credentials.clone();
@@ -464,6 +533,21 @@ impl Replay {
         options.writes = Some(Arc::new(crate::Grants::new(config, Default::default())));
         options.commit_writes = false;
         Ok(options)
+    }
+
+    /// Historical outbound data after successful replay validation.
+    pub fn historical_send(&self) -> Option<Json> {
+        let mut history = self.record.document.get("historical_send")?.clone();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut receipts = send::receipts(&self.record.document).to_vec();
+        for (receipt, substitutions) in receipts.iter_mut().zip(&state.substitutions) {
+            receipt.as_object_mut()?.insert(
+                "substitutions".into(),
+                json!({"state": "available", "values": substitutions}),
+            );
+        }
+        history.as_object_mut()?.insert("send_outcomes".into(), json!(receipts));
+        Some(history)
     }
 
     fn divergence(&self, reason: &str) -> Diagnostic {
@@ -497,21 +581,64 @@ impl Replay {
         }
         let expected = field(&self.record.document, "outcome");
         let code = string(expected, "code");
-        if state.missing_stop {
-            let stop = if code == Code::Timeout.as_str() {
-                Code::Timeout
-            } else {
-                Code::RunLimitExceeded
-            };
+        let mut recorded_failure = state.missing_stop;
+        if string(&self.record.document, "format") == SEND_RUN_FORMAT {
+            let precommit = run.precommit_result.as_ref().map(|digest| json!(digest));
+            if self.record.document.get("precommit_result") != precommit.as_ref()
+                && !(code == Code::Timeout.as_str()
+                    && precommit.is_some()
+                    && self.record.document.get("precommit_result").is_none())
+            {
+                return Err(self.divergence("the precommit result changed"));
+            }
+            if matches!(
+                string(expected, "failure_phase"),
+                "consent" | "local_commit" | "dispatch"
+            ) || state.send_stopped
+            {
+                if !state.send_stopped && state.used.iter().any(|used| !used) {
+                    return Err(self.divergence("unused recorded event"));
+                }
+                recorded_failure = true;
+            }
+        }
+        if let Some(history) = self.record.document.get("historical_send") {
+            let closure = run
+                .send_execution
+                .as_ref()
+                .and_then(|execution| execution.gate_closure.as_ref())
+                .filter(|gate| !gate.synthetic_stop)
+                .map(|gate| {
+                    json!({"invocation": path_json(&gate.path), "next_encounter_index": gate.next_encounter_index})
+                });
+            if (!state.missing_stop || closure.is_some()) && closure.as_ref() != history.get("gate_closure") {
+                return Err(self.divergence("the send gate closure changed"));
+            }
+            if !send::batch_matches(run, send::receipts(&self.record.document)) {
+                return Err(self.divergence("the staged dispatch order changed"));
+            }
+        }
+        if recorded_failure {
             run.outcome = Err(crate::sched::Failed::new(
                 &run.goal,
                 vec![Diagnostic::new(
-                    stop,
+                    Code::ALL
+                        .iter()
+                        .copied()
+                        .find(|known| known.as_str() == code)
+                        .unwrap_or(Code::InternalError),
                     Span::default(),
                     string(field(expected, "failure"), "message"),
                 )],
             ));
             return Ok(Vec::new());
+        }
+        if let Some(phase) = run.send_execution.as_ref().and_then(|facts| facts.failure_phase)
+            && self.record.document.get("historical_send").is_some()
+            && code != Code::Timeout.as_str()
+            && json!(phase) != field(expected, "failure_phase").clone()
+        {
+            return Err(self.divergence("the evaluation or immediate dispatch failure phase changed"));
         }
         if code != Code::RunLimitExceeded.as_str()
             && code != Code::Timeout.as_str()
@@ -558,7 +685,7 @@ impl Replay {
         let ty = match op {
             "read_text" | "fetch_text" => Type::Optional(Box::new(Type::Text)),
             "list_files" => Type::List(Box::new(Type::Text)),
-            "fetch" => self
+            "fetch" | velme_builtins::send::REQUEST => self
                 .program
                 .types
                 .iter()
@@ -732,5 +859,145 @@ impl EffectHandler for Replay {
                 .unwrap_or(0),
             proxied: field(event, "proxy") == true,
         }
+    }
+}
+
+impl outbound::LiveSend for Replay {
+    fn replay_missing_stop(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).missing_stop
+    }
+
+    fn operation_limit(&self) -> u64 {
+        send::limit(&self.record.send, "send_max_ops")
+    }
+
+    fn body_limit(&self) -> u64 {
+        send::limit(&self.record.send, "send_max_bytes")
+    }
+
+    fn perform(&self, call: outbound::Invocation<'_>, _stop: outbound::Stop<'_>) -> outbound::SendAnswer {
+        let answer = |error: Error| outbound::SendAnswer {
+            result: Err(error.into()),
+            prepared: None,
+            refusal: None,
+        };
+        let key = path_json(call.path);
+        let at = json!({"path": key, "ordinal": call.ordinal});
+        let diverged = |reason| {
+            self.issue(at.clone(), self.divergence(reason));
+            answer(Error::Builtin(velme_builtins::Error::Internal))
+        };
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.send_stopped {
+            return answer(Error::Interrupted);
+        }
+        let Some(&index) = self.record.event_index.get(&(key.to_string(), call.ordinal)) else {
+            if matches!(
+                string(field(&self.record.document, "outcome"), "code"),
+                "VL0603" | "VL0611"
+            ) {
+                state.missing_stop = true;
+                return answer(Error::RunStopped);
+            }
+            drop(state);
+            return diverged("missing recorded send event");
+        };
+        let (Some(event), Some(used)) = (self.record.events().get(index), state.used.get_mut(index)) else {
+            drop(state);
+            return diverged("invalid send event index");
+        };
+        if *used || string(event, "op") != call.operation {
+            drop(state);
+            return diverged("send operation changed or event consumed twice");
+        }
+        *used = true;
+        let failure = field(event, "failure");
+        if event.get("encounter_index").is_none() {
+            return answer(match string(failure, "code") {
+                "VL0803" => Error::out_of_scope(
+                    "prepare send",
+                    "recorded request",
+                    "the recorded preparation was refused",
+                    None,
+                ),
+                _ => Error::Builtin(velme_builtins::Error::Internal),
+            });
+        }
+        let replayed = (|| {
+            let operands = outbound::operands(call.operation, call.args).ok()?;
+            let (label, method, route, _) = operands;
+            self.record.send.prepare_route(label, method, route).ok()?;
+            let destination = self.record.send.destinations.get(label)?;
+            let substitutions = destination.substitutions(route).ok()?;
+            let prepared =
+                outbound::request_event(call.operation, operands, &substitutions, state.substitutions.len()).ok()?;
+            (event.get("encounter_index") == Some(&json!(prepared.encounter_index))
+                && event.get("method") == Some(&json!(prepared.method))
+                && string(event, "label") == prepared.label
+                && string(event, "request_digest") == prepared.request_digest
+                && event.get("request_bytes") == Some(&json!(prepared.request_bytes)))
+            .then_some((prepared, substitutions))
+        })();
+        let Some((prepared, substitutions)) = replayed else {
+            drop(state);
+            return diverged("send preparation or encounter order changed");
+        };
+        let refusal: Option<outbound::SendRefusal> = failure
+            .get("kind")
+            .and_then(|_| serde_json::from_value(field(failure, "reason").clone()).ok());
+        if call.operation == velme_builtins::send::REQUEST
+            && call.gate_closed != (refusal == Some(outbound::SendRefusal::GateClosed))
+        {
+            drop(state);
+            return diverged("the send gate differs at this ordinal");
+        }
+        state.substitutions.push(substitutions);
+        let result = if field(event, "stopped") == true {
+            state.send_stopped = true;
+            Err(Error::Interrupted.into())
+        } else if let Some(reason) = refusal {
+            Err(Error::SendRefused {
+                reason: reason.as_str(),
+            }
+            .into())
+        } else if let Some(result) = event.get("result") {
+            if call.operation == velme_builtins::send::REQUEST {
+                self.decode(call.operation, result)
+            } else {
+                Ok(Value::Boolean(true))
+            }
+        } else {
+            Err(match string(failure, "code") {
+                "VL0803" => outbound::dns_policy_refusal(string(event, "label")),
+                "VL0608" => Error::effect_failed(
+                    string(failure, "action"),
+                    string(failure, "target"),
+                    string(failure, "reason"),
+                    field(failure, "help").as_str().map(str::to_owned),
+                ),
+                "VL0609" => Error::SendWaitExceeded {
+                    limit_ms: send::limit(&self.record.send, "send_max_wait"),
+                },
+                _ => Error::Builtin(velme_builtins::Error::Internal),
+            }
+            .into())
+        };
+        outbound::SendAnswer {
+            result,
+            prepared: Some(prepared),
+            refusal,
+        }
+    }
+
+    fn admit(&self, _run: &GoalRun, _stopped: &StopCheck<'_>) -> Result<bool, Failure> {
+        Ok(false)
+    }
+
+    fn dispatch(&self, _stop: outbound::Stop<'_>) -> Result<(), Failure> {
+        Err(Error::Builtin(velme_builtins::Error::Internal).into())
+    }
+
+    fn dispatch_facts(&self) -> (outbound::Approval, Vec<outbound::DispatchFact>) {
+        (outbound::Approval::NotReached, Vec::new())
     }
 }
