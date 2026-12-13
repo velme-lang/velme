@@ -63,11 +63,11 @@ pub use mutation::{
 #[cfg(feature = "fetch")]
 pub use record::check_record_credentials;
 pub use record::{
-    CheckedRecord, RUN_FORMAT, RecordMeta, execution_id_of, prepare_record, record_text, transitive_effects,
-    write_record,
+    CheckedRecord, MAX_RECORD_BYTES, RUN_FORMAT, RecordMeta, execution_id_of, prepare_record, record_text,
+    transitive_effects, write_record,
 };
 pub use registry::Registry;
-pub use replay::{Replay, RunRecord};
+pub use replay::{Replay, RunRecord, oversized_record};
 pub use sched::{
     CallRun, CallStatus, CheckRun, Failed, GateRun, GoalRun, NotTaken, Options, Timing, run_goal, run_goal_peak,
     run_goal_unchecked,

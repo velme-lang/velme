@@ -14,7 +14,7 @@ goals it may use in a `call` block, and executable `check` assertions. An LLM (*
   `effects` and `budget`, `call` (with `for`, `when`/`otherwise` and `choose`), `plan`, `check`, `examples` (with
   `given:`); `velme/0.4` adds the `Date` type and `today()` (D-236–237); older `velme/0.2` and `velme/0.1` headers are
   rejected (D-160, D-185).
-- **Works offline:** with a committed lockfile, `velme check/run/test` need no network and no account (INV-7), except a `run` whose goals declare `fetch` (R-CLI-02).
+- **Works offline:** with a committed lockfile, `velme check/run/test` need no network and no account (INV-7), except a `run` or `trace` whose goals declare live `fetch` or live `send` (R-CLI-02, D-277).
 - **Open core:** language, compiler, runtime, CLI and spec are open source; hosted services are separate products.
 
 ---

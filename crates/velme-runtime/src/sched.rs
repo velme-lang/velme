@@ -1740,8 +1740,7 @@ impl Metered {
         }
         if !stopped && (shared.keep_events || shared.record_events) {
             #[cfg(feature = "fetch")]
-            if shared.record_events
-                && shared.record_policy.of_op(operation).is_some()
+            if shared.record_policy.of_op(operation).is_some()
                 && let Some(credentials) = &shared.fetch_credentials
             {
                 let sensitive = |value| crate::record::sensitive_value(credentials, value);
@@ -1753,8 +1752,10 @@ impl Metered {
                     None
                 };
                 if let Some(field) = field {
-                    let mut suppression = shared.record_suppression.lock().unwrap_or_else(|e| e.into_inner());
-                    *suppression = Some(suppression.map_or(field, |earlier| earlier.min(field)));
+                    if shared.record_events {
+                        let mut suppression = shared.record_suppression.lock().unwrap_or_else(|e| e.into_inner());
+                        *suppression = Some(suppression.map_or(field, |earlier| earlier.min(field)));
+                    }
                     return answer;
                 }
             }

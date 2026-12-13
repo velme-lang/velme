@@ -28,9 +28,11 @@ fn text_args(args: &[Expr]) -> Vec<&str> {
     args.iter().filter_map(literal_text).collect()
 }
 
-fn send_response_fits(expr: &Expr) -> bool {
+fn validate_send_response(expr: &Expr) -> Result<(), &'static str> {
+    use velme_builtins::send::{RESPONSE_FIXTURE_LIMITS, validate_response};
+
     let ExprKind::Record { fields, .. } = &expr.kind else {
-        return false;
+        return Err(RESPONSE_FIXTURE_LIMITS);
     };
     let [
         Expr {
@@ -44,32 +46,21 @@ fn send_response_fits(expr: &Expr) -> bool {
         body,
     ] = fields.as_slice()
     else {
-        return false;
+        return Err(RESPONSE_FIXTURE_LIMITS);
     };
-    if !velme_builtins::Number::parse(text).is_some_and(velme_builtins::send::final_status) {
-        return false;
-    }
-    let bytes = items.iter().try_fold(0usize, |bytes, item| {
+    let status = velme_builtins::Number::parse(text)
+        .and_then(velme_builtins::Number::to_i64)
+        .ok_or(RESPONSE_FIXTURE_LIMITS)?;
+    let headers = items.iter().map(|item| {
         let ExprKind::Record { fields, .. } = &item.kind else {
             return None;
         };
         let [name, value] = fields.as_slice() else {
             return None;
         };
-        let name = literal_text(name)?;
-        if !velme_builtins::send::response_header_allowed(name) {
-            return None;
-        }
-        Some(
-            bytes
-                .saturating_add(name.len())
-                .saturating_add(literal_text(value)?.len())
-                .saturating_add(4),
-        )
+        Some((literal_text(name)?, literal_text(value)?))
     });
-    bytes
-        .zip(literal_text(body))
-        .is_some_and(|(bytes, body)| velme_builtins::send::response_fits(body.len(), items.len(), bytes))
+    validate_response(status, literal_text(body).ok_or(RESPONSE_FIXTURE_LIMITS)?, headers)
 }
 
 /// Checks every domain declaration (`language/11` §7.1): its closed set, or its condition in R-CHK-13's scope with
@@ -1196,8 +1187,7 @@ impl<'f, 'a> Body<'f, 'a> {
                     .map(|(index, message)| (args.get(index).map_or(stub.span, |arg| arg.span), message));
                 let invalid = invalid.or_else(|| {
                     let message = if name == velme_builtins::send::REQUEST {
-                        (!send_response_fits(&result))
-                            .then_some("The response must have a final status, use only content-type, location, or retry-after headers, and fit the fixed send fixture limits.")
+                        validate_send_response(&result).err()
                     } else {
                         (!matches!(result.kind, ExprKind::Bool { value: true }))
                             .then_some("A staged send stub must answer true.")

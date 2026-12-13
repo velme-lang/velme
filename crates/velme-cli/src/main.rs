@@ -648,17 +648,7 @@ fn run_with_outbound(
     let replay_record = match cli
         .replay
         .as_deref()
-        .map(|path| {
-            let bytes = std::fs::read(path).map_err(|e| SourceFile::unreadable(path, &e))?;
-            let text = std::str::from_utf8(&bytes).map_err(|_| {
-                Diagnostic::new(
-                    Code::ReplayUnavailable,
-                    Span::default(),
-                    "This record can't be replayed: JSON must be UTF-8.",
-                )
-            })?;
-            velme_runtime::RunRecord::parse(text).map(Arc::new)
-        })
+        .map(|path| record::read(path).map(Arc::new))
         .transpose()
     {
         Ok(record) => record,
@@ -1004,8 +994,10 @@ fn run_with_outbound(
             goal_result.outbound = Some(report);
             goal_result.local_publication = executed.local_publication;
         }
-        if replay_verified && let Some(history) = replay.as_ref().and_then(|handler| handler.historical_send()) {
-            if !cli.json {
+        if replay_verified && let Some(handler) = &replay {
+            if cli.json {
+                goal_result.historical_send = handler.historical_send();
+            } else if let Some(history) = handler.historical_send_details() {
                 let mut text = String::new();
                 use std::fmt::Write as _;
                 let _ = writeln!(
@@ -1058,7 +1050,6 @@ fn run_with_outbound(
                 }
                 shown.insert_str(0, &text);
             }
-            goal_result.historical_send = Some(history);
         }
         goal_result.stopped_by = trace.as_ref().and_then(Trace::stopped_by).map(|key| key.into_owned());
         if cli.json {

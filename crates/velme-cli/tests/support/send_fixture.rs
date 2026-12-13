@@ -60,6 +60,25 @@ goal ReplayTimeout() -> Boolean:
 goal Mixed() -> Boolean:
     effects read, send
     plan: "Read one file and send a notification."
+
+goal FetchMixed() -> Boolean:
+    effects fetch, send
+    plan: "Fetch text and send a notification."
+
+goal PostNow() -> HttpResponse:
+    effects send
+    plan: "Post immediately."
+
+goal ConsentBatch() -> Boolean:
+    effects send
+    call:
+        first = Erase()
+        second = PostNow()
+    plan: "Queue a delete and a notification."
+
+goal TenSends() -> Boolean:
+    effects send
+    plan: "Queue ten notifications."
 "#;
     std::fs::create_dir_all(root.join("out")).expect("out directory");
     std::fs::write(root.join(FILE), source).expect("goal source");
@@ -167,6 +186,41 @@ goal Mixed() -> Boolean:
             "0.5",
             json!({"kind": "let", "bind": [["read", {"kind": "effect", "op": "read_text", "args": [literal("out/data")]}]],
                 "body": notify(r#"{"id":7}"#)}),
+        ),
+        (
+            "FetchMixed",
+            json!(["fetch", "send"]),
+            send_types.clone(),
+            bool_type.clone(),
+            "0.5",
+            json!({"kind": "let", "bind": [["fetched", {"kind": "effect", "op": "fetch_text",
+                "args": [literal("https://fetch.example/data")]}]], "body": notify(r#"{"id":7}"#)}),
+        ),
+        (
+            "PostNow",
+            json!(["send"]),
+            send_types.clone(),
+            json!({"t": "Record", "name": "HttpResponse"}),
+            "0.5",
+            json!({"kind": "effect", "op": "request", "args": (["events", "POST", r#"{"id":4}"#, "{}"].map(literal))}),
+        ),
+        (
+            "ConsentBatch",
+            json!(["send"]),
+            send_types.clone(),
+            bool_type.clone(),
+            "0.5",
+            json!({"kind": "let", "bind": [["removed", {"kind": "effect", "op": "delete",
+                "args": [literal("events"), literal(r#"{"id":5}"#)]}]], "body": notify(r#"{"id":6}"#)}),
+        ),
+        (
+            "TenSends",
+            json!(["send"]),
+            send_types,
+            bool_type,
+            "0.5",
+            json!({"kind": "let", "bind": (0..9).map(|i| [json!(format!("send{i}")),
+                notify(&format!(r#"{{"id":{i}}}"#))]).collect::<Vec<_>>(), "body": notify(r#"{"id":9}"#)}),
         ),
     ] {
         let calls = calls(&program, goal_id(&program, goal)).expect("calls");

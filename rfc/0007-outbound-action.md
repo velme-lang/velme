@@ -184,7 +184,9 @@ goal Alert(message: Text) -> Boolean:
   `patch_json("items", "{\"id\":7}", "{\"rate\":99}") == true`. DELETE has no body operand. Reject
   `false` as VL0204. An immediate stub supplies an `HttpResponse` literal, for example
   `request("events", "POST", "{}", "{}") == HttpResponse(status: 201, headers: [], body: "{\"id\":7}")`.
-  Type-check and bound fixture results like §5. Apply fixed operand ceilings and JSON validation without
+  Type-check and bound fixture results like §5. A normalized 204 or 304 response has an empty body and
+  header values reject DEL and other ASCII controls except horizontal tab. An invalid fixture is VL0204.
+  Apply fixed operand ceilings and JSON validation without
   project config. Missing exercised stubs give VL0505 and unused stubs are allowed.
 - A valid send reached in a generated case stops dependent work and requests an omission. Continue
   independent work in normal deterministic failure order. Any reached check or evaluation failure,
