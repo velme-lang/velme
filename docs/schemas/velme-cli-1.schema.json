@@ -63,6 +63,8 @@
         "trace": { "$ref": "#/$defs/trace" },
         "mutation": { "$ref": "#/$defs/mutation", "description": "Completed `velme test --mutants` only (R-CLI-36)." },
         "branch_coverage": { "$ref": "#/$defs/branchCoverage", "description": "Completed `velme test --mutants` only (R-CLI-36)." },
+        "outbound": { "$ref": "#/$defs/outbound", "description": "Prepared requests of a live send run (R-CLI-37)." },
+        "local_publication": { "enum": ["not_started", "committed", "rolled_back", "incomplete"], "description": "Local file publication in a live send run (R-CLI-37)." },
         "outbound_preview": { "$ref": "#/$defs/outboundPreview", "description": "Evaluated `velme run --dry-run` only (R-CLI-37)." },
         "calls": {
           "type": "array",
@@ -85,7 +87,7 @@
             "required": ["path"],
             "properties": { "path": { "type": "string" } }
           },
-          "description": "`velme run` and `velme trace` of a goal declaring `write`: each file the run saved, its path in the grant's form, in canonical staging order; absent when it saved none, and on a failed result present only when a rename failed part-way (0.3, R-CLI-27, runtime/30 R-RUN-34, D-201)."
+          "description": "`velme run` and `velme trace` of a goal declaring `write`: each file the run saved, its path in the grant's form, in canonical staging order; absent when it saved none, and on a failed result present when publication saved or retained files, including when outbound dispatch failed (0.3, R-CLI-27, runtime/30 R-RUN-34, D-201)."
         }
       }
     },
@@ -113,6 +115,86 @@
         "incomplete": { "type": "boolean", "description": "Evaluation ended before the selected goal completed successfully." },
         "local_files_staged": { "type": "boolean", "description": "The preview staged prospective local writes in memory." }
       }
+    },
+    "outbound": {
+      "type": "object",
+      "required": ["requests", "approval"],
+      "additionalProperties": false,
+      "properties": {
+        "requests": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/outboundRequest"}},
+        "approval": {"$ref": "#/$defs/outboundApproval"}
+      }
+    },
+    "outboundApproval": {
+      "type": "object",
+      "required": ["state"],
+      "additionalProperties": false,
+      "properties": {
+        "state": {"enum": ["not_reached", "not_needed", "declined", "unavailable", "confirmed", "unattended"]},
+        "reason": {"enum": ["unavailable", "failed", "unattended_cap", "watchdog"]}
+      },
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "unavailable"}}}, "then": {"required": ["reason"]}, "else": {"not": {"required": ["reason"]}}}
+      ]
+    },
+    "outboundRequest": {
+      "type": "object",
+      "required": ["encounter_index", "invocation", "ordinal", "mode", "label", "method", "origin", "template", "substitutions", "public_path", "private_route_verified", "operation", "request_digest", "state", "authority"],
+      "additionalProperties": false,
+      "allOf": [
+        {"$ref": "#/$defs/sendOperation"},
+        {"if": {"properties": {"private_route_verified": {"const": true}}}, "then": {"properties": {"public_path": {"const": null}, "template": {"type": "string", "pattern": "^(?:/(?!\\.{1,2}(?:/|$))[A-Za-z0-9._~-]+)+/\\{secret_path\\}$"}, "substitutions": {"maxProperties": 0}}}},
+        {"if": {"properties": {"private_route_verified": {"const": false}}}, "then": {"properties": {"public_path": {"type": "string", "pattern": "^(?:/(?!\\.{1,2}(?:/|$))(?:[A-Za-z0-9._~-]|%[0-9A-F]{2})+)+$"}, "template": {"type": "string", "pattern": "^(?:/(?!\\.{1,2}(?:/|$))(?:[A-Za-z0-9._~-]+|\\{(?!secret_path\\})[a-z][a-z0-9_]{0,62}\\}))+$"}}}},
+        {"if": {"properties": {"state": {"enum": ["acknowledged", "rejected"]}}}, "then": {"required": ["status", "attempt_index"]}},
+        {"if": {"properties": {"state": {"enum": ["unknown", "not_sent"]}}}, "then": {"not": {"required": ["status"]}}},
+        {"if": {"properties": {"state": {"const": "acknowledged"}}}, "then": {"properties": {"status": {"maximum": 299}}}},
+        {"if": {"properties": {"state": {"const": "rejected"}}}, "then": {"properties": {"status": {"minimum": 300}}}},
+        {"if": {"properties": {"state": {"const": "unknown"}}}, "then": {"required": ["attempt_index"]}},
+        {"if": {"required": ["attempt_index"]}, "then": {"allOf": [{"properties": {"authority": {"enum": ["confirmed", "unattended"]}}}, {"not": {"required": ["reason"]}}]}},
+        {"if": {"required": ["reason"]}, "then": {"properties": {"state": {"const": "not_sent"}, "authority": {"const": null}}}},
+        {"if": {"properties": {"mode": {"const": "staged"}}}, "then": {"properties": {"reason": {"not": {"const": "gate_closed"}}}}}
+      ],
+      "properties": {
+        "encounter_index": {"type": "integer", "minimum": 0, "maximum": 499, "description": "Zero-based run-wide index assigned when the request is prepared."},
+        "invocation": {"$ref": "#/$defs/invocationPath"},
+        "ordinal": {"type": "integer", "minimum": 0},
+        "mode": {"enum": ["staged", "immediate"]},
+        "label": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$"},
+        "method": {"enum": ["POST", "PUT", "PATCH", "DELETE"]},
+        "origin": {"type": "string", "pattern": "^https://(?=.{1,253}$)(?!(?:[a-z0-9.-]*\\.)?(?:[0-9]+|0x[0-9a-f]*)$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"},
+        "template": {"type": "string"},
+        "substitutions": {"type": "object", "additionalProperties": {"$ref": "#/$defs/outboundSubstitution"}},
+        "public_path": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+        "private_route_verified": {"type": "boolean"},
+        "operation": {"enum": ["request", "post_json", "notify", "put_json", "patch_json", "delete"]},
+        "request_digest": {"$ref": "#/$defs/fingerprint"},
+        "state": {"enum": ["acknowledged", "rejected", "unknown", "not_sent"]},
+        "status": {"type": "integer", "minimum": 200, "maximum": 599},
+        "attempt_index": {"type": "integer", "minimum": 0, "maximum": 499},
+        "authority": {"enum": ["unattended", "confirmed", null]},
+        "reason": {"enum": ["unavailable", "declined", "failed", "unattended_cap", "gate_closed", "watchdog"]}
+      }
+    },
+    "outboundSubstitution": {
+      "type": "object",
+      "required": ["kind", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["uint", "text"]},
+        "value": {}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "uint"}}}, "then": {"properties": {"value": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}}}, "else": {"properties": {"value": {"type": "string", "minLength": 1, "maxLength": 256}}}}
+      ]
+    },
+    "sendOperation": {
+      "allOf": [
+        {"if": {"properties": {"operation": {"const": "request"}}}, "then": {"properties": {"mode": {"const": "immediate"}}}, "else": {"properties": {"mode": {"const": "staged"}}}},
+        {"if": {"properties": {"operation": {"enum": ["notify", "post_json"]}}}, "then": {"properties": {"method": {"const": "POST"}}}},
+        {"if": {"properties": {"operation": {"enum": ["put_json"]}}}, "then": {"properties": {"method": {"const": "PUT"}}}},
+        {"if": {"properties": {"operation": {"enum": ["patch_json"]}}}, "then": {"properties": {"method": {"const": "PATCH"}}}},
+        {"if": {"properties": {"operation": {"enum": ["delete"]}}}, "then": {"properties": {"method": {"const": "DELETE"}}}}
+      ]
     },
     "previewRequest": {
       "type": "object",
@@ -382,9 +464,17 @@
       }
     },
     "effectEvent": {
+      "oneOf": [
+        {"$ref": "#/$defs/legacyEffectEvent"},
+        {"$ref": "#/$defs/preparedSendEffect"},
+        {"$ref": "#/$defs/sendPreparationRefusal"}
+      ]
+    },
+    "legacyEffectEvent": {
       "type": "object",
       "description": "One handler call (runtime/30 R-RUN-37, D-205). `args` is replaced by `args_digest` under the `none` policy; a result is `result` under `full` (or `truncated` past a size cap) and `digest` otherwise; a failure is always kept in full. `op` and a failure's `code` are open strings, so a later operation is an addition.",
       "required": ["path", "ordinal", "op"],
+      "not": { "properties": { "op": { "enum": ["request", "post_json", "notify", "put_json", "patch_json", "delete"] } } },
       "properties": {
         "path": {
           "type": "array",
@@ -407,6 +497,70 @@
         "retries": { "type": "integer", "minimum": 0, "description": "Retries after the first attempt, on every `fetch` and `fetch_text` event and no other." },
         "proxy": { "const": true, "description": "A request of this fetch went through a proxy; the proxy's URL is never recorded." }
       }
+    },
+    "preparedSendEffect": {
+      "type": "object",
+      "required": ["path", "ordinal", "op", "mode", "method", "label", "encounter_index", "request_digest", "request_bytes"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {"$ref": "#/$defs/invocationPath"},
+        "ordinal": {"type": "integer", "minimum": 0},
+        "op": {"enum": ["request", "post_json", "notify", "put_json", "patch_json", "delete"]},
+        "mode": {"enum": ["immediate", "staged"]},
+        "method": {"enum": ["POST", "PUT", "PATCH", "DELETE"]},
+        "label": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$"},
+        "encounter_index": {"type": "integer", "minimum": 0, "maximum": 499},
+        "request_digest": {"$ref": "#/$defs/fingerprint"},
+        "request_bytes": {"type": "integer", "minimum": 0},
+        "result": {"const": true},
+        "digest": {"type": "object", "required": ["digest", "bytes"], "additionalProperties": false, "properties": {"digest": {"$ref": "#/$defs/fingerprint"}, "bytes": {"type": "integer", "minimum": 0}}},
+        "status": {"type": "integer", "minimum": 200, "maximum": 599},
+        "failure": {"$ref": "#/$defs/preparedSendFailure"},
+        "stopped": {"const": true}
+      },
+      "allOf": [
+        {"if": {"properties": {"op": {"const": "request"}}}, "then": {"properties": {"mode": {"const": "immediate"}}}},
+        {"if": {"properties": {"mode": {"const": "staged"}}}, "then": {"allOf": [{"not": {"required": ["digest"]}}, {"not": {"required": ["status"]}}]}},
+        {"if": {"properties": {"mode": {"const": "immediate"}}}, "then": {"not": {"required": ["result"]}}},
+        {"if": {"required": ["status"]}, "then": {"required": ["digest"]}},
+        {"if": {"properties": {"op": {"enum": ["notify", "post_json"]}}}, "then": {"properties": {"method": {"const": "POST"}}}},
+        {"if": {"properties": {"op": {"enum": ["put_json"]}}}, "then": {"properties": {"method": {"const": "PUT"}}}},
+        {"if": {"properties": {"op": {"enum": ["patch_json"]}}}, "then": {"properties": {"method": {"const": "PATCH"}}}},
+        {"if": {"properties": {"op": {"enum": ["delete"]}}}, "then": {"properties": {"method": {"const": "DELETE"}}}}
+      ],
+      "oneOf": [
+        {"required": ["result"]},
+        {"required": ["digest", "status"]},
+        {"required": ["failure"]},
+        {"required": ["stopped"]}
+      ]
+    },
+    "sendPreparationRefusal": {
+      "type": "object",
+      "required": ["path", "ordinal", "op", "failure"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {"$ref": "#/$defs/invocationPath"},
+        "ordinal": {"type": "integer", "minimum": 0},
+        "op": {"enum": ["request", "post_json", "notify", "put_json", "patch_json", "delete"]},
+        "failure": {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"type": "string", "pattern": "^VL[0-9]{4}$"}}}
+      }
+    },
+    "preparedSendFailure": {
+      "type": "object",
+      "required": ["code"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {"type": "string", "pattern": "^VL[0-9]{4}$"},
+        "action": {"type": "string"},
+        "target": {"type": "string", "description": "The path or URL, quoted even under the `none` policy."},
+        "reason": {"type": "string"},
+        "help": {"type": "string"},
+        "cap_ms": {"type": "integer", "minimum": 0, "description": "`VL0609`: the configured `fetch_max_wait`."}
+      },
+      "allOf": [
+        {"if": {"properties": {"code": {"const": "VL0805"}}}, "then": {"required": ["reason"], "properties": {"reason": {"enum": ["unavailable", "declined", "failed", "unattended_cap", "gate_closed"]}}}}
+      ]
     },
     "effectFailure": {
       "type": "object",

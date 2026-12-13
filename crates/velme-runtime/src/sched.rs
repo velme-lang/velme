@@ -61,6 +61,8 @@ pub struct Options {
     pub effect_limits: EffectLimits,
     /// Configured outbound operation cap for an evaluation-only preview.
     pub preview_send_limit: Option<u64>,
+    /// Live outbound host for a preflighted transitive send run.
+    pub live_send: Option<Arc<dyn crate::send::LiveSend>>,
     /// Where `write` may save: with a grant, a goal declaring `write` stages the `OutputFile`s of its output and a
     /// successful run commits them (R-RUN-33, R-RUN-34); without one (`build`, `test`) nothing is staged or saved.
     pub writes: Option<Arc<Grants>>,
@@ -100,6 +102,7 @@ impl Default for Options {
             fetch_credentials: None,
             effect_limits: EffectLimits::default(),
             preview_send_limit: None,
+            live_send: None,
             writes: None,
             commit_writes: true,
             run_seed: None,
@@ -242,6 +245,12 @@ impl Failed {
         }
     }
 
+    fn is_gate_closed(&self) -> bool {
+        self.diagnostics.first().is_some_and(|diagnostic| {
+            diagnostic.code == Code::SendNotConfirmed && diagnostic.notes.iter().any(|note| note == "gate_closed")
+        })
+    }
+
     fn is_send_omission(&self) -> bool {
         self.diagnostics.first().is_some_and(Diagnostic::is_send_omission)
     }
@@ -371,7 +380,13 @@ fn first_failure(
             && cause
                 .as_ref()
                 .is_ok_and(|failed| failed.code() == Some(Code::SendNotConfirmed));
-        (!immediate, cause.as_ref().is_ok_and(Failed::is_send_omission), *at)
+        (
+            !immediate,
+            cause
+                .as_ref()
+                .is_ok_and(|failed| failed.is_send_omission() || failed.is_gate_closed()),
+            *at,
+        )
     });
     let mut causes = causes.into_iter().map(|(_, cause)| cause);
     let mut failed = match causes.next()? {
@@ -545,6 +560,10 @@ pub struct GoalRun {
     pub had_staged_files: bool,
     /// The top-level run only: the files its commit saved, in staging order (R-RUN-34, `tooling/40` R-CLI-27).
     pub saved: Vec<String>,
+    /// The publication outcome of an evaluated live send root.
+    pub local_publication: Option<crate::PublicationState>,
+    /// Consent, dispatch and gate facts of an evaluated live send root.
+    pub send_execution: Option<crate::send::SendExecution>,
     /// The top-level run only: the run seed, when a goal of the run declares `random` (R-RUN-05, `tooling/40` §2.1).
     pub run_seed: Option<u64>,
     /// The top-level run only: the run's clock reading, when its goal declares `clock` (R-RUN-37).
@@ -594,6 +613,8 @@ impl GoalRun {
             effects: Vec::new(),
             record_events: Vec::new(),
             commit_failed: false,
+            local_publication: None,
+            send_execution: None,
         }
     }
 
@@ -640,6 +661,9 @@ struct Shared {
     example_bindings: Option<(GoalId, Arc<ExampleBindings>)>,
     backend: Backend,
     preview_send: bool,
+    live_send: Option<Arc<dyn crate::send::LiveSend>>,
+    send_gate_closure: Mutex<Option<crate::send::GateClosure>>,
+    next_send_encounter: AtomicUsize,
     preview_ended: AtomicBool,
     effects: Arc<dyn velme_builtins::effect::EffectHandler>,
     writes: Option<Arc<Grants>>,
@@ -1083,10 +1107,14 @@ fn run_goal_with(
         RunPurpose::ExampleBindings(state, _) => (None, None, Some((goal, state))),
         _ => (None, None, None),
     };
+    let send_limit = options
+        .live_send
+        .as_ref()
+        .map(|handler| handler.operation_limit())
+        .or(options.preview_send_limit);
     let meter = RunMeter {
         effect_limits: options.effect_limits,
-        sends: options
-            .preview_send_limit
+        sends: send_limit
             .or_else(|| {
                 (program.version().features().send && (hold_meter || example_bindings.is_some()))
                     .then_some(velme_builtins::send::MAX_OPS)
@@ -1117,6 +1145,9 @@ fn run_goal_with(
         example_bindings,
         backend: options.backend.clone(),
         preview_send: options.preview_send_limit.is_some(),
+        live_send: options.live_send.clone(),
+        send_gate_closure: Mutex::new(None),
+        next_send_encounter: AtomicUsize::new(0),
         preview_ended: AtomicBool::new(false),
         effects: Arc::clone(&options.effects),
         #[cfg(feature = "fetch")]
@@ -1145,6 +1176,24 @@ fn run_goal_with(
         .goals
         .get(goal.0)
         .map_or_else(Span::default, |target| target.span);
+    let stopped = || shared.timed_out();
+    if shared.live_send.is_some() && run.outcome.is_err() {
+        shared.close_send_gate(&[]);
+    }
+    let mut send_admitted = false;
+    if run.outcome.is_ok()
+        && meter.stopped_by.is_none()
+        && !meter.finish_timed_out
+        && let Some(handler) = &shared.live_send
+    {
+        match handler.admit(&run, &stopped) {
+            Ok(admitted) => send_admitted = admitted,
+            Err(failure) => run.outcome = Err(Failed::new(&run.goal, vec![failure.diagnostic(&run.goal, span)])),
+        }
+    }
+    if shared.live_send.is_some() {
+        run.local_publication = Some(crate::PublicationState::NotStarted);
+    }
     if let Some(diagnostic) = shared
         .reports_verification_aborts()
         .then(|| verification_abort(&run))
@@ -1157,7 +1206,7 @@ fn run_goal_with(
         run.bindings.clear();
         run.outcome = Err(Failed::new(
             &run.goal,
-            vec![run_limit_diagnostic(span, &key, options.preview_send_limit)],
+            vec![run_limit_diagnostic(span, &key, send_limit)],
         ));
         run.stopped_by = Some(StoppedBy(key));
     } else if meter.finish_timed_out {
@@ -1180,12 +1229,20 @@ fn run_goal_with(
         let show = |text: &str| crate::credentials::redacted(options.fetch_credentials.as_ref(), text).into_owned();
         match deduplicate(staged).map(|files| {
             if options.commit_writes {
-                writes.commit(&files)
+                if shared.live_send.is_some() {
+                    let (state, result) = writes.commit_for_send(&files, &stopped);
+                    run.local_publication = Some(state);
+                    result
+                } else {
+                    writes.commit(&files)
+                }
             } else {
                 Ok(Vec::new())
             }
         }) {
-            Ok(Ok(saved)) => run.saved = saved,
+            Ok(Ok(saved)) => {
+                run.saved = saved;
+            }
             Ok(Err(error)) => {
                 #[cfg(feature = "fetch")]
                 let display = options
@@ -1204,6 +1261,9 @@ fn run_goal_with(
                 run.outcome = Err(failed);
             }
             Err(conflict) => {
+                if shared.live_send.is_some() {
+                    run.commit_failed = true;
+                }
                 let failed = Failed::new(&run.goal, vec![conflict.diagnostic(span, &str::to_owned)]);
                 #[cfg(feature = "fetch")]
                 let failed = Failed {
@@ -1216,6 +1276,19 @@ fn run_goal_with(
                 run.outcome = Err(failed);
             }
         }
+    }
+    if run.outcome.is_ok() && run.local_publication == Some(crate::PublicationState::NotStarted) {
+        run.local_publication = Some(crate::PublicationState::Committed);
+    }
+    if run.outcome.is_ok()
+        && send_admitted
+        && let Some(handler) = &shared.live_send
+        && let Err(failure) = handler.dispatch(crate::send::Stop {
+            check: &stopped,
+            deadline: shared.watchdog.deadline(),
+        })
+    {
+        run.outcome = Err(Failed::new(&run.goal, vec![failure.diagnostic(&run.goal, span)]));
     }
     if program
         .goals
@@ -1234,6 +1307,18 @@ fn run_goal_with(
     let mut events = std::mem::take(&mut *shared.events.lock().unwrap_or_else(|e| e.into_inner()));
     events.sort_by(|a, b| crate::events::event_order(a, b));
     run.record_events = events;
+    if let Some(handler) = &shared.live_send {
+        let (approval, dispatch) = handler.dispatch_facts();
+        run.send_execution = Some(crate::send::SendExecution {
+            approval,
+            dispatch,
+            gate_closure: shared
+                .send_gate_closure
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        });
+    }
     let meter = hold_meter.then(|| VerificationMeter {
         meter: std::mem::take(&mut *meter),
         goal: run.goal.clone(),
@@ -1368,7 +1453,9 @@ pub(super) fn commit_failure(goal: &str, span: Span, error: CommitError) -> (Dia
 
 fn commit_saved(error: CommitError) -> Vec<String> {
     match error {
-        CommitError::HostFile { saved, .. } | CommitError::Failed { saved, .. } => saved,
+        CommitError::HostFile { saved, .. }
+        | CommitError::Failed { saved, .. }
+        | CommitError::Cleanup { saved, .. } => saved,
         CommitError::Rollback { cause, .. } => commit_saved(*cause),
         _ => Vec::new(),
     }
@@ -1376,6 +1463,7 @@ fn commit_saved(error: CommitError) -> Vec<String> {
 
 fn commit_diagnostic(goal: &str, span: Span, error: &CommitError, show: &dyn Fn(&str) -> String) -> Diagnostic {
     match error {
+        CommitError::Stopped => Failure::from(Error::Interrupted).diagnostic(goal, span),
         CommitError::Conflict { first, path } => Diagnostic::new(
             Code::WriteConflict,
             span,
@@ -1397,6 +1485,17 @@ fn commit_diagnostic(goal: &str, span: Span, error: &CommitError, show: &dyn Fn(
         CommitError::Failed { path, reason, saved } => {
             let diagnostic =
                 Failure::from(Error::effect_failed("save", &show(path), reason, None)).diagnostic(goal, span);
+            commit_note(diagnostic, saved, show)
+        }
+        CommitError::Cleanup { saved, remaining } => {
+            let diagnostic = Diagnostic::new(Code::EffectFailed, span, "Files were saved. Cleanup did not finish.");
+            let diagnostic = remaining.iter().fold(diagnostic, |diagnostic, file| {
+                let path = file
+                    .set_aside
+                    .as_deref()
+                    .map_or_else(|| file.path.clone(), |path| path.to_string_lossy().into_owned());
+                diagnostic.with_note(format!("couldn't remove `{}`", show(&path)))
+            });
             commit_note(diagnostic, saved, show)
         }
         CommitError::Rollback { cause, unrestored } => {
@@ -1463,7 +1562,56 @@ impl velme_builtins::effect::EffectHandler for Metered {
         charge: &mut dyn FnMut(u64) -> Result<(), Failure>,
     ) -> Result<Value, Failure> {
         self.reserve(call.operation)?;
-        let args = call.validate(self.shared.effects.send_body_limit(), charge)?;
+        let body_limit = self
+            .shared
+            .live_send
+            .as_ref()
+            .map(|host| host.body_limit())
+            .or_else(|| self.shared.effects.send_body_limit());
+        let args = call.validate(body_limit, charge)?;
+        let shared = &self.shared;
+        if let Some(handler) = &shared.live_send {
+            let answer = handler.perform(
+                crate::send::Invocation {
+                    path: call.path,
+                    ordinal: call.ordinal,
+                    operation: call.operation,
+                    args: &args,
+                    gate_closed: shared
+                        .send_gate_closure
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_some(),
+                },
+                crate::send::Stop {
+                    check: &|| shared.timed_out(),
+                    deadline: shared.watchdog.deadline(),
+                },
+            );
+            if answer.prepared.is_some() {
+                shared.next_send_encounter.fetch_add(1, Ordering::Relaxed);
+            }
+            if answer.result.is_err() {
+                shared.close_send_gate(call.path);
+            }
+            let event = Arc::new(EffectEvent::from_send(
+                call.path,
+                call.ordinal,
+                call.operation,
+                answer.prepared,
+                &answer.result,
+                answer.refusal,
+            ));
+            shared
+                .events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(Arc::clone(&event));
+            if shared.keep_events {
+                self.sink.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+            }
+            return answer.result;
+        }
         self.perform_reserved(call.path, call.ordinal, call.operation, &args)
             .result
     }
@@ -1585,6 +1733,18 @@ fn grouped(n: u64) -> String {
 }
 
 impl Shared {
+    fn close_send_gate(&self, path: &[velme_builtins::effect::InvocationStep]) {
+        if self.live_send.is_some() {
+            self.send_gate_closure
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(|| crate::send::GateClosure {
+                    path: path.to_vec(),
+                    next_encounter_index: self.next_send_encounter.load(Ordering::Relaxed),
+                });
+        }
+    }
+
     fn candidate(&self, goal: GoalId) -> Option<&ValidIr> {
         self.verification
             .as_ref()
@@ -1944,8 +2104,12 @@ async fn invoke(
                 if let Some(index) = index {
                     child_path.push(velme_builtins::effect::InvocationStep::Index(index));
                 }
-                if shared.preview_send {
-                    let child = invocation(Arc::clone(&shared), callee, args, false, subtrees, child_path).await;
+                if shared.preview_send || shared.live_send.is_some() {
+                    let child =
+                        invocation(Arc::clone(&shared), callee, args, false, subtrees, child_path.clone()).await;
+                    if child.outcome.is_err() {
+                        shared.close_send_gate(&child_path);
+                    }
                     preview_ended = shared.preview_ended.load(Ordering::Relaxed);
                     done.push((i, index, child));
                     if preview_ended
@@ -2551,6 +2715,9 @@ mod run_limit_tests {
             )),
             backend: options.backend,
             preview_send: false,
+            live_send: None,
+            send_gate_closure: Mutex::new(None),
+            next_send_encounter: AtomicUsize::new(0),
             preview_ended: AtomicBool::new(false),
             effects: options.effects,
             #[cfg(feature = "fetch")]

@@ -45,7 +45,9 @@ pub use effects::FetchCredentials;
 pub use effects::{EffectCall, EffectLimits, ProxyEnvironment, RealEffectHandler, StubEffectHandler, fresh_seed};
 #[cfg(feature = "fetch")]
 pub use effects::{FetchClock, FetchResolver};
-pub use events::{Collecting, EffectEvent, EncodeError, EventArgs, EventFailure, EventResult, Policy, RecordPolicy};
+pub use events::{
+    Collecting, EffectEvent, EncodeError, EventArgs, EventFailure, EventResult, Policy, RecordPolicy, SendEvent,
+};
 pub use explain::explain;
 pub use host_files::{
     APPROVALS_FILE, APPROVALS_LOCK, APPROVALS_TEMP, HostFiles, SECRETS_FILE, resolve as resolve_host_path,
@@ -67,7 +69,7 @@ pub use sched::{
     CallRun, CallStatus, CheckRun, Failed, GateRun, GoalRun, NotTaken, Options, Timing, run_goal, run_goal_peak,
     run_goal_unchecked,
 };
-pub use scope::Grants;
+pub use scope::{Grants, PublicationState};
 pub use store::{ARTIFACTS_DIR, GC_MIN_AGE, LoadError, MAX_ARTIFACT_BYTES, Store, StoreError, TMP_DIR, VELME_DIR};
 pub use synth_log::SYNTH_LOG_FILE;
 #[cfg(feature = "fetch")]

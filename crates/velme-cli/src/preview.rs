@@ -43,41 +43,12 @@ impl Preview {
     }
 
     fn invocation(&self, path: &[InvocationStep]) -> Vec<PathStep> {
-        path.iter()
-            .map(|step| match step {
-                InvocationStep::Binding(name) => PathStep::Binding(self.credentials.redact(name).into_owned()),
-                InvocationStep::Index(index) => PathStep::Index(*index),
-            })
-            .collect()
+        invocation(path, &self.credentials)
     }
 
     fn prepare(&self, path: &[InvocationStep], ordinal: u64, op: &str, args: &[Value]) -> Result<Value, Failure> {
-        let internal = || Error::Builtin(velme_builtins::Error::Internal);
-        let args = args
-            .iter()
-            .map(|value| match value {
-                Value::Text(text) => Ok(text.as_ref()),
-                _ => Err(internal()),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let (label, method, route, body) = match (op, args.as_slice()) {
-            (send::REQUEST, [label, method, route, body]) => {
-                let method = Method::parse(method).ok_or_else(internal)?;
-                (
-                    *label,
-                    method,
-                    *route,
-                    (method != Method::Delete).then_some(SendBody::Json(body)),
-                )
-            }
-            (send::POST_JSON, [label, route, body]) => (*label, Method::Post, *route, Some(SendBody::Json(body))),
-            (send::NOTIFY, [label, route, body]) => (*label, Method::Post, *route, Some(SendBody::Text(body))),
-            (send::PUT_JSON, [label, route, body]) => (*label, Method::Put, *route, Some(SendBody::Json(body))),
-            (send::PATCH_JSON, [label, route, body]) => (*label, Method::Patch, *route, Some(SendBody::Json(body))),
-            (send::DELETE, [label, route]) => (*label, Method::Delete, *route, None),
-            _ => return Err(internal().into()),
-        };
-        let display = self.host.prepare(label, method, route, body)?.display();
+        let (label, method, route, body) = decode_send(op, args)?;
+        let display = self.host.prepare(label, method, route, body)?.display().clone();
         let immediate = op == send::REQUEST;
         let mut requests = self.requests.lock().unwrap_or_else(|e| e.into_inner());
         let encounter_index = requests.len();
@@ -224,7 +195,48 @@ impl Report {
     }
 }
 
-fn invocation_name(goal: &str, steps: &[PathStep]) -> String {
+pub fn invocation(path: &[InvocationStep], credentials: &FetchCredentials) -> Vec<PathStep> {
+    path.iter()
+        .map(|step| match step {
+            InvocationStep::Binding(name) => PathStep::Binding(credentials.redact(name).into_owned()),
+            InvocationStep::Index(index) => PathStep::Index(*index),
+        })
+        .collect()
+}
+
+pub fn decode_send<'a>(
+    op: &str,
+    args: &'a [Value],
+) -> Result<(&'a str, Method, &'a str, Option<SendBody<'a>>), Failure> {
+    let internal = || Error::Builtin(velme_builtins::Error::Internal);
+    let args = args
+        .iter()
+        .map(|value| match value {
+            Value::Text(text) => Ok(text.as_ref()),
+            _ => Err(internal()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (label, method, route, body) = match (op, args.as_slice()) {
+        (send::REQUEST, [label, method, route, body]) => {
+            let method = Method::parse(method).ok_or_else(internal)?;
+            (
+                *label,
+                method,
+                *route,
+                (method != Method::Delete).then_some(SendBody::Json(body)),
+            )
+        }
+        (send::POST_JSON, [label, route, body]) => (*label, Method::Post, *route, Some(SendBody::Json(body))),
+        (send::NOTIFY, [label, route, body]) => (*label, Method::Post, *route, Some(SendBody::Text(body))),
+        (send::PUT_JSON, [label, route, body]) => (*label, Method::Put, *route, Some(SendBody::Json(body))),
+        (send::PATCH_JSON, [label, route, body]) => (*label, Method::Patch, *route, Some(SendBody::Json(body))),
+        (send::DELETE, [label, route]) => (*label, Method::Delete, *route, None),
+        _ => return Err(internal().into()),
+    };
+    Ok((label, method, route, body))
+}
+
+pub fn invocation_name(goal: &str, steps: &[PathStep]) -> String {
     let mut path = goal.to_owned();
     for step in steps {
         match step {
@@ -241,7 +253,7 @@ fn invocation_name(goal: &str, steps: &[PathStep]) -> String {
 
 #[derive(Serialize)]
 #[serde(untagged)]
-enum PathStep {
+pub enum PathStep {
     Binding(String),
     Index(usize),
 }

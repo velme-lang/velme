@@ -447,6 +447,15 @@ impl Serialize for EffectView<'_> {
         map.serialize_entry("ordinal", &event.ordinal)?;
         map.serialize_entry("op", &event.op)?;
         match &event.args {
+            EventArgs::Send(send) => {
+                map.serialize_entry("mode", send.mode)?;
+                map.serialize_entry("method", &send.method)?;
+                map.serialize_entry("label", &send.label)?;
+                map.serialize_entry("encounter_index", &send.encounter_index)?;
+                map.serialize_entry("request_digest", &send.request_digest)?;
+                map.serialize_entry("request_bytes", &send.request_bytes)?;
+            }
+            EventArgs::SendPreparationRefused => {}
             EventArgs::Digest(digest) => map.serialize_entry("args_digest", digest)?,
             EventArgs::Values(values) => {
                 let args: Vec<Cut<'_>> = values.iter().map(|arg| Cut(arg, budget)).collect();
@@ -454,12 +463,21 @@ impl Serialize for EffectView<'_> {
             }
         }
         match &event.outcome {
+            Err(EventFailure::SendStopped) => map.serialize_entry("stopped", &true)?,
             Err(failure) => map.serialize_entry("failure", &FailureView(failure, fields))?,
+            Ok(EventResult::Value(Value::Boolean(true))) if matches!(&event.args, EventArgs::Send(_)) => {
+                map.serialize_entry("result", &true)?;
+            }
             Ok(EventResult::Value(value)) => match budget {
                 Some(budget) => entry_as(&mut map, "result", value, budget)?,
                 None => map.serialize_entry("result", &OrderedValue(value))?,
             },
-            Ok(EventResult::Digest { digest, bytes, status }) => {
+            Ok(
+                EventResult::Digest { digest, bytes, status }
+                | EventResult::SendResponse {
+                    digest, bytes, status, ..
+                },
+            ) => {
                 map.serialize_entry("digest", &serde_json::json!({"digest": digest, "bytes": bytes}))?;
                 if let Some(status) = status {
                     map.serialize_entry("status", &DisplayValue(status, fields))?;
@@ -525,7 +543,8 @@ impl Serialize for FailureView<'_> {
                 }
             }
             EventFailure::Limit { cap_ms } => map.serialize_entry("cap_ms", cap_ms)?,
-            EventFailure::Other { .. } => {}
+            EventFailure::SendRefused(reason) => map.serialize_entry("reason", reason)?,
+            EventFailure::Other { .. } | EventFailure::SendStopped => {}
         }
         map.end()
     }
@@ -900,7 +919,9 @@ mod tests {
             now_ms: None,
             effects: vec![],
             record_events: vec![],
+            send_execution: None,
             commit_failed: false,
+            local_publication: None,
         };
         let mut root = child.clone();
         root.inputs.clear();
@@ -948,7 +969,9 @@ mod tests {
             now_ms: None,
             effects: vec![],
             record_events: vec![],
+            send_execution: None,
             commit_failed: false,
+            local_publication: None,
         };
         let mut root = child.clone();
         root.inputs.clear();

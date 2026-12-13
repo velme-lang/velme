@@ -179,6 +179,8 @@ enum Reach {
 /// How the commit of a run's staged files failed (`runtime/30` R-RUN-34).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommitError {
+    /// The watchdog stopped publication.
+    Stopped,
     /// `path` reaches the same file as `first`, staged earlier, with a different text: `VL0612`, nothing written.
     Conflict { first: String, path: String },
     /// The path was refused when walked again: `VL0803`, nothing written.
@@ -191,11 +193,42 @@ pub(crate) enum CommitError {
         reason: String,
         saved: Vec<String>,
     },
+    /// Publication succeeded, but removing its set-asides failed.
+    Cleanup {
+        saved: Vec<String>,
+        remaining: Vec<Unrestored>,
+    },
     /// A commit failure followed by an incomplete restoration (D-273).
     Rollback {
         cause: Box<Self>,
         unrestored: Vec<Unrestored>,
     },
+}
+
+/// The local publication boundary of an evaluated live send root (D-288).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicationState {
+    /// Evaluation or consent prevented publication.
+    NotStarted,
+    /// Publication reached its commit point, even if cleanup failed.
+    Committed,
+    /// Publication failed before commit and recovery restored the prior state.
+    RolledBack,
+    /// Precommit recovery left unresolved paths.
+    Incomplete,
+}
+
+impl PublicationState {
+    /// Stable report spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotStarted => "not_started",
+            Self::Committed => "committed",
+            Self::RolledBack => "rolled_back",
+            Self::Incomplete => "incomplete",
+        }
+    }
 }
 
 /// A destination whose pre-commit state could not be restored (R-RUN-34).
@@ -280,6 +313,7 @@ struct SetAside {
 }
 
 enum PublishError {
+    Stopped,
     Protected,
     Io(std::io::Error),
 }
@@ -446,7 +480,7 @@ impl Grants {
         capability: Capability,
         grant: usize,
         strict: bool,
-        created: Option<&mut Vec<(Dir, String)>>,
+        created: Option<&mut Vec<CreatedDir>>,
         guard: Option<&Guard>,
     ) -> Result<Open, Reach> {
         let grant = self
@@ -485,7 +519,7 @@ impl Grants {
         mut open: Open,
         names: &[String],
         strict: bool,
-        mut created: Option<&mut Vec<(Dir, String)>>,
+        mut created: Option<&mut Vec<CreatedDir>>,
         guard: Option<&Guard>,
     ) -> Result<Open, Reach> {
         for name in names {
@@ -498,7 +532,13 @@ impl Grants {
                     Some(created) => {
                         open.dir.create_dir(name).map_err(Reach::Failed)?;
                         let made = child(&open, name)?;
-                        created.push((open.dir, name.clone()));
+                        let meta = made.dir.dir_metadata().map_err(Reach::Failed)?;
+                        created.push(CreatedDir {
+                            path: open.path.join(name),
+                            parent: open.dir,
+                            name: name.clone(),
+                            id: (meta.dev(), meta.ino()),
+                        });
                         made
                     }
                     None => return Err(Reach::Missing),
@@ -772,16 +812,43 @@ impl Grants {
     /// written; a rename failing part-way removes the remaining temporary files and the directories made that are still
     /// empty. Returns the paths saved.
     pub(crate) fn commit(&self, files: &[(String, Arc<str>)]) -> Result<Vec<String>, CommitError> {
+        self.commit_inner(files, None)
+    }
+
+    pub(crate) fn commit_for_send(
+        &self,
+        files: &[(String, Arc<str>)],
+        stopped: &velme_builtins::effect::StopCheck<'_>,
+    ) -> (PublicationState, Result<Vec<String>, CommitError>) {
+        if stopped() {
+            return (PublicationState::NotStarted, Err(CommitError::Stopped));
+        }
+        let result = self.commit_inner(files, Some(stopped));
+        let state = match &result {
+            Ok(_) | Err(CommitError::Cleanup { .. }) => PublicationState::Committed,
+            Err(CommitError::Rollback { .. }) => PublicationState::Incomplete,
+            Err(_) => PublicationState::RolledBack,
+        };
+        (state, result)
+    }
+
+    fn commit_inner(
+        &self,
+        files: &[(String, Arc<str>)],
+        stopped: Option<&velme_builtins::effect::StopCheck<'_>>,
+    ) -> Result<Vec<String>, CommitError> {
         let guard = self.guard();
-        let mut created: Vec<(Dir, String)> = Vec::new();
+        let mut created: Vec<CreatedDir> = Vec::new();
         let mut pending: Vec<Staged> = Vec::new();
         let mut reached: std::collections::HashMap<(Identity, String), usize> = std::collections::HashMap::new();
         for (path, text) in files {
+            if stopped.is_some_and(|stopped| stopped()) {
+                return Err(abandon(pending, created, CommitError::Stopped, stopped.is_some()));
+            }
             let staged = match self.stage_on_disk(path, text, &mut created, &guard) {
                 Ok(staged) => staged,
                 Err(error) => {
-                    abandon(pending, created);
-                    return Err(error);
+                    return Err(abandon(pending, created, error, stopped.is_some()));
                 }
             };
             let first = reached.get(&staged.key).and_then(|i| pending.get(*i));
@@ -791,7 +858,26 @@ impl Grants {
                     pending.push(staged);
                 }
                 Some(first) if first.text == staged.text => {
-                    let _ = staged.dir.dir.remove_file(&staged.temp);
+                    if stopped.is_some_and(|stopped| stopped()) {
+                        pending.push(staged);
+                        return Err(abandon(pending, created, CommitError::Stopped, true));
+                    }
+                    let result = staged.dir.dir.remove_file(&staged.temp);
+                    if let Some(stopped) = stopped
+                        && let Err(error) = result
+                    {
+                        let cause = if stopped() {
+                            CommitError::Stopped
+                        } else {
+                            CommitError::Failed {
+                                path: staged.path.clone(),
+                                reason: io_reason(&error),
+                                saved: Vec::new(),
+                            }
+                        };
+                        pending.push(staged);
+                        return Err(abandon(pending, created, cause, true));
+                    }
                 }
                 Some(first) => {
                     let conflict = CommitError::Conflict {
@@ -799,12 +885,11 @@ impl Grants {
                         path: staged.path.clone(),
                     };
                     pending.push(staged);
-                    abandon(pending, created);
-                    return Err(conflict);
+                    return Err(abandon(pending, created, conflict, stopped.is_some()));
                 }
             }
         }
-        self.publish(pending, created, |staged| self.protected_destination(staged))
+        self.publish_with_stop(pending, created, |staged| self.protected_destination(staged), stopped)
     }
 
     fn protected_destination(&self, staged: &Staged) -> bool {
@@ -812,11 +897,22 @@ impl Grants {
             .contains_at(&staged.dir.dir, &staged.dir.path, staged.name.as_ref())
     }
 
+    #[cfg(test)]
     fn publish(
         &self,
         pending: Vec<Staged>,
-        created: Vec<(Dir, String)>,
+        created: Vec<CreatedDir>,
+        protected: impl FnMut(&Staged) -> bool,
+    ) -> Result<Vec<String>, CommitError> {
+        self.publish_with_stop(pending, created, protected, None)
+    }
+
+    fn publish_with_stop(
+        &self,
+        pending: Vec<Staged>,
+        created: Vec<CreatedDir>,
         mut protected: impl FnMut(&Staged) -> bool,
+        stopped: Option<&velme_builtins::effect::StopCheck<'_>>,
     ) -> Result<Vec<String>, CommitError> {
         let mut files: Vec<_> = pending
             .into_iter()
@@ -827,19 +923,33 @@ impl Grants {
                 renamed: false,
             })
             .collect();
-        let result = self.publish_all(&mut files, &mut protected);
-        let keep_published = !matches!(result, Err((_, PublishError::Protected)));
+        let result = match self.publish_all(&mut files, &mut protected, stopped) {
+            Err(_) if stopped.is_some_and(|stopped| stopped()) => Err((String::new(), PublishError::Stopped)),
+            result => result,
+        };
+        let keep_published = result.is_ok()
+            || stopped.is_none() && !matches!(result, Err((_, PublishError::Protected | PublishError::Stopped)));
+        let cleanup_started = std::time::Instant::now();
+        let can_clean = || stopped.is_none() || cleanup_started.elapsed() < std::time::Duration::from_secs(5);
         let mut saved = Vec::new();
         let mut unrestored = Vec::new();
         for file in files.into_iter().rev() {
             let staged = &file.staged;
             if file.renamed && keep_published {
                 if let Some(original) = &file.original {
-                    self.discard_original(staged, original);
+                    let removed = can_clean() && self.discard_original(staged, original).is_ok();
+                    if stopped.is_some() && !removed {
+                        unrestored.push(Unrestored {
+                            path: staged.path.clone(),
+                            set_aside: Some(staged.dir.path.join(&original.temp)),
+                        });
+                    }
                 }
                 saved.push(file.staged.path);
             } else {
-                if (file.renamed || file.original.is_some()) && self.restore(&file).is_err() {
+                if (file.renamed || file.original.is_some())
+                    && (!can_clean() || self.restore(&file, stopped.is_some()).is_err())
+                {
                     unrestored.push(Unrestored {
                         path: staged.path.clone(),
                         set_aside: file
@@ -849,14 +959,27 @@ impl Grants {
                     });
                 }
                 if !file.renamed {
-                    let _ = staged.dir.dir.remove_file(&staged.temp);
+                    let removed = can_clean() && scratch_removed(staged);
+                    if stopped.is_some() && !removed {
+                        unrestored.push(Unrestored {
+                            path: staged.dir.path.join(&staged.temp).to_string_lossy().into_owned(),
+                            set_aside: None,
+                        });
+                    }
                 }
             }
         }
         saved.reverse();
         unrestored.reverse();
         let cause = match result {
+            Ok(()) if !unrestored.is_empty() => {
+                return Err(CommitError::Cleanup {
+                    saved,
+                    remaining: unrestored,
+                });
+            }
             Ok(()) => return Ok(saved),
+            Err((_, PublishError::Stopped)) => CommitError::Stopped,
             Err((path, PublishError::Protected)) => CommitError::HostFile { path, saved },
             Err((path, PublishError::Io(error))) => CommitError::Failed {
                 path,
@@ -864,7 +987,7 @@ impl Grants {
                 saved,
             },
         };
-        abandon(Vec::new(), created);
+        remove_created(created, &can_clean, stopped.is_some(), keep_published, &mut unrestored);
         if unrestored.is_empty() {
             Err(cause)
         } else {
@@ -879,25 +1002,37 @@ impl Grants {
         &self,
         files: &mut [Publication],
         protected: &mut impl FnMut(&Staged) -> bool,
+        stopped: Option<&velme_builtins::effect::StopCheck<'_>>,
     ) -> Result<(), (String, PublishError)> {
+        let check = || {
+            if stopped.is_some_and(|stopped| stopped()) {
+                return Err((String::new(), PublishError::Stopped));
+            }
+            Ok(())
+        };
+        check()?;
         if let Some(file) = files.iter().find(|file| protected(&file.staged)) {
             return Err((file.staged.path.clone(), PublishError::Protected));
         }
-        let prepare_rollback = !self.host_files.is_empty();
+        let prepare_rollback = stopped.is_some() || !self.host_files.is_empty();
         if prepare_rollback {
             for file in &mut *files {
-                self.set_aside(file)
+                self.set_aside(file, stopped)
                     .map_err(|error| (file.staged.path.clone(), error))?;
             }
         }
         for file in files {
-            self.publish_one(file, prepare_rollback, protected)
+            self.publish_one(file, prepare_rollback, protected, stopped)
                 .map_err(|error| (file.staged.path.clone(), error))?;
         }
-        Ok(())
+        check()
     }
 
-    fn set_aside(&self, file: &mut Publication) -> Result<(), PublishError> {
+    fn set_aside(
+        &self,
+        file: &mut Publication,
+        stopped: Option<&velme_builtins::effect::StopCheck<'_>>,
+    ) -> Result<(), PublishError> {
         let staged = &file.staged;
         if self.protected_destination(staged) {
             return Err(PublishError::Protected);
@@ -916,7 +1051,7 @@ impl Grants {
             return Err(std::io::Error::other("it isn't a regular file").into());
         }
         let id = (meta.dev(), meta.ino());
-        let (temp, linked) = rename_aside(dir, &staged.name, id)?;
+        let (temp, linked) = rename_aside(dir, &staged.name, id, stopped)?;
         let protected = self.host_files.contains_at(dir, &staged.dir.path, temp.as_ref());
         let found = regular_identity(dir, &temp);
         file.original = Some(SetAside {
@@ -939,6 +1074,7 @@ impl Grants {
         file: &mut Publication,
         prepare_rollback: bool,
         protected: &mut impl FnMut(&Staged) -> bool,
+        stopped: Option<&velme_builtins::effect::StopCheck<'_>>,
     ) -> Result<(), PublishError> {
         let staged = &file.staged;
         if protected(staged) {
@@ -967,7 +1103,11 @@ impl Grants {
         if self.protected_destination(staged) {
             return Err(PublishError::Protected);
         }
+        check_stopped(stopped)?;
         with_writable(dir, &staged.name, readonly.as_ref(), || {
+            if readonly.is_some() && stopped.is_some_and(|stopped| stopped()) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
             dir.rename(&staged.temp, dir, &staged.name)
         })?;
         file.renamed = true;
@@ -980,15 +1120,17 @@ impl Grants {
                 return Err(PublishError::Protected);
             }
             check_original(dir, &original.temp, original.id)?;
+            // Restore permissions changed for the rename even if the watchdog has since stopped it.
             dir.set_symlink_permissions(&original.temp, permissions)?;
         }
         if let Some(permissions) = &staged.after {
+            check_stopped(stopped)?;
             dir.set_symlink_permissions(&staged.name, permissions.clone())?;
         }
         Ok(())
     }
 
-    fn restore(&self, file: &Publication) -> std::io::Result<()> {
+    fn restore(&self, file: &Publication, require_cleanup: bool) -> std::io::Result<()> {
         let staged = &file.staged;
         let dir = &staged.dir.dir;
         if self.protected_destination(staged) {
@@ -997,8 +1139,8 @@ impl Grants {
         let current = regular_identity(dir, &staged.name)?;
         if let Some(original) = &file.original {
             if current == Some(original.id) {
-                self.discard_original(staged, original);
-                return Ok(());
+                let cleanup = self.discard_original(staged, original);
+                return if require_cleanup { cleanup } else { Ok(()) };
             }
             if regular_identity(dir, &original.temp)? != Some(original.id)
                 || self
@@ -1021,14 +1163,14 @@ impl Grants {
         }
     }
 
-    fn discard_original(&self, staged: &Staged, original: &SetAside) {
+    fn discard_original(&self, staged: &Staged, original: &SetAside) -> std::io::Result<()> {
         let dir = &staged.dir.dir;
         if regular_identity(dir, &original.temp).ok() != Some(Some(original.id))
             || self
                 .host_files
                 .contains_at(dir, &staged.dir.path, original.temp.as_ref())
         {
-            return;
+            return Err(destination_changed());
         }
         if !cfg!(unix)
             && let Ok(meta) = original.file.metadata()
@@ -1041,10 +1183,10 @@ impl Grants {
                 if removed.is_ok() && meta.nlink() > 1 {
                     let _ = original.file.set_permissions(permissions);
                 }
-                return;
+                return removed;
             }
         }
-        let _ = dir.remove_file(&original.temp);
+        dir.remove_file(&original.temp)
     }
 
     /// The identities of the project's `velme.toml`, `velme.lock` and `.velme/`, those that exist.
@@ -1076,7 +1218,7 @@ impl Grants {
         &self,
         path: &str,
         text: &str,
-        created: &mut Vec<(Dir, String)>,
+        created: &mut Vec<CreatedDir>,
         guard: &Guard,
     ) -> Result<Staged, CommitError> {
         let refused = |refusal| CommitError::OutOfScope(path.to_owned(), refusal);
@@ -1156,16 +1298,73 @@ impl Grants {
     }
 }
 
-/// Removes the temporary files of `pending`, then the directories made, innermost first. Every handle into a
-/// directory is closed before that directory is removed: Windows refuses to remove a directory with an open handle
-/// (the staged files' directories, and each made directory's handle kept as the parent of the next one).
-fn abandon(pending: Vec<Staged>, mut created: Vec<(Dir, String)>) {
-    for staged in &pending {
-        let _ = staged.dir.dir.remove_file(&staged.temp);
+struct CreatedDir {
+    parent: Dir,
+    name: String,
+    path: PathBuf,
+    id: Identity,
+}
+
+/// Closes open handles before removing the directories created by staging.
+fn abandon(pending: Vec<Staged>, created: Vec<CreatedDir>, cause: CommitError, sending: bool) -> CommitError {
+    let started = std::time::Instant::now();
+    let can_clean = || !sending || started.elapsed() < std::time::Duration::from_secs(5);
+    let mut unrestored = Vec::new();
+    for staged in pending {
+        let removed = can_clean() && scratch_removed(&staged);
+        if sending && !removed {
+            unrestored.push(Unrestored {
+                path: staged.dir.path.join(&staged.temp).to_string_lossy().into_owned(),
+                set_aside: None,
+            });
+        }
     }
-    drop(pending);
-    while let Some((dir, name)) = created.pop() {
-        let _ = dir.remove_dir(&name);
+    remove_created(created, &can_clean, sending, false, &mut unrestored);
+    if unrestored.is_empty() {
+        cause
+    } else {
+        CommitError::Rollback {
+            cause: Box::new(cause),
+            unrestored,
+        }
+    }
+}
+
+fn scratch_removed(staged: &Staged) -> bool {
+    match staged.dir.dir.remove_file(&staged.temp) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn remove_created(
+    created: Vec<CreatedDir>,
+    can_clean: &impl Fn() -> bool,
+    sending: bool,
+    keep_published: bool,
+    unrestored: &mut Vec<Unrestored>,
+) {
+    for dir in created.into_iter().rev() {
+        let removed = can_clean()
+            && match dir.parent.symlink_metadata(&dir.name) {
+                Ok(meta) if meta.is_dir() && (meta.dev(), meta.ino()) == dir.id => {
+                    match dir.parent.remove_dir(&dir.name) {
+                        Ok(()) => true,
+                        Err(error) => {
+                            error.kind() == std::io::ErrorKind::NotFound
+                                || (keep_published && error.kind() == std::io::ErrorKind::DirectoryNotEmpty)
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                _ => false,
+            };
+        if sending && !removed {
+            unrestored.push(Unrestored {
+                path: dir.path.to_string_lossy().into_owned(),
+                set_aside: None,
+            });
+        }
     }
 }
 
@@ -1236,20 +1435,41 @@ fn check_original(dir: &Dir, name: &str, id: Identity) -> std::io::Result<()> {
     }
 }
 
+fn check_stopped(stopped: Option<&velme_builtins::effect::StopCheck<'_>>) -> Result<(), PublishError> {
+    if stopped.is_some_and(|stopped| stopped()) {
+        return Err(PublishError::Stopped);
+    }
+    Ok(())
+}
+
 /// Set aside the existing directory entry without reading its contents (D-273).
-fn rename_aside(dir: &Dir, name: &str, id: Identity) -> std::io::Result<(String, bool)> {
+fn rename_aside(
+    dir: &Dir,
+    name: &str,
+    id: Identity,
+    stopped: Option<&velme_builtins::effect::StopCheck<'_>>,
+) -> Result<(String, bool), PublishError> {
+    check_stopped(stopped)?;
     let (temp, placeholder) = new_temp(dir, true)?;
     drop(placeholder);
-    match check_original(dir, name, id).and_then(|()| dir.rename(name, dir, &temp)) {
+    let moved = (|| {
+        check_original(dir, name, id)?;
+        check_stopped(stopped)?;
+        dir.rename(name, dir, &temp).map_err(Into::into)
+    })();
+    match moved {
         Ok(()) => Ok((temp, false)),
         Err(error) => {
             let _ = dir.remove_file(&temp);
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
-            ) {
+            if let PublishError::Io(ref source) = error
+                && matches!(
+                    source.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+                )
+            {
                 let link = temp_name();
                 check_original(dir, name, id)?;
+                check_stopped(stopped)?;
                 dir.hard_link(name, dir, &link)?;
                 return Ok((link, true));
             }
@@ -1426,7 +1646,7 @@ mod tests {
     use velme_builtins::execution::Failure;
     use velme_diagnostics::Span;
 
-    use super::{Capability, CommitError, Grants, Refusal, fold, protected};
+    use super::{Capability, CommitError, Grants, PublicationState, Refusal, fold, protected};
     use crate::config::EffectConfig;
 
     fn project(test: &str) -> PathBuf {
@@ -1633,6 +1853,180 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn send_publication_stops_restore_original_inode_without_protected_stores() {
+        use std::os::unix::fs::MetadataExt as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = project("send-publication-stop");
+        let out = dir.join("out");
+        std::fs::create_dir(&out).expect("out");
+        let first = out.join("first");
+        std::fs::write(&first, "old").expect("original");
+        let id = std::fs::metadata(&first).expect("identity").ino();
+        let grants = grants(&dir);
+        let files = staged(&["out/first", "out/created/second"]);
+        for stop_at in 1..=8 {
+            let checks = AtomicUsize::new(0);
+            let (publication, result) = grants.commit_for_send(&files, &|| {
+                let check = checks.fetch_add(1, Ordering::Relaxed) + 1;
+                check >= stop_at
+            });
+            assert!(matches!(
+                publication,
+                PublicationState::NotStarted | PublicationState::RolledBack
+            ));
+            assert!(matches!(result, Err(CommitError::Stopped)), "{stop_at}");
+            assert_eq!(std::fs::metadata(&first).expect("restored identity").ino(), id);
+            assert_eq!(std::fs::read_to_string(&first).expect("restored original"), "old");
+            assert_eq!(std::fs::read_dir(&out).expect("out").count(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn send_publication_reports_committed_when_postcommit_backup_cleanup_fails() {
+        use std::sync::Mutex;
+
+        let dir = project("send-committed-cleanup-failure");
+        let out = dir.join("out");
+        let target = out.join("target");
+        std::fs::create_dir(&out).expect("out directory");
+        std::fs::write(&target, "old").expect("original");
+        let backup = Mutex::new(None);
+        let (state, result) = grants(&dir).commit_for_send(&staged(&["out/target"]), &|| {
+            let mut backup = backup.lock().expect("backup");
+            if backup.is_none() && std::fs::read_to_string(&target).as_deref().ok() == Some("new") {
+                let name = listing(&out)
+                    .into_iter()
+                    .find(|name| name.ends_with(".tmp"))
+                    .expect("backup");
+                let path = out.join(name);
+                std::fs::rename(&path, out.join("moved")).expect("move the original backup");
+                std::fs::create_dir(&path).expect("interfere with cleanup");
+                *backup = Some(path);
+            }
+            false
+        });
+        assert_eq!(state, PublicationState::Committed);
+        let Err(CommitError::Cleanup { saved, remaining }) = result else {
+            panic!("expected postcommit cleanup failure, got {result:?}");
+        };
+        assert_eq!(saved, ["out/target"]);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].path, "out/target");
+        assert_eq!(remaining[0].set_aside, backup.into_inner().expect("backup"));
+        assert_eq!(std::fs::read_to_string(&target).expect("saved output"), "new");
+        assert_eq!(
+            std::fs::read_to_string(out.join("moved")).expect("moved original"),
+            "old"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn send_rollback_preserves_replacement_directory_and_reports_interference() {
+        let dir = project("send-rollback-directory-interference");
+        let created = dir.join("out/created");
+        let moved = dir.join("out/moved");
+        std::fs::create_dir(dir.join("out")).expect("out");
+        let (state, result) = grants(&dir).commit_for_send(&staged(&["out/created/file"]), &|| {
+            if created.is_dir() && !moved.exists() {
+                std::fs::rename(&created, &moved).expect("move created directory");
+                std::fs::create_dir(&created).expect("install a replacement");
+            }
+            moved.exists()
+        });
+        assert_eq!(state, PublicationState::Incomplete);
+        let Err(CommitError::Rollback { cause, unrestored }) = result else {
+            panic!("expected unresolved directory, got {result:?}");
+        };
+        assert!(matches!(*cause, CommitError::Stopped));
+        assert_eq!(unrestored.len(), 1);
+        assert_eq!(Path::new(&unrestored[0].path), created);
+        assert!(created.is_dir());
+        assert_eq!(listing(&moved), Vec::<String>::new());
+    }
+
+    #[test]
+    fn send_publication_error_after_watchdog_stop_rolls_back_earlier_renames() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = project("send-publication-stop-on-error");
+        let first = dir.join("out/first");
+        std::fs::create_dir(dir.join("out")).expect("out");
+        std::fs::write(&first, "old").expect("original");
+        let grants = grants(&dir);
+        let mut created = Vec::new();
+        let pending = staged(&["out/first", "out/second"])
+            .into_iter()
+            .map(|(path, text)| {
+                grants
+                    .stage_on_disk(&path, &text, &mut created, &grants.guard())
+                    .expect("staged")
+            })
+            .collect();
+        let stopped = AtomicBool::new(false);
+        let result = grants.publish_with_stop(
+            pending,
+            created,
+            |candidate| {
+                if candidate.path == "out/second" && std::fs::read_to_string(&first).as_deref().ok() == Some("new") {
+                    candidate
+                        .dir
+                        .dir
+                        .remove_file(&candidate.temp)
+                        .expect("interfere with rename");
+                    stopped.store(true, Ordering::Relaxed);
+                }
+                false
+            },
+            Some(&|| stopped.load(Ordering::Relaxed)),
+        );
+        assert!(stopped.load(Ordering::Relaxed));
+        assert!(matches!(result, Err(CommitError::Stopped)), "{result:?}");
+        assert_eq!(std::fs::read_to_string(first).expect("restored"), "old");
+        assert_eq!(listing(&dir.join("out")), ["first"]);
+    }
+
+    #[test]
+    fn send_publication_refuses_when_duplicate_scratch_removal_fails() {
+        let dir = project("send-duplicate-scratch-removal");
+        let out = dir.join("out");
+        std::fs::create_dir(&out).expect("out");
+        let earlier = std::sync::Mutex::new(None);
+        let obstruction = std::sync::Mutex::new(None);
+        let (_, result) = grants(&dir).commit_for_send(&staged(&["out/file", "out/file"]), &|| {
+            let mut earlier = earlier.lock().expect("earlier scratch");
+            let mut obstruction = obstruction.lock().expect("obstruction");
+            if obstruction.is_some() {
+                return false;
+            }
+            let entries = listing(&out);
+            if let [first] = entries.as_slice() {
+                *earlier = Some(first.clone());
+            } else if let Some(first) = earlier.as_ref()
+                && let Some(duplicate) = entries.into_iter().find(|entry| entry != first)
+            {
+                let path = out.join(duplicate);
+                std::fs::remove_file(&path).expect("remove duplicate scratch");
+                std::fs::create_dir(&path).expect("obstruct scratch removal");
+                *obstruction = Some(path);
+            }
+            false
+        });
+        let Err(CommitError::Rollback { cause, unrestored }) = result else {
+            panic!("expected unresolved scratch, got {result:?}");
+        };
+        assert!(matches!(*cause, CommitError::Failed { ref saved, .. } if saved.is_empty()));
+        let path = obstruction.into_inner().expect("obstruction").expect("injected");
+        assert_eq!(unrestored.len(), 1);
+        assert_eq!(Path::new(&unrestored[0].path), path);
+        assert!(path.is_dir());
+        assert!(!out.join("file").exists());
     }
 
     #[cfg(unix)]

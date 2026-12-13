@@ -214,11 +214,15 @@ impl FetchCredentials {
 
     /// Whether a data field contains a credential spelling (R-CLI-17).
     pub fn contains_in(&self, text: &str) -> bool {
+        self.contains_bytes(text.as_bytes())
+    }
+
+    /// Whether raw response bytes contain a credential spelling, before decoding for display.
+    pub fn contains_bytes(&self, bytes: &[u8]) -> bool {
         if self.mixed_matcher.is_some() {
-            self.screens_mixed(text.as_bytes())
+            self.screens_mixed(bytes)
         } else {
-            self.values()
-                .any(|(_, value)| contains_credential(text.as_bytes(), value))
+            self.values().any(|(_, value)| contains_credential(bytes, value))
         }
     }
 }
