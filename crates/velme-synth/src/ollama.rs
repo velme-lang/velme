@@ -92,7 +92,7 @@ pub struct Ollama {
     /// The model and the retry model as the user wrote them, for what is said about a missing one.
     shown: (String, Option<String>),
     input_version: String,
-    sleeper: Arc<dyn Sleeper>,
+    sleeper: Option<Arc<dyn Sleeper>>,
 }
 
 impl std::fmt::Debug for Ollama {
@@ -127,14 +127,14 @@ impl Ollama {
             ),
             config,
             input_version,
-            sleeper: Arc::new(StdSleeper),
+            sleeper: None,
         }
     }
 
     /// Waits between transport retries on `sleeper` instead of the host's clock (D-95).
     #[must_use]
     pub fn with_sleeper(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
-        self.sleeper = sleeper;
+        self.sleeper = Some(sleeper);
         self
     }
 
@@ -316,11 +316,20 @@ fn read_response(text: &str) -> Result<(String, Usage, ReplyMeta), Unread> {
 
 #[async_trait]
 impl SynthBackend for Ollama {
+    fn with_host_sleeper(&self, sleeper: Arc<dyn Sleeper>) -> Option<Box<dyn SynthBackend>> {
+        Some(Box::new(
+            self.clone().with_sleeper(self.sleeper.clone().unwrap_or(sleeper)),
+        ))
+    }
+
     /// Resolves the model's digest from `/api/tags` (R-SYNTH-24): `<model>@<digest>`, a model with no tag as
     /// `<name>:latest`; with a `retry_model`, `<model>@<digest>+<retry_model>@<digest>` (R-SYNTH-39). The transport tries
     /// inside wait as the providers' do (R-SYNTH-12).
     async fn identify(&self) -> Result<Identity, ProviderError> {
-        let text = with_transport_retries(self.sleeper.as_ref(), || std::future::ready(self.get_tags())).await?;
+        let text = with_transport_retries(self.sleeper.as_deref().unwrap_or(&StdSleeper), || {
+            std::future::ready(self.get_tags())
+        })
+        .await?;
         // The model that is missing is the one named, the retry model as much as the primary (R-SYNTH-24, R-SYNTH-39).
         let missing = |error, shown: &str| match error {
             ProviderError::NotConfigured => ProviderError::ModelMissing(shown.to_owned()),
@@ -394,7 +403,7 @@ impl SynthProvider for OllamaProvider {
             Err(error) => return Called::unsent(error),
         };
         let started = Instant::now();
-        let sent = with_generation_retries(self.server.sleeper.as_ref(), || {
+        let sent = with_generation_retries(self.server.sleeper.as_deref().unwrap_or(&StdSleeper), || {
             std::future::ready(self.server.post_chat(&body, limits.timeout, limits.attempt))
         })
         .await;

@@ -128,6 +128,32 @@ fn ac_goal_35_missing_clock_and_unused_stub() {
 }
 
 #[test]
+fn verification_clock_panic_returns_vl0607() {
+    #[derive(Debug)]
+    struct PanicClock;
+
+    impl velme_runtime::Clock for PanicClock {
+        fn now(&self) -> std::time::Duration {
+            panic!("verification clock panic");
+        }
+    }
+
+    let source = "goal Draw() -> Number:\n    plan: \"Draw.\"\n    examples:\n        - Draw() == 7\n";
+    let dir = directory().expect("directory");
+    let provider = script(vec![json!({"kind":"literal","type":{"t":"Number"},"value":7})]);
+    passed(&build_at(dir.path(), source, Some(&provider), options()));
+    let run = Options {
+        clock: Arc::new(PanicClock),
+        ..options()
+    };
+    let errors = test_at(dir.path(), source, "Draw", &run).expect_err("verification clock panic must return VL0607");
+    assert_eq!(
+        errors.iter().map(|error| error.code).collect::<Vec<_>>(),
+        [Code::InternalError]
+    );
+}
+
+#[test]
 fn ac_synth_80_parent_answers_children_and_missing_calls_retry_with_stubs() {
     let source = "goal Read() -> Text?:\n    effects fetch\n    plan: \"Fetch.\"\n\ngoal Parent() -> Text?:\n    effects fetch\n    call:\n        result = Read()\n    examples:\n        - Parent() == \"answer\" given:\n            fetch_text(\"https://a.example/x\") == \"answer\"\n            fetch_text(\"unused\") == nothing\n";
     let dir = directory().expect("directory");

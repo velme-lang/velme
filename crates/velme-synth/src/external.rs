@@ -151,7 +151,7 @@ enum Call<'a> {
 #[derive(Clone)]
 pub struct External {
     config: ExternalConfig,
-    sleeper: Arc<dyn Sleeper>,
+    sleeper: Option<Arc<dyn Sleeper>>,
     /// Whether the last `describe` said `"call_forms": true` (R-SYNTH-61, D-190), for the providers it then opens.
     /// `open` always follows `identify` (R-SYNTH-25); before it, the flag is `false`, which fails safe: a goal with
     /// call forms is refused, and nothing is sent that the backend may not take.
@@ -191,7 +191,7 @@ impl External {
     pub fn new(config: ExternalConfig) -> Self {
         External {
             config,
-            sleeper: Arc::new(StdSleeper),
+            sleeper: None,
             call_forms: Arc::default(),
             effects: Arc::default(),
         }
@@ -200,7 +200,7 @@ impl External {
     /// Waits between transport retries on `sleeper` instead of the host's clock (D-95).
     #[must_use]
     pub fn with_sleeper(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
-        self.sleeper = sleeper;
+        self.sleeper = Some(sleeper);
         self
     }
 
@@ -310,7 +310,10 @@ impl External {
     /// with the cleaned tail of the body, which every failure that follows carries (R-SYNTH-28).
     async fn exchange(&self, call: &Call<'_>) -> Result<(Map<String, Value>, String), ProviderError> {
         let server = Mutex::new(None);
-        let sent = with_transport_retries(self.sleeper.as_ref(), || std::future::ready(self.once(call, &server))).await;
+        let sent = with_transport_retries(self.sleeper.as_deref().unwrap_or(&StdSleeper), || {
+            std::future::ready(self.once(call, &server))
+        })
+        .await;
         let bytes = match sent {
             Ok(bytes) => bytes,
             // A server error that outlived the retries is the backend failing, not the network (R-SYNTH-28).
@@ -355,6 +358,12 @@ fn read_capped(response: &mut ureq::http::Response<ureq::Body>) -> Result<(Vec<u
 
 #[async_trait]
 impl SynthBackend for External {
+    fn with_host_sleeper(&self, sleeper: Arc<dyn Sleeper>) -> Option<Box<dyn SynthBackend>> {
+        Some(Box::new(
+            self.clone().with_sleeper(self.sleeper.clone().unwrap_or(sleeper)),
+        ))
+    }
+
     /// Sends `describe` (R-SYNTH-26): the backend's name and version, each 1..=128 cleaned characters; the model of the
     /// identity is `<backend>@<backend_version>`, as Ollama's is `<model>@<digest>`.
     async fn identify(&self) -> Result<Identity, ProviderError> {

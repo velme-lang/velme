@@ -223,6 +223,40 @@ fn a_reply_that_is_not_a_bounded_object_is_malformed() {
 /// text, or none, and not retried; so is a 401 from a proxy in front of it, since Ollama takes no key (R-SYNTH-07,
 /// R-SYNTH-12, D-95, D-150).
 #[test]
+fn host_sleeper_reaches_identity_and_completion_retries() {
+    for explicit in [false, true] {
+        let server = MockServer::start([
+            MockResponse::status(503, ""),
+            MockResponse::ollama_tags(&[("m:latest", DIGEST)]),
+            MockResponse::status(503, ""),
+            MockResponse::ollama_chat(&goal_reply()),
+        ]);
+        let mut config = OllamaConfig::new("m");
+        config.url = Some(velme_synth::ExternalUrl::parse(server.url()).expect("a URL"));
+        let mut backend = Ollama::new(config);
+        let host = RecordingSleeper::default();
+        let override_sleeper = RecordingSleeper::default();
+        if explicit {
+            backend = backend.with_sleeper(Arc::new(override_sleeper.clone()));
+        }
+        let backend = backend
+            .with_host_sleeper(Arc::new(host.clone()))
+            .expect("configured backend");
+        let identity = block_on(backend.identify()).expect("retried identity");
+        let provider = backend.open(&identity).expect("provider");
+        block_on(provider.complete(&request(), &limits())).expect("retried completion");
+        let (used, unused) = if explicit {
+            (override_sleeper, host)
+        } else {
+            (host, override_sleeper)
+        };
+        assert_eq!(used.waits(), [Duration::from_secs(1), Duration::from_secs(1)]);
+        assert!(unused.waits().is_empty());
+        assert_eq!(server.requests().len(), 4);
+    }
+}
+
+#[test]
 fn rate_limits_and_server_errors_are_retried_on_the_injected_clock() {
     let (backend, server, sleeper) = mock(
         "m",

@@ -80,6 +80,11 @@ fn match_spans<'a>(
 }
 
 impl FetchCredentials {
+    /// Views the private credential snapshot through the runtime redaction port.
+    pub fn as_redaction(&self) -> &dyn velme_runtime_core::redaction::Redaction {
+        self
+    }
+
     /// Redact the credential spellings in a data field before formatting it for display.
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
         let mut out = String::new();
@@ -158,12 +163,6 @@ impl FetchCredentials {
         Ok(offset)
     }
 
-    pub(crate) fn redact_string(&self, text: &mut String) {
-        if let Cow::Owned(redacted) = self.redact(text) {
-            *text = redacted;
-        }
-    }
-
     /// The bounded human rendering of a value, with its credential spellings masked (R-RUN-20, R-CLI-17).
     pub fn display_value(&self, value: &velme_builtins::Value) -> String {
         velme_ir::display_value_with(value, &|text, limit| {
@@ -224,6 +223,27 @@ impl FetchCredentials {
         } else {
             self.values().any(|(_, value)| contains_credential(bytes, value))
         }
+    }
+}
+
+impl velme_runtime_core::redaction::Redaction for FetchCredentials {
+    fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        self.redact(text)
+    }
+    fn display_value(&self, value: &velme_builtins::Value) -> String {
+        self.display_value(value)
+    }
+    fn contains_in(&self, text: &str) -> bool {
+        self.contains_in(text)
+    }
+    fn contains_json(&self, value: &serde_json::Value) -> bool {
+        self.contains_json(value)
+    }
+    fn write_redacted(&self, text: &str, mut out: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        self.write_redacted(text, &mut out)
+    }
+    fn sensitive_value(&self, value: &velme_builtins::Value) -> bool {
+        crate::record::sensitive_value(self, value)
     }
 }
 

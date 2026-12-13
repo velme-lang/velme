@@ -9,15 +9,22 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+blake3.workspace = true
+caseless.workspace = true
+unicode-normalization.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["arbitrary_precision", "raw_value"] }
 toml.workspace = true
 velme-builtins.workspace = true
 velme-check.workspace = true
 velme-diagnostics.workspace = true
+velme-interp.workspace = true
 velme-ir.workspace = true
 velme-sema.workspace = true
 velme-synth.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+velme-test-support.workspace = true

@@ -24,7 +24,7 @@ fn ac_qa_01_verify_runs_every_gate_step() {
 }
 
 #[test]
-fn p7b1a_review_verify_checks_runtime_core_without_default_features() {
+fn portable_graph_is_reached_from_verify() {
     let steps = verify::steps(false).expect("steps");
     let check = steps
         .iter()
@@ -32,7 +32,7 @@ fn p7b1a_review_verify_checks_runtime_core_without_default_features() {
         .expect("a standalone runtime core check");
     assert_eq!(
         check.args,
-        ["check", "--locked", "-p", "velme-runtime-core", "--no-default-features"]
+        ["test", "--locked", "-p", "xtask", "--test", "browser_gates"]
     );
 }
 

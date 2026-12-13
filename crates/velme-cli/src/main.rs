@@ -26,8 +26,8 @@ use velme_diagnostics::render::{self, JsonDiagnostic, LineIndex};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_runtime::{
     ARTIFACT_FORMAT, Backend, BuildInput, CallStatus, EntryError, FetchCredentials, GoalRun, Lock, LockedGoal, Mode,
-    Options, OrderedValue, Registry, Source, Status, Store, Trace, Wasm, decode_inputs, explain, find_goal, load,
-    run_goal, test_goal,
+    Options, OrderedValue, Registry, RunSnapshot, RunSources, Source, Status, Store, Trace, Wasm, decode_inputs,
+    explain, find_goal, load, run_goal, test_goal,
 };
 use velme_sema::hir::{GoalId, Program};
 use velme_syntax::SourceFile;
@@ -923,9 +923,10 @@ fn run_with_outbound(
             Err(error) => record_problem = Some(record::write_diagnostic(path, &error)),
         }
     }
-    let trace = executed
-        .as_ref()
-        .map(|run| run.trace(&analyzed.path).redacting(credentials.as_ref()));
+    let trace = executed.as_ref().map(|run| {
+        run.trace(&analyzed.path)
+            .redacting(credentials.as_ref().map(FetchCredentials::as_redaction))
+    });
     if let Some(trace) = &trace
         && credentials.is_some()
         && replay_verified
@@ -1347,7 +1348,8 @@ fn setup_live_options(
             .or_else(|| std::env::var("no_proxy").ok()),
     };
     // The seed and clock are read when execution starts, after any build (R-RUN-05).
-    options.with_live_effects(Arc::new(grants), run_seed(cli), now_ms(), proxy, credentials)
+    let snapshot = RunSnapshot::capture(&CliRunSources(cli));
+    options.with_live_effects(Arc::new(grants), snapshot.seed, snapshot.now_ms, proxy, credentials)
 }
 
 /// The approval store lives beside the selected user config (R-CLI-31).
@@ -1721,6 +1723,18 @@ fn read_lock(project: &Project, program: &Program) -> Result<Lock, Vec<Diagnosti
         .unwrap_or_else(|| Lock::new(program.language_version.clone())))
 }
 
+struct CliRunSources<'a>(&'a Cli);
+
+impl RunSources for CliRunSources<'_> {
+    fn seed(&self) -> u64 {
+        run_seed(self.0)
+    }
+
+    fn unix_millis(&self) -> u64 {
+        now_ms()
+    }
+}
+
 /// The run seed: `--seed N`, or else one from the operating system's RNG (`tooling/40` §2.1, `runtime/30` R-RUN-05),
 /// which seeds every `HashMap` of the process from it; the time and process id are mixed in as well. It is below 2⁵³
 /// either way (D-201).
@@ -1899,7 +1913,8 @@ fn read_input(input: &str) -> Result<String, Diagnostic> {
 
 /// A value as pretty JSON, by the one mapping (`tooling/40` §3.2, D-23): records' fields in declaration order.
 fn pretty(value: &Value, credentials: Option<&FetchCredentials>) -> String {
-    serde_json::to_string_pretty(&OrderedValue(value).redacting(credentials)).unwrap_or_default()
+    serde_json::to_string_pretty(&OrderedValue(value).redacting(credentials.map(FetchCredentials::as_redaction)))
+        .unwrap_or_default()
 }
 
 impl Outcome {
@@ -2047,19 +2062,18 @@ fn json_outcome(
                 .iter()
                 .map(|d| JsonDiagnostic::new(d, path, &lines))
                 .collect(),
-            result: r
-                .result
-                .as_ref()
-                .map(|value| OrderedValue(value).redacting(outcome.credentials.as_ref())),
+            result: r.result.as_ref().map(|value| {
+                OrderedValue(value).redacting(outcome.credentials.as_ref().map(FetchCredentials::as_redaction))
+            }),
             artifact: r.artifact.as_ref().map(|a| ArtifactJson {
                 artifact: a.artifact.to_string(),
                 manifest: &a.manifest,
                 ir: a.ir.goal(),
             }),
-            trace: r
-                .trace
-                .as_ref()
-                .map(|(run, file)| run.trace(file).redacting(outcome.credentials.as_ref())),
+            trace: r.trace.as_ref().map(|(run, file)| {
+                run.trace(file)
+                    .redacting(outcome.credentials.as_ref().map(FetchCredentials::as_redaction))
+            }),
             mutation: r.mutation_report.as_ref().map(mutants::MutationJson::from),
             branch_coverage: r.mutation_report.as_ref().map(|report| &report.branch_coverage),
             calls: r.calls.clone(),

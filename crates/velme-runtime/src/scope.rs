@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cap_fs_ext::{DirExt as _, FollowSymlinks, MetadataExt as _, OpenOptionsFollowExt as _, OpenOptionsSyncExt as _};
 use cap_std::fs::{Dir, File, OpenOptions, Permissions};
-use unicode_normalization::UnicodeNormalization as _;
 use velme_builtins::Value;
 use velme_builtins::execution::{Error, Failure};
 use velme_builtins::limits::MAX_LIST_SIZE;
@@ -205,31 +204,7 @@ pub(crate) enum CommitError {
     },
 }
 
-/// The local publication boundary of an evaluated live send root (D-288).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PublicationState {
-    /// Evaluation or consent prevented publication.
-    NotStarted,
-    /// Publication reached its commit point, even if cleanup failed.
-    Committed,
-    /// Publication failed before commit and recovery restored the prior state.
-    RolledBack,
-    /// Precommit recovery left unresolved paths.
-    Incomplete,
-}
-
-impl PublicationState {
-    /// Stable report spelling.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::NotStarted => "not_started",
-            Self::Committed => "committed",
-            Self::RolledBack => "rolled_back",
-            Self::Incomplete => "incomplete",
-        }
-    }
-}
+pub use velme_runtime_core::files::PublicationState;
 
 /// A destination whose pre-commit state could not be restored (R-RUN-34).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,12 +299,7 @@ impl From<std::io::Error> for PublishError {
     }
 }
 
-/// `text` under NFKC and Unicode default case folding, then NFKC again: how protected names and staged paths are
-/// compared, so no spelling a case-insensitive file system treats as the same name gets past (D-201).
-pub(crate) fn fold(text: &str) -> String {
-    let normal: String = text.nfkc().collect();
-    caseless::default_case_fold_str(&normal).nfkc().collect()
-}
+pub(crate) use velme_runtime_core::files::fold;
 
 /// Whether a write to `parts` names a protected file: `velme.toml`, `velme.lock`, anything under `.velme/` or a `*.velme`
 /// file, compared under [`fold`] (R-SEC-14, D-200, D-201).

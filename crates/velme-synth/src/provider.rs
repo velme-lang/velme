@@ -51,6 +51,12 @@ pub trait SynthBackend: Send + Sync {
         true
     }
 
+    /// Creates a backend using the host's retry sleeper where the backend has no explicit override.
+    /// Backends that perform no retry sleeps can use the default.
+    fn with_host_sleeper(&self, _sleeper: std::sync::Arc<dyn crate::Sleeper>) -> Option<Box<dyn SynthBackend>> {
+        None
+    }
+
     /// The provider that answers requests, for a backend whose identity is `identity`.
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError>;
 }

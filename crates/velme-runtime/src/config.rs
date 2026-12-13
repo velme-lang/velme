@@ -2,6 +2,8 @@
 //! module only parses text; finding the files and reading them is the CLI's, so every message about a bad value is
 //! composed here (R-CLI-09) and names the key, the file, what was expected and what was found.
 
+use velme_runtime_core::config::FETCH_MAX_WAIT_CEILING;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -90,27 +92,8 @@ pub struct ProjectConfig {
     pub budget: BudgetConfig,
 }
 
-/// Resolved effect settings; record settings are intentionally separate from approval (R-CLI-31).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct EffectConfig {
-    /// Clock capability grant.
-    pub clock: bool,
-    /// Random capability grant.
-    pub random: bool,
-    /// Read directory grants.
-    pub read: Vec<String>,
-    /// Fetch host grants.
-    pub fetch: Vec<String>,
-    /// Write directory grants.
-    pub write: Vec<String>,
-    /// Resolved limits in bytes, milliseconds, or operation counts.
-    pub limits: std::collections::BTreeMap<String, u64>,
-    /// Resolved effect options.
-    pub options: std::collections::BTreeMap<String, serde_json::Value>,
-    /// Recording settings, excluded from approval.
-    #[serde(skip)]
-    pub record: std::collections::BTreeMap<String, String>,
-}
+use velme_runtime_core::config::EFFECT_LIMITS;
+pub use velme_runtime_core::config::EffectConfig;
 
 /// The canonical document shared by effect approval and run records.
 #[derive(serde::Serialize)]
@@ -303,60 +286,6 @@ fn is_header_token_byte(byte: u8) -> bool {
 
 const FETCH_AUTH_LIMIT: usize = 64;
 const HTTPS_PORT: u16 = 443;
-
-const FETCH_MAX_WAIT_CEILING: u64 = 3_600_000;
-
-const EFFECT_LIMITS: &[(&str, u64, u64, &str)] = &[
-    ("read_max_bytes", 1 << 20, 64 << 20, "size"),
-    ("read_max_ops", 256, 10_000, "count"),
-    ("fetch_max_bytes", 1 << 20, 64 << 20, "size"),
-    ("fetch_max_ops", 256, 10_000, "count"),
-    ("fetch_timeout", 10_000, 120_000, "time"),
-    ("fetch_max_wait", 120_000, FETCH_MAX_WAIT_CEILING, "time"),
-    ("fetch_retries", 2, 5, "retries"),
-    ("write_max_files", 1_000, 100_000, "count"),
-    ("write_max_bytes", 16 << 20, 1 << 30, "size"),
-];
-
-impl EffectConfig {
-    /// Every verification case uses the effect ceilings, independently of project grants (D-178).
-    pub fn ceilings() -> Self {
-        Self {
-            limits: EFFECT_LIMITS
-                .iter()
-                .map(|(key, _, ceiling, _)| ((*key).to_owned(), *ceiling))
-                .collect(),
-            ..Self::default()
-        }
-    }
-}
-
-impl Default for EffectConfig {
-    fn default() -> Self {
-        Self {
-            clock: false,
-            random: false,
-            read: Vec::new(),
-            fetch: Vec::new(),
-            write: Vec::new(),
-            limits: EFFECT_LIMITS
-                .iter()
-                .map(|(key, value, _, _)| ((*key).to_owned(), *value))
-                .collect(),
-            options: [
-                ("read_follow_symlinks", serde_json::Value::Bool(false)),
-                ("write_follow_symlinks", serde_json::Value::Bool(false)),
-                ("fetch_redirects", serde_json::Value::String("same-host".into())),
-                ("fetch_max_redirects", serde_json::Value::Number(5.into())),
-                ("fetch_proxy", serde_json::Value::String("none".into())),
-            ]
-            .into_iter()
-            .map(|(key, value)| (key.into(), value))
-            .collect(),
-            record: [("read".into(), "digest".into()), ("fetch".into(), "digest".into())].into(),
-        }
-    }
-}
 
 /// User-level provider settings, build ceilings and outbound origin ceiling (D-105, D-284).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

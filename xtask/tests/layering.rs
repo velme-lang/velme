@@ -198,14 +198,15 @@ fn ac_cmp_09_membership_stays_in_velme_check_and_no_backend_reaches_it() {
         "velme-cli",
         "velme-interp",
         "velme-runtime",
+        "velme-runtime-core",
         "velme-synth",
         "velme-wasm",
     ] {
         assert!(scanned.contains(expected), "{expected} was not scanned: {scanned:?}");
     }
     for (krate, kind) in [
-        ("velme-runtime", CallKind::Walk),
-        ("velme-runtime", CallKind::New),
+        ("velme-runtime-core", CallKind::Walk),
+        ("velme-runtime-core", CallKind::New),
         ("velme-synth", CallKind::Member),
         ("velme-synth", CallKind::New),
         ("velme-check", CallKind::Member),
@@ -249,7 +250,7 @@ fn ac_cmp_09_the_membership_scan_catches_what_it_should() {
 /// What a source file does with `velme_check::Membership`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallKind {
-    /// The walk over a value, `.inputs(…)` or `.output(…)`: `velme-runtime`'s alone (AC-CMP-09).
+    /// The walk over a value, `.inputs(…)` or `.output(…)`: the runtime layer’s (AC-CMP-09).
     Walk,
     /// One domain's predicate, `.member(…)` or `.member_within(…)`: the generator and probe in `velme-synth`, the
     /// source-literal pass in `velme-check` (R-CHK-15).
@@ -261,9 +262,12 @@ enum CallKind {
 impl CallKind {
     fn allowed_in(self, krate: &str) -> bool {
         match self {
-            CallKind::Walk => matches!(krate, "velme-check" | "velme-runtime"),
+            CallKind::Walk => matches!(krate, "velme-check" | "velme-runtime" | "velme-runtime-core"),
             CallKind::Member => matches!(krate, "velme-check" | "velme-synth"),
-            CallKind::New => matches!(krate, "velme-check" | "velme-runtime" | "velme-synth"),
+            CallKind::New => matches!(
+                krate,
+                "velme-check" | "velme-runtime" | "velme-runtime-core" | "velme-synth"
+            ),
         }
     }
 }

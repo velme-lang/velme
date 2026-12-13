@@ -2240,15 +2240,20 @@ dependencies = [
 name = "velme-runtime-core"
 version = "0.4.0-alpha.1"
 dependencies = [
+ "blake3",
+ "caseless",
  "serde",
  "serde_json",
  "toml",
+ "unicode-normalization",
  "velme-builtins",
  "velme-check",
  "velme-diagnostics",
+ "velme-interp",
  "velme-ir",
  "velme-sema",
  "velme-synth",
+ "velme-test-support",
 ]
 
 [[package]]

@@ -1,3 +1,5 @@
+#![cfg(not(target_arch = "wasm32"))]
+
 //! Velme `runtime` crate: see `compiler/20` §2 for its responsibility.
 #![forbid(unsafe_code)]
 
@@ -78,3 +80,4 @@ pub use synth_log::SYNTH_LOG_FILE;
 #[cfg(feature = "fetch")]
 pub use trace::DisplayValue;
 pub use trace::{OrderedValue, TRACE_VERSION, Trace};
+pub use velme_runtime_core::clock::{RunSnapshot, RunSources};

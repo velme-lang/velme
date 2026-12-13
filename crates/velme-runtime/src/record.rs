@@ -25,25 +25,8 @@ pub(crate) const SEND_RUN_FORMAT: &str = "velme-run/3";
 /// Maximum serialized record bytes, including its trailing newline (D-290).
 pub const MAX_RECORD_BYTES: usize = 512 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct ValueDigest {
-    pub(crate) digest: Fingerprint,
-    pub(crate) bytes: usize,
-}
-
-impl ValueDigest {
-    pub(crate) fn of(value: &velme_builtins::Value) -> Option<Self> {
-        let text = canonical(value).ok()?;
-        Some(Self::of_text(&text))
-    }
-
-    pub(crate) fn of_text(text: &str) -> Self {
-        Self {
-            digest: Fingerprint::of_bytes(text.as_bytes()),
-            bytes: text.len(),
-        }
-    }
-}
+pub(crate) use velme_runtime_core::run_record::ValueDigest;
+pub use velme_runtime_core::run_record::transitive_effects;
 
 /// What a record holds besides the run itself.
 #[derive(Debug, Clone, Copy)]
@@ -60,23 +43,6 @@ pub struct RecordMeta<'a> {
     pub send: &'a crate::send::SendConfig,
     /// `[effects.record]`, which approval leaves out.
     pub policy: RecordPolicy,
-}
-
-/// Capabilities declared by the root or any of its transitive callees.
-pub fn transitive_effects(program: &Program, root: GoalId) -> std::collections::BTreeSet<&str> {
-    let mut pending = vec![root];
-    let mut visited = std::collections::HashSet::new();
-    let mut effects = std::collections::BTreeSet::new();
-    while let Some(id) = pending.pop() {
-        if !visited.insert(id.0) {
-            continue;
-        }
-        if let Some(goal) = program.goals.get(id.0) {
-            effects.extend(goal.effects.iter().map(String::as_str));
-            pending.extend(goal.bindings.iter().map(|binding| binding.callee));
-        }
-    }
-    effects
 }
 
 /// The `execution_id` of the goal `goal` run from `registry`: its artifact and its callees' ids in binding order. `None`
@@ -284,21 +250,6 @@ fn write_event(event: &EffectEvent, out: &mut dyn Write) -> std::io::Result<()> 
     out.write_all(b"}")
 }
 
-#[cfg(feature = "fetch")]
-#[derive(Debug, Clone)]
-pub(crate) struct RecordCredentials(pub(crate) crate::FetchCredentials);
-
-// The host snapshot is used only for publication and does not enter goal result equality.
-#[cfg(feature = "fetch")]
-impl PartialEq for RecordCredentials {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-#[cfg(feature = "fetch")]
-impl Eq for RecordCredentials {}
-
 /// A record whose credential checks have completed, ready for atomic publication.
 pub struct CheckedRecord<'a> {
     run: &'a GoalRun,
@@ -317,7 +268,7 @@ pub fn prepare_record<'a>(run: &'a GoalRun, meta: &'a RecordMeta<'a>) -> std::io
     }
     #[cfg(feature = "fetch")]
     if let Some(credentials) = &run.record_credentials {
-        check_record_credentials(run, meta, &credentials.0)?;
+        check_record_redaction(run, meta, credentials.0.as_ref())?;
     }
     Ok(CheckedRecord { run, meta })
 }
@@ -457,6 +408,15 @@ pub fn check_record_credentials(
     meta: &RecordMeta<'_>,
     credentials: &crate::FetchCredentials,
 ) -> std::io::Result<()> {
+    check_record_redaction(run, meta, credentials)
+}
+
+#[cfg(feature = "fetch")]
+fn check_record_redaction(
+    run: &GoalRun,
+    meta: &RecordMeta<'_>,
+    credentials: &dyn velme_runtime_core::redaction::Redaction,
+) -> std::io::Result<()> {
     use crate::trace::effect_json;
 
     let check = |value: &Json| {
@@ -474,7 +434,7 @@ pub fn check_record_credentials(
     if run
         .outcome
         .as_ref()
-        .is_ok_and(|value| sensitive_value(credentials, value))
+        .is_ok_and(|value| credentials.sensitive_value(value))
     {
         return Err(std::io::Error::other(
             "the record final result contains sensitive material",

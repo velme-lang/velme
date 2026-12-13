@@ -29,6 +29,10 @@ impl From<CoreRegistry> for Registry {
 }
 
 impl Registry {
+    pub(crate) fn core(&self) -> &CoreRegistry {
+        &self.0
+    }
+
     /// Loads `goal`, declared in the project file `file`, and every goal it calls (R-ART-10, R-ART-16), each once.
     /// Every one that can't be loaded is reported, walking the calls depth first in source order, so what a run
     /// says never depends on timing.
