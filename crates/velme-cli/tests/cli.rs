@@ -4900,6 +4900,656 @@ goal Main() -> Boolean:
 }
 
 #[cfg(unix)]
+fn outbound_preview_project(name: &str) -> (std::path::PathBuf, std::net::TcpListener) {
+    use serde_json::json;
+
+    let dir = copy("add", name);
+    fs::create_dir(dir.join("data")).expect("read directory");
+    fs::create_dir(dir.join("out")).expect("output directory");
+    fs::write(dir.join("data/source.txt"), "approved read").expect("read input");
+    fs::write(dir.join("out/result.txt"), "original").expect("existing output");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+    let address = listener.local_addr().expect("address");
+    let grant = SEND_GRANT
+        .replace("rates.example", &address.to_string())
+        .replace("[effects]\n", "[effects]\nwrite = [\"out\"]\n")
+        .replace("send_max_ops = 11", "send_max_ops = 3\nfetch_retries = 0");
+    fs::write(dir.join("velme.toml"), grant).expect("grant");
+    let source = r#"language: velme/0.5
+goal Reader() -> Text?:
+    effects read
+    plan: "Read the granted file."
+goal Get() -> Text?:
+    effects fetch
+    plan: "Fetch the granted URL."
+goal ReadPreview() -> Boolean:
+    effects read, send
+    call:
+        read_result = Reader()
+        removed = Remove()
+    plan: "Prepare a DELETE after trying the read."
+goal FetchPreview() -> Boolean:
+    effects fetch, send
+    call:
+        fetched = Get()
+        removed = Remove()
+    plan: "Prepare a DELETE after trying the GET."
+goal BodySend(body: Text) -> Boolean:
+    effects send
+    plan: "Post the supplied JSON."
+goal Writer() -> OutputFile:
+    effects write
+    plan: "Write the output."
+goal Remove() -> Boolean:
+    effects send
+    plan: "Prepare the DELETE."
+goal Stage() -> Boolean:
+    effects send
+    plan: "Prepare a private notification."
+goal Immediate() -> Text:
+    effects send
+    plan: "Return the immediate response body."
+goal FailsCheck() -> Boolean:
+    plan: "Return false to exercise the check."
+    check:
+        - result
+goal StopsPreview() -> Text:
+    effects send
+    call:
+        failed = FailsCheck()
+        reply = Immediate()
+        later = Stage()
+    plan: "Return the immediate response body."
+goal InvalidLargeBody() -> Boolean:
+    effects send
+    plan: "Attempt to send an oversized body."
+goal Overlong() -> Boolean:
+    effects send
+    plan: "Prepare an invalid request."
+goal Main() -> Boolean:
+    effects fetch, read, send, write
+    call:
+        read_result = Reader()
+        fetched = Get()
+        written = Writer()
+        removed = Remove()
+        staged = Stage()
+        reply = Immediate()
+        later = Stage()
+    plan: "Return removed."
+goal Staged() -> Boolean:
+    effects send, write
+    call:
+        written = Writer()
+        removed = Remove()
+    plan: "Return removed."
+goal Cap() -> Boolean:
+    effects send, write
+    call:
+        written = Writer()
+        removed = Remove()
+        first = Stage()
+        second = Stage()
+        invalid = Overlong()
+        later = Stage()
+    plan: "Return removed."
+"#;
+    fs::write(dir.join("preview.velme"), source).expect("source");
+    let p = program(source);
+    let text = json!({"t":"Text"});
+    let optional = json!({"t":"Optional","of":text});
+    let boolean = json!({"t":"Boolean"});
+    let literal = |value: &str| json!({"kind":"literal","type":text,"value":value});
+    let effect = |op: &str, args: &[&str]| json!({"kind":"effect","op":op,"args":args.iter().map(|arg| literal(arg)).collect::<Vec<_>>()});
+    let locked = |goal: &str, effects: &[&str], output: Value, body: Value| {
+        let id = velme_test_support::goal_id(&p, goal);
+        let (types, domains) = velme_ir::goal_tables(&p, id).expect("tables");
+        let builtins = if effects.contains(&"send") { "0.5" } else { "0.4" };
+        let mut ir = json!({"ir_version":"0.4","builtins_version":builtins,"goal":goal,"effects":effects,
+            "types":types,"domains":domains,"inputs":[],"output":output,"body":body});
+        if matches!(
+            goal,
+            "Main" | "Staged" | "Cap" | "StopsPreview" | "ReadPreview" | "FetchPreview"
+        ) {
+            ir["calls"] = json!(velme_check::calls(&p, id).expect("calls"));
+        }
+        if goal == "BodySend" {
+            ir["inputs"] = json!([["body", text]]);
+        }
+        install(&dir, "preview.velme", &p, &ir.to_string());
+    };
+    locked(
+        "Reader",
+        &["read"],
+        optional.clone(),
+        effect("read_text", &["data/source.txt"]),
+    );
+    locked(
+        "Get",
+        &["fetch"],
+        optional.clone(),
+        effect("fetch_text", &[&format!("http://{address}/data")]),
+    );
+    locked(
+        "BodySend",
+        &["send"],
+        boolean.clone(),
+        json!({"kind":"effect","op":"post_json","args":[literal("events"),literal("{}"),{"kind":"input","name":"body"}]}),
+    );
+    locked(
+        "Writer",
+        &["write"],
+        json!({"t":"Record","name":"OutputFile"}),
+        json!({
+            "kind":"record","type":"OutputFile","fields":{"path":literal("out/result.txt"),"text":literal("replacement")}
+        }),
+    );
+    locked(
+        "Remove",
+        &["send"],
+        boolean.clone(),
+        effect("delete", &["updates", "{\"id\":3}"]),
+    );
+    locked(
+        "Stage",
+        &["send"],
+        boolean.clone(),
+        effect("notify", &["alerts", "{}", "full\nbody"]),
+    );
+    locked(
+        "Immediate",
+        &["send"],
+        text.clone(),
+        json!({"kind":"field","of":effect("request", &["events", "POST", "{}", "{\"full\":true}"]),"field":"body"}),
+    );
+    locked(
+        "FailsCheck",
+        &[],
+        boolean.clone(),
+        json!({"kind":"literal","type":boolean,"value":false}),
+    );
+    locked(
+        "StopsPreview",
+        &["send"],
+        text.clone(),
+        json!({"kind":"local","name":"reply"}),
+    );
+    locked(
+        "InvalidLargeBody",
+        &["send"],
+        boolean.clone(),
+        effect("post_json", &["events", "{}", "{{"]),
+    );
+    locked(
+        "Overlong",
+        &["send"],
+        boolean.clone(),
+        effect("delete", &["updates", &"x".repeat(4097)]),
+    );
+    for (goal, effects) in [
+        ("Main", &["fetch", "read", "send", "write"][..]),
+        ("ReadPreview", &["read", "send"][..]),
+        ("FetchPreview", &["fetch", "send"][..]),
+        ("Staged", &["send", "write"][..]),
+        ("Cap", &["send", "write"][..]),
+    ] {
+        locked(goal, effects, boolean.clone(), json!({"kind":"local","name":"removed"}));
+    }
+
+    let approved = velme_env(&dir, &["allow", "--yes"], &SEND_SECRETS, b"");
+    assert_eq!(approved.code, 0, "{}", approved.stderr);
+    (dir, listener)
+}
+
+#[cfg(unix)]
+fn run_outbound_preview(dir: &std::path::Path, goal: &str, backend: &str, extra: &[&str]) -> Run {
+    let mut args = vec![
+        "run",
+        "preview.velme",
+        "--goal",
+        goal,
+        "--dry-run",
+        "--backend",
+        backend,
+    ];
+    args.extend(extra);
+    velme_env(dir, &args, &SEND_SECRETS, b"")
+}
+
+#[cfg(unix)]
+#[test]
+fn ac_cli_51_preview_is_screened_and_never_publishes() {
+    use serde_json::json;
+
+    let (dir, listener) = outbound_preview_project("send_preview");
+    let run = |goal, backend, extra: &[&str]| run_outbound_preview(&dir, goal, backend, extra);
+    for flags in [
+        &["--build"][..],
+        &["--record", "preview.json"][..],
+        &["--replay", "preview.json"][..],
+        &["--live"][..],
+    ] {
+        expect_diagnostic(
+            run("Remove", "interp", flags),
+            "VL0902",
+            "can't be combined with `--dry-run`",
+        );
+    }
+    assert!(!dir.join("preview.json").exists());
+    expect_diagnostic(
+        run("Get", "interp", &["--allow-effects"]),
+        "VL0802",
+        "Preview GETs require saved approval",
+    );
+    expect_diagnostic(
+        run("Remove", "interp", &["--allow-effects"]),
+        "VL0802",
+        "`--allow-effects` can't be used with `send`",
+    );
+    let mut preview = None;
+    for backend in ["interp", "wasm"] {
+        let server = replay_http(listener.try_clone().expect("listener"), "approved GET");
+        let main = run("Main", backend, &["--json", "--jobs", "8"]);
+        assert_eq!(main.code, 3, "{}\n{}", main.stderr, main.stdout);
+        assert!(main.stdout.contains("VL0805"), "{}\n{}", main.stderr, main.stdout);
+        let wire = server.join().expect("server");
+        assert!(wire.contains("GET /data HTTP/1.1"), "{wire}");
+        assert!(wire.to_ascii_lowercase().contains("x-rate-key: shared-s2-token"));
+        let envelope = parsed(&main);
+        let result = &envelope["results"][0];
+        assert_eq!(result["diagnostics"][0]["code"], "VL0805");
+        assert!(main.stdout.contains("Downstream preview is unavailable"));
+        assert!(result.get("saved").is_none());
+        let report = &result["outbound_preview"];
+        assert_eq!(report["incomplete"], true);
+        assert_eq!(report["local_files_staged"], true);
+        assert_eq!(
+            report["data_access"],
+            json!([
+                {"invocation":["read_result"],"ordinal":0,"operation":"read_text"},
+                {"invocation":["fetched"],"ordinal":0,"operation":"GET"}
+            ])
+        );
+        let requests = report["requests"].as_array().expect("requests");
+        assert_eq!(requests.len(), 3);
+        for (index, request) in requests.iter().enumerate() {
+            assert_eq!(request["encounter_index"], index);
+        }
+        assert_eq!(requests[0]["method"], "DELETE");
+        assert_eq!(requests[0]["public_path"], "/v1/items/3");
+        assert_eq!(requests[0]["substitutions"]["id"], json!({"kind":"uint","value":3}));
+        assert_eq!(requests[0]["body"], Value::Null);
+        assert_eq!(requests[0]["media_type"], Value::Null);
+        assert_eq!(requests[0]["body_bytes"], 0);
+        assert_eq!(requests[0]["private_route_verified"], false);
+        assert_eq!(requests[1]["private_route_verified"], true);
+        assert_eq!(requests[1]["public_path"], Value::Null);
+        assert_eq!(requests[1]["body"], "full\nbody");
+        assert_eq!(requests[2]["mode"], "immediate");
+        assert_eq!(requests[2]["body"], "{\"full\":true}");
+        assert!(!main.stdout.contains("private-s2") && !main.stdout.contains("shared-s2-token"));
+        if let Some(previous) = preview.replace(report.clone()) {
+            assert_eq!(previous, *report);
+        }
+        assert_eq!(
+            fs::read_to_string(dir.join("out/result.txt")).expect("untouched output"),
+            "original"
+        );
+        let staged = run("Staged", backend, &["--offline"]);
+        assert_eq!(staged.code, 0, "{}", staged.stderr);
+        assert!(staged.stdout.contains("Preview DELETE updates") && staged.stdout.contains("Path /v1/items/3"));
+        assert!(staged.stdout.contains("encounter 0, operation 0"));
+        expect_diagnostic(
+            run("Main", backend, &["--offline"]),
+            "VL0802",
+            "`fetch` can't be used with `--offline`",
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("out/result.txt")).expect("untouched output"),
+            "original"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_immediate_refusal_outranks_earlier_sibling_failure() {
+    let (dir, _) = outbound_preview_project("preview_stops_after_sibling_failure");
+    for backend in ["interp", "wasm"] {
+        let preview = run_outbound_preview(&dir, "StopsPreview", backend, &["--json", "--offline"]);
+        let result = &parsed(&preview)["results"][0];
+        let diagnostic = &result["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "VL0805", "{backend}: {}", preview.stdout);
+        let notes = diagnostic["notes"].as_array().expect("notes");
+        assert!(
+            notes.iter().any(|note| note
+                .as_str()
+                .is_some_and(|note| note.contains("FailsCheck") && note.contains("VL0501"))),
+            "{notes:?}"
+        );
+        assert!(notes.iter().any(|note| note == "Downstream preview is unavailable."));
+        let report = &result["outbound_preview"];
+        assert_eq!(report["incomplete"], true);
+        let requests = report["requests"].as_array().expect("prepared requests");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["invocation"], serde_json::json!(["reply"]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_configured_send_size_precedes_malformed_json() {
+    let (dir, _) = outbound_preview_project("preview_configured_send_size");
+    let config = dir.join("velme.toml");
+    let grant = fs::read_to_string(&config)
+        .expect("grant")
+        .replace("[effects.limits]\n", "[effects.limits]\nsend_max_bytes = 1\n");
+    fs::write(&config, grant).expect("configured body limit");
+    let approved = velme_env(&dir, &["allow", "--yes"], &SEND_SECRETS, b"");
+    assert_eq!(approved.code, 0, "{}", approved.stderr);
+    for backend in ["interp", "wasm"] {
+        let preview = run_outbound_preview(&dir, "InvalidLargeBody", backend, &["--json", "--offline"]);
+        let result = &parsed(&preview)["results"][0];
+        let diagnostic = &result["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "VL0803", "{backend}: {}", preview.stdout);
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .expect("message")
+                .contains("the body exceeds send_max_bytes"),
+            "{backend}: {diagnostic}"
+        );
+        assert_eq!(result["outbound_preview"]["requests"], serde_json::json!([]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_contract_read_only_run_has_no_outbound_preview() {
+    let (dir, _) = outbound_preview_project("preview_read_only");
+    let run = run_outbound_preview(&dir, "Reader", "interp", &["--json", "--jobs", "8"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let result = &parsed(&run)["results"][0];
+    assert_eq!(result["result"], "approved read");
+    assert!(result.get("outbound_preview").is_none(), "{result}");
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_contract_screens_decoded_json_keys_and_strings() {
+    let (dir, _) = outbound_preview_project("preview_decoded_body");
+    let config = dir.join("velme.toml");
+    let grant = fs::read_to_string(&config).expect("grant");
+    fs::write(&config, grant.replace("as = \"bearer\"", "as = \"header:X-Updates\"")).expect("header binding");
+    let allowed = velme_env(&dir, &["allow", "--yes"], &SEND_SECRETS, b"");
+    assert_eq!(allowed.code, 0, "{}", allowed.stderr);
+    let mut secrets = SEND_SECRETS;
+    secrets[1].1 = r#"Fixture"Quoted"#;
+    for body in [r#"{"Fixture\"Quoted":1}"#, r#"{"nested":["Fixture\u0022Quoted"]}"#] {
+        fs::write(dir.join("body.json"), serde_json::json!({"body": body}).to_string()).expect("input");
+        for backend in ["interp", "wasm"] {
+            for format in [None, Some("--json")] {
+                let mut args = vec![
+                    "run",
+                    "preview.velme",
+                    "--goal",
+                    "BodySend",
+                    "--dry-run",
+                    "--offline",
+                    "--backend",
+                    backend,
+                    "--input",
+                    "body.json",
+                ];
+                args.extend(format);
+                let run = velme_env(&dir, &args, &secrets, b"");
+                assert_eq!(run.code, 3, "escaped credential in {backend} preview");
+                let output = format!("{}{}", run.stdout, run.stderr);
+                assert!(
+                    output.contains("VL0803") && output.contains("Remove the sensitive value"),
+                    "{output}"
+                );
+                assert!(!output.contains("Fixture"), "{output}");
+                if format.is_some() {
+                    assert_eq!(
+                        parsed(&run)["results"][0]["outbound_preview"]["requests"],
+                        serde_json::json!([])
+                    );
+                }
+            }
+        }
+    }
+    for body in [" null ", "null", r#"{ "greeting": "café\u0022" }"#] {
+        fs::write(dir.join("body.json"), serde_json::json!({"body": body}).to_string()).expect("input");
+        let run = velme_env(
+            &dir,
+            &[
+                "run",
+                "preview.velme",
+                "--goal",
+                "BodySend",
+                "--dry-run",
+                "--offline",
+                "--input",
+                "body.json",
+                "--json",
+            ],
+            &secrets,
+            b"",
+        );
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let request = &parsed(&run)["results"][0]["outbound_preview"]["requests"][0];
+        assert_eq!(request["body"], body);
+        assert_eq!(request["body_bytes"], body.len());
+        assert_eq!(request["media_type"], "application/json");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_contract_screens_the_joined_public_route() {
+    let (dir, _) = outbound_preview_project("preview_joined_route");
+    let config = dir.join("velme.toml");
+    let grant = fs::read_to_string(&config).expect("grant");
+    fs::write(&config, grant.replace("as = \"bearer\"", "as = \"header:X-Updates\"")).expect("header binding");
+    let allowed = velme_env(&dir, &["allow", "--yes"], &SEND_SECRETS, b"");
+    assert_eq!(allowed.code, 0, "{}", allowed.stderr);
+    let mut secrets = SEND_SECRETS;
+    fs::write(dir.join("body.json"), r#"{"body":"null"}"#).expect("input");
+    for (goal, sensitive, input) in [
+        (
+            "BodySend",
+            "https://api.example.net/events",
+            &["--input", "body.json"][..],
+        ),
+        ("Remove", "https://api.example.net/v1/items/3", &[]),
+    ] {
+        secrets[1].1 = sensitive;
+        let mut args = vec![
+            "run",
+            "preview.velme",
+            "--goal",
+            goal,
+            "--dry-run",
+            "--offline",
+            "--json",
+        ];
+        args.extend_from_slice(input);
+        let run = velme_env(&dir, &args, &secrets, b"");
+        assert_eq!(run.code, 3, "joined route matches an approved snapshot value");
+        let result = &parsed(&run)["results"][0];
+        assert_eq!(result["diagnostics"][0]["code"], "VL0803");
+        assert_eq!(result["outbound_preview"]["requests"], serde_json::json!([]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_contract_preflight_masks_earlier_values_in_later_binding_metadata() {
+    let (dir, _) = outbound_preview_project("preview_preflight_metadata");
+    let config = dir.join("velme.toml");
+    let grant = fs::read_to_string(&config).expect("grant");
+    let grant = grant.replace("[effects.send]\n", r#"[effects.send]
+a_bound = { origin = "https://api.example.net", path = "/safe", methods = ["POST"], secret = "early", as = "header:X-Early" }
+z_missing = { origin = "https://api.example.net", path = "/fixture-marker", methods = ["POST"], secret = "later", as = "header:X-Late" }
+zzz_missing = { origin = "https://api.example.net", path = "/last", methods = ["POST"], secret = "last", as = "header:X-Last" }
+"#);
+    fs::write(config, grant).expect("grant");
+    let allowed = velme_env(&dir, &["allow", "--yes"], &SEND_SECRETS, b"");
+    assert_eq!(allowed.code, 0, "{}", allowed.stderr);
+    for sensitive in ["fixture-marker", "https://api.example.net/fixture-marker"] {
+        let secrets = [
+            SEND_SECRETS[0],
+            SEND_SECRETS[1],
+            ("VELME_SECRET_EARLY", sensitive),
+            ("VELME_SECRET_LATER", ""),
+            ("VELME_SECRET_LAST", ""),
+        ];
+        for format in [None, Some("--json")] {
+            let mut args = vec!["run", "preview.velme", "--goal", "Remove", "--dry-run", "--offline"];
+            args.extend(format);
+            let run = velme_env(&dir, &args, &secrets, b"");
+            let output = format!("{}{}", run.stdout, run.stderr);
+            assert!(output.contains("VL0804") && output.contains("z_missing"), "{output}");
+            assert!(output.contains("Set `VELME_SECRET_LATER`"), "{output}");
+            assert!(
+                !output.contains("zzz_missing") && !output.contains(sensitive),
+                "{output}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_contract_records_attempted_get_and_read_at_the_io_boundary() {
+    use std::io::{BufRead as _, BufReader};
+    use std::time::{Duration, Instant};
+
+    let (dir, listener) = outbound_preview_project("preview_rejected_io");
+    let config = dir.join("velme.toml");
+    let original = fs::read_to_string(&config).expect("grant");
+    let grant = original.replace(
+        "fetch_retries = 0",
+        "fetch_retries = 0\nfetch_max_bytes = 4\nread_max_bytes = 4",
+    );
+    fs::write(&config, &grant).expect("caps");
+    let allowed = velme_env(&dir, &["allow", "--yes"], &SEND_SECRETS, b"");
+    assert_eq!(allowed.code, 0, "{}", allowed.stderr);
+    let address = listener.local_addr().expect("GET address");
+    listener.set_nonblocking(true).expect("nonblocking listener");
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            assert!(Instant::now() < deadline, "preview GET timed out");
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
+                Err(e) => panic!("accept: {e}"),
+            }
+        };
+        stream.set_nonblocking(false).expect("blocking stream");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        stream
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .expect("write timeout");
+        let mut request = String::new();
+        BufReader::new(&stream).read_line(&mut request).expect("GET");
+        assert_eq!(request, "GET /data HTTP/1.1\r\n");
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n12345678")
+            .expect("response");
+    });
+    let get = run_outbound_preview(&dir, "FetchPreview", "interp", &["--json"]);
+    server.join().expect("local GET");
+    let read = run_outbound_preview(&dir, "ReadPreview", "interp", &["--json", "--offline"]);
+    for (run, binding, op) in [(get, "fetched", "GET"), (read, "read_result", "read_text")] {
+        assert_eq!(run.code, 3, "{}", run.stderr);
+        let result = &parsed(&run)["results"][0];
+        assert_eq!(result["diagnostics"][0]["code"], "VL0608", "{result}");
+        assert_eq!(
+            result["outbound_preview"]["data_access"],
+            serde_json::json!([
+                {"invocation": [binding], "ordinal": 0, "operation": op}
+            ]),
+            "{op} reached I/O"
+        );
+    }
+
+    let narrowed = grant
+        .replace("read = [\"data\"]", "read = [\"elsewhere\"]")
+        .replace(&address.to_string(), "127.0.0.1:1");
+    fs::write(&config, narrowed).expect("narrow grants");
+    let allowed = velme_env(&dir, &["allow", "--yes"], &SEND_SECRETS, b"");
+    assert_eq!(allowed.code, 0, "{}", allowed.stderr);
+    for (goal, extra) in [
+        ("ReadPreview", &["--json", "--offline"][..]),
+        ("FetchPreview", &["--json"]),
+    ] {
+        let denied = run_outbound_preview(&dir, goal, "interp", extra);
+        let result = &parsed(&denied)["results"][0];
+        assert_eq!(result["diagnostics"][0]["code"], "VL0803", "{result}");
+        assert_eq!(result["outbound_preview"]["data_access"], serde_json::json!([]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_contract_reports_are_byte_identical_across_job_counts() {
+    let (dir, _) = outbound_preview_project("preview_job_counts");
+    for goal in ["ReadPreview", "Cap"] {
+        for format in [None, Some("--json")] {
+            let mut reference = None;
+            for backend in ["interp", "wasm"] {
+                for jobs in ["1", "8"] {
+                    let mut args = vec!["--jobs", jobs, "--offline"];
+                    args.extend(format);
+                    let run = run_outbound_preview(&dir, goal, backend, &args);
+                    assert_eq!(run.code, if goal == "Cap" { 3 } else { 0 }, "{}", run.stderr);
+                    let output = (run.stdout, run.stderr);
+                    if let Some(reference) = &reference {
+                        assert_eq!(&output, reference, "{goal}, {backend}, --jobs {jobs}, {format:?}");
+                    } else {
+                        reference = Some(output);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ac_run_62_preview_send_cap_wins_over_an_overlong_operand() {
+    let (dir, _) = outbound_preview_project("send_preview_cap");
+    for backend in ["interp", "wasm"] {
+        let cap = run_outbound_preview(&dir, "Cap", backend, &["--json", "--offline"]);
+        assert_eq!(cap.code, 3, "{}\n{}", cap.stderr, cap.stdout);
+        let cap = parsed(&cap);
+        let capped = &cap["results"][0];
+        assert_eq!(capped["diagnostics"][0]["code"], "VL0611");
+        assert_eq!(capped["outbound_preview"]["local_files_staged"], true);
+        assert_eq!(capped["outbound_preview"]["incomplete"], true);
+        let prepared = capped["outbound_preview"]["requests"]
+            .as_array()
+            .expect("requests before cap");
+        assert_eq!(
+            prepared
+                .iter()
+                .map(|item| item["invocation"][0].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["removed", "first", "second"]
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("out/result.txt")).expect("untouched output"),
+            "original"
+        );
+    }
+}
+
+#[cfg(unix)]
 fn expect_diagnostic(run: Run, code: &str, text: &str) {
     assert_ne!(run.code, 0, "unexpected success: {}", run.stdout);
     assert!(run.stderr.contains(code) && run.stderr.contains(text), "{}", run.stderr);

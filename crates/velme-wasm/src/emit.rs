@@ -12,8 +12,8 @@ use wasm_encoder::{Instruction as I, ValType};
 
 use crate::EmitError;
 use crate::abi::{
-    AREA_ITEM_BYTES, BASE_TOP, FRAME_AREA, FRAME_MARSHAL, FRAME_VISITING, Import, LIST_ITEMS, LIST_PREFIX, RESULT,
-    Reason, sort_order,
+    self, AREA_ITEM_BYTES, BASE_TOP, FRAME_AREA, FRAME_MARSHAL, FRAME_VISITING, Import, LIST_ITEMS, LIST_PREFIX,
+    RESULT, Reason, sort_order,
 };
 use crate::code::{Assembly, Func, G_DEPTH, G_FUEL, G_INPUTS, V, mem};
 use crate::data::{Const, Data};
@@ -58,13 +58,6 @@ fn size(n: u64) -> I<'static> {
 pub(crate) fn module(goal: &Goal, body: &Node) -> Result<(Vec<u8>, u32, Signature, Literals), EmitError> {
     if !goal.calls.is_empty() {
         return Err(EmitError::NotLeaf);
-    }
-    if goal
-        .effects
-        .iter()
-        .any(|capability| capability == velme_builtins::send::CAPABILITY)
-    {
-        return Err(EmitError::Declined("send effects"));
     }
     let types = Types::new(goal)?;
     let mut inputs = Vec::with_capacity(goal.inputs.len());
@@ -596,14 +589,18 @@ impl<'ir> Emitter<'ir> {
             .into_iter()
             .find(|i| i.operation().is_some_and(|o| o.name == op))
             .ok_or_else(internal)?;
+        // Finish evaluating every argument before writing any slots. Nested calls use the same frame.
+        let mut evaluated = Vec::with_capacity(args.len());
         for arg in args {
             self.expr(arg)?;
-            let vals = self.pop(&Ty::Text);
+            evaluated.push(self.pop(&Ty::Text));
+        }
+        for (index, vals) in evaluated.into_iter().enumerate() {
             let slot = self.f.local(V::I32);
             self.f.ops([
                 I::I32Const(0),
                 I::I32Load(mem(BASE_TOP, 2)),
-                int(FRAME_MARSHAL),
+                int(FRAME_MARSHAL + index as u32 * abi::TEXT_SLOT_BYTES),
                 I::I32Add,
                 I::LocalSet(slot),
             ]);
@@ -614,7 +611,7 @@ impl<'ir> Emitter<'ir> {
         }
         self.import(import);
         let ty = self.typing.of(node)?.clone();
-        if matches!(ty, Ty::Number | Ty::Date) {
+        if matches!(ty, Ty::Number | Ty::Date | Ty::Boolean) {
             return Ok(());
         }
         let size = self.f.local(V::I32);

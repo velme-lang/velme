@@ -192,6 +192,18 @@ pub enum Import {
     MapWork,
     /// Pre-size text scan work: `(bytes: i32) -> ()` (D-234).
     ScanWork,
+    /// Prepare a JSON POST, returning true.
+    EffectPostJson,
+    /// Prepare a text POST, returning true.
+    EffectNotify,
+    /// Prepare a JSON PUT, returning true.
+    EffectPutJson,
+    /// Prepare a JSON PATCH, returning true.
+    EffectPatchJson,
+    /// Prepare a bodyless DELETE, returning true.
+    EffectDelete,
+    /// Stage an HttpResponse and return its ABI size.
+    EffectRequest,
 }
 
 const N: [V; 2] = [V::I64; 2];
@@ -200,7 +212,7 @@ const NNN: [V; 6] = [V::I64; 6];
 
 impl Import {
     /// Every import in emitter index order. Unused effect imports are removed when the module is encoded.
-    pub const ALL: [Import; 25] = [
+    pub const ALL: [Import; 31] = [
         Import::NumAdd,
         Import::NumSub,
         Import::NumMul,
@@ -226,6 +238,12 @@ impl Import {
         Import::EffectTake,
         Import::MapWork,
         Import::ScanWork,
+        Import::EffectPostJson,
+        Import::EffectNotify,
+        Import::EffectPutJson,
+        Import::EffectPatchJson,
+        Import::EffectDelete,
+        Import::EffectRequest,
     ];
 
     /// The import's name under [`IMPORT_MODULE`].
@@ -256,19 +274,28 @@ impl Import {
             Import::EffectTake => "effect_take",
             Import::MapWork => "map_work",
             Import::ScanWork => "scan_work",
+            Import::EffectPostJson => concat!("effect_", "post_json"),
+            Import::EffectNotify => concat!("effect_", "notify"),
+            Import::EffectPutJson => concat!("effect_", "put_json"),
+            Import::EffectPatchJson => concat!("effect_", "patch_json"),
+            Import::EffectDelete => concat!("effect_", "delete"),
+            Import::EffectRequest => concat!("effect_", "request"),
         }
     }
 
     /// The effect operation catalog entry, if this import performs an operation (R-SBX-09).
     pub(crate) fn operation(self) -> Option<&'static velme_builtins::EffectOperation> {
         let name = self.name().strip_prefix("effect_")?;
-        velme_builtins::EFFECT_OPERATIONS.iter().find(|op| op.name == name)
+        velme_builtins::EFFECT_OPERATIONS
+            .iter()
+            .chain(velme_builtins::send::OPERATIONS)
+            .find(|op| op.name == name)
     }
 
     /// Whether the validated goal authorizes this import (D-204).
-    pub(crate) fn allowed(self, effects: &[String]) -> bool {
+    pub(crate) fn allowed(self, effects: &[String], has_request: bool) -> bool {
         if self == Import::EffectTake {
-            effects.iter().any(|e| e == "read" || e == "fetch")
+            has_request || effects.iter().any(|e| e == "read" || e == "fetch")
         } else {
             self.operation()
                 .is_none_or(|op| effects.iter().any(|e| e == op.capability))
@@ -290,7 +317,11 @@ impl Import {
             Import::EffectReadText | Import::EffectListFiles | Import::EffectFetchText | Import::EffectFetch => {
                 (&[V::I32], &[V::I32])
             }
-            Import::EffectTake => (&[V::I32, V::I32], &[V::I32]),
+            Import::EffectTake | Import::EffectDelete => (&[V::I32; 2], &[V::I32]),
+            Import::EffectPostJson | Import::EffectNotify | Import::EffectPutJson | Import::EffectPatchJson => {
+                (&[V::I32; 3], &[V::I32])
+            }
+            Import::EffectRequest => (&[V::I32; 4], &[V::I32]),
             Import::MapWork => (&[V::I32, V::I64], &[]),
             Import::ScanWork => (&[V::I32], &[]),
         }
@@ -340,6 +371,9 @@ pub const FRAME_LINK: u32 = 8;
 
 /// Offset in a frame, and in the base frame, of the bytes an import writes into (`to_text`).
 pub const FRAME_MARSHAL: u32 = 16;
+
+/// A Text slot has a pointer and length, each one i32.
+pub(crate) const TEXT_SLOT_BYTES: u32 = 8;
 
 /// Size of a frame's marshalling bytes: the longest `Number` as text is 31 bytes.
 pub const MARSHAL_BYTES: u32 = 48;

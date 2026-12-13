@@ -63,6 +63,7 @@
         "trace": { "$ref": "#/$defs/trace" },
         "mutation": { "$ref": "#/$defs/mutation", "description": "Completed `velme test --mutants` only (R-CLI-36)." },
         "branch_coverage": { "$ref": "#/$defs/branchCoverage", "description": "Completed `velme test --mutants` only (R-CLI-36)." },
+        "outbound_preview": { "$ref": "#/$defs/outboundPreview", "description": "Evaluated `velme run --dry-run` only (R-CLI-37)." },
         "calls": {
           "type": "array",
           "description": "The goals it called, in source order (R-CLI-27).",
@@ -86,6 +87,83 @@
           },
           "description": "`velme run` and `velme trace` of a goal declaring `write`: each file the run saved, its path in the grant's form, in canonical staging order; absent when it saved none, and on a failed result present only when a rename failed part-way (0.3, R-CLI-27, runtime/30 R-RUN-34, D-201)."
         }
+      }
+    },
+    "invocationPath": {
+      "type": "array",
+      "items": { "anyOf": [{ "type": "string" }, { "type": "integer", "minimum": 0 }] }
+    },
+    "outboundPreview": {
+      "type": "object",
+      "required": ["requests", "data_access", "incomplete", "local_files_staged"],
+      "properties": {
+        "requests": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/previewRequest" } },
+        "data_access": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["invocation", "ordinal", "operation"],
+            "properties": {
+              "invocation": { "$ref": "#/$defs/invocationPath" },
+              "ordinal": { "type": "integer", "minimum": 0 },
+              "operation": { "enum": ["GET", "read_text", "list_files"] }
+            }
+          }
+        },
+        "incomplete": { "type": "boolean", "description": "Evaluation ended before the selected goal completed successfully." },
+        "local_files_staged": { "type": "boolean", "description": "The preview staged prospective local writes in memory." }
+      }
+    },
+    "previewRequest": {
+      "type": "object",
+      "required": ["encounter_index", "invocation", "ordinal", "mode", "label", "method", "origin", "template", "substitutions", "public_path", "private_route_verified", "media_type", "body_bytes", "body"],
+      "allOf": [
+        {
+          "if": { "properties": { "method": { "const": "DELETE" } } },
+          "then": { "properties": { "body": { "const": null }, "media_type": { "const": null }, "body_bytes": { "const": 0 } } }
+        },
+        {
+          "if": { "properties": { "method": { "enum": ["POST", "PUT", "PATCH"] } } },
+          "then": { "properties": { "body": { "type": "string" }, "media_type": { "type": "string" } } }
+        },
+        {
+          "if": { "properties": { "media_type": { "const": "text/plain; charset=utf-8" } } },
+          "then": { "properties": { "method": { "const": "POST" }, "mode": { "const": "staged" } } }
+        },
+        {
+          "if": { "properties": { "private_route_verified": { "const": true } } },
+          "then": { "properties": { "public_path": { "const": null } } }
+        },
+        {
+          "if": { "properties": { "private_route_verified": { "const": false } } },
+          "then": { "properties": { "public_path": { "type": "string", "pattern": "^/" } } }
+        }
+      ],
+      "properties": {
+        "encounter_index": { "type": "integer", "minimum": 0, "maximum": 499, "description": "Zero-based run-wide index assigned when the request is prepared." },
+        "invocation": { "$ref": "#/$defs/invocationPath" },
+        "ordinal": { "type": "integer", "minimum": 0 },
+        "mode": { "enum": ["staged", "immediate"] },
+        "label": { "type": "string" },
+        "method": { "enum": ["POST", "PUT", "PATCH", "DELETE"] },
+        "origin": { "type": "string" },
+        "template": { "type": "string" },
+        "substitutions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["kind", "value"],
+            "properties": {
+              "kind": { "enum": ["uint", "text"] },
+              "value": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "type": "string" }] }
+            }
+          }
+        },
+        "public_path": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "private_route_verified": { "type": "boolean" },
+        "media_type": { "enum": ["application/json", "text/plain; charset=utf-8", null] },
+        "body_bytes": { "type": "integer", "minimum": 0, "maximum": 65536, "description": "The byte count of the original UTF-8 body." },
+        "body": { "oneOf": [{ "type": "string" }, { "type": "null" }], "description": "The original text, including the string \"null\" for a JSON literal null, or null when there is no body." }
       }
     },
     "reportPath": {

@@ -1358,10 +1358,7 @@ goal Alert(flag: Boolean) -> Boolean:
     let lock = velme_runtime::Lock::read(&dir).expect("read lock").expect("lock");
     let registry =
         velme_runtime::Registry::load(&program, id, FILE, &lock, &velme_runtime::Store::new(&dir)).expect("registry");
-    assert!(matches!(
-        velme_wasm::emit(&registry.get(id).expect("Alert").ir),
-        Err(velme_wasm::EmitError::Declined("send effects"))
-    ));
+    velme_wasm::emit(&registry.get(id).expect("Alert").ir).expect("send goal emits WASM");
     let tested = velme_runtime::test_goal(&program, id, base, &registry, &Options::default()).expect("test");
     assert_eq!(tested.examples, 1);
     assert!(tested.omitted_inputs > 0);

@@ -165,6 +165,8 @@ pub enum Error {
     },
     /// A valid outbound call in a generated verification case has no fixture.
     SendOmission,
+    /// `VL0805`: preview prepared an immediate request and cannot supply its response.
+    PreviewImmediate,
     /// `VL0609`: the fetch wall-time limit ran out.
     EffectLimitExceeded {
         /// The configured cap, in milliseconds.
@@ -285,6 +287,7 @@ impl Failure {
     /// The diagnostic code.
     pub fn code(&self) -> Code {
         match &self.error {
+            Error::PreviewImmediate => Code::SendNotConfirmed,
             Error::Internal(_) | Error::UnboundLocal | Error::EffectUnavailable { .. } => Code::InternalError,
             Error::EffectFailed(_) => Code::EffectFailed,
             Error::EffectNotGiven { .. } | Error::SendOmission => Code::EffectNotGiven,
@@ -309,6 +312,12 @@ impl Failure {
                     "effect operation `{operation}` is not available until a later slice"
                 ));
             }
+            Error::PreviewImmediate => Diagnostic::new(
+                Code::SendNotConfirmed,
+                span,
+                "Preview cannot perform this immediate request.",
+            )
+            .with_note("Downstream preview is unavailable."),
             Error::SendOmission => {
                 Diagnostic::new(Code::EffectNotGiven, span, "This generated input needs a send fixture.")
                     .with_send_omission()

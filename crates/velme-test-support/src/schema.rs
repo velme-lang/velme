@@ -162,6 +162,17 @@ fn check(root: &Value, schema: &Value, instance: &Value, path: &str, out: &mut V
                     }
                 }
             }
+            "maxItems" => {
+                let max = rule.as_u64().expect("maxItems is a nonnegative integer");
+                if let Some(items) = instance.as_array()
+                    && items.len() as u64 > max
+                {
+                    out.push(format!(
+                        "{path}: should have at most {max} items but has {}",
+                        items.len()
+                    ));
+                }
+            }
             "items" => {
                 for (i, item) in instance.as_array().into_iter().flatten().enumerate() {
                     check(root, rule, item, &format!("{path}[{i}]"), out);
@@ -209,6 +220,9 @@ fn check(root: &Value, schema: &Value, instance: &Value, path: &str, out: &mut V
 
 /// Checks the report pointer pattern and the fixed-width patterns used by the schemas.
 fn matches(pattern: &str, text: &str) -> bool {
+    if pattern == "^/" {
+        return text.starts_with('/');
+    }
     if pattern == "^/body(/([^~/]|~[01])*)*$" {
         return text == "/body"
             || text.strip_prefix("/body/").is_some_and(|tail| {
@@ -289,6 +303,65 @@ mod tests {
         assert_eq!(
             violations(bindings, &Value::Object(map)),
             ["$: should contain at most 64 properties"]
+        );
+    }
+
+    #[test]
+    fn outbound_preview_schema_checks_related_fields_and_caps_requests() {
+        let schema: Value = serde_json::from_str(&crate::read(&crate::repo(CLI_SCHEMA))).expect("CLI schema");
+        let preview = &schema["$defs"]["outboundPreview"];
+        let request = json!({
+            "encounter_index":0, "invocation":[], "ordinal":0, "mode":"staged", "label":"events",
+            "method":"DELETE", "origin":"https://api.example", "template":"/events", "substitutions":{},
+            "public_path":"/events", "private_route_verified":false, "media_type":null,
+            "body_bytes":0, "body":null
+        });
+        let mut report = json!({
+            "requests":[request], "data_access":[], "incomplete":false, "local_files_staged":false
+        });
+        let check_report = |report: &Value| {
+            let mut errors = Vec::new();
+            check(&schema, preview, report, "$", &mut errors);
+            errors
+        };
+        assert!(check_report(&report).is_empty());
+        for (field, invalid, reported_field) in [
+            ("body", json!("null"), "body"),
+            ("media_type", json!("application/json"), "media_type"),
+            ("body_bytes", json!(1), "body_bytes"),
+            ("private_route_verified", json!(true), "public_path"),
+            ("public_path", Value::Null, "public_path"),
+            ("public_path", json!("events"), "public_path"),
+            ("encounter_index", json!(500), "encounter_index"),
+        ] {
+            let mut invalid_report = report.clone();
+            invalid_report["requests"][0][field] = invalid;
+            let errors = check_report(&invalid_report);
+            assert!(errors.iter().any(|e| e.contains(reported_field)), "{field}: {errors:?}");
+        }
+        let mut missing_index = report.clone();
+        missing_index["requests"][0]
+            .as_object_mut()
+            .expect("request")
+            .remove("encounter_index");
+        assert!(
+            check_report(&missing_index)
+                .iter()
+                .any(|e| e.contains("encounter_index"))
+        );
+
+        report["requests"][0]["method"] = json!("PATCH");
+        assert!(!check_report(&report).is_empty());
+        report["requests"][0]["body"] = json!("null");
+        report["requests"][0]["body_bytes"] = json!(4);
+        report["requests"][0]["media_type"] = json!("text/plain; charset=utf-8");
+        assert!(!check_report(&report).is_empty());
+        report["requests"][0]["media_type"] = json!("application/json");
+        assert!(check_report(&report).is_empty());
+        report["requests"] = Value::Array(vec![report["requests"][0].clone(); 501]);
+        assert_eq!(
+            check_report(&report),
+            ["$.requests: should have at most 500 items but has 501"]
         );
     }
 

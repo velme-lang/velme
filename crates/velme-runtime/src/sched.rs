@@ -5,7 +5,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,8 @@ pub struct Options {
     /// The run counters of `[effects.limits]`, metered here whatever handler performs the operations (`runtime/30`
     /// R-RUN-31).
     pub effect_limits: EffectLimits,
+    /// Configured outbound operation cap for an evaluation-only preview.
+    pub preview_send_limit: Option<u64>,
     /// Where `write` may save: with a grant, a goal declaring `write` stages the `OutputFile`s of its output and a
     /// successful run commits them (R-RUN-33, R-RUN-34); without one (`build`, `test`) nothing is staged or saved.
     pub writes: Option<Arc<Grants>>,
@@ -97,6 +99,7 @@ impl Default for Options {
             #[cfg(feature = "fetch")]
             fetch_credentials: None,
             effect_limits: EffectLimits::default(),
+            preview_send_limit: None,
             writes: None,
             commit_writes: true,
             run_seed: None,
@@ -349,11 +352,13 @@ type At = (usize, Option<usize>);
 
 /// What fails goal `name` when calls of a wave failed (D-9, R-RUN-09): the first failure in source order, among a `for`
 /// binding's calls the lowest index first, and `own`, the goal's own failure assembling binding `i`'s list, at that
-/// binding's position (R-RUN-30, D-194); the others are its notes. `None` if nothing failed.
+/// binding's position (R-RUN-30, D-194); the others are its notes. The immediate preview refusal takes precedence
+/// when it stopped evaluation (R-RUN-43). `None` if nothing failed.
 fn first_failure(
     name: &str,
     failures: Vec<(At, Failed)>,
     own: Option<(usize, Diagnostic)>,
+    preview_ended: bool,
     #[cfg(feature = "fetch")] credentials: Option<&crate::FetchCredentials>,
 ) -> Option<Failed> {
     let mut causes: Vec<(At, Result<Failed, Diagnostic>)> = failures
@@ -361,7 +366,13 @@ fn first_failure(
         .map(|(at, failed)| (at, Ok(failed)))
         .chain(own.map(|(i, diagnostic)| ((i, None), Err(diagnostic))))
         .collect();
-    causes.sort_by_key(|(at, cause)| (cause.as_ref().is_ok_and(Failed::is_send_omission), *at));
+    causes.sort_by_key(|(at, cause)| {
+        let immediate = preview_ended
+            && cause
+                .as_ref()
+                .is_ok_and(|failed| failed.code() == Some(Code::SendNotConfirmed));
+        (!immediate, cause.as_ref().is_ok_and(Failed::is_send_omission), *at)
+    });
     let mut causes = causes.into_iter().map(|(_, cause)| cause);
     let mut failed = match causes.next()? {
         Ok(first) => {
@@ -530,6 +541,8 @@ pub struct GoalRun {
     /// The `OutputFile`s this invocation staged, path (in the grant's form) and text, in its output's type order
     /// (`runtime/30` R-RUN-33); empty unless its goal declares `write` and the run has a `write` grant.
     pub staged: Vec<(String, Arc<str>)>,
+    /// Whether the run staged any files, including before clearing child results on a run-wide stop.
+    pub had_staged_files: bool,
     /// The top-level run only: the files its commit saved, in staging order (R-RUN-34, `tooling/40` R-CLI-27).
     pub saved: Vec<String>,
     /// The top-level run only: the run seed, when a goal of the run declares `random` (R-RUN-05, `tooling/40` §2.1).
@@ -574,6 +587,7 @@ impl GoalRun {
             timing: Timing::default(),
             stopped_by: None,
             staged: Vec::new(),
+            had_staged_files: false,
             saved: Vec::new(),
             run_seed: None,
             now_ms: None,
@@ -625,6 +639,8 @@ struct Shared {
     verification: Option<VerificationCase>,
     example_bindings: Option<(GoalId, Arc<ExampleBindings>)>,
     backend: Backend,
+    preview_send: bool,
+    preview_ended: AtomicBool,
     effects: Arc<dyn velme_builtins::effect::EffectHandler>,
     writes: Option<Arc<Grants>>,
     #[cfg(feature = "fetch")]
@@ -648,8 +664,8 @@ struct RunMeter {
     /// Ordinary verification retains its root's output only after the checks run outside the scheduler.
     defer_root_output: bool,
     pending_root_output: Option<u64>,
-    /// The effect counters (R-RUN-31). Outbound reservations are enabled only in verification.
-    sends: Option<u64>,
+    /// The effect counters (R-RUN-31). Outbound reservations are enabled in verification and preview.
+    sends: Option<(u64, u64)>,
     reads: u64,
     fetches: u64,
     files: u64,
@@ -742,12 +758,8 @@ impl RunMeter {
             "read_text" | "list_files" => (&mut self.reads, self.effect_limits.read_max_ops, "read_max_ops"),
             "fetch" | "fetch_text" => (&mut self.fetches, self.effect_limits.fetch_max_ops, "fetch_max_ops"),
             _ => match &mut self.sends {
-                Some(count)
-                    if velme_builtins::send::OPERATIONS
-                        .iter()
-                        .any(|entry| entry.name == operation) =>
-                {
-                    (count, velme_builtins::send::MAX_OPS, "send_max_ops")
+                Some((count, limit)) if velme_builtins::send::is_operation(operation) => {
+                    (count, *limit, "send_max_ops")
                 }
                 _ => return true,
             },
@@ -855,7 +867,7 @@ impl VerificationMeter {
             self.meter.retain_output(bytes);
         }
         if let Some(key) = &self.meter.stopped_by {
-            return Err(run_limit_diagnostic(self.span, key));
+            return Err(run_limit_diagnostic(self.span, key, None));
         }
         if !charged {
             return Err(Failure::from(Error::Interrupted).diagnostic(&self.goal, self.span));
@@ -1073,7 +1085,13 @@ fn run_goal_with(
     };
     let meter = RunMeter {
         effect_limits: options.effect_limits,
-        sends: (program.version().features().send && (hold_meter || example_bindings.is_some())).then_some(0),
+        sends: options
+            .preview_send_limit
+            .or_else(|| {
+                (program.version().features().send && (hold_meter || example_bindings.is_some()))
+                    .then_some(velme_builtins::send::MAX_OPS)
+            })
+            .map(|limit| (0, limit)),
         defer_root_output,
         watchdog: Some(Arc::clone(&watchdog)),
         ..RunMeter::default()
@@ -1098,6 +1116,8 @@ fn run_goal_with(
         verification,
         example_bindings,
         backend: options.backend.clone(),
+        preview_send: options.preview_send_limit.is_some(),
+        preview_ended: AtomicBool::new(false),
         effects: Arc::clone(&options.effects),
         #[cfg(feature = "fetch")]
         fetch_credentials: options.fetch_credentials.clone(),
@@ -1120,6 +1140,7 @@ fn run_goal_with(
         Vec::new(),
     ));
     let mut meter = shared.meter.lock().unwrap_or_else(|e| e.into_inner());
+    run.had_staged_files = !meter.staged_paths.is_empty();
     let span = program
         .goals
         .get(goal.0)
@@ -1134,7 +1155,10 @@ fn run_goal_with(
         run.calls.clear();
         run.checks.clear();
         run.bindings.clear();
-        run.outcome = Err(Failed::new(&run.goal, vec![run_limit_diagnostic(span, &key)]));
+        run.outcome = Err(Failed::new(
+            &run.goal,
+            vec![run_limit_diagnostic(span, &key, options.preview_send_limit)],
+        ));
         run.stopped_by = Some(StoppedBy(key));
     } else if meter.finish_timed_out {
         if !run
@@ -1218,13 +1242,16 @@ fn run_goal_with(
     (run, shared.peak.load(Ordering::SeqCst), meter)
 }
 
-fn run_limit_diagnostic(span: Span, key: &str) -> Diagnostic {
+fn run_limit_diagnostic(span: Span, key: &str, preview_send_limit: Option<u64>) -> Diagnostic {
     let diagnostic = Diagnostic::new(
         Code::RunLimitExceeded,
         span,
         "This run went past a whole-run limit and was stopped.",
     );
     if key == "send_max_ops" {
+        if let Some(limit) = preview_send_limit {
+            return diagnostic.with_help(format!("The approved send_max_ops limit is {limit}."));
+        }
         return diagnostic.with_help(format!(
             "Verification allows up to {} outbound operations per case.",
             velme_builtins::send::MAX_OPS
@@ -1423,19 +1450,49 @@ impl velme_builtins::effect::EffectHandler for Metered {
         args: &[Value],
         _stopped: &velme_builtins::effect::StopCheck<'_>,
     ) -> velme_builtins::effect::EffectOutcome {
+        match self.reserve(operation) {
+            Ok(()) => self.perform_reserved(path, ordinal, operation, args),
+            Err(error) => crate::events::failed(error),
+        }
+    }
+
+    fn perform_send(
+        &self,
+        call: velme_builtins::send::Call<'_>,
+        _stopped: &velme_builtins::effect::StopCheck<'_>,
+        charge: &mut dyn FnMut(u64) -> Result<(), Failure>,
+    ) -> Result<Value, Failure> {
+        self.reserve(call.operation)?;
+        let args = call.validate(self.shared.effects.send_body_limit(), charge)?;
+        self.perform_reserved(call.path, call.ordinal, call.operation, &args)
+            .result
+    }
+}
+
+impl Metered {
+    fn reserve(&self, operation: &str) -> Result<(), Error> {
         let shared = &self.shared;
         // A run out of time performs, and counts, no further operation (R-RUN-24, R-RUN-31).
         if shared.timed_out() {
-            return crate::events::failed(Error::Interrupted);
+            return Err(Error::Interrupted);
         }
-        if !shared.meter.lock().unwrap_or_else(|e| e.into_inner()).effect(operation) {
-            let error = if shared.timed_out() {
-                Error::Interrupted
-            } else {
-                Error::RunStopped
-            };
-            return crate::events::failed(error);
+        if shared.meter.lock().unwrap_or_else(|e| e.into_inner()).effect(operation) {
+            Ok(())
+        } else if shared.timed_out() {
+            Err(Error::Interrupted)
+        } else {
+            Err(Error::RunStopped)
         }
+    }
+
+    fn perform_reserved(
+        &self,
+        path: &[velme_builtins::effect::InvocationStep],
+        ordinal: u64,
+        operation: &str,
+        args: &[Value],
+    ) -> velme_builtins::effect::EffectOutcome {
+        let shared = &self.shared;
         // Only a fetch stops the watchdog's clock while it waits, bounded by `fetch_max_wait` (R-RUN-24, R-RUN-32).
         let _waiting = (shared.verification.is_none() && matches!(operation, "fetch" | "fetch_text"))
             .then(|| shared.watchdog.waiting());
@@ -1448,6 +1505,11 @@ impl velme_builtins::effect::EffectHandler for Metered {
                 .is_some()
                 || shared.timed_out()
         });
+        if shared.preview_send
+            && matches!(&answer.result, Err(failure) if matches!(failure.error, Error::PreviewImmediate))
+        {
+            shared.preview_ended.store(true, Ordering::Relaxed);
+        }
         if shared.verification.is_some() && (answer.proxied || answer.retries != 0) {
             return crate::events::internal();
         }
@@ -1867,6 +1929,8 @@ async fn invoke(
                 }
             }
             let mut children = JoinSet::new();
+            let mut done = Vec::new();
+            let mut preview_ended = false;
             for (i, index, args) in opened.starts {
                 let Some(binding) = target.bindings.get(i) else {
                     return run;
@@ -1880,16 +1944,31 @@ async fn invoke(
                 if let Some(index) = index {
                     child_path.push(velme_builtins::effect::InvocationStep::Index(index));
                 }
-                children.spawn(async move {
-                    (
-                        i,
-                        index,
-                        invocation(shared, callee, args, false, subtrees, child_path).await,
-                    )
-                });
+                if shared.preview_send {
+                    let child = invocation(Arc::clone(&shared), callee, args, false, subtrees, child_path).await;
+                    preview_ended = shared.preview_ended.load(Ordering::Relaxed);
+                    done.push((i, index, child));
+                    if preview_ended
+                        || shared
+                            .meter
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .stopped_by
+                            .is_some()
+                    {
+                        break;
+                    }
+                } else {
+                    children.spawn(async move {
+                        (
+                            i,
+                            index,
+                            invocation(shared, callee, args, false, subtrees, child_path).await,
+                        )
+                    });
+                }
             }
             // Every call of the wave runs to completion, whatever the others do (D-9); they finish in any order.
-            let mut done = Vec::new();
             let mut lost = false;
             while let Some(joined) = children.join_next().await {
                 match joined {
@@ -1949,6 +2028,18 @@ async fn invoke(
             if lost {
                 return run;
             }
+            if preview_ended {
+                let failed = first_failure(
+                    name,
+                    failures,
+                    None,
+                    true,
+                    #[cfg(feature = "fetch")]
+                    shared.fetch_credentials.as_ref(),
+                )
+                .unwrap_or_else(|| Failed::internal(name));
+                return fail(&shared, run, started, failed);
+            }
             // Each `for` binding of this (sub-)wave whose calls all succeeded becomes the list of their outputs, in
             // list order, assembled on the parent's budget (R-RUN-30); a failed one stays unmade.
             for &(i, _) in &loops {
@@ -1981,6 +2072,7 @@ async fn invoke(
                             name,
                             failures,
                             Some(own),
+                            false,
                             #[cfg(feature = "fetch")]
                             shared.fetch_credentials.as_ref(),
                         )
@@ -2016,6 +2108,7 @@ async fn invoke(
                 name,
                 failures,
                 None,
+                false,
                 #[cfg(feature = "fetch")]
                 shared.fetch_credentials.as_ref(),
             )
@@ -2418,6 +2511,7 @@ mod run_limit_tests {
             goal,
             vec![((0, Some(0)), child)],
             Some((1, assembly)),
+            false,
             Some(&credentials),
         )
         .expect("the child failure stays primary");
@@ -2456,6 +2550,8 @@ mod run_limit_tests {
                 }),
             )),
             backend: options.backend,
+            preview_send: false,
+            preview_ended: AtomicBool::new(false),
             effects: options.effects,
             #[cfg(feature = "fetch")]
             fetch_credentials: options.fetch_credentials,

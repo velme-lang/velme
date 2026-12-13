@@ -10,6 +10,7 @@
 //! is the path used. A write also compares what it reaches with the project's own `velme.toml`, `velme.lock` and
 //! `.velme/` by file identity, which catches spellings the text check can't see (a link, an 8.3 short name).
 
+use std::cell::Cell;
 use std::io::Read as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -600,7 +601,7 @@ impl Grants {
 
     /// `read_text(path)` (`language/14` §6): `nothing` if the file isn't there, `VL0803` outside the grant, `VL0608`
     /// for a file that isn't regular, is past `read_max_bytes` or isn't UTF-8.
-    pub(crate) fn read_text(&self, path: &str) -> Result<Value, Failure> {
+    pub(crate) fn read_text(&self, path: &str, accessed: &Cell<bool>) -> Result<Value, Failure> {
         let checked = self
             .check(Capability::Read, path)
             .map_err(|refusal| out_of_scope("read", path, Capability::Read, refusal))?;
@@ -618,10 +619,10 @@ impl Grants {
             Err(Reach::Refused(refusal)) => return Err(out_of_scope("read", target, Capability::Read, refusal)),
             Err(Reach::Failed(e)) => return Err(failed("read", target, &io_reason(&e), None)),
         };
-        self.read_file(target, dir, last)
+        self.read_file(target, dir, last, accessed)
     }
 
-    fn read_file(&self, target: &str, dir: Open, last: &str) -> Result<Value, Failure> {
+    fn read_file(&self, target: &str, dir: Open, last: &str, accessed: &Cell<bool>) -> Result<Value, Failure> {
         let refused = |refusal| out_of_scope("read", target, Capability::Read, refusal);
         let failed = |reason: &str| failed("read", target, reason, None);
         let (dir, name) = match kind(&dir.dir, last).map_err(|e| failed(&io_reason(&e)))? {
@@ -657,6 +658,7 @@ impl Grants {
         }
         let max = self.limit("read_max_bytes");
         let mut bytes = Vec::new();
+        accessed.set(true);
         file.into_std()
             .take(max.saturating_add(1))
             .read_to_end(&mut bytes)
@@ -678,7 +680,7 @@ impl Grants {
     /// `read` grant, and a name `read_text` would refuse left out. The names scanned count toward `read_max_bytes`
     /// (`VL0608` past it, whatever the order they come in); more than `max_list_size` listed is `VL0606`, and no name
     /// past the first `max_list_size` + 1 is kept or looked at. A missing or non-directory `dir` is `VL0608`.
-    pub(crate) fn list_files(&self, path: &str) -> Result<Value, Failure> {
+    pub(crate) fn list_files(&self, path: &str, accessed: &Cell<bool>) -> Result<Value, Failure> {
         let checked = self
             .check(Capability::Read, path)
             .map_err(|refusal| out_of_scope("list", path, Capability::Read, refusal))?;
@@ -695,10 +697,10 @@ impl Grants {
             Err(Reach::Refused(refusal)) => return Err(out_of_scope("list", target, Capability::Read, refusal)),
             Err(Reach::Failed(e)) => return Err(failed(&io_reason(&e))),
         };
-        self.list_directory(target, dir)
+        self.list_directory(target, dir, accessed)
     }
 
-    fn list_directory(&self, target: &str, dir: Open) -> Result<Value, Failure> {
+    fn list_directory(&self, target: &str, dir: Open, accessed: &Cell<bool>) -> Result<Value, Failure> {
         let failed = |reason: &str| failed("list", target, reason, None);
         if self.host_files.contains(&dir.path)
             || dir
@@ -712,6 +714,7 @@ impl Grants {
         let max_bytes = self.limit("read_max_bytes");
         let mut scanned: u64 = 0;
         let mut names = Vec::new();
+        accessed.set(true);
         for entry in dir.dir.entries().map_err(|e| failed(&io_reason(&e)))? {
             let entry = entry.map_err(|e| failed(&io_reason(&e)))?;
             let name = entry.file_name();
@@ -1415,6 +1418,7 @@ fn size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
+    use std::cell::Cell;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
@@ -1498,15 +1502,17 @@ mod tests {
         std::fs::write(path.join("entry"), "decoy").expect("decoy");
         std::os::unix::fs::symlink(&store, relocated.join("entry")).expect("store symlink");
 
+        let accessed = Cell::new(false);
         let (code, message) = said(
             grants
-                .read_file("data/entry", reads, "entry")
+                .read_file("data/entry", reads, "entry", &accessed)
                 .expect_err("refused read"),
         );
         assert_eq!(code, "VL0803");
         assert!(message.contains("protected user store"), "{message}");
+        assert!(!accessed.get(), "the link was refused before data access");
         assert_eq!(
-            grants.list_directory("data", listing).expect("listing"),
+            grants.list_directory("data", listing, &accessed).expect("listing"),
             Value::list(vec![])
         );
         assert!(matches!(
@@ -1945,11 +1951,17 @@ mod tests {
         config.limits.insert("read_max_bytes".into(), 15);
         let grants = Grants::new(config.clone(), dir.clone());
         // 12 bytes of names, plus `sub`'s 3: just at the limit.
-        assert!(grants.list_files("data").is_ok());
+        assert!(grants.list_files("data", &Cell::default()).is_ok());
         config.limits.insert("read_max_bytes".into(), 14);
-        let (code, message) = said(Grants::new(config, dir).list_files("data").expect_err("past the limit"));
+        let accessed = Cell::default();
+        let (code, message) = said(
+            Grants::new(config, dir)
+                .list_files("data", &accessed)
+                .expect_err("past the limit"),
+        );
         assert_eq!(code, "VL0608");
         assert!(message.contains("`read_max_bytes` (14 B)"), "{message}");
+        assert!(accessed.get(), "the rejected listing reached I/O");
     }
 
     /// F9: more than `max_list_size` files listed is `VL0606`.
@@ -1962,10 +1974,10 @@ mod tests {
             std::fs::write(dir.join("data").join(format!("{i}")), "").expect("file");
         }
         let grants = grants(&dir);
-        let (code, _) = said(grants.list_files("data").expect_err("one too many"));
+        let (code, _) = said(grants.list_files("data", &Cell::default()).expect_err("one too many"));
         assert_eq!(code, "VL0606");
         std::fs::remove_file(dir.join("data/0")).expect("removed");
-        assert!(matches!(grants.list_files("data"), Ok(Value::List(items)) if items.len() == max));
+        assert!(matches!(grants.list_files("data", &Cell::default()), Ok(Value::List(items)) if items.len() == max));
     }
 
     #[cfg(unix)]
@@ -2166,7 +2178,7 @@ mod tests {
             }
             let grants = grants(&dir);
             assert_eq!(
-                grants.list_files("data").ok(),
+                grants.list_files("data", &Cell::default()).ok(),
                 Some(Value::list(vec![Value::text("data/ok.txt")]))
             );
         }

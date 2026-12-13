@@ -587,8 +587,8 @@ fn ac_sec_01_only_the_whitelist_is_linked() {
     ));
     assert_eq!(
         Import::ALL.len(),
-        25,
-        "fifteen scalar, eight effect, and two internal metering imports"
+        31,
+        "fifteen scalar, fourteen effect, and two internal metering imports"
     );
 }
 

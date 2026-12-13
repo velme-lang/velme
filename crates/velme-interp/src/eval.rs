@@ -542,13 +542,39 @@ impl<'ir> Evaluator<'ir> {
             .collect::<Result<Vec<_>, _>>()?;
         let ordinal = self.effect_ordinal;
         self.effect_ordinal = self.effect_ordinal.saturating_add(1);
-        let result = self
-            .handler
-            .ok_or_else(internal)?
-            .perform(self.effect_path, ordinal, op, &values)?;
+        let handler = self.handler.ok_or_else(internal)?;
+        let result = if velme_builtins::send::is_operation(op) {
+            self.send_effect(handler, ordinal, op, &values)?
+        } else {
+            handler.perform(self.effect_path, ordinal, op, &values)?
+        };
         let (bytes, items) = effect_size(&result);
         self.charge(bytes.div_ceil(64).saturating_add(items))?;
         self.allocate_value(&result)?;
+        Ok(result)
+    }
+
+    #[inline(never)]
+    fn send_effect(&mut self, handler: &dyn EffectHandler, ordinal: u64, op: &str, values: &[Value]) -> Eval {
+        use velme_builtins::send::{Call, Operand, operand_ceiling};
+        let operands = values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| match value {
+                Value::Text(text) => Ok(Operand::new(text, operand_ceiling(op, index))),
+                _ => Err(internal()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let call = Call {
+            path: self.effect_path,
+            ordinal,
+            operation: op,
+            operands: &operands,
+        };
+        let result = handler.perform_send(call, &|| false, &mut |fuel| self.charge(fuel))?;
+        if op != "request" && result != Value::Boolean(true) {
+            return Err(internal());
+        }
         Ok(result)
     }
 

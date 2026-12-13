@@ -880,6 +880,7 @@ fn cause_text(cause: &Failure, show: &dyn Fn(&str) -> String) -> String {
         | Error::Internal(_)
         | Error::UnboundLocal
         | Error::EffectUnavailable { .. }
+        | Error::PreviewImmediate
         | Error::SendOmission
         | Error::EffectNotGiven { .. }
         | Error::EffectFailed(_)

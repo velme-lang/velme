@@ -5,6 +5,7 @@ mod approval;
 mod args;
 mod config;
 mod mutants;
+mod preview;
 mod project;
 mod record;
 mod secrets;
@@ -74,7 +75,7 @@ const CHECK_LINES: [(&str, &[&str]); 3] = [
 
 const USAGE: &str = "usage: velme check FILE [--json]\n       \
                      velme build FILE [--provider NAME] [--model ID] [--external-url URL] [--ollama-url URL] [--locked] [--offline] [-v] [--json]\n       \
-                     velme run FILE --goal G [--input FILE.json|-] [--arg NAME=JSON]... [--jobs N] [--build] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
+                     velme run FILE --goal G [--input FILE.json|-] [--arg NAME=JSON]... [--jobs N] [--build|--dry-run] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
                      velme test FILE [--goal G] [--jobs N] [--build] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
                      velme test FILE --mutants [--backend interp] [--goal G] [--jobs N] [--locked] [--offline] [--json]\n       \
                      velme explain FILE --goal G [--json]\n       \
@@ -322,6 +323,7 @@ struct GoalResult {
     stopped_by: Option<String>,
     /// The files a run saved, in staging order (R-CLI-27).
     saved: Vec<SavedJson>,
+    outbound_preview: Option<preview::Report>,
 }
 
 impl GoalResult {
@@ -341,6 +343,7 @@ impl GoalResult {
             calls: Vec::new(),
             stopped_by: None,
             saved: Vec::new(),
+            outbound_preview: None,
         }
     }
 
@@ -792,27 +795,50 @@ fn run(cli: &Cli, traced: bool) -> u8 {
             return finish(&analyzed, &Outcome::with(diagnostics), cli);
         }
     }
+    let mut preview = None;
     let mut replay_notes = Vec::new();
     let mut replay_verified = true;
     let (executed, mut result) = match (inputs, registry) {
         (Ok(inputs), Ok(registry)) => {
             if replay.is_none() {
                 if let Some((send, _terminal)) = live_effects.send {
-                    let result =
-                        secrets::SendHost::preflight(send, live_effects.fetch, settings.user_path.as_deref(), |name| {
-                            std::env::var_os(name)
-                        })
-                        .and_then(|host| host.ok_or_else(send_pin_refusal));
-                    let diagnostic = result.err().unwrap_or_else(send_disabled);
-                    return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
+                    let host = match secrets::SendHost::preflight(
+                        send,
+                        live_effects.fetch,
+                        settings.user_path.as_deref(),
+                        |name| std::env::var_os(name),
+                    )
+                    .and_then(|host| host.ok_or_else(send_pin_refusal))
+                    {
+                        Ok(host) if cli.dry_run => host,
+                        outcome => {
+                            let diagnostic = outcome.err().unwrap_or_else(send_disabled);
+                            return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
+                        }
+                    };
+                    credentials = Some(host.credentials());
+                    options =
+                        setup_live_options(options, cli, &project.root, &settings, &host_files, credentials.clone());
+                    let Some(limit) = host.preview_limit() else {
+                        return finish(&analyzed, &Outcome::with(vec![Diagnostic::internal_error()]), cli);
+                    };
+                    options.preview_send_limit = Some(limit);
+                    let handler = Arc::new(preview::Preview::new(host, Arc::clone(&options.effects)));
+                    options.effects = handler.clone();
+                    preview = Some(handler);
+                } else {
+                    options =
+                        match live_options(options, cli, &project.root, &settings, &host_files, live_effects.fetch) {
+                            Ok((options, snapshot)) => {
+                                credentials = snapshot;
+                                options
+                            }
+                            Err(diagnostic) => return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli),
+                        };
                 }
-                options = match live_options(options, cli, &project.root, &settings, &host_files, live_effects.fetch) {
-                    Ok((options, snapshot)) => {
-                        credentials = snapshot;
-                        options
-                    }
-                    Err(diagnostic) => return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli),
-                };
+                if cli.dry_run {
+                    options.commit_writes = false;
+                }
             }
             let mut executed = timed("run", || run_goal(program, id, text, &registry, inputs, options));
             let checked = replay.as_ref().map(|handler| handler.finish(&mut executed)).transpose();
@@ -920,6 +946,13 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     };
     let mut goal_result = GoalResult::new(&redact(goal), result);
     if let Some(executed) = &executed {
+        if let Some(handler) = &preview {
+            let report = handler.report(executed);
+            if !cli.json {
+                shown.insert_str(0, &report.render(&redact(goal)));
+            }
+            goal_result.outbound_preview = Some(report);
+        }
         goal_result.stopped_by = trace.as_ref().and_then(Trace::stopped_by).map(|key| key.into_owned());
         if cli.json {
             goal_result.calls = executed.calls.iter().map(|call| CallJson::of(call, &redact)).collect();
@@ -1192,6 +1225,18 @@ fn live_options(
     } else {
         None
     };
+    let options = setup_live_options(options, cli, root, settings, host_files, credentials.clone());
+    Ok((options, credentials))
+}
+
+fn setup_live_options(
+    options: Options,
+    cli: &Cli,
+    root: &Path,
+    settings: &Settings,
+    host_files: &Arc<velme_runtime::HostFiles>,
+    credentials: Option<FetchCredentials>,
+) -> Options {
     let grants = velme_runtime::Grants::new(settings.project.effects.clone(), root.to_owned())
         .with_host_files(Arc::clone(host_files));
     let proxy = velme_runtime::ProxyEnvironment {
@@ -1203,8 +1248,7 @@ fn live_options(
             .or_else(|| std::env::var("no_proxy").ok()),
     };
     // The seed and clock are read when execution starts, after any build (R-RUN-05).
-    let options = options.with_live_effects(Arc::new(grants), run_seed(cli), now_ms(), proxy, credentials.clone());
-    Ok((options, credentials))
+    options.with_live_effects(Arc::new(grants), run_seed(cli), now_ms(), proxy, credentials)
 }
 
 /// The approval store lives beside the selected user config (R-CLI-31).
@@ -1308,11 +1352,16 @@ fn effect_preflight(
         return Err(denied("`--allow-effects` can't be used with `send`.".into())
             .with_help("Run `velme allow` to approve this project's send grants."));
     }
-    if send {
+    if cli.dry_run && fetch && cli.allow_effects {
+        return Err(denied("Preview GETs require saved approval. Run `velme allow`.".into()));
+    }
+    if send && !cli.dry_run {
         check_send_stdin(cli.input.as_deref(), std::io::stdin().is_terminal())?;
+    }
+    if send {
         send_ceiling(settings)?;
     }
-    if cli.offline && send {
+    if cli.offline && send && !cli.dry_run {
         return Err(denied("`send` can't be used with `--offline`.".into()));
     }
     if cli.offline && fetch {
@@ -1366,7 +1415,8 @@ fn effect_preflight(
             if !approved.has_pins() {
                 return Err(send_pin_refusal());
             }
-            live.send = Some((approved, send_terminal()?));
+            let terminal = if cli.dry_run { None } else { send_terminal()? };
+            live.send = Some((approved, terminal));
         }
     }
     Ok(live)
@@ -1938,6 +1988,7 @@ fn json_outcome(
             branch_coverage: r.mutation_report.as_ref().map(|report| &report.branch_coverage),
             calls: r.calls.clone(),
             saved: r.saved.clone(),
+            outbound_preview: r.outbound_preview.as_ref(),
         })
         .collect();
     let failed = exit != EXIT_OK || results.iter().any(|r| r.status == "failed");
@@ -2071,6 +2122,8 @@ struct JsonResult<'a> {
     /// The files a run saved, in staging order (R-CLI-27, 0.3).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     saved: Vec<SavedJson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outbound_preview: Option<&'a preview::Report>,
 }
 
 /// One file a run saved, in the `--json` envelope (R-CLI-27, D-201).

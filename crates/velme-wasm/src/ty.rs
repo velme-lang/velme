@@ -486,9 +486,16 @@ impl<'a> Typer<'a> {
                     crate::abi::Import::EffectNowMs | crate::abi::Import::EffectFreshSeed => Ty::Number,
                     crate::abi::Import::EffectReadText | crate::abi::Import::EffectFetchText => Ty::Text.optional(),
                     crate::abi::Import::EffectListFiles => Ty::List(Box::new(Ty::Text)),
-                    crate::abi::Import::EffectFetch => self.types.resolve(&Type::Record {
-                        name: velme_builtins::HTTP_RESPONSE.to_owned(),
-                    })?,
+                    crate::abi::Import::EffectPostJson
+                    | crate::abi::Import::EffectNotify
+                    | crate::abi::Import::EffectPutJson
+                    | crate::abi::Import::EffectPatchJson
+                    | crate::abi::Import::EffectDelete => Ty::Boolean,
+                    crate::abi::Import::EffectFetch | crate::abi::Import::EffectRequest => {
+                        self.types.resolve(&Type::Record {
+                            name: velme_builtins::HTTP_RESPONSE.to_owned(),
+                        })?
+                    }
                     _ => return Err(untyped()),
                 }
             }

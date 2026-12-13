@@ -13,6 +13,78 @@ use crate::{ProjectConfig, ProxyEnvironment, RealEffectHandler};
 
 const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
 
+#[test]
+fn mixed_query_fetch_screens_fragment_location_against_wire_url() {
+    let (_, snapshot) = configured(&[("dev.localhost", "query:token", "FixtureKey")]);
+    let snapshot = snapshot.with_mixed_screening([]).expect("matcher");
+    let url = "https://dev.localhost/data?public=yes";
+    let uri = url.parse().expect("fixture URI");
+    let credential = super::Credential::for_initial_url(&snapshot, &uri).expect("query binding");
+    let wire =
+        super::WireRequest::build(url, uri.clone(), Some(&credential), Some(&snapshot)).expect("query attachment");
+    let guard = super::response_guard(url, &uri, &wire, Some(credential.value), Some(&snapshot))
+        .expect("guard URI")
+        .expect("mixed guard");
+    let header = |location| format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\n\r\n");
+    assert!(
+        guard.reflected_in(header("#next").as_bytes()),
+        "fragment retains the attached query"
+    );
+    assert!(
+        !guard.reflected_in(header("?public=next").as_bytes()),
+        "replacement query discards the attachment"
+    );
+}
+
+#[test]
+fn mixed_get_screens_private_route_spellings_before_returning_data() {
+    let (listener, port) = listen();
+    let host = format!("localhost:{port}");
+    let (mut grants, snapshot) = configured(&[(&host, "bearer", "FetchKey")]);
+    grants.config.limits.insert("fetch_retries".into(), 0);
+    let snapshot = snapshot
+        .with_mixed_screening([("private-route".into(), "q7".into())])
+        .expect("matcher");
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(b"body %71%37").expect("fixture body");
+    let gzip = gzip.finish().expect("gzip fixture");
+    let mut compressed = format!(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        gzip.len()
+    )
+    .into_bytes();
+    compressed.extend(gzip);
+    let worker = capture_bytes(
+        listener,
+        vec![
+            format!("HTTP/1.1 103 Early Hints\r\nSet-Cookie: hint=%717\r\n\r\n{OK}").into_bytes(),
+            redirect("?hint=ok").into_bytes(),
+            compressed,
+            OK.as_bytes().to_vec(),
+        ],
+    );
+    let resolver = Arc::new(Loopback::default());
+    let handler = enabled(grants, snapshot).with_fetch_resolver(resolver.clone());
+    for path in ["/header", "/q7", "/compressed"] {
+        let failure = get(&handler, &format!("http://{host}{path}"))
+            .result
+            .expect_err("mixed reflection");
+        let Error::EffectFailed(effect) = failure.error else {
+            panic!("expected fetch failure");
+        };
+        assert_eq!(effect.reason, super::REFLECTION);
+        assert!(!effect.at.target.contains("q7"));
+    }
+    assert_eq!(
+        get(&handler, &format!("http://{host}/public")).result,
+        Ok(Value::text("ok"))
+    );
+    assert_eq!(resolver.calls.load(Ordering::Relaxed), 4);
+    for request in worker.join().expect("fixture requests") {
+        assert!(request.contains("authorization: Bearer FetchKey"));
+    }
+}
+
 fn configured(entries: &[(&str, &str, &str)]) -> (Grants, FetchCredentials) {
     let hosts: Vec<_> = entries.iter().map(|&(host, _, _)| host).collect();
     let mut config = format!(
