@@ -148,10 +148,10 @@ fn ac_cmp_09_membership_stays_in_velme_check_and_no_backend_reaches_it() {
     // The CLI probes while it analyzes, which constructs no provider; the providers come later, in `synth.rs`.
     let analyze = source("crates/velme-cli/src/main.rs");
     let analyze = analyze
-        .split("fn analyze(")
+        .split("fn analyze_with_config(")
         .nth(1)
         .and_then(|rest| rest.split("\nfn ").next())
-        .expect("velme-cli has `analyze`");
+        .expect("velme-cli has `analyze_with_config`");
     assert!(
         analyze.contains("velme_synth::domain_passes("),
         "`velme check` runs the domain passes (literals, then the probe) during analysis"

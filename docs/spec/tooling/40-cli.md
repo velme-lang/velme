@@ -168,7 +168,7 @@ goal declares `write` lists each file it saved, `Saved out/paris.txt`, in human 
 result), and `--json` adds them as `results[].saved`, an array of `{"path": …}` objects, an addition within
 `velme-cli/1` (D-174, D-201), both in canonical staging order (`runtime/30` R-RUN-33), never completion order; a run
 that fails saves nothing and lists nothing, except after a rename failed part-way, when the files already renamed are
-listed on the failed result (`runtime/30` R-RUN-34). A failed run of a goal declaring `random` adds the line
+listed on the failed result (`runtime/30` R-RUN-34). Published files also stay listed when subsequent outbound dispatch fails (R-CLI-37). A failed run of a goal declaring `random` adds the line
 `run seed N (rerun with --seed N)` to stderr after its diagnostics, `-q` or not (D-201). The schema documents each 0.3 addition
 as an optional member, added by the slice that emits it: `index` (P4d), `results[].saved` (P4m), and the trace's
 `gates[]` (P4c), `stopped` and `stopped_by` (P4d), `run_seed` (P4m, present when the run's goal declares `random`, which by `VL0309` it does whenever a goal it calls does, and below 2⁵³, D-201) `now_ms` (P4q, present when the run's goal declares `clock`) and `effects[]` (P4q) (`runtime/30` R-RUN-19). The enum values (`goalStatus`, `severity`, `kind`, the trace `version`) are closed within `velme-cli/1`: a new value needs
@@ -619,7 +619,34 @@ need no consent. Refuse an exhausted unattended allowance, a required consent wi
 or a failed or declined prompt with `VL0805` before DNS. Consent shows mode, invocation, encounter index,
 method, public route and typed arguments, media type, byte count and complete escaped body or no body.
 It also shows the resolved public path or that a private route was verified, and for a batch
-whether local files are staged.
+whether local files are staged. Immediate consent warns that later checks cannot undo the request. Escape the full
+body in a quoted, byte-counted frame with a fixed data prefix on each physical line (R-CLI-17). Flush the display
+and prompt, discard queued input and accept only a fresh `y` or `yes` line of at most eight bytes within 60 seconds.
+Write, flush or discard failure, EOF, timeout or another answer gives `VL0805`. If the watchdog stops first, report
+`VL0603`. Use the controlling terminal under `-q` and `--json` too. Live `--offline` refuses transitive send before
+evaluation. Recording live send runs is pending and requests to do so fail preflight with `VL0902`.
+
+Live evaluated send roots report each prepared request in encounter order under `-q` and in `results[].outbound.requests`,
+including on failure. Use the preview's invocation, ordinal, encounter index and safe route fields. Include mode,
+operation, method, label, full typed substitutions, canonical request digest, authority and delivery state. A checked
+2xx is `acknowledged`, any other checked status is `rejected`, an untrustworthy outcome after a possible write is
+`unknown`, and an unsent request is `not_sent`. Include checked status for the first two and an attempt index from
+zero in actual attempt order. Every evaluated send root includes staged consent in
+`outbound.approval`, independently of per-request authority (D-288). Use `not_reached` when evaluation prevented
+admission, `not_needed` for an empty batch after successful evaluation, `declined`, `confirmed`, `unattended`,
+or `unavailable` with reason `unavailable` (no terminal), `failed` (terminal I/O), `unattended_cap`,
+or `watchdog`. Only `unavailable` carries a reason. Report `results[].local_publication` separately as
+`not_started`, `committed`, `rolled_back`, or `incomplete` (R-RUN-43). A cleanup failure after commit
+retains `saved` and reports “Files were saved. Cleanup did not finish.” On failure mark earlier immediate attempts that reached a
+checked response “already sent”. Use “delivery uncertain” and “Delivery to `{label}` is uncertain.” for `unknown`.
+For `unknown` and `rejected` writes say “Check the service before running again.” Keep `Saved` lines and `saved`
+entries for files published before dispatch failed.
+
+Send trace events carry invocation path, ordinal, operation, mode, method, label, encounter index and the BLAKE3 digest
+and byte length of the canonical request tuple (RFC 0007 §7). They omit the request body and substitutions.
+Before a digest exists, a handler-level refusal carries only invocation path, ordinal, operation and diagnostic
+code. Prepared `VL0805` events preserve the typed reason, and a stopped prepared call carries `stopped: true`
+(R-RUN-37).
 
 `run --dry-run` rejects `--build`, `--record`, `--replay` and `--live` with `VL0902`. It can read granted files
 and perform ordinary GETs under saved fetch approval, using existing fetch rules and bindings. `--allow-effects`
@@ -686,7 +713,7 @@ writes a recording (R-RUN-43).
 | AC-CLI-37 | Two runs with the same `--seed N` give identical `fresh_seed()` results, result and trace; the trace records the run seed (§2.1). |
 | AC-CLI-38 | `velme run --record RUN.json` writes a `velme-run/1` file for absent or empty bindings and a `velme-run/2` file with the canonical binding map for nonempty bindings. The file contains the format, goal, `execution_id`, versions, inputs, the effective effect config, record policy, `run_seed` and `now_ms` when their capabilities are declared, effect events and the outcome code with a result digest; `velme run --replay RUN.json` of either format with `full` payloads gives the same result and trace, performs no effect and writes no file (R-CLI-32, R-CLI-33). |
 | AC-CLI-39 | `--replay` fails with `VL0904`, exit 64, on a record with another `execution_id` or an unsupported format, and without `--live` on a record with a `digest` read or fetch payload; with `--live` it re-reads those payloads and, when one changed, fails with `VL0904` naming the first that changed; plain `--replay` applies the recorded limits, not the project's; `--live` after the project's effect config changed is `VL0904`; after validation and approval, a provably impossible live fetch event fails with `VL0904` naming its path and operation, including with `--offline`. If the entry started, `--record` writes the failure outcome when the clear fields are safe. Credential suppression preserves any existing record and already committed outputs (R-RUN-38, R-CLI-32, R-CLI-33, R-CLI-34). |
-| AC-CLI-40 | A successful run of a goal declaring `write` prints `Saved <path>` for each file it saved and lists them in `results[].saved` under `--json`, which validates against the `velme-cli/1` schema; a failed run prints and saves none (R-CLI-27). |
+| AC-CLI-40 | A run of a goal declaring `write` prints `Saved <path>` for each file it commits and lists them in `results[].saved` under `--json`, which validates against the `velme-cli/1` schema. This holds when outbound dispatch or postcommit cleanup fails. A failure that prevents or completely rolls back publication saves and lists none. Unresolved recovery follows R-RUN-34 (R-CLI-27, R-CLI-37). |
 | AC-CLI-41 | `VL0309`, `VL0310` and `VL0311` exit 1; `VL0505`, `VL0608`–`VL0612`, `VL0802`–`VL0804` exit 3, a run past any run-time-metered whole-run cap reporting `VL0611` and, under `-v`, `run limit: <key>` with the trace's `stopped_by` value (D-187); `VL0904` exits 64 (§4). |
 | AC-CLI-42 | `--seed`, `--record`, `--replay`, `--live` and `--allow-effects` on `check`, `build`, `test`, `explain`, `artifact`, `gc` or `cache`, `--live` without `--replay`, `--seed`, `--record`, `--input`, `--arg` or `--build` with `--replay`, and `--allow-effects` with `--replay` but no `--live` each fail with `VL0902`, exit 64, and are never ignored (R-CLI-21). |
 | AC-CLI-43 | `velme allow sub/main.velme` run from outside the project approves that file's project and `velme allow` with no FILE the current directory's; on a terminal it prints the grant and any fetch bindings before asking "Allow these effects for {root}? [y/N]", recording nothing on `n` or an empty answer and the grant's hash on `y`; with standard input not a terminal it fails with `VL0902` ("`velme allow` needs `--yes` outside a terminal") and records nothing, while `--yes` records without asking; `approvals.toml` is created in the user-level config directory, keyed by the canonical project root, with mode `0600` on Unix; `--yes` on `run` is `VL0902` (R-CLI-31, R-CLI-21). A store resolving inside the project, or an unverifiable store for a bound fetch project, is refused with `VL0901` naming the path (D-271). |
@@ -698,3 +725,4 @@ writes a recording (R-RUN-43).
 | AC-CLI-49 | A protected destination introduced during the record write is refused with `VL0901` at commit. This includes a symbolic link to the store introduced in an open directory after its ambient parent moves (R-CLI-32, D-271). |
 | AC-CLI-50 | Send approval displays mixed data sources, hashes the canonical grant and opt-ins with legacy bytes preserved, refuses forged approval and origins above the user ceiling, and enforces URL pins, rotation and revocation (R-CLI-31, D-271, D-284). |
 | AC-CLI-51 | Preview shows approved GETs and reads and the screened expanded destinations and bodies of prepared sends, including DELETE. Offline fetch is refused before evaluation. Preview shows the first prepared immediate request and prior requests, then reports `VL0805` and an incomplete preview. There is no send dispatch or file publication (R-CLI-37). |
+| AC-CLI-52 | Live send consent shows the same full safe request as preview, warns before an immediate write and reports local files for a staged batch. A fresh terminal answer or an approved unattended allowance admits the request, and refusal stays unsent. Human and JSON reports preserve prepared encounter order, distinguish send attempt and publication outcomes, and keep saved files under quiet mode and on dispatch failure. Reports agree across job counts (R-CLI-27, R-CLI-37). |

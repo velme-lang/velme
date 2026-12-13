@@ -367,12 +367,23 @@ pub(crate) fn metadata_host(host: &str) -> bool {
         .any(|name| host.trim_end_matches('.').eq_ignore_ascii_case(name))
 }
 
+/// Apply the name portion of the fixed outbound floor before DNS.
+pub fn vet_host(host: &str) -> Result<(), Error> {
+    if metadata_host(host) {
+        return Err(Error::out_of_scope(
+            CAPABILITY,
+            host,
+            "the host is refused by the fixed floor",
+            None,
+        ));
+    }
+    Ok(())
+}
+
 /// Check the entire injected DNS answer and pin its first address, without fallback.
 pub fn vet_addresses(host: &str, addresses: &[IpAddr]) -> Result<IpAddr, Error> {
     let refuse = |reason| Error::out_of_scope(CAPABILITY, host, reason, None);
-    if metadata_host(host) {
-        return Err(refuse("the host is refused by the fixed floor"));
-    }
+    vet_host(host)?;
     let [first, ..] = addresses else {
         return Err(refuse("DNS must return from 1 to 32 addresses"));
     };
@@ -413,4 +424,182 @@ fn public_ipv6(ip: Ipv6Addr) -> bool {
             (0x2001, 0..=0x01ff | 0x0db8) | (0x2002, _) | (0x3ffe, _) | (0x3fff, 0..=0x0fff)
         )
         && !matches!((e, f), (0 | 0x0200, 0x5efe))
+}
+
+/// One validated operation at the point where the live host can prepare it.
+pub struct Invocation<'a> {
+    /// Invocation path from the root.
+    pub path: &'a [velme_builtins::effect::InvocationStep],
+    /// Effect ordinal within this invocation.
+    pub ordinal: u64,
+    /// Operation as it appears in the builtin catalog.
+    pub operation: &'a str,
+    /// Validated operands in source order.
+    pub args: &'a [velme_builtins::Value],
+    /// A required failure already bars immediate dispatch.
+    pub gate_closed: bool,
+}
+
+/// The run stop and its remaining watchdog budget at the point an attempt starts.
+#[derive(Clone, Copy)]
+pub struct Stop<'a> {
+    /// Whether the run must stop now.
+    pub check: &'a velme_builtins::effect::StopCheck<'a>,
+    /// Time left on the watchdog, measured without pausing it.
+    pub deadline: Option<std::time::Instant>,
+}
+
+/// Safe reason for refusing dispatch before an attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendRefusal {
+    /// No foreground consent terminal was available.
+    Unavailable,
+    /// The terminal answer was negative.
+    Declined,
+    /// Terminal I/O failed.
+    Failed,
+    /// The unattended allowance was exhausted.
+    UnattendedCap,
+    /// A required failure had already closed the gate.
+    GateClosed,
+    /// The watchdog stopped the run.
+    Watchdog,
+}
+
+impl SendRefusal {
+    /// Stable report and diagnostic spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::Declined => "declined",
+            Self::Failed => "failed",
+            Self::UnattendedCap => "unattended_cap",
+            Self::GateClosed => "gate_closed",
+            Self::Watchdog => "watchdog",
+        }
+    }
+}
+
+/// Why the staged batch could not obtain consent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalUnavailable {
+    /// No usable trusted terminal.
+    Unavailable,
+    /// Terminal input or output failed.
+    Failed,
+    /// The unattended allowance could not admit the whole batch.
+    UnattendedCap,
+    /// The watchdog stopped admission.
+    Watchdog,
+}
+
+impl ApprovalUnavailable {
+    /// Stable report spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::Failed => "failed",
+            Self::UnattendedCap => "unattended_cap",
+            Self::Watchdog => "watchdog",
+        }
+    }
+}
+
+/// Consent at the staged batch gate (D-288).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Approval {
+    /// Evaluation prevented the gate.
+    #[default]
+    NotReached,
+    /// Evaluation succeeded without a staged batch.
+    NotNeeded,
+    /// The user declined.
+    Declined,
+    /// The batch could not obtain authority.
+    Unavailable {
+        /// Safe gate refusal reason.
+        reason: ApprovalUnavailable,
+    },
+    /// The user confirmed this batch.
+    Confirmed,
+    /// Saved approval covered this batch.
+    Unattended,
+}
+
+impl Approval {
+    /// Stable report spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotReached => "not_reached",
+            Self::NotNeeded => "not_needed",
+            Self::Declined => "declined",
+            Self::Unavailable { .. } => "unavailable",
+            Self::Confirmed => "confirmed",
+            Self::Unattended => "unattended",
+        }
+    }
+}
+
+/// Attempt and unattended charge associated with a prepared request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchFact {
+    /// Zero-based preparation order, keyed to its send event.
+    pub encounter_index: usize,
+    /// Zero-based wire attempt order, when DNS started.
+    pub attempt_index: Option<usize>,
+    /// An unattended allowance was consumed for this request.
+    pub unattended_charge: bool,
+}
+
+/// The first required failure that prevented later immediate dispatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateClosure {
+    /// Invocation path of the failure.
+    pub path: Vec<velme_builtins::effect::InvocationStep>,
+    /// Encounter index of the next prepared request at the time of the failure.
+    pub next_encounter_index: usize,
+}
+
+/// Run facts retained at the dispatch boundary, independently of report rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendExecution {
+    /// Staged batch consent.
+    pub approval: Approval,
+    /// Requests that started an attempt or consumed an unattended charge.
+    pub dispatch: Vec<DispatchFact>,
+    /// The first required failure, when one closed the gate.
+    pub gate_closure: Option<GateClosure>,
+}
+
+/// Result and safe metadata of an invocation that passed the ABI check.
+pub struct SendAnswer {
+    /// The handler's answer before runtime result accounting.
+    pub result: Result<velme_builtins::Value, velme_builtins::execution::Failure>,
+    /// Absent if preparation was refused before computing a digest.
+    pub prepared: Option<crate::SendEvent>,
+    /// Typed reason for a prepared VL0805 refusal.
+    pub refusal: Option<SendRefusal>,
+}
+
+/// Live outbound policy supplied by the CLI. Publication and invocation order stay with the scheduler.
+pub trait LiveSend: std::fmt::Debug + Send + Sync {
+    /// The run-wide number of outbound operations admitted to preparation.
+    fn operation_limit(&self) -> u64;
+    /// The byte limit of an outbound body.
+    fn body_limit(&self) -> u64;
+    /// Prepare the validated operands and attempt an admitted immediate request.
+    fn perform(&self, call: Invocation<'_>, stop: Stop<'_>) -> SendAnswer;
+    /// Reach the staged consent gate before publication, returning whether the batch needs dispatch.
+    fn admit(
+        &self,
+        run: &crate::GoalRun,
+        stopped: &velme_builtins::effect::StopCheck<'_>,
+    ) -> Result<bool, velme_builtins::execution::Failure>;
+    /// Dispatch the admitted batch after publication.
+    fn dispatch(&self, stop: Stop<'_>) -> Result<(), velme_builtins::execution::Failure>;
+    /// Snapshot staged consent and the dispatch facts without consuming them.
+    fn dispatch_facts(&self) -> (Approval, Vec<DispatchFact>);
 }

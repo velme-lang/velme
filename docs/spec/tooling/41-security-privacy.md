@@ -212,7 +212,18 @@ R-CLI-32, D-271).
 
 **R-SEC-21** Outbound actions use the route, floor, binding and consent rules of
 [RFC 0007](../../../rfc/0007-outbound-action.md) §§2–3. The runtime carve-out in R-SEC-08 covers
-only staged or immediate dispatch admitted by those rules.
+only staged or immediate dispatch admitted by those rules. Recheck the user's allowed-origin ceiling at live
+preflight. Limit DNS to eight queries including aliases, vet the full address set and pin one address. Check the
+floor again at socket handoff. Use one socket and authenticate TLS against the approved host. No redirect, proxy,
+retry or detached resolver can send the request. Cancel transport work at the deadline.
+
+Use fixed `Accept-Encoding: identity`. Reject upgrades, other encodings and invalid immediate-body UTF-8. Bound
+headers cumulatively to 16 KiB and 64 fields across at most eight informational blocks, the final block and any
+trailers read. Bound all response parsing metadata to 32 KiB per attempt, including framing and chunk extensions.
+Screen every accepted header block, trailer and immediate body against the run-scoped credential matcher. Screen
+each `Location` as received and resolved against the actual request URL. Reflection
+is a sanitized `VL0608` with uncertain delivery. A successful immediate response exposes only `content-type`,
+`location` and `retry-after` from the final block. Trailers never reach the goal.
 
 ## 3. Threat model
 
@@ -335,7 +346,7 @@ would contact no provider prints nothing (D-92).
 | AC-SEC-13 | Plain `http` to a non-loopback host, or to a loopback port the grant doesn't name, is `VL0803`; `*.example.com` admits `a.example.com` and refuses `example.com`; an anonymous request carries no header besides `Host` and the fixed `User-Agent` (R-SEC-14). |
 | AC-SEC-14 | A cloned project whose `velme.toml` grants `fetch` or `write`, or `read` with an absolute entry, fails with `VL0802` before any goal runs until approved, and fails again after any change to `[effects]`, `[effects.limits]`, `[effects.options]` or the effective `[effects.fetch_auth]` bindings; a project granting only `clock`, `random` and project `read` runs without approval (R-SEC-15). A granted write cannot forge approval for a later bound fetch. On Unix an approval store with group or other read access is refused with `VL0901`. On macOS a grant in a store or parent directory ACL is also refused. A saved approval store inside the project, or unverifiable on a platform for a project with bindings, is refused with `VL0901` naming the file (D-271). |
 | AC-SEC-15 | A `velme build` and `velme test` of goals that declare `read` and `fetch` perform no effect and need no grant, and no provider request contains a value from a real effect (R-SEC-08). |
-| AC-SEC-16 | A response whose body passes `fetch_max_bytes` after decompression, with 65 headers, or with more than 16 KiB of headers is `VL0608`; a `set-cookie` header never appears in an `HttpResponse`; a body holding ESC renders escaped in human output (R-SEC-18). |
+| AC-SEC-16 | A response whose body passes `fetch_max_bytes` after decompression, with 65 headers, or with more than 16 KiB of headers is `VL0608`; a `set-cookie` header never appears in an `HttpResponse`; a body holding ESC renders escaped in human output. Outbound applies the cumulative header and metadata limits, rejects upgrades and non-identity encodings, and screens informational headers, final headers, trailers and the bounded immediate body (R-SEC-18, R-SEC-21). |
 | AC-SEC-17 | A present secret environment value wins over the file, including an empty, non-Unicode or otherwise unusable value. When absent, a private store supplies the value. Malformed content is `VL0902`; an unsafe or oversized store is `VL0901`, including a macOS store with ACL grants. The diagnostics never include the value or file contents (R-SEC-20). |
 | AC-SEC-18 | No `VELME_SECRET_*` variable is inherited by a child started on Velme's behalf, and no secret value appears in a provider request (R-SEC-20). |
 | AC-SEC-19 | Invalid send origins, route templates and typed substitutions are refused; accepted arguments encode into bounded single wire URL segments (R-SEC-14, T-28). |

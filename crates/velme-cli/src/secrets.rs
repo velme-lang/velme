@@ -115,13 +115,21 @@ impl SendHost {
         self.approval.project().send.limits.get("send_max_bytes").copied()
     }
 
-    #[allow(dead_code, reason = "send consent uses this after preflight")]
+    pub fn limit(&self, key: &str) -> u64 {
+        self.approval
+            .project()
+            .send
+            .limits
+            .get(key)
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub fn is_unattended(&self, label: &str, method: Method) -> bool {
         self.approval.is_unattended(label, method)
     }
 }
 
-#[allow(dead_code, reason = "S3 preview and S4 transport use the prepared request")]
 pub(super) mod transport;
 pub use transport::{SendBody, SendDisplay};
 

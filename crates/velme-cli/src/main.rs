@@ -5,6 +5,7 @@ mod approval;
 mod args;
 mod config;
 mod mutants;
+mod outbound;
 mod preview;
 mod project;
 mod record;
@@ -236,10 +237,17 @@ fn shown_path(project: &std::io::Result<Project>, arg: &str) -> String {
 }
 
 fn analyze(cli: &Cli) -> Analyzed {
+    analyze_with_config(cli, config::load)
+}
+
+fn analyze_with_config(
+    cli: &Cli,
+    load: impl FnOnce(&Path, Option<&str>) -> Result<Settings, Vec<Diagnostic>>,
+) -> Analyzed {
     let arg = cli.file.as_str();
     let project = Project::of(Path::new(arg));
     let settings = match &project {
-        Ok(project) => config::load(&project.root, cli.config.as_deref()),
+        Ok(project) => load(&project.root, cli.config.as_deref()),
         Err(_) => Ok(Settings::default()),
     };
     let defaults = settings
@@ -324,6 +332,8 @@ struct GoalResult {
     /// The files a run saved, in staging order (R-CLI-27).
     saved: Vec<SavedJson>,
     outbound_preview: Option<preview::Report>,
+    outbound: Option<outbound::Report>,
+    local_publication: Option<velme_runtime::PublicationState>,
 }
 
 impl GoalResult {
@@ -344,6 +354,8 @@ impl GoalResult {
             stopped_by: None,
             saved: Vec::new(),
             outbound_preview: None,
+            outbound: None,
+            local_publication: None,
         }
     }
 
@@ -620,6 +632,17 @@ fn built_line(source: Source) -> &'static str {
 /// `--build` the file is built first (D-28). With `traced` (`velme trace`) the whole execution trace is printed too
 /// (`runtime/30` §8).
 fn run(cli: &Cli, traced: bool) -> u8 {
+    run_with_outbound(cli, traced, analyze, send_terminal, outbound::Outbound::new, finish)
+}
+
+fn run_with_outbound(
+    cli: &Cli,
+    traced: bool,
+    analyze_run: impl FnOnce(&Cli) -> Analyzed,
+    open_terminal: fn() -> outbound::TerminalOpen,
+    make_outbound: impl FnOnce(secrets::SendHost, outbound::TerminalOpen, String) -> outbound::Outbound,
+    finish_run: impl FnOnce(&Analyzed, &Outcome, &Cli) -> u8,
+) -> u8 {
     let replay_record = match cli
         .replay
         .as_deref()
@@ -639,7 +662,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         Ok(record) => record,
         Err(diagnostic) => return finish(&no_file(), &Outcome::with(vec![diagnostic]), cli),
     };
-    let mut analyzed = analyze(cli);
+    let mut analyzed = analyze_run(cli);
     let settings = match settings(&analyzed) {
         Ok(settings) => settings,
         Err(bad) => return finish(&analyzed, &bad, cli),
@@ -796,12 +819,13 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         }
     }
     let mut preview = None;
+    let mut outbound = None;
     let mut replay_notes = Vec::new();
     let mut replay_verified = true;
     let (executed, mut result) = match (inputs, registry) {
         (Ok(inputs), Ok(registry)) => {
             if replay.is_none() {
-                if let Some((send, _terminal)) = live_effects.send {
+                if let Some(send) = live_effects.send {
                     let host = match secrets::SendHost::preflight(
                         send,
                         live_effects.fetch,
@@ -810,22 +834,27 @@ fn run(cli: &Cli, traced: bool) -> u8 {
                     )
                     .and_then(|host| host.ok_or_else(send_pin_refusal))
                     {
-                        Ok(host) if cli.dry_run => host,
-                        outcome => {
-                            let diagnostic = outcome.err().unwrap_or_else(send_disabled);
+                        Ok(host) => host,
+                        Err(diagnostic) => {
                             return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
                         }
                     };
                     credentials = Some(host.credentials());
                     options =
                         setup_live_options(options, cli, &project.root, &settings, &host_files, credentials.clone());
-                    let Some(limit) = host.preview_limit() else {
-                        return finish(&analyzed, &Outcome::with(vec![Diagnostic::internal_error()]), cli);
-                    };
-                    options.preview_send_limit = Some(limit);
-                    let handler = Arc::new(preview::Preview::new(host, Arc::clone(&options.effects)));
-                    options.effects = handler.clone();
-                    preview = Some(handler);
+                    if cli.dry_run {
+                        let Some(limit) = host.preview_limit() else {
+                            return finish(&analyzed, &Outcome::with(vec![Diagnostic::internal_error()]), cli);
+                        };
+                        options.preview_send_limit = Some(limit);
+                        let handler = Arc::new(preview::Preview::new(host, Arc::clone(&options.effects)));
+                        options.effects = handler.clone();
+                        preview = Some(handler);
+                    } else {
+                        let handler = Arc::new(make_outbound(host, open_terminal(), goal.to_owned()));
+                        options.live_send = Some(handler.clone());
+                        outbound = Some(handler);
+                    }
                 } else {
                     options =
                         match live_options(options, cli, &project.root, &settings, &host_files, live_effects.fetch) {
@@ -953,6 +982,24 @@ fn run(cli: &Cli, traced: bool) -> u8 {
             }
             goal_result.outbound_preview = Some(report);
         }
+        if let Some(handler) = &outbound {
+            let report = handler.report();
+            if !cli.json {
+                let mut outbound = report.render(&redact(goal), executed.outcome.is_err());
+                if let Some(publication) = executed.local_publication {
+                    let _ = std::fmt::Write::write_fmt(
+                        &mut outbound,
+                        format_args!("Local publication: {}\n", publication.as_str()),
+                    );
+                    if publication == velme_runtime::PublicationState::Committed && executed.commit_failed {
+                        outbound.push_str("Files were saved. Cleanup did not finish.\n");
+                    }
+                }
+                shown.insert_str(0, &outbound);
+            }
+            goal_result.outbound = Some(report);
+            goal_result.local_publication = executed.local_publication;
+        }
         goal_result.stopped_by = trace.as_ref().and_then(Trace::stopped_by).map(|key| key.into_owned());
         if cli.json {
             goal_result.calls = executed.calls.iter().map(|call| CallJson::of(call, &redact)).collect();
@@ -1005,7 +1052,7 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         }
     }
     outcome.credentials = credentials;
-    let exit = finish(&analyzed, &outcome, cli);
+    let exit = finish_run(&analyzed, &outcome, cli);
     // Kept under `-q`, like the `Saved` lines (D-205 (16)).
     print_err(&recorded);
     match run_exit {
@@ -1275,7 +1322,7 @@ fn approval_error(path: &Path, error: &std::io::Error) -> Diagnostic {
 #[derive(Default)]
 struct LiveEffects {
     fetch: bool,
-    send: Option<(Box<approval::ApprovedSend>, Option<std::fs::File>)>,
+    send: Option<Box<approval::ApprovedSend>>,
 }
 
 fn send_disabled() -> Diagnostic {
@@ -1348,6 +1395,14 @@ fn effect_preflight(
     };
     let fetch = effects.contains("fetch");
     let send = effects.contains(SEND);
+    // S4b: Remove this refusal when send recording is available.
+    if send && !cli.dry_run && cli.replay.is_none() && cli.record.is_some() {
+        return Err(Diagnostic::new(
+            Code::InvalidInput,
+            Span::default(),
+            "Recording of send runs is not available yet.",
+        ));
+    }
     if send && cli.allow_effects {
         return Err(denied("`--allow-effects` can't be used with `send`.".into())
             .with_help("Run `velme allow` to approve this project's send grants."));
@@ -1415,8 +1470,7 @@ fn effect_preflight(
             if !approved.has_pins() {
                 return Err(send_pin_refusal());
             }
-            let terminal = if cli.dry_run { None } else { send_terminal()? };
-            live.send = Some((approved, terminal));
+            live.send = Some(approved);
         }
     }
     Ok(live)
@@ -1434,28 +1488,25 @@ fn check_send_stdin(input: Option<&str>, terminal: bool) -> Result<(), Diagnosti
 }
 
 #[cfg(unix)]
-fn send_terminal() -> Result<Option<std::fs::File>, Diagnostic> {
+fn send_terminal() -> outbound::TerminalOpen {
     use rustix::fs::{Mode, OFlags, open};
     let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
     checked_send_terminal(open("/dev/tty", flags, Mode::empty()))
 }
 
 #[cfg(unix)]
-fn checked_send_terminal(opened: rustix::io::Result<rustix::fd::OwnedFd>) -> Result<Option<std::fs::File>, Diagnostic> {
+fn checked_send_terminal(opened: rustix::io::Result<rustix::fd::OwnedFd>) -> outbound::TerminalOpen {
     use rustix::io::Errno;
     match opened.map(std::fs::File::from) {
         Ok(terminal) if terminal.is_terminal() => Ok(Some(terminal)),
-        Err(Errno::NXIO) => Ok(None),
-        _ => Err(Diagnostic::new(
-            Code::SendNotConfirmed,
-            Span::default(),
-            "Velme couldn't open the trusted terminal for send consent.",
-        )),
+        Err(Errno::NXIO | Errno::NODEV | Errno::NOTTY) => Ok(None),
+        Ok(_) => Err(std::io::Error::other("the trusted terminal is not a terminal device")),
+        Err(error) => Err(error.into()),
     }
 }
 
 #[cfg(not(unix))]
-fn send_terminal() -> Result<Option<std::fs::File>, Diagnostic> {
+fn send_terminal() -> outbound::TerminalOpen {
     // Saved send approval is unavailable on platforms without verified store access.
     Ok(None)
 }
@@ -1989,6 +2040,8 @@ fn json_outcome(
             calls: r.calls.clone(),
             saved: r.saved.clone(),
             outbound_preview: r.outbound_preview.as_ref(),
+            outbound: r.outbound.as_ref(),
+            local_publication: r.local_publication,
         })
         .collect();
     let failed = exit != EXIT_OK || results.iter().any(|r| r.status == "failed");
@@ -2005,13 +2058,23 @@ fn json_outcome(
 
 /// Prints `outcome`, with `notices` after its own under `--json`, and returns the exit code of every diagnostic in it.
 fn print_outcome(analyzed: &Analyzed, outcome: &Outcome, cli: &Cli, notices: Vec<String>) -> u8 {
+    print_outcome_to(analyzed, outcome, cli, notices, print_out)
+}
+
+fn print_outcome_to(
+    analyzed: &Analyzed,
+    outcome: &Outcome,
+    cli: &Cli,
+    notices: Vec<String>,
+    mut stdout: impl FnMut(&str),
+) -> u8 {
     let path = &analyzed.path;
     let file = file_diagnostics(analyzed, outcome, cli);
     let all = outcome_diagnostics(&file, outcome);
     let exit = exit_code(&all);
     if cli.json {
         match json_outcome(analyzed, outcome, file, notices, exit) {
-            Ok(out) => print_out(&format!("{}\n", render::escape_json(&out))),
+            Ok(out) => stdout(&format!("{}\n", render::escape_json(&out))),
             Err(_) => return EXIT_INTERNAL,
         }
     } else {
@@ -2022,12 +2085,12 @@ fn print_outcome(analyzed: &Analyzed, outcome: &Outcome, cli: &Cli, notices: Vec
         };
         // Progress first, so the lines for what passed read above the errors (`tooling/40` §3.3); `-q` drops them.
         if !cli.quiet {
-            print_out(&show(&outcome.progress));
+            stdout(&show(&outcome.progress));
         }
         if outcome.escaped {
-            print_out(&outcome.shown);
+            stdout(&outcome.shown);
         } else {
-            print_out(&show(&outcome.shown));
+            stdout(&show(&outcome.shown));
         }
         let text = analyzed.text.as_deref();
         let mut err = render::render_human(&analyzed.diagnostics, path, text, err_color);
@@ -2124,6 +2187,10 @@ struct JsonResult<'a> {
     saved: Vec<SavedJson>,
     #[serde(skip_serializing_if = "Option::is_none")]
     outbound_preview: Option<&'a preview::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outbound: Option<&'a outbound::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_publication: Option<velme_runtime::PublicationState>,
 }
 
 /// One file a run saved, in the `--json` envelope (R-CLI-27, D-201).
@@ -2254,14 +2321,15 @@ mod tests {
     #[test]
     fn send_preflight_distinguishes_an_absent_terminal_from_an_error() {
         use rustix::io::Errno;
-        assert!(
-            checked_send_terminal(Err(Errno::NXIO))
-                .expect("no controlling terminal")
-                .is_none()
-        );
+        for reason in [Errno::NXIO, Errno::NODEV, Errno::NOTTY] {
+            assert!(
+                checked_send_terminal(Err(reason))
+                    .expect("no controlling terminal")
+                    .is_none()
+            );
+        }
         let error = checked_send_terminal(Err(Errno::ACCESS)).expect_err("terminal error");
-        assert_eq!(error.code, Code::SendNotConfirmed);
-        assert_eq!(code_exit(error.code), EXIT_EXECUTION_FAILED);
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     }
 
     #[test]

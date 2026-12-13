@@ -111,6 +111,10 @@ pub enum EventFailure {
         /// The configured `fetch_max_wait`, in milliseconds.
         cap_ms: u64,
     },
+    /// A prepared immediate request was refused before transport.
+    SendRefused(crate::send::SendRefusal),
+    /// A prepared call stopped before its effect completed.
+    SendStopped,
     /// Any other code a handler can answer with (a stub's `VL0505`, or the internal `VL0607`): recorded by its code alone,
     /// and replayed as an internal error (`runtime/30` R-RUN-37).
     Other {
@@ -140,6 +144,8 @@ impl EventFailure {
         match self {
             EventFailure::Effect { code, .. } | EventFailure::Other { code } => code,
             EventFailure::Limit { .. } => "VL0609",
+            EventFailure::SendRefused(_) => "VL0805",
+            EventFailure::SendStopped => "VL0603",
         }
     }
 
@@ -147,6 +153,8 @@ impl EventFailure {
         match self {
             EventFailure::Effect { code, reason, .. } => format!("{code} {reason}"),
             EventFailure::Limit { cap_ms } => format!("VL0609 fetch_max_wait of {cap_ms} ms"),
+            EventFailure::SendRefused(reason) => format!("VL0805 {}", reason.as_str()),
+            EventFailure::SendStopped => "VL0603 stopped".to_owned(),
             EventFailure::Other { code } => code.clone(),
         }
     }
@@ -159,6 +167,27 @@ pub enum EventArgs {
     Values(Vec<Value>),
     /// `b3:<hex>` of the canonical JSON of the argument array.
     Digest(String),
+    /// Safe metadata for a prepared outbound request.
+    Send(SendEvent),
+    /// A send handler refused preparation before a request digest existed.
+    SendPreparationRefused,
+}
+
+/// The safe identity and canonical request digest of a prepared send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendEvent {
+    /// Immediate or staged dispatch.
+    pub mode: &'static str,
+    /// Approved HTTP method.
+    pub method: velme_builtins::send::Method,
+    /// Approved destination label.
+    pub label: String,
+    /// Zero-based preparation order.
+    pub encounter_index: usize,
+    /// BLAKE3 digest of the screened canonical request tuple.
+    pub request_digest: String,
+    /// Byte length of the canonical request tuple.
+    pub request_bytes: usize,
 }
 
 /// What a successful call answered, as the policy keeps it. Under `digest` and `none` the value is dropped as soon as the
@@ -175,6 +204,17 @@ pub enum EventResult {
         /// The length of the canonical JSON.
         bytes: usize,
         /// The status of a `fetch`.
+        status: Option<Value>,
+    },
+    /// Screened immediate response retained for recording, projected as a digest in a trace.
+    SendResponse {
+        /// The original handler value.
+        value: Value,
+        /// Canonical result digest.
+        digest: String,
+        /// Canonical result byte length.
+        bytes: usize,
+        /// Checked response status.
         status: Option<Value>,
     },
 }
@@ -212,6 +252,49 @@ pub struct EffectEvent {
 }
 
 impl EffectEvent {
+    pub(crate) fn from_send(
+        path: &[InvocationStep],
+        ordinal: u64,
+        op: &str,
+        prepared: Option<SendEvent>,
+        answer: &Result<Value, Failure>,
+        refusal: Option<crate::send::SendRefusal>,
+    ) -> Self {
+        let outcome = match answer {
+            Err(failure) if prepared.is_none() => Err(EventFailure::Other {
+                code: failure.code().as_str().to_owned(),
+            }),
+            Err(failure) if failure.code() == velme_diagnostics::Code::Timeout => Err(EventFailure::SendStopped),
+            Err(failure) if failure.code() == velme_diagnostics::Code::SendNotConfirmed => {
+                Err(refusal.map_or_else(|| EventFailure::of(failure), EventFailure::SendRefused))
+            }
+            Err(failure) => Err(EventFailure::of(failure)),
+            Ok(Value::Boolean(true)) => Ok(EventResult::Value(Value::Boolean(true))),
+            Ok(value) => digest(value)
+                .map(|(digest, bytes)| EventResult::SendResponse {
+                    value: value.clone(),
+                    digest,
+                    bytes,
+                    status: match value {
+                        Value::Record(record) => record.get("status").cloned(),
+                        _ => None,
+                    },
+                })
+                .map_err(|_| EventFailure::Other {
+                    code: "VL0607".to_owned(),
+                }),
+        };
+        Self {
+            path: path.to_vec(),
+            ordinal,
+            op: op.to_owned(),
+            args: prepared.map_or(EventArgs::SendPreparationRefused, EventArgs::Send),
+            outcome,
+            retries: None,
+            proxy: false,
+        }
+    }
+
     /// The event of a handler's answer as `policy` keeps it, or `None` for an operation with no events.
     pub fn from_answer(
         path: &[InvocationStep],
@@ -269,13 +352,24 @@ impl EffectEvent {
 
     pub(crate) fn line_with(&self, show: &impl Fn(&Value) -> String) -> String {
         let args = match &self.args {
+            EventArgs::Send(send) => format!(
+                "{}, {} {}, encounter {}, {}",
+                send.mode,
+                send.method.as_str(),
+                send.label,
+                send.encounter_index,
+                send.request_digest
+            ),
             EventArgs::Digest(digest) => format!("{}…", &digest[..15]),
+            EventArgs::SendPreparationRefused => String::new(),
             EventArgs::Values(values) => values.iter().map(show).collect::<Vec<_>>().join(", "),
         };
         let shown = match &self.outcome {
             Err(failure) => format!("✗ {}", failure.short()),
             Ok(EventResult::Value(value)) => show(value),
-            Ok(EventResult::Digest { digest, bytes, .. }) => format!("{}… ({bytes} bytes)", &digest[..15]),
+            Ok(EventResult::Digest { digest, bytes, .. } | EventResult::SendResponse { digest, bytes, .. }) => {
+                format!("{}… ({bytes} bytes)", &digest[..15])
+            }
         };
         format!("{}({args}) → {shown}", self.op)
     }

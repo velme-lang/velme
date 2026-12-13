@@ -165,6 +165,16 @@ pub enum Error {
     },
     /// A valid outbound call in a generated verification case has no fixture.
     SendOmission,
+    /// A live outbound request was not authorized.
+    SendRefused {
+        /// A safe, stable refusal reason.
+        reason: &'static str,
+    },
+    /// Outbound attempts consumed the run's total send-wait allowance.
+    SendWaitExceeded {
+        /// The run allowance in milliseconds.
+        limit_ms: u64,
+    },
     /// `VL0805`: preview prepared an immediate request and cannot supply its response.
     PreviewImmediate,
     /// `VL0609`: the fetch wall-time limit ran out.
@@ -287,7 +297,8 @@ impl Failure {
     /// The diagnostic code.
     pub fn code(&self) -> Code {
         match &self.error {
-            Error::PreviewImmediate => Code::SendNotConfirmed,
+            Error::PreviewImmediate | Error::SendRefused { .. } => Code::SendNotConfirmed,
+            Error::SendWaitExceeded { .. } => Code::EffectLimitExceeded,
             Error::Internal(_) | Error::UnboundLocal | Error::EffectUnavailable { .. } => Code::InternalError,
             Error::EffectFailed(_) => Code::EffectFailed,
             Error::EffectNotGiven { .. } | Error::SendOmission => Code::EffectNotGiven,
@@ -318,6 +329,15 @@ impl Failure {
                 "Preview cannot perform this immediate request.",
             )
             .with_note("Downstream preview is unavailable."),
+            Error::SendRefused { reason } => {
+                Diagnostic::new(Code::SendNotConfirmed, span, "The outbound request was not authorized.")
+                    .with_note(*reason)
+            }
+            Error::SendWaitExceeded { limit_ms } => Diagnostic::new(
+                Code::EffectLimitExceeded,
+                span,
+                format!("Outbound requests reached the send_max_wait limit of {limit_ms} ms."),
+            ),
             Error::SendOmission => {
                 Diagnostic::new(Code::EffectNotGiven, span, "This generated input needs a send fixture.")
                     .with_send_omission()

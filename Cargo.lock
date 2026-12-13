@@ -2142,9 +2142,11 @@ dependencies = [
  "libc",
  "ring",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "toml",
+ "url",
  "velme-builtins",
  "velme-check",
  "velme-diagnostics",
@@ -2154,6 +2156,7 @@ dependencies = [
  "velme-syntax",
  "velme-synth",
  "velme-test-support",
+ "webpki-root-certs",
 ]
 
 [[package]]

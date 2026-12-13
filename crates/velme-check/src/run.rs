@@ -891,6 +891,8 @@ fn cause_text(cause: &Failure, show: &dyn Fn(&str) -> String) -> String {
         | Error::OutOfMemory { .. }
         | Error::Interrupted
         | Error::TooDeep { .. }
+        | Error::SendRefused { .. }
+        | Error::SendWaitExceeded { .. }
         | Error::ScratchFull { .. } => "something went wrong inside Velme".to_owned(),
     }
 }

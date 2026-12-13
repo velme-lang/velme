@@ -15,6 +15,11 @@ use crate::sched::Options;
 pub trait Clock: Debug + Send + Sync {
     /// The time since some fixed start.
     fn now(&self) -> Duration;
+
+    /// Translate a reading to a host monotonic instant when this clock uses one (R-RUN-24).
+    fn instant_at(&self, _reading: Duration) -> Option<Instant> {
+        None
+    }
 }
 
 /// The host's monotonic clock.
@@ -39,6 +44,10 @@ impl Default for SystemClock {
 impl Clock for SystemClock {
     fn now(&self) -> Duration {
         self.origin.elapsed()
+    }
+
+    fn instant_at(&self, reading: Duration) -> Option<Instant> {
+        self.origin.checked_add(reading)
     }
 }
 
@@ -140,6 +149,23 @@ impl Watchdog {
             return true;
         }
         false
+    }
+
+    /// The active run's absolute deadline, including any enclosing command's watchdog.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        let paused = self.paused.lock().unwrap_or_else(|e| e.into_inner());
+        let own = (paused.waiting == 0)
+            .then(|| {
+                self.started
+                    .saturating_add(self.max_wall_clock)
+                    .saturating_add(paused.total)
+            })
+            .and_then(|reading| self.clock.instant_at(reading));
+        drop(paused);
+        match (own, self.command.as_ref().and_then(|command| command.deadline())) {
+            (Some(own), Some(command)) => Some(own.min(command)),
+            (own, command) => own.or(command),
+        }
     }
 
     /// The watchdog as the interpreter asks it, every so often, whether to stop.

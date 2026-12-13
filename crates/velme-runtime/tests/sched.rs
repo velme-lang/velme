@@ -596,6 +596,134 @@ fn code_of(run: &GoalRun) -> Option<Code> {
     run.outcome.as_ref().err().and_then(|failed| failed.code())
 }
 
+#[test]
+fn unattended_delete_is_blocked_after_required_check_or_result_budget_failure() {
+    use velme_builtins::effect::StopCheck;
+    use velme_builtins::execution::{Error, Failure};
+    use velme_builtins::send::Method;
+    use velme_runtime::SendEvent;
+    use velme_runtime::send::{Approval, DispatchFact, Invocation, LiveSend, SendAnswer, SendRefusal, Stop};
+
+    #[derive(Debug, Default)]
+    struct UnattendedDelete(AtomicUsize);
+    impl LiveSend for UnattendedDelete {
+        fn operation_limit(&self) -> u64 {
+            10
+        }
+        fn body_limit(&self) -> u64 {
+            1024
+        }
+        fn perform(&self, call: Invocation<'_>, _: Stop<'_>) -> SendAnswer {
+            assert_eq!(call.operation, "request");
+            assert_eq!(call.args[1], Value::text("DELETE"));
+            assert!(call.gate_closed, "an unattended DELETE would reach DNS");
+            self.0.fetch_add(1, Ordering::Relaxed);
+            SendAnswer {
+                result: Err(Error::SendRefused { reason: "gate_closed" }.into()),
+                prepared: Some(SendEvent {
+                    mode: "immediate",
+                    method: Method::Delete,
+                    label: "events".to_owned(),
+                    encounter_index: 0,
+                    request_digest: format!("b3:{}", "0".repeat(64)),
+                    request_bytes: 0,
+                }),
+                refusal: Some(SendRefusal::GateClosed),
+            }
+        }
+        fn admit(&self, _: &GoalRun, _: &StopCheck<'_>) -> Result<bool, Failure> {
+            panic!("a required failure must block staged admission");
+        }
+        fn dispatch(&self, _: Stop<'_>) -> Result<(), Failure> {
+            panic!("a required failure must block staged dispatch");
+        }
+        fn dispatch_facts(&self) -> (Approval, Vec<DispatchFact>) {
+            (Approval::NotReached, Vec::new())
+        }
+    }
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sched/send-gate");
+    fs::create_dir_all(&dir).expect("project directory");
+    for (check, argument, code) in [
+        (
+            "    check:\n        - result == \"success\"\n",
+            "failure".to_owned(),
+            "VL0501",
+        ),
+        ("", "x".repeat(1_100_000), "VL0606"),
+    ] {
+        let source = format!(
+            r#"language: velme/0.5
+
+goal Required(text: Text) -> Text:
+    plan: "Return text."
+{check}
+goal Erase() -> HttpResponse:
+    effects send
+    plan: "Delete an event."
+
+goal Main(text: Text) -> Boolean:
+    effects send
+    call:
+        checked = Required(text)
+        erased = Erase()
+    plan: "Return true."
+"#
+        );
+        let program = program(&source);
+        let text = json!({"t": "Text"});
+        let boolean = json!({"t": "Boolean"});
+        let response = json!({"t": "Record", "name": "HttpResponse"});
+        let types = json!({
+            "HttpHeader": {"fields": [["name", text], ["value", text]]},
+            "HttpResponse": {"fields": [["status", number()], ["headers", {"t": "List", "of": {"t": "Record", "name": "HttpHeader"}}], ["body", text]]}
+        });
+        let literal_text = |value: &str| json!({"kind": "literal", "type": text, "value": value});
+        let request_args = ["events", "DELETE", r#"{"id":1}"#, ""].map(literal_text);
+        let request = json!({"kind": "effect", "op": "request", "args": request_args});
+        for (name, effects, inputs, output, body) in [
+            (
+                "Required",
+                json!([]),
+                json!([["text", text]]),
+                text.clone(),
+                input("text"),
+            ),
+            ("Erase", json!(["send"]), json!([]), response, request),
+            (
+                "Main",
+                json!(["send"]),
+                json!([["text", text]]),
+                boolean.clone(),
+                json!({"kind": "literal", "type": boolean, "value": true}),
+            ),
+        ] {
+            let calls = calls(&program, goal_id(&program, name)).expect("calls");
+            let types = if name == "Required" { json!({}) } else { types.clone() };
+            let builtins = if name == "Required" { BUILTINS_VERSION } else { "0.5" };
+            let ir = json!({"effects": effects, "ir_version": IR_VERSION, "builtins_version": builtins,
+                "goal": name, "types": types, "domains": {}, "inputs": inputs, "output": output, "calls": calls, "body": body});
+            install(&dir, FILE, &program, &ir.to_string());
+        }
+        let id = goal_id(&program, "Main");
+        let lock = Lock::read(&dir).expect("lock").expect("installed");
+        let registry = Registry::load(&program, id, FILE, &lock, &Store::new(&dir)).expect("registry");
+        for jobs in [1, 8] {
+            let handler = Arc::new(UnattendedDelete::default());
+            let mut options = Options::default().with_jobs(jobs);
+            options.live_send = Some(handler.clone());
+            let run = run_goal(&program, id, &source, &registry, vec![Value::text(&argument)], options);
+            assert_eq!(code_of(&run).map(Code::as_str), Some(code), "{:?}", run.outcome);
+            assert_eq!(handler.0.load(Ordering::Relaxed), 1);
+            assert!(
+                run.calls
+                    .iter()
+                    .any(|call| matches!(&call.run, Some(child) if code_of(child).map(Code::as_str) == Some("VL0805")))
+            );
+        }
+    }
+}
+
 /// A clock that reads the milliseconds it is given in turn, and the last of them for every read after (`runtime/30`
 /// R-RUN-24). Every read is at a fixed point of the run, so a run over one goal reads it the same way every time.
 #[derive(Debug)]

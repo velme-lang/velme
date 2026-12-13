@@ -2102,7 +2102,7 @@ fn f12_a_failed_random_run_names_its_seed() {
 }
 
 #[test]
-fn ac_cli_40_a_run_lists_the_files_it_saved_and_a_failed_run_none() {
+fn ac_cli_40_a_run_lists_saved_files_when_publication_succeeds() {
     let dir = local_effects("effects_saved");
     let args = [
         "run",
@@ -2134,7 +2134,7 @@ fn ac_cli_40_a_run_lists_the_files_it_saved_and_a_failed_run_none() {
         quiet.stdout,
         "Saved out/b.txt\nSaved out/sub/a.txt\n\nResult:\n[\n  {\n    \"path\": \"out/b.txt\",\n    \"text\": \"hi\"\n  },\n  {\n    \"path\": \"out/sub/a.txt\",\n    \"text\": \"hi\"\n  }\n]\n"
     );
-    // A failed run saves nothing and lists nothing.
+    // A conflict prevents publication, so neither output lists saved files.
     let clash = ["run", "effects.velme", "--goal", "Clash", "--allow-effects"];
     let failed = velme(&dir, &clash);
     assert_eq!(failed.code, 3, "{}", failed.stderr);
@@ -5589,11 +5589,7 @@ fn send_store_is_readable_by_v04_and_unknown_versions_grant_no_authority() {
     expect_diagnostic(velme_env(&dir, &run, &SEND_SECRETS, b""), "VL0802", "velme allow");
     let reapprove = velme_env(&dir, &["allow", "--yes"], &SEND_SECRETS, b"");
     assert_eq!(reapprove.code, 0, "{}", reapprove.stderr);
-    expect_diagnostic(
-        velme_env(&dir, &run, &SEND_SECRETS, b""),
-        "VL0802",
-        "dispatch is disabled",
-    );
+    expect_diagnostic(velme_env(&dir, &run, &SEND_SECRETS, b""), "VL0805", "unavailable");
 }
 
 #[cfg(unix)]
@@ -5710,7 +5706,7 @@ fn ac_cli_50_send_approval() {
         assert_eq!(fs::read_to_string(&store).expect("unchanged approval"), baseline);
     }
     fs::write(&config, SEND_GRANT.replace("X-Rate-Key", "x-rate-key")).expect("same header");
-    expect_diagnostic(execute(&run, &SEND_SECRETS), "VL0802", "dispatch is disabled");
+    expect_diagnostic(execute(&run, &SEND_SECRETS), "VL0805", "unavailable");
     fs::write(&config, SEND_GRANT).expect("restore grant");
     let rotated = [
         (
@@ -5729,6 +5725,7 @@ fn ac_cli_50_send_approval() {
 
     fs::write(&user, "[send]\nallowed_origins = ['https://api.example.net']\n").expect("user ceiling");
     expect_diagnostic(approve(&plain), "VL0902", "https://hooks.example.net");
+    expect_diagnostic(execute(&run, &rotated), "VL0902", "https://hooks.example.net");
     fs::write(
         &user,
         "[send]\nallowed_origins = ['https://api.example.net', 'https://hooks.example.net']\n",
@@ -5871,6 +5868,15 @@ fn ac_run_65_live_send_preflight() {
     let trace = ["trace", "send.velme", "--goal", "Main", "--locked"];
     let approve = |env| velme_env(&dir, &["allow", "--yes"], env, b"");
     let execute = |args: &[&str], env| velme_env(&dir, args, env, b"");
+    // The evaluated consent and trace cases use the injected terminal in outbound::live_tests.
+    let mut record = run.to_vec();
+    record.extend(["--record", "refused-send.json"]);
+    expect_diagnostic(
+        execute(&record, &[]),
+        "VL0902",
+        "Recording of send runs is not available yet",
+    );
+    assert!(!dir.join("refused-send.json").exists());
     for args in [&run[..], &trace] {
         expect_diagnostic(execute(args, &SEND_SECRETS), "VL0802", "velme allow");
         let mut once = args.to_vec();
@@ -5925,20 +5931,10 @@ fn ac_run_65_live_send_preflight() {
     expect_diagnostic(execute(&run, &SEND_SECRETS[..1]), "VL0804", "shared");
     let invalid_bearer = [SEND_SECRETS[0], ("VELME_SECRET_SHARED", "visible!not!a!bearer")];
     expect_diagnostic(execute(&run, &invalid_bearer), "VL0804", "shared");
-    for args in [&run[..], &trace] {
-        expect_diagnostic(execute(args, &SEND_SECRETS), "VL0802", "dispatch is disabled");
-    }
     let redirected = ["run", "send.velme", "--goal", "Main", "--locked", "--input", "-"];
-    expect_diagnostic(
-        velme_env(&dir, &redirected, &SEND_SECRETS, b"{}"),
-        "VL0802",
-        "dispatch is disabled",
-    );
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    for (args, code, message) in [
-        (&redirected[..], "VL0902", "--input -"),
-        (&run[..], "VL0802", "dispatch is disabled"),
-    ] {
+    {
+        let (args, code, message) = (&redirected[..], "VL0902", "--input -");
         use std::os::unix::process::CommandExt as _;
 
         let output_path = dir.join("send-pty-output");

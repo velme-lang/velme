@@ -117,13 +117,21 @@ fn check(root: &Value, schema: &Value, instance: &Value, path: &str, out: &mut V
             "if" => {
                 let mut errors = Vec::new();
                 check(root, rule, instance, path, &mut errors);
-                if errors.is_empty()
-                    && let Some(consequence) = schema.get("then")
-                {
+                let branch = if errors.is_empty() { "then" } else { "else" };
+                if let Some(consequence) = schema.get(branch) {
                     check(root, consequence, instance, path, out);
                 }
             }
-            "then" => {}
+            "then" | "else" => {}
+            "minLength" | "maxLength" => {
+                let limit = rule.as_u64().expect("string length bound is a nonnegative integer");
+                if let Some(text) = instance.as_str() {
+                    let length = text.chars().count() as u64;
+                    if (keyword == "minLength" && length < limit) || (keyword == "maxLength" && length > limit) {
+                        out.push(format!("{path}: exceeds {keyword} constraint {limit}"));
+                    }
+                }
+            }
             "properties" => {
                 if let Some(object) = instance.as_object() {
                     for (name, sub) in rule.as_object().into_iter().flatten() {
@@ -230,6 +238,48 @@ fn matches(pattern: &str, text: &str) -> bool {
                     .all(|token| token.split('~').skip(1).all(|escape| escape.starts_with(['0', '1'])))
             });
     }
+    if pattern == "^[a-z][a-z0-9_]{0,62}$" {
+        return send_label(text);
+    }
+    if pattern.starts_with("^https://(?=.{1,253}$)") {
+        return text.strip_prefix("https://").is_some_and(|host| {
+            let last = host.rsplit('.').next().unwrap_or_default();
+            host.len() <= 253
+                && !last.bytes().all(|b| b.is_ascii_digit())
+                && !last
+                    .strip_prefix("0x")
+                    .is_some_and(|tail| tail.bytes().all(|b| b.is_ascii_hexdigit()))
+                && host.split('.').all(|label| {
+                    (1..=63).contains(&label.len())
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                })
+        });
+    }
+    if pattern.starts_with(r"^(?:/(?!\.{1,2}(?:/|$))") {
+        let Some(path) = text.strip_prefix('/') else {
+            return false;
+        };
+        let segments = path.split('/');
+        if pattern.ends_with(r"/\{secret_path\}$") {
+            return path
+                .strip_suffix("/{secret_path}")
+                .is_some_and(|prefix| prefix.split('/').all(literal_path_segment));
+        }
+        if pattern.contains("secret_path") {
+            return segments.into_iter().all(|segment| {
+                literal_path_segment(segment)
+                    || segment
+                        .strip_prefix('{')
+                        .and_then(|s| s.strip_suffix('}'))
+                        .is_some_and(|name| name != "secret_path" && send_label(name))
+            });
+        }
+        return segments.into_iter().all(encoded_path_segment);
+    }
     let body = pattern
         .strip_prefix('^')
         .and_then(|p| p.strip_suffix('$'))
@@ -285,10 +335,175 @@ fn matches(pattern: &str, text: &str) -> bool {
     chars.next().is_none()
 }
 
+fn send_label(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    text.len() <= 63
+        && bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn unreserved(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"._~-".contains(&byte)
+}
+
+fn literal_path_segment(segment: &str) -> bool {
+    !segment.is_empty() && !matches!(segment, "." | "..") && segment.bytes().all(unreserved)
+}
+
+fn encoded_path_segment(segment: &str) -> bool {
+    if segment.is_empty() || matches!(segment, "." | "..") {
+        return false;
+    }
+    let upper_hex = |byte: u8| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte);
+    let mut bytes = segment.bytes();
+    while let Some(byte) = bytes.next() {
+        if !(unreserved(byte)
+            || byte == b'%' && bytes.next().is_some_and(upper_hex) && bytes.next().is_some_and(upper_hex))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn assert_definition(name: &str, instance: &Value, valid: bool) {
+        let schema: Value = serde_json::from_str(&crate::read(&crate::repo(CLI_SCHEMA))).expect("schema");
+        let mut found = Vec::new();
+        check(&schema, &schema["$defs"][name], instance, "$", &mut found);
+        assert_eq!(found.is_empty(), valid, "{name}: {instance}\n{}", found.join("\n"));
+    }
+
+    #[test]
+    fn outbound_approval_schema_requires_the_gate_state_and_limits_its_reason() {
+        for state in ["not_reached", "not_needed", "declined", "confirmed", "unattended"] {
+            assert_definition("outbound", &json!({"requests": [], "approval":{"state":state}}), true);
+            assert_definition("outboundApproval", &json!({"state":state,"reason":"failed"}), false);
+        }
+        for reason in ["unavailable", "failed", "unattended_cap", "watchdog"] {
+            assert_definition(
+                "outboundApproval",
+                &json!({"state":"unavailable","reason":reason}),
+                true,
+            );
+            assert_definition("outboundApproval", &json!({"state":reason}), false);
+        }
+        assert_definition(
+            "outboundApproval",
+            &json!({"state":"unavailable","reason":"declined"}),
+            false,
+        );
+        assert_definition("outbound", &json!({"requests":[]}), false);
+    }
+
+    #[test]
+    fn outbound_request_schema_rejects_unsafe_or_impossible_combinations() {
+        let request = json!({
+            "encounter_index":0, "invocation":[], "ordinal":0, "mode":"staged", "label":"events",
+            "operation":"notify", "method":"POST", "origin":"https://events.test",
+            "template":"/events/{id}", "public_path":"/events/1", "private_route_verified":false,
+            "substitutions":{"id":{"kind":"uint","value":1}}, "request_digest":format!("b3:{}", "1".repeat(64)),
+            "state":"not_sent", "authority":"confirmed", "attempt_index":0
+        });
+        assert_definition("outboundRequest", &request, true);
+        for (key, value) in [
+            ("substitutions", json!({"id":{"kind":"uint","value":"1"}})),
+            ("substitutions", json!({"id":{"kind":"text","value":1}})),
+            (
+                "substitutions",
+                json!({"id":{"kind":"uint","value":9007199254740992_u64}}),
+            ),
+            ("substitutions", json!({"id":{"kind":"uint","value":1,"pin":"hidden"}})),
+            (
+                "substitutions",
+                json!({"id":{"kind":"text","value":"safe","body":"hidden"}}),
+            ),
+            ("origin", json!("https://events.test/path")),
+            ("origin", json!("https://user@events.test")),
+            ("origin", json!("https://events.test:443")),
+            ("origin", json!("https://127.0.0.1")),
+            ("public_path", json!("/events/id?token=1")),
+            ("public_path", json!("/events/../id")),
+            ("public_path", json!("/events//id")),
+            ("template", json!("/events/{secret_path}")),
+            ("authority", Value::Null),
+            ("reason", json!("failed")),
+            ("operation", json!("request")),
+            ("method", json!("DELETE")),
+            ("mode", json!("immediate")),
+            ("status", json!(200)),
+        ] {
+            let mut invalid = request.clone();
+            invalid[key] = value;
+            assert_definition("outboundRequest", &invalid, false);
+        }
+        let mut private = request.clone();
+        private["private_route_verified"] = json!(true);
+        private["template"] = json!("/hooks/{secret_path}");
+        private["public_path"] = Value::Null;
+        assert_definition("outboundRequest", &private, false);
+        private["substitutions"] = json!({});
+        assert_definition("outboundRequest", &private, true);
+        let mut disallowed_without_an_attempt = request;
+        disallowed_without_an_attempt
+            .as_object_mut()
+            .unwrap()
+            .remove("attempt_index");
+        disallowed_without_an_attempt["authority"] = Value::Null;
+        disallowed_without_an_attempt["reason"] = json!("gate_closed");
+        assert_definition("outboundRequest", &disallowed_without_an_attempt, false);
+        disallowed_without_an_attempt["operation"] = json!("request");
+        disallowed_without_an_attempt["mode"] = json!("immediate");
+        assert_definition("outboundRequest", &disallowed_without_an_attempt, true);
+    }
+
+    #[test]
+    fn trace_schema_closes_both_send_variants_and_keeps_legacy_effect_fields() {
+        let legacy = json!({"path":[],"ordinal":0,"op":"read_text","args":[{"k":"text","s":"path"}]});
+        assert_definition("effectEvent", &legacy, true);
+        let minimal = json!({"path":[],"ordinal":0,"op":"request","failure":{"code":"VL0803"}});
+        assert_definition("effectEvent", &minimal, true);
+        let mut prepared = json!({
+            "path": ["child", 0], "ordinal":0, "op":"request", "mode":"immediate", "method":"DELETE",
+            "label":"events", "encounter_index":0, "request_digest":format!("b3:{}", "1".repeat(64)),
+            "request_bytes": 30, "failure":{"code":"VL0805","reason":"gate_closed"}
+        });
+        assert_definition("effectEvent", &prepared, true);
+        for field in [
+            "mode",
+            "method",
+            "label",
+            "encounter_index",
+            "request_digest",
+            "request_bytes",
+        ] {
+            let mut invalid = prepared.clone();
+            invalid.as_object_mut().unwrap().remove(field);
+            assert_definition("effectEvent", &invalid, false);
+        }
+        for (key, value) in [
+            ("args", json!([])),
+            ("args_digest", prepared["request_digest"].clone()),
+            ("body", json!("hidden")),
+            ("failure", json!({"code":"VL0805"})),
+            ("failure", json!({"code":"VL0805","reason":"watchdog"})),
+            ("stopped", json!(true)),
+        ] {
+            let mut invalid = prepared.clone();
+            invalid[key] = value;
+            assert_definition("effectEvent", &invalid, false);
+        }
+        let mut unsafe_minimal = minimal;
+        unsafe_minimal["failure"]["reason"] = json!("secret");
+        assert_definition("effectEvent", &unsafe_minimal, false);
+        prepared.as_object_mut().unwrap().remove("failure");
+        prepared["stopped"] = json!(true);
+        assert_definition("effectEvent", &prepared, true);
+    }
 
     #[test]
     fn s2c_arch_3_published_run_schema_caps_fetch_bindings() {

@@ -402,16 +402,44 @@ and percent-decoded body. A match is `VL0803` with help to remove the sensitive 
 retain their original bytes for display, digest and dispatch. Preview and live sends use the same host screening.
 Both backends pass over-ceiling lengths without copying text. A simultaneous send-cap crossing and operand failure
 reports `VL0611`. Verification uses fixtures or omission, reserves at most 500 operations per case, and uses no live
-grant or credentials. A staged operation returns `true` after staging. An immediate operation uses the ordinary
-result charges before exposing its `HttpResponse` to the goal body.
+grant or credentials. A staged operation returns `true` after queuing and does no DNS during evaluation. An immediate
+operation gets authority and attempts dispatch before evaluation resumes. Its checked status, selected headers and bounded
+UTF-8 body form an `HttpResponse`, even for a non-2xx status. Apply ordinary result charges before exposing that value.
 
-**R-RUN-43** Outbound preview (RFC 0007 §§5, 8). With transitive `send`, preview visits runnable bindings in dependency
+Both modes attempt each ordinal at most once. `send_timeout` bounds an attempt from DNS through response screening.
+`send_max_wait` bounds cumulative attempt time, excluding prompts. The attempt stops with `VL0603` for the watchdog,
+`VL0609` for cumulative wait or `VL0608` for the attempt deadline, in that order at a tie. The watchdog also covers
+consent and publication. The effective unattended cap is the smaller of `send_max_ops` and
+`send_unattended_max_ops`. Charge each unattended immediate before DNS, including failed attempts. Admit an
+unattended batch in full before publishing or sending any of it. Confirmed sends need only the general allowance.
+
+**R-RUN-43** Outbound preview and live dispatch (RFC 0007 §§5, 8). With transitive `send`, preview visits runnable bindings in dependency
 waves, in source order within a wave, depth-first and in ascending loop index, irrespective of `--jobs`. It stages
 prospective local writes in memory and retains each screened prepared request in encounter order, including requests
 before a run cap. Each request receives a zero-based, run-wide encounter index on preparation, alongside its
 invocation path and effect ordinal. The first prepared immediate request ends evaluation with `VL0805`; no response is fabricated.
 Preview publishes no files, dispatches no send requests and writes no recording. Ordinary approved GETs and reads
 use their existing effect handlers and limits (R-CLI-37).
+
+Live runs with transitive `send` use that same serial evaluation order. A known required failure closes the immediate
+gate. Still visit required siblings under R-RUN-09. A later successfully prepared immediate call fails with `VL0805`
+and reason `gate_closed` before consent, an unattended charge or DNS. The blocked dispatch is a consequence of the
+earlier failure. Ordinary diagnostic precedence and whole-run stops still apply.
+
+After a successful evaluation, sort staged requests by canonical R-RUN-33 invocation order and then ordinal. Get
+admission under R-CLI-37 before publishing any staged files. For an admitted batch use D-273 set-asides even without
+protected stores. Check for stops before publication, each set-aside, each rename and before committing the renames.
+On a pre-commit stop restore through pinned handles, using one cleanup pass of up to five seconds. Report unresolved
+paths and backup locations. The publication operation reports `not_started` before it begins,
+`rolled_back` after successful precommit recovery, or `incomplete` when precommit recovery leaves unresolved
+paths. A successful publication, including a no-op, reports `committed`. After commit, retain published files and
+clean up backups. A cleanup failure keeps `committed`, the saved paths and a separate `local_commit` failure
+(D-288). Publication or cleanup failure leaves the batch unsent. After successful publication, attempt the batch serially and stop at its first failure.
+Only a checked 2xx acknowledges a staged request. A checked non-2xx fails with `VL0608`. A staged response never
+reaches the goal.
+
+Record and replay of executions with send activity or authority are pending. Until send recording is available, a
+live send run or trace requested with recording fails preflight with `VL0902`.
 
 ## 5. Failure semantics
 
@@ -629,7 +657,7 @@ A trace is a tree of events, ordered by **source order**, never by completion ti
 | `goal` | goal, artifact hash, kind, inputs, outcome, fuel used, memory used (cumulative bytes allocated, §7.1), duration (non-deterministic, excluded from comparisons); optional `gates[]` and `effects[]` (below); after a run-wide cap, the root's has `calls: []`, `checks: []` and outcome `failed`, and the `trace` object gains `"stopped": true` and `stopped_by`, the key reached first as an open string (the key, or `calls:<Goal>`; a timing field, excluded from comparisons, R-RUN-31) |
 | `call` | binding, child goal, wave, `index` (optional) for a `for` iteration (R-RUN-30), args, outcome (`ok` / `failed` / `skipped`), value, nested `goal`; a binding of an arm not taken is not a call and has none (R-RUN-29); a `for` binding has one per item at its source position in index order, none over `[]`, and one `skipped` without `index` when its wave never starts (R-RUN-30, D-194) |
 | `gate` | an entry of its goal's `gates[]`, in source order: `form` (`"when"` / `"choose"`), `conds` (each condition evaluated, in source order, as `{text, value}`; the failing one, on a value error, last and without `value`), `taken` (0-based arm index in source order, `otherwise` last; absent when no arm is taken or a condition failed), and `not_taken`, the lines of the arms not taken as `{arm, binding, goal}`, `arm` counted as `taken` is (`[]` after a condition's value error; R-RUN-29, D-192) |
-| `effect` | a read or fetch handler event in its invocation’s `effects[]`, in ordinal order; fields and policy are in R-RUN-37. Clock and random have no per-call events. |
+| `effect` | a read, fetch or send handler event in its invocation’s `effects[]`, in ordinal order; fields and policy are in R-RUN-37. Clock and random have no per-call events. |
 | `check` | source text, span, passed, values of every sub-expression referenced in a failure |
 | `failure` | code, message, root-cause path (`BuildPlayerSummary › FindBadge`) |
 
@@ -664,6 +692,14 @@ anywhere in v0.1 (tooling/41).
 **R-RUN-37** Effect events and the record policy (D-179, D-205). A call to the `read_text`, `list_files`, `fetch` or `fetch_text` handler adds an event, including on failure, except a `RunStopped` answer. Slot and entry-fuel failures have no event; a later fuel or memory failure keeps the handler's outcome. Clock and random have no per-call events: the trace holds `now_ms` and `run_seed` when the root declares the corresponding capability.
 
 Each event has `path`, `ordinal`, `op`, and either `result`, `digest` or `failure`. A fetch also has `retries` even when zero or failed, and `proxy: true` when it used a proxy; never include the proxy URL. `op` and failure `code` are open strings. The default `digest` policy keeps `args` and replaces a result with `digest: {digest, bytes}`, BLAKE3 of its canonical JSON (D-202). Fetch also keeps its status. `full` keeps the result; `none` replaces `args` with `args_digest` over their canonical JSON and keeps the result digest. A failure is always full: `{code, action, target, reason, help?}` for `VL0608`/`VL0803`, `{code, cap_ms}` for `VL0609`; `target` quotes the path or URL even under `none`; a URL is quoted without userinfo, query and fragment, though its path segments and a redirect hop's host stay visible. Any other handler failure is recorded by its code alone and replays as an internal error (`VL0607`). Ordinals count every effect operation of the invocation, clock and random included, so read and fetch ordinals may skip numbers, and replay keys events by (path, ordinal). `retries` and `proxy` count as part of the effect's result for INV-3 and replay: two runs whose results are equal but whose retry counts differ have different traces. Under `none`, `status` is not kept (the result digest covers it). The policy governs only effect payloads: `inputs`, `outcome.failure.message` (which can quote values derived from payloads) and failure targets are kept in full, and a digest of low-entropy content is no privacy guarantee. A golden that compares record bytes pins the clock (a test hook) or uses goals without `clock`, since `now_ms` is the wall clock. In the D-191 value walk (R-RUN-20), each goal event's effects come in ordinal order after its inputs and before its value, calls, gates and checks; args and result are value slots but digest objects are not. Human output shows `op(args) → value` or `✗ VLxxxx reason`; a digest shows `b3:` plus 12 hex digits and its byte count, truncated as R-RUN-20.
+
+A send handler emits an event after passing the ABI check. If preparation is refused before a request digest
+exists, the event carries `path`, `ordinal`, `op` and `failure.code` only. A prepared event includes `mode`,
+`method`, `label`, `encounter_index`, `request_digest` and `request_bytes`, with no arguments, body or
+substitutions. A prepared `VL0805` failure carries its typed reason. A prepared call interrupted by a stop uses
+`stopped: true`. The trace shows an immediate response's digest, byte count and status. The runtime retains the
+screened response and the attempt, unattended charge and gate closure facts independently of trace pruning and
+report rendering (D-288). The `velme-run/3` writer and replay remain pending.
 
 Fetch events take arguments and digests from the goal's pre-attachment request. Transport failures use the
 pre-attachment URL with user information, query and fragment removed and carry only Velme's own error text.
@@ -768,4 +804,6 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-60 | Approval, build and locked test of a fetch-declaring goal, and replay without live I/O, do not resolve a secret, even when its environment entry is unusable (R-RUN-41). |
 | AC-RUN-61 | If a later staged destination becomes an alias of a user store, `VL0803` restores the original identities of replaced files and removes earlier published outputs that were previously absent. If interference prevents restoration, `VL0803` names each unrestored destination and its recorded set-aside path in a note, and omits it from `saved` (R-RUN-34). |
 | AC-RUN-62 | Outbound preview gives `VL0611` when an operation crosses `send_max_ops` and exceeds an operand ceiling on the same call, on the interpreter and WASM. Earlier prepared requests remain visible, with no further operation, dispatch or file publication (R-RUN-42–43). |
+| AC-RUN-63 | A live transitive send run invokes siblings serially in source order at any job count. After a required check or result budget failure, a prepared immediate request stays unsent with `gate_closed` before consent, charge or DNS. A successful evaluation sorts the staged batch by canonical invocation order and ordinal, takes consent before publication, then dispatches serially after publication and stops at the first failure. A watchdog stop before publication commits rolls back the staged files and the batch remains unsent (R-RUN-42–43). |
+| AC-RUN-64 | The approved send operation, unattended, response, attempt-time and cumulative wait limits are enforced. Unattended immediate attempts are charged before DNS and the unattended batch fits wholly or is refused. Watchdog, cumulative wait and attempt expiry take precedence in that order at a tie. Each ordinal has at most one attempt (R-RUN-42). |
 | AC-RUN-65 | Live run and trace of a transitive send root refuse missing approval, one-run permission, missing or rotated pins, terminal stdin for `--input -`, and an unverifiable store; effective secrets are checked before execution (R-RUN-41, R-CLI-37). |
