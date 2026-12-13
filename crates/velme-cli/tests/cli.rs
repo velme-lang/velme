@@ -3254,11 +3254,13 @@ fn ac_cli_38_record_replay_contract() {
 fn ac_cli_39_replay_validation_live_limits_and_failed_records() {
     // Finding 9: the tagged test covers both legacy and /3 replay.
     replay_live_contract("replay_cli39");
+    #[cfg(unix)]
     p6s_gate_c1_replay_rejects_fetch_absent_from_locked_body();
     #[cfg(unix)]
     p6s_gate_c4_record_suppression_keeps_existing_record_and_committed_output();
     unused_send_grant_allows_live_digest_read_replay();
     replay_fetch_full_digest_failures_and_offline_order();
+    #[cfg(unix)]
     replay_fetch_snapshot_excludes_send_bindings();
     replay_send_acceptance("replay_cli39_send");
 }
@@ -3657,6 +3659,8 @@ const UNUSED_SEND_GRANT: &str = r#"[effects.send]
 unused = { origin = "https://unused.example", path = "/outbox", methods = ["POST"], secret = "unavailable", as = "bearer" }
 "#;
 
+// Uses the unix-only saved fetch_auth project (Windows refuses saved approvals, VL0901).
+#[cfg(unix)]
 fn replay_fetch_snapshot_excludes_send_bindings() {
     // Finding 6: a repeated GET snapshots the whole approved fetch map, including unused entries.
     let (dir, listener) = s2c_review_fetch_project("replay_fetch_snapshot", false);
