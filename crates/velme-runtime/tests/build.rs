@@ -16,11 +16,11 @@ use velme_diagnostics::Code;
 use velme_ir::IR_VERSION;
 use velme_runtime::{Backend, BuildInput, BuildReport, Clock, Lock, Mode, Options, Source, Status, Wasm, build};
 use velme_synth::{
-    AnthropicConfig, Identity, ProviderError, Recorder, Replay, Scripted, Step, SynthBackend, SynthOptions,
-    SynthProvider,
+    AnthropicConfig, AttemptDiagnostic, AttemptFeedback, Identity, ProviderError, Recorder, Replay, Scripted, Step,
+    SynthBackend, SynthOptions, SynthProvider, build_request,
 };
 use velme_test_support::mock::{MockResponse, MockServer};
-use velme_test_support::{PanicProvider, RecordingSleeper, body_reply, install, mock_anthropic, program};
+use velme_test_support::{PanicProvider, RecordingSleeper, body_reply, goal_id, install, mock_anthropic, program};
 
 const FILE: &str = "game.velme";
 
@@ -1139,6 +1139,234 @@ fn outbound_body() -> Value {
 
 fn outbound_replies(bodies: impl IntoIterator<Item = Value>) -> Scripted {
     Scripted::replies(bodies.into_iter().map(|body| json!({"body": body}).to_string()))
+}
+
+const CACHED_SEND_SENTINEL: &str = "cached-stub-sentinel";
+
+fn cached_send_source(send: bool, child_stub: &str, parent_stub: &str) -> String {
+    let effects = if send { "    effects send\n" } else { "" };
+    format!(
+        r#"language: velme/0.5
+
+goal Child(flag: Boolean) -> Boolean:
+{effects}    plan: "Start with true."
+    examples:
+        - Child(true) == true{child_stub}
+
+goal Parent() -> Text:
+{effects}    call:
+        value = Child(false)
+    plan: "Use the child value."
+    examples:
+        - Parent() == "expected"{parent_stub}
+"#
+    )
+}
+
+fn cached_send_stub(body: &str, headers: &str) -> String {
+    let body = json!(body);
+    format!(
+        " given:\n            request(\"dst\", \"POST\", \"{{}}\", \"{{}}\") == \
+         HttpResponse(status: 200, headers: [{headers}], body: {body})"
+    )
+}
+
+fn cached_send_seed(dir: &Path, text: &str, fallback: Value) -> (String, velme_ir::Fingerprint) {
+    let old = outbound_replies([
+        json!({"kind":"literal","type":{"t":"Boolean"},"value":true}),
+        json!({"kind":"if","cond":{"kind":"local","name":"value"},"then":outbound_text("expected"),"else":fallback}),
+    ]);
+    let built = build_with(dir, text, Some(&old), SynthOptions::default());
+    assert_eq!(
+        status(&built, "Parent"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        built.report
+    );
+    let program = program(text);
+    let lock = Lock::read(dir).expect("read lock").expect("lock");
+    let id = goal_id(&program, "Parent");
+    let registry = velme_runtime::Registry::load(&program, id, FILE, &lock, &velme_runtime::Store::new(dir))
+        .expect("load old candidate");
+    let cached = registry.get(id).expect("cached parent");
+    let mut ir = cached.ir.goal().clone();
+    ir.calls.clear();
+    (
+        velme_ir::to_canonical_string(&ir).expect("canonical cached candidate"),
+        cached.manifest.synthesis_key,
+    )
+}
+
+fn cached_send_replacement() -> Scripted {
+    outbound_replies([json!({"kind":"input","name":"flag"}), outbound_text("expected")])
+}
+
+#[test]
+fn ac_synth_123_cached_candidate_ir_cannot_carry_authored_send_stub_values() {
+    let sentinel = CACHED_SEND_SENTINEL;
+    let body_stub = cached_send_stub(sentinel, "");
+    let json_stub = cached_send_stub(r#"{"value":"cached\u002dstub-sentinel"}"#, "");
+    let header_stub = cached_send_stub("", &format!(r#"HttpHeader(name: "location", value: "{sentinel}")"#));
+    let operand_stub = format!(
+        r#" given:
+            notify("dst", "{{}}", "{sentinel}") == true"#
+    );
+    let short_stub = cached_send_stub("雪", "");
+    let number_stub = cached_send_stub(r#"{"long":-1234e-3,"short":-123e-2,"flag":true}"#, "");
+    let with_literal = |literal: Value| {
+        json!({"kind":"if","cond":{"kind":"binary","op":"eq","left":literal,"right":literal},
+            "then":outbound_text("unrelated"),"else":outbound_text("other")})
+    };
+    for (name, send, child, parent, fallback, projects) in [
+        ("own", true, "", body_stub.as_str(), outbound_text(sentinel), true),
+        (
+            "descendant",
+            true,
+            body_stub.as_str(),
+            "",
+            outbound_text(sentinel),
+            true,
+        ),
+        ("json", true, "", json_stub.as_str(), outbound_text(sentinel), true),
+        ("header", true, "", header_stub.as_str(), outbound_text(sentinel), true),
+        (
+            "operand",
+            true,
+            "",
+            operand_stub.as_str(),
+            outbound_text(sentinel),
+            true,
+        ),
+        ("short", true, "", short_stub.as_str(), outbound_text("雪"), false),
+        ("other", true, "", body_stub.as_str(), outbound_text("unrelated"), false),
+        ("pure", false, "", "", outbound_text("unrelated"), false),
+        (
+            "four digits",
+            true,
+            "",
+            number_stub.as_str(),
+            with_literal(json!({"kind":"literal","type":{"t":"Number"},"value":-1.234})),
+            true,
+        ),
+        (
+            "three digits",
+            true,
+            "",
+            number_stub.as_str(),
+            with_literal(json!({"kind":"literal","type":{"t":"Number"},"value":-1.23})),
+            false,
+        ),
+        (
+            "boolean",
+            true,
+            "",
+            number_stub.as_str(),
+            with_literal(json!({"kind":"literal","type":{"t":"Boolean"},"value":true})),
+            false,
+        ),
+    ] {
+        let dir = project(&format!("cached-send-{name}"));
+        let text = cached_send_source(send, child, parent);
+        let (old_ir, old_key) = cached_send_seed(&dir, &text, fallback);
+        if name == "descendant" {
+            fs::remove_file(dir.join("velme.lock")).expect("exercise the stored candidate without its pin");
+        }
+        let changed = text.replace("Start with true.", "Use the input.");
+        let provider = cached_send_replacement();
+        let built = build_with(&dir, &changed, Some(&provider), SynthOptions::default());
+        assert_eq!(
+            status(&built, "Parent"),
+            Status::Built(Source::Synthesized),
+            "{name}: {:?}",
+            built.report
+        );
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2, "{name}");
+        assert_eq!(provider.limits()[1].synthesis_key, old_key, "{name}");
+        let actual = velme_ir::to_canonical_string(&requests[1]).expect("canonical request");
+        if projects {
+            assert!(
+                !actual.contains(sentinel),
+                "{name}: cached candidate leaked a send stub literal"
+            );
+            if old_ir.contains(sentinel) {
+                assert!(
+                    built.report.goals[1].notes.iter().any(|note| note.contains(sentinel)),
+                    "{name}: the local rejection lost the actual result"
+                );
+            }
+        }
+        let program = program(&changed);
+        let mut expected = build_request(&program, goal_id(&program, "Parent"), &changed).expect("parent request");
+        let (code, message, detail) = if send {
+            (
+                Code::ExampleFailed,
+                "Verification case 1 failed. Check the outbound operation and its fixture.".to_owned(),
+                String::new(),
+            )
+        } else {
+            (
+                Code::VerificationFailed,
+                "The candidate failed verification: For Parent(), `Parent` gave \"unrelated\" but the example expects \"expected\".".to_owned(),
+                "input: {}".to_owned(),
+            )
+        };
+        expected.attempts.push(AttemptFeedback {
+            reply: if projects { String::new() } else { old_ir },
+            diagnostics: vec![AttemptDiagnostic {
+                code: code.as_str().to_owned(),
+                message,
+                path: None,
+                detail: Some(detail),
+                at: None,
+                quote: Vec::new(),
+            }],
+        });
+        assert_eq!(requests[1].attempts, expected.attempts, "{name}");
+        assert_eq!(
+            actual,
+            velme_ir::to_canonical_string(&expected).expect("expected request bytes"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn ac_synth_123_cached_candidate_ir_cannot_carry_authored_send_stub_values_in_synthesis_replay() {
+    let sentinel = CACHED_SEND_SENTINEL;
+    let text = cached_send_source(true, "", &cached_send_stub(sentinel, ""));
+    let recorded = project("cached-send-recorded");
+    let replayed = project("cached-send-replayed");
+    for dir in [&recorded, &replayed] {
+        cached_send_seed(dir, &text, outbound_text(sentinel));
+    }
+    let changed = text.replace("Start with true.", "Use the input.");
+    let fixtures = project("cached-send-fixtures");
+    let provider = cached_send_replacement();
+    let options = SynthOptions {
+        reply_format: velme_synth::ReplyFormat::IrJson,
+        ..SynthOptions::default()
+    };
+    let recorder = Recorder::new(Box::new(provider.clone()), &fixtures).with_options(&options);
+    let first = build_with(&recorded, &changed, Some(&recorder), options.clone());
+    assert_eq!(first.report.summary.calls, 2, "{:?}", first.report.goals);
+    assert_eq!(status(&first, "Parent"), Status::Built(Source::Synthesized));
+    let requests = provider.requests();
+    assert!(
+        !serde_json::to_string(&requests[1])
+            .expect("recorded request")
+            .contains(sentinel)
+    );
+    assert!(requests[1].attempts[0].reply.is_empty());
+    assert_eq!(
+        requests[1].attempts[0].diagnostics[0].code,
+        Code::ExampleFailed.as_str()
+    );
+    let replay = Replay::new(&fixtures);
+    let second = build_with(&replayed, &changed, Some(&replay), options);
+    assert_eq!(second.report.summary.calls, 2, "{:?}", second.report.goals);
+    assert_eq!(status(&second, "Parent"), Status::Built(Source::Synthesized));
+    assert_eq!(snapshot(&replayed), snapshot(&recorded));
 }
 
 #[test]
