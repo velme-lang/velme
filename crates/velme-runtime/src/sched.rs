@@ -226,6 +226,7 @@ pub struct Failed {
     /// The goals from the one that failed, outermost first, to the one where it failed. Its length is 1 for a goal that
     /// failed in its own body or checks.
     path: Vec<String>,
+    immediate_dispatch_failed: bool,
     /// What the innermost goal reported: its failure, or every failed check in source order (R-CHK-09).
     diagnostics: Vec<Diagnostic>,
     #[cfg(feature = "fetch")]
@@ -238,6 +239,7 @@ impl Failed {
     pub(crate) fn new(goal: &str, diagnostics: Vec<Diagnostic>) -> Failed {
         Failed {
             path: vec![goal.to_owned()],
+            immediate_dispatch_failed: false,
             diagnostics,
             #[cfg(feature = "fetch")]
             commit_display: None,
@@ -395,6 +397,7 @@ fn first_failure(
             path.extend(first.path);
             Failed {
                 path,
+                immediate_dispatch_failed: first.immediate_dispatch_failed,
                 diagnostics: first.diagnostics,
                 #[cfg(feature = "fetch")]
                 commit_display: first.commit_display,
@@ -564,6 +567,13 @@ pub struct GoalRun {
     pub local_publication: Option<crate::PublicationState>,
     /// Consent, dispatch and gate facts of an evaluated live send root.
     pub send_execution: Option<crate::send::SendExecution>,
+    pub(crate) transitive_send: bool,
+    pub(crate) precommit_result: Option<crate::record::ValueDigest>,
+    pub(crate) builtins_version: &'static str,
+    #[cfg(feature = "fetch")]
+    pub(crate) record_credentials: Option<crate::record::RecordCredentials>,
+    #[cfg(feature = "fetch")]
+    pub(crate) record_suppression: Option<&'static str>,
     /// The top-level run only: the run seed, when a goal of the run declares `random` (R-RUN-05, `tooling/40` §2.1).
     pub run_seed: Option<u64>,
     /// The top-level run only: the run's clock reading, when its goal declares `clock` (R-RUN-37).
@@ -615,6 +625,13 @@ impl GoalRun {
             commit_failed: false,
             local_publication: None,
             send_execution: None,
+            transitive_send: false,
+            precommit_result: None,
+            builtins_version: velme_builtins::BUILTINS_VERSION,
+            #[cfg(feature = "fetch")]
+            record_credentials: None,
+            #[cfg(feature = "fetch")]
+            record_suppression: None,
         }
     }
 
@@ -677,6 +694,8 @@ struct Shared {
     record_policy: crate::events::RecordPolicy,
     keep_events: bool,
     record_events: bool,
+    #[cfg(feature = "fetch")]
+    record_suppression: Mutex<Option<&'static str>>,
     #[cfg(test)]
     test_delay_mid: u64,
 }
@@ -1159,6 +1178,8 @@ fn run_goal_with(
         record_policy: options.record_policy,
         keep_events: options.keep_events,
         record_events: options.record_events,
+        #[cfg(feature = "fetch")]
+        record_suppression: Mutex::default(),
         #[cfg(test)]
         test_delay_mid: options.test_delay_mid,
     });
@@ -1180,15 +1201,44 @@ fn run_goal_with(
     if shared.live_send.is_some() && run.outcome.is_err() {
         shared.close_send_gate(&[]);
     }
-    let mut send_admitted = false;
-    if run.outcome.is_ok()
-        && meter.stopped_by.is_none()
-        && !meter.finish_timed_out
-        && let Some(handler) = &shared.live_send
+    let evaluated = run.outcome.is_ok() && meter.stopped_by.is_none() && !meter.finish_timed_out;
+    if let Some(target) = program.goals.get(goal.0) {
+        run.builtins_version = program.builtins_version(target);
+    }
+    #[cfg(feature = "fetch")]
     {
+        run.record_credentials = options.fetch_credentials.clone().map(crate::record::RecordCredentials);
+        run.record_suppression = *shared.record_suppression.lock().unwrap_or_else(|e| e.into_inner());
+    }
+    if evaluated
+        && (options.record_events || shared.live_send.is_some())
+        && let Ok(value) = &run.outcome
+    {
+        #[cfg(feature = "fetch")]
+        if options
+            .fetch_credentials
+            .as_ref()
+            .is_some_and(|credentials| crate::record::sensitive_value(credentials, value))
+        {
+            run.record_suppression = run.record_suppression.or(Some("precommit result"));
+        } else {
+            run.precommit_result = crate::record::ValueDigest::of(value);
+        }
+        #[cfg(not(feature = "fetch"))]
+        {
+            run.precommit_result = crate::record::ValueDigest::of(value);
+        }
+    }
+    use crate::send::FailurePhase;
+    let mut failure_phase = None;
+    let mut send_admitted = false;
+    if evaluated && let Some(handler) = &shared.live_send {
         match handler.admit(&run, &stopped) {
             Ok(admitted) => send_admitted = admitted,
-            Err(failure) => run.outcome = Err(Failed::new(&run.goal, vec![failure.diagnostic(&run.goal, span)])),
+            Err(failure) => {
+                failure_phase = Some(FailurePhase::Consent);
+                run.outcome = Err(Failed::new(&run.goal, vec![failure.diagnostic(&run.goal, span)]));
+            }
         }
     }
     if shared.live_send.is_some() {
@@ -1288,6 +1338,7 @@ fn run_goal_with(
             deadline: shared.watchdog.deadline(),
         })
     {
+        failure_phase = Some(FailurePhase::Dispatch);
         run.outcome = Err(Failed::new(&run.goal, vec![failure.diagnostic(&run.goal, span)]));
     }
     if program
@@ -1307,11 +1358,22 @@ fn run_goal_with(
     let mut events = std::mem::take(&mut *shared.events.lock().unwrap_or_else(|e| e.into_inner()));
     events.sort_by(|a, b| crate::events::event_order(a, b));
     run.record_events = events;
+    run.transitive_send = crate::transitive_effects(program, goal).contains(velme_builtins::send::CAPABILITY);
     if let Some(handler) = &shared.live_send {
         let (approval, dispatch) = handler.dispatch_facts();
         run.send_execution = Some(crate::send::SendExecution {
             approval,
             dispatch,
+            suppress_record: handler.suppress_record(),
+            failure_phase: run.outcome.as_ref().err().map(|failure| {
+                failure_phase.unwrap_or(if run.commit_failed {
+                    FailurePhase::LocalCommit
+                } else if failure.immediate_dispatch_failed {
+                    FailurePhase::ImmediateDispatch
+                } else {
+                    FailurePhase::Evaluation
+                })
+            }),
             gate_closure: shared
                 .send_gate_closure
                 .lock()
@@ -1581,7 +1643,8 @@ impl velme_builtins::effect::EffectHandler for Metered {
                         .send_gate_closure
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .is_some(),
+                        .as_ref()
+                        .is_some_and(|closure| !closure.synthetic_stop),
                 },
                 crate::send::Stop {
                     check: &|| shared.timed_out(),
@@ -1676,6 +1739,25 @@ impl Metered {
             answer.result = Err(Error::Interrupted.into());
         }
         if !stopped && (shared.keep_events || shared.record_events) {
+            #[cfg(feature = "fetch")]
+            if shared.record_events
+                && shared.record_policy.of_op(operation).is_some()
+                && let Some(credentials) = &shared.fetch_credentials
+            {
+                let sensitive = |value| crate::record::sensitive_value(credentials, value);
+                let field = if args.iter().any(sensitive) {
+                    Some("effect operands")
+                } else if answer.result.as_ref().is_ok_and(sensitive) {
+                    Some("effect result")
+                } else {
+                    None
+                };
+                if let Some(field) = field {
+                    let mut suppression = shared.record_suppression.lock().unwrap_or_else(|e| e.into_inner());
+                    *suppression = Some(suppression.map_or(field, |earlier| earlier.min(field)));
+                    return answer;
+                }
+            }
             match EffectEvent::from_answer(path, ordinal, operation, args, &answer, shared.record_policy) {
                 Ok(Some(event)) => {
                     let event = Arc::new(event);
@@ -1734,13 +1816,14 @@ fn grouped(n: u64) -> String {
 
 impl Shared {
     fn close_send_gate(&self, path: &[velme_builtins::effect::InvocationStep]) {
-        if self.live_send.is_some() {
+        if let Some(handler) = &self.live_send {
             self.send_gate_closure
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .get_or_insert_with(|| crate::send::GateClosure {
                     path: path.to_vec(),
                     next_encounter_index: self.next_send_encounter.load(Ordering::Relaxed),
+                    synthetic_stop: handler.replay_missing_stop(),
                 });
         }
     }
@@ -2347,7 +2430,7 @@ async fn invoke(
                 shared: Arc::clone(&shared),
                 sink: Arc::clone(&sink),
             })),
-            path,
+            path: path.clone(),
             #[cfg(feature = "fetch")]
             fetch_credentials: shared.fetch_credentials.clone(),
         };
@@ -2383,7 +2466,25 @@ async fn invoke(
             run.fuel = body.fuel;
             run.memory = body.memory;
             run.checks = body.checks;
-            run.outcome = body.result.map_err(|diagnostics| Failed::new(name, diagnostics));
+            run.outcome = body.result.map_err(|diagnostics| {
+                let mut failed = Failed::new(name, diagnostics);
+                if shared.live_send.is_some() {
+                    failed.immediate_dispatch_failed = shared
+                        .events
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter()
+                        .rev()
+                        .find(|event| event.path == path)
+                        .is_some_and(|event| {
+                            matches!(&event.args, crate::EventArgs::Send(send) if send.mode == "immediate")
+                                && matches!(&event.outcome, Err(error)
+                                    if !matches!(error, crate::EventFailure::SendRefused(_))
+                                        && failed.code().is_some_and(|code| code.as_str() == error.code()))
+                        });
+                }
+                failed
+            });
             run.timing = Timing {
                 start: if has_calls { started } else { start },
                 end,
@@ -2729,6 +2830,8 @@ mod run_limit_tests {
             record_policy: options.record_policy,
             keep_events: false,
             record_events: false,
+            #[cfg(feature = "fetch")]
+            record_suppression: Mutex::default(),
             test_delay_mid: 0,
         });
         (shared, id)

@@ -208,31 +208,12 @@ pub fn decode_send<'a>(
     op: &str,
     args: &'a [Value],
 ) -> Result<(&'a str, Method, &'a str, Option<SendBody<'a>>), Failure> {
-    let internal = || Error::Builtin(velme_builtins::Error::Internal);
-    let args = args
-        .iter()
-        .map(|value| match value {
-            Value::Text(text) => Ok(text.as_ref()),
-            _ => Err(internal()),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let (label, method, route, body) = match (op, args.as_slice()) {
-        (send::REQUEST, [label, method, route, body]) => {
-            let method = Method::parse(method).ok_or_else(internal)?;
-            (
-                *label,
-                method,
-                *route,
-                (method != Method::Delete).then_some(SendBody::Json(body)),
-            )
-        }
-        (send::POST_JSON, [label, route, body]) => (*label, Method::Post, *route, Some(SendBody::Json(body))),
-        (send::NOTIFY, [label, route, body]) => (*label, Method::Post, *route, Some(SendBody::Text(body))),
-        (send::PUT_JSON, [label, route, body]) => (*label, Method::Put, *route, Some(SendBody::Json(body))),
-        (send::PATCH_JSON, [label, route, body]) => (*label, Method::Patch, *route, Some(SendBody::Json(body))),
-        (send::DELETE, [label, route]) => (*label, Method::Delete, *route, None),
-        _ => return Err(internal().into()),
-    };
+    let (label, method, route, body) = velme_runtime::send::operands(op, args)?;
+    let body = body.map(if op == send::NOTIFY {
+        SendBody::Text
+    } else {
+        SendBody::Json
+    });
     Ok((label, method, route, body))
 }
 

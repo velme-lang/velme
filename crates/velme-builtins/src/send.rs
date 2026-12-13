@@ -263,6 +263,20 @@ pub fn response_fits(body_bytes: usize, header_count: usize, header_bytes: usize
     body_bytes <= MAX_BODY_BYTES && header_count <= MAX_HEADERS && header_bytes <= MAX_HEADER_BYTES
 }
 
+/// Apply the response ceiling to UTF-8 header names and values, including their framing.
+pub fn response_headers_fit<'a>(body_bytes: usize, headers: impl IntoIterator<Item = (&'a str, &'a str)>) -> bool {
+    let (count, bytes) = headers
+        .into_iter()
+        .fold((0usize, 0usize), |(count, bytes), (name, value)| {
+            (count + 1, bytes.saturating_add(response_header_bytes(name, value)))
+        });
+    response_fits(body_bytes, count, bytes)
+}
+
+fn response_header_bytes(name: &str, value: &str) -> usize {
+    name.len().saturating_add(value.len()).saturating_add(4)
+}
+
 /// The response headers exposed by an immediate outbound request (RFC 0007 §5).
 pub fn response_header_allowed(name: &str) -> bool {
     matches!(name, "content-type" | "location" | "retry-after")
@@ -292,12 +306,7 @@ pub fn result_fits(op: &str, result: &Value) -> bool {
         if !response_header_allowed(name) {
             return None;
         }
-        Some(
-            bytes
-                .saturating_add(name.len())
-                .saturating_add(value.len())
-                .saturating_add(4),
-        )
+        Some(bytes.saturating_add(response_header_bytes(name, value)))
     });
     header_bytes.is_some_and(|bytes| response_fits(body.len(), headers.len(), bytes))
 }

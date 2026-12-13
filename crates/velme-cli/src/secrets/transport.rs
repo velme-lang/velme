@@ -16,7 +16,7 @@ use velme_builtins::{
 };
 use velme_runtime::{
     FetchCredentials, ProjectConfig,
-    send::{Param, Placement, Route, vet_addresses},
+    send::{Placement, Route, dns_policy_refusal, vet_addresses, vet_host},
 };
 
 use super::{OutboundSnapshot, SendHost};
@@ -63,15 +63,9 @@ pub struct SendDisplay {
     pub method: Method,
     pub origin: String,
     pub template: String,
-    pub substitutions: BTreeMap<String, Substitution>,
+    pub substitutions: BTreeMap<String, velme_runtime::send::Substitution>,
     pub public_path: Option<String>,
     pub private_route_verified: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Substitution {
-    kind: Param,
-    value: serde_json::Value,
 }
 
 #[derive(Clone, Copy)]
@@ -142,14 +136,14 @@ impl PreparedSend {
                 .wire_url
                 .strip_prefix(&self.display.origin)
                 .ok_or_else(|| fail("invalid approved route"))?;
-            check_floor(host)?;
+            vet_host(host).map_err(|_| dns_policy_refusal(label))?;
             started = true;
             let addresses = connector.resolve(host, deadline).map_err(fail)?;
             before()?;
-            let address = vet_addresses(host, &addresses)?;
+            let address = vet_addresses(host, &addresses).map_err(|_| dns_policy_refusal(label))?;
             let mut stream = connector.open(address, host, deadline).map_err(fail)?;
             before()?;
-            vet_addresses(host, &[address])?;
+            vet_addresses(host, &[address]).map_err(|_| dns_policy_refusal(label))?;
             let body = self.body.as_ref().map_or("", |(_, body)| body.as_str());
             let mut head = format!(
                 "{} {path} HTTP/1.1\r\nHost: {host}\r\nAccept-Encoding: identity\r\nConnection: close\r\nContent-Length: {}\r\n",
@@ -193,10 +187,6 @@ pub struct Attempt {
     pub started: bool,
     pub may_have_sent: bool,
     pub answer: Result<Response, Error>,
-}
-
-fn check_floor(host: &str) -> Result<(), Error> {
-    velme_runtime::send::vet_host(host)
 }
 
 pub struct Deadline<'a> {
@@ -630,6 +620,8 @@ mod dispatch_tests {
     }
 }
 
+pub(crate) const SENSITIVE_OPERANDS: &str = "the request contains sensitive material";
+
 impl SendHost {
     pub fn prepare(
         &self,
@@ -640,14 +632,7 @@ impl SendHost {
     ) -> Result<PreparedSend, Error> {
         let config = &self.approval.project().send;
         let matched = |text: &str| self.screening.contains_in(text);
-        let sensitive = || {
-            Error::out_of_scope(
-                CAPABILITY,
-                "send operands",
-                "the request contains sensitive material",
-                None,
-            )
-        };
+        let sensitive = || Error::out_of_scope(CAPABILITY, "send operands", SENSITIVE_OPERANDS, None);
         let route = config.prepare_route(label, method, path_args);
         if [label, path_args].into_iter().any(matched) {
             return Err(sensitive());
@@ -664,7 +649,7 @@ impl SendHost {
                 return Err(Error::out_of_scope(
                     CAPABILITY,
                     "send operands",
-                    "the request contains sensitive material",
+                    SENSITIVE_OPERANDS,
                     Some("Remove the sensitive value from the body.".to_owned()),
                 ));
             }
@@ -674,18 +659,7 @@ impl SendHost {
             .destinations
             .get(label)
             .ok_or_else(|| Error::out_of_scope(CAPABILITY, "destination", "the label is not granted", None))?;
-        let read_args: BTreeMap<String, serde_json::Value> =
-            serde_json::from_str(path_args).map_err(|_| Error::Builtin(velme_builtins::Error::Internal))?;
-        let substitutions = read_args
-            .into_iter()
-            .map(|(name, value)| {
-                let kind = *destination
-                    .params()
-                    .get(&name)
-                    .ok_or(Error::Builtin(velme_builtins::Error::Internal))?;
-                Ok((name, Substitution { kind, value }))
-            })
-            .collect::<Result<BTreeMap<_, _>, Error>>()?;
+        let substitutions = destination.substitutions(path_args)?;
         let origin = destination.origin();
         let template = destination.path();
         if [origin, template, &format!("{origin}{template}")]

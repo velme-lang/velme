@@ -138,10 +138,18 @@ impl<'a> ApprovalDocument<'a> {
 
     /// The complete resolved grant for approval and send records, including outbound limits.
     pub fn resolved(project: &'a ProjectConfig) -> Self {
-        let mut document = Self::new(&project.effects, &project.fetch_auth);
-        if !project.send.destinations.is_empty() {
-            document.effects.to_mut().limits.extend(project.send.limits.clone());
-            document.send = Some(&project.send.destinations);
+        Self::with_send(&project.effects, &project.fetch_auth, &project.send)
+    }
+
+    pub(crate) fn with_send(
+        effects: &'a EffectConfig,
+        fetch_auth: &'a BTreeMap<String, FetchAuthBinding>,
+        send: &'a crate::send::SendConfig,
+    ) -> Self {
+        let mut document = Self::new(effects, fetch_auth);
+        if !send.destinations.is_empty() {
+            document.effects.to_mut().limits.extend(send.limits.clone());
+            document.send = Some(&send.destinations);
         }
         document
     }

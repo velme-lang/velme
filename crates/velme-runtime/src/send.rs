@@ -64,6 +64,65 @@ impl SendConfig {
     }
 }
 
+/// A validated substitution in a public route.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Substitution {
+    kind: Param,
+    /// Original typed value before encoding it as a URL segment.
+    pub value: serde_json::Value,
+}
+
+/// Decode the operands already accepted by the send ABI.
+pub fn operands<'a>(
+    operation: &str,
+    args: &'a [velme_builtins::Value],
+) -> Result<(&'a str, Method, &'a str, Option<&'a str>), Error> {
+    use velme_builtins::{Value, send};
+    let internal = || Error::Builtin(velme_builtins::Error::Internal);
+    let args = args
+        .iter()
+        .map(|value| match value {
+            Value::Text(text) => Ok(text.as_ref()),
+            _ => Err(internal()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    match (operation, args.as_slice()) {
+        (send::REQUEST, [label, method, route, body]) => {
+            let method = Method::parse(method).ok_or_else(internal)?;
+            Ok((label, method, route, (method != Method::Delete).then_some(*body)))
+        }
+        (send::POST_JSON | send::NOTIFY, [label, route, body]) => Ok((label, Method::Post, route, Some(body))),
+        (send::PUT_JSON, [label, route, body]) => Ok((label, Method::Put, route, Some(body))),
+        (send::PATCH_JSON, [label, route, body]) => Ok((label, Method::Patch, route, Some(body))),
+        (send::DELETE, [label, route]) => Ok((label, Method::Delete, route, None)),
+        _ => Err(internal()),
+    }
+}
+
+/// Digest the same pre-attachment request in live preparation and offline replay.
+pub fn request_event(
+    operation: &str,
+    operands: (&str, Method, &str, Option<&str>),
+    substitutions: &BTreeMap<String, Substitution>,
+    encounter_index: usize,
+) -> Result<crate::SendEvent, Error> {
+    let (label, method, route, body) = operands;
+    let canonical = velme_ir::to_canonical_string(&(operation, method, label, substitutions, route, body))
+        .map_err(|_| Error::Builtin(velme_builtins::Error::Internal))?;
+    Ok(crate::SendEvent {
+        mode: if operation == velme_builtins::send::REQUEST {
+            "immediate"
+        } else {
+            "staged"
+        },
+        method,
+        label: label.to_owned(),
+        encounter_index,
+        request_digest: velme_ir::Fingerprint::of_bytes(canonical.as_bytes()).to_string(),
+        request_bytes: canonical.len(),
+    })
+}
+
 /// A route computed from project and goal inputs, with no private URL in its representation.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Route {
@@ -187,6 +246,19 @@ impl Destination {
         }
         let url = format!("{}{prefix}/{path}", self.origin);
         (url.len() <= MAX_URL).then_some(url)
+    }
+
+    /// Convert validated path arguments into their canonical typed substitutions.
+    pub fn substitutions(&self, args: &str) -> Result<BTreeMap<String, Substitution>, Error> {
+        let internal = || Error::Builtin(velme_builtins::Error::Internal);
+        let values: BTreeMap<String, serde_json::Value> = serde_json::from_str(args).map_err(|_| internal())?;
+        values
+            .into_iter()
+            .map(|(name, value)| {
+                let kind = *self.params.get(&name).ok_or_else(internal)?;
+                Ok((name, Substitution { kind, value }))
+            })
+            .collect()
     }
 
     fn prepare_route(&self, args: &str) -> Result<Route, &'static str> {
@@ -380,6 +452,13 @@ pub fn vet_host(host: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Sanitized policy refusal for an already prepared outbound request.
+pub fn dns_policy_refusal(label: &str) -> Error {
+    Error::out_of_scope(CAPABILITY, label, DNS_POLICY_REASON, None)
+}
+
+pub(crate) const DNS_POLICY_REASON: &str = "the destination failed the DNS address policy";
+
 /// Check the entire injected DNS answer and pin its first address, without fallback.
 pub fn vet_addresses(host: &str, addresses: &[IpAddr]) -> Result<IpAddr, Error> {
     let refuse = |reason| Error::out_of_scope(CAPABILITY, host, reason, None);
@@ -450,7 +529,7 @@ pub struct Stop<'a> {
 }
 
 /// Safe reason for refusing dispatch before an attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SendRefusal {
     /// No foreground consent terminal was available.
@@ -482,7 +561,7 @@ impl SendRefusal {
 }
 
 /// Why the staged batch could not obtain consent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalUnavailable {
     /// No usable trusted terminal.
@@ -508,7 +587,7 @@ impl ApprovalUnavailable {
 }
 
 /// Consent at the staged batch gate (D-288).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Approval {
     /// Evaluation prevented the gate.
@@ -543,6 +622,41 @@ impl Approval {
     }
 }
 
+/// Checked delivery state of a prepared request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    /// The service returned 2xx.
+    Acknowledged,
+    /// The service returned a checked non-2xx status.
+    Rejected,
+    /// Transmission may have begun without a checked response.
+    Unknown,
+    /// Transmission did not begin.
+    NotSent,
+}
+
+/// Authority at the immediate or staged gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Authority {
+    /// Saved unattended approval.
+    Unattended,
+    /// Trusted terminal consent.
+    Confirmed,
+}
+
+/// The phase in which a failing send run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FailurePhase {
+    Evaluation,
+    Consent,
+    ImmediateDispatch,
+    LocalCommit,
+    Dispatch,
+}
+
 /// Attempt and unattended charge associated with a prepared request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchFact {
@@ -552,6 +666,16 @@ pub struct DispatchFact {
     pub attempt_index: Option<usize>,
     /// An unattended allowance was consumed for this request.
     pub unattended_charge: bool,
+    /// Delivery at the end of the original run.
+    pub state: Delivery,
+    /// Checked final status, if any.
+    pub status: Option<u16>,
+    /// Authority granted to the request, if admitted.
+    pub authority: Option<Authority>,
+    /// Consent refusal, if any.
+    pub reason: Option<SendRefusal>,
+    /// Order of the staged batch, assigned when the staged gate is reached.
+    pub staged_index: Option<usize>,
 }
 
 /// The first required failure that prevented later immediate dispatch.
@@ -561,6 +685,8 @@ pub struct GateClosure {
     pub path: Vec<velme_builtins::effect::InvocationStep>,
     /// Encounter index of the next prepared request at the time of the failure.
     pub next_encounter_index: usize,
+    // Replay supplied a stop for a missing event, so the original failure path may be unavailable.
+    pub(crate) synthetic_stop: bool,
 }
 
 /// Run facts retained at the dispatch boundary, independently of report rendering.
@@ -572,6 +698,8 @@ pub struct SendExecution {
     pub dispatch: Vec<DispatchFact>,
     /// The first required failure, when one closed the gate.
     pub gate_closure: Option<GateClosure>,
+    pub(crate) failure_phase: Option<FailurePhase>,
+    pub(crate) suppress_record: bool,
 }
 
 /// Result and safe metadata of an invocation that passed the ABI check.
@@ -600,6 +728,37 @@ pub trait LiveSend: std::fmt::Debug + Send + Sync {
     ) -> Result<bool, velme_builtins::execution::Failure>;
     /// Dispatch the admitted batch after publication.
     fn dispatch(&self, stop: Stop<'_>) -> Result<(), velme_builtins::execution::Failure>;
+    /// Whether preparation found sensitive content and recording must be suppressed.
+    fn suppress_record(&self) -> bool {
+        false
+    }
+    /// Whether replay has supplied a stop for a missing event.
+    fn replay_missing_stop(&self) -> bool {
+        false
+    }
     /// Snapshot staged consent and the dispatch facts without consuming them.
     fn dispatch_facts(&self) -> (Approval, Vec<DispatchFact>);
+}
+
+/// Paths in staged batch order, following source bindings and collection items.
+pub fn invocation_order(run: &crate::GoalRun) -> Vec<Vec<velme_builtins::effect::InvocationStep>> {
+    use velme_builtins::effect::InvocationStep;
+
+    fn visit(run: &crate::GoalRun, path: &mut Vec<InvocationStep>, paths: &mut Vec<Vec<InvocationStep>>) {
+        paths.push(path.clone());
+        for call in &run.calls {
+            if let Some(child) = &call.run {
+                let length = path.len();
+                path.push(InvocationStep::Binding(call.binding.clone()));
+                if let Some(index) = call.index {
+                    path.push(InvocationStep::Index(index));
+                }
+                visit(child, path, paths);
+                path.truncate(length);
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    visit(run, &mut Vec::new(), &mut paths);
+    paths
 }

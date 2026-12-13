@@ -5,7 +5,7 @@
 #[test]
 fn release_packaged_run_schema_matches_docs() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    for version in [1, 2] {
+    for version in [1, 2, 3] {
         let name = format!("velme-run-{version}.schema.json");
         let docs = std::fs::read(format!("{root}/docs/schemas/{name}")).expect("docs schema");
         let packaged =

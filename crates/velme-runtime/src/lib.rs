@@ -62,7 +62,10 @@ pub use mutation::{
 };
 #[cfg(feature = "fetch")]
 pub use record::check_record_credentials;
-pub use record::{RUN_FORMAT, RecordMeta, execution_id_of, record_text, write_record};
+pub use record::{
+    CheckedRecord, RUN_FORMAT, RecordMeta, execution_id_of, prepare_record, record_text, transitive_effects,
+    write_record,
+};
 pub use registry::Registry;
 pub use replay::{Replay, RunRecord};
 pub use sched::{

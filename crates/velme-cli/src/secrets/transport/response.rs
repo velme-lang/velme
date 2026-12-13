@@ -84,6 +84,17 @@ pub(super) fn read(
         if interim {
             continue;
         }
+        if immediate
+            && !velme_builtins::send::response_headers_fit(
+                0,
+                block
+                    .selected
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str())),
+            )
+        {
+            return Err("the normalized response headers exceed their bound");
+        }
         let body = if immediate && !matches!(status, 204 | 304) {
             reader.body(&mut line, &block, body_limit)?
         } else {

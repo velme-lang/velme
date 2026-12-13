@@ -706,13 +706,14 @@ pre-attachment URL with user information, query and fragment removed and carry o
 Velme ships no raw transport logging. Embedding hosts must keep transport dependency logging disabled or filter out
 those logs, including ureq's raw request and response trace. Credential-bearing display data is redacted under R-CLI-17.
 
-**R-RUN-38** `velme run|trace --record RUN.json` writes canonical JSON plus newline, after commit, atomically, whenever the entry goal started and the clear fields are safe. It contains `format`, `goal`, `execution_id`, `versions` (`velme`, `ir_version`, `builtins_version`), canonical `inputs`, `effect_config` (R-CLI-31's approval document), `record_policy` (`read`, `fetch`), `events` and `outcome`; `run_seed` and `now_ms` appear only when the root declares `random` and `clock` respectively. Events are sorted by path step (names by code point, indices numerically, prefix first), then ordinal. Outcome is `{code, result?, failure?, commit?}`: result is `{digest, bytes}`, failure is `{code, message}`, and `commit: true` marks a commit failure. The strict schemas are `docs/schemas/velme-run-1.schema.json` and `docs/schemas/velme-run-2.schema.json`. Velme
+**R-RUN-38** `velme run|trace --record RUN.json` writes canonical JSON plus newline, after commit, atomically, whenever the entry goal started and the clear fields are safe. It contains `format`, `goal`, `execution_id`, `versions` (`velme`, `ir_version`, `builtins_version`), canonical `inputs`, `effect_config` (R-CLI-31's approval document), `record_policy` (`read`, `fetch`), `events` and `outcome`; `run_seed` and `now_ms` appear only when the root declares `random` and `clock` respectively. Events are sorted by path step (names by code point, indices numerically, prefix first), then ordinal. Outcome is `{code, result?, failure?, commit?}`: result is `{digest, bytes}`, failure is `{code, message}`, and `commit: true` marks a commit failure. The strict schemas are `docs/schemas/velme-run-1.schema.json`, `docs/schemas/velme-run-2.schema.json` and `docs/schemas/velme-run-3.schema.json`. Within the legacy formats, Velme
 writes `velme-run/2` exactly when the approval document has a nonempty `effect_config.fetch_auth`. The only added
 member is that canonical map from exact grants to objects holding `secret` (the name) and `as` (the placement).
-Readers accept both versions. Version 1 supplies an empty map. Version 2 allows 1 to 64 bindings. The reader applies
+Readers accept all three versions. Version 1 supplies an empty map. Version 2 allows 1 to 64 bindings. The reader applies
 R-CLI-30's shared rules for canonical secret names and placements, exact fetch grant membership, and distinct
 destinations by case-folded host and effective port. Before opening a record for writing, check the clear
 fields, including inputs and outcome messages, for known credential values and their equivalent percent spellings.
+Screen clear read operands and results, final values and precommit values before hashing.
 If any matches, suppress the record atomically under R-CLI-32. This preserves the existing record and any
 already committed goal outputs (R-RUN-34). A record has no separate cap or D-188 charge. Its size bound includes the serialized `effect_config` and the operation and byte limits, with at most sixfold JSON escaping and the argument floors. The bound also counts a fetch's headers (up to 16 KiB per response, D-202) and failure text (a `target` of up to 2 048 bytes), which `*_max_bytes` don't. The writer streams canonical JSON into the file without building the document. `full` payloads stay in host memory until after commit, since events are sorted and written last, so host memory under `--record` with `full` is the raw payload bound of the limits above (INV-5's per-capability bytes up to a fixed ceiling); under `digest` and `none` an event is dropped to its digest when it is made, and a run with no trace and no `--record` keeps none. A replay reader also checks, as `VL0904`, what the schema can't express: an event's shape against `record_policy` for its operation, `status` only on a `fetch`, and `retries` exactly on `fetch` and `fetch_text`. A record is not an `OutputFile`.
 
@@ -727,6 +728,41 @@ precedes offline refusal (`VL0802`), credential preflight (`VL0804` for missing 
 `VL0902` for store errors), and any execution-stage divergence (`VL0607` or `VL0904`) or recorded stop
 (`VL0603` or `VL0611`). Then `--offline` refuses with `VL0802` only if a fetch would repeat. Then preflight resolves bindings only if there is a successful `fetch` or `fetch_text` to repeat. Successes under both `digest` and `none` repeat. Full results and recorded failures are reused. Rotation leaves the binding map unchanged and live results still need to match the digest. For repeated events it retains recorded event fields, verifies the live result digest, and reports a live failure as `VL0904` with a note. The first mismatch stops new operations while running ones finish; `VL0904` names the lowest path and ordinal found, which may vary with `--jobs`. Plain replay performs no I/O, so it keeps answering after a divergence or a missing event's stop, and of every divergence found it reports the one at the lowest path and ordinal, a missing event ranked at its own path and ordinal: the reported divergence does not depend on `--jobs` (P4 gate F3).
 So a plain replay's trace may show recorded operations past the recorded stop point; the outcome is the recorded stop. The trace uses the recorded policy.
+
+**Outbound record and replay (RFC 0007 §§7–8, D-283, D-288).** Write `velme-run/3` exactly when the approved grant
+contains send destinations or the root has transitive `send`. The other two formats retain their existing bytes.
+The approval document includes the resolved send grant and limits. Use the R-RUN-37 send event identity and digest
+of the pre-attachment tuple (operation, method, label, typed substitutions by sorted name, original path arguments,
+original body Text or null for DELETE). For a prepared immediate result keep the full screened response, including
+non-2xx, and its digest and byte count under every GET recording policy. A prepared stop keeps the preparation
+identity and the stop marker. Preparation refusals before digesting carry the diagnostic code alone. A matching
+sensitive preparation suppresses the entire record atomically. Send events and receipts omit wire URLs, pins, raw
+outbound operands and substitutions. Typed inputs and retained full results can independently carry the same
+application data. Screening for resolved credentials covers clear and digested fields throughout the record. The streaming bound also includes per-request metadata and the full immediate response body
+limit plus 16 KiB of exposed headers per send operation, allowing for sixfold escaping.
+
+The `outcome.failure_phase` of a failed /3 run replaces `outcome.commit` and is `evaluation`, `consent`,
+`immediate_dispatch`, `local_commit` or `dispatch`. Immediate refusals are evaluation failures. Successful
+evaluation records a `precommit_result` digest and byte count. For a send root, `historical_send` stores the
+D-288 staged consent and local publication states and the first send gate closure, with its invocation path and
+next encounter index. Each prepared event has one identity-matched `send_outcomes` receipt in encounter order,
+including unattempted staged work. The receipt records historical delivery, checked status, authority and
+unattended charge, plus the attempt index when DNS started and the staged position when the batch was ordered.
+The reader checks the receipt identities and grant membership, response shape, size and digest, feasible phase
+and state combinations, the gate closure boundary, charged admissions including charges before DNS and the whole
+staged reservation, and the attempt sequence. After the immediate attempts in encounter order, staged attempts
+form a prefix in source binding and item order then effect ordinal. A staged failure ends that prefix, and
+success requires every staged request acknowledged. An immediate checked non-2xx is an ordinary response value.
+
+Plain replay compares the recorded precommit digest when present and verifies the gate closure against the
+evaluation. It answers each staged preparation and immediate result, refusal or stop at its recorded ordinal. For
+matched prepared requests it reconstructs substitutions from the original arguments and approval template. A stopped
+run can leave receipts unmatched; those retain the label and digest and mark substitutions `unavailable`.
+The historical consent, local commit and staged dispatch failures and stops are reported after evaluation without
+contacting a terminal or performing I/O. For /1 and /2, commit-time failures retain the precommit outcome and note
+described above. Successful digest-only GETs or reads in a mixed send record make it audit-only. Live replay
+refuses send roots and records with send activity before approval or binding lookup. With a /3 grant unused by
+a root without transitive `send`, live GET and read replay follows D-272 and resolves no send bindings.
 
 ## 9. Explain mode
 
@@ -782,8 +818,8 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-38 | A collection node whose push takes the open scratch frames past 16 MiB fails with `VL0610` ("nested too deeply") after its entry fuel and operands and before any element is visited: with fuel for only the entry it is `VL0601`, with memory for all but its `list` it is `VL0604`, a `reduce` whose `init` fails reports that failure, and an element that would fail `VL0602`, `VL0606` or `VL0604` is never reached (R-RUN-39, D-195). |
 | AC-RUN-39 | Every 0.2 golden program's fuel and memory figures are unchanged by the scratch stack, and a check line nested 32 levels deep over 10 000-item lists stays within `SCRATCH_STACK_BYTES` (R-RUN-39). |
 | AC-RUN-40 | Two runs with `--seed 7` give the same `fresh_seed()` values, which equal the BLAKE3 derivation of R-RUN-05 over their path and ordinal; two concurrent goals' first `fresh_seed()` differ; every `now_ms()` in one run returns one value (R-RUN-05). |
-| AC-RUN-41 | `--record` writes a `velme-run/1` document for absent or empty bindings and a `velme-run/2` document with the canonical binding map for nonempty bindings. Both formats replay under the same payload rules. The document includes the format, goal, `execution_id`, versions, inputs, the effective effect config, record policy, `run_seed` and `now_ms` when their capabilities are declared, effect events and outcome; with `digest` a `read` event keeps its arguments and `{"digest","bytes"}`, with `full` the payload, with `none` only digests (R-RUN-37, R-RUN-38). |
-| AC-RUN-42 | Replaying a `full` record gives the same result and trace (durations excluded) with no file read, fetch or write; a record with a `digest` payload, or of another `execution_id`, is refused with `VL0904`; with `--live`, a file changed since the record is `VL0904` naming it; plain replay applies the recorded limits, not the project's; `--live` after the project's effect config changed is `VL0904`; a failed run writes its record with the failure outcome; a `VL0611` record whose replay reaches an operation it lacks replays to `VL0611`, and a record whose outcome is a commit-time `VL0803` replays to the pre-commit outcome with a note naming it, neither being `VL0607` (R-RUN-38). |
+| AC-RUN-41 | For a run without send grants or transitive send, `--record` writes a `velme-run/1` document for absent or empty bindings and a `velme-run/2` document with the canonical binding map for nonempty bindings. Both formats replay under the same payload rules. The document includes the format, goal, `execution_id`, versions, inputs, the effective effect config, record policy, `run_seed` and `now_ms` when their capabilities are declared, effect events and outcome; with `digest` a `read` event keeps its arguments and `{"digest","bytes"}`, with `full` the payload, with `none` only digests (R-RUN-37, R-RUN-38). |
+| AC-RUN-42 | Replaying a `full` record gives the same result and trace (durations excluded) with no file read, fetch or write; a record with a `digest` payload, or of another `execution_id`, is refused with `VL0904`; with `--live`, a file changed since the record is `VL0904` naming it; plain replay applies the recorded limits, not the project's; `--live` after the project's effect config changed is `VL0904`; a failed run writes its record with the failure outcome; a `VL0611` record whose replay reaches an operation it lacks replays to `VL0611`, and a `/1` or `/2` record whose outcome is a commit-time `VL0803` replays to the pre-commit outcome with a note naming it, neither being `VL0607`; a /3 replay verifies the precommit digest, restores the recorded immediate responses and refusals at their ordinals, and reports historical staged results and stops without dispatch (R-RUN-38). |
 | AC-RUN-43 | A goal with no `effects` in its subtree gives the same result and trace with any `--seed` and on any day (R-RUN-13). |
 | AC-RUN-44 | A `for` whose 300 iterations each return a 1 MiB output stops with `VL0611` once the outputs retained pass `max_run_output_bytes` (256 MiB), `stopped_by` naming it, with code and trace identical for `--jobs 1` and `8`; every 0.2 golden program stays far below it (R-RUN-31, D-188). |
 | AC-RUN-45 | `velme trace --json` of a run whose `for` passes a 1 MiB argument to each of 300 iterations keeps every slot's value, in source order, until the rendered values reach `MAX_TRACE_VALUE_BYTES` (256 MiB), then marks the slot that would pass it and every later slot `"truncated": true` with no value; the first cut slot is the same for `--jobs 1` and `8`, the run's result is unchanged, and every 0.2 golden program's trace is uncut (R-RUN-20, D-191). |
