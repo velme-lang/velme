@@ -210,8 +210,9 @@ impl RunRecord {
             }
         };
         let schema: Json = serde_json::from_str(schema).map_err(unavailable)?;
+        let events = field(&document, "events").as_array();
         if format == SEND_RUN_FORMAT {
-            for event in field(&document, "events").as_array().into_iter().flatten() {
+            for event in events.into_iter().flatten() {
                 if string(event, "op") == velme_builtins::send::REQUEST
                     && let Some(response) = event.get("result")
                     && !conforms(&schema, field(field(&schema, "$defs"), "response"), response)
@@ -246,7 +247,7 @@ impl RunRecord {
             outbound::SendConfig::default()
         };
         let policies = policy(&document);
-        for event in field(&document, "events").as_array().into_iter().flatten() {
+        for event in events.into_iter().flatten() {
             let op = string(event, "op");
             if velme_builtins::send::is_operation(op) {
                 if format != SEND_RUN_FORMAT {
@@ -284,9 +285,7 @@ impl RunRecord {
                 }
             }
         }
-        let events = field(&document, "events")
-            .as_array()
-            .ok_or_else(|| unavailable("events are missing"))?;
+        let events = events.ok_or_else(|| unavailable("events are missing"))?;
         let mut event_index = HashMap::with_capacity(events.len());
         for (index, event) in events.iter().enumerate() {
             let key = (
@@ -696,7 +695,7 @@ impl Replay {
         if let Some(phase) = run.send_execution.as_ref().and_then(|facts| facts.failure_phase)
             && self.record.document.get("historical_send").is_some()
             && code != Code::Timeout.as_str()
-            && json!(phase) != field(expected, "failure_phase").clone()
+            && &json!(phase) != field(expected, "failure_phase")
         {
             return Err(self.divergence("the evaluation or immediate dispatch failure phase changed"));
         }

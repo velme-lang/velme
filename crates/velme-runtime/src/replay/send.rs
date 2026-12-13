@@ -494,24 +494,26 @@ fn count(fact: &DeliveryFact, attempts: &mut usize, charges: &mut u64, cap: u64)
 /// The batch follows source binding and item order, then its effect ordinal.
 pub(super) fn batch_matches(run: &GoalRun, receipts: &[Json]) -> bool {
     let paths = send::invocation_order(run);
-    let mut staged: Vec<_> = receipts
-        .iter()
-        .filter(|entry| field(entry, "historical_delivery").get("staged_index").is_some())
-        .collect();
-    staged.sort_by_key(|entry| {
-        (
-            paths
-                .iter()
-                .position(|path| crate::events::path_json(path) == field(entry, "invocation").clone()),
-            index(entry, "ordinal"),
-        )
-    });
-    staged.iter().enumerate().all(|(i, entry)| {
-        i == index(field(entry, "historical_delivery"), "staged_index")
-            && paths
-                .iter()
-                .any(|path| crate::events::path_json(path) == field(entry, "invocation").clone())
-    })
+    let mut staged = Vec::new();
+    for entry in receipts {
+        let delivery = field(entry, "historical_delivery");
+        if delivery.get("staged_index").is_none() {
+            continue;
+        }
+        let invocation = field(entry, "invocation");
+        let Some(rank) = paths
+            .iter()
+            .position(|path| &crate::events::path_json(path) == invocation)
+        else {
+            return false;
+        };
+        staged.push((rank, index(entry, "ordinal"), index(delivery, "staged_index")));
+    }
+    staged.sort_by_key(|&(rank, ordinal, _)| (rank, ordinal));
+    staged
+        .into_iter()
+        .enumerate()
+        .all(|(i, (_, _, staged_index))| i == staged_index)
 }
 
 pub(super) fn receipts(document: &Json) -> &[Json] {

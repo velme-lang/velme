@@ -77,24 +77,24 @@ pub fn operands<'a>(
     operation: &str,
     args: &'a [velme_builtins::Value],
 ) -> Result<(&'a str, Method, &'a str, Option<&'a str>), Error> {
-    use velme_builtins::{Value, send};
+    use velme_builtins::{Value::Text, send};
     let internal = || Error::Builtin(velme_builtins::Error::Internal);
-    let args = args
-        .iter()
-        .map(|value| match value {
-            Value::Text(text) => Ok(text.as_ref()),
-            _ => Err(internal()),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    match (operation, args.as_slice()) {
-        (send::REQUEST, [label, method, route, body]) => {
+    match (operation, args) {
+        (send::REQUEST, [Text(label), Text(method), Text(route), Text(body)]) => {
             let method = Method::parse(method).ok_or_else(internal)?;
-            Ok((label, method, route, (method != Method::Delete).then_some(*body)))
+            Ok((
+                label,
+                method,
+                route,
+                (method != Method::Delete).then_some(body.as_ref()),
+            ))
         }
-        (send::POST_JSON | send::NOTIFY, [label, route, body]) => Ok((label, Method::Post, route, Some(body))),
-        (send::PUT_JSON, [label, route, body]) => Ok((label, Method::Put, route, Some(body))),
-        (send::PATCH_JSON, [label, route, body]) => Ok((label, Method::Patch, route, Some(body))),
-        (send::DELETE, [label, route]) => Ok((label, Method::Delete, route, None)),
+        (send::POST_JSON | send::NOTIFY, [Text(label), Text(route), Text(body)]) => {
+            Ok((label, Method::Post, route, Some(body)))
+        }
+        (send::PUT_JSON, [Text(label), Text(route), Text(body)]) => Ok((label, Method::Put, route, Some(body))),
+        (send::PATCH_JSON, [Text(label), Text(route), Text(body)]) => Ok((label, Method::Patch, route, Some(body))),
+        (send::DELETE, [Text(label), Text(route)]) => Ok((label, Method::Delete, route, None)),
         _ => Err(internal()),
     }
 }

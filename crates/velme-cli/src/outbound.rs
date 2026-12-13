@@ -257,13 +257,13 @@ impl LiveSend for Outbound {
         let prepared = (|| {
             let (label, method, route, body) = preview::decode_send(call.operation, call.args)?;
             let wire = self.host.prepare(label, method, route, body)?;
-            Ok::<_, Failure>((wire, (label, method, route, body.map(SendBody::as_str)), body))
+            Ok::<_, Failure>((wire, (label, method, route, body)))
         })();
         let mut run = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (wire, body, event) = match prepared.and_then(|(wire, operands, body)| {
+        let (wire, body, event) = match prepared.and_then(|(wire, (label, method, route, body))| {
             let event = velme_runtime::send::request_event(
                 call.operation,
-                operands,
+                (label, method, route, body.map(SendBody::as_str)),
                 &wire.display().substitutions,
                 run.requests.len(),
             )?;
@@ -284,17 +284,14 @@ impl LiveSend for Outbound {
         };
         let index = event.encounter_index;
         let immediate = call.operation == send::REQUEST;
-        let mode = event.mode;
-        let destination = wire.display().clone();
-        let request_digest = event.request_digest.clone();
         let request = Request {
             invocation: preview::invocation(call.path, &self.credentials),
             ordinal: call.ordinal,
             encounter_index: index,
-            mode,
+            mode: event.mode,
             operation: call.operation.to_owned(),
-            destination,
-            request_digest,
+            destination: wire.display().clone(),
+            request_digest: event.request_digest.clone(),
             state: Delivery::NotSent,
             status: None,
             attempt_index: None,
