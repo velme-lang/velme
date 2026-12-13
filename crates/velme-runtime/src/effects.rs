@@ -4,6 +4,7 @@
 #[cfg(feature = "fetch")]
 mod fetch;
 
+use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use velme_builtins::Value;
@@ -98,6 +99,7 @@ pub struct FetchCredentials {
     bindings: std::collections::BTreeMap<String, crate::FetchAuthBinding>,
     values: Arc<std::collections::BTreeMap<String, Arc<str>>>,
     display_values: Arc<std::collections::BTreeMap<Arc<str>, String>>,
+    pub(crate) mixed_matcher: Option<Arc<aho_corasick::AhoCorasick>>,
 }
 
 #[cfg(feature = "fetch")]
@@ -129,7 +131,24 @@ impl FetchCredentials {
             bindings,
             values: Arc::new(values),
             display_values: Arc::new(display_values),
+            mixed_matcher: None,
         }
+    }
+
+    /// Screen all preflight values in a mixed outbound run without changing which bindings a GET attaches.
+    pub fn with_mixed_screening(mut self, additional: impl IntoIterator<Item = (String, String)>) -> Option<Self> {
+        let display = Arc::make_mut(&mut self.display_values);
+        for (name, value) in additional {
+            if !value.is_empty() {
+                display.entry(value.into()).or_insert(name);
+            }
+        }
+        if !display.is_empty() {
+            self.mixed_matcher = Some(Arc::new(
+                aho_corasick::AhoCorasick::new(display.keys().map(|value| value.as_bytes())).ok()?,
+            ));
+        }
+        Some(self)
     }
 }
 
@@ -317,12 +336,24 @@ impl EffectHandler for RealEffectHandler {
         args: &[Value],
         stopped: &StopCheck<'_>,
     ) -> EffectOutcome {
+        self.perform_with_access(path, ordinal, operation, args, stopped).0
+    }
+
+    fn perform_with_access(
+        &self,
+        path: &[InvocationStep],
+        ordinal: u64,
+        operation: &str,
+        args: &[Value],
+        stopped: &StopCheck<'_>,
+    ) -> (EffectOutcome, bool) {
         // Only a fetch waits between requests or retries.
         #[cfg(not(feature = "fetch"))]
         let _ = stopped;
         #[cfg_attr(not(feature = "fetch"), allow(unused_mut))]
         let mut retries = 0;
         let proxied = std::sync::atomic::AtomicBool::new(false);
+        let accessed = Cell::new(false);
         let result = (|| -> Result<Value, Failure> {
             let text = || match args.first() {
                 Some(Value::Text(text)) => Ok(text.clone()),
@@ -350,8 +381,8 @@ impl EffectHandler for RealEffectHandler {
                 "fresh_seed" => fresh_seed(self.run_seed, path, ordinal)
                     .map(|seed| Value::Number(seed.into()))
                     .ok_or_else(|| Failure::from(velme_builtins::Error::Internal)),
-                "read_text" => self.grants.read_text(&text()?),
-                "list_files" => self.grants.list_files(&text()?),
+                "read_text" => self.grants.read_text(&text()?, &accessed),
+                "list_files" => self.grants.list_files(&text()?, &accessed),
                 // Without the `fetch` feature these fall through to `EffectUnavailable` below.
                 #[cfg(feature = "fetch")]
                 "fetch" | "fetch_text" => {
@@ -368,6 +399,7 @@ impl EffectHandler for RealEffectHandler {
                                 resolver: &self.fetch_resolver,
                                 proxy: &self.proxy,
                                 proxied: &proxied,
+                                accessed: &accessed,
                                 credentials: self.credentials.as_ref(),
                             },
                             &mut retries,
@@ -398,11 +430,14 @@ impl EffectHandler for RealEffectHandler {
                 .into()),
             }
         })();
-        EffectOutcome {
-            result,
-            retries,
-            proxied: proxied.load(std::sync::atomic::Ordering::SeqCst),
-        }
+        (
+            EffectOutcome {
+                result,
+                retries,
+                proxied: proxied.load(std::sync::atomic::Ordering::SeqCst),
+            },
+            accessed.get(),
+        )
     }
 }
 

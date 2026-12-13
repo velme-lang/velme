@@ -204,10 +204,22 @@ impl FetchCredentials {
         }
     }
 
+    pub(crate) fn screens_mixed(&self, bytes: &[u8]) -> bool {
+        self.mixed_matcher.as_ref().is_some_and(|matcher| {
+            matcher.is_match(bytes)
+                || (memchr(b'%', bytes).is_some()
+                    && matcher.is_match(&decoded(bytes).map(|(_, byte)| byte).collect::<Vec<_>>()))
+        })
+    }
+
     /// Whether a data field contains a credential spelling (R-CLI-17).
     pub fn contains_in(&self, text: &str) -> bool {
-        self.values()
-            .any(|(_, value)| contains_credential(text.as_bytes(), value))
+        if self.mixed_matcher.is_some() {
+            self.screens_mixed(text.as_bytes())
+        } else {
+            self.values()
+                .any(|(_, value)| contains_credential(text.as_bytes(), value))
+        }
     }
 }
 

@@ -583,3 +583,364 @@ fn ac_sbx_18_failures_mid_body_and_after_the_call_give_identical_events_on_both_
         }
     }
 }
+
+fn send_leaf(body: Json, output: &str) -> ValidIr {
+    let p = program(&format!(
+        "language: velme/0.5\ngoal G() -> {output}:\n    effects send\n    plan: \"Prepare a request.\"\n"
+    ));
+    let (types, domains) = velme_ir::goal_tables(&p, goal_id(&p, "G")).expect("tables");
+    let (ty, base) = (
+        output
+            .strip_prefix("List<")
+            .and_then(|item| item.strip_suffix('>'))
+            .unwrap_or(output),
+        output.starts_with("List<"),
+    );
+    let ty = if base {
+        json!({"t":"List","of":{"t":ty}})
+    } else {
+        json!({"t":ty})
+    };
+    valid_ir(&p, &json!({"effects":["send"],"ir_version":IR_VERSION,"builtins_version":"0.5","goal":"G","types":types,"domains":domains,"inputs":[],"output":ty,"body":body}).to_string())
+}
+
+fn send_call(op: &str, args: &[&str]) -> Json {
+    let args: Vec<_> = args
+        .iter()
+        .map(|text| json!({"kind":"literal","type":{"t":"Text"},"value":text}))
+        .collect();
+    json!({"kind":"effect","op":op,"args":args})
+}
+
+#[test]
+fn all_six_send_imports_require_the_goals_validated_send_capability() {
+    use velme_builtins::send::{DELETE, NOTIFY, PATCH_JSON, POST_JSON, PUT_JSON, REQUEST};
+
+    let sandbox = Sandbox::new(None).expect("sandbox");
+    for (op, args) in [
+        (POST_JSON, &["events", "{}", "null"][..]),
+        (NOTIFY, &["events", "{}", "hello"]),
+        (PUT_JSON, &["events", "{}", "null"]),
+        (PATCH_JSON, &["events", "{}", "null"]),
+        (DELETE, &["events", "{}"]),
+        (REQUEST, &["events", "POST", "{}", "null"]),
+    ] {
+        let effect = send_call(op, args);
+        let (body, output) = if op == REQUEST {
+            (json!({"kind":"field","of":effect,"field":"body"}), "Text")
+        } else {
+            (effect, "Boolean")
+        };
+        let mut module = emit(&send_leaf(body, output)).expect("emit");
+        sandbox.load(&module).expect("declared send admits the import");
+        module.effects.clear();
+        let counts = sandbox.cache_counts();
+        if op == REQUEST {
+            assert!(matches!(sandbox.load(&module), Err(LoadError::Denied { .. })));
+            // A read grant admits effect_take, so the request import itself must be refused.
+            module.effects.push("read".into());
+        }
+        assert!(
+            matches!(sandbox.load(&module), Err(LoadError::Denied { import }) if import == format!("velme.effect_{op}")),
+            "{op} must be refused even when the code is already cached"
+        );
+        assert_eq!(sandbox.cache_counts(), counts);
+    }
+}
+
+fn request_slots(f: &mut Func, bad: Option<usize>) {
+    for (index, text) in ["events", "POST", "{}", "{\"id\":3}"].into_iter().enumerate() {
+        let slot = FRAME_MARSHAL as i32 + index as i32 * 8;
+        let ptr = RESULT as i32 + 64 + index as i32 * 16;
+        for (offset, byte) in text.bytes().enumerate() {
+            let byte = if bad == Some(2) && index == 3 { 255 } else { byte };
+            f.ops([
+                I::I32Const(ptr + offset as i32),
+                I::I32Const(i32::from(byte)),
+                I::I32Store8(mem(0, 0)),
+            ]);
+        }
+        f.ops([
+            I::I32Const(slot),
+            I::I32Const(if bad == Some(1) && index == 3 { -1 } else { ptr }),
+            I::I32Store(mem(0, 2)),
+            I::I32Const(slot + 4),
+            I::I32Const(text.len() as i32),
+            I::I32Store(mem(0, 2)),
+            I::I32Const(if bad == Some(0) && index == 3 { slot - 8 } else { slot }),
+        ]);
+    }
+    f.call(Import::EffectRequest.index());
+}
+
+#[derive(Debug)]
+struct SendProbe {
+    seen: Mutex<Vec<(u64, String, Vec<usize>)>>,
+    limit: usize,
+    body_limit: Option<u64>,
+}
+
+impl EffectHandler for SendProbe {
+    fn perform_send(
+        &self,
+        call: velme_builtins::send::Call<'_>,
+        stopped: &StopCheck<'_>,
+        charge: &mut dyn FnMut(u64) -> Result<(), Failure>,
+    ) -> Result<Value, Failure> {
+        assert!(!stopped());
+        let mut seen = self.seen.lock().expect("seen");
+        seen.push((
+            call.ordinal,
+            call.operation.to_owned(),
+            call.operands
+                .iter()
+                .filter_map(|operand| match operand {
+                    velme_builtins::send::Operand::Text(_) => None,
+                    velme_builtins::send::Operand::Overlong(len) => Some(*len),
+                })
+                .collect(),
+        ));
+        if seen.len() > self.limit {
+            return Err(Error::RunStopped.into());
+        }
+        drop(seen);
+        let args = call.validate(self.body_limit, charge)?;
+        self.perform_with_stop(call.path, call.ordinal, call.operation, &args, stopped)
+            .result
+    }
+
+    fn perform_with_stop(
+        &self,
+        _path: &[InvocationStep],
+        _ordinal: u64,
+        op: &str,
+        args: &[Value],
+        _: &StopCheck<'_>,
+    ) -> EffectOutcome {
+        let result = if op == "request" {
+            assert_eq!(args, ["events", "POST", "{}", "{\"id\":3}"].map(Value::text));
+            Value::record(
+                "HttpResponse",
+                vec![
+                    ("status".into(), Value::Number(201_i64.into())),
+                    ("headers".into(), Value::list(Vec::new())),
+                    ("body".into(), Value::text("fixture-body")),
+                ],
+            )
+        } else {
+            assert_eq!(args.first(), Some(&Value::text("events")));
+            assert_eq!(args.get(1), Some(&Value::text("{}")));
+            Value::Boolean(true)
+        };
+        EffectOutcome {
+            result: Ok(result),
+            retries: 0,
+            proxied: false,
+        }
+    }
+}
+
+#[test]
+fn configured_send_body_limit_precedes_operand_fuel_on_both_backends() {
+    use velme_builtins::send::{CAPABILITY, POST_JSON};
+    use velme_diagnostics::{Code, Span};
+
+    let mut operands = vec![send_call(POST_JSON, &["events", "{}", "{}"])];
+    operands.push(send_call(POST_JSON, &["events", "{}", "{  "]));
+    let ir = send_leaf(
+        json!({"kind":"list","of":{"t":"Boolean"},"items":operands}),
+        "List<Boolean>",
+    );
+    let probe = SendProbe {
+        seen: Mutex::default(),
+        limit: 1,
+        body_limit: None,
+    };
+    let (result, spent) = interpreted_effects(&ir, &probe);
+    assert_eq!(
+        result.expect_err("stop before operand fuel").code(),
+        Code::RunLimitExceeded
+    );
+    let limits = Limits {
+        fuel: spent.fuel,
+        ..Limits::SYSTEM
+    };
+
+    let probe = || SendProbe {
+        seen: Mutex::default(),
+        limit: 2,
+        body_limit: Some(2),
+    };
+    let interp = probe();
+    let wasm = Arc::new(probe());
+    let (interpreted, _) = interpreted_within(&ir, &interp, limits, &[]);
+    let wasm_result = Sandbox::new(None)
+        .expect("sandbox")
+        .load(&emit(&ir).expect("emit"))
+        .expect("load")
+        .run_with_effects(&[], limits, &Interrupt::new(|| false), (Some(wasm.clone()), Vec::new()));
+    let failure = Failure::from(Error::out_of_scope(
+        CAPABILITY,
+        "send operands",
+        "the body exceeds send_max_bytes",
+        None,
+    ));
+    let diagnostic = |failure: Failure| failure.diagnostic("G", Span::default());
+    for (result, probe) in [(interpreted, &interp), (wasm_result.result, wasm.as_ref())] {
+        assert_eq!(
+            diagnostic(result.expect_err("body size refusal")),
+            diagnostic(failure.clone())
+        );
+        assert_eq!(
+            probe
+                .seen
+                .lock()
+                .expect("ordinals")
+                .iter()
+                .map(|entry| entry.0)
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+    }
+}
+
+#[test]
+fn ac_sbx_39_send_slots_results_ordinals_and_refusals_match() {
+    let staged = [
+        send_call("post_json", &["events", "{}", "{}"]),
+        send_call("notify", &["events", "{}", "hello"]),
+        send_call("put_json", &["events", "{}", "{}"]),
+        send_call("patch_json", &["events", "{}", "{}"]),
+        send_call("delete", &["events", "{}"]),
+    ];
+    let request = send_call("request", &["events", "POST", "{}", "{\"id\":3}"]);
+    let list = |items: &[Json]| json!({"kind":"list","of":{"t":"Boolean"},"items":items});
+    let check = |ir: ValidIr,
+                 limit,
+                 outcome: Result<Value, (&str, Option<&str>)>,
+                 operations: usize,
+                 overlong: Option<usize>| {
+        let interp = SendProbe {
+            seen: Mutex::default(),
+            limit,
+            body_limit: None,
+        };
+        let wasm = Arc::new(SendProbe {
+            seen: Mutex::default(),
+            limit,
+            body_limit: None,
+        });
+        let expected = interpreted_effects(&ir, &interp).0;
+        let result = Sandbox::new(None)
+            .expect("sandbox")
+            .load(&emit(&ir).expect("emit"))
+            .expect("load")
+            .run_with_effects(
+                &[],
+                Limits::SYSTEM,
+                &Interrupt::new(|| false),
+                (Some(wasm.clone()), Vec::new()),
+            );
+        assert_eq!(result.result, expected);
+        let called = interp.seen.into_inner().expect("seen");
+        assert_eq!(*wasm.seen.lock().expect("seen"), called);
+        assert_eq!(
+            called.iter().map(|entry| entry.0).collect::<Vec<_>>(),
+            (0..operations as u64).collect::<Vec<_>>()
+        );
+        assert_eq!(called.last().map(|entry| entry.2.as_slice()), Some(overlong.as_slice()));
+        match outcome {
+            Ok(value) => assert_eq!(result.result.expect("effect value"), value),
+            Err((code, reason)) => {
+                let failure = result.result.expect_err("refusal");
+                assert_eq!(failure.code().as_str(), code);
+                if let Some(reason) = reason {
+                    let Error::EffectOutOfScope(scope) = failure.error else {
+                        panic!("expected operand refusal");
+                    };
+                    assert_eq!(scope.reason, reason);
+                }
+            }
+        }
+    };
+    check(
+        send_leaf(list(&staged), "List<Boolean>"),
+        5,
+        Ok(Value::list(vec![Value::Boolean(true); staged.len()])),
+        5,
+        None,
+    );
+    let body = json!({"kind":"field","of":request,"field":"body"});
+    let ir = send_leaf(body, "Text");
+    check(ir.clone(), 1, Ok(Value::text("fixture-body")), 1, None);
+    let like = emit(&ir).expect("valid request module");
+    for kind in 0..6 {
+        let probe = Arc::new(SendProbe {
+            seen: Mutex::default(),
+            limit: 2,
+            body_limit: None,
+        });
+        let bad = hostile(|f| {
+            request_slots(f, (kind < 3).then_some(kind));
+            if kind == 5 {
+                f.ops([I::I32Const(0), I::I32Const(0)]);
+                f.call(Import::EffectTake.index());
+                f.op(I::Drop);
+            }
+            f.op(I::Drop);
+            if kind == 4 {
+                request_slots(f, None);
+                f.op(I::Drop);
+            }
+            f.op(I::I32Const(RESULT as i32));
+        });
+        let result = Sandbox::new(None)
+            .expect("sandbox")
+            .load_bytes(&bad, &like)
+            .expect("load")
+            .run_with_effects(
+                &[],
+                Limits::SYSTEM,
+                &Interrupt::new(|| false),
+                (Some(probe.clone()), Vec::new()),
+            );
+        assert_eq!(
+            result.result.expect_err("bad slot or stage").code().as_str(),
+            "VL0607",
+            "{kind}"
+        );
+        assert_eq!(probe.seen.lock().expect("seen").len(), usize::from(kind >= 3), "{kind}");
+    }
+
+    let mut malformed = staged.to_vec();
+    malformed.push(send_call("post_json", &["events", "{}", "{"]));
+    check(
+        send_leaf(list(&malformed), "List<Boolean>"),
+        6,
+        Err((
+            "VL0803",
+            Some("The body must be one JSON value with unique object keys."),
+        )),
+        6,
+        None,
+    );
+
+    let half = json!({"kind":"literal","type":{"t":"Text"},"value":"x".repeat(32768)});
+    let large_body = json!({"kind":"binary","op":"add","left":half,
+        "right":{"kind":"literal","type":{"t":"Text"},"value":"x".repeat(32769)}});
+    let mut large_json = send_call("post_json", &["events", "{}", ""]);
+    large_json["args"][2] = large_body.clone();
+    let mut large_text = send_call("notify", &["events", "{}", ""]);
+    large_text["args"][2] = large_body;
+    for (call, len) in [
+        (send_call("delete", &["events", &"x".repeat(4097)]), 4097),
+        (large_json, 65537),
+        (large_text, 65537),
+    ] {
+        let mut items = staged.to_vec();
+        items.push(call);
+        let ir = send_leaf(list(&items), "List<Boolean>");
+        check(ir.clone(), 6, Err(("VL0803", None)), 6, Some(len));
+        check(ir, 5, Err(("VL0611", None)), 6, Some(len));
+    }
+}

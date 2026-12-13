@@ -198,8 +198,8 @@ goal Alert(message: Text) -> Boolean:
 
 ### 5. Preparation, dispatch and duplicates (new R-RUN-42/43)
 
-1. The shared host finishes §6 checks, freezes eligible bytes and assigns a run-wide encounter index
-   as each request is prepared. In a transitive `send` run, visit runnable bindings in existing dependency
+1. The shared host finishes §6 checks, freezes eligible bytes and assigns a zero-based, run-wide encounter index
+   as each request is prepared. Preview and consent display that index alongside the invocation and ordinal. In a transitive `send` run, visit runnable bindings in existing dependency
    waves with source order as the tie-break, depth-first and with ascending loop indices. Run one
    invocation at a time irrespective of `--jobs`, preserving R-RUN-09 sibling evaluation and failure
    precedence. Every effect consumes its normal per-invocation ordinal. A staged call queues the
@@ -342,8 +342,12 @@ delivery `unknown`.
   private URL, suffix and private segment. Match even short segments as literal byte substrings,
   including after one percent-decoding pass. Scan each bounded field in one streaming pass per view,
   preserving matches across its chunks. This can conservatively refuse unrelated content. Refuse
-  matching caller labels, path arguments, expanded public paths or bodies (VL0803) before digest,
-  preview, consent or dispatch. Mask before rendering or truncation.
+  matching caller labels, path arguments, public routes, or bodies (VL0803) before digest, preview,
+  consent or dispatch. Check the public origin and path both separately and joined. In preflight errors
+  mask metadata against values resolved before the diagnostic. For JSON bodies, also screen decoded
+  object keys and string values (D-287). A body match includes help to remove the sensitive value.
+  Accepted bodies retain their original bytes for display, digest and dispatch. Mask before rendering
+  or truncation.
 - In mixed runs screen each GET header block and decompressed body before a goal result, digest or
   record. Screen all outbound-response header blocks, accepted trailers and the immediate body before
   accepting a result.
@@ -377,8 +381,10 @@ delivery `unknown`.
   GETs or sends. Under `--offline`, transitive fetch is refused before evaluation. Verify send approval
   and pins, resolve bindings for the declared capabilities and run ordinary checks. Preview performs
   no `send` dispatch or file publication and writes no record. Keep prospective write staging in memory.
-- Show each safely prepared request with §3's full presentation marked “Preview” and no consent
-  prompt. JSON uses `results[].outbound_preview` with the full body as a string or null. If execution
+- For an evaluated root with transitive send, show each safely prepared request with §3's full
+  presentation marked “Preview” and no consent prompt. JSON uses `results[].outbound_preview` with
+  the full body as a string or null. Include one logical access for each approved GET or read that
+  reached I/O, even when its result was rejected. If execution
   reaches `request`, show it and any earlier prepared requests, then stop evaluation with VL0805
   (“Preview cannot perform this immediate request”) and mark the preview incomplete. Return no
   placeholder response. This avoids inventing downstream recipients or bodies when a real response
@@ -392,7 +398,7 @@ Extend the R-SEC-08 runtime carve-out to staged and immediate dispatch admitted 
 |---|---|---|
 | T-23 | A clone sends granted file or fetch data to an approved service. | Approval shows destinations and data-source grants. Terminal consent shows each computed body. Unattended approval permits computed bodies without review. Prior GET exfiltration retains its T-19 boundary. |
 | T-24 | Fetched text steers the route, method or body. | Keep fetched values out of providers. Enforce route and method in the host. Show actual substitutions and content before terminal consent. A program can still choose among approved routes or change a body. |
-| T-25 | A model-written body shares unexpected data. | Bound provider fixtures and retry feedback (§10), screen bodies, and show their full text for terminal consent. Screening cannot recognize every encoding or inference. |
+| T-25 | A model-written body shares unexpected data. | Bound provider fixtures and retry feedback (§10), screen bodies including decoded JSON keys and strings (D-287), and show their full text for terminal consent. Screening covers the credential snapshot and specified views. |
 | T-26 | DELETE removes data, or PUT or PATCH overwrites it. | Show each granted method at approval, consent and preview. Unattended authority is per destination and method. A remote service can act irreversibly. |
 | T-27 | A scheduled job sends in bulk. | Show both caps at approval and gate the batch or each immediate attempt. Default to ten unattended requests, with a hard ceiling of 500 and every item in the report. Opt-ins can be revoked. Repeated runs have no cross-run rate limit. |
 | T-28 | A computed substitution injects a path traversal, authority, query or fragment. | Validate typed whole segments before encoding. Refuse path separators, traversal values and escapes in caller input. Show full substitutions and pin the exact wire path. A service can still assign unexpected meaning to an otherwise valid ID. |

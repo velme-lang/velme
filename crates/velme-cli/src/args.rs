@@ -90,6 +90,7 @@ pub struct Cli {
     pub mutants: bool,
     pub offline: bool,
     pub allow_effects: bool,
+    pub dry_run: bool,
     /// The run seed `fresh_seed()` derives from (`--seed N`, `run`/`trace` only; `tooling/40` §2.1).
     pub seed: Option<u64>,
     /// Where to write the run's `velme-run/1` record (`--record RUN.json`, `run`/`trace` only; R-CLI-32).
@@ -216,6 +217,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         mutants: false,
         offline: false,
         allow_effects: false,
+        dry_run: false,
         seed: None,
         record: None,
         replay: None,
@@ -298,6 +300,10 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
             "--offline" => {
                 only(arg, cmd.takes_file() && cmd != Cmd::Allow, &run_only, &file)?;
                 cli.offline = true;
+            }
+            "--dry-run" => {
+                only(arg, cmd == Cmd::Run, "only `velme run` takes it", &file)?;
+                cli.dry_run = true;
             }
             "--allow-effects" => {
                 only(
@@ -462,6 +468,21 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
             file.as_deref(),
             misuse("--unattended", "it can't be combined with `--revoke`"),
         ));
+    }
+    if cli.dry_run {
+        for (flag, present) in [
+            ("--build", cli.build),
+            ("--record", cli.record.is_some()),
+            ("--replay", cli.replay.is_some()),
+            ("--live", cli.live),
+        ] {
+            if present {
+                return Err(bad(
+                    file.as_deref(),
+                    misuse(flag, "it can't be combined with `--dry-run`"),
+                ));
+            }
+        }
     }
     if cli.live && cli.replay.is_none() {
         return Err(bad(file.as_deref(), misuse("--live", "it needs `--replay`")));

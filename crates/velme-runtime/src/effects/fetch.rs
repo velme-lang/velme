@@ -57,7 +57,34 @@ impl std::error::Error for ReflectedCredential {}
 struct ResponseGuard {
     uri: Uri,
     base: Option<url::Url>,
-    value: Arc<str>,
+    value: Option<Arc<str>>,
+    screening: Option<FetchCredentials>,
+}
+
+fn response_guard(
+    url: &str,
+    uri: &Uri,
+    wire: &WireRequest,
+    credential: Option<&Arc<str>>,
+    screening: Option<&FetchCredentials>,
+) -> Result<Option<Arc<ResponseGuard>>, ureq::http::uri::InvalidUriParts> {
+    if credential.is_none() && screening.is_none() {
+        return Ok(None);
+    }
+    // A fragment-only Location inherits the query that was sent on the wire.
+    let (uri, base) = if screening.is_some() {
+        let uri = wire.uri_with_attachment()?;
+        let base = url::Url::parse(&uri.to_string()).ok();
+        (uri, base)
+    } else {
+        (uri.clone(), url::Url::parse(url).ok())
+    };
+    Ok(Some(Arc::new(ResponseGuard {
+        uri,
+        base,
+        value: credential.cloned(),
+        screening: screening.cloned(),
+    })))
 }
 
 impl ResponseGuard {
@@ -67,25 +94,37 @@ impl ResponseGuard {
                 return false;
             };
             let (name, value) = line.split_at(colon);
-            if name.eq_ignore_ascii_case(b"set-cookie") {
-                return false;
-            }
-            let value = value.get(1..).unwrap_or_default().trim_ascii();
-            let location = || {
-                let base = self.base.as_ref()?;
-                let value = std::str::from_utf8(value).ok()?;
-                resolve_redirect(base, &self.uri, value).ok().map(|(url, _)| url)
+            let check = |bytes: &[u8]| {
+                self.screening
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.screens_mixed(bytes))
+                    || (!name.eq_ignore_ascii_case(b"set-cookie")
+                        && self
+                            .value
+                            .as_ref()
+                            .is_some_and(|value| contains_credential(bytes, value)))
             };
-            contains_credential(value, &self.value)
-                || contains_credential(name, &self.value)
-                || contains_credential(&name.to_ascii_lowercase(), &self.value)
+            let value = value.get(1..).unwrap_or_default().trim_ascii();
+            check(value)
+                || check(name)
+                || check(&name.to_ascii_lowercase())
                 || (name.eq_ignore_ascii_case(b"location")
-                    && location().is_some_and(|url| contains_credential(url.as_bytes(), &self.value)))
+                    && self
+                        .base
+                        .as_ref()
+                        .zip(std::str::from_utf8(value).ok())
+                        .and_then(|(base, value)| resolve_redirect(base, &self.uri, value).ok())
+                        .is_some_and(|(url, _)| check(url.as_bytes())))
         })
     }
 }
 
-fn reflection_failure(target: &str) -> RequestError {
+fn reflection_failure(target: &str, snapshot: Option<&FetchCredentials>) -> RequestError {
+    let target = if snapshot.is_some_and(|snapshot| snapshot.screens_mixed(target.as_bytes())) {
+        "<redacted URL>"
+    } else {
+        target
+    };
     (Error::effect_failed("fetch", target, REFLECTION, None).into(), false)
 }
 
@@ -352,6 +391,7 @@ const HEADERS_OVER_LIMIT: &str = "response headers exceed the limit";
 pub(super) struct Net<'a> {
     pub(super) resolver: &'a Arc<dyn FetchResolver>,
     pub(super) proxy: &'a super::ProxyEnvironment,
+    pub(super) accessed: &'a std::cell::Cell<bool>,
     pub(super) proxied: &'a std::sync::atomic::AtomicBool,
     pub(super) credentials: Option<&'a FetchCredentials>,
 }
@@ -466,28 +506,25 @@ fn request(
     };
     let config = config.build();
     let captured = Arc::new(Mutex::new(Vec::new()));
+    let screening = net.credentials.filter(|snapshot| snapshot.mixed_matcher.is_some());
+    let guard = response_guard(url, uri, &wire, credential, screening).map_err(|_| failed("invalid URL", false))?;
     let agent = ureq::Agent::with_parts(
         config,
         CaptureConnector {
             captured: captured.clone(),
             proxy: proxy_target,
             attachment: wire.attachment.take().map(Arc::new),
-            guard: credential.map(|value| {
-                Arc::new(ResponseGuard {
-                    uri: uri.clone(),
-                    base: url::Url::parse(url).ok(),
-                    value: value.clone(),
-                })
-            }),
+            guard,
         },
         Pinned {
             target: addresses,
             proxy: proxy_uri,
         },
     );
+    net.accessed.set(true);
     let response = wire.send(&agent).map_err(|error| {
         if matches!(&error, ureq::Error::Io(e) if e.get_ref().is_some_and(|cause| cause.is::<ReflectedCredential>())) {
-            return reflection_failure(&target);
+            return reflection_failure(&target, screening);
         }
         // CaptureTransport checks R-SEC-18's caps before ureq processes the header block.
         // ureq also refuses a block past 64 KiB or 128 headers on its own.
@@ -579,8 +616,14 @@ fn follow(
         if !follows {
             return Ok(((response, headers), value.cloned()));
         }
-        if let Some(value) = value {
-            read_body(grants, &current, &mut response, net.credentials, Some(value))?;
+        if value.is_some() || net.credentials.is_some_and(|snapshot| snapshot.mixed_matcher.is_some()) {
+            read_body(
+                grants,
+                &current,
+                &mut response,
+                net.credentials,
+                value.map(AsRef::as_ref),
+            )?;
         }
         if hops >= max {
             return Err((
@@ -620,9 +663,13 @@ pub(super) fn text(
                     .map(Duration::from_secs)
                     .map(|delay| delay.min(Duration::from_millis(grants.limit("fetch_timeout"))));
                 if retry_status && u64::from(*retries) < grants.limit("fetch_retries") {
-                    let checked = credential.as_deref().map_or(Ok(Vec::new()), |credential| {
-                        read_body(grants, url, &mut response, net.credentials, Some(credential))
-                    });
+                    let checked = if credential.is_some()
+                        || net.credentials.is_some_and(|snapshot| snapshot.mixed_matcher.is_some())
+                    {
+                        read_body(grants, url, &mut response, net.credentials, credential.as_deref())
+                    } else {
+                        Ok(Vec::new())
+                    };
                     let failure = checked.and_then(|_| {
                         Err((
                             Error::effect_failed("fetch", &safe_fetch_target(url), "retryable HTTP status", None)
@@ -678,7 +725,7 @@ fn decode_response(
     let target = safe_fetch_target(url);
     let failed = |reason: &str| (Error::effect_failed("fetch", &target, reason, None).into(), false);
     let status = response.status().as_u16();
-    let bytes = if credential.is_some() {
+    let bytes = if credential.is_some() || snapshot.is_some_and(|snapshot| snapshot.mixed_matcher.is_some()) {
         Some(read_body(grants, url, &mut response, snapshot, credential)?)
     } else {
         None
@@ -785,7 +832,10 @@ fn read_body(
         _ => Box::new(raw),
     };
     let mut buffer = [0u8; 8192];
-    let reflected = |bytes: &[u8]| credential.is_some_and(|credential| contains_credential(bytes, credential));
+    let reflected = |bytes: &[u8]| {
+        credential.is_some_and(|credential| contains_credential(bytes, credential))
+            || snapshot.is_some_and(|snapshot| snapshot.screens_mixed(bytes))
+    };
     loop {
         let remaining = limit.saturating_sub(bytes.len());
         let amount = reader
@@ -796,7 +846,7 @@ fn read_body(
             )
             .map_err(|e| {
                 if reflected(&bytes) {
-                    return reflection_failure(&target);
+                    return reflection_failure(&target, snapshot);
                 }
                 (
                     failed("response body read failed").0,
@@ -813,7 +863,7 @@ fn read_body(
         }
         if amount > remaining {
             if reflected(&bytes) {
-                return Err(reflection_failure(&target));
+                return Err(reflection_failure(&target, snapshot));
             }
             return Err((
                 Error::effect_failed(
@@ -829,7 +879,7 @@ fn read_body(
         bytes.extend_from_slice(buffer.get(..amount).ok_or_else(|| failed("invalid body read size"))?);
     }
     if reflected(&bytes) {
-        return Err(reflection_failure(&target));
+        return Err(reflection_failure(&target, snapshot));
     }
     Ok(bytes)
 }

@@ -45,6 +45,38 @@ pub trait EffectHandler: std::fmt::Debug + Send + Sync {
         stopped: &StopCheck<'_>,
     ) -> EffectOutcome;
 
+    /// Perform an effect and report whether it attempted the requested read or GET at the I/O boundary.
+    fn perform_with_access(
+        &self,
+        path: &[InvocationStep],
+        ordinal: u64,
+        operation: &str,
+        args: &[Value],
+        stopped: &StopCheck<'_>,
+    ) -> (EffectOutcome, bool) {
+        (self.perform_with_stop(path, ordinal, operation, args, stopped), false)
+    }
+
+    /// The configured send body limit, beyond the fixed operand ceiling (RFC 0007 §6).
+    fn send_body_limit(&self) -> Option<u64> {
+        None
+    }
+
+    /// Validate and perform a send after checking stop state (RFC 0007 §6).
+    fn perform_send(
+        &self,
+        call: crate::send::Call<'_>,
+        stopped: &StopCheck<'_>,
+        charge: &mut dyn FnMut(u64) -> Result<(), Failure>,
+    ) -> Result<Value, Failure> {
+        if stopped() {
+            return Err(crate::execution::Error::RunStopped.into());
+        }
+        let args = call.validate(self.send_body_limit(), charge)?;
+        self.perform_with_stop(call.path, call.ordinal, call.operation, &args, stopped)
+            .result
+    }
+
     /// Perform an operation, retaining its retry count with the final result for effect tracing.
     fn perform_with_outcome(
         &self,

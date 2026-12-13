@@ -48,6 +48,7 @@ re-verification stay on the interpreter, whatever `--backend` says (D-80, D-117)
 effects runs its examples and generated cases on the selected backend too, with the stub or generated effect handler
 (§5.1), so effectful leaves are covered by the differential suite; build and test never perform an effect (D-178,
 D-184). Mutation and branch coverage analysis run on the interpreter only (D-257, R-RUN-40).
+From 0.5 this includes `send` leaves. Tests use verified fixtures and previews use the checked preparation handler.
 **R-SBX-18** Output is byte-identical for all three backend values: stdout, the diagnostics on stderr, the exit code,
 `--json`, and `trace --json` with its fuel and memory figures, for a success and for every deterministic failure,
 except a leaf the WASM backend can't run under `wasm` (R-SBX-02), which is `VL0607` or `VL0801`, and the note on stderr,
@@ -213,7 +214,8 @@ fuel and memory from the shared cost constants (R-SBX-05), and the differential 
 interpreter. **Effect imports** (§5.1) are the one exception to constant host work: their work before I/O is bounded by
 the argument's in-bounds length (D-204), with copying outside the watchdog pause; the handler applies the fixed
 path/URL floor before I/O. Their work after I/O is proportional to the
-result's bytes, which are charged fuel. Their I/O wait is bounded by `fetch_timeout` and `fetch_max_wait`, and a read's
+result's bytes, which are charged fuel. Send preparation reserves the operation before rejecting an overlong operand,
+whose length is checked without copying it. Their I/O wait is bounded by `fetch_timeout` and `fetch_max_wait`, and a read's
 by regular files of at most `read_max_bytes` (D-184).
 
 **Local functions** (0.3, D-184). Each function of a `letfn` group (`compiler/21`) is one WASM function of the module.
@@ -228,9 +230,10 @@ function's return increments the global. Stack use is bounded as §6's WASM stac
 
 ## 5. Host imports (whitelist)
 
-The whitelist is this table and nothing else: 25 imports (D-112, D-184, D-222, D-234, D-240, D-249). `n` is a `Number` passed as two `i64`, `lo`
+The whitelist is this table and nothing else: 31 imports (D-112, D-184, D-222, D-234, D-240, D-249). `n` is a `Number` passed as two `i64`, `lo`
 then `hi` (§3). Every import since 0.1 is pure and deterministic, and is charged as the IR node or builtin that uses it. `map_work` and `scan_work` are internal engine metering, not language builtins.
-The seven `effect_*` imports of 0.3 and `effect_today` of 0.4 call the run's effect handler (§5.1).
+The `effect_*` imports use the run's effect handler (§5.1). Send preparation meters bounded operand validation
+and uses the same handler and validation order as the interpreter (R-SBX-08, R-RUN-42).
 
 | Import | Signature | Since | Notes |
 |---|---|---|---|
@@ -253,17 +256,22 @@ The seven `effect_*` imports of 0.3 and `effect_today` of 0.4 call the run's eff
 | `velme.effect_take` | `(dst: i32, size: i32) -> i32` | 0.3 | directly after its allocation, writes the staged result at `dst` in the §3 layout, size prefixes included; requires `dst + round8(size) == velme_heap`; returns the result's slot address |
 | `velme.map_work` | `(n: i32, weights: i64) -> ()` | 0.4 | internal terminal-work metering only (D-222, §6); no Velme fuel or memory charge |
 | `velme.scan_work` | `(bytes: i32) -> ()` | 0.4 | internal pre-size scan metering for `split` / `split_csv` only (D-234, §6); no Velme fuel or memory charge |
+| `velme.effect_post_json`, `effect_notify`, `effect_put_json`, `effect_patch_json` | `(label: i32, path: i32, body: i32) -> i32` | 0.5 | returns `true` after staging (`send`) |
+| `velme.effect_delete` | `(label: i32, path: i32) -> i32` | 0.5 | returns `true` after staging (`send`) |
+| `velme.effect_request` | `(label: i32, method: i32, path: i32, body: i32) -> i32` | 0.5 | stages an `HttpResponse`; returns its ABI size (`send`) |
 | `velme.log` | — | Future | would be an effect |
 | `velme.call` | — | Future | composite goals stay host-scheduled |
 
-**R-SBX-09** `random` is a pure builtin (D-22); the only effectful host functions are the seven `effect_*` imports of
-0.3 and `effect_today` of 0.4 (§5.1). The `Linker` defines only the imports of this table. After `wasmparser` validation (R-SBX-07) and before
+**R-SBX-09** `random` is a pure builtin (D-22); effectful host functions are the `effect_*` imports of §5.1. The
+`Linker` defines only the listed imports. After `wasmparser` validation (R-SBX-07) and before
 Wasmtime compiles a module, the host scans the module's imports against the whitelist: an import outside it is `VL0801`
 naming the import, and so is an effect import whose capability isn't in the goal's IR `effects`, so a module can't
 import more than its validated IR declares; the module is neither compiled nor run (INV-4, D-116, D-184). The effect
 handler checks the grant again at each call, including `clock` and `random` (R-SEC-16). The mapping is
 `effect_now_ms` and `effect_today` → `clock`, `effect_fresh_seed` → `random`, `effect_read_text`/`effect_list_files` → `read`,
-`effect_fetch`/`effect_fetch_text` → `fetch`; `effect_take` requires `read` or `fetch`. The scan runs on every load,
+`effect_fetch`/`effect_fetch_text` → `fetch`; `effect_post_json`, `effect_notify`, `effect_put_json`,
+`effect_patch_json`, `effect_delete` and `effect_request` → `send`. `effect_take` requires `read`, `fetch` or an
+authorized `effect_request` import. The scan runs on every load,
 before even a linked-cache lookup (the cache key is bytes alone); emitted modules import only the operations they
 use (D-204). The entry point that takes raw module bytes is private to
 `velme-wasm` and tested inside it; no public API runs bytes the emitter did not produce. `map_work` trusts the emitter's weight sum and `scan_work` its input byte bound within checked scalar bounds; neither is an execution API for arbitrary external WASM (D-222, D-234). Only IR using `split` or `split_csv` emits a `scan_work` import.
@@ -284,6 +292,13 @@ of its `(ptr, len)` slot in the top scratch frame's marshalling bytes, checked l
    the handler with the invocation path, the ordinal, the
    operation and the argument. The handler checks the grant and the limits, performs or stubs the operation, and
    records the event.
+
+   For `send`, evaluate all operands before marshalling them into consecutive slots, one slot per Text. The host
+   checks each exact slot and all byte bounds. It checks UTF-8 for in-cap text and hands over-cap lengths to the
+   common handler without copying the text. Once all slots pass these ABI checks, assign the ordinal and follow
+   R-RUN-42's stop, reservation and validation order. A malformed slot fails with `VL0607` before the handler.
+   A staged operation returns scalar `true` after staging. `effect_request` stages `HttpResponse` for the same
+   `effect_take` protocol as `effect_fetch`. Pending-response and destination checks apply to both.
 4. The host charges the result's fuel (⌈bytes/64⌉ + 1 per list item or header) off `velme_fuel_left`, then its 30 §7.1
    size off `velme_memory_left`, using the same `velme-builtins` sizing function as the interpreter. Either
    shortfall sets that global to zero and traps with the kept `VL0601` or `VL0604`, reason 0. Size arithmetic
@@ -497,3 +512,4 @@ then, effects reach the host only through the effect imports of §5.1, a Velme-s
 | AC-SBX-36 | A module importing `velme.effect_today` for a goal without `clock` is `VL0801` before compilation; with `clock` its result equals the interpreter's `today()` under the same clock, live, stubbed and generated (R-SBX-09, D-184). |
 | AC-SBX-37 | A Date slot read back with a non-zero scale or a day number outside the range is `VL0607` (R-SBX-04). |
 | AC-SBX-38 | The typed valid-IR generator and the generated differential emit Date values, Date builtins and `today()`, and pass (§8, R-SBX-15). |
+| AC-SBX-39 | On both backends, send operations return staged success and an immediate `HttpResponse` is usable inside the body. Malformed send slots and invalid use of a staged response follow AC-SBX-19. An overlong send operand and an operation that also crosses the send cap give the same verdict, diagnostic and ordinal on the interpreter and WASM (§5.1, R-RUN-42). |

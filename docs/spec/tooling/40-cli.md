@@ -616,10 +616,32 @@ before dispatch. A batch with all pairs opted in skips the staged prompt on a te
 the unattended allowance. If a pair lacks opt-in, prompt on a terminal and refuse without one.
 An immediate request uses its saved pair if present, or asks separately on a terminal. Empty batches
 need no consent. Refuse an exhausted unattended allowance, a required consent without a terminal
-or a failed or declined prompt with `VL0805` before DNS. Consent shows mode, invocation, method,
-public route and typed arguments, media type, byte count and complete escaped body or no body.
+or a failed or declined prompt with `VL0805` before DNS. Consent shows mode, invocation, encounter index,
+method, public route and typed arguments, media type, byte count and complete escaped body or no body.
 It also shows the resolved public path or that a private route was verified, and for a batch
 whether local files are staged.
+
+`run --dry-run` rejects `--build`, `--record`, `--replay` and `--live` with `VL0902`. It can read granted files
+and perform ordinary GETs under saved fetch approval, using existing fetch rules and bindings. `--allow-effects`
+cannot authorize preview GETs or sends. Under `--offline`, transitive `fetch` is refused before evaluation.
+Verify send approval and pins and resolve credentials for the declared capabilities before evaluation. Preview needs
+neither a trusted terminal nor unattended opt-ins. Only an evaluated root with transitive `send` emits
+`results[].outbound_preview` in JSON or the corresponding human report. List one logical access per approved
+GET or read that reached host I/O, including results the host rejected. Policy refusals before access leave no
+entry. List accesses in scheduler encounter order with their operation, invocation and ordinal.
+
+Show each screened request with the full consent presentation, including `DELETE`. The zero-based, run-wide
+`encounter_index` is assigned when the request is prepared. Keep `invocation` for display and `ordinal` for the
+operation within that invocation. A public route has a resolved `public_path` and `private_route_verified: false`.
+A verified private route has `public_path: null` and `private_route_verified: true`. `body_bytes` counts the original
+UTF-8 bytes. `DELETE` has `body: null`, `media_type: null` and `body_bytes: 0`. A JSON literal null appears as the
+string `"null"`. JSON keys and strings are screened after decoding as well as screening the original body and its
+percent-decoded view (D-287). The report contains at most 500 requests.
+
+`incomplete` describes evaluation. `local_files_staged` reports whether the run staged prospective writes. At the
+first prepared `request`, show it and earlier prepared requests, then stop with `VL0805` and mark the preview
+incomplete. The downstream preview is unavailable. Preview never dispatches send requests, publishes files or
+writes a recording (R-RUN-43).
 
 ## 6. Acceptance criteria
 
@@ -675,3 +697,4 @@ whether local files are staged.
 | AC-CLI-48 | `--record` targeting the user secret store, approval store, or its lock or update files fails with `VL0902` before the goal, even through a followed link, hard link or `..` alias (R-CLI-32, D-271). |
 | AC-CLI-49 | A protected destination introduced during the record write is refused with `VL0901` at commit. This includes a symbolic link to the store introduced in an open directory after its ambient parent moves (R-CLI-32, D-271). |
 | AC-CLI-50 | Send approval displays mixed data sources, hashes the canonical grant and opt-ins with legacy bytes preserved, refuses forged approval and origins above the user ceiling, and enforces URL pins, rotation and revocation (R-CLI-31, D-271, D-284). |
+| AC-CLI-51 | Preview shows approved GETs and reads and the screened expanded destinations and bodies of prepared sends, including DELETE. Offline fetch is refused before evaluation. Preview shows the first prepared immediate request and prior requests, then reports `VL0805` and an incomplete preview. There is no send dispatch or file publication (R-CLI-37). |

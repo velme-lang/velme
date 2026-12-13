@@ -478,12 +478,13 @@ fn marshal(memory: &[u8], ptr: u32) -> bool {
     }
 }
 
-fn charge_effect(caller: &mut Caller<'_, Host>, name: &str, amount: u64) -> wasmtime::Result<()> {
+fn charge_effect(caller: &mut Caller<'_, Host>, name: &str, amount: u64) -> Result<(), Failure> {
+    let invalid = || velme_builtins::Error::Internal.into();
     let Some(global) = caller.get_export(name).and_then(Extern::into_global) else {
-        return refused();
+        return Err(invalid());
     };
     let Some(left) = global.get(&mut *caller).i64().map(i64::cast_unsigned) else {
-        return refused();
+        return Err(invalid());
     };
     let limits = caller.data().limits;
     let max = if name == abi::FUEL_LEFT {
@@ -492,16 +493,18 @@ fn charge_effect(caller: &mut Caller<'_, Host>, name: &str, amount: u64) -> wasm
         limits.memory
     };
     if left > max {
-        return refused();
+        return Err(invalid());
     }
-    global.set(&mut *caller, Val::I64(left.saturating_sub(amount).cast_signed()))?;
+    global
+        .set(&mut *caller, Val::I64(left.saturating_sub(amount).cast_signed()))
+        .map_err(|_| invalid())?;
     if amount > left {
         let error = if name == abi::FUEL_LEFT {
             Error::OutOfFuel { max_fuel: max }
         } else {
             Error::OutOfMemory { max_memory: max }
         };
-        return Err(wasmtime::Error::new(EffectFailure(error.into())));
+        return Err(error.into());
     }
     Ok(())
 }
@@ -547,10 +550,145 @@ fn effect(caller: &mut Caller<'_, Host>, import: Import, slot: Option<i32>) -> w
     host.ordinal = ordinal.saturating_add(1);
     let outcome = handler.perform_with_stop(&host.path, ordinal, operation.name, &args, &|| host.interrupt.stopped());
     let value = outcome.result.map_err(|f| wasmtime::Error::new(EffectFailure(f)))?;
-    let (bytes, items) = effect_size(&value);
-    charge_effect(caller, abi::FUEL_LEFT, bytes.div_ceil(64).saturating_add(items))?;
-    charge_effect(caller, abi::MEMORY_LEFT, charged_bytes(&value))?;
+    charge_result(caller, &value)?;
     Ok(value)
+}
+
+fn charge_result(caller: &mut Caller<'_, Host>, value: &Value) -> wasmtime::Result<()> {
+    let (bytes, items) = effect_size(value);
+    let trap = |failure| wasmtime::Error::new(EffectFailure(failure));
+    charge_effect(caller, abi::FUEL_LEFT, bytes.div_ceil(64).saturating_add(items)).map_err(trap)?;
+    charge_effect(caller, abi::MEMORY_LEFT, charged_bytes(value)).map_err(trap)
+}
+
+fn send_slot_start(bytes: &[u8]) -> wasmtime::Result<u32> {
+    let read = |at: usize| bytes.get(at..)?.first_chunk::<4>().map(|b| u32::from_le_bytes(*b));
+    let Some(first) = read(BASE_TOP as usize).and_then(|top| top.checked_add(FRAME_MARSHAL)) else {
+        return refused();
+    };
+    if walk(bytes, |_, _| false).is_none() {
+        return refused();
+    }
+    Ok(first)
+}
+
+#[test]
+fn send_slot_start_rejects_invalid_scratch_frame_links() {
+    let mut scratch = vec![0; abi::SCRATCH_BYTES as usize];
+    let outer = BASE_FRAME_BYTES;
+    let top = outer + FRAME_AREA;
+    let put = |memory: &mut [u8], at: u32, value: u32| {
+        memory[at as usize..][..4].copy_from_slice(&value.to_le_bytes());
+    };
+    put(&mut scratch, BASE_TOP, top);
+    put(&mut scratch, top + FRAME_LINK, outer);
+    assert_eq!(
+        send_slot_start(&scratch).expect("valid frame chain"),
+        top + FRAME_MARSHAL
+    );
+    for (frame, link) in [(top, top), (outer, outer)] {
+        put(&mut scratch, frame + FRAME_LINK, link);
+        let error = send_slot_start(&scratch).expect_err("invalid scratch frame link");
+        assert_eq!(
+            error
+                .downcast_ref::<ImportFailure>()
+                .expect("ABI refusal")
+                .0
+                .code()
+                .as_str(),
+            "VL0607"
+        );
+        put(&mut scratch, top + FRAME_LINK, outer);
+    }
+}
+
+fn send_effect(caller: &mut Caller<'_, Host>, import: Import, slots: &[i32]) -> wasmtime::Result<i32> {
+    use velme_builtins::send::{Call, Operand, operand_ceiling};
+
+    if caller.data().staged.is_some() {
+        return refused();
+    }
+    let Some(operation) = import.operation() else {
+        return refused();
+    };
+    let Some(memory) = caller.get_export(abi::MEMORY).and_then(Extern::into_memory) else {
+        return refused();
+    };
+    let bytes = memory.data(&*caller);
+    let read = |at: usize| bytes.get(at..)?.first_chunk::<4>().map(|b| u32::from_le_bytes(*b));
+    let first = send_slot_start(bytes)?;
+    let mut operands = Vec::with_capacity(slots.len());
+    for (index, slot) in slots.iter().enumerate() {
+        let ptr = slot.cast_unsigned();
+        if ptr != first + index as u32 * abi::TEXT_SLOT_BYTES {
+            return refused();
+        }
+        let Some(start) = read(ptr as usize) else {
+            return refused();
+        };
+        let Some(len) = read(ptr as usize + 4).map(|len| len as usize) else {
+            return refused();
+        };
+        let Some(range) = bytes.get(start as usize..).and_then(|tail| tail.get(..len)) else {
+            return refused();
+        };
+        if len > operand_ceiling(operation.name, index) {
+            operands.push(Operand::Overlong(len));
+        } else {
+            let Ok(text) = std::str::from_utf8(range) else {
+                return refused();
+            };
+            operands.push(Operand::Text(Arc::from(text)));
+        }
+    }
+    let host = caller.data_mut();
+    let Some(handler) = host.effects.clone() else {
+        return refused();
+    };
+    let ordinal = host.ordinal;
+    host.ordinal = ordinal.saturating_add(1);
+    let path = host.path.clone();
+    let interrupt = host.interrupt.clone();
+    let call = Call {
+        path: &path,
+        ordinal,
+        operation: operation.name,
+        operands: &operands,
+    };
+    let value = handler
+        .perform_send(call, &|| interrupt.stopped(), &mut |fuel| {
+            charge_effect(caller, abi::FUEL_LEFT, fuel)
+        })
+        .map_err(|failure| wasmtime::Error::new(EffectFailure(failure)))?;
+    charge_result(caller, &value)?;
+    if import == Import::EffectRequest {
+        stage_response(caller, &value)
+    } else if value == Value::Boolean(true) {
+        Ok(1)
+    } else {
+        refused()
+    }
+}
+
+fn stage_response(caller: &mut Caller<'_, Host>, value: &Value) -> wasmtime::Result<i32> {
+    let ty = caller
+        .data()
+        .signature
+        .types
+        .resolve(&velme_ir::Type::Record {
+            name: velme_builtins::HTTP_RESPONSE.to_owned(),
+        })
+        .map_err(|_| wasmtime::Error::msg("invalid effect result type"))?;
+    stage_effect(caller, &ty, value)
+}
+
+fn stage_effect(caller: &mut Caller<'_, Host>, ty: &Ty, value: &Value) -> wasmtime::Result<i32> {
+    let image = Image::effect(&caller.data().signature.types, ty, value)
+        .map_err(|_| wasmtime::Error::new(ImportFailure(velme_builtins::Error::Internal)))?;
+    let size =
+        i32::try_from(image.len()).map_err(|_| wasmtime::Error::new(ImportFailure(velme_builtins::Error::Internal)))?;
+    caller.data_mut().staged = Some(image);
+    Ok(size)
 }
 
 fn effect_take(caller: &mut Caller<'_, Host>, dst: i32, size: i32) -> wasmtime::Result<i32> {
@@ -675,23 +813,36 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<Host>> {
                     let ty = match import {
                         Import::EffectReadText | Import::EffectFetchText => Ty::Text,
                         Import::EffectListFiles => Ty::List(Box::new(Ty::Text)),
-                        Import::EffectFetch => caller
-                            .data()
-                            .signature
-                            .types
-                            .resolve(&velme_ir::Type::Record {
-                                name: velme_builtins::HTTP_RESPONSE.to_owned(),
-                            })
-                            .map_err(|_| wasmtime::Error::msg("invalid effect result type"))?,
+                        Import::EffectFetch => return stage_response(&mut caller, &value),
                         _ => return refused(),
                     };
-                    let image = Image::effect(&caller.data().signature.types, &ty, &value)
-                        .map_err(|_| wasmtime::Error::new(ImportFailure(velme_builtins::Error::Internal)))?;
-                    let size = i32::try_from(image.len())
-                        .map_err(|_| wasmtime::Error::new(ImportFailure(velme_builtins::Error::Internal)))?;
-                    caller.data_mut().staged = Some(image);
-                    Ok(size)
+                    stage_effect(&mut caller, &ty, &value)
                 }),
+            Import::EffectPostJson | Import::EffectNotify | Import::EffectPutJson | Import::EffectPatchJson => linker
+                .func_wrap(
+                    module,
+                    name,
+                    move |mut caller: Caller<'_, Host>, label: i32, path: i32, body: i32| {
+                        called(&mut caller, import);
+                        send_effect(&mut caller, import, &[label, path, body])
+                    },
+                ),
+            Import::EffectDelete => linker.func_wrap(
+                module,
+                name,
+                move |mut caller: Caller<'_, Host>, label: i32, path: i32| {
+                    called(&mut caller, import);
+                    send_effect(&mut caller, import, &[label, path])
+                },
+            ),
+            Import::EffectRequest => linker.func_wrap(
+                module,
+                name,
+                move |mut caller: Caller<'_, Host>, label: i32, method: i32, path: i32, body: i32| {
+                    called(&mut caller, import);
+                    send_effect(&mut caller, import, &[label, method, path, body])
+                },
+            ),
             Import::EffectTake => linker.func_wrap(
                 module,
                 name,
@@ -1010,12 +1161,18 @@ fn whitelisted(bytes: &[u8], effects: &[String]) -> Result<(), LoadError> {
         let Payload::ImportSection(section) = payload.map_err(internal)? else {
             continue;
         };
+        let has_request = Import::EffectRequest.allowed(effects, false)
+            && section.clone().into_imports().filter_map(Result::ok).any(|import| {
+                import.module == abi::IMPORT_MODULE
+                    && import.name == Import::EffectRequest.name()
+                    && matches!(import.ty, wasmparser::TypeRef::Func(_))
+            });
         for import in section.into_imports() {
             let import = import.map_err(internal)?;
             let allowed = import.module == abi::IMPORT_MODULE
                 && Import::ALL
                     .iter()
-                    .any(|i| i.name() == import.name && i.allowed(effects));
+                    .any(|i| i.name() == import.name && i.allowed(effects, has_request));
             if !allowed {
                 return Err(LoadError::Denied {
                     import: format!("{}.{}", import.module, import.name),

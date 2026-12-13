@@ -189,6 +189,15 @@ impl Attachment {
 }
 
 impl WireRequest {
+    pub(super) fn uri_with_attachment(&self) -> Result<Uri, ureq::http::uri::InvalidUriParts> {
+        let Some(Attachment::Query(query)) = &self.attachment else {
+            return Ok(self.uri.clone());
+        };
+        let mut parts = self.uri.clone().into_parts();
+        parts.path_and_query = Some(query.clone());
+        Uri::from_parts(parts)
+    }
+
     pub(super) fn build(
         url: &str,
         uri: Uri,

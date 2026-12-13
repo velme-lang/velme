@@ -385,8 +385,33 @@ effect ABI. Build, test, lock verification and replay without `--live` never res
 For a live transitive `send` root, apply the same ordered preflight checks and R-CLI-37, then resolve
 every send binding, including unvisited labels. Resolve each distinct name once across the effective
 fetch and send maps and validate each placement in one immutable host snapshot. An invalid private
-URL is `VL0804` with the binding name and public template. A valid private URL with a missing or
-changed pin is `VL0802` with `allow` help. Keep private routes on the host side of the effect ABI.
+URL is `VL0804` with the binding name, public origin and template when safe, and a remedy. Report the
+first binding failure, screening diagnostic metadata, including the joined origin and template, against
+values resolved up to that failure. A valid private URL with a missing or changed pin is `VL0802` with `allow` help. Keep private routes on the host side of the effect ABI.
+
+Preview applies the same ordered preflight for its declared capabilities and uses the same immutable snapshot to
+screen send operands and mixed-run fetch responses. It requires saved approval for `fetch` and `send`.
+
+**R-RUN-42** Outbound preparation (RFC 0007 §§5–6). After entry fuel and ABI checks, assign the operation ordinal,
+check stop state and reserve against `send_max_ops` for both send modes. Validate method, label and operand ceilings
+including the configured `send_max_bytes` limit, then charge `1 + ceil((path_args bytes + body bytes) / 64)` fuel.
+Validate body and route arguments, check the grant and method, and screen the operands and expanded display against
+the snapshot before exposing the prepared request. Screen public origins joined with the template and with the
+resolved public path. For JSON bodies also screen decoded object keys and string values (D-287), alongside the raw
+and percent-decoded body. A match is `VL0803` with help to remove the sensitive value from the body. Accepted bodies
+retain their original bytes for display, digest and dispatch. Preview and live sends use the same host screening.
+Both backends pass over-ceiling lengths without copying text. A simultaneous send-cap crossing and operand failure
+reports `VL0611`. Verification uses fixtures or omission, reserves at most 500 operations per case, and uses no live
+grant or credentials. A staged operation returns `true` after staging. An immediate operation uses the ordinary
+result charges before exposing its `HttpResponse` to the goal body.
+
+**R-RUN-43** Outbound preview (RFC 0007 §§5, 8). With transitive `send`, preview visits runnable bindings in dependency
+waves, in source order within a wave, depth-first and in ascending loop index, irrespective of `--jobs`. It stages
+prospective local writes in memory and retains each screened prepared request in encounter order, including requests
+before a run cap. Each request receives a zero-based, run-wide encounter index on preparation, alongside its
+invocation path and effect ordinal. The first prepared immediate request ends evaluation with `VL0805`; no response is fabricated.
+Preview publishes no files, dispatches no send requests and writes no recording. Ordinary approved GETs and reads
+use their existing effect handlers and limits (R-CLI-37).
 
 ## 5. Failure semantics
 
@@ -464,7 +489,8 @@ replacing 0.2's static product of `max_goal_calls` × `max_fuel` (D-181 revises 
 (at most 128 × 10⁷ fuel) can never reach it. `max_wall_clock` (300 s) sits well above it, a margin of 6× at
 `FUEL_PER_MS` for a slow machine or debug build, and guards only against a
 Velme bug or an overloaded host, never a verification verdict (D-51); it excludes time waiting on `fetch`, which
-`fetch_max_wait` bounds instead (R-RUN-32), and counts every other operation's time, a read's or a clock's included.
+`fetch_max_wait` bounds instead (R-RUN-32), and counts every other operation's time, including reads, clocks and
+outbound preparation in preview.
 Once it has fired, the run performs no further effect operation: each fails at once with `VL0603`, unperformed,
 unrecorded and uncounted. Once the watchdog has fired no run counter counts (invocation starts, fuel, output bytes,
 effect operations, staged files), so a cap crossed before it still reports `VL0611` and the run reports `VL0603`
@@ -475,7 +501,8 @@ a fake clock instead of real time (R-QA-02).
 invocations started (`max_goal_calls` = 10 000, tightened by a goal's `calls=` for its subtree), the fuel every
 invocation spends (`max_run_fuel` = 5 × 10⁹), the output bytes the run retains (`max_run_output_bytes` = 256 MiB: the
 sum of every invocation's canonical output size, already measured for `max_output_bytes`), and the effect counters of
-`[effects.limits]` (`read_max_ops`, `fetch_max_ops`, `write_max_files`, `write_max_bytes`). A goal's subtree with no `for` is checked statically by `velme check` (each
+`[effects.limits]` (`read_max_ops`, `fetch_max_ops`, `write_max_files`, `write_max_bytes`, and `send_max_ops` for
+outbound preview, R-RUN-42). A goal's subtree with no `for` is checked statically by `velme check` (each
 gate block's most expensive arm); one with a `for` is metered at run time. A non-root goal's `calls=` in a metered
 subtree is metered per invocation of that goal: the invocations started in that invocation's subtree, itself
 included, are counted, and crossing it stops the run like any run-wide cap (the monotone argument below holds per
@@ -740,4 +767,5 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-59 | On interp and wasm a bound live fetch refuses a missing or unusable secret before the request. A usable value passes preflight on both backends and produces the same result and HTTP method, path, headers and body, allowing for the loopback port. A shared value accepted by an earlier header placement and rejected by a later bearer placement names the bearer binding. An approved live replay cannot reissue a fetch from a record with absent binding metadata (R-RUN-41). |
 | AC-RUN-60 | Approval, build and locked test of a fetch-declaring goal, and replay without live I/O, do not resolve a secret, even when its environment entry is unusable (R-RUN-41). |
 | AC-RUN-61 | If a later staged destination becomes an alias of a user store, `VL0803` restores the original identities of replaced files and removes earlier published outputs that were previously absent. If interference prevents restoration, `VL0803` names each unrestored destination and its recorded set-aside path in a note, and omits it from `saved` (R-RUN-34). |
+| AC-RUN-62 | Outbound preview gives `VL0611` when an operation crosses `send_max_ops` and exceeds an operand ceiling on the same call, on the interpreter and WASM. Earlier prepared requests remain visible, with no further operation, dispatch or file publication (R-RUN-42–43). |
 | AC-RUN-65 | Live run and trace of a transitive send root refuse missing approval, one-run permission, missing or rotated pins, terminal stdin for `--input -`, and an unverifiable store; effective secrets are checked before execution (R-RUN-41, R-CLI-37). |

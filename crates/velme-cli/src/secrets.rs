@@ -40,11 +40,9 @@ fn resolve(
 }
 
 struct OutboundSnapshot {
-    #[allow(dead_code, reason = "mixed send evaluation will use the preflight fetch credentials")]
     fetch: Option<FetchCredentials>,
     send: BTreeMap<String, String>,
     // RFC 0007 §7 screens both the original spelling and the canonical private route.
-    #[allow(dead_code, reason = "send screening will use the retained original values")]
     original: BTreeMap<String, String>,
 }
 
@@ -75,16 +73,9 @@ fn outbound_snapshot(
 
 /// The approved grant and the one credential snapshot whose private routes match its pins.
 pub struct SendHost {
-    #[allow(
-        dead_code,
-        reason = "send preparation will consume the verified grant and credentials"
-    )]
     approval: Box<ApprovedSend>,
-    #[allow(
-        dead_code,
-        reason = "send preparation will consume the verified grant and credentials"
-    )]
     snapshot: OutboundSnapshot,
+    screening: FetchCredentials,
 }
 
 impl SendHost {
@@ -101,9 +92,27 @@ impl SendHost {
             config_file,
             environment,
         )?;
-        Ok(approval
-            .verify_pins(|label| snapshot.send.get(label).map(String::as_str))
-            .then_some(Self { approval, snapshot }))
+        if !approval.verify_pins(|label| snapshot.send.get(label).map(String::as_str)) {
+            return Ok(None);
+        }
+        let screening = transport::screening(approval.project(), &snapshot).ok_or_else(Diagnostic::internal_error)?;
+        Ok(Some(Self {
+            approval,
+            snapshot,
+            screening,
+        }))
+    }
+
+    pub fn credentials(&self) -> FetchCredentials {
+        self.screening.clone()
+    }
+
+    pub fn preview_limit(&self) -> Option<u64> {
+        self.approval.project().send.limits.get("send_max_ops").copied()
+    }
+
+    pub fn body_limit(&self) -> Option<u64> {
+        self.approval.project().send.limits.get("send_max_bytes").copied()
     }
 
     #[allow(dead_code, reason = "send consent uses this after preflight")]
@@ -114,6 +123,7 @@ impl SendHost {
 
 #[allow(dead_code, reason = "S3 preview and S4 transport use the prepared request")]
 pub(super) mod transport;
+pub use transport::{SendBody, SendDisplay};
 
 pub fn private_routes(
     project: &ProjectConfig,
@@ -154,7 +164,7 @@ impl<'a, F: Fn(&str) -> Option<OsString>> Resolver<'a, F> {
     fn value(
         &mut self,
         name: &str,
-        binding: &str,
+        binding: impl FnOnce(&FetchCredentials) -> String,
         validate: impl FnOnce(&str) -> Option<String>,
     ) -> Result<String, Diagnostic> {
         let env = format!("{ENV_PREFIX}{}", name.to_ascii_uppercase());
@@ -173,10 +183,25 @@ impl<'a, F: Fn(&str) -> Option<OsString>> Resolver<'a, F> {
                 entry.insert(source)
             }
         };
-        value
-            .as_deref()
-            .and_then(validate)
-            .ok_or_else(|| unavailable(binding, name, &env, self.path.as_deref(), *from_env, value.is_some()))
+        if let Some(validated) = value.as_deref().and_then(validate) {
+            return Ok(validated);
+        }
+        let (from_env, unusable) = (*from_env, value.is_some());
+        let values = self
+            .resolved
+            .iter()
+            .filter_map(|(name, (value, _))| Some((name.clone(), value.clone()?)))
+            .collect();
+        let screening = FetchCredentials::new(BTreeMap::new(), values);
+        Err(unavailable(
+            &binding(&screening),
+            name,
+            &env,
+            self.path.as_deref(),
+            from_env,
+            unusable,
+            &screening,
+        ))
     }
 
     fn fetch(&mut self, bindings: &BTreeMap<String, FetchAuthBinding>) -> Result<Option<FetchCredentials>, Diagnostic> {
@@ -191,9 +216,11 @@ impl<'a, F: Fn(&str) -> Option<OsString>> Resolver<'a, F> {
     }
 
     fn fetch_value(&mut self, grant: &str, binding: &FetchAuthBinding) -> Result<String, Diagnostic> {
-        self.value(binding.secret(), &format!("Fetch binding `{grant}`"), |value| {
-            usable(value, binding.placement() == &FetchAuthPlacement::Bearer).then(|| value.to_owned())
-        })
+        self.value(
+            binding.secret(),
+            |screening| format!("Fetch binding `{}`", metadata(screening, grant)),
+            |value| usable(value, binding.placement() == &FetchAuthPlacement::Bearer).then(|| value.to_owned()),
+        )
     }
 
     fn check_resolved_fetch(&mut self, bindings: &BTreeMap<String, FetchAuthBinding>) -> Result<(), Diagnostic> {
@@ -218,17 +245,23 @@ impl<'a, F: Fn(&str) -> Option<OsString>> Resolver<'a, F> {
     }
 
     fn send_value(&mut self, label: &str, destination: &Destination, binding: &Binding) -> Result<String, Diagnostic> {
-        let description = format!(
-            "Send binding `{label}` at `{}{}`",
-            destination.origin(),
-            destination.path()
-        );
-        self.value(&binding.secret, &description, |value| match binding.placement {
-            Placement::Url => destination.canonical_private_url(value),
-            Placement::Bearer | Placement::Header(_) => {
-                usable(value, binding.placement == Placement::Bearer).then(|| value.to_owned())
-            }
-        })
+        self.value(
+            &binding.secret,
+            |screening| {
+                let route = format!("{}{}", destination.origin(), destination.path());
+                format!(
+                    "Send binding `{}` at `{}`",
+                    metadata(screening, label),
+                    metadata(screening, &route)
+                )
+            },
+            |value| match binding.placement {
+                Placement::Url => destination.canonical_private_url(value),
+                Placement::Bearer | Placement::Header(_) => {
+                    usable(value, binding.placement == Placement::Bearer).then(|| value.to_owned())
+                }
+            },
+        )
     }
 }
 
@@ -246,6 +279,13 @@ fn usable(value: &str, bearer: bool) -> bool {
     true
 }
 
+fn metadata<'a>(screening: &FetchCredentials, text: &'a str) -> &'a str {
+    match screening.redact(text) {
+        std::borrow::Cow::Borrowed(text) => text,
+        std::borrow::Cow::Owned(_) => "«redacted»",
+    }
+}
+
 fn unavailable(
     binding: &str,
     name: &str,
@@ -253,8 +293,14 @@ fn unavailable(
     path: Option<&Path>,
     from_env: bool,
     unusable: bool,
+    screening: &FetchCredentials,
 ) -> Diagnostic {
-    let store = path.map_or_else(|| SECRETS_FILE.to_owned(), |path| path.display().to_string());
+    let name = metadata(screening, name);
+    let env = metadata(screening, env);
+    let store = path.map_or_else(
+        || SECRETS_FILE.to_owned(),
+        |path| metadata(screening, &path.to_string_lossy()).to_owned(),
+    );
     let (reason, help) = if from_env {
         (
             format!("is unusable in `{env}`"),
