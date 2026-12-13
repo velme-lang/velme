@@ -304,6 +304,9 @@ pub fn validate_response<'a>(
         if !response_header_value_valid(value.as_bytes()) {
             return Err("A response header value must not contain ASCII control characters other than tabs.");
         }
+        if value.starts_with([' ', '\t']) || value.ends_with([' ', '\t']) {
+            return Err("Header values have no leading or trailing spaces or tabs.");
+        }
         bytes = bytes
             .saturating_add(name.len())
             .saturating_add(value.len())

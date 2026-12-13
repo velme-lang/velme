@@ -194,6 +194,32 @@ fn ac_run_64_outbound_fixtures_use_the_normalized_response_model() {
 }
 
 #[test]
+fn ac_run_64_outbound_fixtures_reject_padded_normalized_response_header_values() {
+    for header in ["60", " 60", "60 ", " 60 ", r"\t60", r"60\t"] {
+        let stub = format!(
+            r#"request("alerts", "POST", "{{}}", "{{}}") == HttpResponse(status: 200, headers: [HttpHeader(name: "retry-after", value: "{header}")], body: "")"#
+        );
+        let text = format!(
+            "language: velme/0.5\n{}",
+            source("send", &format!("            {stub}\n"))
+        );
+        let (_, diagnostics) = analyze(&SourceFile::new("given.velme", text));
+        if header == "60" {
+            assert!(diagnostics.is_empty(), "{stub}: {diagnostics:?}");
+        } else {
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("{stub}: {diagnostics:?}")
+            };
+            assert_eq!(diagnostic.code, Code::TypeMismatch, "{stub}: {diagnostic:?}");
+            assert!(
+                format!("{diagnostic:?}").contains("Header values have no leading or trailing spaces or tabs."),
+                "{stub}: {diagnostic:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn send_is_contextual_and_transitive() {
     let text = r#"language: velme/0.5
 goal Child(send: Text) -> Text:

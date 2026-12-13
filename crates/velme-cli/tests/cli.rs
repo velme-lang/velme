@@ -3328,9 +3328,14 @@ fn ac_run_42_replay_contract() {
     );
 }
 
-fn replay_send_acceptance(test: &str) {
+fn replay_send_fixture(
+    test: &str,
+    record_reads_in_full: bool,
+) -> (
+    PathBuf,
+    impl Fn(&str, Option<velme_builtins::execution::Error>, Option<usize>) -> Value,
+) {
     use send_fixture::{FILE, install_batch};
-    use serde_json::json;
     use std::sync::Arc;
     use velme_builtins::execution::Error;
     use velme_runtime::{Grants, Options, ProjectConfig, RecordMeta, Registry, execution_id_of, record_text, run_goal};
@@ -3338,26 +3343,33 @@ fn replay_send_acceptance(test: &str) {
     let dir = copy("add", test);
     let (source, program) = install_batch(&dir, true);
     fs::write(dir.join("out/data"), "private file contents").expect("read input");
-    let config_text = r#"[effects]
+    let mut config_text = String::from(
+        r#"[effects]
 read = ["out"]
 write = ["out"]
 [effects.send]
 events = { origin = "https://api.example.net", path = "/events/{id}", params = { id = "uint" }, methods = ["POST", "DELETE"] }
-"#;
-    fs::write(dir.join("velme.toml"), config_text).expect("config");
-    let config = ProjectConfig::parse(config_text, "velme.toml").expect("config");
+"#,
+    );
+    if record_reads_in_full {
+        config_text.push_str("[effects.record]\nread = \"full\"\n");
+    }
+    fs::write(dir.join("velme.toml"), &config_text).expect("config");
+    let config = ProjectConfig::parse(&config_text, "velme.toml").expect("config");
     let lock = Lock::read(&dir).expect("lock").expect("installed");
-    let record = |name: &str, error: Option<Error>, refuse_at: Option<usize>| -> Value {
+    let project = dir.clone();
+    let record = move |name: &str, error: Option<Error>, refuse_at: Option<usize>| -> Value {
         let goal = velme_test_support::goal_id(&program, name);
-        let registry = Registry::load(&program, goal, FILE, &lock, &Store::new(&dir)).expect("registry");
+        let registry = Registry::load(&program, goal, FILE, &lock, &Store::new(&project)).expect("registry");
         let mut options =
-            Options::default().with_effects(Arc::new(Grants::new(config.effects.clone(), dir.clone())), 0, 0);
+            Options::default().with_effects(Arc::new(Grants::new(config.effects.clone(), project.clone())), 0, 0);
         options.record_events = true;
         options.live_send = Some(Arc::new(record_host::RecordHost::new(
             config.send.clone(),
             error,
             refuse_at,
         )));
+        let policy = options.record_policy;
         let run = run_goal(&program, goal, source, &registry, vec![], options);
         let bytes = record_text(
             &run,
@@ -3367,7 +3379,7 @@ events = { origin = "https://api.example.net", path = "/events/{id}", params = {
                 config: &config.effects,
                 fetch_auth: &config.fetch_auth,
                 send: &config.send,
-                policy: Default::default(),
+                policy,
             },
         )
         .expect("record");
@@ -3375,14 +3387,83 @@ events = { origin = "https://api.example.net", path = "/events/{id}", params = {
         assert_eq!(record["format"], "velme-run/3");
         record
     };
-    let replay = |record: &Value, live: bool| {
-        put_record(&dir, record);
-        let mut args = vec!["trace", FILE, "--replay", "run.json", "--json"];
-        if live {
-            args.extend(["--live", "--offline"]);
+    (dir, record)
+}
+
+fn replay_send_record(dir: &Path, record: &Value, live: bool) -> Run {
+    put_record(dir, record);
+    let mut args = vec!["trace", send_fixture::FILE, "--replay", "run.json", "--json"];
+    if live {
+        args.extend(["--live", "--offline"]);
+    }
+    velme(dir, &args)
+}
+
+#[test]
+fn ac_run_42_replay_rejects_committed_cleanup_failure_without_staged_files() {
+    use serde_json::json;
+    use velme_diagnostics::Code;
+
+    let (dir, record) = replay_send_fixture("replay_cleanup_without_files", true);
+    let mut mixed = record("Mixed", None, None);
+    assert_eq!(mixed["historical_send"]["approval"]["state"], "confirmed");
+    assert_eq!(mixed["historical_send"]["local_publication"], "committed");
+    assert_eq!(mixed["events"].as_array().expect("events").len(), 2);
+    assert_eq!(mixed["events"][0]["op"], "read_text");
+    assert_eq!(mixed["events"][1]["op"], velme_builtins::send::NOTIFY);
+    let original = replay_send_record(&dir, &mixed, false);
+    assert_eq!(original.code, 0, "{}{}", original.stdout, original.stderr);
+
+    let code = Code::EffectFailed.as_str();
+    mixed["outcome"] = json!({
+        "code": code, "failure_phase": "local_commit", "failure": {"code": code, "message": "backup cleanup failed"}
+    });
+    let delivery = mixed["send_outcomes"][0]["historical_delivery"]
+        .as_object_mut()
+        .expect("delivery");
+    delivery.insert("state".into(), json!("not_sent"));
+    delivery.remove("status");
+    delivery.remove("attempt_index");
+
+    let rejected = replay_send_record(&dir, &mixed, false);
+    replay_code(&rejected, Code::ReplayUnavailable.as_str(), 64);
+    assert!(rejected.stdout.contains("no staged files"), "{}", rejected.stdout);
+}
+
+#[test]
+fn ac_run_64_replay_rejects_padded_normalized_response_header_values() {
+    use serde_json::json;
+    use velme_diagnostics::Code;
+
+    let (dir, record) = replay_send_fixture("replay_padded_response_header", false);
+    let immediate = record("Erase", None, None);
+    for value in ["60", " 60", "60 ", " 60 ", "\t60", "60\t"] {
+        let mut changed = immediate.clone();
+        let event = &mut changed["events"][0];
+        event["result"]["headers"] = json!([{"name": "retry-after", "value": value}]);
+        let text = velme_ir::to_canonical_string(&event["result"]).expect("response");
+        let digest = json!({
+            "digest": velme_ir::Fingerprint::of_bytes(text.as_bytes()), "bytes": text.len()
+        });
+        event["result_digest"] = digest.clone();
+        changed["precommit_result"] = digest.clone();
+        changed["outcome"]["result"] = digest;
+        let result = replay_send_record(&dir, &changed, false);
+        if value == "60" {
+            assert_eq!(result.code, 0, "{}", result.stdout);
+        } else {
+            replay_code(&result, Code::ReplayUnavailable.as_str(), 64);
+            assert!(result.stdout.contains("response bounds"), "{}", result.stdout);
         }
-        velme(&dir, &args)
-    };
+    }
+}
+
+fn replay_send_acceptance(test: &str) {
+    use serde_json::json;
+    use velme_builtins::execution::Error;
+
+    let (dir, record) = replay_send_fixture(test, false);
+    let replay = |record: &Value, live| replay_send_record(&dir, record, live);
 
     let immediate = record("Erase", None, None);
     assert_eq!(immediate["outcome"]["code"], "ok", "{immediate}");

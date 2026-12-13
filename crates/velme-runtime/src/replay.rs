@@ -671,6 +671,12 @@ impl Replay {
             if !send::batch_matches(run, send::receipts(&self.record.document)) {
                 return Err(self.divergence("the staged dispatch order changed"));
             }
+            if string(expected, "failure_phase") == "local_commit"
+                && string(history, "local_publication") == "committed"
+                && !run.had_staged_files
+            {
+                return Err(unavailable("the committed cleanup failure had no staged files"));
+            }
         }
         if recorded_failure {
             run.outcome = Err(crate::sched::Failed::new(

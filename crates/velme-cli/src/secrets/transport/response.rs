@@ -392,6 +392,13 @@ mod tests {
     }
 
     #[test]
+    fn ac_run_64_wire_response_trims_padded_header_values() {
+        let wire = b"HTTP/1.1 200\r\nRetry-After: \t60\t \r\nContent-Length: 0\r\n\r\n";
+        let response = read(&wire[..], true, 5, &screening(), &|_| Ok(())).expect("padded wire header");
+        assert_eq!(response.headers, [("retry-after".into(), "60".into())]);
+    }
+
+    #[test]
     fn cumulative_header_and_metadata_limits_cover_interim_blocks_and_trailers() {
         let interim = "HTTP/1.1 103 Early Hints\r\nX-A: b\r\n\r\n";
         refuses(

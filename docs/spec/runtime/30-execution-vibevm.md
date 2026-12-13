@@ -406,7 +406,9 @@ grant or credentials. A staged operation returns `true` after queuing and does n
 operation gets authority and attempts dispatch before evaluation resumes. Its checked status, selected headers and bounded
 UTF-8 body form an `HttpResponse`, even for a non-2xx status. The normalized response model is shared by fixtures,
 transport and replay. A 204 or 304 has an empty body, and header values reject DEL and other ASCII controls except
-horizontal tab. An invalid wire header value remains `VL0608`. Apply ordinary result charges before exposing that value.
+horizontal tab. Transport strips leading and trailing ASCII spaces and horizontal tabs from wire header values.
+Fixtures and replay reject normalized values with that padding. An invalid wire header value remains `VL0608`.
+Apply ordinary result charges before exposing that value.
 
 Both modes attempt each ordinal at most once. `send_timeout` bounds an attempt from DNS through response screening.
 `send_max_wait` bounds cumulative attempt time, excluding prompts. The attempt stops with `VL0603` for the watchdog,
@@ -773,10 +775,12 @@ evaluation. It answers each staged preparation and immediate result, refusal or 
 matched prepared requests it reconstructs substitutions from the original arguments and approval template. A stopped
 run can leave receipts unmatched; those retain the label and digest and mark substitutions `unavailable`.
 The historical consent, local commit and staged dispatch failures and stops are reported after evaluation without
-contacting a terminal or performing I/O. For /1 and /2, commit-time failures retain the precommit outcome and note
-described above. Successful digest-only GETs or reads in a mixed send record make it audit-only. Live replay
-refuses send roots and records with send activity before approval or binding lookup. With a /3 grant unused by
-a root without transitive `send`, live GET and read replay follows D-272 and resolves no send bindings.
+contacting a terminal or performing I/O. A committed `local_commit` cleanup failure requires staged files during
+evaluation. Replay rejects that failure with `VL0904` if no files were staged. For /1 and /2, commit-time failures
+retain the precommit outcome and note described above. Successful digest-only GETs or reads in a mixed send record
+make it audit-only. Live replay refuses send roots and records with send activity before approval or binding lookup.
+With a /3 grant unused by a root without transitive `send`, live GET and read replay follows D-272 and resolves no send
+bindings.
 
 ## 9. Explain mode
 
