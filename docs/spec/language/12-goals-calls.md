@@ -208,8 +208,9 @@ example input.
 test never perform an effect ([22-spellbook-synthesis](../compiler/22-spellbook-synthesis.md) R-SYNTH-72–74). Each
 stub `op(literals) == literal` is typed against the operation catalog (`language/14` §6, `VL0204`); a `fetch` stub's
 literal is an `HttpResponse` record. A `request` stub supplies a bounded `HttpResponse` literal exposing only `content-type`, `location` and
-`retry-after` headers (RFC 0007 §§4–5). A nonempty body on a 204 or 304 response or a header value with DEL or another
-ASCII control byte except horizontal tab is `VL0204`. A staged
+`retry-after` headers (D-278, RFC 0007 §§4–5). A nonempty body on a 204 or 304 response, a header value with DEL or
+another ASCII control byte except horizontal tab, or a header value with a leading or trailing ASCII space or
+horizontal tab is `VL0204`. A staged
 `send` stub must supply `true` (`false` is VL0204). Check the fixed operand ceilings and JSON rules in
 `language/14` §6 without project configuration. Stubs are taken verbatim (D-203). A name not in the operation catalog is
 VL0310, wrong arity VL0302; check name, arity, capability (VL0310), types (VL0204), then duplicates (VL0203).
