@@ -4,10 +4,17 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use std::ffi::OsString;
 #[cfg(unix)]
 use std::io::{self, Read as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use velme_builtins::send::Method;
+use velme_runtime::{
+    ProjectConfig,
+    send::{Binding, Destination, Placement, SendConfig},
+};
 
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_runtime::{FetchAuthBinding, FetchAuthPlacement, FetchCredentials, SECRETS_FILE};
+
+use crate::approval::ApprovedSend;
 
 const ENV_PREFIX: &str = "VELME_SECRET_";
 #[cfg(unix)]
@@ -29,54 +36,207 @@ fn resolve(
     config_file: Option<&Path>,
     environment: impl Fn(&str) -> Option<OsString>,
 ) -> Result<Option<FetchCredentials>, Diagnostic> {
-    if bindings.is_empty() {
-        return Ok(None);
+    Resolver::new(root, config_file, environment).fetch(bindings)
+}
+
+struct OutboundSnapshot {
+    #[allow(dead_code, reason = "mixed send evaluation will use the preflight fetch credentials")]
+    fetch: Option<FetchCredentials>,
+    send: BTreeMap<String, String>,
+    // RFC 0007 §7 screens both the original spelling and the canonical private route.
+    #[allow(dead_code, reason = "send screening will use the retained original values")]
+    original: BTreeMap<String, String>,
+}
+
+fn outbound_snapshot(
+    project: &ProjectConfig,
+    live_fetch: bool,
+    root: &Path,
+    config_file: Option<&Path>,
+    environment: impl Fn(&str) -> Option<OsString>,
+) -> Result<OutboundSnapshot, Diagnostic> {
+    let mut resolver = Resolver::new(root, config_file, environment);
+    let fetch = if live_fetch {
+        resolver.fetch(&project.fetch_auth)?
+    } else {
+        None
+    };
+    let send = resolver.send(&project.send, false)?;
+    if !live_fetch {
+        resolver.check_resolved_fetch(&project.fetch_auth)?;
     }
-    let path = config_file.map(|path| path.with_file_name(SECRETS_FILE));
-    let mut loaded = None;
-    let mut resolved = BTreeMap::new();
-    let mut values = BTreeMap::new();
-    for (grant, binding) in bindings {
-        let name = binding.secret();
+    let original = resolver
+        .resolved
+        .into_iter()
+        .filter_map(|(name, (value, _))| value.map(|value| (name, value)))
+        .collect();
+    Ok(OutboundSnapshot { fetch, send, original })
+}
+
+/// The approved grant and the one credential snapshot whose private routes match its pins.
+pub struct SendHost {
+    #[allow(
+        dead_code,
+        reason = "send preparation will consume the verified grant and credentials"
+    )]
+    approval: Box<ApprovedSend>,
+    #[allow(
+        dead_code,
+        reason = "send preparation will consume the verified grant and credentials"
+    )]
+    snapshot: OutboundSnapshot,
+}
+
+impl SendHost {
+    pub fn preflight(
+        approval: Box<ApprovedSend>,
+        live_fetch: bool,
+        config_file: Option<&Path>,
+        environment: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Option<Self>, Diagnostic> {
+        let snapshot = outbound_snapshot(
+            approval.project(),
+            live_fetch,
+            approval.root(),
+            config_file,
+            environment,
+        )?;
+        Ok(approval
+            .verify_pins(|label| snapshot.send.get(label).map(String::as_str))
+            .then_some(Self { approval, snapshot }))
+    }
+
+    #[allow(dead_code, reason = "send consent uses this after preflight")]
+    pub fn is_unattended(&self, label: &str, method: Method) -> bool {
+        self.approval.is_unattended(label, method)
+    }
+}
+
+#[allow(dead_code, reason = "S3 preview and S4 transport use the prepared request")]
+pub(super) mod transport;
+
+pub fn private_routes(
+    project: &ProjectConfig,
+    root: &Path,
+    config_file: Option<&Path>,
+) -> Result<BTreeMap<String, String>, Diagnostic> {
+    let mut resolver = Resolver::new(root, config_file, |name: &str| std::env::var_os(name));
+    let routes = resolver.send(&project.send, true)?;
+    resolver.check_resolved_fetch(&project.fetch_auth)?;
+    for (label, destination) in &project.send.destinations {
+        let Some(binding) = destination.binding() else { continue };
+        if binding.placement != Placement::Url && resolver.resolved.contains_key(&binding.secret) {
+            resolver.send_value(label, destination, binding)?;
+        }
+    }
+    Ok(routes)
+}
+
+struct Resolver<'a, F> {
+    root: &'a Path,
+    path: Option<PathBuf>,
+    environment: F,
+    store: Option<BTreeMap<String, String>>,
+    resolved: BTreeMap<String, (Option<String>, bool)>,
+}
+
+impl<'a, F: Fn(&str) -> Option<OsString>> Resolver<'a, F> {
+    fn new(root: &'a Path, config_file: Option<&Path>, environment: F) -> Self {
+        Self {
+            root,
+            path: config_file.map(|path| path.with_file_name(SECRETS_FILE)),
+            environment,
+            store: None,
+            resolved: BTreeMap::new(),
+        }
+    }
+
+    fn value(
+        &mut self,
+        name: &str,
+        binding: &str,
+        validate: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<String, Diagnostic> {
         let env = format!("{ENV_PREFIX}{}", name.to_ascii_uppercase());
-        let (value, from_env) = match resolved.entry(name) {
+        let (value, from_env) = match self.resolved.entry(name.to_owned()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let source = match environment(&env) {
+                let source = match (self.environment)(&env) {
                     Some(value) => (Some(value.into_string().unwrap_or_default()), true),
                     None => {
-                        if loaded.is_none() {
-                            loaded = Some(store(path.as_deref(), root)?);
+                        if self.store.is_none() {
+                            self.store = Some(store(self.path.as_deref(), self.root)?);
                         }
-                        (loaded.as_ref().and_then(|store| store.get(name)).cloned(), false)
+                        (self.store.as_ref().and_then(|store| store.get(name)).cloned(), false)
                     }
                 };
                 entry.insert(source)
             }
         };
-        if let Some(value) = value.as_deref().filter(|value| usable(value, binding.placement())) {
-            if let Entry::Vacant(entry) = values.entry(name.to_owned()) {
-                entry.insert(value.to_owned());
-            }
-        } else {
-            return Err(unavailable(
-                grant,
-                name,
-                &env,
-                path.as_deref(),
-                *from_env,
-                value.is_some(),
-            ));
-        }
+        value
+            .as_deref()
+            .and_then(validate)
+            .ok_or_else(|| unavailable(binding, name, &env, self.path.as_deref(), *from_env, value.is_some()))
     }
-    Ok(Some(FetchCredentials::new(bindings.clone(), values)))
+
+    fn fetch(&mut self, bindings: &BTreeMap<String, FetchAuthBinding>) -> Result<Option<FetchCredentials>, Diagnostic> {
+        if bindings.is_empty() {
+            return Ok(None);
+        }
+        let mut values = BTreeMap::new();
+        for (grant, binding) in bindings {
+            values.insert(binding.secret().to_owned(), self.fetch_value(grant, binding)?);
+        }
+        Ok(Some(FetchCredentials::new(bindings.clone(), values)))
+    }
+
+    fn fetch_value(&mut self, grant: &str, binding: &FetchAuthBinding) -> Result<String, Diagnostic> {
+        self.value(binding.secret(), &format!("Fetch binding `{grant}`"), |value| {
+            usable(value, binding.placement() == &FetchAuthPlacement::Bearer).then(|| value.to_owned())
+        })
+    }
+
+    fn check_resolved_fetch(&mut self, bindings: &BTreeMap<String, FetchAuthBinding>) -> Result<(), Diagnostic> {
+        for (grant, binding) in bindings {
+            if self.resolved.contains_key(binding.secret()) {
+                self.fetch_value(grant, binding)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, config: &SendConfig, urls_only: bool) -> Result<BTreeMap<String, String>, Diagnostic> {
+        let mut values = BTreeMap::new();
+        for (label, destination) in &config.destinations {
+            let Some(binding) = destination.binding() else { continue };
+            if urls_only && binding.placement != Placement::Url {
+                continue;
+            }
+            values.insert(label.clone(), self.send_value(label, destination, binding)?);
+        }
+        Ok(values)
+    }
+
+    fn send_value(&mut self, label: &str, destination: &Destination, binding: &Binding) -> Result<String, Diagnostic> {
+        let description = format!(
+            "Send binding `{label}` at `{}{}`",
+            destination.origin(),
+            destination.path()
+        );
+        self.value(&binding.secret, &description, |value| match binding.placement {
+            Placement::Url => destination.canonical_private_url(value),
+            Placement::Bearer | Placement::Header(_) => {
+                usable(value, binding.placement == Placement::Bearer).then(|| value.to_owned())
+            }
+        })
+    }
 }
 
-fn usable(value: &str, placement: &FetchAuthPlacement) -> bool {
+fn usable(value: &str, bearer: bool) -> bool {
     if !(1..=4096).contains(&value.len()) || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
         return false;
     }
-    if *placement == FetchAuthPlacement::Bearer {
+    if bearer {
         let token = value.trim_end_matches('=');
         return !token.is_empty()
             && token
@@ -86,7 +246,14 @@ fn usable(value: &str, placement: &FetchAuthPlacement) -> bool {
     true
 }
 
-fn unavailable(grant: &str, name: &str, env: &str, path: Option<&Path>, from_env: bool, unusable: bool) -> Diagnostic {
+fn unavailable(
+    binding: &str,
+    name: &str,
+    env: &str,
+    path: Option<&Path>,
+    from_env: bool,
+    unusable: bool,
+) -> Diagnostic {
     let store = path.map_or_else(|| SECRETS_FILE.to_owned(), |path| path.display().to_string());
     let (reason, help) = if from_env {
         (
@@ -112,7 +279,7 @@ fn unavailable(grant: &str, name: &str, env: &str, path: Option<&Path>, from_env
         )
     };
     Diagnostic::new(Code::SecretMissing, Span::default(), format!("`{name}` isn't set."))
-        .with_note(format!("Fetch binding `{grant}`: secret `{name}` {reason}."))
+        .with_note(format!("{binding}: secret `{name}` {reason}."))
         .with_help(help)
 }
 
@@ -185,7 +352,7 @@ fn store(_path: Option<&Path>, _root: &Path) -> Result<BTreeMap<String, String>,
 
 #[cfg(test)]
 mod tests {
-    use super::{FetchAuthPlacement, resolve, usable};
+    use super::{resolve, usable};
     use std::{cell::Cell, path::Path};
     use velme_runtime::ProjectConfig;
 
@@ -214,16 +381,80 @@ fetch = ["a.example", "b.example"]
 
     #[test]
     fn secret_values_use_visible_ascii_and_only_bearer_requires_b64token() {
-        let header = FetchAuthPlacement::Header("x-key".into());
-        let bearer = FetchAuthPlacement::Bearer;
-        assert!(usable("!", &header));
-        assert!(usable(&"!".repeat(4096), &header));
+        assert!(usable("!", false));
+        assert!(usable(&"!".repeat(4096), false));
         for value in ["", "a b", "a\n", "a\x7f", "café", &"a".repeat(4097)] {
-            assert!(!usable(value, &header), "{value:?}");
+            assert!(!usable(value, false), "{value:?}");
         }
-        assert!(usable("a0-._~+/==", &bearer));
+        assert!(usable("a0-._~+/==", true));
         for value in ["==", "a=b", "a:b", "!"] {
-            assert!(!usable(value, &bearer), "{value:?}");
+            assert!(!usable(value, true), "{value:?}");
         }
+    }
+
+    #[test]
+    fn send_uses_one_snapshot_across_fetch_and_all_destinations() {
+        let project = ProjectConfig::parse(
+            r#"[effects]
+fetch = ["a.example"]
+[effects.fetch_auth]
+"a.example" = { secret = "shared", as = "header:X-Key" }
+[effects.send]
+events = { origin = "https://a.example", path = "/events", secret = "shared", as = "bearer" }
+updates = { origin = "https://a.example", path = "/updates", secret = "shared", as = "header:X-Key" }
+unused = { origin = "https://a.example", path = "/unused", secret = "second", as = "header:X-Key" }
+"#,
+            "velme.toml",
+        )
+        .expect("config");
+        let calls = Cell::new(0);
+        let snapshot = super::outbound_snapshot(&project, true, Path::new("."), None, |key| {
+            calls.set(calls.get() + 1);
+            Some(
+                match key {
+                    "VELME_SECRET_SHARED" => "shared-token",
+                    "VELME_SECRET_SECOND" => "second-token",
+                    _ => panic!("unexpected lookup: {key}"),
+                }
+                .into(),
+            )
+        })
+        .expect("one value per name");
+        assert_eq!(calls.get(), 2);
+        assert!(snapshot.fetch.is_some());
+        assert_eq!(snapshot.send.len(), 3);
+        assert_eq!(snapshot.send.get("unused").map(String::as_str), Some("second-token"));
+    }
+
+    #[test]
+    fn send_checks_both_placements_of_a_shared_name_without_loading_unrelated_fetch_bindings() {
+        let project = ProjectConfig::parse(
+            r#"[effects]
+fetch = ["a.example", "b.example"]
+[effects.fetch_auth]
+"a.example" = { secret = "shared", as = "bearer" }
+"b.example" = { secret = "unrelated", as = "bearer" }
+[effects.send]
+events = { origin = "https://a.example", path = "/events", secret = "shared", as = "header:X-Key" }
+"#,
+            "velme.toml",
+        )
+        .expect("config");
+        let calls = Cell::new(0);
+        let resolve = |value: &str| {
+            super::outbound_snapshot(&project, false, Path::new("."), None, |name| {
+                assert_eq!(name, "VELME_SECRET_SHARED");
+                calls.set(calls.get() + 1);
+                Some(value.into())
+            })
+        };
+        let approved = resolve("shared-token").expect("valid for both placements");
+        assert!(approved.fetch.is_none());
+        assert_eq!(approved.send.get("events").map(String::as_str), Some("shared-token"));
+        let Err(error) = resolve("not!a!bearer") else {
+            panic!("a shared value must also satisfy the fetch placement");
+        };
+        assert_eq!(error.code, super::Code::SecretMissing);
+        assert_eq!(calls.get(), 2);
     }
 }

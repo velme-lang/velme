@@ -4828,3 +4828,505 @@ fetch = ["rates.example"]
     let bindings: serde_json::Map<_, _> = domains.iter().map(|domain| (domain.clone(), binding.clone())).collect();
     reject(serde_json::json!(domains), Value::Object(bindings));
 }
+
+#[cfg(unix)]
+const SEND_GRANT: &str = r#"
+[effects]
+read = ["data"]
+fetch = ["rates.example"]
+
+[effects.fetch_auth]
+"rates.example" = { secret = "shared", as = "header:X-Rate-Key" }
+
+[effects.send]
+updates = { origin = "https://api.example.net", path = "/v1/items/{id}", params = { id = "uint" }, methods = ["PUT", "PATCH", "DELETE"], secret = "shared", as = "bearer" }
+events = { origin = "https://api.example.net", path = "/events", methods = ["POST"] }
+alerts = { origin = "https://hooks.example.net", path = "/hooks/{secret_path}", methods = ["POST"], secret = "send_hook", as = "url" }
+
+[effects.limits]
+send_max_ops = 11
+"#;
+
+#[cfg(unix)]
+const SEND_SECRETS: [(&str, &str); 2] = [
+    (
+        "VELME_SECRET_SEND_HOOK",
+        "https://hooks.example.net/hooks/private-s2/original",
+    ),
+    ("VELME_SECRET_SHARED", "shared-s2-token"),
+];
+
+#[cfg(unix)]
+fn send_project(name: &str) -> PathBuf {
+    let dir = copy("add", name);
+    let source = r#"language: velme/0.5
+
+goal Child() -> Boolean:
+    effects send
+    plan: "Post an event."
+
+goal Main() -> Boolean:
+    effects fetch, send
+    call:
+        result = Child()
+    plan: "Return result."
+"#;
+    fs::write(dir.join("send.velme"), source).expect("source");
+    fs::create_dir(dir.join("data")).expect("read directory");
+    fs::write(dir.join("velme.toml"), SEND_GRANT).expect("grant");
+    let program = program(source);
+    let types = serde_json::json!({
+        "HttpHeader": {"fields": [["name", {"t":"Text"}], ["value", {"t":"Text"}]]},
+        "HttpResponse": {"fields": [["status", {"t":"Number"}], ["headers", {"t":"List", "of":{"t":"Record", "name":"HttpHeader"}}], ["body", {"t":"Text"}]]}
+    });
+    let child = serde_json::json!({
+        "ir_version":"0.4", "builtins_version":"0.5", "goal":"Child", "effects":["send"],
+        "types":types, "domains":{}, "inputs":[], "output":{"t":"Boolean"},
+        "body":{"kind":"effect","op":"notify","args":[
+            {"kind":"literal","type":{"t":"Text"},"value":"events"},
+            {"kind":"literal","type":{"t":"Text"},"value":"{}"},
+            {"kind":"literal","type":{"t":"Text"},"value":"only in fixture"}
+        ]}
+    });
+    install(&dir, "send.velme", &program, &child.to_string());
+    let calls = velme_check::calls(&program, velme_test_support::goal_id(&program, "Main")).expect("calls");
+    let main = serde_json::json!({
+        "ir_version":"0.4", "builtins_version":"0.5", "goal":"Main", "effects":["fetch", "send"],
+        "types":types, "domains":{}, "inputs":[], "output":{"t":"Boolean"}, "calls":calls,
+        "body":{"kind":"local","name":"result"}
+    });
+    install(&dir, "send.velme", &program, &main.to_string());
+    dir
+}
+
+#[cfg(unix)]
+fn expect_diagnostic(run: Run, code: &str, text: &str) {
+    assert_ne!(run.code, 0, "unexpected success: {}", run.stdout);
+    assert!(run.stderr.contains(code) && run.stderr.contains(text), "{}", run.stderr);
+}
+
+#[cfg(unix)]
+#[test]
+fn send_store_is_readable_by_v04_and_unknown_versions_grant_no_authority() {
+    let dir = send_project("send_versioned_store");
+    let legacy = copy("add", "send_versioned_store_legacy");
+    fs::write(legacy.join("velme.toml"), "[effects]\nfetch = [\"rates.example\"]\n").expect("legacy grant");
+    let home = user_home(&dir);
+    let shared_home = [("XDG_CONFIG_HOME", home.to_str().expect("user config path"))];
+    let allowed = velme_env(&legacy, &["allow", "--yes"], &shared_home, b"");
+    assert_eq!(allowed.code, 0, "{}", allowed.stderr);
+    let allow_send = velme_env(&dir, &["allow", "--yes"], &SEND_SECRETS, b"");
+    assert_eq!(allow_send.code, 0, "{}", allow_send.stderr);
+
+    let path = home.join("velme/approvals.toml");
+    let mixed = fs::read_to_string(&path).expect("mixed approval store");
+    // v0.4.0-alpha.1 parses the whole file into a path-to-string map before looking up a project.
+    let mut old = toml::from_str::<std::collections::BTreeMap<String, String>>(&mixed).expect("v0.4.0-alpha.1 decode");
+    let legacy = fs::canonicalize(legacy).expect("canonical legacy project");
+    let digest = include_str!("../src/snapshots/velme__approval__tests__legacy.snap")
+        .lines()
+        .last()
+        .expect("legacy digest");
+    assert_eq!(old[legacy.to_str().expect("legacy project path")], digest);
+    let root = fs::canonicalize(&dir).expect("canonical send project");
+    let entry = old
+        .get_mut(root.to_str().expect("send project path"))
+        .expect("send approval");
+    assert!(entry.starts_with("send/1:{") && *entry != digest);
+    *entry = "send/2:{future payload}".into();
+    fs::write(&path, toml::to_string(&old).expect("store with future entry")).expect("future entry");
+    let run = ["run", "send.velme", "--goal", "Main", "--locked"];
+    expect_diagnostic(velme_env(&dir, &run, &SEND_SECRETS, b""), "VL0802", "velme allow");
+    let reapprove = velme_env(&dir, &["allow", "--yes"], &SEND_SECRETS, b"");
+    assert_eq!(reapprove.code, 0, "{}", reapprove.stderr);
+    expect_diagnostic(
+        velme_env(&dir, &run, &SEND_SECRETS, b""),
+        "VL0802",
+        "dispatch is disabled",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ac_cli_50_send_approval() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = send_project("send_approval_s2");
+    let store = user_home(&dir).join("velme/approvals.toml");
+    let user = store.with_file_name("config.toml");
+    let config = dir.join("velme.toml");
+    let approve = |args: &[&str]| velme_env(&dir, args, &SEND_SECRETS[..1], b"");
+    let plain = ["allow", "--yes"];
+    let opt_in = [
+        "allow",
+        "--yes",
+        "--unattended",
+        "updates:PUT",
+        "--unattended",
+        "alerts:POST",
+    ];
+    let run = ["run", "send.velme", "--goal", "Main", "--locked"];
+    let execute = |args: &[&str], env| velme_env(&dir, args, env, b"");
+
+    let shown = approve(&opt_in);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    for line in [
+        "Can send data outside this computer",
+        "updates: https://api.example.net/v1/items/{id}",
+        "{id}: uint",
+        "DELETE, PATCH, PUT",
+        "application/json",
+        "text/plain; charset=utf-8",
+        "secret `shared` as bearer",
+        "secret `send_hook` as url",
+        "send_max_ops: 11 (default 10)",
+        "send_unattended_max_ops: 10 (default 10)",
+        "send_max_response_bytes:",
+        "send_max_bytes:",
+        "send_timeout:",
+        "send_max_wait:",
+        "fetch: rates.example",
+        "read: data",
+        "Immediate requests can leave before checks",
+        "Unattended pairs can send without a preview",
+        "updates:PUT",
+        "alerts:POST",
+        "Private route alerts: new",
+        "Verify new or changed private routes",
+    ] {
+        assert!(shown.stdout.contains(line), "missing {line:?} in {}", shown.stdout);
+    }
+    let saved = fs::read_to_string(&store).expect("saved approval");
+    for text in [&saved, &shown.stdout, &shown.stderr] {
+        assert!(!text.contains("private-s2") && !text.contains("shared-s2-token"));
+    }
+    let repeat = approve(&opt_in);
+    assert_eq!(repeat.code, 0, "{}", repeat.stderr);
+    assert!(repeat.stdout.contains("Private route alerts: unchanged"));
+    assert_eq!(fs::read_to_string(&store).expect("unchanged approval"), saved);
+    let reversed = [
+        "allow",
+        "--yes",
+        "--unattended",
+        "alerts:POST",
+        "--unattended",
+        "updates:PUT",
+    ];
+    assert_eq!(approve(&reversed).code, 0);
+    assert_eq!(fs::read_to_string(&store).expect("canonical pairs"), saved);
+
+    for (args, message) in [
+        (
+            &[
+                "allow",
+                "--yes",
+                "--unattended",
+                "events:POST",
+                "--unattended",
+                "events:POST",
+            ][..],
+            "repeats",
+        ),
+        (
+            &["allow", "--yes", "--unattended", "events:PUT"][..],
+            "without a send grant",
+        ),
+        (&["allow", "--yes", "--unattended", "events:GET"][..], "LABEL:METHOD"),
+        (
+            &["run", "send.velme", "--unattended", "events:POST"][..],
+            "--unattended",
+        ),
+    ] {
+        expect_diagnostic(approve(args), "VL0902", message);
+        assert_eq!(fs::read_to_string(&store).expect("refusal preserved approval"), saved);
+    }
+    assert_eq!(approve(&["allow", "--yes", "--unattended", "events:POST"]).code, 0);
+    let replaced = approve(&["allow", "--yes", "--unattended", "events:POST"]);
+    assert!(!replaced.stdout.contains("updates:PUT") && !replaced.stdout.contains("alerts:POST"));
+    assert_ne!(fs::read_to_string(&store).expect("replacement approval"), saved);
+    let cleared = approve(&plain);
+    assert!(cleared.stdout.contains("Unattended pairs: none"));
+    assert_eq!(cleared.code, 0, "{}", cleared.stderr);
+    let baseline = fs::read_to_string(&store).expect("plain approval");
+    for edit in [
+        SEND_GRANT.replace("send_max_ops = 11", "send_max_ops = 12"),
+        SEND_GRANT.replace("/v1/items/{id}", "/v2/items/{id}"),
+        SEND_GRANT.replace("\"PUT\", \"PATCH\", \"DELETE\"", "\"PUT\", \"PATCH\""),
+        SEND_GRANT.replace("X-Rate-Key", "X-Other-Key"),
+        SEND_GRANT.replace("id = \"uint\"", "id = \"text\""),
+    ] {
+        fs::write(&config, edit).expect("changed grant");
+        expect_diagnostic(execute(&run, &SEND_SECRETS), "VL0802", "velme allow");
+        assert_eq!(fs::read_to_string(&store).expect("unchanged approval"), baseline);
+    }
+    fs::write(&config, SEND_GRANT.replace("X-Rate-Key", "x-rate-key")).expect("same header");
+    expect_diagnostic(execute(&run, &SEND_SECRETS), "VL0802", "dispatch is disabled");
+    fs::write(&config, SEND_GRANT).expect("restore grant");
+    let rotated = [
+        (
+            "VELME_SECRET_SEND_HOOK",
+            "https://hooks.example.net/hooks/private-s2/rotated",
+        ),
+        ("VELME_SECRET_SHARED", "rotated-shared-s2-token"),
+    ];
+    expect_diagnostic(execute(&run, &rotated), "VL0802", "has changed");
+    let refreshed = execute(&plain, &rotated);
+    assert_eq!(refreshed.code, 0, "{}", refreshed.stderr);
+    assert!(refreshed.stdout.contains("Private route alerts: changed"));
+    assert!(refreshed.stdout.contains("Unattended pairs: none"));
+    assert!(!refreshed.stdout.contains("private-s2"));
+    assert_ne!(fs::read_to_string(&store).expect("rotated pin"), baseline);
+
+    fs::write(&user, "[send]\nallowed_origins = ['https://api.example.net']\n").expect("user ceiling");
+    expect_diagnostic(approve(&plain), "VL0902", "https://hooks.example.net");
+    fs::write(
+        &user,
+        "[send]\nallowed_origins = ['https://api.example.net', 'https://hooks.example.net']\n",
+    )
+    .expect("permitted origins");
+    assert_eq!(approve(&opt_in).code, 0);
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o666)).expect("make store unverifiable");
+    expect_diagnostic(execute(&run, &SEND_SECRETS), "VL0901", "approvals.toml");
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o600)).expect("restore store permissions");
+
+    let current = fs::read_to_string(&store).expect("saved approval");
+    let other = send_project("send_approval_copied_pin_s2");
+    let other = fs::canonicalize(other).expect("canonical copied project");
+    let root = fs::canonicalize(&dir).expect("canonical project");
+    let mut projects = toml::from_str::<toml::Table>(&current).expect("approval table");
+    let copied = projects
+        .get(root.to_str().expect("UTF-8"))
+        .expect("saved project")
+        .clone();
+    projects.insert(other.to_str().expect("UTF-8").to_owned(), copied);
+    fs::write(&store, toml::to_string(&projects).expect("forged project")).expect("copy pin");
+    let mut env = SEND_SECRETS.to_vec();
+    let home = user_home(&dir);
+    env.push(("XDG_CONFIG_HOME", home.to_str().expect("UTF-8")));
+    expect_diagnostic(velme_env(&other, &run, &env, b""), "VL0802", "has changed");
+    fs::write(&store, current).expect("restore approval");
+
+    // Revocation must remove the saved opt-ins even while the project config is invalid.
+    fs::write(&config, SEND_GRANT.replace("send_max_ops = 11", "send_max_ops = 501")).expect("invalid limit");
+    let revoked = ["allow", "--revoke"];
+    let result = approve(&revoked);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    let revocation = fs::read_to_string(&store).expect("revoked store");
+    assert_eq!(approve(&revoked).code, 0);
+    assert_eq!(fs::read_to_string(&store).expect("duplicate revocation"), revocation);
+    fs::write(&config, SEND_GRANT).expect("repair project config");
+    expect_diagnostic(execute(&run, &SEND_SECRETS), "VL0802", "velme allow");
+
+    fs::write(&config, "[effects]\nread = [\"data\"]\n").expect("no send grants");
+    expect_diagnostic(approve(&opt_in), "VL0902", "send");
+
+    let legacy = "[effects]\nfetch = [\"rates.example\"]\n";
+    let auth = "[effects.fetch_auth]\n\"rates.example\" = { secret = \"rates\", as = \"header:X-API-Key\" }\n";
+    for (binding, snapshot) in [
+        ("", include_str!("../src/snapshots/velme__approval__tests__legacy.snap")),
+        (
+            auth,
+            include_str!("../src/snapshots/velme__approval__tests__legacy_fetch_auth.snap"),
+        ),
+    ] {
+        let expected = snapshot.lines().last().expect("legacy approval hash");
+        for send in ["", "[effects.send]\n"] {
+            fs::write(&config, format!("{legacy}{binding}{send}")).expect("legacy config");
+            let result = approve(&plain);
+            assert_eq!(result.code, 0, "{}", result.stderr);
+            assert!(!result.stdout.contains("Can send data outside this computer"));
+            assert!(fs::read_to_string(&store).expect("legacy approval").contains(expected));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn allow_refuses_a_private_url_also_used_as_a_fetch_or_send_bearer() {
+    let dir = send_project("send_url_shared_bearer_s2");
+    let store = user_home(&dir).join("velme/approvals.toml");
+    for (bad, binding) in [
+        (
+            SEND_GRANT.replace(
+                "secret = \"shared\", as = \"header:X-Rate-Key\"",
+                "secret = \"send_hook\", as = \"bearer\"",
+            ),
+            "Fetch binding",
+        ),
+        (
+            SEND_GRANT.replace(
+                "secret = \"shared\", as = \"bearer\"",
+                "secret = \"send_hook\", as = \"bearer\"",
+            ),
+            "Send binding `updates`",
+        ),
+    ] {
+        assert_ne!(bad, SEND_GRANT);
+        fs::write(dir.join("velme.toml"), bad).expect("shared URL and bearer config");
+        let result = velme_env(&dir, &["allow", "--yes"], &SEND_SECRETS[..1], b"");
+        assert!(!result.stderr.contains("private-s2"), "{}", result.stderr);
+        expect_diagnostic(result, "VL0804", binding);
+        assert!(!store.exists());
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn wait_for_send_test_pty(child: &mut std::process::Child, timeout: std::time::Duration) -> std::io::Result<()> {
+    use rustix::process::{Pid, Signal, kill_process_group};
+
+    let start = std::time::Instant::now();
+    while start.elapsed() < timeout {
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if kill_process_group(Pid::from_child(child), Signal::KILL).is_err() {
+        let _ = child.kill();
+    }
+    child.wait()?;
+    Err(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "terminal child did not exit while stdin was open",
+    ))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn send_pty_watchdog_terminates_a_child_stuck_reading_stdin() {
+    use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+
+    let mut child = test_command("/bin/cat")
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("child waiting for input");
+    let error = wait_for_send_test_pty(&mut child, std::time::Duration::from_millis(100))
+        .expect_err("waiting for input must time out");
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    let status = child.try_wait().expect("child status").expect("child reaped");
+    assert_eq!(status.signal(), Some(rustix::process::Signal::KILL.as_raw()));
+}
+
+#[cfg(unix)]
+#[test]
+fn ac_run_65_live_send_preflight() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = send_project("send_preflight_s2");
+    let store = user_home(&dir).join("velme/approvals.toml");
+    let run = ["run", "send.velme", "--goal", "Main", "--locked"];
+    let trace = ["trace", "send.velme", "--goal", "Main", "--locked"];
+    let approve = |env| velme_env(&dir, &["allow", "--yes"], env, b"");
+    let execute = |args: &[&str], env| velme_env(&dir, args, env, b"");
+    for args in [&run[..], &trace] {
+        expect_diagnostic(execute(args, &SEND_SECRETS), "VL0802", "velme allow");
+        let mut once = args.to_vec();
+        once.push("--allow-effects");
+        expect_diagnostic(execute(&once, &SEND_SECRETS), "VL0802", "--allow-effects");
+    }
+    let invalid = [("VELME_SECRET_SEND_HOOK", "https://hooks.example.net/hooksX/private-s2")];
+    let bad = approve(&invalid);
+    assert!(!bad.stderr.contains("private-s2"));
+    expect_diagnostic(bad, "VL0804", "/hooks/{secret_path}");
+    let saved = execute(&["allow", "--yes", "--unattended", "alerts:POST"], &SEND_SECRETS[..1]);
+    assert_eq!(saved.code, 0, "{}", saved.stderr);
+    let contents = fs::read_to_string(&store).expect("approval");
+    let parsed = toml::from_str::<std::collections::BTreeMap<String, String>>(&contents).expect("approval table");
+    let root = fs::canonicalize(&dir).expect("canonical project");
+    let root = root.to_str().expect("UTF-8");
+    let payload = parsed[root].strip_prefix("send/1:").expect("versioned entry");
+    let payload: Value = serde_json::from_str(payload).expect("send entry");
+    let write_entry = |entry: &Value| {
+        let mut updated = parsed.clone();
+        updated.insert(root.to_owned(), format!("send/1:{entry}"));
+        fs::write(&store, toml::to_string(&updated).expect("approval store")).expect("store send entry");
+    };
+    let mut without_pin = payload.clone();
+    without_pin.as_object_mut().expect("entry object").remove("pins");
+    write_entry(&without_pin);
+    expect_diagnostic(execute(&trace, &SEND_SECRETS), "VL0802", "velme allow");
+
+    // Duplicate pairs and pins for labels without a private route are malformed, even with a matching hash.
+    let mut duplicate = payload.clone();
+    duplicate["unattended"] = serde_json::json!([["alerts", "POST"], ["alerts", "POST"]]);
+    write_entry(&duplicate);
+    expect_diagnostic(execute(&run, &SEND_SECRETS), "VL0901", "invalid data");
+    for label in ["unknown", "events"] {
+        let mut extra_pin = payload.clone();
+        extra_pin["pins"][label] = payload["pins"]["alerts"].clone();
+        write_entry(&extra_pin);
+        expect_diagnostic(execute(&run, &SEND_SECRETS), "VL0901", "invalid data");
+    }
+    fs::write(&store, contents).expect("restore pin");
+
+    let rotated = [
+        (
+            "VELME_SECRET_SEND_HOOK",
+            "https://hooks.example.net/hooks/private-s2/changed",
+        ),
+        SEND_SECRETS[1],
+    ];
+    let refusal = execute(&trace, &rotated);
+    assert!(!refusal.stderr.contains("private-s2"));
+    expect_diagnostic(refusal, "VL0802", "has changed");
+    expect_diagnostic(execute(&run, &SEND_SECRETS[..1]), "VL0804", "shared");
+    let invalid_bearer = [SEND_SECRETS[0], ("VELME_SECRET_SHARED", "visible!not!a!bearer")];
+    expect_diagnostic(execute(&run, &invalid_bearer), "VL0804", "shared");
+    for args in [&run[..], &trace] {
+        expect_diagnostic(execute(args, &SEND_SECRETS), "VL0802", "dispatch is disabled");
+    }
+    let redirected = ["run", "send.velme", "--goal", "Main", "--locked", "--input", "-"];
+    expect_diagnostic(
+        velme_env(&dir, &redirected, &SEND_SECRETS, b"{}"),
+        "VL0802",
+        "dispatch is disabled",
+    );
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    for (args, code, message) in [
+        (&redirected[..], "VL0902", "--input -"),
+        (&run[..], "VL0802", "dispatch is disabled"),
+    ] {
+        use std::os::unix::process::CommandExt as _;
+
+        let output_path = dir.join("send-pty-output");
+        let mut command = test_command("script");
+        #[cfg(target_os = "macos")]
+        command
+            .args(["-q", "/dev/null", env!("CARGO_BIN_EXE_velme")])
+            .args(args);
+        #[cfg(target_os = "linux")]
+        command.args([
+            "-qec",
+            &format!(
+                "'{}' {}",
+                env!("CARGO_BIN_EXE_velme").replace('\'', "'\\''"),
+                args.join(" ")
+            ),
+            "/dev/null",
+        ]);
+        let mut child = command
+            .process_group(0)
+            .current_dir(&dir)
+            .env("XDG_CONFIG_HOME", user_home(&dir))
+            .envs(SEND_SECRETS)
+            .stdin(Stdio::piped())
+            .stdout(fs::File::create(&output_path).expect("terminal output file"))
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("terminal process");
+        wait_for_send_test_pty(&mut child, std::time::Duration::from_secs(10)).expect("terminal exits with stdin open");
+        let shown = fs::read_to_string(&output_path).expect("terminal output");
+        assert!(shown.contains(code) && shown.contains(message), "{shown}");
+    }
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o644)).expect("make store unverifiable");
+    expect_diagnostic(execute(&trace, &SEND_SECRETS), "VL0901", "approvals.toml");
+
+    let non_send = velme(
+        &dir,
+        &["run", "add.velme", "--goal", "Add", "--arg", "a=2", "--arg", "b=3"],
+    );
+    assert_eq!(non_send.code, 0, "{}", non_send.stderr);
+}

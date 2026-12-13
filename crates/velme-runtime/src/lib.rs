@@ -25,6 +25,8 @@ mod registry;
 mod replay;
 mod sched;
 mod scope;
+/// Outbound grant validation and preparation.
+pub mod send;
 mod store;
 mod synth_log;
 mod trace;

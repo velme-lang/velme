@@ -680,13 +680,13 @@ fn run(cli: &Cli, traced: bool) -> u8 {
         }
         Err(diag) => return finish(&analyzed, &Outcome::with(vec![diag]), cli),
     };
-    let transitive_fetch = if replay_record.is_none() {
+    let live_effects = if replay_record.is_none() {
         match effect_preflight(program, id, &settings, &project.root, cli) {
-            Ok(fetch) => fetch,
+            Ok(effects) => effects,
             Err(diagnostic) => return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli),
         }
     } else {
-        false
+        LiveEffects::default()
     };
     let host_files = Arc::new(velme_runtime::HostFiles::beside_config(settings.user_path.as_deref()));
     // A record path the run reads or keeps is refused before anything runs (R-CLI-32).
@@ -750,7 +750,13 @@ fn run(cli: &Cli, traced: bool) -> u8 {
                 // Approval precedes offline refusal (D-205 (17)).
                 let mut approval_cli = cli.clone();
                 approval_cli.offline = false;
-                effect_preflight(program, id, &settings, &project.root, &approval_cli).map_err(one)?;
+                if effect_preflight(program, id, &settings, &project.root, &approval_cli)
+                    .map_err(one)?
+                    .send
+                    .is_some()
+                {
+                    return Err(one(send_disabled()));
+                }
                 record.check_fetch_events(program, registry, id).map_err(one)?;
                 let live_fetch = record.live_fetch();
                 if cli.offline && live_fetch {
@@ -791,7 +797,16 @@ fn run(cli: &Cli, traced: bool) -> u8 {
     let (executed, mut result) = match (inputs, registry) {
         (Ok(inputs), Ok(registry)) => {
             if replay.is_none() {
-                options = match live_options(options, cli, &project.root, &settings, &host_files, transitive_fetch) {
+                if let Some((send, _terminal)) = live_effects.send {
+                    let result =
+                        secrets::SendHost::preflight(send, live_effects.fetch, settings.user_path.as_deref(), |name| {
+                            std::env::var_os(name)
+                        })
+                        .and_then(|host| host.ok_or_else(send_pin_refusal));
+                    let diagnostic = result.err().unwrap_or_else(send_disabled);
+                    return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
+                }
+                options = match live_options(options, cli, &project.root, &settings, &host_files, live_effects.fetch) {
                     Ok((options, snapshot)) => {
                         credentials = snapshot;
                         options
@@ -1193,10 +1208,8 @@ fn live_options(
 }
 
 /// The approval store lives beside the selected user config (R-CLI-31).
-fn approval_path(settings: &Settings) -> Result<std::path::PathBuf, Diagnostic> {
-    settings
-        .user_path
-        .as_ref()
+fn approval_path(user_config: Option<&Path>) -> Result<std::path::PathBuf, Diagnostic> {
+    user_config
         .map(|p| p.with_file_name(velme_runtime::APPROVALS_FILE))
         .ok_or_else(|| {
             SourceFile::unreadable(
@@ -1215,13 +1228,58 @@ fn approval_error(path: &Path, error: &std::io::Error) -> Diagnostic {
     }
 }
 
+#[derive(Default)]
+struct LiveEffects {
+    fetch: bool,
+    send: Option<(Box<approval::ApprovedSend>, Option<std::fs::File>)>,
+}
+
+fn send_disabled() -> Diagnostic {
+    Diagnostic::new(
+        Code::EffectNotAllowed,
+        Span::default(),
+        "Live send dispatch is disabled.",
+    )
+}
+
+fn send_pin_refusal() -> Diagnostic {
+    Diagnostic::new(
+        Code::EffectNotAllowed,
+        Span::default(),
+        "A private send route is missing its approved pin or has changed.",
+    )
+    .with_help("Run `velme allow` to verify and approve this project's private send routes.")
+}
+
+fn send_ceiling(settings: &Settings) -> Result<(), Diagnostic> {
+    if let Some(origins) = &settings.user.send_allowed_origins
+        && let Some(destination) = settings
+            .project
+            .send
+            .destinations
+            .values()
+            .find(|destination| !origins.iter().any(|origin| origin == destination.origin()))
+    {
+        return Err(Diagnostic::new(
+            Code::InvalidInput,
+            Span::default(),
+            format!(
+                "The send origin `{}` is outside the user config's [send] allowed_origins.",
+                destination.origin()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn effect_preflight(
     program: &Program,
     id: GoalId,
     settings: &Settings,
     root: &Path,
     cli: &Cli,
-) -> Result<bool, Diagnostic> {
+) -> Result<LiveEffects, Diagnostic> {
+    use velme_builtins::send::CAPABILITY as SEND;
     let project = &settings.project;
     let mut pending = vec![id];
     let mut visited = std::collections::HashSet::new();
@@ -1245,6 +1303,18 @@ fn effect_preflight(
         }
     };
     let fetch = effects.contains("fetch");
+    let send = effects.contains(SEND);
+    if send && cli.allow_effects {
+        return Err(denied("`--allow-effects` can't be used with `send`.".into())
+            .with_help("Run `velme allow` to approve this project's send grants."));
+    }
+    if send {
+        check_send_stdin(cli.input.as_deref(), std::io::stdin().is_terminal())?;
+        send_ceiling(settings)?;
+    }
+    if cli.offline && send {
+        return Err(denied("`send` can't be used with `--offline`.".into()));
+    }
     if cli.offline && fetch {
         return Err(denied("`fetch` can't be used with `--offline`.".into()));
     }
@@ -1256,6 +1326,7 @@ fn effect_preflight(
             "read" => !config.read.is_empty(),
             "write" => !config.write.is_empty(),
             "fetch" => !config.fetch.is_empty(),
+            SEND => !project.send.destinations.is_empty(),
             _ => false,
         };
         if !granted {
@@ -1270,7 +1341,7 @@ fn effect_preflight(
     let needs: Vec<_> = effects
         .into_iter()
         .filter(|effect| match *effect {
-            "fetch" | "write" => true,
+            "fetch" | "write" | SEND => true,
             "read" => config
                 .read
                 .iter()
@@ -1278,16 +1349,65 @@ fn effect_preflight(
             _ => false,
         })
         .collect();
+    let mut live = LiveEffects { fetch, send: None };
     if !needs.is_empty() && !cli.allow_effects {
-        let path = approval_path(settings)?;
-        if !approval::approved(&path, root, project).map_err(|e| approval_error(&path, &e))? {
+        let path = approval_path(settings.user_path.as_deref())?;
+        let saved = approval::approved(&path, root, project).map_err(|e| approval_error(&path, &e))?;
+        let Some(saved) = saved else {
             return Err(denied(format!(
                 "Run `velme allow` to let this project use: {}.",
                 needs.join(", ")
             )));
+        };
+        if send {
+            let approval::SavedApproval::Send(approved) = saved else {
+                return Err(send_pin_refusal());
+            };
+            if !approved.has_pins() {
+                return Err(send_pin_refusal());
+            }
+            live.send = Some((approved, send_terminal()?));
         }
     }
-    Ok(fetch)
+    Ok(live)
+}
+
+fn check_send_stdin(input: Option<&str>, terminal: bool) -> Result<(), Diagnostic> {
+    if input == Some("-") && terminal {
+        return Err(Diagnostic::new(
+            Code::InvalidInput,
+            Span::default(),
+            "`--input -` needs redirected stdin for a live send.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn send_terminal() -> Result<Option<std::fs::File>, Diagnostic> {
+    use rustix::fs::{Mode, OFlags, open};
+    let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    checked_send_terminal(open("/dev/tty", flags, Mode::empty()))
+}
+
+#[cfg(unix)]
+fn checked_send_terminal(opened: rustix::io::Result<rustix::fd::OwnedFd>) -> Result<Option<std::fs::File>, Diagnostic> {
+    use rustix::io::Errno;
+    match opened.map(std::fs::File::from) {
+        Ok(terminal) if terminal.is_terminal() => Ok(Some(terminal)),
+        Err(Errno::NXIO) => Ok(None),
+        _ => Err(Diagnostic::new(
+            Code::SendNotConfirmed,
+            Span::default(),
+            "Velme couldn't open the trusted terminal for send consent.",
+        )),
+    }
+}
+
+#[cfg(not(unix))]
+fn send_terminal() -> Result<Option<std::fs::File>, Diagnostic> {
+    // Saved send approval is unavailable on platforms without verified store access.
+    Ok(None)
 }
 
 fn allow(cli: &Cli) -> u8 {
@@ -1311,9 +1431,31 @@ fn allow(cli: &Cli) -> u8 {
                 &std::io::Error::new(std::io::ErrorKind::InvalidInput, "project root is not UTF-8"),
             ));
         }
+        if cli.revoke {
+            let path = approval_path(config::selected_user_path().as_deref())?;
+            approval::revoke(&path, &root).map_err(|error| approval_error(&path, &error))?;
+            outcome.shown = format!("Revoked effects for {}.\n", display_path(&root.to_string_lossy()));
+            return Ok(());
+        }
         let settings = config::load(&root, cli.config.as_deref()).map_err(|mut errors| errors.remove(0))?;
-        outcome.shown = approval::display(&settings.project, &root);
+        let project = &settings.project;
+        send_ceiling(&settings)?;
+        let unattended = approval::select_pairs(&cli.unattended, project)?;
+        let mut shown = approval::send_display(project, &unattended);
+        shown.push_str(&approval::display(project, &root));
+        let routes = secrets::private_routes(project, &root, settings.user_path.as_deref())?;
+        if !project.send.destinations.is_empty() {
+            let path = approval_path(settings.user_path.as_deref())?;
+            shown.push_str(
+                &approval::route_status(&path, &root, project, &routes)
+                    .map_err(|error| approval_error(&path, &error))?,
+            );
+        }
+        outcome.shown = shown;
         let consent = if cli.yes {
+            if cli.json && !project.send.destinations.is_empty() {
+                print_err(&render::escape(&outcome.shown));
+            }
             true
         } else if std::io::stdin().is_terminal() {
             print_err(&render::escape(&outcome.shown));
@@ -1335,8 +1477,8 @@ fn allow(cli: &Cli) -> u8 {
             ));
         };
         if consent {
-            let path = approval_path(&settings)?;
-            approval::save(&path, &root, &settings.project).map_err(|e| approval_error(&path, &e))?;
+            let path = approval_path(settings.user_path.as_deref())?;
+            approval::save(&path, &root, project, unattended, &routes).map_err(|e| approval_error(&path, &e))?;
             if !cli.yes {
                 print_err(&render::escape(&format!("Approved effects for {}.\n", root.display())));
             }
@@ -2036,7 +2178,7 @@ fn code_exit(code: Code) -> u8 {
         CheckFailed | ExampleFailed | EffectNotGiven | OutputOutsideDomain | BudgetExceeded | ArithmeticError
         | Timeout | MemoryLimitExceeded | CallLimitExceeded | SizeLimitExceeded | NestingTooDeep | RunLimitExceeded
         | CapabilityDenied | EffectNotAllowed | EffectFailed | EffectLimitExceeded | WriteConflict
-        | EffectOutOfScope | SecretMissing => EXIT_EXECUTION_FAILED,
+        | EffectOutOfScope | SecretMissing | SendNotConfirmed => EXIT_EXECUTION_FAILED,
         InternalError => EXIT_INTERNAL,
         ArtifactUnavailable | LockStale | ArtifactCorrupt => EXIT_ARTIFACT,
         FileError | InvalidInput | GoalNotFound | ReplayUnavailable => EXIT_USAGE,
@@ -2046,6 +2188,28 @@ fn code_exit(code: Code) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_preflight_refuses_terminal_stdin_input() {
+        let error = check_send_stdin(Some("-"), true).expect_err("terminal is reserved for consent");
+        assert_eq!(error.code, Code::InvalidInput);
+        assert!(check_send_stdin(Some("-"), false).is_ok());
+        assert!(check_send_stdin(Some("input.json"), true).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn send_preflight_distinguishes_an_absent_terminal_from_an_error() {
+        use rustix::io::Errno;
+        assert!(
+            checked_send_terminal(Err(Errno::NXIO))
+                .expect("no controlling terminal")
+                .is_none()
+        );
+        let error = checked_send_terminal(Err(Errno::ACCESS)).expect_err("terminal error");
+        assert_eq!(error.code, Code::SendNotConfirmed);
+        assert_eq!(code_exit(error.code), EXIT_EXECUTION_FAILED);
+    }
 
     #[test]
     fn p4l_review_6_offline_walks_child_effects() {
@@ -2058,7 +2222,9 @@ mod tests {
         let args::Parsed::Run(cli) = parsed else {
             panic!("command")
         };
-        let error = effect_preflight(&program, id, &Settings::default(), Path::new("."), &cli).expect_err("offline");
+        let error = effect_preflight(&program, id, &Settings::default(), Path::new("."), &cli)
+            .err()
+            .expect("offline");
         assert!(error.message.contains("can't be used with `--offline`"));
     }
 

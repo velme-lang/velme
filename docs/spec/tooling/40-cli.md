@@ -29,7 +29,8 @@ against a current lock) — INV-7. From 0.3 the one exception is a `run` or `tra
 | `velme artifact FILE --goal G` | show the locked artifact: hash, manifest lines, then the IR as pretty JSON (R-CLI-22, D-107) | never | nothing |
 | `velme gc` | delete artifact files under `.velme/artifacts/` (and leftover temp files) not referenced by the project's `velme.lock` (R-ART-12, R-CLI-23) | never | `.velme/artifacts/` |
 | `velme cache clean` | delete the user-level WASM module cache directory if it exists (`runtime/31` R-SBX-13, D-48; R-CLI-24) | never | the user cache directory |
-| `velme allow [FILE] [--yes]` | show the effect grant, limits, options and fetch bindings of FILE's project, else the current directory's, and record the user's approval of them once confirmed (R-CLI-31, 0.3) | never | the user-level `approvals.toml` |
+| `velme allow [FILE] [--yes] [--unattended LABEL:METHOD]...` | show the effect grant, limits, options and bindings of FILE's project, else the current directory's, and record the approved grant and selected unattended pairs (R-CLI-31, R-CLI-37) | never | the user-level `approvals.toml` |
+| `velme allow [FILE] --revoke` | remove the project's saved approval and unattended pairs (R-CLI-31) | never | the user-level `approvals.toml` |
 
 **R-CLI-03** There is no separate `velme lock` command: `build` (or `run`/`test`/`trace` with `--build`) is the only
 writer of `velme.lock` (D-12). Without `--build`, those commands never synthesize — no surprise LLM cost (D-28).
@@ -485,7 +486,7 @@ name to set.
 
 ### 5.3 Effects config and approval (0.3)
 
-**R-CLI-30** The `[effects]`, `[effects.limits]`, `[effects.options]`, `[effects.record]` and `[effects.fetch_auth]` tables of a project's
+**R-CLI-30** The `[effects]`, `[effects.limits]`, `[effects.options]`, `[effects.record]`, `[effects.fetch_auth]` and `[effects.send]` tables of a project's
 `velme.toml` configure effects (D-175). Config may widen reach (more paths, hosts, operations, bytes or time), never
 change meaning: what an operation returns for a given world is fixed by the language. None of these tables enters
 any goal's keys (INV-8), so changing them leaves every lock entry fresh. A bad value in any of them — a wrong type, an
@@ -532,6 +533,11 @@ limit must be at least 1 of its base unit after conversion, 1 byte or 1 ms), or 
   Two bindings may not overlap at the same credential destination (ASCII host case-folded, HTTPS port 443 for a
   bare key, otherwise the explicit port). Invalid tables and bindings are `VL0902`.
 
+- `[effects.send]` declares HTTPS destinations with typed path templates, method sets and optional
+  bindings, as specified in [RFC 0007](../../../rfc/0007-outbound-action.md) §2. Its six limits in
+  §6 use the same units as the other effect limits and require a nonempty destination map. Invalid
+  destinations, bindings and limits are `VL0902`.
+
 **R-CLI-31** Approval (`tooling/41` R-SEC-15, D-173). `velme allow [FILE]` acts on the project of FILE (its nearest
 `velme.toml` upward, R-CLI-25), or with no FILE on that of the current directory, as `gc` does. It shows the grant prominently: its hosts,
 directories, wildcards spelled out and entries outside the project, and every limit or option that differs from its
@@ -566,6 +572,54 @@ secret value or changing `[effects.record]` leaves approval valid. Before the en
 grant lacks is `VL0802` and no goal runs: "This project doesn't let goals use `{effect}`." when the project doesn't
 grant it, and "Run `velme allow` to let this project use: {list}." when only approval is missing. `clock`, `random`
 and `read` with only project entries need no approval.
+
+For a nonempty send map, show the destinations, origins, typed templates, methods, media types,
+binding names and placements, and every send limit with its default. Show any granted read and fetch
+sources together with the send grants. Explain when immediate requests can leave and that unattended
+pairs can send without preview. Make no network calls at approval. `--unattended LABEL:METHOD` is
+repeatable and replaces the previously approved pairs. Refuse duplicate or ungranted pairs and use
+outside `allow` with `VL0902`. `--yes` approves the displayed grant and pairs. Plain `allow` clears the
+pairs. `velme allow --revoke [FILE]` removes the saved grant, including its pairs and route pins.
+
+For send grants, canonicalize destinations by label with origin, template, sorted parameter types
+and methods, and normalized binding metadata. Include resolved send limits in bytes and milliseconds.
+Hash canonical `{grant, unattended}` with BLAKE3 derive-key context `"velme 2026 send approval v1"`.
+Sort methods by uppercase wire spelling and `[label, method]` pairs by label, then wire spelling.
+An absent or empty send map retains the prior document and hash context, including for fetch bindings.
+Save one TOML string per project in `approvals.toml`. A send v1 value is `send/1:` followed by canonical
+JSON with `hash` (the hex grant digest), `unattended` (the sorted pairs), and `pins` (label to hex pin).
+The per-user `send_pin_key` is a hex string. Older readers can load unrelated legacy approvals from a
+mixed store. An unknown send entry version grants no authority for its project (VL0802 with `allow`
+help, D-286). Duplicate pairs or a pin outside the matching grant's private routes make a v1 entry
+malformed (VL0901). Widening authority requires a fresh hash context and consent (D-200).
+Opt-ins live only in the approval store. In user-level `config.toml`,
+`[send] allowed_origins` may set an origin ceiling (D-284, T-14). When set, every project send origin
+must be in the list. A project exceeding the ceiling fails with `VL0902`. Each project still requires
+saved approval.
+
+At approval, resolve only URL secrets. Verify each URL's origin and fixed prefix per RFC 0007 §2.
+Show each route as new, unchanged or changed and ask the user to verify new or changed routes in the
+secret store. Atomically store a domain-separated HMAC-SHA-256 pin of the project identity, grant hash,
+label and canonical private URL under a random per-user key in the D-271 store. Pins and keys stay out
+of project files, displays and records. Changes to a private URL require reapproval. Changes to
+bearer or header values at an approved route preserve approval.
+
+**R-CLI-37** Outbound consent (D-276, D-285, [RFC 0007](../../../rfc/0007-outbound-action.md) §3).
+Live `run` and `trace` with transitive `send` require saved approval. `--allow-effects` or a missing
+or changed pin fails with `VL0802` and help to run `velme allow`. Refuse an unverifiable store with
+`VL0901` and `--input -` with terminal stdin with `VL0902`. Redirected stdin remains usable. Determine
+trusted terminal availability at preflight and report a terminal error as `VL0805`. Follow normal
+lock and synthesis handling for `--build`.
+
+Use a separate trusted terminal for consent. Print the exact staged batch in order on a terminal
+before dispatch. A batch with all pairs opted in skips the staged prompt on a terminal and uses
+the unattended allowance. If a pair lacks opt-in, prompt on a terminal and refuse without one.
+An immediate request uses its saved pair if present, or asks separately on a terminal. Empty batches
+need no consent. Refuse an exhausted unattended allowance, a required consent without a terminal
+or a failed or declined prompt with `VL0805` before DNS. Consent shows mode, invocation, method,
+public route and typed arguments, media type, byte count and complete escaped body or no body.
+It also shows the resolved public path or that a private route was verified, and for a batch
+whether local files are staged.
 
 ## 6. Acceptance criteria
 
@@ -620,3 +674,4 @@ and `read` with only project entries need no approval.
 | AC-CLI-47 | A completed `test --mutants` with survivors exits 0; a watchdog stop exits 3 with `VL0603` alone and neither report field. Completed JSON reports match byte-for-byte at `--jobs 1` and `--jobs 4` (R-CLI-36). |
 | AC-CLI-48 | `--record` targeting the user secret store, approval store, or its lock or update files fails with `VL0902` before the goal, even through a followed link, hard link or `..` alias (R-CLI-32, D-271). |
 | AC-CLI-49 | A protected destination introduced during the record write is refused with `VL0901` at commit. This includes a symbolic link to the store introduced in an open directory after its ambient parent moves (R-CLI-32, D-271). |
+| AC-CLI-50 | Send approval displays mixed data sources, hashes the canonical grant and opt-ins with legacy bytes preserved, refuses forged approval and origins above the user ceiling, and enforces URL pins, rotation and revocation (R-CLI-31, D-271, D-284). |

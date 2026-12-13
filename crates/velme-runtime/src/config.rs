@@ -56,6 +56,8 @@ pub struct ProjectConfig {
     pub effects: EffectConfig,
     /// Named fetch credentials, separate from the effect config written to v1 records.
     pub fetch_auth: BTreeMap<String, FetchAuthBinding>,
+    /// Outbound grants, separate from the legacy effect config written to v1 records.
+    pub send: crate::send::SendConfig,
     /// `[synthesis] provider`.
     pub provider: Option<String>,
     /// `[synthesis] model`.
@@ -114,18 +116,34 @@ pub struct EffectConfig {
 #[derive(serde::Serialize)]
 pub struct ApprovalDocument<'a> {
     #[serde(flatten)]
-    pub(crate) effects: &'a EffectConfig,
+    effects: std::borrow::Cow<'a, EffectConfig>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) fetch_auth: &'a std::collections::BTreeMap<String, FetchAuthBinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    send: Option<&'a BTreeMap<String, crate::send::Destination>>,
 }
 
 impl<'a> ApprovalDocument<'a> {
-    /// Use resolved grants, limits, options, and credential bindings, without record policy.
+    /// The legacy GET/read grant shape used by /1 and /2 records, without record policy.
     pub fn new(
         effects: &'a EffectConfig,
         fetch_auth: &'a std::collections::BTreeMap<String, FetchAuthBinding>,
     ) -> Self {
-        Self { effects, fetch_auth }
+        Self {
+            effects: std::borrow::Cow::Borrowed(effects),
+            fetch_auth,
+            send: None,
+        }
+    }
+
+    /// The complete resolved grant for approval and send records, including outbound limits.
+    pub fn resolved(project: &'a ProjectConfig) -> Self {
+        let mut document = Self::new(&project.effects, &project.fetch_auth);
+        if !project.send.destinations.is_empty() {
+            document.effects.to_mut().limits.extend(project.send.limits.clone());
+            document.send = Some(&project.send.destinations);
+        }
+        document
     }
 }
 
@@ -215,7 +233,7 @@ pub enum FetchAuthPlacement {
 }
 
 impl FetchAuthPlacement {
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         if text == "bearer" {
             return Some(Self::Bearer);
         }
@@ -332,7 +350,7 @@ impl Default for EffectConfig {
     }
 }
 
-/// What the user-level config sets: where plans go and what a build may spend, and nothing else (D-105).
+/// User-level provider settings, build ceilings and outbound origin ceiling (D-105, D-284).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserConfig {
     /// `external_url`.
@@ -351,6 +369,8 @@ pub struct UserConfig {
     pub max_retries: Option<u32>,
     /// The ceiling on `max_output_tokens`.
     pub max_output_tokens: Option<u32>,
+    /// Optional ceiling on origins a project may be approved to send to (D-284).
+    pub send_allowed_origins: Option<Vec<String>>,
 }
 
 impl ProjectConfig {
@@ -358,12 +378,7 @@ impl ProjectConfig {
     /// or an out-of-range value, and for a service URL, which only the user may name (R-CLI-13).
     pub fn parse(text: &str, file: &str) -> Result<ProjectConfig, Diagnostic> {
         let mut r = Reader::new(text, file)?;
-        let (effects, fetch_auth) = r.effects()?;
-        let mut config = ProjectConfig {
-            effects,
-            fetch_auth,
-            ..ProjectConfig::default()
-        };
+        let mut config = r.effects()?;
         let mut project = r.table("project")?;
         if let Some(lang) = r.string(&mut project, "project", "language")?
             && LanguageVersion::parse_setting(&lang).is_none()
@@ -509,10 +524,25 @@ fn valid_effect_host(host: &str) -> bool {
 
 impl UserConfig {
     /// The settings in `text`, the content of the user-level file shown as `file`; the same `VL0902` as
-    /// [`ProjectConfig::parse`], and any key beyond the eight the user-level file holds is one (D-105).
+    /// [`ProjectConfig::parse`], including unknown keys (D-105, D-284).
     pub fn parse(text: &str, file: &str) -> Result<UserConfig, Diagnostic> {
         let mut r = Reader::new(text, file)?;
         let mut s = r.table("synthesis")?;
+        let send_section = velme_builtins::send::CAPABILITY;
+        let mut send = r.table(send_section)?;
+        let send_allowed_origins = r.strings(&mut send, send_section, "allowed_origins")?;
+        if send_allowed_origins
+            .iter()
+            .flatten()
+            .any(|origin| !crate::send::valid_origin(origin))
+        {
+            return Err(r.bad(
+                "send.allowed_origins",
+                "HTTPS origins with lowercase DNS names and implicit port 443",
+                "an invalid origin",
+            ));
+        }
+        r.finish(&send, send_section)?;
         let config = UserConfig {
             external_url: r.string(&mut s, "synthesis", "external_url")?,
             external_ca_file: r.absolute(&mut s, "synthesis", "external_ca_file")?,
@@ -528,6 +558,7 @@ impl UserConfig {
             max_output_tokens: r
                 .int(&mut s, "synthesis", "max_output_tokens", 1, MAX_TOKENS)?
                 .map(to_u32),
+            send_allowed_origins,
         };
         r.finish(&s, "synthesis")?;
         r.finish_root()?;
@@ -552,7 +583,7 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn effects(&mut self) -> Result<(EffectConfig, BTreeMap<String, FetchAuthBinding>), Diagnostic> {
+    fn effects(&mut self) -> Result<ProjectConfig, Diagnostic> {
         let mut table = self.table("effects")?;
         let mut config = EffectConfig {
             clock: self.boolean(&mut table, "effects", "clock")?.unwrap_or(false),
@@ -587,25 +618,30 @@ impl<'a> Reader<'a> {
                 ));
             }
         }
+        let destinations = self.send(&mut table)?;
         let mut limits = self.subtable(&mut table, "limits")?;
         for &(key, _, ceiling, kind) in EFFECT_LIMITS {
             if let Some(value) = limits.remove(key) {
-                let converted = effect_quantity(&value, kind);
-                let floor = u64::from(kind != "retries");
-                let Some(number) = converted.filter(|n| (floor..=ceiling).contains(n)) else {
-                    let format_value = |value| effect_unit(value, kind);
-                    let mut error = self.bad(
-                        &format!("effects.limits.{key}"),
-                        &format!("a value from {} to {}", format_value(floor), format_value(ceiling)),
-                        &describe(&value),
-                    );
-                    if matches!(kind, "size" | "time") {
-                        error = error.with_help("Use B, KiB, MiB or GiB for sizes; ms, s or min for times.");
-                    }
-                    return Err(error);
-                };
-                config.limits.insert(key.into(), number);
+                config
+                    .limits
+                    .insert(key.into(), self.effect_limit(key, &value, ceiling, kind)?);
             }
+        }
+        let mut send_limits = BTreeMap::new();
+        for &(key, default, ceiling, kind) in crate::send::LIMITS {
+            let value = match limits.remove(key) {
+                Some(_) if destinations.is_empty() => {
+                    return Err(self.bad(
+                        &format!("effects.limits.{key}"),
+                        "a nonempty [effects.send] table before setting this limit",
+                        "no destinations",
+                    ));
+                }
+                Some(value) => self.effect_limit(key, &value, ceiling, kind)?,
+                None if destinations.is_empty() => continue,
+                None => default,
+            };
+            send_limits.insert(key.to_owned(), value);
         }
         self.finish(&limits, "effects.limits")?;
         let mut options = self.subtable(&mut table, "options")?;
@@ -651,7 +687,138 @@ impl<'a> Reader<'a> {
         self.finish(&record, "effects.record")?;
         let fetch_auth = self.fetch_auth(&mut table, &config.fetch)?;
         self.finish(&table, "effects")?;
-        Ok((config, fetch_auth))
+        Ok(ProjectConfig {
+            effects: config,
+            fetch_auth,
+            send: crate::send::SendConfig {
+                destinations,
+                limits: send_limits,
+            },
+            ..ProjectConfig::default()
+        })
+    }
+
+    fn effect_limit(&self, key: &str, value: &toml::Value, ceiling: u64, kind: &str) -> Result<u64, Diagnostic> {
+        let floor = u64::from(kind != "retries");
+        effect_quantity(value, kind)
+            .filter(|n| (floor..=ceiling).contains(n))
+            .ok_or_else(|| {
+                let format_value = |value| effect_unit(value, kind);
+                let mut error = self.bad(
+                    &format!("effects.limits.{key}"),
+                    &format!("a value from {} to {}", format_value(floor), format_value(ceiling)),
+                    &describe(value),
+                );
+                if matches!(kind, "size" | "time") {
+                    error = error.with_help("Use B, KiB, MiB or GiB for sizes; ms, s or min for times.");
+                }
+                error
+            })
+    }
+
+    fn send(&self, effects: &mut toml::Table) -> Result<BTreeMap<String, crate::send::Destination>, Diagnostic> {
+        use crate::send::{Binding, Destination, Param, Placement, valid_origin};
+        use velme_builtins::send::{CAPABILITY, Method, valid_label};
+
+        let table = self.subtable(effects, CAPABILITY)?;
+        if table.len() > 32 {
+            return Err(self.bad(
+                "effects.send",
+                "at most 32 destination labels",
+                &format!("{} labels", table.len()),
+            ));
+        }
+        let mut destinations = BTreeMap::new();
+        let mut routes = BTreeSet::new();
+        for (label, value) in table {
+            let key = format!("effects.send.{label:?}");
+            if !valid_label(&label) {
+                return Err(self.bad(
+                    &key,
+                    "a lowercase destination label of at most 63 ASCII bytes",
+                    "an invalid label",
+                ));
+            }
+            let toml::Value::Table(mut fields) = value else {
+                return Err(self.bad(&key, "a destination table", &describe(&value)));
+            };
+            let origin = self
+                .string(&mut fields, &key, "origin")?
+                .filter(|origin| valid_origin(origin))
+                .ok_or_else(|| {
+                    self.bad(
+                        &format!("{key}.origin"),
+                        "an HTTPS origin with a lowercase DNS name and implicit port 443",
+                        "a missing or invalid origin",
+                    )
+                })?;
+            let path = self
+                .string(&mut fields, &key, "path")?
+                .ok_or_else(|| self.bad(&format!("{key}.path"), "an absolute path template", "a missing key"))?;
+            let mut params = BTreeMap::new();
+            let fields_params = match fields.remove("params") {
+                None => toml::Table::new(),
+                Some(toml::Value::Table(params)) => params,
+                Some(value) => {
+                    return Err(self.bad(
+                        &format!("{key}.params"),
+                        "a table of parameter types",
+                        &describe(&value),
+                    ));
+                }
+            };
+            for (name, kind) in fields_params {
+                let kind = kind.as_str().and_then(Param::parse).ok_or_else(|| {
+                    self.bad(
+                        &format!("{key}.params"),
+                        "uint or text parameter types",
+                        "an invalid type",
+                    )
+                })?;
+                params.insert(name, kind);
+            }
+            let mut methods = BTreeSet::new();
+            for method in self.strings(&mut fields, &key, "methods")?.unwrap_or_default() {
+                if !Method::parse(&method).is_some_and(|method| methods.insert(method)) {
+                    return Err(self.bad(
+                        &format!("{key}.methods"),
+                        "unique methods from POST, PUT, PATCH and DELETE",
+                        "an unknown or repeated method",
+                    ));
+                }
+            }
+            let secret = self.string(&mut fields, &key, "secret")?;
+            let placement = self.string(&mut fields, &key, "as")?;
+            let binding = match (secret, placement) {
+                (None, None) => None,
+                (Some(secret), Some(placement)) if FetchAuthBinding::valid_name(&secret) => {
+                    let placement = Placement::parse(&placement).ok_or_else(|| {
+                        self.bad(
+                            &format!("{key}.as"),
+                            "bearer, header:<Name> with an unreserved header, or url",
+                            "an invalid placement",
+                        )
+                    })?;
+                    Some(Binding { secret, placement })
+                }
+                _ => {
+                    return Err(self.bad(
+                        &key,
+                        "a valid secret name and as together",
+                        "an incomplete or invalid binding",
+                    ));
+                }
+            };
+            self.finish(&fields, &key)?;
+            if !routes.insert((origin.clone(), path.clone())) {
+                return Err(self.bad(&key, "a unique origin and path template pair", "a repeated route"));
+            }
+            let destination = Destination::new(origin, path, params, methods, binding).map_err(|expected| {
+                self.bad(&format!("{key}.path"), expected, "an invalid template or parameter map")
+            })?;
+            destinations.insert(label, destination);
+        }
+        Ok(destinations)
     }
 
     fn fetch_auth(
@@ -926,7 +1093,7 @@ pub(crate) fn fetch_wait_ceiling() -> String {
     effect_unit(FETCH_MAX_WAIT_CEILING, "time")
 }
 
-fn effect_unit(value: u64, kind: &str) -> String {
+pub(crate) fn effect_unit(value: u64, kind: &str) -> String {
     let units: &[(u64, &str)] = match kind {
         "size" => &[(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB"), (1, "B")],
         "time" => &[(60_000, "min"), (1_000, "s"), (1, "ms")],

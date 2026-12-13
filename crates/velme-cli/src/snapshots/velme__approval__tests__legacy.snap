@@ -1,0 +1,6 @@
+---
+source: crates/velme-cli/src/approval.rs
+expression: "format!(\"{json}\\n{hash}\")"
+---
+{"clock":false,"fetch":["rates.example"],"limits":{"fetch_max_bytes":1048576,"fetch_max_ops":256,"fetch_max_wait":120000,"fetch_retries":2,"fetch_timeout":10000,"read_max_bytes":1048576,"read_max_ops":256,"write_max_bytes":16777216,"write_max_files":1000},"options":{"fetch_max_redirects":5,"fetch_proxy":"none","fetch_redirects":"same-host","read_follow_symlinks":false,"write_follow_symlinks":false},"random":false,"read":[],"write":[]}
+f034e191847fb10798482a04ec42fd04bd08d7e21430a3cef33ad2d648b935b8

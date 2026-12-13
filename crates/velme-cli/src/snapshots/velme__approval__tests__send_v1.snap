@@ -1,0 +1,7 @@
+---
+source: crates/velme-cli/src/approval.rs
+assertion_line: 711
+expression: "format!(\"{json}\\n{hash}\")"
+---
+{"grant":{"clock":false,"fetch":[],"limits":{"fetch_max_bytes":1048576,"fetch_max_ops":256,"fetch_max_wait":120000,"fetch_retries":2,"fetch_timeout":10000,"read_max_bytes":1048576,"read_max_ops":256,"send_max_bytes":20480,"send_max_ops":10,"send_max_response_bytes":16384,"send_max_wait":30000,"send_timeout":6000,"send_unattended_max_ops":10,"write_max_bytes":16777216,"write_max_files":1000},"options":{"fetch_max_redirects":5,"fetch_proxy":"none","fetch_redirects":"same-host","read_follow_symlinks":false,"write_follow_symlinks":false},"random":false,"read":[],"send":{"events":{"methods":["POST"],"origin":"https://api.example.net","params":{},"path":"/events"},"updates":{"binding":{"as":"header:x-api-key","secret":"updates_key"},"methods":["DELETE","PATCH","POST","PUT"],"origin":"https://api.example.net","params":{"id":"uint","sort":"text"},"path":"/v1/{sort}/{id}"}},"write":[]},"unattended":[["events","POST"],["updates","DELETE"],["updates","PATCH"],["updates","PUT"]]}
+f5fe366a822823cf406735179049d508e55a166ce6ad79456829b5613ec5e160

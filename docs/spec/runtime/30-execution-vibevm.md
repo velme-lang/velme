@@ -379,8 +379,14 @@ with the primary message `` `{name}` isn't set. `` and a note naming the binding
 the fix. No goal runs and the diagnostic contains no value. Keep the loaded
 configuration and an immutable snapshot together in the shared host fetch handler. Both backends use that snapshot
 across jobs, redirects and retries. Secret values and any authenticated request buffers stay on the host side of the
-effect ABI. Build, test, approval, lock verification and replay without `--live` never resolve a secret. Live replay compares the recorded and current binding maps before approval or preflight. A `velme-run/1` record supplies an empty map.
+effect ABI. Build, test, lock verification and replay without `--live` never resolve a secret. Approval resolves only send URL bindings. Live replay compares the recorded and current binding maps before approval or preflight. A `velme-run/1` record supplies an empty map.
 
+
+For a live transitive `send` root, apply the same ordered preflight checks and R-CLI-37, then resolve
+every send binding, including unvisited labels. Resolve each distinct name once across the effective
+fetch and send maps and validate each placement in one immutable host snapshot. An invalid private
+URL is `VL0804` with the binding name and public template. A valid private URL with a missing or
+changed pin is `VL0802` with `allow` help. Keep private routes on the host side of the effect ABI.
 
 ## 5. Failure semantics
 
@@ -734,3 +740,4 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-59 | On interp and wasm a bound live fetch refuses a missing or unusable secret before the request. A usable value passes preflight on both backends and produces the same result and HTTP method, path, headers and body, allowing for the loopback port. A shared value accepted by an earlier header placement and rejected by a later bearer placement names the bearer binding. An approved live replay cannot reissue a fetch from a record with absent binding metadata (R-RUN-41). |
 | AC-RUN-60 | Approval, build and locked test of a fetch-declaring goal, and replay without live I/O, do not resolve a secret, even when its environment entry is unusable (R-RUN-41). |
 | AC-RUN-61 | If a later staged destination becomes an alias of a user store, `VL0803` restores the original identities of replaced files and removes earlier published outputs that were previously absent. If interference prevents restoration, `VL0803` names each unrestored destination and its recorded set-aside path in a note, and omits it from `saved` (R-RUN-34). |
+| AC-RUN-65 | Live run and trace of a transitive send root refuse missing approval, one-run permission, missing or rotated pins, terminal stdin for `--input -`, and an unverifiable store; effective secrets are checked before execution (R-RUN-41, R-CLI-37). |

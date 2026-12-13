@@ -99,6 +99,8 @@ pub struct Cli {
     /// Repeat only digest-payload reads and fetches (R-CLI-34).
     pub live: bool,
     pub yes: bool,
+    pub unattended: Vec<String>,
+    pub revoke: bool,
     pub build: bool,
     pub jobs: Option<usize>,
     pub backend: Option<Backend>,
@@ -219,6 +221,8 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         replay: None,
         live: false,
         yes: false,
+        unattended: Vec::new(),
+        revoke: false,
         build: false,
         jobs: None,
         backend: None,
@@ -349,6 +353,15 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
                 only(arg, cmd == Cmd::Allow, "only `velme allow` takes it", &file)?;
                 cli.yes = true;
             }
+            "--unattended" => {
+                only(arg, cmd == Cmd::Allow, "only `velme allow` takes it", &file)?;
+                cli.unattended.push(value(arg, &file)?);
+            }
+            "--revoke" => {
+                only(arg, cmd == Cmd::Allow, "only `velme allow` takes it", &file)?;
+                once(arg, cli.revoke, &file)?;
+                cli.revoke = true;
+            }
             "--build" => {
                 only(
                     arg,
@@ -444,6 +457,12 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         cli.file = file;
     }
     let file = cmd.takes_file().then(|| cli.file.clone());
+    if cli.revoke && !cli.unattended.is_empty() {
+        return Err(bad(
+            file.as_deref(),
+            misuse("--unattended", "it can't be combined with `--revoke`"),
+        ));
+    }
     if cli.live && cli.replay.is_none() {
         return Err(bad(file.as_deref(), misuse("--live", "it needs `--replay`")));
     }

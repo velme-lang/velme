@@ -46,6 +46,10 @@ pub fn user_config_path(get: &dyn Fn(&str) -> Option<OsString>, platform: Platfo
     Some(under_base(get, platform, ("APPDATA", "XDG_CONFIG_HOME", ".config"))?.join("config.toml"))
 }
 
+pub fn selected_user_path() -> Option<PathBuf> {
+    user_config_path(&|name: &str| std::env::var_os(name), Platform::current())
+}
+
 /// The user-level WASM module cache (`runtime/31` R-SBX-13, D-48): `$XDG_CACHE_HOME/velme/wasm`, else `~/.cache/velme/wasm`
 /// on Unix and macOS, and `%LOCALAPPDATA%\velme\wasm` on Windows. `get` reads the environment, as for
 /// [`user_config_path`].
@@ -142,8 +146,7 @@ fn user(path: Option<PathBuf>) -> Result<UserConfig, Diagnostic> {
 /// Both config files of a command on the project at `root`, each validated; every file that is wrong is reported, the
 /// project's first (R-CLI-25).
 pub fn load(root: &Path, config_flag: Option<&str>) -> Result<Settings, Vec<Diagnostic>> {
-    let get = |name: &str| std::env::var_os(name);
-    let user_path = user_config_path(&get, Platform::current());
+    let user_path = selected_user_path();
     let (project, user) = (project(root, config_flag), user(user_path.clone()));
     match (project, user) {
         (Ok(project), Ok(user)) => Ok(Settings {

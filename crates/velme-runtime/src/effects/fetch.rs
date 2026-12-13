@@ -984,11 +984,7 @@ pub(super) fn check_fetch_target(grants: &Grants, url: &str) -> Result<(), Failu
     }
     let host = uri.host().ok_or_else(|| refuse("the URL has no host"))?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    if ["metadata.google.internal", "metadata.goog", "metadata"]
-        .iter()
-        .any(|name| host.trim_end_matches('.').eq_ignore_ascii_case(name))
-        || host.parse::<IpAddr>().is_ok_and(floor_address)
-    {
+    if crate::send::metadata_host(host) || host.parse::<IpAddr>().is_ok_and(floor_address) {
         return Err(refuse("the host is refused by the fixed floor"));
     }
     let scheme = uri.scheme_str().ok_or_else(|| refuse("the URL has no scheme"))?;

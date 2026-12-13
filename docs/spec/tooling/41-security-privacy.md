@@ -103,18 +103,26 @@ temporary update files (D-263, D-271). This applies with or without bindings. Ch
 path and the opened file identity, including followed links and hard links. Check again at write commit through
 the opened parent directory. A floor refusal is `VL0803`.
 
+For `send`, validate the destination, whole-segment substitutions and private URL against
+[RFC 0007](../../../rfc/0007-outbound-action.md) §2. Refuse the fixed metadata names at preparation.
+At dispatch, resolve the approved name as absolute and refuse empty answers, more than 32 addresses
+or any answer outside public unicast, including mapped or embedded IPv4. Dial one vetted address and
+verify TLS against the approved name. Project grants cannot make exceptions to this floor.
+
 **R-SEC-15** Approval (D-173, D-175). Before the entry goal runs, the runtime compares its transitive effect set with the
 effective grant: the project grant, narrowed by the user's approval. A missing capability is `VL0802`, and no goal runs.
-`fetch` and `write` always need the user's approval, and `read` does when its grant has an absolute entry, for D-50's
+`fetch`, `send` and `write` always need the user's approval, and `read` does when its grant has an absolute entry, for D-50's
 reason: a cloned project must not grant itself network or write access. `clock`, `random` and project-only `read` need
-none. Approval is given by `velme allow`, which records the project root and the BLAKE3 derive-key hash with context `"velme 2026 effect approval v1"` of the canonical JSON (D-21, D-200) of
-the *resolved* effect config of the effective project config (every capability, every limit and option with its
-default filled in, sizes in bytes and times in milliseconds, grant lists in written order, and non-empty
-`fetch_auth` metadata as in `tooling/40` R-CLI-31), in the user-level `approvals.toml`. The hash excludes secret
-values and `[effects.record]`. A run that may send a credential needs saved approval of that exact resolved config.
-`--allow-effects` applies only to configs with no bindings; with a binding it fails with `VL0802` and help to run
-`velme allow` (D-266). A changed grant, limit or option or an added or changed binding needs approving again.
-Rotating a secret value leaves approval valid. `velme allow` lists hosts, directories, wildcards (spelled out) and outside entries prominently, and
+none. Approval is given by `velme allow`, which records the project root and a BLAKE3 derive-key hash in the
+user-level `approvals.toml`. With absent or empty `send`, the context is `"velme 2026 effect approval v1"` and
+the input is the canonical JSON (D-21, D-200) of the *resolved* effect config (every capability, every limit and
+option with its default filled in, sizes in bytes and times in milliseconds, grant lists in written order, and
+non-empty `fetch_auth` metadata). With nonempty `send`, R-CLI-31 specifies the canonical input and send hash
+context. The hash excludes secret values and `[effects.record]`. A run that may send a credential needs saved
+approval of that exact resolved config. With a fetch binding or transitive `send`, `--allow-effects` fails with
+`VL0802` and help to run `velme allow` (D-266, R-CLI-37). A changed grant, limit or option or an added or
+changed binding needs approving again.
+Rotating a bearer, header or fetch query secret leaves approval valid. `velme allow` lists hosts, directories, wildcards (spelled out) and outside entries prominently, and
 every limit or option that differs from its default. It also shows the secret name, effective scheme, host and
 port, attachment field and any cleartext fixture permission for each binding. It records nothing until the user confirms: "y" at its prompt
 on a terminal, or `--yes` (required off a terminal). `approvals.toml` lives in the user-level config directory, keyed
@@ -124,6 +132,10 @@ store. On macOS it also checks extended ACLs using the opened file and directory
 granting access or an ACL it cannot verify. On platforms that cannot verify ownership, write access
 and reparse points, projects with fetch bindings cannot use saved approval and get `VL0901` naming that store
 (D-271). Prompt text and root are escaped (R-CLI-17). A release widening an unchanged value's reach bumps the hash context (D-200).
+Transitive `send` requires saved approval of the exact resolved grant, opt-ins and URL pins as
+specified by R-CLI-31 and R-CLI-37. A changed or missing pin is `VL0802`. `--allow-effects` cannot
+grant send authority. A store whose integrity cannot be verified is `VL0901` (D-271).
+
 **R-SEC-16** Effect imports on WASM (T-15, D-184). An effect import's argument slot and byte range are bounds- and UTF-8-checked
 by the host. The whole Text reaches the handler, which checks the 1 024-byte path / 2 048-byte URL floor before
 any I/O (`VL0803` on both backends, `VL0505` under verification, D-204); its result is written only by `effect_take`, directly after its allocation
@@ -191,10 +203,16 @@ wrong table shape is `VL0902`. Neither diagnostic quotes contents. On Windows Ve
 (`0x21`–`0x7e`); a bearer token must also satisfy RFC 6750's `b64token`. The `VELME_SECRET_*` namespace must not
 pass to child processes or into provider requests.
 
+Send bindings use the same lookup and value rules. URL placement also requires the canonical route check in RFC 0007 §2.
+
 For a symbolic link in an open directory, the protected-file check can use the ambient link target only when the
 ambient parent matches the open directory's identity. On a mismatch, goal listings skip the entry, goal reads
 refuse it with `VL0803`, goal writes refuse it, and record commit refuses it with `VL0901` (R-SEC-14, R-SEC-15,
 R-CLI-32, D-271).
+
+**R-SEC-21** Outbound actions use the route, floor, binding and consent rules of
+[RFC 0007](../../../rfc/0007-outbound-action.md) §§2–3. The runtime carve-out in R-SEC-08 covers
+only staged or immediate dispatch admitted by those rules.
 
 ## 3. Threat model
 
@@ -234,6 +252,16 @@ Wasmtime is a hard dependency, with no build without it. A Wasmtime security adv
 which only invalidates compiled-module caches, since their key includes Wasmtime's compatibility hash (R-SBX-13, T-6,
 D-124).
 
+| ID | Threat | Defence and residual |
+|---|---|---|
+| T-23 | A clone sends granted file or fetch data to an approved service. | Approval shows destinations and data-source grants. Terminal consent shows each computed body. Unattended approval permits computed bodies without review. Prior GET exfiltration retains its T-19 boundary. |
+| T-24 | Fetched text steers the route, method or body. | Keep fetched values out of providers. Enforce route and method in the host. Show actual substitutions and content before terminal consent. A program can still choose among approved routes or change a body. |
+| T-25 | A model-written body shares unexpected data. | Bound provider fixtures and retry feedback (§10), screen bodies, and show their full text for terminal consent. Screening cannot recognize every encoding or inference. |
+| T-26 | DELETE removes data, or PUT or PATCH overwrites it. | Show each granted method at approval, consent and preview. Unattended authority is per destination and method. A remote service can act irreversibly. |
+| T-27 | A scheduled job sends in bulk. | Show both caps at approval and gate the batch or each immediate attempt. Default to ten unattended requests, with a hard ceiling of 500 and every item in the report. Opt-ins can be revoked. Repeated runs have no cross-run rate limit. |
+| T-28 | A computed substitution injects a path traversal, authority, query or fragment. | Validate typed whole segments before encoding. Refuse path separators, traversal values and escapes in caller input. Show full substitutions and pin the exact wire path. A service can still assign unexpected meaning to an otherwise valid ID. |
+| T-29 | An immediate request acts before a later check fails. | Show the timing at approval and in the immediate prompt. Require per-destination and method unattended opt-in or fresh consent. Close the gate at the first required failure. Mark already-sent or uncertain requests in the failed run and receipt. Remote effects cannot be rolled back. |
+
 ## 4. Secrets
 
 **R-SEC-05** Provider API keys come only from environment variables (`tooling/40` §5.2). They are never read from
@@ -252,9 +280,9 @@ a service that echoes it in a message text gets it replaced by `***` before anyt
 ## 5. Learner privacy (D-37)
 
 **R-SEC-08** The CLI sends data to exactly one place: the synthesis provider the user configured, only during
-synthesis, and only the prompt contents defined in `compiler/22` (signature, schemas, plan, checks, examples). The one
-carve-out, from 0.3, is at run time: a goal's own `fetch` effects send their requests to the hosts the project grants
-and the user approved (R-SEC-14, R-SEC-15). Inputs passed to `run` are never sent to a provider, and values produced by
+synthesis, and only the prompt contents defined in `compiler/22` (signature, schemas, plan, checks, examples). The runtime
+carve-out covers a goal's `fetch` to granted and approved hosts and staged or immediate `send` dispatch
+admitted by R-SEC-21 (R-SEC-14, R-SEC-15). Inputs passed to `run` are never sent to a provider, and values produced by
 real effects are never sent to a provider: build and test perform no effect, and `given` stubs are author text (D-178).
 Coach (Future) must treat run records as untrusted. With `ollama` that place is the server at the URL the user configured, by flag,
 environment or user-level config only, never the project's (the local machine by default); with `external` it is the user's own service at the URL they configured.
@@ -310,3 +338,5 @@ would contact no provider prints nothing (D-92).
 | AC-SEC-16 | A response whose body passes `fetch_max_bytes` after decompression, with 65 headers, or with more than 16 KiB of headers is `VL0608`; a `set-cookie` header never appears in an `HttpResponse`; a body holding ESC renders escaped in human output (R-SEC-18). |
 | AC-SEC-17 | A present secret environment value wins over the file, including an empty, non-Unicode or otherwise unusable value. When absent, a private store supplies the value. Malformed content is `VL0902`; an unsafe or oversized store is `VL0901`, including a macOS store with ACL grants. The diagnostics never include the value or file contents (R-SEC-20). |
 | AC-SEC-18 | No `VELME_SECRET_*` variable is inherited by a child started on Velme's behalf, and no secret value appears in a provider request (R-SEC-20). |
+| AC-SEC-19 | Invalid send origins, route templates and typed substitutions are refused; accepted arguments encode into bounded single wire URL segments (R-SEC-14, T-28). |
+| AC-SEC-20 | Send preparation refuses metadata names, and injected DNS results fail unless they contain one to 32 public unicast addresses; one vetted address is pinned (R-SEC-14, R-SEC-21). |
