@@ -4,42 +4,17 @@
 use super::*;
 use crate::{Lock, Store, StubEffectHandler};
 use serde_json::{Value as Json, json};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
 use velme_builtins::{BUILTINS_VERSION, Number};
 use velme_check::calls;
 use velme_ir::IR_VERSION;
+use velme_runtime_core::sched::deduplicate;
 use velme_test_support::ir_json::{local, number, numbers};
 use velme_test_support::{goal_id, install, program};
 
 const SOURCE: &str = "language: velme/0.3\n\ngoal Read(n: Number) -> Text?:\n    effects read\n    plan: \"Read a file.\"\n\ngoal Reads(xs: List<Number>) -> List<Text?>:\n    effects read\n    call:\n        ys = for x in xs: Read(x)\n    plan: \"Return ys.\"\n";
 const FILE: &str = "reads.velme";
-
-/// R-RUN-31: once any cap is crossed, every further effect operation is refused unperformed, whichever counter it
-/// would count toward or none; a counter refuses the operation that would pass it.
-#[test]
-fn r_run_31_no_effect_operation_runs_after_a_stop() {
-    let mut meter = RunMeter {
-        effect_limits: EffectLimits {
-            read_max_ops: 1,
-            ..EffectLimits::default()
-        },
-        ..RunMeter::default()
-    };
-    assert!(meter.effect("now_ms"));
-    assert!(meter.effect("read_text"));
-    assert!(!meter.effect("list_files"));
-    assert_eq!(meter.stopped_by.as_deref(), Some("read_max_ops"));
-    assert_eq!(meter.reads, 1);
-    let mut meter = RunMeter {
-        stopped_by: Some("max_run_fuel".into()),
-        ..RunMeter::default()
-    };
-    for operation in ["now_ms", "fresh_seed", "read_text", "list_files", "fetch", "fetch_text"] {
-        assert!(!meter.effect(operation), "{operation}");
-    }
-    assert!(!meter.stage(&[("out/a".into(), "x".into())]));
-    assert_eq!((meter.reads, meter.files), (0, 0));
-    assert_eq!(meter.stopped_by.as_deref(), Some("max_run_fuel"));
-}
 
 /// AC-RUN-26, its `read_max_ops` half: a run whose complete execution would pass both `max_run_fuel` and
 /// `read_max_ops` reports the same `VL0611`, message and trace (`stopped_by` excluded) for `--jobs 1` and `--jobs 8`,

@@ -1,0 +1,208 @@
+//! AC-CMP-12: test the portable production graph separately from its test harness.
+
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::Value;
+use xtask::layering::{Package, packages_from_metadata};
+use xtask::workspace_root;
+
+const PORTABLE_ROOTS: &[&str] = &["velme-runtime-core"];
+const DEV_EXCEPTIONS: &[(&str, &str)] = &[("velme-runtime-core", "velme-test-support")];
+const BROWSER: &str = "wasm32-unknown-unknown";
+
+#[allow(clippy::expect_used, clippy::panic)]
+fn output(command: &mut Command) -> String {
+    let output = command.output().unwrap_or_else(|error| panic!("{command:?}: {error}"));
+    assert!(
+        output.status.success(),
+        "{command:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("UTF-8 command output")
+}
+
+fn cargo(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO"));
+    command.current_dir(root);
+    command
+}
+
+fn has_built_library(messages: &str, package: &str) -> bool {
+    let target = package.replace('-', "_");
+    messages.lines().any(|line| {
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        message.get("reason").and_then(Value::as_str) == Some("compiler-artifact")
+            && message
+                .get("target")
+                .and_then(|target| target.get("name"))
+                .and_then(Value::as_str)
+                == Some(target.as_str())
+            && message
+                .get("filenames")
+                .and_then(Value::as_array)
+                .is_some_and(|filenames| {
+                    filenames.iter().filter_map(Value::as_str).any(|filename| {
+                        matches!(
+                            Path::new(filename).extension().and_then(|extension| extension.to_str()),
+                            Some("rlib" | "wasm" | "so" | "dylib" | "dll")
+                        )
+                    })
+                })
+    })
+}
+
+fn forbidden(name: &str) -> bool {
+    matches!(
+        name,
+        "tokio"
+            | "cap-std"
+            | "cap-fs-ext"
+            | "cap-primitives"
+            | "velme-wasm"
+            | "wasmtime"
+            | "ureq"
+            | "ureq-proto"
+            | "rustls"
+            | "ring"
+            | "getrandom"
+            | "velme-runtime"
+            | "velme-test-support"
+    ) || ["tokio-", "wasmtime-", "rustls-"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+fn declared_violations(package: &Package) -> Vec<String> {
+    package
+        .deps
+        .iter()
+        .filter_map(|dep| {
+            let exception = DEV_EXCEPTIONS.contains(&(package.name.as_str(), dep.name.as_str()));
+            let invalid = if dep.dev {
+                !exception && forbidden(&dep.name)
+            } else {
+                forbidden(&dep.name)
+            };
+            invalid.then(|| {
+                format!(
+                    "{} -> {} ({})",
+                    package.name,
+                    dep.name,
+                    if dep.dev { "dev" } else { "production" }
+                )
+            })
+        })
+        .collect()
+}
+
+#[allow(clippy::expect_used)]
+fn resolved_violations(tree: &str) -> Vec<String> {
+    tree.lines()
+        .filter_map(|line| {
+            let (package, features) = line.split_once('|').expect("cargo tree package and unified features");
+            let name = package.split_whitespace().next().expect("package name");
+            let native_feature = name == "velme-synth"
+                && features
+                    .split(',')
+                    .any(|feature| feature.starts_with("provider-") || feature == "test-endpoint");
+            (forbidden(name) || native_feature).then(|| line.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn ac_cmp_12_portable_graph() {
+    let root = workspace_root().expect("workspace");
+    let metadata = output(cargo(&root).args(["metadata", "--locked", "--no-deps", "--format-version", "1"]));
+    let packages = packages_from_metadata(&metadata).expect("workspace metadata");
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let version = output(Command::new(rustc).arg("-vV"));
+    let native = version
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .expect("native host triple");
+    for name in PORTABLE_ROOTS {
+        let package = packages
+            .iter()
+            .find(|package| package.name == *name)
+            .expect("portable root is a workspace member");
+        let violations = declared_violations(package);
+        assert!(violations.is_empty(), "declared edges: {violations:?}");
+
+        for target in [BROWSER, native] {
+            let args = ["--locked", "-p", name, "--no-default-features", "--target", target];
+            let production = output(cargo(&root).arg("tree").args(args).args([
+                "-e",
+                "normal,build",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}|{f}",
+            ]));
+            assert!(
+                production.lines().any(|line| line.starts_with(&format!("{name} "))),
+                "{name} was not resolved"
+            );
+            let violations = resolved_violations(&production);
+            assert!(violations.is_empty(), "{target} production graph: {violations:?}");
+
+            // Dev dependencies unify features only for test builds. Test-support is permitted on its named direct edge
+            // and its native test-server graph is outside the portable build.
+            let dev = output(
+                cargo(&root)
+                    .arg("tree")
+                    .args(args)
+                    .args(["-e", "dev", "--depth", "1", "--prefix", "depth", "--format", "{p}"]),
+            );
+            assert!(
+                dev.lines().any(|line| line.starts_with(&format!("0{name} "))),
+                "{target} dev graph did not resolve {name}"
+            );
+            for line in dev.lines().filter_map(|line| line.strip_prefix('1')) {
+                let dependency = line.split_whitespace().next().expect("dev package name");
+                assert!(
+                    !forbidden(dependency) || DEV_EXCEPTIONS.contains(&(*name, dependency)),
+                    "{target} forbidden dev edge: {name} -> {dependency}"
+                );
+            }
+            let build = output(cargo(&root).arg("build").args(args).arg("--message-format=json"));
+            // A successful cargo check reports only metadata, even when a prior build left an rlib on disk.
+            assert!(
+                has_built_library(&build, name),
+                "{target} did not build a library for {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn portable_graph_rejects_forbidden_edges_and_unified_features() {
+    let fixture = |dependency, kind| {
+        let metadata = format!(
+            r#"{{"packages":[{{"name":"velme-runtime-core","dependencies":[{{"name":"{dependency}","kind":{kind}}}]}}]}}"#
+        );
+        packages_from_metadata(&metadata).expect("fixture").remove(0)
+    };
+
+    assert_eq!(
+        declared_violations(&fixture("tokio", r#""build""#)),
+        ["velme-runtime-core -> tokio (production)"]
+    );
+    assert!(declared_violations(&fixture("velme-test-support", r#""dev""#)).is_empty());
+    assert_eq!(
+        declared_violations(&fixture("velme-test-support", "null")),
+        ["velme-runtime-core -> velme-test-support (production)"]
+    );
+    assert!(declared_violations(&fixture("portable-helper", "null")).is_empty());
+    assert_eq!(
+        resolved_violations("velme-runtime-core v0.4|\nportable-helper v0.4|\nvelme-synth v0.4|provider-external"),
+        ["velme-synth v0.4|provider-external"]
+    );
+    assert_eq!(
+        resolved_violations("velme-runtime-core v0.4|\ngetrandom v0.3|std"),
+        ["getrandom v0.3|std"]
+    );
+}

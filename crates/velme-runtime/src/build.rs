@@ -8,9 +8,8 @@ use std::sync::Arc;
 
 use tokio::runtime::Builder;
 use velme_builtins::Value;
-use velme_check::{GoalChecks, Invocation, Membership, Refused};
+use velme_check::{GoalChecks, Invocation};
 use velme_diagnostics::Diagnostic;
-use velme_interp::Budget;
 use velme_ir::{Fingerprint, ValidIr};
 use velme_runtime_core::build::{self as core, LogGoal, VerificationHost};
 use velme_runtime_core::lock::Lock as CoreLock;
@@ -20,12 +19,11 @@ use velme_synth::{CallRecord, SynthBackend, SynthOptions, TestInput, TestInputs,
 
 use crate::artifact::{Artifact, Manifest};
 use crate::backend::Backend;
-use crate::clock::{RebuildBudget, Watchdog};
-use crate::leaf::limits;
+use crate::clock::RebuildBudget;
 use crate::lock::{Lock, LockError};
 use crate::locked::{LockedGoal, load_for_rebuild};
 use crate::registry::Registry;
-use crate::sched::{GoalRun, Options, VerificationMeter, generated_outside, run_goal_metered, run_rebuild_answer};
+use crate::sched::{Options, VerificationMeter, run_rebuild_answer};
 use crate::store::{LoadError, Store, StoreError};
 use crate::synth_log;
 
@@ -74,8 +72,11 @@ pub fn build(input: &BuildInput<'_>, first_contact: &mut dyn FnMut()) -> BuildRe
                 store: host.store.clone(),
             },
             &host,
-            Arc::clone(&input.run.wall_clock),
-            Arc::new(crate::clock::SystemClock::new()),
+            core::SynthesisTiming {
+                wall: Arc::clone(&input.run.wall_clock),
+                monotonic: Arc::new(crate::clock::SystemClock::new()),
+                sleeper: Arc::new(velme_synth::StdSleeper),
+            },
             first_contact,
         )
         .await;
@@ -173,16 +174,18 @@ impl VerificationHost for NativeVerification<'_> {
         inputs: Vec<Value>,
         effects: &VerificationEffects,
     ) -> Result<(Invocation, Option<velme_synth::CheckMeter>), Vec<Diagnostic>> {
-        let options = crate::verification::options(&self.program, &self.options, effects);
-        invoke_registry(
-            self.input.program,
-            goal,
-            self.input.source,
-            &registry.into(),
-            &options,
-            inputs,
-        )
-        .and_then(check_meter)
+        guard_verification(|| {
+            velme_runtime_core::verification::verify_run(
+                &self.options.executor(),
+                &self.program,
+                goal,
+                self.input.source,
+                &registry,
+                &self.options.portable(),
+                inputs,
+                effects,
+            )
+        })
     }
 
     fn log(&self, goal: LogGoal<'_>, records: &[CallRecord]) -> Result<(), String> {
@@ -201,35 +204,7 @@ impl VerificationHost for NativeVerification<'_> {
 
     fn admit(&self, goal: GoalId, inputs: &[TestInput]) -> Result<(), Diagnostic> {
         let input = self.input;
-        let target = input.program.goals.get(goal.0).ok_or_else(Diagnostic::internal_error)?;
-        let membership = Membership::new(input.program, input.source)?;
-        // Watched like the scheduler's entry walk, so a pow-heavy predicate ends in `VL0603` (D-168).
-        let watchdog = Arc::new(Watchdog::start(&self.input.run));
-        for test in inputs {
-            let budget = Budget::new(limits(target)).watched(Some(watchdog.interrupt()));
-            let (walked, _) = membership.inputs(target, &test.args, budget);
-            let refusal = match walked {
-                Err((_, Refused::Outside(outside))) => generated_outside(&outside),
-                Err((param, refused)) => refused.input_diagnostic(target, param),
-                Ok(_) => continue,
-            };
-            let plain = target
-                .params
-                .iter()
-                .zip(&test.args)
-                .map(|(param, value)| {
-                    let value = velme_ir::encode_value(value)
-                        .ok()
-                        .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
-                        .ok_or_else(Diagnostic::internal_error)?;
-                    Ok((param.name.clone(), value))
-                })
-                .collect::<Result<serde_json::Map<_, _>, Diagnostic>>()?;
-            let plain = velme_ir::to_canonical_string(&serde_json::Value::Object(plain))
-                .map_err(|_| Diagnostic::internal_error())?;
-            return Err(refusal.with_note(format!("input: {plain}")));
-        }
-        Ok(())
+        velme_runtime_core::verification::admit(input.program, input.source, goal, inputs, &self.options.portable())
     }
 }
 
@@ -415,6 +390,21 @@ fn rebuild_input_list(inputs: &BTreeSet<String>, tail: Range<usize>) -> String {
     listed
 }
 
+pub(crate) use velme_runtime_core::verification::check_meter;
+
+fn guard_verification<T>(run: impl FnOnce() -> Result<T, Vec<Diagnostic>>) -> Result<T, Vec<Diagnostic>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        .unwrap_or_else(|_| Err(vec![Diagnostic::internal_error()]))
+}
+
+pub(crate) fn verification_invocation<T: Send>(
+    program: &Program,
+    goal: GoalId,
+    run: impl FnOnce() -> Result<(crate::sched::GoalRun, T), Vec<Diagnostic>> + Send,
+) -> Result<(Invocation, T), Vec<Diagnostic>> {
+    guard_verification(|| velme_runtime_core::verification::verification_invocation(program, goal, run))
+}
+
 /// One invocation of `goal` on `inputs` through the scheduler, with the artifacts of `registry` for it and its children, its
 /// checks left to the caller: how verification runs a goal, in `velme build` and `velme test` alike (`compiler/22`
 /// R-SYNTH-14, D-98, D-107).
@@ -426,61 +416,17 @@ pub(crate) fn invoke_registry(
     options: &Options,
     inputs: Vec<Value>,
 ) -> Result<(Invocation, VerificationMeter), Vec<Diagnostic>> {
-    verification_invocation(program, goal, || {
-        Ok(run_goal_metered(
+    guard_verification(|| {
+        velme_runtime_core::verification::invoke_registry(
+            &options.executor(),
             program,
             goal,
             source,
-            registry,
+            registry.core(),
+            &options.portable(),
             inputs,
-            options.clone(),
-        ))
+        )
     })
-    .and_then(|(invocation, meter)| {
-        meter
-            .map(|meter| (invocation, meter))
-            .ok_or_else(|| vec![Diagnostic::internal_error()])
-    })
-}
-
-pub(crate) fn check_meter(
-    (invocation, meter): (Invocation, VerificationMeter),
-) -> Result<(Invocation, Option<velme_synth::CheckMeter>), Vec<Diagnostic>> {
-    let interrupt = meter.interrupt().ok_or_else(|| vec![Diagnostic::internal_error()])?;
-    Ok((
-        invocation,
-        Some(velme_synth::CheckMeter {
-            interrupt,
-            charge: Box::new(move |fuel, checks_passed| meter.finish_root_checks(fuel, checks_passed)),
-        }),
-    ))
-}
-
-pub(crate) fn verification_invocation<T: Send>(
-    program: &Program,
-    goal: GoalId,
-    run: impl FnOnce() -> Result<(GoalRun, T), Vec<Diagnostic>> + Send,
-) -> Result<(Invocation, T), Vec<Diagnostic>> {
-    let internal = || vec![Diagnostic::internal_error()];
-    // The scheduler runs a runtime of its own, which can't start inside the build's.
-    let (run, extra) = std::thread::scope(|scope| scope.spawn(run).join()).map_err(|_| internal())??;
-    let result = run.result()?;
-    // One value per name, in the order the checks' scope has them (`Goal::names`): a block's name is its taken arm's
-    // line, or `nothing` when no arm ran (R-GOAL-28, R-RUN-29); a `for` binding's, the list (R-RUN-30).
-    let target = program.goals.get(goal.0).ok_or_else(internal)?;
-    if run.bindings.len() != target.names().count() {
-        return Err(internal());
-    }
-    Ok((
-        Invocation {
-            inputs: run.inputs.iter().map(|(_, v)| v.clone()).collect(),
-            bindings: run.bindings.clone(),
-            result,
-            fuel: run.fuel,
-            memory: run.memory,
-        },
-        extra,
-    ))
 }
 
 #[cfg(test)]

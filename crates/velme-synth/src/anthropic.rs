@@ -157,7 +157,7 @@ pub struct Anthropic {
     input_version: String,
     base_url: String,
     key: KeySource,
-    sleeper: Arc<dyn Sleeper>,
+    sleeper: Option<Arc<dyn Sleeper>>,
 }
 
 impl fmt::Debug for Anthropic {
@@ -191,14 +191,14 @@ impl Anthropic {
             input_version,
             base_url: BASE_URL.to_owned(),
             key: KeySource::Env,
-            sleeper: Arc::new(StdSleeper),
+            sleeper: None,
         }
     }
 
     /// Waits between transport retries on `sleeper` instead of the host's clock (D-95).
     #[must_use]
     pub fn with_sleeper(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
-        self.sleeper = sleeper;
+        self.sleeper = Some(sleeper);
         self
     }
 
@@ -442,6 +442,12 @@ fn read_response(text: &str) -> Result<(String, Usage, ReplyMeta), Unread> {
 
 #[async_trait]
 impl SynthBackend for Anthropic {
+    fn with_host_sleeper(&self, sleeper: Arc<dyn Sleeper>) -> Option<Box<dyn SynthBackend>> {
+        Some(Box::new(
+            self.clone().with_sleeper(self.sleeper.clone().unwrap_or(sleeper)),
+        ))
+    }
+
     /// Contacts nothing (R-SYNTH-25).
     async fn identify(&self) -> Result<Identity, ProviderError> {
         Ok(Identity {
@@ -498,7 +504,7 @@ impl SynthProvider for Anthropic {
             Err(error) => return Called::unsent(error),
         };
         let started = Instant::now();
-        let sent = with_generation_retries(self.sleeper.as_ref(), || {
+        let sent = with_generation_retries(self.sleeper.as_deref().unwrap_or(&StdSleeper), || {
             std::future::ready(self.send(&key, &body, limits.timeout))
         })
         .await;

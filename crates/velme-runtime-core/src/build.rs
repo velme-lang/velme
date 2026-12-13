@@ -213,6 +213,16 @@ pub struct BuildReport {
     pub summary: Summary,
 }
 
+/// Host time and retry services for synthesis.
+pub struct SynthesisTiming {
+    /// Clock for timestamps in synthesis records.
+    pub wall: Arc<dyn WallClock>,
+    /// Clock for request and verification durations.
+    pub monotonic: Arc<dyn MonotonicClock>,
+    /// Delay service for provider transport retries.
+    pub sleeper: Arc<dyn velme_synth::Sleeper>,
+}
+
 /// Builds every goal of `input.program` that has no fresh lock entry and writes the store and the lock. `first_contact`
 /// is called once, before anything reaches a provider, the identity step included, so the caller can print what is sent
 /// (`tooling/41` R-SEC-12); a build that contacts none never calls it.
@@ -222,15 +232,14 @@ pub async fn build(
     input: &BuildInput<'_>,
     mut store: impl BuildStore,
     host: &dyn VerificationHost,
-    wall: Arc<dyn WallClock>,
-    monotonic: Arc<dyn MonotonicClock>,
+    timing: SynthesisTiming,
     first_contact: &mut dyn FnMut(),
 ) -> (BuildReport, Option<Rebuild>) {
     let lock = match store.lock() {
         Ok(lock) => lock.unwrap_or_else(|| Lock::new(input.program.language_version.clone())),
         Err(error) => return (BuildReport::failed(error.diagnostic()), None),
     };
-    Build::new(input, lock, &mut store, host, wall, monotonic)
+    Build::new(input, lock, &mut store, host, timing)
         .run(first_contact)
         .await
 }
@@ -276,6 +285,8 @@ struct Build<'a> {
     /// Each goal's inputs for checking what the lock and the store hold, made and walked once (D-167).
     inputs: BTreeMap<GoalId, Result<Arc<TestInputs>, Diagnostic>>,
     identity: Option<Result<Identity, velme_synth::ProviderError>>,
+    backend_with_sleeper: Option<Box<dyn SynthBackend>>,
+    sleeper: Arc<dyn velme_synth::Sleeper>,
     provider: Option<Box<dyn SynthProvider>>,
     summary: Summary,
 }
@@ -286,15 +297,16 @@ impl<'a> Build<'a> {
         lock: Lock,
         store: &'a mut dyn BuildStore,
         host: &'a dyn VerificationHost,
-        wall: Arc<dyn WallClock>,
-        monotonic: Arc<dyn MonotonicClock>,
+        timing: SynthesisTiming,
     ) -> Self {
         Build {
             input,
             store,
             host,
             lock,
-            session: Session::with_clocks(input.options.clone(), wall, monotonic),
+            session: Session::with_clocks(input.options.clone(), timing.wall, timing.monotonic),
+            sleeper: timing.sleeper,
+            backend_with_sleeper: None,
             built: BTreeMap::new(),
             failed: BTreeMap::new(),
             touched: BTreeSet::new(),
@@ -670,7 +682,9 @@ impl<'a> Build<'a> {
         };
         if self.identity.is_none() {
             first_contact();
-            let identity = backend.identify_for_language(program.version()).await;
+            self.backend_with_sleeper = backend.with_host_sleeper(Arc::clone(&self.sleeper));
+            let configured = self.backend_with_sleeper.as_deref().unwrap_or(backend);
+            let identity = configured.identify_for_language(program.version()).await;
             if let Err(error) = &identity
                 && reaches_no_further(error)
             {
@@ -761,7 +775,8 @@ impl<'a> Build<'a> {
             return noted(fail(velme_synth::stopped_diagnostic(error, name, span)), notes);
         }
         if self.provider.is_none() {
-            match backend.open(&identity) {
+            let configured = self.backend_with_sleeper.as_deref().unwrap_or(backend);
+            match configured.open(&identity) {
                 Ok(provider) => self.provider = Some(provider),
                 Err(error) => return fail(provider_diagnostic(&error, &identity.provider, name, span)),
             }

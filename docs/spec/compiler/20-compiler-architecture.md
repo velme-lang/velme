@@ -20,12 +20,12 @@ public compiler API that the CLI, a future LSP and the playground share. Syntax 
 | `velme-builtins` | built-in catalog: names, signatures, pure Rust implementations, `builtins_version`; the cost table (D-54); the effect operation catalog (part of `builtins_version`); the execution types both backends share: `Limits`, `Spent`, `Interrupt`, `Error`, `Failure` and the wording of their diagnostics, and the `EffectHandler` trait with its value types (D-114, D-184) | `diagnostics` |
 | `velme-sema` | name resolution, type checking, narrowing, call-graph build + cycle check → typed semantic model (HIR) | `syntax`, `builtins`, `diagnostics` |
 | `velme-ir` | IR types, JSON Schema (schemars), canonical JSON, validator, lowering HIR → IR for compiler-owned parts | `sema`, `builtins`, `diagnostics` |
-| `velme-check` | lowering of `check`/`examples` and domain predicates to IR; predicate evaluation on the interpreter, source-literal checks, membership walk called only by `velme-runtime`, failure reports (D-80, D-164) | `ir`, `interp`, `sema`, `builtins`, `diagnostics` |
+| `velme-check` | lowering of `check`/`examples` and domain predicates to IR; predicate evaluation on the interpreter, source-literal checks, membership walk called by `velme-runtime-core`, failure reports (D-80, D-164) | `ir`, `interp`, `sema`, `builtins`, `diagnostics` |
 | `velme-interp` | reference interpreter for IR (fuel-metered; pure but for `effect` nodes, which it performs only through the `EffectHandler` it is given, `runtime/30` R-RUN-05); re-exports the execution types of `velme-builtins` (D-114) | `ir`, `builtins`, `diagnostics` |
 | `velme-synth` | Spellbook: `SynthProvider` trait, providers, prompt builder, retry loop, verification pipeline, test-input generator and declaration-local scarcity probe (D-164); domain predicates evaluated via `velme-check` | `ir`, `check`, `interp`, `sema`, `builtins` (the catalog for `SynthRequest.builtins`, D-98), `diagnostics` |
 | `velme-wasm` | IR → core WASM emitter, Wasmtime sandbox host (M7); its effect imports call the `EffectHandler` it is given (`runtime/31` §6.3, D-184) | `ir`, `builtins`, `diagnostics` |
-| `velme-runtime-core` | Portable build orchestration, registry validation, lock and artifact codecs, store and publication ports, verification host port | `ir`, `check`, `synth`, `sema`, `builtins`, `diagnostics` |
-| `velme-runtime` | VibeVM native facade: call planner, scheduler, budgets, trace, artifact and lockfile I/O; the effect handlers (real, stub, generated, replay), staged writes and run records (`runtime/30` §4.1, §8.1) | `runtime-core`, `ir`, `check`, `interp`, `wasm`, `synth`, `sema` (its API takes `hir::Program`, §6, D-80), `builtins` (budget caps, D-77), `diagnostics` |
+| `velme-runtime-core` | Portable build orchestration, registry validation, lock and artifact codecs, membership invocation, wave planning and ordered accounting, budgets, traces and run record data, interpreter execution, verification and its given and generated effect handlers, portable host ports (`runtime/30` §4.1, §8.1) | `ir`, `check`, `interp`, `synth`, `sema`, `builtins`, `diagnostics` |
+| `velme-runtime` | VibeVM native facade, Tokio and Wasmtime execution, storage, lockfile and record/replay I/O, physical effects and staged file publication | `runtime-core`, `ir`, `check`, `interp`, `wasm`, `synth`, `sema` (its API takes `hir::Program`, §6, D-80), `builtins` (budget caps, D-77), `diagnostics` |
 | `velme-cli` | binary `velme`: argument parsing, config, rendering, exit codes | any of the above |
 | `velme-test-support` | golden runner, fixture loaders, scripted provider helpers, the typed valid-IR generator and differential harness (D-118) (dev-dependency only) | any library crate |
 
@@ -166,8 +166,8 @@ real `fetch` handler, used only for a run whose entry goal's subtree declares `f
 **R-CMP-20** The native `build` entry point in `velme-runtime` delegates to `velme-runtime-core`. The core applies
 lock and store staleness rules and the `compiler/22` R-SYNTH-02 lookup order: matching lock entry, candidates under
 the same synthesis key in store order, then the explicit synthesis backend. Strict locked loads use the exact
-referenced artifacts without provider access. The core implements `velme-synth`'s `ChildRunner` using a verification
-host port. Verification passes the whole candidate and its accepted children through the existing scheduler and its
+referenced artifacts without provider access. The core implements `velme-synth`'s `ChildRunner` using the shared
+scheduler. Verification passes the whole candidate and its accepted children through that scheduler and its
 verification handlers with no physical effect I/O (D-98, R-SYNTH-74).
 The browser store grants publication rights to at most one build. It publishes verified artifacts and the complete
 lock together for the active build and revision. Failure, cancellation or a newer revision discards unpublished
@@ -176,7 +176,10 @@ Locked mutation verification binds each validated candidate as an ephemeral root
 children still come from the locked artifact registry. The candidate has no artifact or cache identity and is never
 written to the store or lock (R-SYNTH-86, D-257).
 
-**R-CMP-21** `velme-runtime-core` owns no native I/O. Hosts supply storage, verification, clocks and any entropy.
+**R-CMP-21** `velme-runtime-core` owns no native I/O. Hosts supply storage and scoped publication, a wave executor,
+leaf invocation, clocks, entropy and synthesis retry sleeping. The core owns admission, ordered accounting and
+failure selection. Its serial executor runs every
+admitted sibling subject to the same run-wide stops and send gates as the native executor.
 The core's default-off build depends on no native scheduler, filesystem capability or WASM engine, vendor HTTP/TLS
 transport, or native random-source implementation (RFC 0008 §1, §5).
 
@@ -192,6 +195,7 @@ transport, or native random-source implementation (RFC 0008 §1, §5).
 | AC-CMP-06 | A `wired` goal (D-4) builds and runs with no provider configured. |
 | AC-CMP-07 | `analyze` on a 1 000-line program from a seeded generator completes in < 50 ms on the reference machine (`delivery/51` §6), asserted by an ignored release-mode test that `cargo xtask gate` runs (D-130, D-131). |
 | AC-CMP-08 | `velme-synth`'s public API takes no `&dyn ArtifactStore`; a `cargo xtask deps` check confirms no new dependency edge outside §2 (D-54). |
-| AC-CMP-09 | Crate-boundary checks keep draws/probe in `velme-synth`, predicate evaluation and membership implementation in `velme-check`, and membership-walk invocation in `velme-runtime`; no backend → check or check → synth edge/import is introduced. `velme check` probes without constructing a provider (R-CMP-01, D-164). Tested by D4 (runtime), D5 (probe). |
+| AC-CMP-09 | Crate-boundary checks keep draws/probe in `velme-synth`, predicate evaluation and membership implementation in `velme-check`, and membership-walk invocation in the runtime layer; no backend → check or check → synth edge/import is introduced. `velme check` probes without constructing a provider (R-CMP-01, D-164). Tested by D4 (runtime), D5 (probe). |
 | AC-CMP-10 | `velme-interp` and `velme-wasm` reach effects only through the `EffectHandler` trait of `velme-builtins`; `cargo xtask deps` finds no edge from either to `velme-runtime` or `velme-check` (INV-9, D-184). |
 | AC-CMP-11 | Locked mutation replay executes a replacement root through the scheduler with the original locked children and no artifact or cache identity for the replacement. The replay writes no project, store, lock or cache files (R-CMP-20, R-SYNTH-86). |
+| AC-CMP-12 | The locked default-off portable graph builds for native and wasm32-unknown-unknown. The gate rejects forbidden declared and resolved normal/build dependencies, unified native features and production use of named dev exceptions. It checks dev edges separately (R-CMP-21). |

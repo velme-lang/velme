@@ -6,6 +6,7 @@ use serde_json::json;
 use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
 use velme_diagnostics::Code;
 use velme_runtime_core::memory::{MemoryBuild, MemoryStore};
+use velme_runtime_core::{sched::Options as CoreOptions, verification, wave::SerialWaveExecutor};
 use velme_synth::{Identity, MonotonicClock, ProviderError, Scripted, Step, SynthProvider, WallClock};
 use velme_test_support::{goal_id, ir_json::literal, program};
 
@@ -39,25 +40,53 @@ impl MonotonicClock for TestClock {
     }
 }
 
+impl velme_runtime_core::clock::Clock for TestClock {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
 impl WallClock for TestClock {
     fn unix_millis(&self) -> i64 {
         125
     }
 }
 
+struct NoRetries;
+
+#[async_trait::async_trait]
+impl velme_synth::Sleeper for NoRetries {
+    async fn sleep(&self, duration: Duration) {
+        panic!("unexpected verification retry after {duration:?}")
+    }
+}
+
 struct Verification<'a> {
-    native: NativeVerification<'a>,
+    program: Arc<Program>,
+    source: &'a str,
+    file: &'a str,
+    options: CoreOptions,
+    executor: Arc<SerialWaveExecutor>,
     invocations: Mutex<(usize, usize)>,
     calls: Mutex<Vec<CallRecord>>,
 }
 
 impl VerificationHost for Verification<'_> {
     fn example_contradictions(&self, lock: &CoreLock, store: &dyn ArtifactReader) -> Vec<Diagnostic> {
-        self.native.example_contradictions(lock, store)
+        verification::example_contradictions(
+            &self.executor,
+            &self.program,
+            self.source,
+            self.file,
+            Some(&lock.entries),
+            store,
+            &self.options,
+            None,
+        )
     }
 
     fn admit(&self, goal: GoalId, inputs: &[TestInput]) -> Result<(), Diagnostic> {
-        self.native.admit(goal, inputs)
+        verification::admit(&self.program, self.source, goal, inputs, &self.options)
     }
 
     fn invoke(
@@ -67,7 +96,16 @@ impl VerificationHost for Verification<'_> {
         inputs: Vec<Value>,
         effects: &VerificationEffects,
     ) -> Result<(Invocation, Option<velme_synth::CheckMeter>), Vec<Diagnostic>> {
-        let result = self.native.invoke(goal, registry, inputs, effects)?;
+        let result = verification::verify_run(
+            &self.executor,
+            &self.program,
+            goal,
+            self.source,
+            &registry,
+            &self.options,
+            inputs,
+            effects,
+        )?;
         let mut invocations = self.invocations.lock().unwrap();
         match effects {
             VerificationEffects::Given(_) => invocations.0 += 1,
@@ -91,12 +129,23 @@ fn run(
     backend: &dyn SynthBackend,
     mut first_contact: impl FnMut(),
 ) -> (BuildReport, (usize, usize), Vec<CallRecord>) {
-    let program = program(source);
-    let input = BuildInput {
+    let program = Arc::new(program(source));
+    let clock = Arc::new(TestClock::default());
+    let mut run = CoreOptions::new(clock.clone(), clock.clone(), clock.clone());
+    run.effects = Arc::new(NoEffects);
+    let host = Verification {
+        program: Arc::clone(&program),
+        source,
+        file,
+        options: run,
+        executor: Arc::new(SerialWaveExecutor),
+        invocations: Mutex::default(),
+        calls: Mutex::default(),
+    };
+    let input = core::BuildInput {
         program: &program,
         source,
         file,
-        project: Path::new("unused-browser-project"),
         mode,
         backend: Some(backend),
         options: SynthOptions {
@@ -104,33 +153,19 @@ fn run(
             reply_format: velme_synth::ReplyFormat::IrJson,
             ..SynthOptions::default()
         },
-        run: Options {
-            effects: Arc::new(NoEffects),
-            ..Options::default()
-        },
     };
-    let host = Verification {
-        native: NativeVerification::new(&input),
-        invocations: Mutex::default(),
-        calls: Mutex::default(),
-    };
-    let clock = Arc::new(TestClock::default());
     let (report, _) = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
         .block_on(core::build(
-            &core::BuildInput {
-                program: &program,
-                source,
-                file,
-                mode,
-                backend: Some(backend),
-                options: input.options.clone(),
-            },
+            &input,
             tx,
             &host,
-            clock.clone(),
-            clock,
+            core::SynthesisTiming {
+                wall: clock.clone(),
+                monotonic: clock,
+                sleeper: Arc::new(NoRetries),
+            },
             &mut first_contact,
         ));
     (

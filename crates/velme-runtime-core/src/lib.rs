@@ -4,8 +4,29 @@
 
 pub mod artifact;
 pub mod build;
+pub mod clock;
+pub mod config;
+pub mod effects;
+pub mod events;
+pub mod files;
+pub mod leaf;
 pub mod lock;
 pub mod locked;
 pub mod memory;
+pub mod plan;
+pub mod redaction;
 pub mod registry;
+pub mod run_record;
+pub mod sched;
+pub mod send;
 pub mod store;
+pub mod trace;
+pub mod verification;
+pub mod wave;
+
+pub use config::EffectConfig;
+pub use events::{EventArgs, EventFailure};
+pub use files::PublicationState;
+pub use locked::EntryError;
+pub use registry::Registry;
+pub use run_record::transitive_effects;

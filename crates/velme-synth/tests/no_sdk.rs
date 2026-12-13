@@ -139,7 +139,17 @@ fn crates() -> Vec<String> {
 fn tree(krate: &str, no_default_features: bool) -> String {
     let mut command = cargo();
     command
-        .args(["tree", "--offline", "-e", "normal", "--prefix", "none", "-p", krate])
+        .args([
+            "tree",
+            "--offline",
+            "--locked",
+            "-e",
+            "normal,build",
+            "--prefix",
+            "none",
+            "-p",
+            krate,
+        ])
         .current_dir(repo(""));
     if no_default_features {
         command.arg("--no-default-features");

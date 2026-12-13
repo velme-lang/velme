@@ -71,7 +71,7 @@ pub fn steps(quick: bool) -> Result<Vec<Step>> {
         // Workspace feature unification can enable native providers that the portable core must build without.
         cargo_step(
             "check-runtime-core",
-            &["check", "--locked", "-p", "velme-runtime-core", "--no-default-features"],
+            &["test", "--locked", "-p", "xtask", "--test", "browser_gates"],
         ),
         cargo_step(
             "test",

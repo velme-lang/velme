@@ -31,6 +31,7 @@ pub const ALLOWED: &[(&str, &[&str])] = &[
     (
         "velme-check",
         &[
+            "velme-interp",
             "velme-ir",
             "velme-interp",
             "velme-sema",
@@ -56,6 +57,7 @@ pub const ALLOWED: &[(&str, &[&str])] = &[
         &[
             "velme-ir",
             "velme-check",
+            "velme-interp",
             "velme-synth",
             "velme-sema",
             "velme-builtins",
