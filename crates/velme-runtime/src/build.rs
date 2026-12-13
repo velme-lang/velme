@@ -35,6 +35,8 @@ use crate::sched::{GoalRun, Options, VerificationMeter, generated_outside, run_g
 use crate::store::{Store, StoreError};
 use crate::synth_log;
 
+mod stub_literals;
+
 /// The compiler's version, recorded in every manifest (`runtime/32` R-ART-04).
 const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -495,7 +497,7 @@ impl<'a> Build<'a> {
                         self.rejected.insert(id);
                     }
                     notes.push(self.recheck_note(id, &rejection.line));
-                    feedback.push(previous(&candidate, &rejection));
+                    feedback.push(previous(program, id, &candidate, &rejection));
                 }
                 Verdict::RunLimit(d) if self.input.mode != Mode::Offline => {
                     // A changed child and an ancestor that exceeds the cap cannot be pinned together (D-261).
@@ -504,7 +506,7 @@ impl<'a> Build<'a> {
                     }
                     let rejection = Rejection::run_limit(&d);
                     notes.push(self.recheck_note(id, &rejection.line));
-                    feedback.push(previous(&candidate, &rejection));
+                    feedback.push(previous(program, id, &candidate, &rejection));
                     run_limit = Some(retarget(d, span));
                 }
                 Verdict::Watchdog(d) | Verdict::RunLimit(d) => {
@@ -797,7 +799,7 @@ impl<'a> Build<'a> {
                     Verdict::Accepted(verified) => verified.omitted_inputs,
                     Verdict::Rejected(rejection) => {
                         notes.push(self.stored_note(id, &rejection.line));
-                        feedback.push(previous(&locked.ir, &rejection));
+                        feedback.push(previous(program, id, &locked.ir, &rejection));
                         run_limit = None;
                         continue;
                     }
@@ -807,7 +809,7 @@ impl<'a> Build<'a> {
                         if run_limit.is_some() || feedback.is_empty() {
                             run_limit = Some(retarget(d, span));
                         }
-                        feedback.push(previous(&locked.ir, &rejection));
+                        feedback.push(previous(program, id, &locked.ir, &rejection));
                         continue;
                     }
                     Verdict::Watchdog(d) => return fail(retarget(d, span)),
@@ -1014,13 +1016,18 @@ fn retarget(mut d: Diagnostic, span: Span) -> Diagnostic {
     d
 }
 
-/// The earlier attempt a checked-again failure becomes in the first request (R-SYNTH-46): the previous IR, as a reply
-/// would be written, and why it fails now.
-fn previous(ir: &ValidIr, rejection: &Rejection) -> AttemptFeedback {
-    let mut goal = ir.goal().clone();
-    goal.calls.clear();
+/// The earlier attempt a checked-again failure becomes in the first request (R-SYNTH-46). Replay builds use this same
+/// path. For send, verification already makes the provider diagnostics structural (a run limit has a fixed message).
+fn previous(program: &Program, id: GoalId, ir: &ValidIr, rejection: &Rejection) -> AttemptFeedback {
+    let reply = if stub_literals::matches(program, id, ir) {
+        String::new()
+    } else {
+        let mut goal = ir.goal().clone();
+        goal.calls.clear();
+        to_canonical_string(&goal).unwrap_or_default()
+    };
     AttemptFeedback {
-        reply: to_canonical_string(&goal).unwrap_or_default(),
+        reply,
         diagnostics: rejection.diagnostics.clone(),
     }
 }
@@ -1514,6 +1521,58 @@ mod tests {
         };
         assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
         assert_eq!(diagnostics[0].code, Code::LockStale);
+    }
+
+    #[test]
+    fn ac_synth_123_cached_candidate_ir_cannot_carry_authored_send_stub_values_after_the_run_cap() {
+        use velme_synth::Scripted;
+        use velme_test_support::ir_json::literal;
+
+        let source = r#"language: velme/0.5
+
+goal Child() -> Number:
+    effects send
+    plan: "Return one."
+    examples:
+        - Child() == 1 given:
+            request("dst", "POST", "{}", "{}") == HttpResponse(status: 200, headers: [], body: "cached-cap-sentinel")
+
+goal Root() -> Text:
+    effects send
+    call:
+        child = Child()
+    plan: "Return text."
+"#;
+        let dir = tempfile::tempdir().expect("project");
+        let old_text = serde_json::json!({"kind":"literal","type":{"t":"Text"},"value":"cached-cap-sentinel"});
+        let initial = Scripted::replies([literal(1), old_text].map(gate_f2_reply));
+        let report = gate_f2_build(source, dir.path(), Some(&initial), u64::MAX, 0);
+        assert_eq!(report.summary.synthesized, 2, "{report:#?}");
+
+        let changed = source
+            .replace("Return one.", "Return two.")
+            .replace("Child() == 1", "Child() == 2");
+        let new_text = serde_json::json!({"kind":"literal","type":{"t":"Text"},"value":"replacement"});
+        let provider = Scripted::replies([gate_f2_expensive(2), new_text].map(gate_f2_reply));
+        let report = gate_f2_build(&changed, dir.path(), Some(&provider), 3, 0);
+        assert_eq!(
+            report.goals[0].status,
+            Status::Built(Source::Synthesized),
+            "{report:#?}"
+        );
+        assert_eq!(report.goals[1].diagnostics[0].code, Code::RunLimitExceeded);
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2);
+        let request = &requests[1];
+        assert!(
+            !serde_json::to_string(request)
+                .expect("request")
+                .contains("cached-cap-sentinel")
+        );
+        assert_eq!(
+            request.attempts,
+            [Rejection::run_limit(&report.goals[1].diagnostics[0]).feedback()]
+        );
     }
 
     #[test]

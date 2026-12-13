@@ -1156,6 +1156,14 @@ generated handler for a generated input (R-SYNTH-73), never the real one (R-SYNT
 carries the previous artifact's IR and that failure's diagnostics as an earlier attempt in `attempts`, as a retry turn
 would; this uses up no retry. The learner sees the failure as a note naming the child that changed (D-95).
 This also applies when the previous artifact crosses the whole-run cap (`VL0611`, D-261).
+For a goal with transitive `send`, D-278 and D-292 require a literal check before including the cached IR. Compare its
+string and number literals to the exact values of authored send stub operands and responses in the goal's and every
+descendant's examples, including raw body text, JSON-decoded values and header values. Text needs at least four UTF-8
+bytes. Numbers need at least four digits in canonical decimal form, excluding the sign and decimal point. Booleans
+never match. One match replaces the IR with D-278 structural feedback (case indices, codes, fixed operation and refusal
+labels, and at most one 256-byte fixed note per operation). With no match, keep the full IR and the same request bytes.
+Synthesis replay makes the same decision. Goals without transitive `send` keep their request bytes and synthesis
+identity (R-SYNTH-38, R-SYNTH-40, R-SYNTH-68, D-281). Exact diagnostics remain local.
 **R-SYNTH-47** A candidate that passes verification but that the store then refuses (runtime/32 R-ART-10, R-ART-11) is
 `VL0607`, a Velme bug, not a failed attempt (D-93).
 **R-SYNTH-15** A whole-run cap ends the verification case with `VL0611` (R-RUN-31, D-260). An unlocked build can
@@ -1729,4 +1737,4 @@ leaves the machine (tooling/41).
 | AC-SYNTH-120 | A stale lock, inconsistent example, check-time fuel stop or failing baseline yields the ordinary diagnostic and no mutation result. The original suite keeps every example, even beyond 64, and uses the original fixtures and generated inputs. Replacement roots execute against the locked children (R-SYNTH-18, R-SYNTH-86). |
 | AC-SYNTH-121 | The first suite rejection determines each verdict. Example, check and output-domain failures are caught. Within one case a deterministic stop wins over an example mismatch, and a completed failed check (`VL0501 CheckFailed`) wins over a completed failed example comparison (`VL0502 ExampleFailed`, D-258). Fuel alone is stopped, including when root-check fuel pushes the replay over the whole-run cap. A catch or stop reports the code and the zero-based case index within its kind. A whole-run stop carries no winning-limit detail. A candidate that passes survives, and an empty suite leaves every valid candidate untested (R-SYNTH-86). |
 | AC-SYNTH-122 | Replay performs no live effects, calls no provider and writes no candidate. A command or per-case watchdog yields VL0603 and no report, and an internal failure aborts. Jobs 1 and 4 produce identical result bytes (R-SYNTH-86). |
-| AC-SYNTH-123 | A child fixture sentinel appears in the exact local failed check and in no provider request, including caller, nested-failure and omission retries. |
+| AC-SYNTH-123 | A child fixture sentinel appears in the exact local failed check and in no provider request, including caller, nested-failure and omission retries. After cache re-verification fails, a matching authored send stub literal leaves only structural feedback in the first request, including descendant fixtures, decoded JSON values, synthesis replay and `VL0611`. Non-matches, values below the literal threshold and goals without transitive `send` retain the previous request bytes. |
