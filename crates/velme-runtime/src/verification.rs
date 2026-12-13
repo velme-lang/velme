@@ -2,7 +2,7 @@
 
 use crate::clock::Watchdog;
 use crate::sched::{Options, run_example_bindings};
-use crate::{Backend, EntryError, Lock, Registry, Store, load};
+use crate::{Backend, EntryError, Registry};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use velme_builtins::effect::{
@@ -13,6 +13,9 @@ use velme_builtins::{EFFECT_OPERATIONS, Number, Shape, Value, send};
 use velme_check::{GoalChecks, calls};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::{decode_value, display_value, encode_value, validate_calls};
+use velme_runtime_core::lock::Pins;
+use velme_runtime_core::locked::load;
+use velme_runtime_core::store::ArtifactReader;
 use velme_sema::hir::{GoalId, GoalKind, Program, Type, TypeId};
 use velme_synth::{SendTrace, Stream, VerificationEffects, draw_value, verification_seed as seed};
 
@@ -332,8 +335,8 @@ pub(crate) fn example_contradictions(
     program: &Arc<Program>,
     source: &str,
     file: &str,
-    lock: Option<&Lock>,
-    store: &Store,
+    lock: Option<&Pins>,
+    store: &dyn ArtifactReader,
     run: &Options,
     command: Option<&Arc<Watchdog>>,
 ) -> Vec<Diagnostic> {
@@ -357,8 +360,8 @@ pub(crate) fn example_contradictions_by_goal(
     program: &Arc<Program>,
     source: &str,
     file: &str,
-    lock: Option<&Lock>,
-    store: &Store,
+    lock: Option<&Pins>,
+    store: &dyn ArtifactReader,
     run: &Options,
     command: Option<&Arc<Watchdog>>,
     loads: &mut PreflightLoads,

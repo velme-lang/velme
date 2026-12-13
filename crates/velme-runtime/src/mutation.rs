@@ -243,7 +243,7 @@ fn test_locked(
         &original,
         source,
         file,
-        Some(lock),
+        Some(lock.pins()),
         store,
         options,
         Some(command),

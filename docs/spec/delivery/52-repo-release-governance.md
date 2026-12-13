@@ -19,7 +19,7 @@ velme/
 ├── README.md  LICENSE-MIT  LICENSE-APACHE  LICENSE-CC-BY  CONTRIBUTING.md  CODE_OF_CONDUCT.md  SECURITY.md  CHANGELOG.md
 ├── crates/
 │   ├── velme-syntax/  velme-diagnostics/  velme-sema/  velme-ir/  velme-check/  velme-builtins/
-│   ├── velme-interp/  velme-synth/  velme-runtime/  velme-wasm/  velme-cli/  velme-test-support/
+│   ├── velme-interp/  velme-synth/  velme-runtime-core/  velme-runtime/  velme-wasm/  velme-cli/  velme-test-support/
 │   └── <crate>/benches/          criterion benchmarks of that crate, from M8 (D-130)
 ├── examples/{beginner,intermediate,games,professional}/   each with velme.lock + .velme/artifacts
 ├── tests/
@@ -215,9 +215,9 @@ then filings in the US, EU and target markets.
 
 | ID | Criterion |
 |---|---|
-| AC-REL-01 | The workspace builds with exactly the D-15 crates and `xtask`; `rust-toolchain.toml` pins the toolchain. |
+| AC-REL-01 | The workspace builds with exactly the D-15 crates, including `velme-runtime-core`, and `xtask`. `rust-toolchain.toml` pins the toolchain. |
 | AC-REL-02 | `xtask layering` fails when a test crate edge violating INV-9 is added (e.g. `velme-syntax → velme-runtime`). |
-| AC-REL-03 | Core crates (all but `velme-cli`) build with `--no-default-features` and no provider SDK in their dependency tree. |
+| AC-REL-03 | Core crates (all but `velme-cli`) build with `--no-default-features` and no provider SDK in their dependency tree. `velme-runtime-core` also builds independently with `--no-default-features` on native and `wasm32-unknown-unknown`, without the native dependencies listed in R-CMP-21. |
 | AC-REL-04 | A release dry run produces archives for the five targets, checksums and signatures, and two builds of the same commit give binaries with identical checksums (R-REL-13); `ac_rel_04_*` checks that `release.yml` has these steps and the dry-run guard (D-143, D-149). |
 | AC-REL-05 | Every artifact manifest records language, compiler, IR, builtins, prompt and model versions. |
 | AC-REL-06 | The `language/spec/0.5/` mirror is byte-identical to `docs/spec/language`, while `0.4/` is frozen before the first language-0.5 change, `0.3/` is frozen at `v0.3.1-alpha.1` and `0.2/` at `v0.2.0-alpha.1` (R-REL-02, D-185). |

@@ -4,16 +4,28 @@
 use std::collections::BTreeMap;
 
 use velme_diagnostics::Diagnostic;
-use velme_sema::hir::{Goal, GoalId, Program};
+use velme_runtime_core::registry::Registry as CoreRegistry;
+pub(crate) use velme_runtime_core::registry::reachable_goals;
+use velme_sema::hir::{GoalId, Program};
 
 use crate::lock::Lock;
-use crate::locked::{LockedGoal, load};
+use crate::locked::LockedGoal;
 use crate::store::Store;
 
 /// The locked artifact of a goal and of every goal it calls, directly or not.
-#[derive(Debug, Clone)]
-pub struct Registry {
-    goals: BTreeMap<GoalId, LockedGoal>,
+#[derive(Clone)]
+pub struct Registry(CoreRegistry);
+
+impl std::fmt::Debug for Registry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl From<CoreRegistry> for Registry {
+    fn from(registry: CoreRegistry) -> Self {
+        Self(registry)
+    }
 }
 
 impl Registry {
@@ -27,54 +39,16 @@ impl Registry {
         lock: &Lock,
         store: &Store,
     ) -> Result<Registry, Vec<Diagnostic>> {
-        let mut goals = BTreeMap::new();
-        let mut failures = Vec::new();
-        for (id, target) in reachable_goals(program, goal) {
-            let Some(target) = target else {
-                failures.push(Diagnostic::internal_error());
-                continue;
-            };
-            match load(program, id, file, lock, store) {
-                Ok(locked) => {
-                    goals.insert(id, locked);
-                }
-                Err(error) => failures.push(error.diagnostic(&target.name, target.span)),
-            }
-        }
-        if failures.is_empty() {
-            Ok(Registry { goals })
-        } else {
-            Err(failures)
-        }
+        CoreRegistry::load(program, goal, file, lock.pins(), store).map(Self)
     }
 
     /// A registry of goals already loaded or built.
     pub fn of(goals: BTreeMap<GoalId, LockedGoal>) -> Registry {
-        Registry { goals }
+        Self(CoreRegistry::of(goals))
     }
 
     /// The locked artifact of `goal`, if it was loaded.
     pub fn get(&self, goal: GoalId) -> Option<&LockedGoal> {
-        self.goals.get(&goal)
+        self.0.get(goal)
     }
-}
-
-/// Walks the root and each reachable goal once, in the order locked loading reports failures.
-pub(crate) fn reachable_goals(program: &Program, root: GoalId) -> impl Iterator<Item = (GoalId, Option<&Goal>)> {
-    let mut seen = vec![root];
-    let mut pending = vec![root];
-    std::iter::from_fn(move || {
-        let id = pending.pop()?;
-        let target = program.goals.get(id.0);
-        if let Some(target) = target {
-            // Pushed in reverse, so the first call of the block is walked next.
-            for binding in target.bindings.iter().rev() {
-                if !seen.contains(&binding.callee) {
-                    seen.push(binding.callee);
-                    pending.push(binding.callee);
-                }
-            }
-        }
-        Some((id, target))
-    })
 }

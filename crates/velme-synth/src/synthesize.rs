@@ -26,6 +26,21 @@ pub trait WallClock: std::fmt::Debug + Send + Sync {
     fn unix_millis(&self) -> i64;
 }
 
+/// A host's monotonic reading for request latency.
+pub trait MonotonicClock: std::fmt::Debug + Send + Sync {
+    /// Elapsed time since an arbitrary origin.
+    fn monotonic(&self) -> Duration;
+}
+
+#[derive(Debug)]
+struct SystemMonotonicClock(Instant);
+
+impl MonotonicClock for SystemMonotonicClock {
+    fn monotonic(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
 /// The host's clock.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemWallClock;
@@ -174,20 +189,41 @@ pub struct Session {
     stopped: Option<ProviderError>,
     usage: Usage,
     clock: Arc<dyn WallClock>,
+    monotonic: Arc<dyn MonotonicClock>,
     records: Vec<CallRecord>,
 }
 
 impl Session {
     /// A session for one build.
     pub fn new(options: SynthOptions) -> Self {
+        Self::with_clocks(
+            options,
+            Arc::new(SystemWallClock),
+            Arc::new(SystemMonotonicClock(Instant::now())),
+        )
+    }
+
+    /// A session supplied with the host's wall and monotonic clocks.
+    pub fn with_clocks(options: SynthOptions, clock: Arc<dyn WallClock>, monotonic: Arc<dyn MonotonicClock>) -> Self {
         Session {
             options,
             calls: 0,
             stopped: None,
             usage: Usage::default(),
-            clock: Arc::new(SystemWallClock),
+            clock,
+            monotonic,
             records: Vec::new(),
         }
+    }
+
+    /// Moves the build state out, leaving a fresh session with the same options and clocks.
+    pub fn take(&mut self) -> Self {
+        let fresh = Self::with_clocks(
+            self.options.clone(),
+            Arc::clone(&self.clock),
+            Arc::clone(&self.monotonic),
+        );
+        std::mem::replace(self, fresh)
     }
 
     /// The same session reading `clock` for the time of each request.
@@ -412,7 +448,9 @@ async fn run(
         limits.max_output_tokens = options
             .max_output_tokens
             .unwrap_or_else(|| provider.default_max_output_tokens());
-        let (time_millis, started) = (session.clock.unix_millis(), Instant::now());
+        let monotonic = Arc::clone(&session.monotonic);
+        let (time_millis, started) = (session.clock.unix_millis(), monotonic.monotonic());
+        let elapsed = || monotonic.monotonic().saturating_sub(started);
         let called = provider.call(&request, &limits).await;
         let record = |session: &mut Session, outcome: &str, cause: Option<LogCause>, response: Option<Response<'_>>| {
             let count = |n: fn(&Usage) -> u64| response.as_ref().map(|r| n(&r.usage)).filter(|&n| n > 0);
@@ -429,7 +467,7 @@ async fn run(
                 shape: response.as_ref().map(|r| shape(r.meta, r.reply)),
                 cache: usage.map_or((None, None), |u| (u.cache_read_tokens, u.cache_write_tokens)),
                 tokens: (count(|u| u.input_tokens), count(|u| u.output_tokens)),
-                latency: response.as_ref().map_or_else(|| started.elapsed(), |r| r.latency),
+                latency: response.as_ref().map_or_else(elapsed, |r| r.latency),
                 reply_bytes: response.as_ref().and_then(|r| r.reply).map(str::len),
                 reply_format: format.name(),
             });
@@ -445,7 +483,7 @@ async fn run(
                         let seen = called.seen.as_ref().map(|seen| Response {
                             meta: &seen.meta,
                             usage: seen.usage,
-                            latency: started.elapsed(),
+                            latency: elapsed(),
                             reply: None,
                         });
                         if let Some(seen) = &called.seen {

@@ -847,6 +847,7 @@ fn collapse(text: &str) -> String {
 /// A backend's name or version (R-SYNTH-26): `None` if it holds any control, format (Unicode `Cf`) or bidi character,
 /// which no honest name needs and which could reorder or hide what is shown; else whitespace runs collapse to one space
 /// and the result must be 1..=`max` Unicode scalar values.
+#[cfg(feature = "provider-external")]
 pub(crate) fn clean_name(text: &str, max: usize) -> Option<String> {
     if text
         .chars()
@@ -869,6 +870,7 @@ fn is_format(c: char) -> bool {
 
 /// The last `max` bytes of a backend's error output, cleaned as one line (R-SYNTH-28); a character cut by the start is
 /// shown as U+FFFD.
+#[cfg(feature = "provider-external")]
 pub(crate) fn clean_tail(bytes: &[u8], max: usize) -> String {
     let tail = bytes.get(bytes.len().saturating_sub(max)..).unwrap_or_default();
     collapse(&String::from_utf8_lossy(tail))

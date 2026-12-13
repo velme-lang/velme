@@ -1,19 +1,13 @@
 //! The local artifact store (`runtime/32` §4): content-addressed, append-only, write-once files under
 //! `.velme/artifacts/`.
 
-use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
-use velme_builtins::limits::MIB;
-use velme_diagnostics::{Code, Diagnostic, Span};
-use velme_ir::limits::MAX_IR_BYTES;
-use velme_ir::{
-    CanonicalError, Fingerprint, Goal, MAX_JSON_DEPTH, ParseError, ValidIr, from_json_str_within, to_canonical_string,
-};
+use velme_ir::{Fingerprint, ValidIr};
+use velme_runtime_core::store::{ArtifactReader, decode, decode_manifest, encode, read_text};
 use velme_synth::fsio::{read_file, refuse_links, sync_dir, write_temp};
 
 use crate::artifact::{Artifact, Manifest};
@@ -42,9 +36,7 @@ thread_local! {
     static ARTIFACT_READS: std::cell::RefCell<Option<Vec<Fingerprint>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The largest artifact file read: its IR, which re-validation limits to [`MAX_IR_BYTES`] (`compiler/21` §7), and
-/// room for the manifest (R-ART-10). A longer file is no artifact, and is not read past this.
-pub const MAX_ARTIFACT_BYTES: u64 = MAX_IR_BYTES as u64 + MIB / 16;
+pub use velme_runtime_core::store::{LoadError, MAX_ARTIFACT_BYTES, StoreError};
 
 /// The artifact store of one project (`runtime/32` §4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,13 +44,6 @@ pub struct Store {
     velme: PathBuf,
     dir: PathBuf,
     tmp: PathBuf,
-}
-
-/// The document as written: [`Artifact`], borrowing an already validated goal.
-#[derive(Serialize)]
-struct Document<'a> {
-    manifest: &'a Manifest,
-    ir: &'a Goal,
 }
 
 impl Store {
@@ -88,20 +73,7 @@ impl Store {
     /// only candidates that passed full verification (R-ART-11). An artifact already stored is left as it is; a file
     /// under its name with other bytes is not that artifact, and is replaced whole (R-ART-09).
     pub fn put(&self, manifest: &Manifest, ir: &ValidIr) -> Result<Fingerprint, StoreError> {
-        let bytes = to_canonical_string(&Document {
-            manifest,
-            ir: ir.goal(),
-        })
-        .map_err(StoreError::Canonical)?;
-        // Validation bounds the IR's canonical form, so only an oversized manifest can reach this; `get` would refuse it.
-        if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_ARTIFACT_BYTES) {
-            return Err(StoreError::TooLarge { bytes: bytes.len() });
-        }
-        let id = Fingerprint::of_bytes(bytes.as_bytes());
-        // Nothing is stored that `get` would refuse, such as IR nested past what an artifact may hold.
-        if let Err(error) = decode(id, &bytes) {
-            return Err(StoreError::Unreadable(error.to_string()));
-        }
+        let (id, bytes) = encode(manifest, ir)?;
         let path = self.path(id);
         refuse_links(&[&self.velme, &self.dir, &self.tmp]).map_err(StoreError::Io)?;
         let replace = match read_file(&path, MAX_ARTIFACT_BYTES) {
@@ -247,22 +219,9 @@ impl Store {
     /// which no longer decodes as IR, says it was built for (`runtime/32` R-ART-14, R-ART-27). Its claims only word a
     /// stale cause; they decide nothing (D-46).
     pub fn manifest(&self, id: Fingerprint) -> Result<Manifest, LoadError> {
-        #[derive(serde::Deserialize)]
-        struct Only {
-            manifest: Manifest,
-            #[allow(dead_code)] // Read past, never used.
-            ir: serde::de::IgnoredAny,
-        }
-        let text = self.read(id)?;
-        from_json_str_within(&text, MAX_ARTIFACT_DEPTH)
-            .map(|only: Only| only.manifest)
-            .map_err(|e: ParseError| LoadError::Malformed {
-                id,
-                reason: e.to_string(),
-            })
+        decode_manifest(id, &self.read(id)?)
     }
 
-    /// The text of artifact `id`, whose bytes hash to its address.
     fn read(&self, id: Fingerprint) -> Result<String, LoadError> {
         let path = self.path(id);
         let unreadable = |path: PathBuf, error| LoadError::Unreadable { path, error };
@@ -278,35 +237,8 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(LoadError::Unavailable { id }),
             Err(error) => return Err(unreadable(path, error)),
         };
-        let found = Fingerprint::of_bytes(&bytes);
-        if found != id {
-            return Err(LoadError::Corrupt { id, found });
-        }
-        String::from_utf8(bytes).map_err(|e| LoadError::Malformed {
-            id,
-            reason: e.to_string(),
-        })
+        read_text(id, bytes)
     }
-}
-
-/// How deep an artifact document nests: its IR's [`MAX_JSON_DEPTH`] levels under the `ir` member (R-ART-10).
-const MAX_ARTIFACT_DEPTH: usize = MAX_JSON_DEPTH + 1;
-
-/// The artifact `id` whose bytes are `text`, which must be the canonical JSON the store writes.
-fn decode(id: Fingerprint, text: &str) -> Result<Artifact, LoadError> {
-    let artifact: Artifact =
-        from_json_str_within(text, MAX_ARTIFACT_DEPTH).map_err(|e: ParseError| LoadError::Malformed {
-            id,
-            reason: e.to_string(),
-        })?;
-    // The store writes only canonical JSON, so other bytes that hash to their name were put there by hand.
-    if to_canonical_string(&artifact).ok().as_deref() != Some(text) {
-        return Err(LoadError::Damaged {
-            id,
-            reason: "isn't in the canonical form the store writes".to_owned(),
-        });
-    }
-    Ok(artifact)
 }
 
 /// Gives the complete file `temp` the name `path` without replacing a file already there (R-ART-09): a hard link is
@@ -321,137 +253,12 @@ fn place(temp: &Path, path: &Path) -> io::Result<()> {
     }
 }
 
-/// Why an artifact could not be stored.
-#[derive(Debug)]
-pub enum StoreError {
-    /// The artifact has no canonical JSON.
-    Canonical(CanonicalError),
-    /// Its canonical JSON is longer than [`MAX_ARTIFACT_BYTES`], so `get` would refuse it.
-    TooLarge {
-        /// Its length.
-        bytes: usize,
-    },
-    /// Its canonical JSON is something `get` would refuse to read back, such as IR nested deeper than an artifact may
-    /// hold; why.
-    Unreadable(String),
-    /// Writing it failed, or its name holds something that isn't a readable regular file, or a store directory is a
-    /// link: `VL0901` (R-ART-09).
-    Io(io::Error),
-}
-
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Canonical(error) => write!(f, "the artifact has no canonical form: {error}"),
-            Self::TooLarge { bytes } => write!(
-                f,
-                "the artifact is {bytes} bytes long; at most {MAX_ARTIFACT_BYTES} are stored"
-            ),
-            Self::Unreadable(reason) => write!(f, "the artifact could not be read back: {reason}"),
-            Self::Io(error) => write!(f, "the artifact could not be written: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for StoreError {}
-
-/// Why a stored artifact could not be read (`runtime/32` R-ART-10).
-#[derive(Debug)]
-pub enum LoadError {
-    /// There is no file for it: `VL0701`.
-    Unavailable {
-        /// The artifact asked for.
-        id: Fingerprint,
-    },
-    /// The file is there but could not be read, or is not a regular file, or the store's directory is a link:
-    /// `VL0901`.
-    Unreadable {
-        /// The artifact's file.
-        path: PathBuf,
-        /// Why it could not be read.
-        error: io::Error,
-    },
-    /// The file's bytes no longer hash to its name: `VL0703`.
-    Corrupt {
-        /// The artifact asked for.
-        id: Fingerprint,
-        /// What the bytes hash to.
-        found: Fingerprint,
-    },
-    /// The file is longer than any artifact, or its bytes hash to its name but aren't the canonical JSON the store
-    /// writes: `VL0703`.
-    Damaged {
-        /// The artifact asked for.
-        id: Fingerprint,
-        /// What is wrong with the file, completing "artifact … ".
-        reason: String,
-    },
-    /// The bytes match their hash but are not an artifact document of this format, which fails re-validation: the
-    /// lock entry is stale, `VL0702` (R-ART-14, D-86).
-    Malformed {
-        /// The artifact asked for.
-        id: Fingerprint,
-        /// What is wrong with it.
-        reason: String,
-    },
-}
-
-impl LoadError {
-    /// The diagnostic code.
-    pub fn code(&self) -> Code {
-        match self {
-            Self::Unavailable { .. } => Code::ArtifactUnavailable,
-            Self::Unreadable { .. } => Code::FileError,
-            Self::Corrupt { .. } | Self::Damaged { .. } => Code::ArtifactCorrupt,
-            Self::Malformed { .. } => Code::LockStale,
-        }
+impl ArtifactReader for Store {
+    fn get(&self, id: Fingerprint) -> Result<Artifact, LoadError> {
+        self.get(id)
     }
 
-    /// The failure to load the artifact of the goal `goal` declared at `span`, worded as in `reference/90`.
-    pub fn diagnostic(&self, goal: &str, span: Span) -> Diagnostic {
-        match self {
-            Self::Unavailable { id } => Diagnostic::new(
-                self.code(),
-                span,
-                format!("The built version of `{goal}` is missing — run `velme build`."),
-            )
-            .with_note(format!("there is no file for artifact {id}")),
-            Self::Unreadable { path, error } => {
-                Diagnostic::new(self.code(), span, format!("I couldn't open `{}`.", path.display()))
-                    .with_note(format!("it holds the built version of `{goal}`: {error}"))
-            }
-            Self::Corrupt { id, found } => Diagnostic::new(
-                self.code(),
-                span,
-                format!("The built version of `{goal}` was changed or damaged."),
-            )
-            .with_note(format!("artifact {id} now hashes to {found}")),
-            Self::Damaged { id, reason } => Diagnostic::new(
-                self.code(),
-                span,
-                format!("The built version of `{goal}` was changed or damaged."),
-            )
-            .with_note(format!("artifact {id} {reason}")),
-            Self::Malformed { id, reason } => Diagnostic::new(
-                self.code(),
-                span,
-                format!("`{goal}` changed since it was last built — run `velme build`."),
-            )
-            .with_note(format!("artifact {id} is not a valid artifact: {reason}")),
-        }
+    fn manifest(&self, id: Fingerprint) -> Result<Manifest, LoadError> {
+        self.manifest(id)
     }
 }
-
-impl fmt::Display for LoadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unavailable { id } => write!(f, "artifact {id} is not in the store"),
-            Self::Unreadable { path, error } => write!(f, "`{}` could not be read: {error}", path.display()),
-            Self::Corrupt { id, found } => write!(f, "artifact {id} is corrupt: its bytes hash to {found}"),
-            Self::Damaged { id, reason } => write!(f, "artifact {id} is corrupt: it {reason}"),
-            Self::Malformed { id, reason } => write!(f, "artifact {id} is not a valid artifact: {reason}"),
-        }
-    }
-}
-
-impl std::error::Error for LoadError {}

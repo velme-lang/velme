@@ -2229,10 +2229,26 @@ dependencies = [
  "velme-diagnostics",
  "velme-interp",
  "velme-ir",
+ "velme-runtime-core",
  "velme-sema",
  "velme-synth",
  "velme-test-support",
  "velme-wasm",
+]
+
+[[package]]
+name = "velme-runtime-core"
+version = "0.4.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+ "velme-builtins",
+ "velme-check",
+ "velme-diagnostics",
+ "velme-ir",
+ "velme-sema",
+ "velme-synth",
 ]
 
 [[package]]
