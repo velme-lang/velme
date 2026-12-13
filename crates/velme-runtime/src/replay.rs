@@ -15,7 +15,7 @@ use velme_sema::hir::{GoalId, Program, Type};
 
 use crate::config::FetchAuthDestinations;
 use crate::events::{PathStep, canonical, event_key_order, failed, internal, path_json};
-use crate::record::{BOUND_RUN_FORMAT, SEND_RUN_FORMAT};
+use crate::record::{BOUND_RUN_FORMAT, MAX_RECORD_BYTES, SEND_RUN_FORMAT};
 use crate::send as outbound;
 
 mod send;
@@ -27,6 +27,31 @@ fn unavailable(reason: impl std::fmt::Display) -> Diagnostic {
         Span::default(),
         format!("This record can't be replayed: {reason}."),
     )
+}
+
+/// Report a record larger than the D-290 serialized size limit.
+pub fn oversized_record() -> Diagnostic {
+    Diagnostic::new(
+        Code::ReplayUnavailable,
+        Span::default(),
+        "This record exceeds the 512 MiB replay limit.",
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn ac_run_42_all_record_versions_count_serialized_utf8_bytes_before_decoding() {
+    for format in [crate::RUN_FORMAT, BOUND_RUN_FORMAT, SEND_RUN_FORMAT] {
+        let text = format!("{{\"format\":\"{format}\",\"goal\":\"é\"}}\n");
+        let at_limit = RunRecord::parse_with_limit(&text, text.len()).expect_err("missing required fields");
+        let error = RunRecord::parse_with_limit(&text, text.len() - 1).expect_err("newline over limit");
+        assert_eq!(error.code, Code::ReplayUnavailable, "{format}");
+        assert_eq!(
+            error.message, "This record exceeds the 512 MiB replay limit.",
+            "{format}"
+        );
+        assert_ne!(at_limit.message, error.message, "{format}");
+    }
 }
 
 // Only the keywords of the committed run schemas are accepted. Unknown keywords fail closed.
@@ -164,6 +189,13 @@ pub struct RunRecord {
 impl RunRecord {
     /// Read JSON strictly, before loading the current artifacts. File access belongs to the caller.
     pub fn parse(text: &str) -> Result<Self, Diagnostic> {
+        Self::parse_with_limit(text, MAX_RECORD_BYTES)
+    }
+
+    fn parse_with_limit(text: &str, limit: usize) -> Result<Self, Diagnostic> {
+        if text.len() > limit {
+            return Err(oversized_record());
+        }
         let document: Json = from_json_str(text).map_err(unavailable)?;
         let format = string(&document, "format");
         let schema = match format {
@@ -535,8 +567,30 @@ impl Replay {
         Ok(options)
     }
 
-    /// Historical outbound data after successful replay validation.
+    /// Historical outbound summary after successful replay validation (R-CLI-33, D-291).
     pub fn historical_send(&self) -> Option<Json> {
+        let mut history = self.record.document.get("historical_send")?.clone();
+        let requests: Vec<_> = send::receipts(&self.record.document)
+            .iter()
+            .map(|receipt| {
+                let delivery = field(receipt, "historical_delivery");
+                let mut request = serde_json::Map::from_iter([
+                    ("encounter_index".into(), field(receipt, "encounter_index").clone()),
+                    ("state".into(), field(delivery, "state").clone()),
+                    ("authority".into(), field(delivery, "authority").clone()),
+                ]);
+                if let Some(index) = delivery.get("attempt_index") {
+                    request.insert("attempt_index".into(), index.clone());
+                }
+                Json::Object(request)
+            })
+            .collect();
+        history.as_object_mut()?.insert("requests".into(), json!(requests));
+        Some(history)
+    }
+
+    /// Historical receipt details for the human replay report (R-CLI-33).
+    pub fn historical_send_details(&self) -> Option<Json> {
         let mut history = self.record.document.get("historical_send")?.clone();
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut receipts = send::receipts(&self.record.document).to_vec();

@@ -3397,13 +3397,22 @@ events = { origin = "https://api.example.net", path = "/events/{id}", params = {
     let result = replay(&refused, false);
     replay_code(&result, "VL0805", 3);
     let shown = parsed(&result);
-    let history = &shown["results"][0]["historical_send"]["send_outcomes"];
-    assert_eq!(history[0]["invocation"], json!(["first"]));
-    assert_eq!(history[0]["ordinal"], 0);
-    assert_eq!(history[0]["historical_delivery"]["reason"], "declined");
-    assert_eq!(history[1]["invocation"], json!(["second"]));
-    assert_eq!(history[1]["ordinal"], 0);
-    assert_eq!(history[1]["historical_delivery"]["reason"], "gate_closed");
+    assert_eq!(
+        shown["results"][0]["historical_send"],
+        json!({
+            "approval": {"state": "not_reached"}, "local_publication": "not_started",
+            "gate_closure": refused["historical_send"]["gate_closure"],
+            "requests": [
+                {"encounter_index": 0, "state": "not_sent", "authority": null},
+                {"encounter_index": 1, "state": "not_sent", "authority": null}
+            ]
+        })
+    );
+    assert_eq!(refused["send_outcomes"][0]["historical_delivery"]["reason"], "declined");
+    assert_eq!(
+        refused["send_outcomes"][1]["historical_delivery"]["reason"],
+        "gate_closed"
+    );
     let mut wrong_gate = refused;
     wrong_gate["historical_send"]["gate_closure"]["invocation"] = json!(["required"]);
     let divergence = replay(&wrong_gate, false);
@@ -3789,6 +3798,23 @@ fn replay_fetch_full_digest_failures_and_offline_order() {
         );
         replay_code(&offline, "VL0802", 3);
     }
+}
+
+#[test]
+fn ac_cli_39_replay_rejects_an_oversized_file_before_decoding() {
+    let dir = read_project("oversized-replay", "");
+    let record = std::fs::File::create(dir.join("run.json")).expect("record");
+    // A sparse length changes the opened handle's metadata without writing a 512 MiB payload.
+    record
+        .set_len(velme_runtime::MAX_RECORD_BYTES as u64 + 1)
+        .expect("oversized sparse record");
+    let result = replay_json(&dir, false, "interp");
+    replay_code(&result, "VL0904", 64);
+    assert!(
+        result.stdout.contains("This record exceeds the 512 MiB replay limit."),
+        "{}",
+        result.stdout
+    );
 }
 
 #[test]

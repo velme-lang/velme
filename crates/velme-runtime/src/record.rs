@@ -22,6 +22,9 @@ pub const RUN_FORMAT: &str = "velme-run/1";
 pub(crate) const BOUND_RUN_FORMAT: &str = "velme-run/2";
 pub(crate) const SEND_RUN_FORMAT: &str = "velme-run/3";
 
+/// Maximum serialized record bytes, including its trailing newline (D-290).
+pub const MAX_RECORD_BYTES: usize = 512 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct ValueDigest {
     pub(crate) digest: Fingerprint,
@@ -322,6 +325,18 @@ pub fn prepare_record<'a>(run: &'a GoalRun, meta: &'a RecordMeta<'a>) -> std::io
 impl CheckedRecord<'_> {
     /// Stream canonical JSON and a newline in D-21 order (R-RUN-38).
     pub fn write(self, out: &mut dyn Write) -> std::io::Result<()> {
+        self.write_with_limit(out, MAX_RECORD_BYTES)
+    }
+
+    /// Stream the record with a caller-supplied ceiling up to the D-290 bound.
+    pub fn write_with_limit(self, out: &mut dyn Write, limit: usize) -> std::io::Result<()> {
+        self.write_json(&mut RecordOutput {
+            out,
+            remaining: limit.min(MAX_RECORD_BYTES),
+        })
+    }
+
+    fn write_json(self, out: &mut dyn Write) -> std::io::Result<()> {
         let Self { run, meta } = self;
         let failed = |_| std::io::Error::other(EncodeError);
         let mut inputs = Vec::new();
@@ -402,6 +417,26 @@ impl CheckedRecord<'_> {
             json!({"velme": env!("CARGO_PKG_VERSION"), "ir_version": IR_VERSION, "builtins_version": builtins_version});
         top.put("versions", &small(&versions)?)?;
         out.write_all(b"}\n")
+    }
+}
+
+struct RecordOutput<'a> {
+    out: &'a mut dyn Write,
+    remaining: usize,
+}
+
+impl Write for RecordOutput<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.remaining {
+            return Err(std::io::Error::other("the record exceeds the 512 MiB replay limit"));
+        }
+        let written = self.out.write(bytes)?;
+        self.remaining -= written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
     }
 }
 

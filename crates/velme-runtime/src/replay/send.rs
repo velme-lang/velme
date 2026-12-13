@@ -101,18 +101,15 @@ fn items<'a>(value: &'a Json, key: &str) -> &'a [Json] {
 fn response_matches(event: &Json, config: &SendConfig) -> bool {
     let response = field(event, "result");
     let body = string(response, "body");
-    if matches!(field(response, "status").as_u64(), Some(204 | 304)) && !body.is_empty() {
+    let Some(status) = field(response, "status").as_i64() else {
         return false;
-    }
+    };
     let headers = items(response, "headers");
     let pairs = headers
         .iter()
-        .map(|header| (string(header, "name"), string(header, "value")));
-    !pairs
-        .clone()
-        .any(|(_, value)| value.bytes().any(|b| b < b' ' && b != b'\t' || b == 127))
-        && body.len() as u64 <= limit(config, "send_max_response_bytes")
-        && abi::response_headers_fit(body.len(), pairs)
+        .map(|header| Some((string(header, "name"), string(header, "value"))));
+    body.len() as u64 <= limit(config, "send_max_response_bytes")
+        && abi::validate_response(status, body, pairs).is_ok()
         && velme_ir::to_canonical_string(response).ok().is_some_and(|text| {
             json!(crate::record::ValueDigest::of_text(&text)) == field(event, "result_digest").clone()
         })
@@ -309,7 +306,7 @@ pub(super) fn validate(document: &Json, config: &SendConfig) -> Result<(), Diagn
     }
 
     let mut staged = Vec::new();
-    let mut authorities = BTreeMap::new();
+    let mut opt_ins = BTreeMap::new();
     let mut charges = 0;
     let mut attempts = 0;
     let cap = limit(config, "send_unattended_max_ops");
@@ -357,9 +354,6 @@ pub(super) fn validate(document: &Json, config: &SendConfig) -> Result<(), Diagn
         let refusal = string(field(event, "failure"), "reason");
         let failure_code = string(field(event, "failure"), "code");
         let refused = failure_code == "VL0805";
-        if let Some(authority) = fact.authority {
-            check_authority(&mut authorities, event, authority)?;
-        }
         let stopped = event.get("stopped").is_some();
         let gate_closed = encounter >= boundary;
         if fact.staged_index.is_some()
@@ -380,6 +374,15 @@ pub(super) fn validate(document: &Json, config: &SendConfig) -> Result<(), Diagn
             return Err(unavailable(
                 "an immediate unattended refusal precedes exhaustion of the cap",
             ));
+        }
+        let opted_in = match (fact.authority, fact.reason) {
+            (Some(authority), _) => Some(authority == Authority::Unattended),
+            (_, Some(SendRefusal::UnattendedCap)) => Some(true),
+            (_, Some(SendRefusal::Declined | SendRefusal::Unavailable | SendRefusal::Failed)) => Some(false),
+            (_, Some(SendRefusal::GateClosed | SendRefusal::Watchdog) | None) => None,
+        };
+        if let Some(opted_in) = opted_in {
+            check_opt_in(&mut opt_ins, event, opted_in)?;
         }
         count(&fact, &mut attempts, &mut charges, cap)?;
     }
@@ -413,12 +416,19 @@ pub(super) fn validate(document: &Json, config: &SendConfig) -> Result<(), Diagn
             "the staged batch refusal fits the remaining unattended cap",
         ));
     }
+    // A failed or unavailable terminal can block even the unprompted display of an unattended batch.
+    if matches!(approval, Approval::Confirmed | Approval::Declined)
+        && staged.iter().all(|(event, _)| opt_ins.get(&pair(event)) == Some(&true))
+    {
+        return Err(unavailable(
+            "the staged consent requires a request without unattended opt-in",
+        ));
+    }
     staged.sort_by_key(|(_, fact)| fact.staged_index);
     let mut prefix_ended = false;
     for (i, (event, fact)) in staged.iter().enumerate() {
-        // A confirmed batch may include pairs that would be unattended when sent alone.
-        if expected_authority == Some(Authority::Unattended) {
-            check_authority(&mut authorities, event, Authority::Unattended)?;
+        if approval == Approval::Unattended || expected_reason == Some(SendRefusal::UnattendedCap) {
+            check_opt_in(&mut opt_ins, event, true)?;
         }
         let code_matches = match fact.state {
             Delivery::Rejected => code == "VL0608",
@@ -447,15 +457,18 @@ pub(super) fn validate(document: &Json, config: &SendConfig) -> Result<(), Diagn
     Ok(())
 }
 
-fn check_authority<'a>(
-    authorities: &mut BTreeMap<(&'a str, &'a str), Authority>,
+fn pair(event: &Json) -> (&str, &str) {
+    (string(event, "label"), string(event, "method"))
+}
+
+fn check_opt_in<'a>(
+    opt_ins: &mut BTreeMap<(&'a str, &'a str), bool>,
     event: &'a Json,
-    authority: Authority,
+    opted_in: bool,
 ) -> Result<(), Diagnostic> {
-    let pair = (string(event, "label"), string(event, "method"));
-    if authorities
-        .insert(pair, authority)
-        .is_some_and(|prior| prior != authority)
+    if opt_ins
+        .insert(pair(event), opted_in)
+        .is_some_and(|prior| prior != opted_in)
     {
         return Err(unavailable(
             "the recorded send authority changes for the same label and method",

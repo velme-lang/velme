@@ -98,7 +98,7 @@
     },
     "historicalSend": {
       "type": "object",
-      "required": ["approval", "local_publication", "send_outcomes"],
+      "required": ["approval", "local_publication", "requests"],
       "additionalProperties": false,
       "properties": {
         "approval": {"$ref": "#/$defs/outboundApproval", "description": "A confirmed state claims historical consent in the record."},
@@ -106,50 +106,26 @@
         "gate_closure": {
           "type": "object", "additionalProperties": false, "required": ["invocation", "next_encounter_index"],
           "properties": {
-            "invocation": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "integer", "minimum": 0}]}},
+            "invocation": {"$ref": "#/$defs/invocationPath"},
             "next_encounter_index": {"type": "integer", "minimum": 0}
           }
         },
-        "send_outcomes": {"type": "array", "items": {"$ref": "#/$defs/historicalSendOutcome"}}
+        "requests": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/historicalSendRequest"}}
       }
     },
-    "historicalSendOutcome": {
+    "historicalSendRequest": {
       "type": "object",
       "additionalProperties": false,
-      "allOf": [{"$ref": "#/$defs/sendOperation"}],
-      "required": ["encounter_index", "invocation", "ordinal", "operation", "mode", "label", "method", "request_digest", "substitutions", "historical_delivery"],
+      "required": ["encounter_index", "state", "authority"],
+      "allOf": [
+        {"if": {"properties": {"state": {"enum": ["acknowledged", "rejected", "unknown"]}}}, "then": {"required": ["attempt_index"]}},
+        {"if": {"required": ["attempt_index"]}, "then": {"properties": {"authority": {"enum": ["confirmed", "unattended"]}}}}
+      ],
       "properties": {
-        "encounter_index": {"type": "integer", "minimum": 0},
-        "invocation": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "integer", "minimum": 0}]}},
-        "ordinal": {"type": "integer", "minimum": 0},
-        "operation": {"enum": ["request", "notify", "post_json", "put_json", "patch_json", "delete"]},
-        "mode": {"enum": ["immediate", "staged"]},
-        "label": {"type": "string"},
-        "method": {"enum": ["POST", "PUT", "PATCH", "DELETE"]},
-        "request_digest": {"type": "string", "pattern": "^b3:[0-9a-f]{64}$"},
-        "substitutions": {
-          "oneOf": [
-            {"type": "object", "additionalProperties": false, "required": ["state"], "properties": {"state": {"const": "unavailable"}}},
-            {"type": "object", "additionalProperties": false, "required": ["state", "values"], "properties": {
-              "state": {"const": "available"},
-              "values": {"type": "object", "additionalProperties": {"$ref": "#/$defs/outboundSubstitution"}}
-            }}
-          ]
-        },
-        "historical_delivery": {
-          "type": "object",
-          "required": ["state", "authority", "unattended_charge"],
-          "additionalProperties": false,
-          "properties": {
-            "state": {"enum": ["acknowledged", "rejected", "unknown", "not_sent"]},
-            "authority": {"enum": ["unattended", "confirmed", null], "description": "Authority claimed by the record for the historical attempt."},
-            "unattended_charge": {"type": "boolean"},
-            "attempt_index": {"type": "integer", "minimum": 0},
-            "staged_index": {"type": "integer", "minimum": 0},
-            "status": {"type": "integer", "minimum": 200, "maximum": 599, "description": "HTTP status claimed by the record for the historical attempt."},
-            "reason": {"enum": ["unavailable", "declined", "failed", "unattended_cap", "gate_closed", "watchdog"]}
-          }
-        }
+        "encounter_index": {"type": "integer", "minimum": 0, "maximum": 499},
+        "state": {"enum": ["acknowledged", "rejected", "unknown", "not_sent"]},
+        "authority": {"enum": ["unattended", "confirmed", null], "description": "Authority claimed by the record for the historical request."},
+        "attempt_index": {"type": "integer", "minimum": 0, "maximum": 499}
       }
     },
     "outboundPreview": {

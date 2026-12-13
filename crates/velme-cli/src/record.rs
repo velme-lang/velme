@@ -1,7 +1,7 @@
 //! `--record RUN.json` (`tooling/40` R-CLI-32, `runtime/30` R-RUN-38): which paths a record may not take, and writing
 //! it.
 
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 
 use cap_std::{
@@ -10,6 +10,36 @@ use cap_std::{
 };
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_runtime::HostFiles;
+use velme_syntax::SourceFile;
+
+pub fn read(path: &str) -> Result<velme_runtime::RunRecord, Diagnostic> {
+    let file = std::fs::File::open(path).map_err(|e| SourceFile::unreadable(path, &e))?;
+    let size = file.metadata().map_err(|e| SourceFile::unreadable(path, &e))?.len();
+    let bytes = read_bounded(path, file, size, velme_runtime::MAX_RECORD_BYTES)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| {
+        Diagnostic::new(
+            Code::ReplayUnavailable,
+            Span::default(),
+            "This record can't be replayed: JSON must be UTF-8.",
+        )
+    })?;
+    velme_runtime::RunRecord::parse(text)
+}
+
+fn read_bounded(path: &str, file: impl Read, size: u64, limit: usize) -> Result<Vec<u8>, Diagnostic> {
+    let ceiling = limit as u64;
+    if size > ceiling {
+        return Err(velme_runtime::oversized_record());
+    }
+    let mut bytes = Vec::new();
+    file.take(ceiling + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| SourceFile::unreadable(path, &e))?;
+    if bytes.len() > limit {
+        return Err(velme_runtime::oversized_record());
+    }
+    Ok(bytes)
+}
 
 pub fn write_diagnostic(path: String, error: &std::io::Error) -> Diagnostic {
     Diagnostic::new(Code::FileError, Span::default(), format!("I couldn't write `{path}`."))
@@ -120,6 +150,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".velme")).expect("dir");
         dir
+    }
+
+    #[test]
+    fn ac_cli_39_record_growing_past_its_opened_size_is_refused() {
+        let dir = temp("growing");
+        let path = dir.join("run.json");
+        let name = path.to_str().expect("path");
+        std::fs::write(&path, b"{}").expect("record prefix");
+        let file = std::fs::File::open(&path).expect("open record");
+        let size = file.metadata().expect("opened size").len();
+        assert_eq!(
+            read_bounded(name, std::fs::File::open(&path).expect("open record"), size, 2).expect("at limit"),
+            b"{}"
+        );
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open for append")
+            .write_all(b"\n")
+            .expect("grow record after the size check");
+        let error = read_bounded(name, file, size, 2).expect_err("actual read exceeds the limit");
+        assert_eq!(error.code, Code::ReplayUnavailable);
+        assert_eq!(error.message, "This record exceeds the 512 MiB replay limit.");
+        std::fs::remove_dir_all(dir).expect("clean up");
     }
 
     /// D-205 (15): the files a run reads or keeps are never a record's path, however the path is spelled.

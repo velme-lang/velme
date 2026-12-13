@@ -253,28 +253,69 @@ fn checked_contents(
     invalid.map_or(Ok(()), |message| Err((path_index + 1, message)))
 }
 
-/// Whether a fixture represents a final HTTP status.
-pub fn final_status(status: crate::Number) -> bool {
-    status.to_i64().is_some_and(|status| (200..=599).contains(&status))
-}
+/// The response fixture diagnostic for a bad shape, status, header name or size (R-GOAL-31).
+pub const RESPONSE_FIXTURE_LIMITS: &str = "The response must have a final status, use only content-type, location, or retry-after headers, and fit the fixed send fixture limits.";
 
 /// Whether an immediate fixture exceeds the fixed response ceilings (RFC 0007 §6).
 pub fn response_fits(body_bytes: usize, header_count: usize, header_bytes: usize) -> bool {
     body_bytes <= MAX_BODY_BYTES && header_count <= MAX_HEADERS && header_bytes <= MAX_HEADER_BYTES
 }
 
-/// Apply the response ceiling to UTF-8 header names and values, including their framing.
-pub fn response_headers_fit<'a>(body_bytes: usize, headers: impl IntoIterator<Item = (&'a str, &'a str)>) -> bool {
-    let (count, bytes) = headers
-        .into_iter()
-        .fold((0usize, 0usize), |(count, bytes), (name, value)| {
-            (count + 1, bytes.saturating_add(response_header_bytes(name, value)))
-        });
-    response_fits(body_bytes, count, bytes)
+fn empty_body_help(status: i64) -> Option<&'static str> {
+    match status {
+        204 => Some("A 204 response must have an empty body."),
+        304 => Some("A 304 response must have an empty body."),
+        _ => None,
+    }
 }
 
-fn response_header_bytes(name: &str, value: &str) -> usize {
-    name.len().saturating_add(value.len()).saturating_add(4)
+/// Whether a final status can have a body (RFC 0007 §4).
+pub fn response_has_body(status: i64) -> bool {
+    empty_body_help(status).is_none()
+}
+
+/// Header values permit horizontal tabs and exclude the other ASCII controls (RFC 0007 §4).
+pub fn response_header_value_valid(value: &[u8]) -> bool {
+    value
+        .iter()
+        .all(|&byte| (byte >= b' ' || byte == b'\t') && byte != 0x7f)
+}
+
+/// Validate a normalized send response, with `None` for any malformed header (RFC 0007 §§4–6).
+pub fn validate_response<'a>(
+    status: i64,
+    body: &str,
+    headers: impl IntoIterator<Item = Option<(&'a str, &'a str)>>,
+) -> Result<(), &'static str> {
+    if !(200..=599).contains(&status) {
+        return Err(RESPONSE_FIXTURE_LIMITS);
+    }
+    if !body.is_empty()
+        && let Some(help) = empty_body_help(status)
+    {
+        return Err(help);
+    }
+    let mut bytes = 0usize;
+    for (index, header) in headers.into_iter().enumerate() {
+        let (name, value) = header.ok_or(RESPONSE_FIXTURE_LIMITS)?;
+        if !response_header_allowed(name) {
+            return Err(RESPONSE_FIXTURE_LIMITS);
+        }
+        if !response_header_value_valid(value.as_bytes()) {
+            return Err("A response header value must not contain ASCII control characters other than tabs.");
+        }
+        bytes = bytes
+            .saturating_add(name.len())
+            .saturating_add(value.len())
+            .saturating_add(4);
+        if !response_fits(body.len(), index + 1, bytes) {
+            return Err(RESPONSE_FIXTURE_LIMITS);
+        }
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return Err(RESPONSE_FIXTURE_LIMITS);
+    }
+    Ok(())
 }
 
 /// The response headers exposed by an immediate outbound request (RFC 0007 §5).
@@ -290,25 +331,24 @@ pub fn result_fits(op: &str, result: &Value) -> bool {
     let Value::Record(response) = result else {
         return false;
     };
-    if !matches!(response.get("status"), Some(Value::Number(status)) if final_status(*status)) {
+    let Some(Value::Number(status)) = response.get("status") else {
         return false;
-    }
+    };
     let (Some(Value::Text(body)), Some(Value::List(headers))) = (response.get("body"), response.get("headers")) else {
         return false;
     };
-    let header_bytes = headers.iter().try_fold(0usize, |bytes, header| {
+    let pairs = headers.iter().map(|header| {
         let Value::Record(header) = header else {
             return None;
         };
         let (Some(Value::Text(name)), Some(Value::Text(value))) = (header.get("name"), header.get("value")) else {
             return None;
         };
-        if !response_header_allowed(name) {
-            return None;
-        }
-        Some(bytes.saturating_add(response_header_bytes(name, value)))
+        Some((name.as_ref(), value.as_ref()))
     });
-    header_bytes.is_some_and(|bytes| response_fits(body.len(), headers.len(), bytes))
+    status
+        .to_i64()
+        .is_some_and(|status| validate_response(status, body, pairs).is_ok())
 }
 
 fn json_space(c: char) -> bool {

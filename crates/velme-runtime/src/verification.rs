@@ -1027,6 +1027,59 @@ mod wasm_tests {
     use velme_test_support::{goal_id, program};
 
     #[test]
+    fn ac_sbx_39_send_fixture_results_use_the_same_response_model_on_both_backends() {
+        let source = "language: velme/0.5\n\ngoal Reply() -> HttpResponse:\n    effects send\n    plan: \"Request.\"\n";
+        let p = Arc::new(program(source));
+        let id = goal_id(&p, "Reply");
+        let args = ["events", "POST", "{}", "{}"];
+        let body = json!({"kind":"effect","op":"request","args":args.map(|text|
+            json!({"kind":"literal","type":{"t":"Text"},"value":text}))});
+        let registry = super::tests::registry(&p, &[("Reply", Some(body))]);
+        let wasm = Arc::new(Wasm::new(None));
+        for (status, body, header, valid) in [
+            (204, "body", "ok", false),
+            (304, "body", "ok", false),
+            (200, "body", "bad\x01value", false),
+            (200, "body", "bad\x7fvalue", false),
+            (204, "", "good\tvalue", true),
+            (304, "", "good\tvalue", true),
+        ] {
+            // Install the typed stub directly so the evaluator sees cases rejected earlier by sema.
+            let response = decode_value(
+                &json!({"status": status, "body": body,
+                "headers":[{"name":"content-type","value":header}]}),
+                &p.goals[id.0].output,
+                &p,
+            )
+            .expect("typed fixture response");
+            let fixture = VerificationEffects::Given(vec![EffectStub {
+                op: "request".into(),
+                args: args.map(Value::text).to_vec(),
+                result: response,
+            }]);
+            for backend in [Backend::Interp, Backend::Wasm(wasm.clone())] {
+                let original = Options {
+                    backend,
+                    ..Options::default()
+                };
+                let opts = super::options(&p, &original, &fixture);
+                let outcome = crate::build::invoke_registry(&p, id, source, &registry, &opts, Vec::new());
+                if valid {
+                    assert!(outcome.is_ok(), "{:?}", outcome.err());
+                } else {
+                    let diagnostics = outcome.err().expect("invalid normalized fixture");
+                    assert_eq!(diagnostics[0].code.as_str(), "VL0803");
+                    assert!(
+                        format!("{diagnostics:?}").contains("fixture result does not fit"),
+                        "{diagnostics:?}"
+                    );
+                }
+            }
+        }
+        assert!(wasm.cache_counts().1 > 0, "fixture call compiled to WASM");
+    }
+
+    #[test]
     fn ac_sbx_36_today_matches_live_given_and_generated_clock_reads() {
         // P6d3 R1: compare full Dates derived from the clock reading returned by the same run.
         let source = r#"language: velme/0.4

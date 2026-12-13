@@ -164,6 +164,36 @@ fn send_checks_each_operation_and_fixture_without_project_settings() {
 }
 
 #[test]
+fn ac_run_64_outbound_fixtures_use_the_normalized_response_model() {
+    for (status, body, header, help) in [
+        (204, "body", "ok", Some("A 204 response must have an empty body.")),
+        (304, "body", "ok", Some("A 304 response must have an empty body.")),
+        (200, "body", r"bad\nvalue", Some("header value")),
+        (200, "body", "bad\x7fvalue", Some("header value")),
+        (204, "", r"good\tvalue", None),
+        (304, "", r"good\tvalue", None),
+    ] {
+        let stub = format!(
+            r#"request("alerts", "POST", "{{}}", "{{}}") == HttpResponse(status: {status}, headers: [HttpHeader(name: "content-type", value: "{header}")], body: "{body}")"#
+        );
+        let text = format!(
+            "language: velme/0.5\n{}",
+            source("send", &format!("            {stub}\n"))
+        );
+        let (_, diagnostics) = analyze(&SourceFile::new("given.velme", text));
+        if let Some(help) = help {
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("{stub}: {diagnostics:?}")
+            };
+            assert_eq!(diagnostic.code, Code::TypeMismatch, "{stub}: {diagnostic:?}");
+            assert!(format!("{diagnostic:?}").contains(help), "{stub}: {diagnostic:?}");
+        } else {
+            assert!(diagnostics.is_empty(), "{stub}: {diagnostics:?}");
+        }
+    }
+}
+
+#[test]
 fn send_is_contextual_and_transitive() {
     let text = r#"language: velme/0.5
 goal Child(send: Text) -> Text:

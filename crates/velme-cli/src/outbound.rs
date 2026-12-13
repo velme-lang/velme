@@ -1511,6 +1511,46 @@ send_max_wait = "{wait}ms""#
         );
     }
 
+    #[test]
+    fn ac_run_64_invalid_wire_header_value_keeps_the_transport_diagnostic() {
+        let scratch = scratch("invalid-wire-header");
+        let root = &scratch.0.join("project");
+        install_batch(root, false);
+        let config = ProjectConfig::parse(&config_text(4, 2, "", ""), "velme.toml").expect("config");
+        save_approval(root, &config, &["events:POST"]);
+        for bad in *b"\x01\x7f" {
+            let mut handler = Outbound::new(preflight(root, &config, |_| None), Ok(None), "Main".into());
+            let mut response = b"HTTP/1.1 200\r\nContent-Type: text/plain".to_vec();
+            response.push(bad);
+            response.extend_from_slice(b"\r\nContent-Length: 0\r\n\r\n");
+            handler.connector = Box::new(FixedResponse {
+                response,
+                writes: Arc::default(),
+            });
+            let args = ["events", "POST", r#"{"id":1}"#, "{}"].map(Value::text);
+            let answer = handler.perform(
+                Invocation {
+                    path: &[],
+                    ordinal: 0,
+                    operation: send::REQUEST,
+                    args: &args,
+                    gate_closed: false,
+                },
+                Stop {
+                    check: &|| false,
+                    deadline: None,
+                },
+            );
+            let error = answer.result.expect_err("invalid wire header value");
+            assert_eq!(error.code().as_str(), "VL0608");
+            assert!(
+                format!("{error:?}").contains("invalid response header value"),
+                "{error:?}"
+            );
+            assert_eq!(handler.report().requests[0].state, Delivery::Unknown);
+        }
+    }
+
     fn command(
         root: &Path,
         config: &ProjectConfig,
@@ -1618,6 +1658,201 @@ send_max_wait = "{wait}ms""#
         let diagnostic = run_record(&edited).expect_err(path);
         assert_eq!(diagnostic.code.as_str(), "VL0904", "{path}");
         assert!(diagnostic.message.contains(reason), "{path}: {}", diagnostic.message);
+    }
+
+    #[test]
+    fn ac_run_42_replay_consent_respects_frozen_per_pair_opt_ins() {
+        let scratch = scratch("frozen-opt-ins");
+        let root = &scratch.0.join("project");
+        install_batch(root, false);
+        let make_record = |goal, cap, pairs: &[&str], answer, status| {
+            let config = ProjectConfig::parse(&config_text(8, cap, "", ""), "velme.toml").expect("config");
+            save_approval(root, &config, pairs);
+            let record_path = root.join("run.json");
+            let (code, shown) = command(
+                root,
+                &config,
+                goal,
+                &["--record", record_path.to_str().expect("UTF-8 path"), "--json"],
+                |host, _, goal| {
+                    let mut handler = Outbound::new(host, Ok(None), goal);
+                    attach_terminal(&mut handler, answer, None);
+                    handler.connector = Box::new(FixedResponse {
+                        response: b"HTTP/1.1 204\r\n\r\n".to_vec(),
+                        writes: Arc::default(),
+                    });
+                    handler
+                },
+            );
+            assert_eq!(code, status, "{shown}");
+            let bytes = std::fs::read(record_path).expect("record");
+            serde_json::from_slice::<serde_json::Value>(&bytes).expect("record JSON")
+        };
+        let mark_opt_in = |delivery: &mut serde_json::Value, opted_in| {
+            delivery["authority"] = json!(if opted_in { "unattended" } else { "confirmed" });
+            delivery["unattended_charge"] = json!(opted_in);
+        };
+        let capped = make_record("ReplayTimeout", 1, &["events:DELETE"], b"", 3);
+        run_record(&capped).expect("cap refusal for the opted-in pair");
+        assert_eq!(
+            capped["send_outcomes"][1]["historical_delivery"]["reason"],
+            "unattended_cap"
+        );
+        let mut contradictory = capped.clone();
+        contradictory["effect_config"]["limits"]["send_unattended_max_ops"] = json!(0);
+        mark_opt_in(&mut contradictory["send_outcomes"][0]["historical_delivery"], false);
+        let error = run_record(&contradictory).expect_err("confirmed attempt followed by a cap refusal");
+        assert_eq!(error.code.as_str(), "VL0904");
+        assert!(
+            error
+                .message
+                .contains("authority changes for the same label and method"),
+            "{error:?}"
+        );
+        for reason in ["declined", "unavailable", "failed"] {
+            let mut refused = capped.clone();
+            refused["events"][1]["failure"]["reason"] = json!(reason);
+            refused["send_outcomes"][1]["historical_delivery"]["reason"] = json!(reason);
+            let error = run_record(&refused).expect_err("an opted-in immediate send cannot need terminal consent");
+            assert_eq!(error.code.as_str(), "VL0904");
+            assert!(
+                error
+                    .message
+                    .contains("authority changes for the same label and method"),
+                "{reason}: {error:?}"
+            );
+            mark_opt_in(&mut refused["send_outcomes"][0]["historical_delivery"], false);
+            run_record(&refused).expect("an opted-out immediate send can be refused by the terminal");
+        }
+
+        for (answer, state, status) in [(&b"yes\nyes\n"[..], "confirmed", 0), (&b"yes\nno\n"[..], "declined", 3)] {
+            let mixed = make_record("ConsentBatch", 8, &["events:DELETE"], answer, status);
+            assert_eq!(mixed["historical_send"]["approval"]["state"], state);
+            assert_eq!(mixed["send_outcomes"].as_array().expect("receipts").len(), 4);
+            run_record(&mixed).expect("mixed opt-in staged batch");
+            if state == "confirmed" {
+                let mut unattended = mixed.clone();
+                unattended["historical_send"]["approval"] = json!({"state": "unattended"});
+                for receipt in &mut unattended["send_outcomes"].as_array_mut().expect("receipts")[2..] {
+                    mark_opt_in(&mut receipt["historical_delivery"], true);
+                }
+                let error = run_record(&unattended).expect_err("a mixed batch needs terminal consent");
+                assert_eq!(error.code.as_str(), "VL0904");
+                assert!(
+                    error
+                        .message
+                        .contains("authority changes for the same label and method"),
+                    "{error:?}"
+                );
+                mark_opt_in(&mut unattended["send_outcomes"][1]["historical_delivery"], true);
+                run_record(&unattended).expect("a fully opted-in batch can proceed unattended");
+            }
+            let mut all_opted_in = mixed;
+            mark_opt_in(&mut all_opted_in["send_outcomes"][1]["historical_delivery"], true);
+            let error = run_record(&all_opted_in).expect_err("a fully opted-in staged batch needs no consent");
+            assert_eq!(error.code.as_str(), "VL0904");
+            assert!(
+                error
+                    .message
+                    .contains("staged consent requires a request without unattended opt-in"),
+                "{error:?}"
+            );
+            if state == "declined" {
+                for reason in ["unavailable", "failed", "watchdog", "unattended_cap"] {
+                    let mut unadmitted = all_opted_in.clone();
+                    unadmitted["historical_send"]["approval"] = json!({"state": "unavailable", "reason": reason});
+                    for receipt in &mut unadmitted["send_outcomes"].as_array_mut().expect("receipts")[2..] {
+                        receipt["historical_delivery"]["reason"] = json!(reason);
+                    }
+                    if reason == "watchdog" {
+                        unadmitted["outcome"]["code"] = json!("VL0603");
+                        unadmitted["outcome"]["failure"]["code"] = json!("VL0603");
+                    }
+                    if reason == "unattended_cap" {
+                        unadmitted["effect_config"]["limits"]["send_unattended_max_ops"] = json!(2);
+                        run_record(&unadmitted).expect("a fully opted-in batch can be capped");
+                        mark_opt_in(&mut unadmitted["send_outcomes"][1]["historical_delivery"], false);
+                        unadmitted["effect_config"]["limits"]["send_unattended_max_ops"] = json!(1);
+                        let error = run_record(&unadmitted).expect_err("a mixed batch cannot be capped");
+                        assert_eq!(error.code.as_str(), "VL0904");
+                        assert!(
+                            error
+                                .message
+                                .contains("authority changes for the same label and method"),
+                            "{error:?}"
+                        );
+                    } else {
+                        run_record(&unadmitted).expect("terminal failure and watchdog give no evidence about opt-in");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::print_stderr)]
+    fn ac_cli_39_replay_summarizes_ten_historical_sends() {
+        fn json_tokens(value: &serde_json::Value) -> usize {
+            match value {
+                serde_json::Value::Object(entries) => {
+                    2 + entries.len().saturating_sub(1)
+                        + entries.values().map(|value| 2 + json_tokens(value)).sum::<usize>()
+                }
+                serde_json::Value::Array(items) => {
+                    2 + items.len().saturating_sub(1) + items.iter().map(json_tokens).sum::<usize>()
+                }
+                _ => 1,
+            }
+        }
+
+        let scratch = scratch("ten-historical-sends");
+        let root = &scratch.0.join("project");
+        let (source, program) = install_batch(root, false);
+        let (host, config) = approved(root, 10, 10);
+        let mut handler = Outbound::new(host, Ok(None), "TenSends".into());
+        handler.connector = Box::new(FixedResponse {
+            response: b"HTTP/1.1 204\r\n\r\n".to_vec(),
+            writes: Arc::default(),
+        });
+        let lock = Lock::read(root).expect("read lock").expect("project lock");
+        let goal = goal_id(&program, "TenSends");
+        let registry = Registry::load(&program, goal, FILE, &lock, &Store::new(root)).expect("registry");
+        let mut options = with_live(Options::default(), root, &config, Arc::new(handler));
+        options.record_events = true;
+        let run = run_goal(&program, goal, source, &registry, Vec::new(), options);
+        assert!(run.outcome.is_ok(), "{:?}", run.outcome);
+        let record = record_run(&run, &program, &registry, goal, "TenSends", &config);
+        let replay = Arc::new(run_record(&record).expect("valid record").handler(&program, None));
+        let mut replayed = run_goal(
+            &program,
+            goal,
+            source,
+            &registry,
+            Vec::new(),
+            replay.options(Options::default()).expect("replay options"),
+        );
+        replay.finish(&mut replayed).expect("matching replay");
+        let before = replay.historical_send_details().expect("original JSON projection");
+        let after = replay.historical_send().expect("trimmed JSON projection");
+        assert_eq!(before["send_outcomes"].as_array().expect("receipts").len(), 10);
+        assert_eq!(before["send_outcomes"][0]["substitutions"]["state"], "available");
+        assert_eq!(record["send_outcomes"][0]["substitutions"]["state"], "unavailable");
+        assert_eq!(
+            after,
+            json!({
+                "approval": {"state": "unattended"}, "local_publication": "committed",
+                "requests": (0..10).map(|i| json!({
+                    "encounter_index": i, "state": "acknowledged", "authority": "unattended", "attempt_index": i,
+                })).collect::<Vec<_>>(),
+            })
+        );
+        let (old_tokens, new_tokens) = (json_tokens(&before), json_tokens(&after));
+        assert!(new_tokens < old_tokens / 2);
+        eprintln!(
+            "10 sends: {old_tokens} → {new_tokens} JSON tokens, {} → {} bytes",
+            before.to_string().len(),
+            after.to_string().len()
+        );
     }
 
     #[test]
@@ -1803,10 +2038,33 @@ send_max_wait = "{wait}ms""#
                 assert_eq!(history["approval"], record["historical_send"]["approval"]);
                 assert!(replay["results"][0].get("outbound").is_none());
                 assert!(replay["results"][0].get("local_publication").is_none());
-                if let Some(receipt) = history["send_outcomes"].get(0) {
-                    assert_eq!(receipt["substitutions"]["state"], "available");
-                }
                 let live: serde_json::Value = serde_json::from_str(&report).expect("JSON live run");
+                assert_eq!(
+                    history["local_publication"],
+                    record["historical_send"]["local_publication"]
+                );
+                assert_eq!(
+                    history.get("gate_closure"),
+                    record["historical_send"].get("gate_closure")
+                );
+                let requests: Vec<_> = live["results"][0]["outbound"]["requests"]
+                    .as_array()
+                    .expect("live requests")
+                    .iter()
+                    .map(|request| {
+                        let mut summary = json!({
+                            "encounter_index": request["encounter_index"],
+                            "state": request["state"],
+                            "authority": request["authority"],
+                        });
+                        if let Some(index) = request.get("attempt_index") {
+                            summary["attempt_index"] = index.clone();
+                        }
+                        summary
+                    })
+                    .collect();
+                assert_eq!(history["requests"], json!(requests));
+                assert!(history.get("send_outcomes").is_none());
                 assert_eq!(replay["results"][0]["result"], live["results"][0]["result"]);
                 if record["outcome"]["code"] == "VL0805" && goal == "Erase" {
                     assert_eq!(
@@ -1941,6 +2199,27 @@ send_max_wait = "{wait}ms""#
             reject_record(record, path, value.clone(), reason);
         }
         if name == "erase.json" {
+            // A5: a matching digest and checked status cannot certify a non-normalized response.
+            for (status, state, body, header) in [
+                (204, "acknowledged", "body", "ok"),
+                (304, "rejected", "body", "ok"),
+                (200, "acknowledged", "body", "bad\x01value"),
+                (200, "acknowledged", "body", "bad\x7fvalue"),
+            ] {
+                let mut edited = record.clone();
+                let response =
+                    json!({"status": status, "body": body, "headers":[{"name":"content-type","value":header}]});
+                let canonical = velme_ir::to_canonical_string(&response).expect("canonical response");
+                edited["events"][0]["result"] = response;
+                edited["events"][0]["result_digest"] = json!({
+                    "digest": velme_ir::Fingerprint::of_bytes(canonical.as_bytes()).to_string(), "bytes": canonical.len(),
+                });
+                edited["send_outcomes"][0]["historical_delivery"]["status"] = json!(status);
+                edited["send_outcomes"][0]["historical_delivery"]["state"] = json!(state);
+                let error = run_record(&edited).expect_err("invalid normalized immediate response");
+                assert_eq!(error.code.as_str(), "VL0904");
+                assert!(error.message.contains("response bounds"), "{error:?}");
+            }
             // Round 2: neither a Boolean with a valid digest nor an unchecked response can stand in for HttpResponse.
             let mut missing_status = record.clone();
             missing_status["send_outcomes"][0]["historical_delivery"]
@@ -2228,6 +2507,147 @@ send_max_wait = "{wait}ms""#
                 "previous record"
             );
         }
+    }
+
+    #[test]
+    fn ac_run_41_trace_only_screens_read_and_fetch_before_hashing() {
+        use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
+
+        #[derive(Debug)]
+        struct WithFetch(Arc<dyn EffectHandler>, &'static str);
+        impl EffectHandler for WithFetch {
+            fn perform_with_stop(
+                &self,
+                path: &[InvocationStep],
+                ordinal: u64,
+                op: &str,
+                args: &[Value],
+                stop: &StopCheck<'_>,
+            ) -> EffectOutcome {
+                if op == "fetch_text" {
+                    assert_eq!(args, [Value::text("https://fetch.example/data")]);
+                    return EffectOutcome {
+                        result: Ok(Value::text(self.1)),
+                        retries: 0,
+                        proxied: false,
+                    };
+                }
+                self.0.perform_with_stop(path, ordinal, op, args, stop)
+            }
+        }
+
+        let scratch = scratch("send-trace-prehash");
+        let root = &scratch.0.join("project");
+        let (source, program) = install_batch(root, false);
+        let lock = Lock::read(root).expect("read lock").expect("project lock");
+        let config = config_text(4, 2, "", "").replace("write =", "read = [\"out\"]\nwrite =")
+            + "\n[effects.record]\nread = \"digest\"\nfetch = \"digest\"\n";
+        let config = ProjectConfig::parse(&config, "velme.toml").expect("config");
+        save_approval(root, &config, &["events:POST"]);
+        let sentinel = "trace-only-credential";
+        for (goal_name, op, operand) in [
+            ("Mixed", "read_text", "out/data"),
+            ("FetchMixed", "fetch_text", "https://fetch.example/data"),
+        ] {
+            let goal = goal_id(&program, goal_name);
+            let registry = Registry::load(&program, goal, FILE, &lock, &Store::new(root)).expect("registry");
+            for credential in [None, Some(sentinel), Some(operand)] {
+                let mut handler = Outbound::new(preflight(root, &config, |_| None), Ok(None), goal_name.into());
+                handler.connector = Box::new(FixedResponse {
+                    response: b"HTTP/1.1 204\r\n\r\n".to_vec(),
+                    writes: Arc::default(),
+                });
+                std::fs::write(root.join("out/data"), sentinel).expect("read fixture");
+                let mut options = with_live(Options::default(), root, &config, Arc::new(handler));
+                options.effects = Arc::new(WithFetch(options.effects, sentinel));
+                options.keep_events = true;
+                options.record_policy = velme_runtime::RecordPolicy::of(&config.effects);
+                if let Some(credential) = credential {
+                    options.fetch_credentials =
+                        velme_runtime::FetchCredentials::new(Default::default(), Default::default())
+                            .with_mixed_screening([("bound".into(), credential.into())]);
+                }
+                let run = run_goal(&program, goal, source, &registry, Vec::new(), options);
+                assert!(matches!(run.outcome, Ok(Value::Boolean(true))), "{:?}", run.outcome);
+                let trace = serde_json::to_value(run.trace(FILE)).expect("trace JSON");
+                let shown = trace.to_string();
+                let canonical = serde_json::to_string(sentinel).expect("canonical text");
+                let digest = velme_ir::Fingerprint::of_bytes(canonical.as_bytes()).to_string();
+                let events = &trace["goal"]["effects"];
+                let event = events.as_array().into_iter().flatten().find(|event| event["op"] == op);
+                if credential.is_some() {
+                    assert!(event.is_none() && !shown.contains(&digest), "{op}: {shown}");
+                } else {
+                    let event = event.expect("unscreened event");
+                    assert!(event.to_string().contains(&digest), "{op}: {event}");
+                    assert!(
+                        event.to_string().contains(&format!("\"bytes\":{}", canonical.len())),
+                        "{event}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ac_cli_38_record_overflow_keeps_the_previous_record_and_committed_output() {
+        let scratch = scratch("record-overflow");
+        let root = &scratch.0.join("project");
+        let (source, program) = install_batch(root, false);
+        let lock = Lock::read(root).expect("read lock").expect("project lock");
+        let config = ProjectConfig::parse(&config_text(4, 2, "", ""), "velme.toml").expect("config");
+        let goal = goal_id(&program, "File");
+        let registry = Registry::load(&program, goal, FILE, &lock, &Store::new(root)).expect("registry");
+        let grants = Arc::new(Grants::new(config.effects.clone(), root.to_path_buf()));
+        let run = run_goal(
+            &program,
+            goal,
+            source,
+            &registry,
+            Vec::new(),
+            Options::default().with_effects(grants, 0, 0),
+        );
+        assert!(run.outcome.is_ok());
+        let meta = velme_runtime::RecordMeta {
+            goal: "File",
+            execution_id: velme_runtime::execution_id_of(&program, &registry, goal).expect("execution ID"),
+            config: &config.effects,
+            fetch_auth: &config.fetch_auth,
+            send: &config.send,
+            policy: velme_runtime::RecordPolicy::of(&config.effects),
+        };
+        let record = || velme_runtime::prepare_record(&run, &meta).expect("checked record");
+        let mut expected = Vec::new();
+        record().write(&mut expected).expect("serialize");
+        assert_eq!(expected.last(), Some(&b'\n'));
+        let path = root.join("previous.json");
+        std::fs::write(&path, "previous record").expect("existing record");
+        let error = crate::record::write(&path, &velme_runtime::HostFiles::default(), |out| {
+            record().write_with_limit(out, expected.len() - 1)
+        })
+        .expect_err("the trailing newline counts");
+        let diagnostic = crate::record::write_diagnostic("previous.json".into(), &error);
+        assert_eq!(diagnostic.code.as_str(), "VL0901");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("previous record"),
+            "previous record"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("out/report")).expect("committed output"),
+            "published"
+        );
+        assert!(std::fs::read_dir(root).expect("project").all(|entry| {
+            !entry
+                .expect("project entry")
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        }));
+        crate::record::write(&path, &velme_runtime::HostFiles::default(), |out| {
+            record().write_with_limit(out, expected.len())
+        })
+        .expect("record at the exact limit");
+        assert_eq!(std::fs::read(&path).expect("record"), expected);
     }
 
     #[test]
@@ -2529,7 +2949,7 @@ alerts = { origin = "https://hooks.example.net", path = "/hooks/{secret_path}", 
             handler.finish(&mut replayed).expect("matching replay");
             if expected_stop {
                 assert_eq!(run_code(&replayed), run_code(&run));
-                let history = handler.historical_send().expect("replay history");
+                let history = handler.historical_send_details().expect("human replay history");
                 assert_eq!(history["send_outcomes"][0]["substitutions"]["state"], "available");
                 assert_eq!(
                     history["send_outcomes"][1]["substitutions"],

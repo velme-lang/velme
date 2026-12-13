@@ -1,6 +1,7 @@
 use std::io::Read;
 
 use velme_builtins::Value;
+use velme_builtins::send;
 use velme_runtime::FetchCredentials;
 
 const HEADER_BYTES: usize = 16 * 1024;
@@ -84,22 +85,23 @@ pub(super) fn read(
         if interim {
             continue;
         }
-        if immediate
-            && !velme_builtins::send::response_headers_fit(
-                0,
-                block
-                    .selected
-                    .iter()
-                    .map(|(name, value)| (name.as_str(), value.as_str())),
-            )
-        {
-            return Err("the normalized response headers exceed their bound");
+        let status_number = i64::from(status);
+        let headers = block
+            .selected
+            .iter()
+            .map(|(name, value)| Some((name.as_str(), value.as_str())));
+        if immediate {
+            send::validate_response(status_number, "", headers.clone())
+                .map_err(|_| "the normalized response headers exceed their bound")?;
         }
-        let body = if immediate && !matches!(status, 204 | 304) {
+        let body = if immediate && send::response_has_body(status_number) {
             reader.body(&mut line, &block, body_limit)?
         } else {
             String::new()
         };
+        if immediate {
+            send::validate_response(status_number, &body, headers)?;
+        }
         return Ok(Response {
             status,
             headers: block.selected,
@@ -150,13 +152,11 @@ impl Block {
             }
             self.chunked = true;
         }
-        if capture
-            && ["content-type", "location", "retry-after"]
-                .iter()
-                .any(|item| name.eq_ignore_ascii_case(item))
-        {
-            self.selected
-                .push((name.to_ascii_lowercase(), header_text(value).into_owned()));
+        if capture {
+            let name = name.to_ascii_lowercase();
+            if send::response_header_allowed(&name) {
+                self.selected.push((name, header_text(value).into_owned()));
+            }
         }
         Ok(())
     }
@@ -300,7 +300,7 @@ impl<R: Read> Reader<'_, R> {
             .filter(|name| !name.is_empty() && name.iter().all(token_byte))
             .ok_or("invalid response header name")?;
         let value = line.get(colon + 1..).ok_or("invalid response header field")?;
-        if value.iter().any(|byte| *byte < 0x20 && *byte != b'\t' || *byte == 0x7f) {
+        if !send::response_header_value_valid(value) {
             return Err("invalid response header value");
         }
         let name = std::str::from_utf8(name).map_err(|_| "invalid response header name")?;
