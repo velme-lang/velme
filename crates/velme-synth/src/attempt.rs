@@ -8,11 +8,103 @@ use velme_ir::{BinaryOperator, Invalid, ParseError, Subject};
 
 use crate::options::ReplyFormat;
 use crate::prompt::type_name;
-use crate::provider::MalformedReason;
+use crate::provider::{MalformedReason, RetryCause};
 use crate::request::{AttemptDiagnostic, AttemptFeedback, AttemptPlace, SynthRequest};
 
 /// The most Unicode scalar values of a question or pending text (R-SYNTH-33).
 pub(crate) const MAX_TEXT_CHARS: usize = 280;
+
+impl From<&Rejection> for RetryCause {
+    fn from(r: &Rejection) -> Self {
+        let code = r.cause.code;
+        Self::named(code, r.log_cause.token(), &r.cause.name)
+    }
+}
+
+impl RetryCause {
+    fn named(code: Code, label: String, name: &str) -> Self {
+        let identity = format!("{}:{name}", code.as_str());
+        Self {
+            key: velme_ir::Fingerprint::of_bytes(identity.as_bytes()),
+            code,
+            label,
+        }
+    }
+}
+
+impl RetryCause {
+    /// Reconstruct a paste cause from its closed log vocabulary and the current goal.
+    /// Only a missing effect's dynamic call cannot be recovered from source.
+    pub fn decode_paste(
+        program: &velme_sema::hir::Program,
+        goal: velme_sema::hir::GoalId,
+        source: &str,
+        entry: &str,
+    ) -> Option<Self> {
+        let (code, rest) = entry.split_once('~')?;
+        let code = Code::ALL.iter().copied().find(|c| c.as_str() == code)?;
+        let (label, digest) = rest.split_once('~')?;
+        let ordinal = |prefix| {
+            let n = label.strip_prefix(prefix)?.parse::<u32>().ok()?;
+            (label == format!("{prefix}{n}")).then_some(n.checked_sub(1)? as usize)
+        };
+        let name = match code {
+            Code::ExampleFailed => {
+                let checks = velme_check::GoalChecks::new(program, goal, source).ok()?;
+                checks.examples().get(ordinal("example-")?)?.given.clone()
+            }
+            Code::CheckFailed => {
+                let span = program.goals.get(goal.0)?.checks.get(ordinal("check-")?)?.span;
+                source.get(span.start..span.end)?.to_owned()
+            }
+            Code::IRSchemaInvalid if label == "malformed" => label.to_owned(),
+            Code::IRSchemaInvalid if super::paste::notation_rule(label) => format!("notation/{label}"),
+            Code::IRSchemaInvalid if label == "schema-1" => "schema/schema-1".into(),
+            Code::CapabilityDenied if label == "capabilities-1" => "capabilities/capabilities-1".into(),
+            Code::IRInvalid if rule_words(label) != rule_words("") => {
+                let (stage, _) = label.split_once('-')?;
+                if matches!(stage, "schema" | "capabilities") {
+                    return None;
+                }
+                format!("{stage}/{label}")
+            }
+            _ if label != LogCause::Runtime(code).token() => return None,
+            Code::EffectNotGiven if !program.goals.get(goal.0)?.effects.is_empty() => {
+                // The missing call is private. Its digest can only be checked for canonical form.
+                let key: velme_ir::Fingerprint = digest.parse().ok()?;
+                return (key.to_string() == digest).then(|| Self {
+                    code,
+                    label: label.into(),
+                    key,
+                });
+            }
+            Code::OutputOutsideDomain
+            | Code::BudgetExceeded
+            | Code::ArithmeticError
+            | Code::MemoryLimitExceeded
+            | Code::CallLimitExceeded
+            | Code::SizeLimitExceeded
+            | Code::EffectFailed
+            | Code::EffectLimitExceeded
+            | Code::NestingTooDeep
+            | Code::RunLimitExceeded
+            | Code::WriteConflict => String::new(),
+            _ => return None,
+        };
+        let cause = Self::named(code, label.to_owned(), &name);
+        (cause.key.to_string() == digest).then_some(cause)
+    }
+
+    fn line(&self) -> String {
+        match self.label.split_once('-') {
+            Some(("example" | "check", _)) => {
+                format!("{} failed ({})", self.label.replace('-', " "), self.code.as_str())
+            }
+            _ if self.label == "malformed" => NOT_USABLE.to_owned(),
+            _ => format!("{} ({})", self.label, self.code.as_str()),
+        }
+    }
+}
 
 /// What two attempts must share to have the same cause: the diagnostic's code and the check, example or validator rule
 /// it names, whatever the JSON path or input (R-SYNTH-31, D-95).
@@ -491,35 +583,35 @@ impl Rejection {
         {
             return format!("add `{effect}` to the goal's `effects` line, or take the need out of the plan");
         }
-        match self.cause.code {
-            Code::ExampleFailed => "check the example, or say in the plan how that case is handled",
-            Code::CheckFailed | Code::VerificationFailed => {
-                "say in the plan what happens for that input, or narrow the check with `if … then …`"
-            }
-            Code::IRSchemaInvalid | Code::IRInvalid => match self.cause.name.split_once('/') {
-                // A rule of the body's own content (`compiler/21` §6); a reply that wasn't a body at all has no rule.
-                Some((_, "names-11" | "types-6" | "types-7" | "types-25" | "types-26")) => {
-                    "the plan may need more than the listed builtins can do: simplify it or split the goal"
-                }
-                Some(("resources", _) | ("structure", "structure-1" | "structure-3")) => {
-                    "the plan may be too big for one goal: simplify it or split the goal"
-                }
-                Some(("schema" | "notation", _)) | None => {
-                    "the AI helper's reply wasn't in a form Velme can use: build again, or try another model"
-                }
-                Some(_) => {
-                    "the AI helper's code didn't fit the goal: build again, or add an example that shows the result"
-                }
-            },
-            Code::CapabilityDenied => {
-                "add the capability to the goal's `effects` line, or take the need out of the plan"
-            }
-            Code::EffectNotGiven => "add the missing operation and its answer in the example’s `given:` block",
-            Code::ArithmeticError => "say in the plan what should happen in that case",
-            _ => "make the plan do less work per input, or split the goal",
-        }
-        .to_owned()
+        cause_help(self.cause.code, &self.cause.name)
     }
+}
+
+fn cause_help(code: Code, name: &str) -> String {
+    match code {
+        Code::ExampleFailed => "check the example, or say in the plan how that case is handled",
+        Code::CheckFailed | Code::VerificationFailed => {
+            "say in the plan what happens for that input, or narrow the check with `if … then …`"
+        }
+        Code::IRSchemaInvalid | Code::IRInvalid => match name.split_once('/') {
+            // A rule of the body's own content (`compiler/21` §6); a reply that wasn't a body at all has no rule.
+            Some((_, "names-11" | "types-6" | "types-7" | "types-25" | "types-26")) => {
+                "the plan may need more than the listed builtins can do: simplify it or split the goal"
+            }
+            Some(("resources", _) | ("structure", "structure-1" | "structure-3")) => {
+                "the plan may be too big for one goal: simplify it or split the goal"
+            }
+            Some(("schema" | "notation", _)) | None => {
+                "the AI helper's reply wasn't in a form Velme can use: build again, or try another model"
+            }
+            Some(_) => "the AI helper's code didn't fit the goal: build again, or add an example that shows the result",
+        },
+        Code::CapabilityDenied => "add the capability to the goal's `effects` line, or take the need out of the plan",
+        Code::EffectNotGiven => "add the missing operation and its answer in the example’s `given:` block",
+        Code::ArithmeticError => "say in the plan what should happen in that case",
+        _ => "make the plan do less work per input, or split the goal",
+    }
+    .to_owned()
 }
 
 /// The validator rule `rule` (`compiler/21` §6) in a learner's words, completing "the reply …". Only what the rule means:
@@ -894,43 +986,69 @@ pub(crate) fn attempts(n: usize) -> String {
 /// The `VL0403` for a goal whose attempts `history` all failed (R-SYNTH-13, R-SYNTH-31): the cause shared by the most
 /// attempts, ties going to the later one, with its details from the latest attempt with that cause; each other cause is
 /// one note, in first-seen order. `stopped` is set when the loop ended early on a repeat (R-SYNTH-37).
-pub(crate) fn summary(goal: &str, history: &[Rejection], stopped: bool, span: velme_diagnostics::Span) -> Diagnostic {
-    let mut causes: Vec<(&Cause, usize, usize)> = Vec::new();
-    for (i, attempt) in history.iter().enumerate() {
-        match causes.iter_mut().find(|(cause, _, _)| **cause == attempt.cause) {
+pub(crate) fn summary(
+    goal: &str,
+    history: &[Rejection],
+    prior: &[RetryCause],
+    stopped: bool,
+    span: velme_diagnostics::Span,
+) -> Diagnostic {
+    let attempts_seen: Vec<_> = prior
+        .iter()
+        .cloned()
+        .chain(history.iter().map(RetryCause::from))
+        .collect();
+    let mut causes = Vec::new();
+    for (i, attempt) in attempts_seen.iter().enumerate() {
+        let identity = (attempt.code, attempt.key);
+        match causes.iter_mut().find(|(key, _, _)| *key == identity) {
             Some(entry) => {
                 entry.1 += 1;
                 entry.2 = i;
             }
-            None => causes.push((&attempt.cause, 1, i)),
+            None => causes.push((identity, 1, i)),
         }
     }
-    let n = history.len();
-    let Some(&(_, shared, latest)) = causes.iter().max_by_key(|(_, count, last)| (*count, *last)) else {
+    let n = attempts_seen.len();
+    let Some(&(key, shared, latest)) = causes.iter().max_by_key(|(_, count, last)| (*count, *last)) else {
         return Diagnostic::internal_error();
     };
-    let Some(main) = history.get(latest) else {
+    // Earlier invocations keep identities only. Prefer the latest local details whenever available.
+    let current = |i: usize| i.checked_sub(prior.len()).and_then(|n| history.get(n));
+    let line = |i| {
+        current(i)
+            .map(|r| r.line.clone())
+            .or_else(|| prior.get(i).map(RetryCause::line))
+    };
+    let Some(main) = line(latest) else {
         return Diagnostic::internal_error();
     };
-    // `reference/90`'s VL0403 wording; a loop that stopped early on a repeat says so after the count.
     let tries = if stopped {
         format!("{shared} of {n} tries, stopped after {}", attempts(n))
     } else {
         format!("{shared} of {n} tries")
     };
-    let message = format!("Velme couldn't build `{goal}`: {} ({tries}).", main.line);
+    let message = format!("Velme couldn't build `{goal}`: {main} ({tries}).");
     let mut diagnostic = Diagnostic::new(Code::SynthesisFailed, span, message);
     for (cause, _, last) in &causes {
-        if **cause != main.cause
-            && let Some(other) = history.get(*last)
+        if *cause != key
+            && let Some(other) = line(*last)
         {
-            diagnostic = diagnostic.with_note(format!("Another attempt failed differently: {}", other.line));
+            diagnostic = diagnostic.with_note(format!("Another attempt failed differently: {other}"));
         }
     }
-    let help = if stopped {
-        format!("{}; `stop_on_repeat = false` retries anyway", main.help())
+    let help = if let Some(r) = current(latest) {
+        r.help()
+    } else if let Some(r) = prior.get(latest) {
+        let stage = r.label.split_once('-').map_or("", |p| p.0);
+        cause_help(r.code, &format!("{stage}/{}", r.label))
     } else {
-        main.help()
+        return Diagnostic::internal_error();
+    };
+    let help = if stopped {
+        format!("{help}; `stop_on_repeat = false` retries anyway")
+    } else {
+        help
     };
     diagnostic.with_help(help)
 }

@@ -354,6 +354,7 @@ impl ProjectConfig {
                     ("anthropic", "anthropic"),
                     ("ollama", "ollama"),
                     ("external", "external"),
+                    ("paste", "paste"),
                     ("replay", "replay"),
                 ],
             )?
@@ -1487,7 +1488,7 @@ mod tests {
         );
         assert_eq!(
             wrong("[synthesis]\nprovider = \"scripted\"\n"),
-            "`synthesis.provider` in `velme.toml` should be one of anthropic, ollama, external or replay, but got \"scripted\"."
+            "`synthesis.provider` in `velme.toml` should be one of anthropic, ollama, external, paste or replay, but got \"scripted\"."
         );
         assert_eq!(
             wrong("[synthesis]\nreply_format = \"xml\"\n"),

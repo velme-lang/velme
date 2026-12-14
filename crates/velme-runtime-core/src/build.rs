@@ -974,7 +974,8 @@ fn previous(program: &Program, id: GoalId, ir: &ValidIr, rejection: &Rejection) 
 
 /// The goals in a topological order: each after every goal it calls, always the ready goal with the lowest source index
 /// next (`compiler/22` R-SYNTH-01, D-93).
-fn post_order(program: &Program) -> Vec<GoalId> {
+/// Stable dependency order used by builds and manual continuations.
+pub fn post_order(program: &Program) -> Vec<GoalId> {
     let mut order: Vec<GoalId> = Vec::new();
     let mut done = vec![false; program.goals.len()];
     while order.len() < program.goals.len() {

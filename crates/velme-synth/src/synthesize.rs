@@ -387,7 +387,12 @@ async fn run(
     let mut all_candidates_capped = earlier.is_empty() || run_limit.is_some();
     // An external backend (or a replay of one) is told the format when it is not `ir-json` (R-SYNTH-36, D-156).
     let external = provider.id() == "external";
-    let format = options.reply_format;
+    let manual = provider.id() == "paste";
+    let format = if manual {
+        ReplyFormat::Notation
+    } else {
+        options.reply_format
+    };
     // The identity and the setting are one source of the format: a provider keyed for another would be read wrongly.
     if external && provider.input_version() != crate::request::external_input_version(format) {
         return Err(internal());
@@ -419,7 +424,43 @@ async fn run(
             "effects",
         )));
     }
-    for attempt in 0..=options.max_retries {
+    // A retained failure applies only where a call is actually eligible, after
+    // dependency, lock, store, and admission checks.
+    if let Some(code) = provider.prior_failure(name) {
+        return Err(Failure::of(Diagnostic::new(
+            code,
+            span,
+            format!("Velme couldn't build `{name}` before this build was paused."),
+        )));
+    }
+    let (first, previous) = provider.resume_at(name);
+    if let Some(prior) = &previous {
+        // Recompute from this build's rejected cache entries and completed submissions.
+        for cause in &prior.causes {
+            match cause.code {
+                Code::IRSchemaInvalid => {}
+                Code::RunLimitExceeded if all_candidates_capped => {
+                    run_limit = Some(Diagnostic::new(
+                        Code::RunLimitExceeded,
+                        span,
+                        format!("An earlier candidate for `{name}` exceeded the whole-run limit."),
+                    ));
+                }
+                _ => {
+                    all_candidates_capped = false;
+                    run_limit = None;
+                }
+            }
+        }
+        if prior.all_capped != all_candidates_capped || prior.run_limit != run_limit.is_some() {
+            return Err(Failure::of(Diagnostic::new(
+                Code::InvalidInput,
+                span,
+                "The paste retry history no longer matches the build.",
+            )));
+        }
+    }
+    for attempt in first..=options.max_retries {
         if let Some(error) = &session.stopped {
             return Err(Failure::of(stopped_diagnostic(error, name, span)));
         }
@@ -443,6 +484,15 @@ async fn run(
         request.attempts = carried(&earlier, external, options.retry_history, format);
         let mut limits = SynthLimits::new(task.synthesis_key);
         limits.attempt = attempt;
+        if manual && attempt > 0 {
+            let mut causes = previous.as_ref().map(|p| p.causes.clone()).unwrap_or_default();
+            causes.extend(history.iter().map(crate::RetryCause::from));
+            limits.previous = Some(crate::RetryState {
+                causes,
+                all_capped: all_candidates_capped,
+                run_limit: run_limit.is_some(),
+            });
+        }
         limits.timeout =
             std::time::Duration::from_secs(options.timeout_secs.unwrap_or_else(|| provider.default_timeout_secs()));
         limits.max_output_tokens = options
@@ -451,7 +501,18 @@ async fn run(
         let monotonic = Arc::clone(&session.monotonic);
         let (time_millis, started) = (session.clock.unix_millis(), monotonic.monotonic());
         let elapsed = || monotonic.monotonic().saturating_sub(started);
-        let called = provider.call(&request, &limits).await;
+        let (called, received) = provider.call_with_size(&request, &limits).await;
+        // Showing a manual prompt is not a submitted reply (R-SYNTH-23).
+        if manual && matches!(called.result, Err(ProviderError::Pending(_))) {
+            session.calls -= 1;
+            return Err(Failure::of(pending(
+                name,
+                span,
+                "paste",
+                "Paste the answer to continue.",
+                &[],
+            )));
+        }
         let record = |session: &mut Session, outcome: &str, cause: Option<LogCause>, response: Option<Response<'_>>| {
             let count = |n: fn(&Usage) -> u64| response.as_ref().map(|r| n(&r.usage)).filter(|&n| n > 0);
             let usage = response.as_ref().map(|r| r.usage);
@@ -468,7 +529,7 @@ async fn run(
                 cache: usage.map_or((None, None), |u| (u.cache_read_tokens, u.cache_write_tokens)),
                 tokens: (count(|u| u.input_tokens), count(|u| u.output_tokens)),
                 latency: response.as_ref().map_or_else(elapsed, |r| r.latency),
-                reply_bytes: response.as_ref().and_then(|r| r.reply).map(str::len),
+                reply_bytes: received.or_else(|| response.as_ref().and_then(|r| r.reply).map(str::len)),
                 reply_format: format.name(),
             });
         };
@@ -495,7 +556,7 @@ async fn run(
                             &mut earlier,
                             &history,
                             &options,
-                            attempt,
+                            &limits,
                             name,
                             span,
                             run_limit.as_ref(),
@@ -627,7 +688,7 @@ async fn run(
             &mut earlier,
             &history,
             &options,
-            attempt,
+            &limits,
             name,
             span,
             run_limit.as_ref(),
@@ -644,27 +705,46 @@ fn next(
     earlier: &mut Vec<AttemptFeedback>,
     history: &[Rejection],
     options: &SynthOptions,
-    attempt: u32,
+    limits: &SynthLimits,
     name: &str,
     span: Span,
     run_limit: Option<&Diagnostic>,
 ) -> Option<Failure> {
+    let attempt = limits.attempt;
+    let prior = attempt as usize + 1 - history.len();
+    let resumed = limits
+        .previous
+        .as_ref()
+        .and_then(|p| p.causes.get(..prior))
+        .unwrap_or_default();
     let verbose = || {
-        history
+        let previous = resumed
             .iter()
             .enumerate()
-            .map(|(i, r)| format!("attempt {}: {}", i + 1, r.verbose()))
+            .map(|(i, cause)| format!("attempt {}: {} ({})", i + 1, cause.code.as_str(), cause.label));
+        previous
+            .chain(
+                history
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| format!("attempt {}: {}", prior + i + 1, r.verbose())),
+            )
             .collect()
     };
     let last = attempt >= options.max_retries;
     let repeat = options.stop_on_repeat
-        && history.len() >= 2
-        && matches!(history.iter().rev().map(|r| &r.cause).collect::<Vec<_>>().as_slice(), [a, b, ..] if a == b);
+        && match history {
+            [.., a, b] => a.cause == b.cause,
+            [only] => resumed
+                .last()
+                .is_some_and(|p| p.code == only.cause.code && p.key == crate::RetryCause::from(only).key),
+            [] => false,
+        };
     if last || repeat {
         return Some(Failure {
             diagnostic: run_limit
                 .cloned()
-                .unwrap_or_else(|| summary(name, history, repeat && !last, span)),
+                .unwrap_or_else(|| summary(name, history, resumed, repeat && !last, span)),
             attempts: verbose(),
         });
     }

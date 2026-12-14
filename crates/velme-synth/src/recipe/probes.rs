@@ -636,3 +636,164 @@ fn finding_4_date_reply_schema_is_in_the_provider_envelope_hash() {
         options.input_version_with_recipe(&crate::ollama::envelope(&options, LanguageVersion::V03))
     );
 }
+
+#[test]
+fn p7b3b_arch_6_each_paste_constant_rekeys_only_paste() {
+    use crate::{SynthProvider, paste::Paste};
+    // P7b3b arch #6. Every fixed part rekeys paste independently of either direct codec.
+    let envelope = crate::paste::envelope();
+    let options = SynthOptions {
+        reply_format: ReplyFormat::Notation,
+        ..Default::default()
+    };
+    let program = velme_test_support::program(SOURCE);
+    let id = velme_test_support::goal_id(&program, "Score");
+    let unaffected = || {
+        (
+            crate::anthropic_codec::input_version(&options, program.version()),
+            crate::openai_codec::input_version(&options),
+            velme_ir::contract_key(&program, id).expect("contract"),
+        )
+    };
+    let baseline = unaffected();
+    let version = Paste::new(options.clone(), |_| None).input_version().to_owned();
+    assert_eq!(version, options.input_version_with_recipe(&envelope));
+    assert_ne!(version, baseline.0);
+    assert_ne!(version, baseline.1);
+    super::assert_construction_rekeys(&options, &envelope);
+    for (field, edit) in [
+        ("instruction", json!("Return one body.")),
+        ("retry", json!("Again: ")),
+        ("diagnostics", json!(crate::paste::MAX_DIAGNOSTICS + 1)),
+        ("format", json!("code@line/column,...")),
+        ("schema", json!({"type":"object"})),
+    ] {
+        let mut changed = envelope.clone();
+        changed["paste"][field] = edit;
+        super::assert_rekeys(&options, &envelope, [changed]);
+        assert_eq!(unaffected(), baseline);
+    }
+}
+
+#[test]
+fn paste_request_and_retry_goldens() {
+    use crate::{
+        SynthProvider,
+        paste::{Paste, extract},
+    };
+    let body = r#"{"body":"return player.score"}"#;
+    assert_eq!(extract(body).as_deref(), Some(body));
+    let program = velme_test_support::program(SOURCE);
+    // P7b3b review #9: backticks inside a body are literal data.
+    let literal = r#"{"body":"return \"```\""}"#;
+    assert_eq!(extract(literal).as_deref(), Some(literal));
+    let fence = format!("```json\n{body}\n```");
+    assert_eq!(extract(&format!("Here\n{fence}\nDone")).as_deref(), Some(body));
+    for label in ["", "notation", "velme", "json"] {
+        let fenced = format!("```{label}\r\n{literal}\r\n```");
+        assert_eq!(extract(&fenced).as_deref(), Some(literal));
+    }
+    for bad in [
+        format!("```python\n{body}\n```"),
+        format!("```\n{body}"),
+        format!("```\n{body}\n{body}\n```"),
+        format!("{fence}\n{body}"),
+        format!("inline{fence}"),
+        format!("{fence}trailing"),
+        // P7b3b review #5: batch framing without a colon.
+        format!("BATCH 1 OF 2\n{fence}"),
+        format!("{fence}\n{fence}"),
+        format!("{body}{body}"),
+        format!("{body}\n{fence}"),
+        format!("[{body}]"),
+        format!("```json\n{body}"),
+        format!("Question: why?\n{fence}"),
+        r#"{"question":"why?"}"#.into(),
+        r#"{"body":"return 1","question":"why?"}"#.into(),
+        r#"{"batch":[{"body":"return 1"}]}"#.into(),
+        r#"{"body":{}}"#.into(),
+        r#"{"body":"return 1","body":"return 2"}"#.into(),
+    ] {
+        assert!(extract(&bad).is_none(), "{bad}");
+    }
+    let mut versions = BTreeMap::new();
+    let limits = SynthLimits::new(Fingerprint::of(&json!("paste")).expect("key"));
+    for goal in ["Score", "Summary"] {
+        for history in [RetryHistory::Latest, RetryHistory::All] {
+            let paste = Paste::new(
+                SynthOptions {
+                    retry_history: history,
+                    ..Default::default()
+                },
+                |_| None,
+            );
+            let mut request =
+                build_request(&program, velme_test_support::goal_id(&program, goal), SOURCE).expect("request");
+            let mut bodies = Vec::new();
+            let initial = paste.render(&request, &limits).expect("initial").copy_text();
+            // P7b3b review #8: neither the shared template nor full schema can offer questions.
+            let shared = crate::prompt::render_with(&request, &SynthOptions::default().prompt())
+                .expect("shared bytes")
+                .first_turn();
+            assert!(shared.contains("question"));
+            assert!(!initial.contains("question"));
+            assert!(
+                initial.contains(
+                    shared
+                        .split_once("Notation:")
+                        .expect("shared grammar and task")
+                        .1
+                        .trim_end()
+                )
+            );
+            let full = Paste::new(
+                SynthOptions {
+                    schema_in_prompt: crate::options::SchemaInPrompt::Full,
+                    ..Default::default()
+                },
+                |_| None,
+            );
+            let full = full.render(&request, &limits).expect("full").copy_text();
+            assert!(!full.contains("question"));
+            assert!(full.contains(r#""required":["body"]"#));
+            bodies.push(initial);
+            bodies.push(full);
+            for mut feedback in attempts(ReplyFormat::Notation) {
+                feedback.reply = "PROTECTED_SENTINEL".into();
+                feedback.diagnostics[0].quote = vec!["PROTECTED_SENTINEL".into()];
+                request.attempts.push(feedback);
+                let rendered = paste.render(&request, &limits).expect("render");
+                assert_eq!(rendered.feedback.to_string(), "VL0401@1:15,VL0503");
+                assert_eq!(
+                    rendered.copy_text(),
+                    format!("{}\nRetry: VL0401@1:15,VL0503", bodies[0])
+                );
+                assert!(!rendered.copy_text().contains("PROTECTED_SENTINEL"));
+                bodies.push(rendered.copy_text());
+            }
+            assert!(bodies.len() > 2 && bodies[0] != bodies[2]);
+            // Changing either the initial task or a retry must fail even while blessing.
+            let entry = |turns: &[String]| {
+                json!({"paste": {
+                    "render_digest": Fingerprint::of(&json!(turns)).expect("digest").to_string(),
+                    "input_version": paste.input_version()
+                }})
+            };
+            let original = entry(&bodies);
+            for index in [0, 2] {
+                let mut edited = bodies.clone();
+                edited[index].push('!');
+                assert_eq!(
+                    needs_bless(&original, &entry(&edited), true),
+                    Err("model-visible rendering changed: bump RECIPE_ID or prompt-N")
+                );
+            }
+            versions.insert(format!("paste/{goal}/{history:?}"), original["paste"].clone());
+        }
+    }
+    check_recipe_golden(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/paste-recipe-golden.json"),
+        &json!(versions),
+        "VELME_BLESS",
+    );
+}

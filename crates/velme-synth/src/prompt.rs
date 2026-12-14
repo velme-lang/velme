@@ -199,6 +199,15 @@ pub fn render(request: &SynthRequest) -> Result<Prompt, Diagnostic> {
 /// `request` rendered through its task kind's template, as `options` say (R-SYNTH-34..38). The header, output contract
 /// and allowed builtins stay the same for every goal rendered with the same options (R-SYNTH-34).
 pub fn render_with(request: &SynthRequest, options: &PromptOptions) -> Result<Prompt, Diagnostic> {
+    render_contract(request, options, None)
+}
+
+/// Paste accepts only bodies. Specialize the shared reference before interpolating any task text.
+pub(crate) fn render_contract(
+    request: &SynthRequest,
+    options: &PromptOptions,
+    body_schema: Option<&serde_json::Value>,
+) -> Result<Prompt, Diagnostic> {
     let template = match request.task {
         TaskKind::Leaf => LEAF,
         TaskKind::Composite => COMPOSITE,
@@ -229,7 +238,19 @@ pub fn render_with(request: &SynthRequest, options: &PromptOptions) -> Result<Pr
         let (retry_header, _) = old_retry
             .rsplit_once("Return the corrected")
             .ok_or_else(Diagnostic::internal_error)?;
-        notation_reference = Some(reference.trim_end().to_owned());
+        notation_reference = Some(if body_schema.is_some() {
+            reference
+                .trim_end()
+                .lines()
+                .filter(|line| !line.contains(r#"{"question":"#))
+                .collect::<Vec<_>>()
+                .join(
+                    "
+",
+                )
+        } else {
+            reference.trim_end().to_owned()
+        });
         notation_template = format!(
             "{header}{{{{notation_reference}}}}{{{{format_notes}}}}\n\nAllowed builtins:\n{front}{RETRY_MARK}{retry_header}{retry}"
         );
@@ -239,7 +260,7 @@ pub fn render_with(request: &SynthRequest, options: &PromptOptions) -> Result<Pr
     };
     let (front, retry) = template.split_once(RETRY_MARK).ok_or_else(Diagnostic::internal_error)?;
     let (prefix, task) = front.split_once(TASK_MARK).ok_or_else(Diagnostic::internal_error)?;
-    let mut fields = fields(request, options)?;
+    let mut fields = fields(request, options, body_schema)?;
     if let Some(reference) = notation_reference {
         fields.insert("notation_reference", reference);
     }
@@ -313,13 +334,17 @@ fn fill(template: &str, fields: &BTreeMap<&str, String>) -> Result<String, Diagn
     Ok(out)
 }
 
-fn fields(request: &SynthRequest, options: &PromptOptions) -> Result<BTreeMap<&'static str, String>, Diagnostic> {
+fn fields(
+    request: &SynthRequest,
+    options: &PromptOptions,
+    body_schema: Option<&serde_json::Value>,
+) -> Result<BTreeMap<&'static str, String>, Diagnostic> {
     let mut fields = BTreeMap::new();
     let mut notes = String::new();
     if options.schema_in_prompt == SchemaInPrompt::Full {
         let schema = match options.reply_format {
             ReplyFormat::IrJson => canonical(&request.output_schema)?,
-            ReplyFormat::Notation => canonical(&notation_reply_schema())?,
+            ReplyFormat::Notation => canonical(body_schema.unwrap_or(&notation_reply_schema()))?,
         };
         notes.push_str(&format!("\nThe reply schema, as JSON Schema:\n{schema}"));
     }

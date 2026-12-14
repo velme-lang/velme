@@ -24,6 +24,7 @@ pub mod notation;
 mod ollama;
 pub mod openai_codec;
 mod options;
+pub mod paste;
 mod probe;
 mod prompt;
 mod provider;
@@ -58,8 +59,8 @@ pub use probe::{
 };
 pub use prompt::{Prompt, Role, Turn, goal_input_version, prompt_version, render, render_with};
 pub use provider::{
-    Called, DEFAULT_MAX_OUTPUT_TOKENS, Identity, MalformedReason, ProviderError, ReplyMeta, Seen, SynthBackend,
-    SynthLimits, SynthProvider, SynthReply, Usage,
+    Called, DEFAULT_MAX_OUTPUT_TOKENS, Identity, MalformedReason, ProviderError, ReplyMeta, RetryCause, RetryState,
+    Seen, SynthBackend, SynthLimits, SynthProvider, SynthReply, Usage,
 };
 pub use record::Recorder;
 pub use replay::{Exchange, FixtureUsage, IDENTITY_FILE, Replay, ReplayIdentity, fixture_path, read_replay_identity};

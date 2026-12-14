@@ -81,6 +81,8 @@ pub struct Cli {
     pub color: Color,
     pub quiet: bool,
     pub verbose: bool,
+    pub paste_reply: Option<String>,
+    pub continuation: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub external_url: Option<String>,
@@ -208,6 +210,8 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         color: Color::Auto,
         quiet: false,
         verbose: false,
+        paste_reply: None,
+        continuation: None,
         provider: None,
         model: None,
         external_url: None,
@@ -271,9 +275,11 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
                 once(arg, cli.config.is_some(), &file)?;
                 cli.config = Some(value(arg, &file)?);
             }
-            "--provider" | "--model" | "--external-url" | "--ollama-url" => {
+            "--paste-reply" | "--continuation" | "--provider" | "--model" | "--external-url" | "--ollama-url" => {
                 only(arg, cmd.takes_file() && cmd != Cmd::Allow, &run_only, &file)?;
                 let slot = match arg {
+                    "--paste-reply" => &mut cli.paste_reply,
+                    "--continuation" => &mut cli.continuation,
                     "--provider" => &mut cli.provider,
                     "--model" => &mut cli.model,
                     "--external-url" => &mut cli.external_url,

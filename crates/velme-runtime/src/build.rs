@@ -52,6 +52,16 @@ pub struct BuildInput<'a> {
 
 /// Builds with the native scheduler and filesystem store.
 pub fn build(input: &BuildInput<'_>, first_contact: &mut dyn FnMut()) -> BuildReport {
+    build_with_lock_guard(input, first_contact, &|| true, &|_| {})
+}
+
+/// As `build`, checking that a manual exchange still owns its source and lock before publication (R-CLI-38).
+pub fn build_with_lock_guard(
+    input: &BuildInput<'_>,
+    first_contact: &mut dyn FnMut(),
+    guard: &(dyn Fn() -> bool + Sync),
+    published: &(dyn Fn(&str) + Sync),
+) -> BuildReport {
     let runtime = match Builder::new_current_thread().build() {
         Ok(runtime) => runtime,
         Err(_) => return BuildReport::failed(Diagnostic::internal_error()),
@@ -68,6 +78,9 @@ pub fn build(input: &BuildInput<'_>, first_contact: &mut dyn FnMut()) -> BuildRe
                 options: input.options.clone(),
             },
             NativeStore {
+                guard,
+                published,
+                generation: std::sync::OnceLock::new(),
                 project: input.project,
                 store: host.store.clone(),
             },
@@ -94,6 +107,9 @@ pub fn build(input: &BuildInput<'_>, first_contact: &mut dyn FnMut()) -> BuildRe
 }
 
 struct NativeStore<'a> {
+    guard: &'a (dyn Fn() -> bool + Sync),
+    published: &'a (dyn Fn(&str) + Sync),
+    generation: std::sync::OnceLock<Option<blake3::Hash>>,
     project: &'a Path,
     store: Store,
 }
@@ -110,7 +126,9 @@ impl ArtifactReader for NativeStore<'_> {
 
 impl BuildStore for NativeStore<'_> {
     fn lock(&self) -> Result<Option<CoreLock>, LockError> {
-        Lock::read(self.project).map(|lock| lock.map(Into::into))
+        let bytes = Lock::read_bytes(self.project)?;
+        self.generation.get_or_init(|| bytes.as_deref().map(blake3::hash));
+        Lock::decode(bytes).map(|lock| lock.map(Into::into))
     }
 
     fn candidates(&self, key: Fingerprint) -> Vec<Fingerprint> {
@@ -127,7 +145,13 @@ impl BuildStore for NativeStore<'_> {
 
     fn publish(&mut self, lock: &CoreLock, changed: bool, _successful: bool) -> io::Result<bool> {
         if changed {
-            crate::lock::write(self.project, &lock.to_text())?;
+            let text = lock.to_text();
+            let current = || {
+                (self.guard)()
+                    && Lock::read_bytes(self.project)
+                        .is_ok_and(|bytes| self.generation.get() == Some(&bytes.as_deref().map(blake3::hash)))
+            };
+            crate::lock::write_guarded(self.project, &text, &current, self.published)?;
         }
         Ok(changed)
     }
@@ -566,6 +590,106 @@ mod tests {
             assert_eq!(report.goals[0].diagnostics[0].code, Code::RunLimitExceeded);
             assert!(Lock::read(dir.path()).expect("read lock").is_none());
         }
+    }
+
+    // P7b3b review #1: compare only after staging, and remove the temp on veto.
+    // P7b3b arch #4. Both publishers have already loaded the absent generation.
+    #[test]
+    fn p7b3b_arch_4_only_one_writer_replaces_a_generation() {
+        use std::sync::Barrier;
+        let dir = tempfile::tempdir().expect("project");
+        let root = dir.path();
+        let start = Barrier::new(2);
+        let lock = Lock::path(root);
+        let publish = |text: &str| {
+            let expected = Lock::read_bytes(root).expect("generation");
+            start.wait();
+            crate::lock::write_guarded(
+                root,
+                text,
+                &|| {
+                    let writer = std::fs::File::open(root.join(".velme/.gitignore")).expect("writer lock");
+                    assert!(matches!(writer.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+                    Lock::read_bytes(root).expect("generation") == expected
+                },
+                &|_| {},
+            )
+        };
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| publish("first"));
+            let b = publish("second");
+            let a = a.join().expect("writer");
+            assert_ne!(a.is_ok(), b.is_ok());
+            let (winner, refused) = if a.is_ok() { ("first", b) } else { ("second", a) };
+            assert!(refused.expect_err("stale").to_string().contains("inputs changed"));
+            assert_eq!(std::fs::read_to_string(&lock).expect("winner"), winner);
+        });
+        let ignore = root.join(".velme/.gitignore");
+        assert_eq!(std::fs::read(&ignore).expect("default ignore"), b"synth-log.jsonl\n");
+        std::fs::write(&ignore, b"# local\r\ncustom\r\n").expect("custom ignore");
+        crate::lock::write_guarded(root, "next", &|| true, &|_| {}).expect("publish");
+        assert_eq!(
+            std::fs::read(ignore).expect("preserved ignore"),
+            b"# local\r\ncustom\r\n"
+        );
+        std::fs::remove_file(&lock).expect("remove test lock");
+        std::fs::create_dir(&lock).expect("make rename fail");
+        let advances = AtomicUsize::new(0);
+        let result = crate::lock::write_guarded(root, "replacement", &|| true, &|_| {
+            advances.fetch_add(1, Ordering::Relaxed);
+        });
+        assert!(result.is_err());
+        assert_eq!(advances.load(Ordering::Relaxed), 0);
+        assert_eq!(std::fs::read_dir(root.join(".velme/tmp")).expect("tmp").count(), 0);
+    }
+
+    #[test]
+    fn paste_publication_veto_leaves_the_concurrent_lock_and_no_temp() {
+        let dir = tempfile::tempdir().expect("project");
+        let lock = Lock::path(dir.path());
+        let tmp = dir.path().join(".velme/tmp");
+        let advanced = std::sync::atomic::AtomicBool::new(false);
+        let result = crate::lock::write_guarded(
+            dir.path(),
+            "replacement",
+            &|| {
+                assert_eq!(std::fs::read_dir(&tmp).expect("staged").count(), 1);
+                std::fs::write(&lock, "concurrent").expect("new generation");
+                false
+            },
+            &|_| advanced.store(true, std::sync::atomic::Ordering::Relaxed),
+        );
+        assert!(result.is_err());
+        assert!(!advanced.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(std::fs::read_to_string(lock).expect("lock"), "concurrent");
+        assert_eq!(std::fs::read_dir(tmp).expect("temp directory").count(), 0);
+    }
+
+    #[test]
+    fn paste_resume_keeps_a_prior_run_cap_across_a_malformed_reply() {
+        use std::sync::Mutex;
+        use velme_synth::paste::Paste;
+
+        let dir = tempfile::tempdir().expect("project");
+        let saved = Arc::new(Mutex::new(None));
+        let pending = saved.clone();
+        let first = Paste::new(SynthOptions::default(), move |prompt| {
+            if prompt.attempt == 0 {
+                return Some(r#"{"body":"return 2 + 0"}"#.into());
+            }
+            assert_eq!(prompt.feedback.to_string(), "VL0611");
+            *pending.lock().expect("pending") = prompt.previous;
+            None
+        });
+        let report = gate_f2_build(GATE_F2_LEAF, dir.path(), Some(&first), 1, 1);
+        assert_eq!(report.goals[0].status, Status::Pending);
+        let previous = saved.lock().expect("pending").take().expect("retry");
+        assert!(previous.run_limit && previous.all_capped);
+        let mut resumed = Paste::new(SynthOptions::default(), |_| Some("malformed".into()));
+        resumed.resume("Root".into(), 1, Some(previous));
+        let report = gate_f2_build(GATE_F2_LEAF, dir.path(), Some(&resumed), 1, 1);
+        assert_eq!(report.goals[0].diagnostics[0].code, Code::RunLimitExceeded);
+        assert!(Lock::read(dir.path()).expect("lock").is_none());
     }
 
     #[test]

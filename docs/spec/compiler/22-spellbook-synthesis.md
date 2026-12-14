@@ -87,6 +87,7 @@ signature; each provider is a module in `velme-synth` behind a Cargo feature (`p
 | `anthropic` | hosted LLM (D-14) | Messages API, no `temperature` sent (D-150); output through two tools, `write_goal` (input: `{"body": <expression>}`, D-103, or `{"body": string}` in `notation`, R-SYNTH-55) and `ask_question` (input: the question object), with `tool_choice` `auto` and a system prompt telling the model to call exactly one (R-SYNTH-44) |
 | `ollama` | local LLM (D-41) | Ollama chat API at the configured URL, `format` set to the reply JSON Schema (R-SYNTH-10; `{"body": string}` or the question object in `notation`), temperature 0, no streaming; no API key |
 | `external` | human- or tool-written goal bodies (D-42) | speaks the §3.2 protocol over HTTP and JSON to a standalone service the user starts, at the URL the user configures (D-101); Velme starts no process |
+| `paste` | manual exchange (D-256) | one notation body per submitted reply, with screened retries (R-SYNTH-87) |
 | `replay` | integration tests, golden builds, CI | reads `<replay_dir>/b3-<hex>.json`, named from the synthesis key as store files are (R-SYNTH-43); missing fixture → `VL0404` naming the key; `VELME_SYNTH_RECORD=1` with a live provider writes fixtures |
 | `scripted` | unit tests of the retry loop and pipeline | a queue of replies/errors: in memory from library tests, or from the script file in `VELME_SYNTH_SCRIPT` in a `velme-cli` built with the `test-provider` feature, never in release builds (`tooling/40` §5.2) |
 
@@ -168,11 +169,34 @@ every store lookup and request in that build (D-57). A tag that now points at di
 **R-SYNTH-25** The **identity step** is separate from constructing the provider (D-92). It yields the provider id,
 `model()` and `input_version()` that `synthesis_key` needs, and runs once, on the first lock miss in a build (R-SYNTH-02
 step 1), before the store lookup: `ollama` resolves its digest (R-SYNTH-24), `external` sends `describe`
-(R-SYNTH-26), `replay` reads `replay.json` (R-SYNTH-43), and `anthropic` and `scripted` contact nothing. The provider
+(R-SYNTH-26), `replay` reads `replay.json` (R-SYNTH-43), and `anthropic`, `paste` and `scripted` contact nothing. The provider
 that makes requests is constructed only when a goal also misses the store (step 3). An `ollama` server or an
 `external` service is therefore never contacted for a fully cached build — one where every goal is fresh in the lock
 (D-57). Under `--offline` the identity step does not run at all: no provider is asked for anything, so a goal that isn't
 fresh in the lock is `VL0404` and the store is not consulted (`tooling/40` R-CLI-05, D-106).
+
+**R-SYNTH-87** Manual paste (D-256, D-298). The shared provider identifies as `paste/manual` with its own
+recipe under R-SYNTH-25. Render one goal using the shared notation grammar and task. The output contract
+and full schema offer only a body. Paste instructions, retry text and body schema belong to the recipe
+(R-SYNTH-40). Accept one complete §4.2
+JSON object with only a string `body`, bare or in one triple-backtick fence (unlabelled, json, notation or velme)
+with optional prose. Fence delimiters occupy their own lines. Reject ambiguous framing, questions, batches
+and extra candidates as malformed replies. Outside a fence reject braces, square brackets, question marks,
+triple backticks and the words “question” and “batch” (ASCII case-insensitive).
+Run ordinary notation lowering, validation and verification before publication. In place of R-SYNTH-11's
+conversation, repeat the same task with only the latest screened diagnostic codes and optional line and column
+(up to 16). Never include previous replies, protected cache candidates, diagnostic messages or quotes.
+Under R-SYNTH-23 count and log each submitted reply once, never the prompt, reply text or a pending poll.
+Measure the received bytes before extraction, including prose and fences. Extraction failures log `malformed`.
+On resume count every earlier cause in order for R-SYNTH-31 and R-SYNTH-37. For causes seen only before
+suspension, report the screened rule, check, example or failure token in place of prior input and value details.
+Treat stateless continuation history as untrusted. Check prior terminal outcomes in dependency order after lock,
+store and eligibility checks. Accept only registered codes applicable to the rejection, canonical positive u32
+locations within the reply bound, and R-SYNTH-23 causes consistent with the goal and attempt count. Recompute
+cause identities where source permits and run-cap state from rejected cache entries and submitted attempts.
+A public checksum cannot authenticate plausible history, dynamic effect-call digests or caller-chosen numbers.
+Screening prevents automatic disclosure of earlier replies and fixtures. It gives history no verification or
+publication authority (D-298, R-CLI-38).
 
 ### 3.2 External backend protocol (D-42, D-101)
 
@@ -288,13 +312,15 @@ below is also the content of `SynthRequest`; the external protocol (§3.2) sends
 
 **R-SYNTH-08** The prompt contains nothing outside this table: no file paths, no other goals' plans, no environment,
 no user identity, and no value from a real effect (tooling/41 R-SEC-08): build and test perform none (R-SYNTH-74),
-and `given` stubs are author text; generated draws are synthetic (D-203). The one fixed text beside it is `anthropic`'s system prompt asking for one tool call
+and `given` stubs are author text; generated draws are synthetic (D-203). Paste adds only the fixed body instruction and
+screened retry suffix of R-SYNTH-87. Anthropic adds a fixed system prompt asking for one tool call
 (R-SYNTH-44), which holds nothing from the request and, like the tool descriptions, enters the provider envelope
 identity (R-SYNTH-40, D-208; revises D-150).
 **R-SYNTH-09** Output is constrained to the reply schema (a `{"body"}` object over the IR expression schema, or in `notation` a `{"body"}` object whose `body` is a string, §4.2; or a question object, R-SYNTH-10) where
 the provider supports it; Velme still runs its own full validator on every reply — a provider's schema
 guarantee is never trusted.
-**R-SYNTH-10** The reply is one object `{"body": <expression>}`, `body` being one IR expression node (`compiler/21` §3), or one
+**R-SYNTH-10** For paste, first extract the single notation object under R-SYNTH-87. Only that object
+enters the rules below and paste never offers a question. The reply is one object `{"body": <expression>}`, `body` being one IR expression node (`compiler/21` §3), or one
 question object `{"question": "<text>"}` (R-SYNTH-32). In `notation` it is `{"body": "<notation>"}`, a string that §4.2 lowers to one expression node
 before anything below applies. Only `body` is read from it, and Velme writes the rest of the
 IR goal itself from the request: `ir_version` and `builtins_version` (§3.1), `goal`, `inputs` and `output` from the
@@ -399,7 +425,8 @@ every earlier reply, as R-SYNTH-11 describes. With `stop_on_repeat = true` (defa
 in a row share a cause (R-SYNTH-31), and the goal fails with `VL0403` at once, or `VL0611` if every completed
 candidate crossed the whole-run cap (D-261).
 **R-SYNTH-38** `max_prompt_examples` (default 8, 0..=64) bounds the examples sent. Every example still runs locally
-(§6); a candidate that fails one left out gets it, with its values, in the next retry turn. An example's `given`
+(§6); a candidate that fails one left out gets it, with its values, in the next retry turn except for
+paste, which never carries omitted examples or their values into retries (R-SYNTH-87). An example's `given`
 results are shown up to 1024 bytes on a UTF-8 character boundary, then `…`. Each example shows at most 16 stub
 lines or 4096 rendered bytes, whichever comes first, then `… and N more given`; arguments are never cut
 (R-SYNTH-74, D-203).
@@ -432,7 +459,7 @@ validator, which judges it like any other body (INV-1). The notation is defined 
 Python's semantics: a form with no row is rejected, and a form with a row means that row's IR. So numbers are exact
 decimals (R-TYP-08), `/` is Velme's division (D-36), `round` rounds ties away from zero (AC-BLT-04), and the prompt's
 notation lines say so. An `external` backend may be asked for it too (§3.2, D-156). Artifacts, the lock,
-fingerprints and `--emit ir` keep canonical IR, and no command shows the notation to a user in v0.x.
+fingerprints and `--emit ir` keep canonical IR, and only the manual paste prompt shows the notation to a user (R-SYNTH-87).
 
 **R-SYNTH-50** Text. The body is at most 64 KiB of UTF-8, checked before anything else is read. Names are ASCII
 letters, digits and `_`, not starting with a digit. Outside a Text literal or a comment the body holds only names,
@@ -1152,7 +1179,8 @@ place (D-98). A `VL0603` from the watchdog is never a verdict on the candidate (
 `VL0603` (exit 3), nothing is stored, no further call is made for it, and its ancestors get `VL0409` (R-SYNTH-42,
 D-93). Verification never performs an effect: the runner gets the stub handler for an example (R-SYNTH-72) and the
 generated handler for a generated input (R-SYNTH-73), never the real one (R-SYNTH-74).
-**R-SYNTH-46** When re-verification after a child changed (runtime/32 R-ART-22) fails, the ancestor's first request
+**R-SYNTH-46** Paste always excludes previous cached IR, even without a protected literal match, and
+carries only screened codes and locations (R-SYNTH-87). For the other providers, when re-verification after a child changed (runtime/32 R-ART-22) fails, the ancestor's first request
 carries the previous artifact's IR and that failure's diagnostics as an earlier attempt in `attempts`, as a retry turn
 would; this uses up no retry. The learner sees the failure as a note naming the child that changed (D-95).
 This also applies when the previous artifact crosses the whole-run cap (`VL0611`, D-261).
@@ -1546,11 +1574,14 @@ model, `max_retries` 0..=3 per R-SYNTH-11, timeouts, output tokens, `max_calls_p
 **R-SYNTH-20** API keys come only from the environment (`VELME_API_KEY`, or the `ANTHROPIC_API_KEY` fallback;
 `tooling/40` §5.2). A key-like value in `velme.toml` is an error. Keys never appear in logs, traces, fixtures,
 artifacts, diagnostics or `--verbose` output; the replay recorder stores no headers.
-**R-SYNTH-21** `max_calls_per_build` bounds cost: when reached, remaining goals whose children all built fail with
+**R-SYNTH-21** Each native build invocation starts a fresh project call quota, including a resumed paste build.
+For paste each submitted manual reply counts as one call, including malformed replies. Showing a prompt or
+polling without a reply costs no call. The per-goal attempt limit spans resumptions (R-SYNTH-87).
+`max_calls_per_build` bounds cost: when reached, remaining goals whose children all built fail with
 `VL0403` and a message naming the limit; the rest get `VL0409` (R-SYNTH-42). A **provider call** is one attempt at a
 candidate, whatever its reply, a `{"pending"}` or `{"question"}` included (D-56). Transport retries (R-SYNTH-12), the
 Ollama digest lookup and `describe` are not calls and never count toward the cap, but they are provider contact: a
-build that must make none, such as a fully cached one (D-57), makes none of them either (D-92). Each `complete()`
+build that must make none, such as a fully cached one (D-57), makes none of them either (D-92). For providers other than paste each `complete()`
 invocation is exactly one call, even when every transport try inside it failed and it ended in `VL0404`. The build summary reports calls, tokens in/out, prompt-cache tokens read and written
 (R-SYNTH-34) and store/lock hits; the tokens a refused or cut-off response billed count, as a reply's do (D-155). A lock hit is verified again on every build, leaves included, on the interpreter with
 no provider call; one that no longer passes is stale and synthesized in the ordinary way (runtime/32 R-ART-22, D-100).
@@ -1565,7 +1596,8 @@ effects its signature declares, the project grants and the user approves (INV-1,
 ## 10. Local synthesis log
 
 **R-SYNTH-23** Each provider request appends one JSON line to `.velme/synth-log.jsonl`, for every provider and never for a
-lock or store hit (D-109, D-154, D-155). A request here is one `complete()` call (R-SYNTH-21): transport retries inside it add no line, and
+lock or store hit (D-109, D-154, D-155). For paste a request is one submitted manual reply. A pending poll
+adds no log entry. For other providers a request is one `complete()` call (R-SYNTH-21). Transport retries inside it add no line, and
 its latency covers them. The line is one object, keys in this order, no spaces:
 `{"format":"velme-synth-log/2","time":"2026-10-03T12:00:00.000Z","file":"player.velme","goal":"CalculateScore","key":"b3:…","provider":"anthropic","model":"claude-sonnet-5-5","attempt":1,"outcome":"VL0402","cause":"types-15","stop_reason":"tool_use","reply_shape":{"blocks":["text","tool_use"],"keys":["body"]},"tokens_in":812,"tokens_out":143,"cache_read_tokens":4210,"cache_write_tokens":0,"latency_ms":2041,"reply_bytes":386,"reply_format":"ir-json"}`.
 `time` is UTC with milliseconds, and the clock is injected so tests are exact. `file` is the project-relative path (R-CLI-19),
@@ -1737,4 +1769,5 @@ leaves the machine (tooling/41).
 | AC-SYNTH-120 | A stale lock, inconsistent example, check-time fuel stop or failing baseline yields the ordinary diagnostic and no mutation result. The original suite keeps every example, even beyond 64, and uses the original fixtures and generated inputs. Replacement roots execute against the locked children (R-SYNTH-18, R-SYNTH-86). |
 | AC-SYNTH-121 | The first suite rejection determines each verdict. Example, check and output-domain failures are caught. Within one case a deterministic stop wins over an example mismatch, and a completed failed check (`VL0501 CheckFailed`) wins over a completed failed example comparison (`VL0502 ExampleFailed`, D-258). Fuel alone is stopped, including when root-check fuel pushes the replay over the whole-run cap. A catch or stop reports the code and the zero-based case index within its kind. A whole-run stop carries no winning-limit detail. A candidate that passes survives, and an empty suite leaves every valid candidate untested (R-SYNTH-86). |
 | AC-SYNTH-122 | Replay performs no live effects, calls no provider and writes no candidate. A command or per-case watchdog yields VL0603 and no report, and an internal failure aborts. Jobs 1 and 4 produce identical result bytes (R-SYNTH-86). |
+| AC-SYNTH-124 | `paste_request_and_retry_goldens` checks extraction, recipe identity, screened retries and protected candidate exclusion. `paste_cli_continuation` checks two goals, terminal, stdin and file, retry, pending EOF, stale scope, log and verified lock publication (R-SYNTH-87, R-CLI-38). |
 | AC-SYNTH-123 | A child fixture sentinel appears in the exact local failed check and in no provider request, including caller, nested-failure and omission retries. After cache re-verification fails, a matching authored send stub literal leaves only structural feedback in the first request, including descendant fixtures, decoded JSON values, synthesis replay and `VL0611`. Non-matches, values below the literal threshold and goals without transitive `send` retain the previous request bytes. |
