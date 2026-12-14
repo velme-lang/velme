@@ -441,6 +441,12 @@ impl<'ir> Evaluator<'ir> {
         Ok(())
     }
 
+    /// Successful arguments escape the evaluator. Their backing values stay in the run's
+    /// call records through reporting, so leave their charge with the run-wide host budget.
+    pub(crate) fn retain_arguments(&mut self) {
+        self.host_allocated = 0;
+    }
+
     fn release_host_reservations(&mut self) {
         if let Some(host) = self.host_budget() {
             host.release(self.host_allocated + self.host_scratch);

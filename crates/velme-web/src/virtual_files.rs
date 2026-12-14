@@ -9,7 +9,7 @@ use velme_runtime_core::config::effect_limit_help;
 use velme_runtime_core::files::{MAX_PATH_BYTES, StagedFile, component_refusal, fold, protected, protected_directory};
 
 use crate::HostTag::{self, BrowserResourceLimit, MalformedProtocol};
-use crate::project::{MAX_MESSAGE_BYTES, MAX_PATH_COMPONENTS, SECTION_BYTES, WORKING_BYTES, spend};
+use crate::project::{MAX_MESSAGE_BYTES, MAX_PATH_COMPONENTS, SECTION_BYTES, Working, spend};
 
 pub(super) const MAX_FILES: usize = 1_000;
 pub(super) const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -58,7 +58,25 @@ impl Files {
                 .sum::<usize>()
     }
 
-    pub(super) fn import(input: &[VirtualFile<'_>], held: usize, frame: usize) -> Result<(Self, usize), HostTag> {
+    #[cfg(any(test, target_arch = "wasm32", feature = "parity"))]
+    pub(super) fn changed_since<'a>(&'a self, old: &'a Self) -> impl Iterator<Item = VirtualFile<'a>> {
+        self.iter()
+            .filter(|file| old.entries.get(file.path).is_none_or(|text| &**text != file.text))
+    }
+
+    /// Both maps survive until the reply is encoded. Unchanged text shares its allocation.
+    #[cfg(any(test, target_arch = "wasm32", feature = "parity"))]
+    pub(super) fn additional_bytes(&self, current: &Self) -> usize {
+        self.entries
+            .iter()
+            .map(|(path, text)| {
+                let shared = current.entries.get(path).is_some_and(|other| Arc::ptr_eq(text, other));
+                FILE_ENTRY_BYTES + path.len() + if shared { 0 } else { text.len() }
+            })
+            .sum()
+    }
+
+    pub(super) fn import(input: &[VirtualFile<'_>], held: Working, frame: usize) -> Result<(Self, usize), HostTag> {
         if input.len() > MAX_FILES {
             return Err(BrowserResourceLimit);
         }
@@ -76,8 +94,8 @@ impl Files {
             return Err(BrowserResourceLimit);
         }
         let wire_bytes = MAX_MESSAGE_BYTES - remaining;
-        let mut working = WORKING_BYTES - wire_bytes;
-        spend(&mut working, held + wire_bytes + input.len() * FILE_ENTRY_BYTES)?;
+        let mut working = held.available(wire_bytes)?;
+        spend(&mut working, wire_bytes + input.len() * FILE_ENTRY_BYTES)?;
         let scratch = folded_path_reserve(input.iter().map(|file| file.path));
         spend(&mut working, scratch)?;
         for file in input {

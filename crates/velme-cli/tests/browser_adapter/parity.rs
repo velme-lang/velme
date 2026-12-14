@@ -184,6 +184,45 @@ struct Cases {
 }
 
 impl Cases {
+    fn p7b_g8_2_long_identifier_loop(&mut self) {
+        let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("scratch project");
+        let dir = scratch.path();
+        let callee = format!("G{}", "a".repeat(16 * 1024 - 1));
+        let binding = "v".repeat(16 * 1024);
+        let source = format!(
+            r#"language: velme/0.5
+
+goal {callee}(x: Number) -> Number:
+    plan: "Return x."
+
+goal Pass(xs: List<Number>) -> List<Number>:
+    plan: "Return xs."
+
+goal Long(xs: List<Number>) -> List<Number>:
+    call:
+        {binding} = for x in xs: {callee}(x)
+        result = Pass({binding})
+"#
+        );
+        fs::write(dir.join(PURE), &source).expect("source");
+        let program = program(&source);
+        for goal in [callee.as_str(), "Pass", "Long"] {
+            let mut ir =
+                serde_json::to_value(wired_goal(&program, goal_id(&program, goal)).expect("shell")).expect("IR");
+            if goal != "Long" {
+                ir["body"] = input(if goal == "Pass" { "xs" } else { "x" });
+            }
+            install(dir, PURE, &program, &ir.to_string());
+        }
+        let files = Files::new(dir, PURE);
+        let mut case = Case::new(&files, PURE, "Long", r#"{"xs":[1]}"#);
+        case.header["trace"] = json!(false);
+        case.header["probe"] = json!({"unchanged":true});
+        assert_eq!(self.add("long-small", &case, "")["results"][0]["result"], json!([1]));
+        case.input = json!({"xs":vec![1;9_000]}).to_string();
+        assert!(self.add("long-identifier-loop", &case, LIMIT).is_null());
+    }
+
     fn add(&mut self, name: &str, case: &Case<'_>, expected: &str) -> Value {
         let frame = case.frame();
         let timeout = case.header["probe"]["timeout"] == true;
@@ -394,6 +433,55 @@ fn frame_rejects_truncated_extra_and_oversize_sections() {
 }
 
 #[test]
+fn p7b_g8_5_fitting_stop() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("scratch project");
+    let files = dossier(scratch.path());
+    let mut case = Case::new(&files, PURE, "Identity", r#"{"x":1}"#);
+    let mut fits = |live| {
+        case.header["probe"] = json!({"timeout":true,"live":live,"unchanged":true});
+        let snapshot = RunSnapshot {
+            now_ms: MIDNIGHT,
+            seed: MAX_SEED,
+        };
+        match velme_web::execute_frame(&build_id(), &case.frame(), Arc::new(Expiring::default()), snapshot) {
+            Err(tag) => {
+                assert_eq!(tag.as_str(), LIMIT);
+                false
+            }
+            Ok(bytes) => {
+                let mut reply = bytes.as_slice();
+                let report = serde_json::from_slice(take_section(&mut reply)).expect("report");
+                assert_eq!(codes(&report), ["VL0603"]);
+                assert!(reply.is_empty());
+                true
+            }
+        }
+    };
+    let (mut low, mut high) = (1, 128 * 1024 * 1024);
+    for _ in 0..27 {
+        let mid = (low + high) / 2;
+        if fits(mid) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    assert_eq!(high, low + 1);
+    assert!(!fits(low));
+    assert!(fits(high));
+}
+
+#[test]
+fn p7b_g8_2_long_identifier_loop() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("scratch dossier");
+    Cases {
+        out: scratch.path().to_owned(),
+        entries: vec![],
+    }
+    .p7b_g8_2_long_identifier_loop();
+}
+
+#[test]
 fn native_dossier() {
     let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("scratch project");
     let dir = scratch.path().to_owned();
@@ -411,6 +499,7 @@ fn native_dossier() {
         cases.pure(&dir, &files);
         cases.effects(&dir, &effects);
         cases.resources(&files, &effects);
+        cases.p7b_g8_2_long_identifier_loop();
     }
     fs::write(
         cases.out.join("cases.json"),

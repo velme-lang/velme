@@ -77,7 +77,8 @@ self.onmessage = async ({ data }) => {
     if (!result.report) return self.postMessage({ ...result, executions });
     const { name, stress, frame, rejectAt, expected, progress } = controls;
     if (stress && result.report !== expected) throw Error("stress report mismatch");
-    if (name === "base") liveBoundary(ids, frame, result.report);
+    // p7b_g8_5_fitting_stop keeps VL0603 at the first fitting byte.
+    if (name === "base" || name === "timeout") liveBoundary(ids, frame, result.report);
     self.postMessage({ ...result, executions });
     if (stress) {
       for (let i = 1; i <= 100_000; ++i) {

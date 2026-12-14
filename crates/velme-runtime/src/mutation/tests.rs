@@ -1740,7 +1740,7 @@ fn assert_root_coverage_across_jobs(project: &Project) {
         );
         assert!(run.result().is_ok());
         let (a, b) = (&run.calls[0], &run.calls[1]);
-        assert_eq!((a.binding.as_str(), b.binding.as_str()), ("a", "b"));
+        assert_eq!((a.binding.as_ref(), b.binding.as_ref()), ("a", "b"));
         assert_eq!(a.wave, b.wave);
         let a_end = a.run.as_ref().expect("first child ran").timing.end;
         let b_end = b.run.as_ref().expect("second child ran").timing.end;

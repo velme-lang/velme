@@ -67,9 +67,9 @@ function dispatch(data, ids) {
   if (inspecting) {
     const frame = data.frame;
     if (!(frame instanceof Uint8Array) || !(frame.buffer instanceof ArrayBuffer)) throw Error(malformed);
-    if (frame.byteLength > maxFrame) throw Error("oversize Worker frame");
+    if (frame.buffer.byteLength > maxFrame) return { report: "browser_resource_limit", changes: [] };
     const ticket = crypto.randomUUID();
-    const inspection = inspect(build, frame, BigInt(ids.revision), BigInt(ids.fileGeneration));
+    const inspection = inspect(build, frame, BigInt(ids.revision), BigInt(ids.fileGeneration), frame.buffer.byteLength);
     let scope;
     try {
       const projection = inspection.scope();

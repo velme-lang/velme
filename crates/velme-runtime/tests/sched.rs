@@ -451,7 +451,7 @@ fn ac_run_02_a_wired_goal_runs_in_two_waves() {
         let calls: Vec<(&str, &str, usize)> = main
             .calls
             .iter()
-            .map(|c| (c.binding.as_str(), c.callee.as_str(), c.wave))
+            .map(|c| (c.binding.as_ref(), c.callee.as_ref(), c.wave))
             .collect();
         assert_eq!(calls, [("doubled", "Double", 1), ("result", "AddOne", 2)]);
         assert_eq!(statuses(&main), ["doubled:ok", "result:ok"]);
@@ -547,7 +547,7 @@ fn a_failed_wave_lets_its_siblings_finish() {
     let third = run.calls[2].run.as_ref().expect("the sibling ran");
     assert_eq!(third.outcome.as_ref().ok(), Some(&number_value(0)));
     assert_eq!(run.calls[3].status(), CallStatus::Skipped);
-    assert_eq!(run.calls[3].callee, "Spin");
+    assert_eq!(run.calls[3].callee.as_ref(), "Spin");
 }
 
 /// A goal reached through a parent reports every failed check of it, in source order (R-CHK-09, R-RUN-10).

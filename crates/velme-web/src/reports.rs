@@ -373,7 +373,7 @@ mod tests {
         let mut run = GoalRun::unstarted("Example", GoalKind::Leaf);
         run.outcome = Ok(Value::text("result"));
         run.calls.push(CallRun {
-            binding: "binding".repeat(1_024),
+            binding: "binding".repeat(1_024).into(),
             callee: "Callee".into(),
             wave: 1,
             index: None,
