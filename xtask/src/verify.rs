@@ -160,7 +160,7 @@ fn browser_size_table(root: &Path) -> Result<String> {
         .get("gzip_bytes")
         .and_then(|v| v.as_object())
         .context("missing gzip sizes")?;
-    let mut table = String::from("full-runtime size, info only (gzip -n -9, bytes)");
+    let mut table = String::from("full-runtime size, budget 1750000 (gzip -n -9, bytes)");
     let mut total = 0_u64;
     for name in ["velme_web_bg.wasm", "velme_web.js", "worker.mjs"] {
         let size = sizes
@@ -189,7 +189,7 @@ fn browser_size_table_survives_test_capture() -> Result<()> {
     )?;
     assert_eq!(
         browser_size_table(root.path())?,
-        "full-runtime size, info only (gzip -n -9, bytes)\nvelme_web_bg.wasm 3\nvelme_web.js 2\nworker.mjs 1\ntotal 6"
+        "full-runtime size, budget 1750000 (gzip -n -9, bytes)\nvelme_web_bg.wasm 3\nvelme_web.js 2\nworker.mjs 1\ntotal 6"
     );
     Ok(())
 }

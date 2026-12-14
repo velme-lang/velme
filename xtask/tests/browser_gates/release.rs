@@ -8,7 +8,17 @@ use std::{fs, path::Path, process::Command};
 
 const ASSETS: [&str; 3] = ["velme_web_bg.wasm", "velme_web.js", "worker.mjs"];
 const GALLERY_SOURCE: &str = "double_then_add_one.velme";
-const LABEL: &str = "full-runtime size, info only";
+const LABEL: &str = "full-runtime size, budget 1750000";
+/// G8 budget for the summed `gzip -n -9` bytes of WASM, glue and Worker (D-299).
+pub(super) const GZIP_BUDGET: usize = 1_750_000;
+
+/// Fails the gate, before anything is published, when the measured total exceeds the budget (D-299).
+pub(super) fn check_gzip_budget(total: usize) {
+    assert!(
+        total <= GZIP_BUDGET,
+        "full-runtime gzip total {total} B exceeds the {GZIP_BUDGET} B budget (D-299)"
+    );
+}
 
 fn hash(path: &Path, bytes: &[u8]) -> String {
     assert!(!bytes.is_empty(), "empty {}", path.display());
@@ -182,7 +192,8 @@ pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path) -> (String,
         println!("{name} {size}");
     }
     println!("total {total}");
-    let report = json!({"label":LABEL,"gzip_bytes":sizes,"total":total});
+    check_gzip_budget(total);
+    let report = json!({"label":LABEL,"gzip_bytes":sizes,"total":total,"budget":GZIP_BUDGET});
     let path = release.join("size.json");
     write(&path, &report);
     assert_eq!(read(&path), report);

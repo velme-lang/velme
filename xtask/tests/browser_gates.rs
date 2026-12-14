@@ -320,3 +320,10 @@ fn ac_run_67_browser_native_parity() {
 fn ac_web_01_browser_host_gate() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
+
+// D-299: the G8 gzip budget is inclusive and a larger total fails before publication.
+#[test]
+fn d_299_gzip_budget_is_enforced() {
+    release::check_gzip_budget(release::GZIP_BUDGET);
+    assert!(std::panic::catch_unwind(|| release::check_gzip_budget(release::GZIP_BUDGET + 1)).is_err());
+}
