@@ -9,6 +9,46 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
+use wasmparser::{Operator, Parser, Payload, ValType};
+
+const STACK_BYTES: i32 = 2 * 1024 * 1024;
+const MAX_MEMORY_BYTES: u64 = 128 * 1024 * 1024;
+
+pub(super) fn check_release_memory(bytes: &[u8]) {
+    let mut maximum = None;
+    let mut stack = None;
+    for payload in Parser::new(0).parse_all(bytes) {
+        match payload.expect("release WASM") {
+            Payload::MemorySection(memories) => {
+                assert_eq!(memories.count(), 1, "one release memory");
+                let memory = memories.into_iter().next().expect("memory").expect("memory type");
+                assert!(!memory.memory64 && memory.page_size_log2.is_none(), "wasm32 memory");
+                maximum = memory.maximum;
+            }
+            Payload::GlobalSection(globals) => {
+                // The stack-first wasm32 linker initializes __stack_pointer to the stack size.
+                assert_eq!(globals.count(), 1, "expected only the linker stack pointer");
+                let global = globals.into_iter().next().expect("stack pointer").expect("global");
+                assert!(
+                    global.ty.mutable && global.ty.content_type == ValType::I32,
+                    "mutable i32 stack pointer"
+                );
+                let mut init = global.init_expr.get_operators_reader();
+                if let Operator::I32Const { value } = init.read().expect("stack initializer") {
+                    stack = Some(value);
+                }
+                assert!(matches!(init.read(), Ok(Operator::End)));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        maximum,
+        Some(MAX_MEMORY_BYTES / 65536),
+        "release memory maximum (pages)"
+    );
+    assert_eq!(stack, Some(STACK_BYTES), "release stack size (bytes)");
+}
 
 fn artifact(command: &mut Command, name: &str) -> Value {
     output(command.arg("--message-format=json"))
@@ -19,19 +59,28 @@ fn artifact(command: &mut Command, name: &str) -> Value {
 }
 
 fn build(root: &Path, dir: &Path, release: bool) -> PathBuf {
-    // Both feature sets normally write the same cdylib. Hold the lock through bindgen.
-    static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let guard = BUILD.lock().expect("wasm build lock");
+    // Cargo releases its build lock before bindgen opens the cdylib.
+    let target = if release {
+        "target/browser-production"
+    } else {
+        "target/browser-parity"
+    };
     let mut command = cargo(root);
     if !release {
         command.args(["build", "--features", "parity"]);
     } else {
         command.arg("build");
     }
-    let wasm = artifact(command.args([
-        "--locked", "--release", "--target", BROWSER, "-p", "velme-web",
-        "--config", r#"target.wasm32-unknown-unknown.rustflags=["-C","link-arg=-zstack-size=2097152","-C","link-arg=--max-memory=134217728"]"#,
-    ]), "velme_web");
+    let flags = format!(
+        r#"target.{BROWSER}.rustflags=["-C","link-arg=-zstack-size={STACK_BYTES}","-C","link-arg=--max-memory={MAX_MEMORY_BYTES}"]"#
+    );
+    let wasm = artifact(
+        command
+            .args(["--locked", "--release", "--target", BROWSER, "-p", "velme-web"])
+            .args(["--config", &flags, "--target-dir"])
+            .arg(root.join(target)),
+        "velme_web",
+    );
     let binary = wasm["filenames"]
         .as_array()
         .expect("outputs")
@@ -58,7 +107,6 @@ fn build(root: &Path, dir: &Path, release: bool) -> PathBuf {
             .arg(binary),
     );
 
-    drop(guard);
     let native = artifact(
         cargo(root).args([
             "test",
@@ -216,20 +264,23 @@ pub(super) fn check(root: &Path, release: bool) {
     let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("browser scratch");
     let dir = scratch.path();
     if release {
-        super::release::publish(&root.join("target"), |stage| run(root, dir, Some(stage)));
-        super::release::p7b_g8_3_production_worker(root);
+        super::release::publish(&root.join("target"), |generation| run(root, dir, Some(generation)));
     } else {
         run(root, dir, None);
     }
 }
 
-fn run(root: &Path, dir: &Path, stage: Option<&Path>) {
-    let native = build(root, dir, stage.is_some());
-    if stage.is_none() {
+fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
+    let native = build(root, dir, generation.is_some());
+    let stage = dir.join("stage");
+    let (id, reports) = if generation.is_some() {
+        let (id, reports) = super::release::stage_release(root, dir, &stage);
+        (id, Some(reports))
+    } else {
         super::release::copy_worker(root, dir);
         fs::copy(root.join("tests/browser/worker.mjs"), dir.join("parity-worker.mjs")).expect("parity driver");
-    }
-    let id = super::release::digest(&dir.join("velme_web_bg.wasm"));
+        (super::release::digest(&dir.join("velme_web_bg.wasm")), None)
+    };
     let mut node = Command::new("node");
     node.env("VELME_BROWSER_RELEASE", &id)
         .env_remove("VELME_GALLERY_ONLY")
@@ -237,14 +288,15 @@ fn run(root: &Path, dir: &Path, stage: Option<&Path>) {
         .arg("tests/browser/parity.mjs")
         .arg(dir)
         .arg(native);
-    if let Some(stage) = stage {
-        super::release::stage_release(root, dir, stage, &id);
-        node.arg(stage);
+    if let Some(output) = generation {
+        node.arg(&stage).arg(output);
     }
     run_harness(&mut node, Duration::from_secs(180)).expect("Node browser harness");
-    compare(dir, stage.is_some());
-    if let Some(stage) = stage {
-        super::release::check_gallery(stage, dir);
+    compare(dir, generation.is_some());
+    if let Some((reports, output)) = reports.zip(generation) {
+        super::release::check_gallery(&stage, dir);
+        reports.finish(&stage, output);
+        super::release::p7b_g8_3_production_worker(root, output);
     }
 }
 

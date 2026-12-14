@@ -9,10 +9,14 @@ use std::{fs, path::Path, process::Command};
 const ASSETS: [&str; 3] = ["velme_web_bg.wasm", "velme_web.js", "worker.mjs"];
 const LABEL: &str = "full-runtime size, info only";
 
-pub(super) fn digest(path: &Path) -> String {
-    let bytes = fs::read(path).expect("release or gallery file");
+fn hash(path: &Path, bytes: &[u8]) -> String {
     assert!(!bytes.is_empty(), "empty {}", path.display());
     format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(super) fn digest(path: &Path) -> String {
+    let bytes = fs::read(path).expect("release or gallery file");
+    hash(path, &bytes)
 }
 
 fn read(path: &Path) -> Value {
@@ -59,18 +63,36 @@ fn verify(root: &Path, dir: &Path) -> bool {
 
 pub(super) fn publish(target: &Path, gate: impl FnOnce(&Path)) {
     let private = tempfile::tempdir_in(target).expect("private release");
+    let generation = private.path().join("generation");
+    fs::create_dir(&generation).expect("release generation");
+    gate(&generation);
     let published = target.join("browser-release");
-    if published.exists() {
-        fs::rename(&published, private.path().join("previous")).expect("retire stale release");
+    if !published.exists() {
+        fs::rename(generation, published).expect("publish verified release");
+        return;
     }
-    let stage = private.path().join("stage");
-    fs::create_dir(&stage).expect("release stage");
-    gate(&stage);
-    fs::rename(stage, published).expect("publish verified release");
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, generation, CWD, published, RenameFlags::EXCHANGE).expect("swap verified release");
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    replace_by_rename(private, &generation, &published);
 }
 
-pub(super) fn p7b_g8_3_production_worker(root: &Path) {
-    let release = root.join("target/browser-release");
+fn replace_by_rename(private: tempfile::TempDir, generation: &Path, published: &Path) {
+    // Without directory exchange, retire the old tree only for the final rename.
+    let previous = private.path().join("previous");
+    fs::rename(published, &previous).expect("retire previous release");
+    let result = fs::rename(generation, published);
+    if result.is_err() && fs::rename(&previous, published).is_err() {
+        let backup = private.keep();
+        eprintln!("previous release retained in {}", backup.display());
+    }
+    result.expect("publish verified release");
+}
+
+pub(super) fn p7b_g8_3_production_worker(root: &Path, release: &Path) {
     let manifest = read(&release.join("manifest.json"));
     let production = digest(&root.join("crates/velme-web/worker.mjs"));
     assert_eq!(manifest["sha256"]["worker.mjs"], production);
@@ -83,7 +105,56 @@ pub(super) fn copy_worker(root: &Path, dir: &Path) {
     fs::copy(root.join("crates/velme-web/worker.mjs"), dir.join("worker.mjs")).expect("production Worker entry");
 }
 
-pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path, id: &str) {
+pub(super) struct Reports {
+    manifest: Value,
+    sizes: Value,
+}
+
+impl Reports {
+    pub(super) fn finish(&self, stage: &Path, generation: &Path) {
+        // The harness wrote its verified buffers. Check both trees against the
+        // original manifest and the exact JSON bytes we staged.
+        let reports = [("manifest.json", &self.manifest), ("size.json", &self.sizes)];
+        for (name, value) in reports {
+            write(&generation.join(name), value);
+        }
+        for dir in [stage, generation] {
+            let entries = fs::read_dir(dir).expect("release files");
+            assert_eq!(entries.count(), ASSETS.len() + reports.len(), "release file count");
+            for name in ASSETS {
+                let path = dir.join(name);
+                assert!(
+                    path.symlink_metadata().expect("asset").is_file(),
+                    "expected regular asset: {name}"
+                );
+                assert_eq!(
+                    self.manifest["sha256"][name],
+                    digest(&path),
+                    "release digest mismatch: {name}"
+                );
+            }
+            for (name, value) in reports {
+                let path = dir.join(name);
+                assert!(
+                    path.symlink_metadata().expect("report").is_file(),
+                    "expected regular report: {name}"
+                );
+                assert_eq!(
+                    fs::read(path).expect("report"),
+                    serde_json::to_vec_pretty(value).expect("JSON"),
+                    "{name}"
+                );
+            }
+        }
+    }
+}
+
+pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path) -> (String, Reports) {
+    let path = dir.join(ASSETS[0]);
+    let wasm = fs::read(&path).expect("bindgen WASM");
+    super::parity::check_release_memory(&wasm);
+    let id = hash(&path, &wasm);
+    fs::create_dir(release).expect("release stage");
     copy_worker(root, dir);
     let value = manifest(root, dir);
     assert_eq!(value["release_id"], id);
@@ -114,6 +185,13 @@ pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path, id: &str) {
     let path = release.join("size.json");
     write(&path, &report);
     assert_eq!(read(&path), report);
+    (
+        id,
+        Reports {
+            manifest: value,
+            sizes: report,
+        },
+    )
 }
 
 pub(super) fn check_gallery(stage: &Path, dir: &Path) {
@@ -146,6 +224,191 @@ pub(super) fn check_gallery(stage: &Path, dir: &Path) {
         }
         assert_eq!(files, pin["sha256"], "gallery closure");
     }
+}
+
+// A wasm32 memory with a 2048-page maximum and a mutable i32 stack pointer at 2 MiB.
+const MEMORY: &[u8] = b"\x05\x05\x01\x01\x27\x80\x10";
+const STACK: &[u8] = b"\x06\x09\x01\x7f\x01\x41\x80\x80\x80\x01\x0b";
+
+fn fixture(dir: &Path, memory: &[u8], stack: &[u8]) {
+    let module = [b"\0asm\x01\0\0\0".as_slice(), memory, stack].concat();
+    fs::write(dir.join(ASSETS[0]), module).expect("fixture WASM");
+    fs::write(dir.join(ASSETS[1]), "glue").expect("fixture glue");
+}
+
+#[test]
+fn ac_web_01_p7b_g8_7_rejects_linker_mismatch_before_staging() {
+    let root = super::workspace_root().expect("workspace");
+    let scratch = tempfile::tempdir().expect("scratch");
+    let dir = scratch.path();
+    let stage = dir.join("stage");
+    for (memory, stack, reason) in [
+        (
+            b"\x05\x05\x01\x01\x27\x80\x08".as_slice(),
+            STACK,
+            "release memory maximum",
+        ),
+        (b"\x05\x03\x01\x00\x27", STACK, "release memory maximum"),
+        (b"", STACK, "release memory maximum"),
+        (b"\x05\x05\x02\x00\x27\x00\x27", STACK, "one release memory"),
+        (b"\x05\x05\x01\x05\x27\x80\x10", STACK, "wasm32 memory"),
+        (
+            MEMORY,
+            b"\x06\x08\x01\x7f\x01\x41\x80\x80\x40\x0b",
+            "release stack size",
+        ),
+        (MEMORY, b"", "release stack size"),
+        (
+            MEMORY,
+            b"\x06\x0b\x02\x7f\x01\x41\x00\x0b\x7f\x01\x41\x00\x0b",
+            "only the linker stack pointer",
+        ),
+        (MEMORY, b"\x06\x06\x01\x7f\x00\x41\x00\x0b", "mutable i32 stack pointer"),
+        (MEMORY, b"\x06\x06\x01\x7e\x01\x42\x00\x0b", "mutable i32 stack pointer"),
+    ] {
+        fixture(dir, memory, stack);
+        let failure = std::panic::catch_unwind(|| {
+            stage_release(&root, dir, &stage);
+        })
+        .expect_err("incorrect memory or stack must fail");
+        let message = failure
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| failure.downcast_ref::<&str>().copied())
+            .expect("gate assertion");
+        assert!(message.contains(reason), "{message}");
+        assert!(!stage.exists());
+    }
+}
+
+fn contents(dir: &Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+    fs::read_dir(dir)
+        .expect("generation")
+        .map(|entry| {
+            let entry = entry.expect("entry");
+            (entry.file_name(), fs::read(entry.path()).expect("bytes"))
+        })
+        .collect()
+}
+
+#[test]
+fn ac_web_01_p7b_g8_8_refuses_mutation_and_preserves_previous_release() {
+    let root = super::workspace_root().expect("workspace");
+    let scratch = tempfile::tempdir().expect("scratch");
+    let dir = scratch.path();
+    let stage = dir.join("stage");
+    let published = dir.join("browser-release");
+    fixture(dir, MEMORY, STACK);
+    let (_, reports) = stage_release(&root, dir, &stage);
+    let verified = contents(&stage);
+    let write_assets = |generation: &Path| {
+        for name in ASSETS {
+            fs::write(generation.join(name), &verified[std::ffi::OsStr::new(name)]).expect("verified bytes");
+        }
+    };
+    publish(dir, |generation| {
+        for name in verified.keys() {
+            fs::write(generation.join(name), b"previous").expect("previous release");
+        }
+    });
+    let previous = contents(&published);
+    for name in ASSETS.into_iter().chain(["manifest.json", "size.json"]) {
+        let path = stage.join(name);
+        let mut changed = fs::read(&path).expect("staged bytes");
+        changed.push(b' '); // Even a semantically equivalent JSON report must fail.
+        fs::write(&path, changed).expect("tamper after verification");
+        let failure = std::panic::catch_unwind(|| {
+            publish(dir, |generation| {
+                write_assets(generation);
+                reports.finish(&stage, generation);
+            });
+        })
+        .expect_err("changed stage published");
+        assert!(failure.downcast_ref::<String>().is_some_and(|s| s.contains(name)));
+        assert_eq!(contents(&published), previous);
+        fs::write(path, &verified[std::ffi::OsStr::new(name)]).expect("restore fixture");
+    }
+    for name in ASSETS {
+        let failure = std::panic::catch_unwind(|| {
+            publish(dir, |generation| {
+                write_assets(generation);
+                fs::write(generation.join(name), "changed").expect("tamper with generation");
+                reports.finish(&stage, generation);
+            });
+        })
+        .expect_err("changed generation published");
+        assert!(failure.downcast_ref::<String>().is_some_and(|s| s.contains(name)));
+        assert_eq!(contents(&published), previous);
+    }
+    for _ in 0..2 {
+        publish(dir, |generation| {
+            write_assets(generation);
+            reports.finish(&stage, generation);
+            p7b_g8_3_production_worker(&root, generation);
+        });
+        assert_eq!(contents(&published), verified);
+    }
+}
+
+#[test]
+fn ac_web_01_p7b_g8_8_rejects_incomplete_or_unexpected_generation() {
+    let root = super::workspace_root().expect("workspace");
+    let scratch = tempfile::tempdir().expect("scratch");
+    let dir = scratch.path();
+    let stage = dir.join("stage");
+    fixture(dir, MEMORY, STACK);
+    let (_, reports) = stage_release(&root, dir, &stage);
+    for (case, reason) in [
+        ("missing", "release file count"),
+        ("extra", "release file count"),
+        ("directory", "expected regular asset"),
+    ] {
+        let failure = std::panic::catch_unwind(|| {
+            publish(dir, |generation| {
+                for name in ASSETS {
+                    if name == "worker.mjs" && case != "extra" {
+                        if case == "directory" {
+                            fs::create_dir(generation.join(name)).expect("directory in place of asset");
+                        }
+                        continue;
+                    }
+                    fs::copy(stage.join(name), generation.join(name)).expect("asset");
+                }
+                if case == "extra" {
+                    fs::write(generation.join("parity-worker.mjs"), "driver").expect("extra file");
+                }
+                reports.finish(&stage, generation);
+            });
+        })
+        .expect_err("invalid generation published");
+        assert!(failure.downcast_ref::<String>().is_some_and(|s| s.contains(reason)));
+        assert!(!dir.join("browser-release").exists());
+    }
+}
+
+#[test]
+fn ac_web_01_p7b_g8_8_fallback_restores_previous_release_on_rename_failure() {
+    let target = tempfile::tempdir().expect("target");
+    let published = target.path().join("browser-release");
+    fs::create_dir(&published).expect("previous release");
+    fs::write(published.join("manifest.json"), "previous").expect("manifest");
+    let previous = contents(&published);
+    let private = tempfile::tempdir_in(target.path()).expect("private release");
+    let missing = private.path().join("missing");
+    let failure =
+        std::panic::catch_unwind(|| replace_by_rename(private, &missing, &published)).expect_err("missing generation");
+    assert!(
+        failure
+            .downcast_ref::<String>()
+            .is_some_and(|s| s.contains("publish verified release"))
+    );
+    assert_eq!(contents(&published), previous);
+    let private = tempfile::tempdir_in(target.path()).expect("private release");
+    let generation = private.path().join("generation");
+    fs::create_dir(&generation).expect("generation");
+    fs::write(generation.join("manifest.json"), "new").expect("manifest");
+    replace_by_rename(private, &generation, &published);
+    assert_eq!(fs::read(published.join("manifest.json")).expect("published"), b"new");
 }
 
 #[test]
@@ -196,7 +459,7 @@ fn tampered_glue_fails_before_browser_launch() {
 }
 
 #[test]
-fn invalid_gallery_closure_leaves_no_published_manifest() {
+fn ac_web_01_p7b_g8_8_invalid_gallery_preserves_previous_manifest() {
     let root = super::workspace_root().expect("workspace");
     let target = tempfile::tempdir().expect("target");
     let old = target.path().join("browser-release");
@@ -229,7 +492,7 @@ fn invalid_gallery_closure_leaves_no_published_manifest() {
             .downcast_ref::<String>()
             .is_some_and(|s| s.contains("gallery closure"))
     );
-    assert!(!old.join("manifest.json").exists());
+    assert_eq!(fs::read(old.join("manifest.json")).expect("previous manifest"), b"{}");
 }
 
 #[test]

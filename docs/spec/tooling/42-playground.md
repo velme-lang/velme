@@ -15,12 +15,23 @@ Include the checked-in gallery pin for `examples/beginner/double_then_add_one.ve
 `examples/beginner/velme.lock`, the selected `.velme` artifact closure and all their digests, and the
 `Main` input `x=4`.
 
+Build the parity, production and portable-graph WASM targets in separate Cargo target directories.
+Before staging the production module, check its memory maximum against the linker limit of 128 MiB
+(2,048 WASM pages) and its initial stack pointer against the stack size of 2 MiB.
+
+Write the WASM, glue and Worker from the verified buffers served to Chromium into a private generation.
+Re-hash both the staged assets and the generation against the original manifest. Check the exact bytes
+of the manifest and size report in both directories. Refuse publication on a mismatch and leave the
+previous release intact. Rename the verified generation into `target/browser-release`. When replacing
+an existing release, use atomic directory exchange on Linux and Apple platforms. Elsewhere, move the
+previous release aside and restore it if the final rename fails.
+
 Measure the built WASM, browser glue, Worker entry scripts and in-tree TypeScript adapter individually with
 `gzip -n -9`. Record the adapter as `absent-in-P7b` until P7p. Report each compressed byte count and their sum
 as **full-runtime size, info only**. There is no size budget at this gate.
 
 | ID | Acceptance criterion |
 |---|---|
-| AC-WEB-01 | G8 verifies the generated manifest against the release assets and the nonempty locked gallery against the tree. Missing entries, files or digests and mismatches fail the gate. Check the staged Worker and its manifest digest against the production source and verify the parity driver is absent. In Chromium, send each of `utc`, `seed`, `timeout`, `stress`, `progress`, `expected` and `rejectAt` separately on Inspect and Accept to the staged entry and require `malformed_protocol`. Run the pinned entry in Chromium and natively. Require exact report bytes and equal projected traces (AC-RUN-67). Missing inputs, a missing runner, a timeout or a nonzero exit fail the gate. Print the complete size table and write it as JSON beside the manifest. |
+| AC-WEB-01 | G8 rejects a missing or incorrect memory maximum or stack pointer before staging. Verify the generated manifest against the release assets and the nonempty locked gallery against the tree. Missing entries, files or digests and mismatches fail the gate. Check the Worker and its manifest digest against the production source and verify the parity driver is absent. In Chromium, send each of `utc`, `seed`, `timeout`, `stress`, `progress`, `expected` and `rejectAt` separately on Inspect and Accept to the staged entry and require `malformed_protocol`. Run the pinned entry in Chromium and natively. Require exact report bytes and equal projected traces (AC-RUN-67). Missing inputs, a missing runner, a timeout or a nonzero exit fail the gate. Print the complete size table and write it as JSON beside the manifest. Publish only the verified buffers and reports. Mutating any staged asset, manifest or size report after verification must fail publication and leave the previous release byte-identical. Reject changed assets or unexpected files in the private generation. Exercise rollback on a failed fallback rename. |
 
 P7p covers Pages, CSP and Worker confinement (R-WEB-02) and state (R-WEB-03).

@@ -5,7 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 
-const [dir, native, stage] = process.argv.slice(2);
+const [dir, native, stage, generation] = process.argv.slice(2);
 const started = performance.now();
 function expire(label, ms) {
   return setTimeout(() => {
@@ -15,9 +15,10 @@ function expire(label, ms) {
 }
 const watchdog = expire("parity", 180_000);
 const assets = new Map();
+const releaseAssets = ["velme_web_bg.wasm", "velme_web.js", "worker.mjs"];
 if (stage) {
   const manifest = JSON.parse(await readFile(join(stage, "manifest.json"), "utf8"));
-  for (const name of ["velme_web_bg.wasm", "velme_web.js", "worker.mjs"]) {
+  for (const name of releaseAssets) {
     const bytes = await readFile(join(stage, name));
     const hash = createHash("sha256").update(bytes).digest("hex");
     assert.equal(hash, manifest.sha256[name], "release digest mismatch: " + name);
@@ -40,7 +41,7 @@ try {
   console.log("Chromium " + browser.version());
   assert.equal(browser.version(), "156.0.8078.4");
   const page = await browser.newPage();
-  const files = new Set(["worker.mjs", "velme_web.js", "velme_web_bg.wasm", ...cases.map(c => c.name + ".frame")]);
+  const files = new Set([...releaseAssets, ...cases.map(c => c.name + ".frame")]);
   await page.route("**/*", async route => {
     const url = new URL(route.request().url());
     const file = url.pathname.slice(1);
@@ -114,6 +115,12 @@ try {
   }
 } finally {
   await browser.close();
+}
+if (stage) {
+  // Preserve the served buffers. The probe frame is never a release asset.
+  for (const name of releaseAssets) {
+    await writeFile(join(generation, name), assets.get(name), { flag: "wx" });
+  }
 }
 clearTimeout(watchdog);
 const elapsed = performance.now() - started;

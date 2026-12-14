@@ -17,6 +17,10 @@ serde_json.workspace = true
 sha2 = "0.10"
 serde_json = { workspace = true, features = ["raw_value", "arbitrary_precision"] }
 tempfile.workspace = true
+wasmparser.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_vendor = "apple"))'.dev-dependencies]
+rustix.workspace = true
 
 [lints]
 workspace = true
