@@ -100,12 +100,12 @@ try {
       const result = await page.evaluate(async input => {
         const controller = await import("./controller.mjs");
         return input.cancel ? controller.watchdog(input) : controller.run(input);
-      }, { name, utc, seed, timeout, cancel, release: Boolean(stage), expected: cancel ? gallery.native : undefined,
+      }, { name, utc, seed, timeout, cancel, release: Boolean(stage), expected: cancel ? gallery.adapter : undefined,
         changes: name === "read-back" ? published : undefined });
       assert.ok(result.report.length);
       assert.deepEqual(result.changes, c.changes);
       if (name === "snapshot") published = result.changes;
-      if (cancel) assert.equal(result.report, gallery.native);
+      if (cancel) assert.equal(result.report, gallery.adapter);
       else await writeFile(join(dir, name + ".actual"), result.report, { flag: "wx" });
     } catch (error) {
       throw Error(name + ": " + error);

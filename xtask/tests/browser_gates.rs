@@ -106,10 +106,10 @@ fn resolved_violations(tree: &str) -> Vec<String> {
         .filter_map(|line| {
             let (package, features) = line.split_once('|').expect("cargo tree package and unified features");
             let name = package.split_whitespace().next().expect("package name");
-            let native_feature = name == "velme-synth"
-                && features
-                    .split(',')
-                    .any(|feature| feature.starts_with("provider-") || feature == "test-endpoint");
+            let native_feature = features.split(',').any(|feature| {
+                feature == xtask::features::TEST_SCHEDULER_LIMITS
+                    || (name == "velme-synth" && (feature.starts_with("provider-") || feature == "test-endpoint"))
+            });
             (forbidden(name) || native_feature).then(|| line.to_owned())
         })
         .collect()
@@ -213,6 +213,14 @@ fn ac_cmp_12_portable_graph() {
             );
         }
     }
+}
+
+#[test]
+fn ac_cmp_12_p7b_g8_9_scheduler_limits_are_test_only() {
+    let cli = "velme-runtime feature \"test-scheduler-limits\"";
+    let portable = "velme-runtime-core v0.4|default,test-scheduler-limits";
+    assert_eq!(xtask::features::offending_lines(cli), [cli]);
+    assert_eq!(resolved_violations(portable), [portable]);
 }
 
 #[test]

@@ -1,4 +1,6 @@
 //! Native side of RFC 0008 §5. The browser gate supplies a fresh output directory.
+mod native;
+
 use super::*;
 use velme_runtime_core::clock::{MAX_SEED, RunSnapshot};
 use velme_test_support::ir_json::{apply, function, input, letfn, literal, number};
@@ -264,7 +266,20 @@ goal Long(xs: List<Number>) -> List<Number>:
         let frame = if name == "read-back" { case.encode(false) } else { frame };
         fs::write(path, frame).expect("write frame");
         self.entries
-            .push(json!({"name":name,"utc":case.utc,"seed":MAX_SEED,"timeout":timeout,"native":text,"changes":changes,"cli":[]}));
+            .push(json!({"name":name,"utc":case.utc,"seed":MAX_SEED,"timeout":timeout,"adapter":text,"changes":changes,"cli":[]}));
+        value
+    }
+
+    // AC-RUN-67, p7b_g8_9_native_scheduler: keep the serial adapter and the Tokio reference separate.
+    fn with_runtime(&mut self, dir: &Path, name: &str, case: &Case<'_>, expected: &str) -> Value {
+        let value = self.add(name, case, expected);
+        let entry = self.entries.last_mut().expect("case");
+        let adapter = projection::project(entry["adapter"].as_str().expect("adapter report"));
+        let reports = native::reports(dir, case);
+        for report in &reports {
+            assert_eq!(projection::project(report), adapter, "{name}");
+        }
+        entry["runtime"] = json!(reports);
         value
     }
 
@@ -360,10 +375,11 @@ goal Long(xs: List<Number>) -> List<Number>:
                 assert_eq!(calls[i]["run"]["failure"]["code"], "VL0602");
             }
         }
+        // p7b_g8_9_competing_caps: compare both raw cap orders to both native job settings.
         let mut caps = Case::new(files, PURE, "Caps", r#"{"x":10}"#);
         for reverse in [false, true] {
             caps.header["probe"] = json!({"siblings":2,"reverse":reverse,"retained":1,"fuel":2});
-            let value = self.add(if reverse { "cap-reverse" } else { "cap" }, &caps, "VL0611");
+            let value = self.with_runtime(dir, if reverse { "cap-reverse" } else { "cap" }, &caps, "VL0611");
             let trace = &value["results"][0]["trace"];
             assert_eq!(trace["stopped"], true);
             assert_eq!(
@@ -497,6 +513,7 @@ fn native_dossier() {
         effects.config = Some(config.to_vec());
         let files = dossier(&dir);
         cases.pure(&dir, &files);
+        cases.list_files_reasons();
         cases.effects(&dir, &effects);
         cases.resources(&files, &effects);
         cases.p7b_g8_2_long_identifier_loop();
@@ -508,7 +525,50 @@ fn native_dossier() {
     .expect("write dossier");
 }
 
+#[test]
+fn ac_run_67_p7b_g8_9_list_files_reason_parity() {
+    let out = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("case output");
+    Cases {
+        out: out.path().to_owned(),
+        entries: vec![],
+    }
+    .list_files_reasons();
+}
+
 impl Cases {
+    fn list_files_reasons(&mut self) {
+        let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("list project");
+        let dir = scratch.path();
+        let mut files = effect_project_in(dir.to_owned());
+        files.config = Some(
+            br#"[effects]
+read = ["data"]
+[effects.limits]
+read_max_bytes = 4
+"#
+            .to_vec(),
+        );
+        for (name, path, reason) in [
+            ("list-file", "data/entry", "it isn't a directory"),
+            ("list-missing", "data/missing", "it doesn't exist"),
+            ("list-below-file", "data/entry/child", "it isn't a directory"),
+            (
+                "list-name-limit",
+                "data",
+                "its file names together are bigger than `read_max_bytes` (4 B)",
+            ),
+        ] {
+            let input = json!({"path":path}).to_string();
+            let mut scan = Case::new(&files, EFFECT_FILE, "Scan", &input);
+            scan.store.push(("data/entry".into(), "old".into()));
+            let report = self.with_runtime(dir, name, &scan, "VL0608");
+            assert_eq!(
+                report["results"][0]["diagnostics"][0]["message"],
+                format!("`Scan` couldn't list `{path}`: {reason}.")
+            );
+        }
+    }
+
     fn effects(&mut self, dir: &Path, files: &Files) {
         let make = |goal, input| Case::new(files, EFFECT_FILE, goal, input);
         let url = json!({"url":FIXTURE_URL}).to_string();
@@ -556,20 +616,24 @@ impl Cases {
             assert_eq!(events[i]["op"], "read_text");
             assert_eq!(events[i]["args"][0]["value"], path);
         }
+        // p7b_g8_9_staged_rollback: verify both import orders after the second call fails.
         let mut rollback = make("Rollback", r#"{"path":"data/z","text":"bad"}"#);
         rollback.store.push(("data/z".into(), "old".into()));
         rollback.header["probe"] = json!({"unchanged":true});
-        let failed = self.add("rollback", &rollback, "VL0608");
+        let failed = self.with_runtime(dir, "rollback", &rollback, "VL0608");
         assert_eq!(failed["results"][0]["calls"][0]["status"], "ok");
         assert!(failed["results"][0].get("saved").is_none());
         // Finding 9: rollback is independent of the incoming file order.
         rollback.store.push(("data/a".into(), "unchanged".into()));
-        self.add("reverse-import", &rollback, "VL0608");
+        self.with_runtime(dir, "reverse-import", &rollback, "VL0608");
+        rollback.store.reverse();
+        self.with_runtime(dir, "forward-import", &rollback, "VL0608");
+        // p7b_g8_9_preview: the native prefix includes the refused immediate request.
         let mut preview = make("Ordered", r#"{"label":"events","body":"{}"}"#);
         preview.header["trace"] = json!(false);
         preview.header["preview"] = json!(true);
         preview.header["probe"] = json!({"unchanged":true});
-        let result = self.add("preview", &preview, "VL0805");
+        let result = self.with_runtime(dir, "preview", &preview, "VL0805");
         let log = &result["results"][0]["outbound_preview"];
         assert_eq!(log["incomplete"], true);
         let requests = log["requests"].as_array().expect("prepared prefix");
@@ -611,7 +675,7 @@ impl Cases {
     fn resources(&mut self, files: &Files, effects: &Files) {
         let mut case = Case::new(files, PURE, "Identity", r#"{"x":42}"#);
         let base = self.add("base", &case, "");
-        let report_bytes = self.entries.last().expect("base")["native"]
+        let report_bytes = self.entries.last().expect("base")["adapter"]
             .as_str()
             .expect("report")
             .len();

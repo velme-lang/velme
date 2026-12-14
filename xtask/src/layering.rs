@@ -1,5 +1,7 @@
 //! Crate-graph check for INV-9 (R-REL-03, R-CMP-01, AC-REL-02, AC-CMP-01).
 
+mod membership;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -116,6 +118,8 @@ pub const HTTP_CLIENTS: &[&str] = &["reqwest", "hyper", "ureq", "isahc", "surf",
 pub struct Package {
     /// Cargo package name.
     pub name: String,
+    /// Cargo represents `publish = false` by an empty list of registries (D-15).
+    pub private: bool,
     /// Declared dependencies (normal, build and dev).
     pub deps: Vec<Dependency>,
 }
@@ -161,6 +165,7 @@ pub fn packages_from_metadata(json: &str) -> Result<Vec<Package>> {
                 .collect::<Result<Vec<_>>>()?;
             Ok(Package {
                 name: name.to_owned(),
+                private: p.get("publish").and_then(Value::as_array).is_some_and(Vec::is_empty),
                 deps,
             })
         })
@@ -181,6 +186,9 @@ pub fn check(packages: &[Package]) -> Vec<String> {
                 package.name, d.name
             )
         }));
+        if package.name == "velme-web" && !package.private {
+            violations.push("`velme-web` must set publish = false (D-15)".to_owned());
+        }
         if package.name == XTASK {
             continue;
         }
@@ -221,4 +229,18 @@ pub fn metadata_json(manifest_path: &Path) -> Result<String> {
 /// Runs `cargo metadata` on `manifest_path` and checks the result.
 pub fn check_manifest(manifest_path: &Path) -> Result<Vec<String>> {
     Ok(check(&packages_from_metadata(&metadata_json(manifest_path)?)?))
+}
+
+/// Checks the D-15 inventory, dependency edges and membership ownership (AC-REL-01, AC-CMP-01/09).
+pub fn check_workspace(root: &Path) -> Result<Vec<String>> {
+    let packages = packages_from_metadata(&metadata_json(&root.join("Cargo.toml"))?)?;
+    let mut violations = check(&packages);
+    for name in ALLOWED.iter().map(|(name, _)| *name).chain([XTASK]) {
+        if !packages.iter().any(|package| package.name == name) {
+            violations.push(format!("missing workspace member `{name}` (D-15)"));
+        }
+    }
+    violations.extend(membership::check(root)?);
+    violations.sort();
+    Ok(violations)
 }

@@ -99,12 +99,12 @@ fn ac_rel_01_workspace_has_exactly_the_d15_crates_and_xtask() {
 #[test]
 fn ac_cmp_01_the_real_workspace_passes_the_layering_check() {
     let root = workspace_root().expect("workspace root");
-    let violations = layering::check_manifest(&root.join("Cargo.toml")).expect("cargo metadata succeeds");
+    let violations = layering::check_workspace(&root).expect("workspace check");
     assert!(violations.is_empty(), "{violations:?}");
 }
 
 /// AC-CMP-09 (D4 runtime, D5 probe): membership is evaluated in `velme-check` and its walk invoked only by
-/// `velme-runtime`; no body backend has an edge to `velme-check` and `velme-check` none to `velme-synth` (the real
+/// `velme-runtime-core`; no body backend has an edge to `velme-check` and `velme-check` none to `velme-synth` (the real
 /// `cargo metadata`); no other crate's source calls the walk; and the draws and the probe live in `velme-synth`, which
 /// `velme check` calls during analysis, before any provider exists (`compiler/22` R-SYNTH-65, D-164).
 #[test]
@@ -120,8 +120,10 @@ fn ac_cmp_09_membership_stays_in_velme_check_and_no_backend_reaches_it() {
             .deps
     };
     assert!(
-        deps("velme-runtime").iter().any(|d| d.name == "velme-check" && !d.dev),
-        "velme-runtime must depend on velme-check"
+        deps("velme-runtime-core")
+            .iter()
+            .any(|d| d.name == "velme-check" && !d.dev),
+        "velme-runtime-core must depend on velme-check"
     );
     for backend in ["velme-interp", "velme-wasm"] {
         assert!(
@@ -157,160 +159,88 @@ fn ac_cmp_09_membership_stays_in_velme_check_and_no_backend_reaches_it() {
         "`velme check` runs the domain passes (literals, then the probe) during analysis"
     );
     assert!(!analyze.contains("provider"), "analysis constructs no provider");
-
-    let mut found = Vec::new();
-    let mut scanned = std::collections::BTreeSet::new();
-    let mut seen = Vec::new();
-    let crates = root.join("crates");
-    for entry in std::fs::read_dir(&crates).expect("crates directory") {
-        let dir = entry.expect("a crate").path();
-        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
-        let mut stack = vec![dir.join("src")];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries {
-                let path = entry.expect("an entry").path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    scanned.insert(name.clone());
-                    let text = std::fs::read_to_string(&path).expect("a source file");
-                    let shown = path
-                        .strip_prefix(&root)
-                        .unwrap_or(&path)
-                        .display()
-                        .to_string()
-                        .replace('\\', "/");
-                    for call in membership_calls(&text) {
-                        seen.push((name.clone(), call.kind));
-                        if !call.kind.allowed_in(&name) {
-                            found.push(format!("{shown}:{}: {:?}", call.line, call.kind));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // A moved tree scans nothing and would pass: the crates this rule is about must have been read, and the calls they
-    // are allowed must have been seen.
-    for expected in [
-        "velme-check",
-        "velme-cli",
-        "velme-interp",
-        "velme-runtime",
-        "velme-runtime-core",
-        "velme-synth",
-        "velme-wasm",
-    ] {
-        assert!(scanned.contains(expected), "{expected} was not scanned: {scanned:?}");
-    }
-    for (krate, kind) in [
-        ("velme-runtime-core", CallKind::Walk),
-        ("velme-runtime-core", CallKind::New),
-        ("velme-synth", CallKind::Member),
-        ("velme-synth", CallKind::New),
-        ("velme-check", CallKind::Member),
-    ] {
-        assert!(
-            seen.iter().any(|(name, k)| name == krate && *k == kind),
-            "{krate} should show {kind:?}: the scan no longer sees what it is looking for"
-        );
-    }
-    assert!(found.is_empty(), "membership invoked outside its crates: {found:#?}");
 }
 
-/// AC-CMP-09, the layering finding of D5: the scan sees a walk across line breaks and on any receiver, and each call in
-/// a crate it isn't allowed in, and isn't fooled by a comment or by a process's `.output()`.
+/// A complete workspace so each negative case trips only its intended guard.
+fn membership_workspace() -> anyhow::Result<tempfile::TempDir> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    common::write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
+    )?;
+    for name in ALLOWED.iter().map(|(name, _)| *name).chain([XTASK]) {
+        common::write(
+            root,
+            &format!("crates/{name}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\npublish = false\n"),
+        )?;
+        let source = match name {
+            "velme-check" => "fn check() { m.member(id, v); }",
+            "velme-synth" => "fn probe() { Membership::new(p, s).member_within(id, v, limit); }",
+            "velme-runtime-core" => "fn run() { Membership::new(p, s).inputs(goal, inputs, fuel); }",
+            _ => "",
+        };
+        common::write(root, &format!("crates/{name}/src/lib.rs"), source)?;
+    }
+    assert_eq!(layering::check_workspace(root)?, Vec::<String>::new());
+    Ok(dir)
+}
+
 #[test]
-fn ac_cmp_09_the_membership_scan_catches_what_it_should() {
-    let lines = |text: &str| -> Vec<(usize, CallKind)> {
-        membership_calls(text).into_iter().map(|c| (c.line, c.kind)).collect()
-    };
-    let walk =
-        "use velme_check::Membership;\nfn f(m: &Membership) {\n    let w = m\n        .inputs(\n        t, a, b);\n}\n";
-    assert_eq!(lines(walk), [(4, CallKind::Walk)]);
-    assert!(!CallKind::Walk.allowed_in("velme-synth"));
-    assert!(CallKind::Walk.allowed_in("velme-runtime"));
-    let output = "// Membership\nfn f(tracker: &velme_check::Membership) { tracker.output (t, v, b); }\n";
-    assert_eq!(lines(output), [(2, CallKind::Walk)]);
-    let member = "fn f(x: &Membership) { x\n.member(id, v); x.member_within(id, v, 1); }";
-    assert_eq!(lines(member), [(2, CallKind::Member), (2, CallKind::Member)]);
-    assert!(!CallKind::Member.allowed_in("velme-runtime"));
-    assert!(CallKind::Member.allowed_in("velme-synth"));
-    let new = "let m = velme_check::Membership::new(p, s);";
-    assert_eq!(lines(new), [(1, CallKind::New)]);
-    assert!(!CallKind::New.allowed_in("velme-cli"));
-    assert!(CallKind::New.allowed_in("velme-runtime"));
-    // Not membership: a process's output, a file that never names it, and a comment.
-    assert!(lines("use velme_check::Membership;\nlet o = command.output();\n").is_empty());
-    assert!(lines("reader.output(&a, b);").is_empty());
-    assert!(lines("// Membership: m.inputs(t, a, b)\n/// m.member(x, y)\n").is_empty());
+fn ac_rel_01_p7b_g8_10_missing_inventory_member() -> anyhow::Result<()> {
+    let dir = membership_workspace()?;
+    common::write(
+        dir.path(),
+        "Cargo.toml",
+        "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\nexclude = [\"crates/velme-web\"]\n",
+    )?;
+    assert_eq!(
+        layering::check_workspace(dir.path())?,
+        ["missing workspace member `velme-web` (D-15)"]
+    );
+    Ok(())
 }
 
-/// What a source file does with `velme_check::Membership`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CallKind {
-    /// The walk over a value, `.inputs(…)` or `.output(…)`: the runtime layer’s (AC-CMP-09).
-    Walk,
-    /// One domain's predicate, `.member(…)` or `.member_within(…)`: the generator and probe in `velme-synth`, the
-    /// source-literal pass in `velme-check` (R-CHK-15).
-    Member,
-    /// `Membership::new`: wherever one of the others is allowed. The runtime needs one for its walk.
-    New,
+#[test]
+fn ac_rel_01_p7b_g8_10_publishable_web() -> anyhow::Result<()> {
+    let dir = membership_workspace()?;
+    common::write(
+        dir.path(),
+        "crates/velme-web/Cargo.toml",
+        "[package]\nname = \"velme-web\"\nversion = \"0.1.0\"\n",
+    )?;
+    assert_eq!(
+        layering::check_workspace(dir.path())?,
+        ["`velme-web` must set publish = false (D-15)"]
+    );
+    Ok(())
 }
 
-impl CallKind {
-    fn allowed_in(self, krate: &str) -> bool {
-        match self {
-            CallKind::Walk => matches!(krate, "velme-check" | "velme-runtime" | "velme-runtime-core"),
-            CallKind::Member => matches!(krate, "velme-check" | "velme-synth"),
-            CallKind::New => matches!(
-                krate,
-                "velme-check" | "velme-runtime" | "velme-runtime-core" | "velme-synth"
-            ),
-        }
+#[test]
+fn ac_cmp_09_p7b_g8_10_only_core_invokes_membership() -> anyhow::Result<()> {
+    let dir = membership_workspace()?;
+    for (name, call) in [
+        ("velme-runtime", "fn f(m: &Membership) { m.inputs(g, v, b); }"),
+        ("velme-check", "fn f() { Membership::output(m, g, v, b); }"),
+        ("velme-web", "fn f(m: &Membership) { m.output(g, v, b); }"),
+        ("velme-synth", "fn f() { Membership::inputs(m, g, v, b); }"),
+    ] {
+        common::write(dir.path(), &format!("crates/{name}/src/walk.rs"), call)?;
     }
-}
-
-struct MembershipCall {
-    kind: CallKind,
-    /// The 1-based line of the call's name.
-    line: usize,
-}
-
-/// The membership calls in the source `text`, comments aside and spacing and line breaks ignored, on any receiver. A
-/// walk's name isn't unique (`command.output()`, `reader.output(…)`), so it counts in a file that names `Membership` and
-/// only with arguments.
-fn membership_calls(text: &str) -> Vec<MembershipCall> {
-    // The code squeezed of whitespace, and the line of each of its bytes.
-    let mut code = String::new();
-    let mut lines = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let line = line.split("//").next().unwrap_or_default();
-        for c in line.chars().filter(|c| !c.is_whitespace()) {
-            code.push(c);
-            lines.resize(code.len(), n + 1);
-        }
+    common::write(
+        dir.path(),
+        "crates/velme-runtime/src/new.rs",
+        "fn f() { Membership::new(p, s); }",
+    )?;
+    let violations = layering::check_workspace(dir.path())?;
+    assert_eq!(violations.len(), 5, "{violations:?}");
+    for name in ["velme-runtime", "velme-check", "velme-web", "velme-synth"] {
+        assert!(violations.contains(&format!(
+            "crates/{name}/src/walk.rs:1: forbidden membership Walk (AC-CMP-09)"
+        )));
     }
-    let names = code.contains("Membership") || code.contains("membership");
-    let mut found = Vec::new();
-    let mut add = |pattern: &str, kind: CallKind, wanted: &dyn Fn(&str) -> bool| {
-        for (at, _) in code.match_indices(pattern) {
-            if wanted(code.get(at + pattern.len()..).unwrap_or_default()) {
-                let line = lines.get(at + 1).copied().unwrap_or(0);
-                found.push(MembershipCall { kind, line });
-            }
-        }
-    };
-    if names {
-        let with_arguments = |rest: &str| !rest.starts_with(')');
-        add(".inputs(", CallKind::Walk, &with_arguments);
-        add(".output(", CallKind::Walk, &with_arguments);
-    }
-    add(".member(", CallKind::Member, &|_| true);
-    add(".member_within(", CallKind::Member, &|_| true);
-    add(".member_within_watched(", CallKind::Member, &|_| true);
-    add("Membership::new(", CallKind::New, &|_| true);
-    found.sort_by_key(|c| c.line);
-    found
+    assert!(violations.contains(&"crates/velme-runtime/src/new.rs:1: forbidden membership New (AC-CMP-09)".to_owned()));
+    Ok(())
 }

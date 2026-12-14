@@ -225,8 +225,9 @@ the body backend is WASM. Closed sets compare exact Text values without normaliz
 cause. No own checks run after this failure; child failures propagate under R-RUN-09–10. Budget failures (R-CHK-08:
 `VL0601`, `VL0603`, `VL0604`, `VL0606`) retain their code rather than becoming non-membership.
 
-**R-RUN-27** The membership walk lives in `velme-check` and is called only by `velme-runtime` around each
-backend invocation, including the reference runner used for verification. It is not a WASM host import;
+**R-RUN-27** The membership walk lives in `velme-check`. Only `velme-runtime-core` calls it around each backend
+invocation, including the reference runner used for verification. The native facade `velme-runtime` delegates to
+the core. The walk is not a WASM host import;
 `velme-wasm` and `velme-interp` do not depend on `velme-check` (INV-9, R-CMP-01). The runtime passes the remaining
 invocation fuel after input validation to the body: for WASM this is its initial `velme_fuel_left`, and for the
 interpreter the equivalent remaining meter. Output validation starts with the fuel left reported by that backend;

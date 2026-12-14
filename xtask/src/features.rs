@@ -13,9 +13,11 @@ pub const TEST_ENDPOINT: &str = "test-endpoint";
 /// The feature that exposes `velme-runtime`'s and `velme-wasm`'s unmetered entry points to tests (P4 gate F4).
 /// `velme-test-support` and dev-dependencies turn it on; nothing in `velme-cli`'s normal dependencies may.
 pub const TEST_HOOKS: &str = "test-hooks";
+/// Native whole-run limit injection for the CLI parity dossier (AC-RUN-67).
+pub const TEST_SCHEDULER_LIMITS: &str = "test-scheduler-limits";
 
 /// The test-only features, which no release build may enable.
-pub const TEST_ONLY: [&str; 2] = [TEST_ENDPOINT, TEST_HOOKS];
+pub const TEST_ONLY: [&str; 3] = [TEST_ENDPOINT, TEST_HOOKS, TEST_SCHEDULER_LIMITS];
 
 /// The lines of a `cargo tree -e features` listing that name a feature of [`TEST_ONLY`].
 pub fn offending_lines(tree: &str) -> Vec<&str> {
