@@ -1211,6 +1211,8 @@ goal Alert(flag: Boolean) -> Boolean:
 }
 
 mod browser_adapter {
+    mod provider;
+
     use super::*;
 
     use std::sync::Arc;

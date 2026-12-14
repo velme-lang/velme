@@ -3,7 +3,6 @@ use super::{Rejected, Rule, Span};
 macro_rules! hints {
     ($($name:ident = $value:literal;)*) => {
         $(pub(super) const $name: &str = $value;)*
-        #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
         const EXTRA_HINTS: &[&str] = &[$($name),*];
     };
 }
@@ -148,7 +147,6 @@ impl Rule {
     }
 }
 
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
 pub(crate) fn recipe() -> serde_json::Value {
     serde_json::json!({
         "rules": Rule::ALL.iter().map(|r| (r.id(), r.words(), r.reject(Span::default()).hint)).collect::<Vec<_>>(),

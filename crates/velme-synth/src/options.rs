@@ -145,12 +145,10 @@ impl SynthOptions {
     }
 
     /// Adds only the envelope this provider sends and the shared retry recipe (D-208).
-    #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
     pub(crate) fn input_version_with_recipe(&self, envelope: &serde_json::Value) -> String {
         self.version_with_recipe(envelope, &crate::recipe::retry(self.reply_format))
     }
 
-    #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
     #[allow(clippy::expect_used)] // These fixed JSON values contain no invalid numbers.
     pub(crate) fn version_with_recipe(&self, envelope: &serde_json::Value, retry: &serde_json::Value) -> String {
         let base = self.input_version(&crate::prompt_version());

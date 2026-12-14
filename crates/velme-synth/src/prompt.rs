@@ -25,7 +25,6 @@ const DIAGNOSTIC_MESSAGE: &str = ": {}";
 const DIAGNOSTIC_QUOTE: &str = "\n  | {}";
 const DIAGNOSTIC_DETAIL: &str = "\n  {}";
 
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
 pub(crate) const RETRY_TEXTS: &[&str] = &[
     EARLIER_ATTEMPT,
     DIAGNOSTIC_CODE,

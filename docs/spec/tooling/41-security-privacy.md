@@ -312,6 +312,80 @@ also names what the project requested and which ceiling applied; a model outside
 make contact, a version saying nothing is sent. `--json` puts it in the output's `notices` array instead. A build that
 would contact no provider prints nothing (D-92).
 
+**R-SEC-22** In the browser only the trusted page controller owns the provider key and Fetch (RFC 0008 §4).
+The build Worker owns validation, recipe and portable codecs, and exchanges bounded, owned messages with the page
+over a dedicated port. The execution Worker has neither port nor credentials. Check, LoadLocked, Run and Preview
+make zero provider requests. Keep run inputs and values, fixtures, traces, virtual files and protected cached
+candidates out of initial prompts and retries.
+
+Before the authorizing Build gesture disclose destination, exact model, data sent (plan, types, checks and
+examples), possible charges and limits. Freeze that disclosure, tuple, source revision and key generation for one
+build. Recheck immediately before every dispatch. A change requires fresh disclosure and approval. Invalidate
+before aborting on edit, cancellation, replacement, Forget, disposal or exhaustion. Clear the old key reference
+before accepting another. Before dispatch this sends nothing. Afterwards abort Fetch and prevent retries and
+publication. Bind distinct build and single-use attempt ids to Worker instance, revision and pending stage.
+Ignore stale and duplicate messages. A malformed active exchange ends with one safe host diagnostic.
+
+Pin provider, endpoint, model, codec, ordered non-secret header pairs and credential policy (`ApiKey` or
+`Bearer`) per tuple. The page resolves the tuple in its own trusted release manifest and compares the entire
+target, exact JSON POST, headers and approved cap before attaching a 1–4,096 byte visible ASCII key in the
+admitted header only. Worker messages confer no credential authority. Allow no endpoint
+or model override, redirects or cookies. Anthropic Messages uses `https://api.anthropic.com/v1/messages`, Haiku
+by default or Sonnet by selection, `anthropic-version: 2023-06-01`, `anthropic-dangerous-direct-browser-access: true`,
+`content-type: application/json` and page-only `x-api-key`. Hide each tuple until a real browser CORS preflight
+and capped generation succeed for that tuple and immutable release asset digests. Publish evidence and key and
+workspace prerequisites. Paste remains available without a direct provider.
+
+Derive identity locally from the tuple's provider and model and the codec's recipe version. Sharing a codec
+never merges provider identities. Preserve native retry order, classification and recipe. Clamp configured
+output to 4,096 tokens before computing the existing recipe key. Apply stricter user ceilings throughout.
+One stage is one candidate call to `complete()` and counts once toward `max_calls_per_build` (R-SYNTH-21).
+Transport retries stay in that stage. Count every underlying HTTP attempt across the build, including retries
+and identity requests, against a separate limit of six. Allow one in flight, 90 seconds total from approval
+and 20 seconds per attempt. Refuse bodies over 256 KiB before dispatch. The page stops reading on the first
+decompressed byte exceeding the lower of 1 MiB and the approved reply ceiling. Discard the buffer and send
+only `reply_too_large`, terminating with `browser_resource_limit`. Rust checks the same ceiling again before
+decoding a complete reply. The page rejects credential echoes in raw bytes and
+decoded strings before handoff and replaces provider errors with safe codes. This guarantee covers Velme-controlled
+channels and assumes a trusted page, deployment and selected provider.
+
+Browser R-SYNTH-23 keeps only the last 32 summaries in memory until reload, one per completed or aborted
+`complete()`, with safe codes, attempt counts and timing only. Lock and store hits add none. Never persist or log
+keys, headers, prompts, replies, run values or raw provider errors. Native logging is unchanged.
+
+**Dedicated provider port (velme-web/1).** Each frame has one UTF-8 JSON metadata object of at most 4,096
+bytes and at most eight nesting levels. Reject duplicate keys, unknown tags or fields and invalid types.
+Only `dispatch` and a successful `reply` carry a separate binary body (one byte buffer, no chunk messages).
+Use the approved byte limits above. Never encode credentials, exceptions or provider error bodies.
+
+Use canonical unsigned decimal strings for Worker, build serial, revision and key generation (0 through
+18446744073709551615, no leading zeros except `"0"`). Never pass them through JavaScript Number.
+`build` is `[worker, serial]` with a fresh serial per disclosure. `id` is `[build, revision, stage, attempt]`.
+Stage and attempt are one-based JSON integers (u32 candidate sequence and 1–6 build-wide HTTP sequence).
+Limits are nonnegative JSON integers. Durations are integer milliseconds. Round budgets and remaining time
+down, with `build_ms` at most 90,000 and `attempt_ms` at most 20,000. Dispatch only with positive
+`timeout_ms` within both remaining budgets. Round Retry-After up and cap at 30,000 ms (R-SYNTH-12).
+
+The closed `tuple` ids are `anthropic-messages-haiku-5-5` and `anthropic-messages-sonnet-5-5`, pinning
+`claude-haiku-5-5` and `claude-sonnet-5-5` respectively. Both use provider `anthropic`, codec `messages`
+and policy `ApiKey`. The `target` object contains `provider`, `url`, `model`, `codec` and `headers`
+(ordered arrays of two strings). The policy stays in the manifest.
+
+| `tag` | Sender | Required fields and effect |
+|---|---|---|
+| `bind` | Page | On a fresh dedicated port send `protocol` (`velme-web/1`), `release` (the same nonempty release build id checked by the adapter) and `worker`. Reject mismatches before disclosure. This binding lasts for the port's lifetime. |
+| `disclose` | Worker | `build`, `revision`, `key_generation`, `tuple`, `target`, `data`, `charge_notice`, `max_calls_per_build`, `attempts`, `build_ms`, `attempt_ms`, `request_bytes`, `reply_bytes`, `output_tokens`. Retain the frozen scope locally. |
+| `approve` | Page | Echo `build`, `revision`, `key_generation`, `tuple` for the latest disclosure on the authorizing gesture. Consume once. |
+| `dispatch` | Worker | `id`, `tuple`, `target`, `method` (`POST`), `timeout_ms` and the encoded body. Match against the live approval and the page manifest before Fetch. |
+| `reply` | Page | Echo the outstanding `id` once, with `outcome` as defined below. |
+| `revoke` | Page | `build` invalidates the matching disclosure or active grant. Ignore obsolete ids. |
+| `terminal` | Worker | `build`, `abort` (pending `id` or null) and `code` (`malformed_protocol`, `cancelled`, `watchdog_stop` or `browser_resource_limit`). Revoke before aborting. |
+
+The outcome object has a closed `kind` of `success`, `http`, `unavailable`, `timeout`, `credential_echo`,
+`reply_too_large` or `malformed`. Only `http` has further fields, integer `status` (300–599) and optional
+nullable `retry_after_ms`. Credential echo and malformed active frames terminate once with `malformed_protocol`.
+A screened success carrying an invalid provider payload retains the codec's ordinary retry classification.
+
 ## 6. Security baseline before first public release
 
 | Item | Where |
@@ -351,3 +425,6 @@ would contact no provider prints nothing (D-92).
 | AC-SEC-18 | No `VELME_SECRET_*` variable is inherited by a child started on Velme's behalf, and no secret value appears in a provider request (R-SEC-20). |
 | AC-SEC-19 | Invalid send origins, route templates and typed substitutions are refused; accepted arguments encode into bounded single wire URL segments (R-SEC-14, T-28). |
 | AC-SEC-20 | Send preparation refuses metadata names, and injected DNS results fail unless they contain one to 32 public unicast addresses; one vetted address is pinned (R-SEC-14, R-SEC-21). |
+| AC-SEC-21 | For each enabled tuple, `ac_sec_21_explicit_provider_build` checks release-bound preflight and capped generation evidence, disclosure before Build and fresh approval for any changed scope. Reject version or release mismatch before disclosure. Round-trip full-width ids on the dedicated port and exercise stale, duplicate and malformed frames. A queued edit or cancel sends nothing. Invalidation aborts in-flight Fetch and prevents retry and publication. Exercise single-flight, distinct candidate and HTTP counts, all R-SEC-22 ceilings including body-free streaming overflow at 1 MiB and a lower user limit, provider and recipe identity, safe summaries and zero dispatch from Check, LoadLocked, Run, Preview or cache hits. Reject overrides and unapproved headers against the page manifest. With a sentinel key exercise read, fixture, send, raw and decoded echo cases. Only the admitted provider header receives the key. Worker messages, UI, store, logs and summaries contain none. Hide tuples without evidence (R-SEC-22). |
+
+P7b3a.1 covers the exchange contract and Anthropic codec. P7p2a completes AC-SEC-21 with page integration.

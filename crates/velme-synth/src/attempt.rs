@@ -122,7 +122,6 @@ const NOTATION_EXTREMUM: &str = "min(xs) and max(xs) give a value or None: use `
 const NOTATION_SPLIT: &str = "`s.split(\" \")`, or `s.strip()` first";
 const NOTATION_CALLED: &str = "that goal is already called: its result is the name `{}`";
 const NOTATION_BUILTIN: &str = "call only a builtin from the allowed list";
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
 pub(crate) const COMMON_TEXTS: &[&str] = &[
     REPLY_CLAUSE,
     NOT_USABLE,
@@ -133,7 +132,6 @@ pub(crate) const COMMON_TEXTS: &[&str] = &[
     INVALID_SHAPE,
     DETAIL_HINT,
 ];
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
 pub(crate) const IR_HINTS: &[&str] = &[
     IR_NODE,
     IR_NONE,
@@ -147,9 +145,7 @@ pub(crate) const IR_HINTS: &[&str] = &[
     IR_BUILTIN,
     IR_TEXT,
 ];
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
 pub(crate) const RECORD_HINTS: &[&str] = &[RECORD_FIELDS, FIELD_TYPE];
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
 pub(crate) const NOTATION_VALIDATION_HINTS: &[&str] = &[
     NOTATION_PROBLEM,
     NOTATION_MAP_ITERATION,
@@ -219,7 +215,6 @@ pub(crate) enum NotAReply {
 }
 
 impl NotAReply {
-    #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
     pub(crate) const ALL: [Self; 7] = [
         Self::NotJson,
         Self::Refused,
