@@ -6,7 +6,9 @@ use std::sync::Arc;
 use velme_builtins::Value;
 use velme_builtins::execution::{Error, Failure};
 use velme_runtime_core::config::effect_limit_help;
-use velme_runtime_core::files::{MAX_PATH_BYTES, StagedFile, component_refusal, fold, protected, protected_directory};
+use velme_runtime_core::files::{
+    ListFailure, MAX_PATH_BYTES, StagedFile, component_refusal, fold, protected, protected_directory,
+};
 
 use crate::HostTag::{self, BrowserResourceLimit, MalformedProtocol};
 use crate::project::{MAX_MESSAGE_BYTES, MAX_PATH_COMPONENTS, SECTION_BYTES, Working, spend};
@@ -206,8 +208,17 @@ impl Files {
             .range(prefix.clone()..)
             .take_while(|(file, _)| file.starts_with(&prefix))
             .peekable();
-        if self.entries.contains_key(path) || (entries.peek().is_none() && !roots.names.contains(path)) {
-            return Err(Error::effect_failed("list", path, "there is no virtual directory at this path", None).into());
+        if entries.peek().is_none() && !roots.names.contains(path) {
+            let mut component = path;
+            loop {
+                if self.entries.contains_key(component) {
+                    return Err(ListFailure::NotDirectory.failure(path));
+                }
+                let Some((parent, _)) = component.rsplit_once('/') else {
+                    return Err(ListFailure::Missing.failure(path));
+                };
+                component = parent;
+            }
         }
         let mut scanned = BTreeSet::new();
         let mut bytes = 0;
@@ -228,11 +239,7 @@ impl Files {
                 }
             }
             if bytes as u64 > limit {
-                return Err(read_limit(
-                    "list",
-                    path,
-                    "its file names together exceed `read_max_bytes`",
-                ));
+                return Err(ListFailure::NamesTooLarge(limit).failure(path));
             }
         }
         if listed.len() as u64 > velme_builtins::limits::MAX_LIST_SIZE {

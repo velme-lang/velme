@@ -46,6 +46,7 @@ libc.workspace = true
 criterion.workspace = true
 insta.workspace = true
 tempfile.workspace = true
+velme-runtime = { workspace = true, features = ["test-scheduler-limits"] }
 velme-test-support.workspace = true
 velme-web = { path = "../velme-web", default-features = false, features = ["parity"] }
 

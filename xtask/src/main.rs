@@ -51,7 +51,7 @@ fn run() -> Result<ExitCode> {
             }
         }
         Some("layering") => {
-            let violations = layering::check_manifest(&root.join("Cargo.toml"))?;
+            let violations = layering::check_workspace(&root)?;
             for violation in &violations {
                 println!("layering: {violation}");
             }

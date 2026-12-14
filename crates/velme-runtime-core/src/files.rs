@@ -1,6 +1,48 @@
 //! Scoped write and publication ports (R-RUN-33, R-RUN-34).
 
 use unicode_normalization::UnicodeNormalization;
+use velme_builtins::execution::{Error, Failure};
+
+/// Host-independent failures while listing a directory (R-RUN-32, AC-RUN-67).
+pub enum ListFailure {
+    /// No such directory in the committed snapshot.
+    Missing,
+    /// The target or an ancestor is a file.
+    NotDirectory,
+    /// The total entry-name bytes exceed the configured read limit.
+    NamesTooLarge(u64),
+}
+
+impl ListFailure {
+    /// Construct the same VL0608 diagnostic and trace reason on both hosts (AC-RUN-67).
+    pub fn failure(self, path: &str) -> Failure {
+        let failed = |reason: &str, help| Error::effect_failed("list", path, reason, help).into();
+        match self {
+            Self::Missing => failed("it doesn't exist", None),
+            Self::NotDirectory => failed("it isn't a directory", None),
+            Self::NamesTooLarge(limit) => failed(
+                &format!(
+                    "its file names together are bigger than `read_max_bytes` ({})",
+                    read_size(limit)
+                ),
+                crate::config::effect_limit_help("read_max_bytes"),
+            ),
+        }
+    }
+}
+
+/// `bytes` in the units `[effects.limits]` takes.
+pub fn read_size(bytes: u64) -> String {
+    const MIB: u64 = 1 << 20;
+    const KIB: u64 = 1 << 10;
+    if bytes >= MIB && bytes.is_multiple_of(MIB) {
+        format!("{} MiB", bytes / MIB)
+    } else if bytes >= KIB && bytes.is_multiple_of(KIB) {
+        format!("{} KiB", bytes / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
 
 /// The local publication boundary of an evaluated live send root (D-288).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]

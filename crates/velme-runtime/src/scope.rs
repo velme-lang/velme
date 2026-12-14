@@ -202,6 +202,7 @@ pub(crate) enum CommitError {
 }
 
 pub use velme_runtime_core::files::PublicationState;
+use velme_runtime_core::files::{ListFailure, read_size};
 
 /// A destination whose pre-commit state could not be restored (R-RUN-34).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -644,7 +645,7 @@ impl Grants {
             return Err(self::failed(
                 "read",
                 target,
-                &format!("it's bigger than `read_max_bytes` ({})", size(max)),
+                &format!("it's bigger than `read_max_bytes` ({})", read_size(max)),
                 crate::config::effect_limit_help("read_max_bytes"),
             ));
         }
@@ -669,8 +670,8 @@ impl Grants {
         let base = self.open_grant(Capability::Read, checked.grant, false, None, None);
         let dir = match base.and_then(|base| self.walk(Capability::Read, base, &checked.below, false, None, None)) {
             Ok(dir) => dir,
-            Err(Reach::Missing) => return Err(failed("it doesn't exist")),
-            Err(Reach::NotDir) => return Err(failed("it isn't a directory")),
+            Err(Reach::Missing) => return Err(ListFailure::Missing.failure(target)),
+            Err(Reach::NotDir) => return Err(ListFailure::NotDirectory.failure(target)),
             Err(Reach::Refused(refusal)) => return Err(out_of_scope("list", target, Capability::Read, refusal)),
             Err(Reach::Failed(e)) => return Err(failed(&io_reason(&e))),
         };
@@ -697,15 +698,7 @@ impl Grants {
             let name = entry.file_name();
             scanned = scanned.saturating_add(name.len() as u64);
             if scanned > max_bytes {
-                return Err(self::failed(
-                    "list",
-                    target,
-                    &format!(
-                        "its file names together are bigger than `read_max_bytes` ({})",
-                        size(max_bytes)
-                    ),
-                    crate::config::effect_limit_help("read_max_bytes"),
-                ));
+                return Err(ListFailure::NamesTooLarge(max_bytes).failure(target));
             }
             let Some(name) = name.to_str() else {
                 return Err(failed("a file name in it isn't UTF-8"));
@@ -1557,19 +1550,6 @@ fn not_regular(target: &str) -> Failure {
 /// The reason an I/O error gives, in words that are the same on every OS.
 pub(crate) fn io_reason(error: &std::io::Error) -> String {
     error.kind().to_string()
-}
-
-/// `bytes` in the units `[effects.limits]` takes.
-fn size(bytes: u64) -> String {
-    const MIB: u64 = 1 << 20;
-    const KIB: u64 = 1 << 10;
-    if bytes >= MIB && bytes.is_multiple_of(MIB) {
-        format!("{} MiB", bytes / MIB)
-    } else if bytes >= KIB && bytes.is_multiple_of(KIB) {
-        format!("{} KiB", bytes / KIB)
-    } else {
-        format!("{bytes} B")
-    }
 }
 
 #[cfg(test)]

@@ -143,6 +143,19 @@ fn gallery(name: &str, bytes: &str) {
     }
 }
 
+const RUNTIME_CASES: &[&str] = &[
+    "cap",
+    "cap-reverse",
+    "rollback",
+    "forward-import",
+    "reverse-import",
+    "preview",
+    "list-file",
+    "list-missing",
+    "list-below-file",
+    "list-name-limit",
+];
+
 fn compare(dir: &Path, release: bool) {
     let cases: Vec<Value> =
         serde_json::from_slice(&fs::read(dir.join("cases.json")).expect("native cases")).expect("dossier");
@@ -150,16 +163,28 @@ fn compare(dir: &Path, release: bool) {
     for case in &cases {
         let name = case["name"].as_str().expect("case name");
         let raw = fs::read_to_string(dir.join(format!("{name}.actual"))).expect("Worker response");
-        let native = case["native"].as_str().expect("native report");
+        let adapter = case["adapter"].as_str().expect("serial adapter report");
         gallery(name, &raw);
-        gallery(name, native);
+        gallery(name, adapter);
         // The injected clocks are identical. Compare even the raw timing fields
         // and cap keys for the same schedule, before projecting across schedules.
-        assert_eq!(raw, native, "{name}");
+        assert_eq!(raw, adapter, "{name}");
+        // p7b_g8_9_native_scheduler: both native schedules must match the actual Worker.
+        if RUNTIME_CASES.contains(&name) {
+            let reports = case["runtime"].as_array().expect("native runtime reports");
+            assert_eq!(reports.len(), 2, "{name}: production jobs and --jobs 1");
+            for report in reports {
+                assert_eq!(
+                    project(report.as_str().expect("native report")),
+                    project(&raw),
+                    "{name}"
+                );
+            }
+        }
         if name == "timeout" {
             let projected = project(&raw);
             assert!(projected.contains("\"VL0603\""));
-            assert_eq!(projected, project(native));
+            assert_eq!(projected, project(adapter));
         }
         let cli = case["cli"].as_array().expect("CLI reports");
         if matches!(
@@ -246,6 +271,9 @@ fn compare(dir: &Path, release: bool) {
             let name = format!("{prefix}-{limit}");
             assert!(actual.contains_key(name.as_str()), "missing case {name}");
         }
+    }
+    for &name in RUNTIME_CASES {
+        assert!(actual.contains_key(name), "missing native reference case {name}");
     }
     let cap = |name: &str| {
         let value: Value = serde_json::from_str(&actual[name]).expect("stopped trace");

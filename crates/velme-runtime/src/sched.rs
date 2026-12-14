@@ -75,8 +75,9 @@ pub struct Options {
     pub keep_events: bool,
     /// Whether the run keeps every invocation's events for a record (`--record`); `false` by default.
     pub record_events: bool,
-    #[cfg(test)]
-    pub(crate) test_limits: (u64, u64),
+    /// Inject whole-run fuel and retained-output limits for differential tests (AC-RUN-67).
+    #[cfg(any(test, feature = "test-scheduler-limits"))]
+    pub test_limits: (u64, u64),
     #[cfg(test)]
     pub(crate) test_fuel_clock: Option<Arc<AtomicU64>>,
     #[cfg(test)]
@@ -105,7 +106,7 @@ impl Default for Options {
             record_policy: crate::events::RecordPolicy::default(),
             keep_events: false,
             record_events: false,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-scheduler-limits"))]
             test_limits: (MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES),
             #[cfg(test)]
             test_fuel_clock: None,
@@ -189,7 +190,7 @@ impl Options {
 }
 
 use std::future::Future;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-scheduler-limits"))]
 use velme_builtins::limits::{MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES};
 use velme_interp::{Error, Failure, Spent};
 #[cfg(test)]
@@ -252,9 +253,12 @@ impl Options {
         options.record_policy = self.record_policy;
         options.keep_events = self.keep_events;
         options.record_events = self.record_events;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-scheduler-limits"))]
         {
             options.limits = self.test_limits;
+        }
+        #[cfg(test)]
+        {
             options.test_fuel_clock = self.test_fuel_clock.clone();
         }
         options

@@ -20,6 +20,7 @@ velme/
 ├── crates/
 │   ├── velme-syntax/  velme-diagnostics/  velme-sema/  velme-ir/  velme-check/  velme-builtins/
 │   ├── velme-interp/  velme-synth/  velme-runtime-core/  velme-runtime/  velme-wasm/  velme-cli/  velme-test-support/
+│   ├── velme-web/                   # private, publish = false
 │   └── <crate>/benches/          criterion benchmarks of that crate, from M8 (D-130)
 ├── examples/{beginner,intermediate,games,professional}/   each with velme.lock + .velme/artifacts
 ├── tests/
@@ -215,7 +216,7 @@ then filings in the US, EU and target markets.
 
 | ID | Criterion |
 |---|---|
-| AC-REL-01 | The workspace builds with exactly the D-15 crates, including `velme-runtime-core`, and `xtask`. `rust-toolchain.toml` pins the toolchain. |
+| AC-REL-01 | The workspace builds with exactly the D-15 crates, including `velme-runtime-core` and private `velme-web`, and `xtask`. `cargo xtask layering` rejects missing members and requires `publish = false` for `velme-web`. `rust-toolchain.toml` pins the toolchain. |
 | AC-REL-02 | `xtask layering` fails when a test crate edge violating INV-9 is added (e.g. `velme-syntax → velme-runtime`). |
 | AC-REL-03 | Core crates (all but `velme-cli`) build with `--no-default-features` and no provider SDK in their dependency tree. `velme-runtime-core` also builds independently with `--no-default-features` on native and `wasm32-unknown-unknown`, without the native dependencies listed in R-CMP-21. |
 | AC-REL-04 | A release dry run produces archives for the five targets, checksums and signatures, and two builds of the same commit give binaries with identical checksums (R-REL-13); `ac_rel_04_*` checks that `release.yml` has these steps and the dry-run guard (D-143, D-149). |
