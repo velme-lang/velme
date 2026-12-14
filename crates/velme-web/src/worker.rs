@@ -84,7 +84,12 @@ fn reply(mut report: Vec<u8>, adapter: &Adapter, imported: &[VirtualFile<'_>]) -
 }
 
 /// Execute an accepted, immutable Worker frame with host-supplied sources (R-RUN-44).
-pub fn execute_frame(mut frame: &[u8], clock: Arc<dyn Clock>, snapshot: RunSnapshot) -> Result<Vec<u8>, HostTag> {
+pub fn execute_frame(
+    build_id: &str,
+    mut frame: &[u8],
+    clock: Arc<dyn Clock>,
+    snapshot: RunSnapshot,
+) -> Result<Vec<u8>, HostTag> {
     if frame.len() > project::MAX_MESSAGE_BYTES {
         return Err(BrowserResourceLimit);
     }
@@ -133,7 +138,7 @@ pub fn execute_frame(mut frame: &[u8], clock: Arc<dyn Clock>, snapshot: RunSnaps
         return Err(MalformedProtocol);
     }
 
-    let mut adapter = Adapter::new(clock, RELEASE);
+    let mut adapter = Adapter::new(clock, build_id);
     #[cfg(feature = "parity")]
     {
         adapter.probe = h.probe;
@@ -271,7 +276,8 @@ mod wasm {
 
     /// Return the canonical report section, followed by committed path/text sections.
     #[wasm_bindgen]
-    pub fn execute(frame: &[u8]) -> Result<Vec<u8>, String> {
-        execute_frame(frame, Arc::new(Host), RunSnapshot::capture(&Host)).map_err(|tag| tag.as_str().to_owned())
+    pub fn execute(build_id: &str, frame: &[u8]) -> Result<Vec<u8>, String> {
+        execute_frame(build_id, frame, Arc::new(Host), RunSnapshot::capture(&Host))
+            .map_err(|tag| tag.as_str().to_owned())
     }
 }

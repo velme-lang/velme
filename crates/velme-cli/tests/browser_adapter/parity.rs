@@ -122,7 +122,7 @@ impl<'a> Case<'a> {
             store: vec![],
             fixtures: vec![],
             header: json!({
-                "protocol":PROTOCOL, "build":velme_web::RELEASE, "path":path, "goal":goal,
+                "protocol":PROTOCOL, "build":build_id(), "path":path, "goal":goal,
                 "trace":true, "preview":false, "files":0, "probe":{},
                 "fetch":["rates.example"],"read":["data"],"write":["data"],"send":["events"],
                 "fixtures":[], "artifacts":files.artifacts.iter().map(|a|a.0).collect::<Vec<_>>()
@@ -197,7 +197,7 @@ impl Cases {
             seed: MAX_SEED,
         };
         let mut changes = vec![];
-        let (text, value) = match velme_web::execute_frame(&frame, clock, context) {
+        let (text, value) = match velme_web::execute_frame(&build_id(), &frame, clock, context) {
             Ok(bytes) => {
                 let mut reply = bytes.as_slice();
                 let bytes = take_section(&mut reply);
@@ -250,6 +250,9 @@ impl Cases {
         files.lock = fs::read(dir.join("velme.lock")).expect("committed lock");
         assert_eq!(files.artifacts.len(), 3);
         let mut case = Case::new(&files, file, "Main", r#"{"x":4}"#);
+        if std::env::var_os("VELME_GALLERY_ONLY").is_some() {
+            case.header.as_object_mut().expect("header").remove("probe");
+        }
         for (name, command) in [("gallery-trace", "trace"), ("gallery", "run")] {
             case.header["trace"] = json!(command == "trace");
             self.add(name, &case, "");
@@ -367,6 +370,7 @@ fn frame_rejects_truncated_extra_and_oversize_sections() {
     use velme_web::HostTag::{BrowserResourceLimit, MalformedProtocol};
     let execute = |bytes: &[u8]| {
         velme_web::execute_frame(
+            &build_id(),
             bytes,
             Arc::new(Fixed),
             RunSnapshot {
@@ -398,14 +402,16 @@ fn native_dossier() {
         .unwrap_or_else(|| dir.clone());
     let mut cases = Cases { out, entries: vec![] };
     cases.gallery();
-    let mut effects = effect_project_in(dir.clone());
-    let config = b"[effects]\nclock = true\nrandom = true\nread = [\"data\"]\nwrite = [\"data\"]\nfetch = [\"rates.example\"]\n[effects.record]\nread = \"full\"\n[effects.send]\nevents = { origin = \"https://api.example.net\", path = \"/events\", methods = [\"POST\"] }\n";
-    fs::write(dir.join("velme.toml"), config).expect("grants");
-    effects.config = Some(config.to_vec());
-    let files = dossier(&dir);
-    cases.pure(&dir, &files);
-    cases.effects(&dir, &effects);
-    cases.resources(&files, &effects);
+    if std::env::var_os("VELME_GALLERY_ONLY").is_none() {
+        let mut effects = effect_project_in(dir.clone());
+        let config = b"[effects]\nclock = true\nrandom = true\nread = [\"data\"]\nwrite = [\"data\"]\nfetch = [\"rates.example\"]\n[effects.record]\nread = \"full\"\n[effects.send]\nevents = { origin = \"https://api.example.net\", path = \"/events\", methods = [\"POST\"] }\n";
+        fs::write(dir.join("velme.toml"), config).expect("grants");
+        effects.config = Some(config.to_vec());
+        let files = dossier(&dir);
+        cases.pure(&dir, &files);
+        cases.effects(&dir, &effects);
+        cases.resources(&files, &effects);
+    }
     fs::write(
         cases.out.join("cases.json"),
         serde_json::to_vec(&cases.entries).expect("cases"),
@@ -602,4 +608,8 @@ impl Cases {
             self.add(&format!("merge-{spare}"), &put, if spare == 0 { LIMIT } else { "" });
         }
     }
+}
+
+fn build_id() -> String {
+    std::env::var("VELME_BROWSER_RELEASE").unwrap_or_else(|_| velme_web::RELEASE.to_owned())
 }

@@ -297,8 +297,15 @@ fn ac_cmp_13_locked_adapter_reports() {
 mod parity;
 #[path = "../../tests/browser/projection.rs"]
 mod projection;
+#[path = "browser_gates/release.rs"]
+mod release;
 
 #[test]
 fn ac_run_67_browser_native_parity() {
-    parity::check(&workspace_root().expect("workspace"));
+    parity::check(&workspace_root().expect("workspace"), false);
+}
+
+#[test]
+fn ac_web_01_browser_host_gate() {
+    parity::check(&workspace_root().expect("workspace"), true);
 }

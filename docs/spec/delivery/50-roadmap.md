@@ -129,7 +129,8 @@ goal Main(x: Number) -> Number:
 
 | Item | Notes |
 |---|---|
-| Playground: editor, run button, trace view, goal graph, friendly failures | consumes library APIs (INV-9); first place D-37 applies |
+| P7b — Browser host | G8 verifies locked parity and the release size baseline (AC-RUN-67, AC-WEB-01, `tooling/42`) |
+| P7p — Playground | after G8, ship the editor, run button, trace view, goal graph and friendly failures (INV-9, D-37) |
 | Coach: telemetry → candidate → validate → checks → benchmark → store; later A/B, promotion, rollback | safety rule in `runtime/32` |
 | Tree-sitter grammar, LSP, VS Code extension | D-25 corpus parity |
 | Further providers, provider routing | trait already neutral |

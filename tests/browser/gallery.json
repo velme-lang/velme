@@ -1,0 +1,17 @@
+[
+  {
+    "source": "examples/beginner/double_then_add_one.velme",
+    "lock": "examples/beginner/velme.lock",
+    "goal": "Main",
+    "input": {
+      "x": 4
+    },
+    "sha256": {
+      "examples/beginner/double_then_add_one.velme": "6ebde340080e052b99d0d166c629fee1d8cedaf7866bd571536dc3c55dd473fb",
+      "examples/beginner/velme.lock": "09ce12b66f161d4970d5bf69e3438c647fb63220dbdadc87ba5a26f90c6ba305",
+      "examples/beginner/.velme/artifacts/b3-9e9b94cd2e51ff7a89c4ae2b84e76813c87d44dd5f70e665209a7b9d521f5c69.json": "8233ecf529af11302cd0d822b39553ddf039367916210a8c3aa1fe169dd6f48f",
+      "examples/beginner/.velme/artifacts/b3-e5a1b4a1bf06545c6cc98c2384c554a8bf1857dff4be8ffd4a7d3ee3c0a98a56.json": "c222a4b22b9659a73aaef526da77143cddc693053ec5a593f009ec076db4c12f",
+      "examples/beginner/.velme/artifacts/b3-a5e9d71736841b57ca342a75304b2bdb47be952c14eb27211fe2c815184958de.json": "1d011fb2a89d117916bea36dd9969f8ed750f9ad5062476f74c8f474eb6df223"
+    }
+  }
+]
