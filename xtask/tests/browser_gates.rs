@@ -199,8 +199,11 @@ fn ac_cmp_12_portable_graph() {
             }
             let mut build = cargo(&root);
             build.arg("build").args(args).arg("--message-format=json");
-            if *name == "velme-web" && target == BROWSER {
-                build.arg("--release");
+            if target == BROWSER {
+                build.arg("--target-dir").arg(root.join("target/browser-portable"));
+                if *name == "velme-web" {
+                    build.arg("--release");
+                }
             }
             let build = output(&mut build);
             // A successful cargo check reports only metadata, even when a prior build left an rlib on disk.

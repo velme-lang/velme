@@ -2855,9 +2855,11 @@ name = "xtask"
 version = "0.4.0-alpha.1"
 dependencies = [
  "anyhow",
+ "rustix",
  "serde_json",
  "sha2",
  "tempfile",
+ "wasmparser 0.263.0",
 ]
 
 [[package]]
