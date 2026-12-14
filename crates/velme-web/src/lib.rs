@@ -2,14 +2,17 @@
 
 #![forbid(unsafe_code)]
 
+mod admission;
 mod browser_effects;
+mod preview;
 mod project;
 mod reports;
 mod virtual_files;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use admission::Evaluation;
 use browser_effects::{BrowserEffects, ProjectEffects};
 use project::{Admitted, Prepared, WORKING_BYTES};
 use velme_builtins::Value;
@@ -26,6 +29,7 @@ use velme_runtime_core::wave::SerialWaveExecutor;
 use velme_sema::hir::{GoalId, Program};
 use virtual_files::{Files, MergeError};
 
+pub use admission::{EffectiveScope, PublicRoute, Scope, Snapshot};
 pub use browser_effects::{EffectSnapshot, FetchFixture};
 pub use project::{ArtifactBytes, Project};
 pub use virtual_files::VirtualFile;
@@ -73,17 +77,21 @@ pub enum Operation<'a> {
         /// Options for this evaluation.
         options: RunOptions,
     },
-    /// Evaluate a locked root with offline fixtures and the accepted virtual file generation (R-RUN-44).
-    RunWithEffects {
-        /// Handle issued by this adapter for the current revision.
+    /// Preflight a locked Run or Preview and display the exact scope for acceptance.
+    Inspect {
+        /// The locked root, including the intended operation.
         handle: &'a Handle,
         /// Optional UTF-8 JSON input object.
         input: Option<&'a [u8]>,
-        /// Options for this evaluation.
+        /// Options bound to this evaluation.
         options: RunOptions,
-        /// Fixture input and generation accepted for this run.
+        /// Offline fixtures and virtual file generation.
         effects: EffectSnapshot<'a>,
+        /// Host-selected subset of the project's grants.
+        scope: Scope<'a>,
     },
+    /// Accept a displayed Run or Preview. No evaluation payload can change here.
+    Accept(Box<Snapshot>),
     /// Replace the committed virtual namespace with an imported snapshot (R-RUN-44).
     ImportFiles {
         /// Generation this import may replace.
@@ -118,7 +126,8 @@ pub enum HandlePurpose {
 /// Options for one serial interpreter run.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RunOptions {
-    /// Include the native trace object in the result report.
+    /// Include the native trace object for Run. Clear this flag when switching to Preview
+    /// after a send refusal. A traced Preview is a malformed request.
     pub trace: bool,
 }
 
@@ -150,6 +159,8 @@ pub enum Outcome {
     Report(Vec<u8>),
     /// A complete validated root is active.
     Loaded(Handle),
+    /// Effective authority and single-use evaluation returned by Inspect.
+    Scope(Box<Snapshot>),
     /// The virtual file import was committed (R-RUN-44).
     FilesImported,
     /// The active root was released.
@@ -218,6 +229,7 @@ pub struct Adapter {
     latest_request: Option<u64>,
     pending: Option<Pending>,
     active: Option<Loaded>,
+    inspected: Weak<Mutex<Option<Evaluation>>>,
     files: Arc<Files>,
     file_generation: u64,
 }
@@ -263,6 +275,7 @@ impl Adapter {
             latest_request: None,
             pending: None,
             active: None,
+            inspected: Weak::new(),
             files: Arc::default(),
             file_generation: 0,
         }
@@ -313,6 +326,7 @@ impl Adapter {
             return Err(self.cancel(request.revision, request.request_id, target_request_id));
         }
         if self.revision != Some(request.revision) {
+            self.discard_inspection();
             self.active = None;
             self.pending = None;
             self.revision = Some(request.revision);
@@ -380,27 +394,51 @@ impl Adapter {
         })
     }
 
-    fn execute(&self, operation: Operation<'_>, frame: usize) -> Result<(Outcome, Update), HostTag> {
+    fn discard_inspection(&mut self) {
+        if let Some(payload) = std::mem::take(&mut self.inspected).upgrade() {
+            payload.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+    }
+
+    fn execute(&mut self, operation: Operation<'_>, frame: usize) -> Result<(Outcome, Update), HostTag> {
+        // Release the previous inspection before allocating another request's working budget.
+        // Only the client ticket keeps the payload alive between requests.
+        if !matches!(operation, Operation::Accept(_)) {
+            self.discard_inspection();
+        }
         let held = self.files.retained_bytes() + self.active.as_ref().map_or(0, |loaded| loaded.retained_bytes);
         let keep = Update::Keep;
         match operation {
             Operation::Check(project) => Ok((check(project, held, frame)?, keep)),
             Operation::LoadLocked { project, goal, purpose } => load(project, goal, purpose, &self.files, held, frame),
-            Operation::Run { handle, input, options }
-            | Operation::RunWithEffects {
-                handle, input, options, ..
-            } => {
+            Operation::Run { handle, input, options } => {
                 let active = self.active(handle)?;
                 if active.purpose != HandlePurpose::Run {
                     return Err(HostTag::StaleHandle);
                 }
-                let snapshot = match operation {
-                    Operation::RunWithEffects { effects, .. } => Some(effects),
-                    _ => None,
-                };
-                let (outcome, files) = active.run(input, options, self, frame, snapshot)?;
-                Ok((outcome, files.map_or(Ok(keep), |files| self.file_update(files))?))
+                match active.inspect(input, options, self, frame, None, Scope::default())? {
+                    Outcome::Scope(snapshot) => self.accept(*snapshot),
+                    failure => Ok((failure, keep)),
+                }
             }
+            Operation::Inspect {
+                handle,
+                input,
+                options,
+                effects,
+                scope,
+            } => {
+                let active = self.active(handle)?;
+                if active.purpose == HandlePurpose::Preview && options.trace {
+                    return Err(HostTag::MalformedProtocol);
+                }
+                let outcome = active.inspect(input, options, self, scope.measure(frame)?, Some(effects), scope)?;
+                if let Outcome::Scope(ticket) = &outcome {
+                    self.inspected = Arc::downgrade(&ticket.payload);
+                }
+                Ok((outcome, keep))
+            }
+            Operation::Accept(snapshot) => self.accept(*snapshot),
             Operation::ImportFiles { file_generation, files } => {
                 self.check_generation(file_generation)?;
                 let (files, working) = Files::import(files, held, frame)?;
@@ -420,6 +458,16 @@ impl Adapter {
             Operation::Reset => Ok((Outcome::Reset, Update::Clear)),
             Operation::Cancel { .. } => Err(HostTag::MalformedProtocol),
         }
+    }
+
+    fn accept(&self, snapshot: Snapshot) -> Result<(Outcome, Update), HostTag> {
+        let active = self.active(&snapshot.handle)?;
+        self.check_generation(snapshot.generation)?;
+        let (outcome, files) = active.run(snapshot.take()?, self)?;
+        Ok((
+            outcome,
+            files.map_or(Ok(Update::Keep), |files| self.file_update(files))?,
+        ))
     }
 
     fn check_generation(&self, generation: u64) -> Result<(), HostTag> {
@@ -566,14 +614,15 @@ fn prepare_root<'a>(prepared: &Prepared<'_>, goal: &'a str) -> Result<RootResult
 }
 
 impl Loaded {
-    fn run(
+    fn inspect(
         &self,
         input: Option<&[u8]>,
         flags: RunOptions,
         adapter: &Adapter,
         frame: usize,
         snapshot: Option<EffectSnapshot<'_>>,
-    ) -> Result<(Outcome, Option<Files>), HostTag> {
+        scope: Scope<'_>,
+    ) -> Result<Outcome, HostTag> {
         let (frame, fixture_reserve) = snapshot.map_or(Ok((frame, 0)), |snapshot| snapshot.measure(frame))?;
         let input = project::run_input(input, frame)?;
         let input_working = input.map_or(Ok(0), project::input_reserve)?;
@@ -587,90 +636,150 @@ impl Loaded {
         let goal = &target.name;
         let inputs = decode_inputs(&self.program, self.goal, input, &[]);
         working += decode_scratch;
+        let failed = |diagnostics: &[Diagnostic]| {
+            let mut report = reports::Report::new(&self.file, &self.source, &self.diagnostics, working)?;
+            report.failed(goal, diagnostics)?;
+            report.finish()
+        };
         let inputs = match inputs {
             Ok(inputs) => inputs,
-            Err(diagnostics) => {
-                let mut report = reports::Report::new(&self.file, &self.source, &self.diagnostics, working)?;
-                report.failed(goal, &diagnostics)?;
-                return Ok((report.finish()?, None));
-            }
+            Err(diagnostics) => return failed(&diagnostics),
         };
-
         let effects = transitive_effects(&self.program, self.goal);
-        if effects
-            .iter()
-            .any(|effect| !matches!(*effect, "fetch" | "read" | "write"))
-            || (!effects.is_empty() && snapshot.is_none())
-        {
+        if self.purpose == HandlePurpose::Run && effects.contains("send") {
+            return failed(&[Diagnostic::new(
+                Code::EffectNotAllowed,
+                target.span,
+                "This goal can send a request. Choose Preview to see what it would send.",
+            )]);
+        }
+        if !effects.is_empty() && snapshot.is_none() {
             return Err(HostTag::EffectsUnavailable);
         }
-        if let Some(snapshot) = snapshot {
-            adapter.check_generation(snapshot.file_generation)?;
+        let snapshot = snapshot.unwrap_or(EffectSnapshot {
+            file_generation: adapter.file_generation,
+            fixtures: &[],
+        });
+        adapter.check_generation(snapshot.file_generation)?;
+        if scope
+            .seed
+            .is_some_and(|seed| seed > velme_runtime_core::clock::MAX_SEED)
+        {
+            return Err(HostTag::MalformedProtocol);
+        }
+        if scope.native_approvals.is_some() {
+            return failed(&[Diagnostic::new(
+                Code::EffectOutOfScope,
+                target.span,
+                "Native approvals cannot be imported into a browser run.",
+            )]);
         }
         project::spend(&mut working, fixture_reserve)?;
-        if snapshot.is_some() && self.effects.is_none() {
-            project::spend(&mut working, browser_effects::CONFIG_RESERVE)?;
+        project::spend(
+            &mut working,
+            browser_effects::CONFIG_RESERVE + self.effects.as_ref().map_or(0, |e| e.reserve),
+        )?;
+        let mut project = self
+            .effects
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| ProjectConfig::default().into());
+        project.restrict(&effects, scope);
+        if let Err(diagnostic) = project.screen(self) {
+            let mut report = reports::Report::new(&self.file, &self.source, &self.diagnostics, working)?;
+            report.failed(goal, &[diagnostic])?;
+            return report.finish();
         }
         let host = Arc::new(HostBudget::new(working as u64, 128));
-        let browser = snapshot
-            .map(|snapshot| {
-                let config = self
-                    .effects
-                    .clone()
-                    .unwrap_or_else(|| Arc::new(ProjectConfig::default().into()));
-                BrowserEffects::new(config, Arc::clone(&adapter.files), snapshot, Arc::clone(&host))
-            })
-            .transpose()?;
+        let browser = BrowserEffects::new(
+            Arc::new(project),
+            Arc::clone(&adapter.files),
+            snapshot,
+            self.purpose == HandlePurpose::Preview,
+            Arc::clone(&host),
+        )?;
+        Ok(Outcome::Scope(Box::new(Snapshot {
+            handle: self.handle.clone(),
+            goal: goal.clone(),
+            purpose: self.purpose,
+            generation: snapshot.file_generation,
+            payload: Arc::new(Mutex::new(Some(Evaluation {
+                inputs,
+                flags,
+                host,
+                browser,
+            }))),
+        })))
+    }
 
-        let mut options = Options::new(Arc::clone(&adapter.clock), Arc::new(ZeroClock), Arc::new(ZeroClock));
-        options.keep_events = flags.trace;
-        options.host_budget = Some(Arc::clone(&host));
-        if let Some(browser) = &browser {
-            browser.configure(&mut options, effects.contains("write"));
+    fn run(&self, snapshot: Evaluation, adapter: &Adapter) -> Result<(Outcome, Option<Files>), HostTag> {
+        let Evaluation {
+            inputs,
+            flags,
+            host,
+            browser,
+        } = snapshot;
+        let target = self.program.goals.get(self.goal.0).ok_or(HostTag::StaleHandle)?;
+        let goal = &target.name;
+        let options = browser.options(
+            Arc::clone(&adapter.clock),
+            flags.trace,
+            transitive_effects(&self.program, self.goal).contains("write"),
+        );
+        if let Some(requests) = &browser.preview {
+            let outcome = reports::preview(
+                &self.file,
+                &self.source,
+                &self.diagnostics,
+                goal,
+                requests,
+                &host,
+                || self.schedule(inputs, options, &host),
+            )?;
+            return Ok((outcome, None));
         }
         let mut run = self.schedule(inputs, options, &host)?;
+        if host.exhausted() {
+            return Err(HostTag::BrowserResourceLimit);
+        }
         if !run.reproducible() {
             return Err(HostTag::WatchdogStop);
         }
         let mut remaining = host.remaining() as usize;
-        let files = if let Some(browser) = browser {
-            let batch = browser.take_staged()?;
-            if run.outcome.is_ok() && !batch.is_empty() {
-                let merged = match adapter.files.merge(&batch, &mut remaining) {
-                    Ok(files) => match root_obstruction(&files, self.effects.as_deref(), remaining)? {
-                        Some(diagnostic) => Err(diagnostic),
-                        None => Ok(files),
-                    },
-                    Err(MergeError::Limit) => return Err(HostTag::BrowserResourceLimit),
-                    Err(MergeError::Collision) => Err(Diagnostic::new(
-                        Code::WriteConflict,
-                        target.span,
-                        "The saved paths conflict with the virtual files. No files were saved.",
-                    )),
-                    Err(MergeError::Obstructed { file, descendant }) => Err(Diagnostic::new(
-                        Code::EffectFailed,
-                        target.span,
-                        format!(
-                            "The virtual file `{file}` blocks a directory needed for `{descendant}`. No files were saved."
-                        ),
-                    )),
-                };
-                match merged {
-                    Ok(files) => {
-                        project::spend(
-                            &mut remaining,
-                            batch.iter().map(|(path, _)| size_of::<String>() + path.len()).sum(),
-                        )?;
-                        run.saved = batch.into_iter().map(|(path, _)| path).collect();
-                        Some(files)
-                    }
-                    Err(diagnostic) => {
-                        run.outcome = Err(sched::Failed::new(goal, vec![diagnostic]));
-                        None
-                    }
+        let mut batch = browser.take_staged()?;
+        let files = if run.outcome.is_ok() && !batch.is_empty() {
+            let merged = match adapter.files.merge(&batch, &mut remaining) {
+                Ok(files) => match root_obstruction(&files, self.effects.as_deref(), remaining)? {
+                    Some(diagnostic) => Err(diagnostic),
+                    None => Ok(files),
+                },
+                Err(MergeError::Limit) => return Err(HostTag::BrowserResourceLimit),
+                Err(MergeError::Collision) => Err(Diagnostic::new(
+                    Code::WriteConflict,
+                    target.span,
+                    "The saved paths conflict with the virtual files. No files were saved.",
+                )),
+                Err(MergeError::Obstructed { file, descendant }) => Err(Diagnostic::new(
+                    Code::EffectFailed,
+                    target.span,
+                    format!(
+                        "The virtual file `{file}` blocks a directory needed for `{descendant}`. No files were saved."
+                    ),
+                )),
+            };
+            match merged {
+                Ok(files) => {
+                    project::spend(
+                        &mut remaining,
+                        batch.iter().map(|(path, _)| size_of::<String>() + path.len()).sum(),
+                    )?;
+                    run.saved = batch.drain(..).map(|(path, _)| path).collect();
+                    Some(files)
                 }
-            } else {
-                None
+                Err(diagnostic) => {
+                    run.outcome = Err(sched::Failed::new(goal, vec![diagnostic]));
+                    None
+                }
             }
         } else {
             None
@@ -681,6 +790,10 @@ impl Loaded {
     }
 
     fn schedule(&self, inputs: Vec<Value>, options: Options, host: &Arc<HostBudget>) -> Result<GoalRun, HostTag> {
+        // A browser run must never enter a dispatch-capable or recording scheduler.
+        if options.live_send.is_some() || options.record_events {
+            return Err(HostTag::EffectsUnavailable);
+        }
         // The scheduler owns a second copy of the loaded project only during evaluation.
         let scheduler_copy = self.retained_bytes as u64;
         if !host.reserve(scheduler_copy) {
@@ -696,8 +809,8 @@ impl Loaded {
             options,
         );
         host.release(scheduler_copy);
-        if host.exhausted() {
-            return Err(HostTag::BrowserResourceLimit);
+        if run.send_execution.is_some() {
+            return Err(HostTag::EffectsUnavailable);
         }
         Ok(run)
     }

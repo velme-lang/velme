@@ -6,6 +6,10 @@ use std::fmt::Debug;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// The largest portable run seed, 2⁵³ − 1 (R-RUN-05, D-201).
+pub const MAX_SEED: u64 = (1 << 53) - 1;
+
 /// Sources sampled once before executing live effects.
 pub trait RunSources {
     /// Host entropy or the user's explicit run seed.

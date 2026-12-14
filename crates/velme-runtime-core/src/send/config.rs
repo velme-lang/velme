@@ -382,7 +382,7 @@ fn unreserved(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"-._~".contains(&byte)
 }
 
-const METADATA_HOSTS: &[&str] = &["metadata.google.internal", "metadata.goog", "metadata"];
+pub(crate) const METADATA_HOSTS: &[&str] = &["metadata.google.internal", "metadata.goog", "metadata"];
 
 /// Whether a route points to a reserved metadata hostname (RFC 0007 §2).
 pub fn metadata_host(host: &str) -> bool {

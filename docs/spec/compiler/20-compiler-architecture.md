@@ -161,9 +161,11 @@ pub fn explain(p: &hir::Program, g: GoalId) -> Explanation;                     
 **R-CMP-18** `analyze` is synchronous, allocation-bounded and fast enough for keystroke-level use by an editor
 (target: < 50 ms for a 1 000-line file, `delivery/51`).
 **R-CMP-19** Everything that can reach a provider takes the provider's `SynthBackend` (`compiler/22` R-SYNTH-25) as an explicit argument; passing `None` (the
-`--locked`/offline path) makes synthesis impossible by construction (INV-7). The only other network path is `run`'s
-real `fetch` handler, used only for a run whose entry goal's subtree declares `fetch`; `--offline` refuses that run
-(`VL0802`), and check, build and test never perform an effect (`compiler/22` R-SYNTH-74).
+`--locked`/offline path) makes synthesis impossible by construction (INV-7). The only permitted network paths are explicit
+provider synthesis and native live `fetch` and `send` for declared, authorized effects. Native `run --offline`
+refuses a run whose entry goal's subtree declares `fetch` (`VL0802`). Browser execution uses offline fetch fixtures
+and prepares outbound requests only in Preview, without runtime DNS or dispatch (R-RUN-44). Only an explicit
+synthesis build can use a provider in the browser. Check, build and test never perform runtime effects (`compiler/22` R-SYNTH-74).
 **R-CMP-20** The native `build` entry point in `velme-runtime` delegates to `velme-runtime-core`. The core applies
 lock and store staleness rules and the `compiler/22` R-SYNTH-02 lookup order: matching lock entry, candidates under
 the same synthesis key in store order, then the explicit synthesis backend. Strict locked loads use the exact

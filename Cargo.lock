@@ -2349,6 +2349,7 @@ dependencies = [
 name = "velme-web"
 version = "0.4.0-alpha.1"
 dependencies = [
+ "serde",
  "velme-builtins",
  "velme-diagnostics",
  "velme-ir",

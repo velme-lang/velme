@@ -11,9 +11,8 @@ use velme_diagnostics::{Diagnostic, Span};
 use velme_runtime_core::config::{EffectConfig, ProjectConfig, effect_limit_help};
 use velme_runtime_core::effects::EffectLimits;
 use velme_runtime_core::fetch::{
-    MAX_RESPONSE_HEADER_BYTES, MAX_RESPONSE_HEADERS, SET_COOKIE, content_encoding, credential_grant_matches,
-    fixture_request_identity, grant_refusal, public_fetch_host, request_host, request_uri, safe_fetch_target,
-    valid_response_header,
+    MAX_RESPONSE_HEADER_BYTES, MAX_RESPONSE_HEADERS, SET_COOKIE, content_encoding, fixture_request_identity,
+    request_uri, safe_fetch_target, valid_response_header,
 };
 use velme_runtime_core::files::{Publication, RunFiles, StagedFile};
 use velme_runtime_core::sched::Options;
@@ -22,7 +21,7 @@ use crate::HostTag::{self, BrowserResourceLimit, MalformedProtocol};
 use crate::project::{MAX_MESSAGE_BYTES, SECTION_BYTES, spend};
 use crate::virtual_files::{Files, Roots};
 
-const FIXTURE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const FIXTURE_BYTES: usize = 16 * 1024 * 1024;
 const FIXTURE_ENTRY_BYTES: usize = 256;
 const FIXTURE_HEADER_BYTES: usize = 256;
 // Fixed effect settings, including defaults, alongside the parsed config buffer reservation.
@@ -86,12 +85,16 @@ impl EffectSnapshot<'_> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct ProjectEffects {
-    config: EffectConfig,
-    bound_fetch: BTreeSet<String>,
-    read: Roots,
-    write: Roots,
+    pub(super) reserve: usize,
+    pub(super) config: EffectConfig,
+    pub(super) send: velme_runtime_core::send::SendConfig,
+    pub(super) now_ms: Option<u64>,
+    pub(super) seed: Option<u64>,
+    pub(super) bound_fetch: BTreeSet<String>,
+    pub(super) read: Roots,
+    pub(super) write: Roots,
 }
 
 impl From<ProjectConfig> for ProjectEffects {
@@ -99,7 +102,11 @@ impl From<ProjectConfig> for ProjectEffects {
         Self {
             read: Roots::new(&project.effects.read),
             write: Roots::new(&project.effects.write),
+            reserve: 0,
             config: project.effects,
+            send: project.send,
+            now_ms: None,
+            seed: None,
             bound_fetch: project.fetch_auth.into_keys().collect(),
         }
     }
@@ -188,9 +195,10 @@ impl Response {
 
 #[derive(Debug)]
 pub(super) struct BrowserEffects {
-    project: Arc<ProjectEffects>,
+    pub(super) project: Arc<ProjectEffects>,
     files: Arc<Files>,
     fixtures: BTreeMap<Vec<u8>, Result<Response, Cow<'static, str>>>,
+    pub(super) preview: Option<crate::preview::Requests>,
     staged: Mutex<Vec<StagedFile>>,
     host: Arc<HostBudget>,
 }
@@ -200,6 +208,7 @@ impl BrowserEffects {
         project: Arc<ProjectEffects>,
         files: Arc<Files>,
         snapshot: EffectSnapshot<'_>,
+        preview: bool,
         host: Arc<HostBudget>,
     ) -> Result<Arc<Self>, HostTag> {
         let limit = project
@@ -226,17 +235,41 @@ impl BrowserEffects {
             project,
             files,
             fixtures,
+            preview: preview.then(crate::preview::Requests::default),
             staged: Mutex::new(Vec::new()),
             host,
         }))
     }
 
-    pub(super) fn configure(self: &Arc<Self>, options: &mut Options, write: bool) {
+    pub(super) fn options(
+        self: &Arc<Self>,
+        clock: Arc<dyn velme_runtime_core::clock::Clock>,
+        trace: bool,
+        write: bool,
+    ) -> Options {
+        let mut options = Options::new(clock, Arc::new(crate::ZeroClock), Arc::new(crate::ZeroClock));
+        options.keep_events = trace;
+        options.host_budget = Some(Arc::clone(&self.host));
+        if self.preview.is_some() {
+            options.commit_writes = false;
+            options.preview_send_limit = Some(
+                self.project
+                    .config
+                    .limits
+                    .get("send_max_ops")
+                    .copied()
+                    .unwrap_or(velme_builtins::send::MAX_OPS),
+            );
+        }
+
         options.effects = self.clone();
+        options.now_ms = self.project.now_ms;
+        options.run_seed = self.project.seed;
         options.effect_limits = EffectLimits::of(&self.project.config);
         if write {
             options.writes = Some(self.clone());
         }
+        options
     }
 
     pub(super) fn take_staged(&self) -> Result<Vec<StagedFile>, HostTag> {
@@ -246,24 +279,6 @@ impl BrowserEffects {
 
     fn fetch(&self, operation: &str, url: &str) -> Result<Value, Failure> {
         let target = safe_fetch_target(url);
-        let refuse = |reason| Error::out_of_scope("fetch", &target, reason, None);
-        let uri = request_uri(url).map_err(refuse)?;
-        let host = request_host(&uri).ok_or_else(|| refuse("the URL has no host"))?;
-        let scheme = uri.scheme_str().ok_or_else(|| refuse("the URL has no scheme"))?;
-        if !public_fetch_host(&uri) {
-            return Err(refuse("the host is refused by the browser floor").into());
-        }
-        if let Some(reason) = grant_refusal(&self.project.config.fetch, &uri, scheme, host) {
-            return Err(refuse(reason).into());
-        }
-        if self
-            .project
-            .bound_fetch
-            .iter()
-            .any(|key| credential_grant_matches(key, &uri))
-        {
-            return Err(refuse("credential-bound fetch is unavailable in the browser").into());
-        }
         let key = fixture_request_identity(url);
         let failed = |reason| {
             let help = (reason == "the body exceeds `fetch_max_bytes`")
@@ -278,12 +293,29 @@ impl BrowserEffects {
             .value(operation, &target)
     }
 
-    fn perform(&self, operation: &str, args: &[Value]) -> Result<Value, Failure> {
+    fn perform(
+        &self,
+        invocation: &[InvocationStep],
+        ordinal: u64,
+        operation: &str,
+        args: &[Value],
+    ) -> Result<Value, Failure> {
+        // Log a logical access only after authorization, even when its result will be rejected.
+        let access = |name| match &self.preview {
+            Some(log) => log.access(&self.host, invocation, ordinal, name),
+            None => Ok(()),
+        };
         let Some(Value::Text(text)) = args.first() else {
             return Err(velme_builtins::Error::Internal.into());
         };
         match operation {
-            "fetch" | "fetch_text" => self.fetch(operation, text),
+            "fetch" | "fetch_text" => {
+                self.project
+                    .screen_fetch(text)
+                    .map_err(|reason| Error::out_of_scope("fetch", &safe_fetch_target(text), reason, None))?;
+                access("GET")?;
+                self.fetch(operation, text)
+            }
             "read_text" | "list_files" => {
                 let limit = self
                     .project
@@ -294,9 +326,11 @@ impl BrowserEffects {
                     .ok_or(velme_builtins::Error::Internal)?;
                 if operation == "read_text" {
                     let path = self.project.read.authorize("read", text)?;
+                    access("read_text")?;
                     self.files.read(&path, &self.project.read, limit)
                 } else {
                     let path = self.project.read.authorize("list", text)?;
+                    access("list_files")?;
                     self.files.list(&path, &self.project.read, limit)
                 }
             }
@@ -306,18 +340,42 @@ impl BrowserEffects {
 }
 
 impl EffectHandler for BrowserEffects {
+    fn send_body_limit(&self) -> Option<u64> {
+        self.project.config.limits.get("send_max_bytes").copied()
+    }
+
     fn perform_with_stop(
         &self,
-        _path: &[InvocationStep],
-        _ordinal: u64,
+        path: &[InvocationStep],
+        ordinal: u64,
         operation: &str,
         args: &[Value],
         stopped: &StopCheck<'_>,
     ) -> EffectOutcome {
         let result = if stopped() {
             Err(Error::RunStopped.into())
+        } else if velme_builtins::send::is_operation(operation) {
+            match &self.preview {
+                Some(log) => log.prepare(&self.project.send, &self.host, path, ordinal, operation, args),
+                None => Err(velme_builtins::Error::Internal.into()),
+            }
+        } else if matches!(operation, "now_ms" | "today" | "fresh_seed") {
+            let denied = || Error::out_of_scope(operation, operation, "not granted in the accepted snapshot", None);
+            match operation {
+                "fresh_seed" => self
+                    .project
+                    .seed
+                    .and_then(|seed| velme_runtime_core::effects::fresh_seed(seed, path, ordinal))
+                    .map(|seed| Value::Number(seed.into()))
+                    .ok_or_else(|| denied().into()),
+                _ => match self.project.now_ms {
+                    Some(ms) if operation == "today" => velme_runtime_core::effects::today(ms.into()),
+                    Some(ms) => Ok(Value::Number(ms.into())),
+                    None => Err(denied().into()),
+                },
+            }
         } else {
-            self.perform(operation, args)
+            self.perform(path, ordinal, operation, args)
         };
         EffectOutcome {
             result,
@@ -366,5 +424,30 @@ impl RunFiles for BrowserEffects {
             ));
         }
         publication
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // P7b2c finding 8: inspect the actual scheduler boundary, independent of the JSON report.
+    #[test]
+    fn preview_has_no_dispatch_host() {
+        let browser = BrowserEffects::new(
+            Arc::new(ProjectConfig::default().into()),
+            Arc::default(),
+            EffectSnapshot {
+                file_generation: 0,
+                fixtures: &[],
+            },
+            true,
+            Arc::new(HostBudget::new(crate::WORKING_BYTES as u64, 128)),
+        )
+        .expect("offline effects");
+        let options = browser.options(Arc::new(crate::ZeroClock), false, true);
+        assert!(options.preview_send_limit.is_some());
+        assert!(options.live_send.is_none());
+        assert!(!options.record_events && !options.commit_writes);
     }
 }

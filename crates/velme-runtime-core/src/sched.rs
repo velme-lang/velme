@@ -573,6 +573,13 @@ impl GoalRun {
         }
     }
 
+    /// Collect prospective writes without invoking the publication hook (R-RUN-33, R-RUN-44).
+    pub fn staged_files(&self) -> Result<Vec<(String, Arc<str>)>, StagingConflict> {
+        let mut staged = Vec::new();
+        staging_order(self, &mut staged);
+        deduplicate(staged)
+    }
+
     /// Whether the run would end the same way every time (`runtime/30` R-RUN-14, D-10): `false` if this invocation or any
     /// call under it was stopped by the wall-clock watchdog, `VL0603`, whatever else the run reports. Such an outcome
     /// is never cached and never a verification verdict.
@@ -1257,10 +1264,8 @@ fn run_goal_with<E: WaveExecutor>(
             .goals
             .get(goal.0)
             .map_or_else(Span::default, |target| target.span);
-        let mut staged = Vec::new();
-        staging_order(&run, &mut staged);
         let show = |text: &str| redacted(options.fetch_credentials.as_deref(), text).into_owned();
-        match deduplicate(staged) {
+        match run.staged_files() {
             Ok(files) if options.commit_writes => {
                 let publication = writes.publish(&files, &run.goal, span, shared.live_send.is_some(), &stopped);
                 if let Some(state) = publication.state {

@@ -69,8 +69,7 @@ impl Cmd {
     }
 }
 
-/// The largest run seed: 2⁵³ − 1 (D-201).
-pub const MAX_SEED: u64 = (1 << 53) - 1;
+pub use velme_runtime_core::clock::MAX_SEED;
 
 /// A command line that parsed.
 #[derive(Debug, Clone)]
