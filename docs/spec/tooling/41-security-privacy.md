@@ -332,7 +332,19 @@ target, exact JSON POST, headers and approved cap before attaching a 1–4,096 b
 admitted header only. Worker messages confer no credential authority. Allow no endpoint
 or model override, redirects or cookies. Anthropic Messages uses `https://api.anthropic.com/v1/messages`, Haiku
 by default or Sonnet by selection, `anthropic-version: 2023-06-01`, `anthropic-dangerous-direct-browser-access: true`,
-`content-type: application/json` and page-only `x-api-key`. Hide each tuple until a real browser CORS preflight
+`content-type: application/json` and page-only `x-api-key`. OpenAI Responses uses
+`https://api.openai.com/v1/responses`, `content-type: application/json` only, page-only `Authorization: Bearer`
+and `store: false`. The following manifest is closed per release. Treat tuple ids as opaque. Never split
+an id to derive the provider, model or codec.
+
+| Tuple id | Model | Provider identity | Serialized codec | Credential policy |
+|---|---|---|---|---|
+| `anthropic-messages-haiku-5-5` | `claude-haiku-5-5` | `anthropic` | `messages` | `ApiKey` |
+| `anthropic-messages-sonnet-5-5` | `claude-sonnet-5-5` | `anthropic` | `messages` | `ApiKey` |
+| `openai-responses-gpt-6.3-astra` | `gpt-6.3-astra` | `openai` | `responses` | `Bearer` |
+| `openai-responses-gpt-6.1-sol` | `gpt-6.1-sol` | `openai` | `responses` | `Bearer` |
+
+Hide each tuple until a real browser CORS preflight
 and capped generation succeed for that tuple and immutable release asset digests. Publish evidence and key and
 workspace prerequisites. Paste remains available without a direct provider.
 
@@ -366,9 +378,8 @@ Limits are nonnegative JSON integers. Durations are integer milliseconds. Round 
 down, with `build_ms` at most 90,000 and `attempt_ms` at most 20,000. Dispatch only with positive
 `timeout_ms` within both remaining budgets. Round Retry-After up and cap at 30,000 ms (R-SYNTH-12).
 
-The closed `tuple` ids are `anthropic-messages-haiku-5-5` and `anthropic-messages-sonnet-5-5`, pinning
-`claude-haiku-5-5` and `claude-sonnet-5-5` respectively. Both use provider `anthropic`, codec `messages`
-and policy `ApiKey`. The `target` object contains `provider`, `url`, `model`, `codec` and `headers`
+The dedicated port accepts only the opaque `tuple` ids in the R-SEC-22 manifest table above.
+The `target` object contains `provider`, `url`, `model`, `codec` and `headers`
 (ordered arrays of two strings). The policy stays in the manifest.
 
 | `tag` | Sender | Required fields and effect |
@@ -427,4 +438,6 @@ A screened success carrying an invalid provider payload retains the codec's ordi
 | AC-SEC-20 | Send preparation refuses metadata names, and injected DNS results fail unless they contain one to 32 public unicast addresses; one vetted address is pinned (R-SEC-14, R-SEC-21). |
 | AC-SEC-21 | For each enabled tuple, `ac_sec_21_explicit_provider_build` checks release-bound preflight and capped generation evidence, disclosure before Build and fresh approval for any changed scope. Reject version or release mismatch before disclosure. Round-trip full-width ids on the dedicated port and exercise stale, duplicate and malformed frames. A queued edit or cancel sends nothing. Invalidation aborts in-flight Fetch and prevents retry and publication. Exercise single-flight, distinct candidate and HTTP counts, all R-SEC-22 ceilings including body-free streaming overflow at 1 MiB and a lower user limit, provider and recipe identity, safe summaries and zero dispatch from Check, LoadLocked, Run, Preview or cache hits. Reject overrides and unapproved headers against the page manifest. With a sentinel key exercise read, fixture, send, raw and decoded echo cases. Only the admitted provider header receives the key. Worker messages, UI, store, logs and summaries contain none. Hide tuples without evidence (R-SEC-22). |
 
-P7b3a.1 covers the exchange contract and Anthropic codec. P7p2a completes AC-SEC-21 with page integration.
+P7b3a.1 covers the exchange contract and Anthropic codec. P7b3a.2 covers both OpenAI Responses tuples
+(Astra and Sol), their manifest, initial and retry recipes, identity, reply decoding, protected candidates,
+HTTP retries and streaming caps. P7p2a completes AC-SEC-21 with page integration.

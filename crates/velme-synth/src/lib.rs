@@ -22,6 +22,7 @@ mod http;
 pub mod notation;
 #[cfg(feature = "provider-ollama")]
 mod ollama;
+pub mod openai_codec;
 mod options;
 mod probe;
 mod prompt;

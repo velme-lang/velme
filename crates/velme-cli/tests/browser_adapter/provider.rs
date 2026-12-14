@@ -82,9 +82,18 @@ fn success() -> Screened {
     Screened::Success(RESPONSE.as_bytes().to_vec())
 }
 
+fn success_for(tuple: Tuple) -> Screened {
+    match tuple.target().codec {
+        Codec::Messages => success(),
+        Codec::Responses => controller(
+            r#"{"status":"completed","output":[{"type":"reasoning"},{"type":"message","content":[{"type":"output_text","text":"{\"body\":\"return a + b\"}"}]}],"usage":{"input_tokens":101,"output_tokens":11}}"#,
+        ),
+    }
+}
+
 // Exercise the production R-SYNTH-46 handoff. Once Child changes, the cached
 // Parent returns a literal from its descendant's authored send fixture.
-fn protected_candidate() {
+fn protected_candidate(fixture: &str, tuples: &[Tuple]) {
     use velme_runtime::{BuildInput, Mode, Options, build};
     use velme_synth::{ReplyFormat, RetryHistory, Scripted};
 
@@ -106,7 +115,7 @@ goal Parent() -> Text:
         - Parent() == "expected"
 "#;
     const SENTINEL: &str = "cached-stub-sentinel";
-    let dir = copy("add", "browser-codec");
+    let dir = copy("add", fixture);
     let options = SynthOptions {
         reply_format: ReplyFormat::IrJson,
         retry_history: RetryHistory::All,
@@ -151,7 +160,7 @@ goal Parent() -> Text:
     assert_eq!(retry.attempts.len(), 2);
     assert_eq!(initial.attempts[0].diagnostics[0].code, Code::ExampleFailed.as_str());
     let mut port = exchange(8, Arc::new(Fixed));
-    for tuple in [Tuple::Haiku, Tuple::Sonnet] {
+    for &tuple in tuples {
         let scope = Grant {
             tuple,
             options: options.clone(),
@@ -171,7 +180,7 @@ goal Parent() -> Text:
             );
             assert!(body.contains("Verification case 1 failed"));
             assert!(request.attempts[0].reply.is_empty());
-            port.receive(sent.id, success());
+            port.receive(sent.id, success_for(tuple));
             assert!(matches!(poll(&mut call), Poll::Ready(Ok(_))));
             if attempt == 1 {
                 assert!(port.finish(sent.id.build, &scope));
@@ -182,7 +191,7 @@ goal Parent() -> Text:
 
 #[test]
 fn anthropic_browser_codec_goldens() {
-    protected_candidate();
+    protected_candidate("browser-codec", &[Tuple::Haiku, Tuple::Sonnet]);
     let (base, limits) = sample(&read(&repo("tests/fixtures/run/add/add.velme")));
     let mut port = exchange(7, Arc::new(Fixed));
     let mut hashes = Vec::new();
@@ -248,17 +257,7 @@ fn anthropic_browser_codec_goldens() {
             );
             assert_eq!(reply.meta.stop_reason.as_deref(), Some("tool_use"));
             drop(call);
-            request.attempts.push(AttemptFeedback {
-                reply: r#"{"body":"return missing"}"#.into(),
-                diagnostics: vec![AttemptDiagnostic {
-                    code: "VL0401".into(),
-                    message: "Unknown name.".into(),
-                    path: None,
-                    detail: None,
-                    at: None,
-                    quote: vec![],
-                }],
-            });
+            add_feedback(&mut request);
             if attempt == 1 {
                 assert!(port.finish(sent.id.build, &scope));
             }
@@ -276,6 +275,153 @@ fn anthropic_browser_codec_goldens() {
             "b3:265720bea6b43f42f72aa54e4a7a525b62740d1a9396b8662b17a924f04379ab",
         ]
     );
+}
+
+const OPENAI: [(Tuple, &str); 2] = [(Tuple::Astra, "gpt-6.3-astra"), (Tuple::Sol, "gpt-6.1-sol")];
+
+#[test]
+fn openai_browser_codec_goldens() {
+    protected_candidate("openai-browser-codec", &[Tuple::Astra, Tuple::Sol]);
+    let (base, limits) = sample(&read(&repo("tests/fixtures/run/add/add.velme")));
+    let mut hashes = Vec::new();
+    for (tuple, model) in OPENAI {
+        bounds(&base, &limits, tuple);
+        streaming_overflow(&base, &limits, tuple);
+        retries(&base, &limits, tuple);
+        responses_errors(&base, &limits, tuple);
+        let mut port = exchange(7, Arc::new(Fixed));
+        let scope = Grant { tuple, ..scope() };
+        let provider = authorize(&mut port, &scope);
+        assert_eq!(provider.id(), "openai");
+        assert_eq!(provider.model(), model);
+        assert_eq!(provider.options().max_output_tokens, Some(4096));
+        assert_eq!(
+            provider.input_version(),
+            "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:539abf409841569259e2be2d8c2ea0bd14fb363a03118b89b08ad313c3c03563+b3:3fbbe26fd1a394acd9bccf478a8189a427c7c590d3497f94fdb5c44bd200dd57+reply_format=notation@5"
+        );
+        let mut request = base.clone();
+        let mut limits = SynthLimits::new(limits.synthesis_key);
+        for attempt in 0..=1 {
+            limits.attempt = attempt;
+            let mut call = provider.complete(&request, &limits);
+            assert!(poll(&mut call).is_pending());
+            let sent = port.dispatch(&scope).expect("request");
+            hashes.push(Fingerprint::of_bytes(&sent.body).to_string());
+            let doc: Value = serde_json::from_slice(&sent.body).expect("request JSON");
+            let prompt = render_with(&request, &provider.options().prompt()).expect("recipe");
+            let mut input = vec![serde_json::json!({"role":"user","content":prompt.task})];
+            if attempt == 1 {
+                input.push(serde_json::json!({"role":"assistant","content":prompt.retries[0].text}));
+                input.push(serde_json::json!({"role":"user","content":prompt.retries[1].text}));
+            }
+            assert_eq!(
+                doc,
+                serde_json::json!({"instructions":prompt.prefix,"input":input,"model":model,
+                "max_output_tokens":4096,"store":false,"stream":false})
+            );
+            port.receive(sent.id, success_for(tuple));
+            let Poll::Ready(Ok(reply)) = poll(&mut call) else {
+                panic!("decoded Responses reply")
+            };
+            assert_eq!(reply.reply_json, r#"{"body":"return a + b"}"#);
+            assert_eq!((reply.usage.input_tokens, reply.usage.output_tokens), (101, 11));
+            drop(call);
+            add_feedback(&mut request);
+            if attempt == 1 {
+                assert!(port.finish(sent.id.build, &scope));
+            }
+        }
+        let mut lower = scope.clone();
+        lower.options.max_output_tokens = Some(512);
+        let smaller = authorize(&mut port, &lower);
+        assert_ne!(provider.input_version(), smaller.input_version());
+        let mut call = smaller.complete(&base, &limits);
+        assert!(poll(&mut call).is_pending());
+        let sent = port.dispatch(&lower).expect("lower cap");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&sent.body).expect("body")["max_output_tokens"],
+            512
+        );
+        port.invalidate();
+    }
+    // Initial and retry request bytes, in tuple order.
+    assert_eq!(
+        hashes,
+        [
+            "b3:e6a0e4598342a00eb3bcd9864cfddb4c1bf0b03f3de00082350a4992690c1db5",
+            "b3:eb643a66fdda42fa5837bb9d208cbd57b82bbde4d75faae3d62fa641f793406d",
+            "b3:942cab0c35cf6464dd3d36f77642412191019a2031a7bdc3ba9c28de9ae39430",
+            "b3:54e0dc77aac5b0ecfe047a88e01aea612c2a265d096a81b1995fc71d94191d89",
+        ]
+    );
+}
+
+fn responses_errors(request: &SynthRequest, limits: &SynthLimits, tuple: Tuple) {
+    use velme_synth::MalformedReason;
+    let scope = Grant { tuple, ..scope() };
+    for (text, reason) in [
+        ("invalid", MalformedReason::ResponseNotJson),
+        (
+            r#"{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}"#,
+            MalformedReason::CutOff,
+        ),
+        (
+            r#"{"status":"completed","output":[{"type":"message","content":[{"type":"refusal"}]}]}"#,
+            MalformedReason::NoMessage,
+        ),
+        (r#"{"status":"completed","output":[]}"#, MalformedReason::NoMessage),
+        (
+            r#"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"invalid"}]}]}"#,
+            MalformedReason::ReplyNotJson,
+        ),
+        (
+            r#"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"[]"}]}]}"#,
+            MalformedReason::ReplyNotObject,
+        ),
+    ] {
+        let mut port = exchange(7, Arc::new(Fixed));
+        let provider = authorize(&mut port, &scope);
+        let mut call = provider.complete(request, limits);
+        assert!(poll(&mut call).is_pending());
+        let sent = port.dispatch(&scope).expect("request");
+        port.receive(sent.id, Screened::Success(text.as_bytes().to_vec()));
+        assert!(matches!(poll(&mut call),Poll::Ready(Err(ProviderError::Malformed(Some(why)))) if why == reason));
+    }
+    for status in [400, 401, 403, 404] {
+        let mut port = exchange(7, Arc::new(Fixed));
+        let provider = authorize(&mut port, &scope);
+        let mut call = provider.complete(request, limits);
+        assert!(poll(&mut call).is_pending());
+        let sent = port.dispatch(&scope).expect("request");
+        port.receive(
+            sent.id,
+            Screened::Http {
+                status,
+                retry_after: None,
+            },
+        );
+        assert!(matches!(
+            (status, poll(&mut call)),
+            (400, Poll::Ready(Err(ProviderError::Rejected { .. })))
+                | (401 | 403, Poll::Ready(Err(ProviderError::KeyRejected)))
+                | (404, Poll::Ready(Err(ProviderError::NotConfigured)))
+        ));
+        assert!(port.dispatch(&scope).is_none());
+    }
+}
+
+fn add_feedback(request: &mut SynthRequest) {
+    request.attempts.push(AttemptFeedback {
+        reply: r#"{"body":"return missing"}"#.into(),
+        diagnostics: vec![AttemptDiagnostic {
+            code: "VL0401".into(),
+            message: "Unknown name.".into(),
+            path: None,
+            detail: None,
+            at: None,
+            quote: vec![],
+        }],
+    });
 }
 
 const KEY: &str = "sentinel-secret";
@@ -335,6 +481,26 @@ fn finding_2_stale_approval_preserves_current_disclosure() {
 }
 
 fn manifest() {
+    assert_eq!(Tuple::default(), Tuple::Haiku);
+    for (tuple, model) in OPENAI {
+        let id = format!("openai-responses-{model}");
+        assert_eq!(serde_json::to_value(tuple).expect("id"), id);
+        assert_eq!(
+            serde_json::from_value::<Tuple>(Value::String(id)).expect("tuple"),
+            tuple
+        );
+        let target = tuple.target();
+        assert_eq!(target.codec, Codec::Responses);
+        assert_eq!(target.url, "https://api.openai.com/v1/responses");
+        assert_eq!(target.headers, &[("content-type", "application/json")]);
+        assert_eq!(target.credential, Credential::Bearer);
+        assert!(
+            serde_json::to_value(target)
+                .expect("target")
+                .get("credential")
+                .is_none()
+        );
+    }
     for (tuple, id) in [
         (Tuple::Haiku, "anthropic-messages-haiku-5-5"),
         (Tuple::Sonnet, "anthropic-messages-sonnet-5-5"),
@@ -366,6 +532,113 @@ fn metadata(text: Result<String, HostTag>) -> Value {
 fn frame(port: &mut ProviderExchange, message: &Value, body: Vec<u8>) -> Option<BrowserProvider> {
     port.handle(message.to_string().as_bytes(), body, LanguageVersion::DEFAULT)
         .expect("bound controller frame")
+}
+
+#[test]
+fn finding_f1_responses_wire_target_excludes_credential_policy() {
+    let (request, limits) = sample(&read(&repo("tests/fixtures/run/add/add.velme")));
+    for (tuple, model) in OPENAI {
+        let mut port = exchange(1, Arc::new(Fixed));
+        let scope = Grant { tuple, ..scope() };
+        let shown = metadata(port.disclose(scope.clone()).expect("disclosure").metadata());
+        let target = json!({"provider":"openai","url":"https://api.openai.com/v1/responses",
+            "model":model,"codec":"responses","headers":[["content-type","application/json"]]});
+        assert_eq!(shown["target"], target);
+        assert_eq!(shown["tuple"], json!(tuple));
+        let approval = json!({"tag":"approve", "build":shown["build"], "tuple":shown["tuple"],
+            "revision":shown["revision"], "key_generation":shown["key_generation"]});
+        let provider = frame(&mut port, &approval, vec![]).expect("approval");
+        let mut call = provider.complete(&request, &limits);
+        assert!(poll(&mut call).is_pending());
+        let dispatch = metadata(port.dispatch(&scope).expect("dispatch").metadata());
+        assert_eq!(dispatch["tag"], "dispatch");
+        assert_eq!(dispatch["tuple"], shown["tuple"]);
+        assert_eq!(dispatch["target"], target);
+        for message in [shown, dispatch] {
+            assert!(message.get("credential").is_none());
+            assert!(!message.to_string().contains("Bearer"));
+        }
+    }
+}
+
+fn response_result(doc: Value) -> Result<velme_synth::Usage, ProviderError> {
+    let (request, limits) = sample(&read(&repo("tests/fixtures/run/add/add.velme")));
+    let mut port = exchange(1, Arc::new(Fixed));
+    let scope = Grant {
+        tuple: Tuple::Astra,
+        ..scope()
+    };
+    let provider = authorize(&mut port, &scope);
+    let mut call = provider.complete(&request, &limits);
+    assert!(poll(&mut call).is_pending());
+    let sent = port.dispatch(&scope).expect("dispatch");
+    port.receive(sent.id, controller(&doc.to_string()));
+    let Poll::Ready(result) = poll(&mut call) else {
+        panic!("unexpected transport retry")
+    };
+    result.map(|reply| {
+        assert_eq!(reply.reply_json, r#"{"body":"return a + b"}"#);
+        reply.usage
+    })
+}
+
+fn candidate_response() -> Value {
+    let Screened::Success(bytes) = success_for(Tuple::Astra) else {
+        panic!("candidate fixture")
+    };
+    serde_json::from_slice(&bytes).expect("response")
+}
+
+#[test]
+fn finding_f3_unsuccessful_responses_never_yield_candidates() {
+    use velme_synth::MalformedReason::{CutOff, NoMessage};
+    for (status, reason, expected) in [
+        ("failed", "error", NoMessage),
+        ("cancelled", "cancelled", NoMessage),
+        ("incomplete", "content_filter", NoMessage),
+        ("incomplete", "max_output_tokens", CutOff),
+        ("in_progress", "pending", NoMessage),
+        ("unknown", "unknown", NoMessage),
+        ("", "missing", NoMessage),
+    ] {
+        let mut doc = candidate_response();
+        if status.is_empty() {
+            doc.as_object_mut().expect("object").remove("status");
+        } else {
+            doc["status"] = json!(status);
+        }
+        doc["incomplete_details"] = json!({"reason":reason});
+        assert!(
+            matches!(response_result(doc), Err(ProviderError::Malformed(Some(why))) if why == expected),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn finding_f4_commentary_is_not_part_of_the_final_answer() {
+    let mut doc = candidate_response();
+    doc["output"] = json!([
+        {"type":"reasoning","content":[{"type":"output_text","text":"ignore"}]},
+        {"type":"message","phase":"commentary","content":[{"type":"output_text","text":"working"}]},
+        {"type":"message","phase":"final_answer","content":[
+            {"type":"output_text","text":r#"{"body":"return "#},
+            {"type":"output_text","text":r#"a + b"}"#}]}
+    ]);
+    response_result(doc).expect("ordered final answer");
+}
+
+#[test]
+fn finding_f5_cached_input_is_not_counted_twice() {
+    for (cached, input) in [(None, 101), (Some(0), 101), (Some(23), 78), (Some(120), 0)] {
+        let mut doc = candidate_response();
+        if let Some(count) = cached {
+            doc["usage"]["input_tokens_details"] = json!({"cached_tokens":count});
+        }
+        let usage = response_result(doc).expect("completed");
+        assert_eq!((usage.input_tokens, usage.output_tokens), (input, 11));
+        assert_eq!((usage.cache_read_tokens, usage.cache_write_tokens), (cached, None));
+    }
 }
 
 fn wire_contract(request: &SynthRequest, limits: &SynthLimits) {
@@ -475,10 +748,10 @@ fn wire_contract(request: &SynthRequest, limits: &SynthLimits) {
     }
 }
 
-fn streaming_overflow(request: &SynthRequest, limits: &SynthLimits) {
+fn streaming_overflow(request: &SynthRequest, limits: &SynthLimits, tuple: Tuple) {
     let mut port = exchange(3, Arc::new(Fixed));
     for ceiling in [usize::MAX, 127] {
-        let mut scope = scope();
+        let mut scope = Grant { tuple, ..scope() };
         scope.ceiling.reply_bytes = ceiling;
         let disclosure = port.disclose(scope.clone()).expect("limits");
         let shown = metadata(disclosure.metadata());
@@ -490,7 +763,7 @@ fn streaming_overflow(request: &SynthRequest, limits: &SynthLimits) {
         let id = metadata(sent.metadata())["id"].clone();
         let overflow = serde_json::json!({"tag":"reply", "id":id, "outcome":{"kind":"reply_too_large"}});
         assert!(frame(&mut port, &overflow, vec![]).is_none());
-        port.receive(sent.id, success());
+        port.receive(sent.id, success_for(tuple));
         assert!(matches!(poll(&mut call), Poll::Ready(Err(_))));
         assert_eq!(
             port.take_terminal().expect("stream stopped").tag,
@@ -606,15 +879,22 @@ fn authority(request: &SynthRequest, limits: &SynthLimits) {
     }
 }
 
-fn bounds(request: &SynthRequest, limits: &SynthLimits) {
+fn bounds(request: &SynthRequest, limits: &SynthLimits, tuple: Tuple) {
     let mut port = exchange(1, Arc::new(Fixed));
-    let mut scope = scope();
+    let mut scope = Grant { tuple, ..scope() };
     scope.options.max_output_tokens = Some(9000);
     scope.ceiling.output_tokens = 10000;
     let mut padded = request.clone();
-    let mut config = AnthropicConfig::new(scope.tuple.target().model);
-    config.options.max_output_tokens = Some(4096);
-    let base = config.request_body(request, limits).expect("body").len();
+    let base = {
+        let provider = authorize(&mut port, &scope);
+        let mut call = provider.complete(request, limits);
+        assert!(poll(&mut call).is_pending());
+        let sent = port.dispatch(&scope).expect("base request");
+        port.receive(sent.id, success_for(tuple));
+        assert!(matches!(poll(&mut call), Poll::Ready(Ok(_))));
+        assert!(port.finish(sent.id.build, &scope));
+        sent.body.len()
+    };
     padded.plan.push_str(&"a".repeat(256 * 1024 - base));
     for extra in [false, true] {
         let provider = authorize(&mut port, &scope);
@@ -623,7 +903,9 @@ fn bounds(request: &SynthRequest, limits: &SynthLimits) {
         assert!(poll(&mut call).is_pending());
         let sent = port.dispatch(&scope).expect("inclusive body ceiling");
         assert_eq!(sent.body.len(), 256 * 1024);
-        let mut bytes = RESPONSE.as_bytes().to_vec();
+        let Screened::Success(mut bytes) = success_for(tuple) else {
+            panic!("success fixture")
+        };
         bytes.resize(1024 * 1024 + usize::from(extra), b' ');
         port.receive(sent.id, Screened::Success(bytes));
         if extra {
@@ -654,8 +936,12 @@ fn bounds(request: &SynthRequest, limits: &SynthLimits) {
     scope.ceiling.attempt = Duration::from_secs(3);
     let tighter = authorize(&mut port, &scope);
     assert_ne!(provider.input_version(), tighter.input_version());
-    config.options.max_output_tokens = Some(1234);
-    assert_eq!(tighter.input_version(), Anthropic::new(config).input_version());
+    assert_eq!(tighter.options().max_output_tokens, Some(1234));
+    if tuple == Tuple::Haiku {
+        let mut config = AnthropicConfig::new(tuple.target().model);
+        config.options.max_output_tokens = Some(1234);
+        assert_eq!(tighter.input_version(), Anthropic::new(config).input_version());
+    }
     let mut call = tighter.complete(request, limits);
     assert!(poll(&mut call).is_pending());
     assert!(port.dispatch(&scope).is_none());
@@ -667,10 +953,10 @@ fn bounds(request: &SynthRequest, limits: &SynthLimits) {
     assert_eq!(scope.limits().output_tokens, 2000);
 }
 
-fn retries(request: &SynthRequest, limits: &SynthLimits) {
+fn retries(request: &SynthRequest, limits: &SynthLimits, tuple: Tuple) {
     let timer = Arc::new(Timer::default());
     let mut port = exchange(1, timer.clone());
-    let scope = scope();
+    let scope = Grant { tuple, ..scope() };
     let provider = authorize(&mut port, &scope);
     for stage in 1..=2 {
         let mut previous = None;
@@ -681,7 +967,7 @@ fn retries(request: &SynthRequest, limits: &SynthLimits) {
             assert_eq!(sent.id.stage, u32::from(stage));
             assert_eq!(sent.id.attempt, (stage - 1) * 3 + attempt);
             if let Some(late) = previous {
-                port.receive(late, success());
+                port.receive(late, success_for(tuple));
                 assert!(
                     poll(&mut call).is_pending(),
                     "late HTTP attempt completed the current stage"
@@ -690,7 +976,7 @@ fn retries(request: &SynthRequest, limits: &SynthLimits) {
             }
             previous = Some(sent.id);
             if attempt == 3 {
-                port.receive(sent.id, success());
+                port.receive(sent.id, success_for(tuple));
                 port.receive(sent.id, Screened::Malformed);
                 assert!(matches!(poll(&mut call), Poll::Ready(Ok(_))));
             } else {
@@ -739,7 +1025,7 @@ fn retries(request: &SynthRequest, limits: &SynthLimits) {
         let seconds = if total { 4 } else { 20 };
         assert_eq!(sent.timeout, Duration::from_secs(seconds));
         timer.advance(seconds);
-        port.receive(sent.id, success());
+        port.receive(sent.id, success_for(tuple));
         assert!(matches!(poll(&mut call), Poll::Ready(Err(_))));
         let terminal = port.take_terminal().expect("deadline");
         assert_eq!((terminal.tag, terminal.abort), (HostTag::WatchdogStop, Some(sent.id)));
@@ -931,10 +1217,10 @@ fn browser_provider_exchange_contract() {
     let (request, limits) = sample(&read(&repo("tests/fixtures/run/add/add.velme")));
     manifest();
     wire_contract(&request, &limits);
-    streaming_overflow(&request, &limits);
+    streaming_overflow(&request, &limits, Tuple::Haiku);
     authority(&request, &limits);
-    bounds(&request, &limits);
-    retries(&request, &limits);
+    bounds(&request, &limits, Tuple::Haiku);
+    retries(&request, &limits, Tuple::Haiku);
     tightened_limits(&request, &limits);
     summaries(&request, &limits);
     no_contact();
