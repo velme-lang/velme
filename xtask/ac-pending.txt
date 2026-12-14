@@ -25,6 +25,3 @@
 # Text/CSV (RFC 0004): P6t1 catalog/validator/interpreter, P6t2 notation, P6t3 WASM, P6t4 measurement
 
 # P6x
-
-# P7b2b: fixture/virtual-file half built; P7b2c adds effect admission and Preview
-AC-RUN-66 P7b2c

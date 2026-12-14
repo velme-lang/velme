@@ -1220,7 +1220,7 @@ mod browser_adapter {
     use velme_runtime_core::clock::Clock;
     use velme_web::{
         Adapter, ArtifactBytes, EffectSnapshot, FetchFixture, Handle, HandlePurpose, HostTag, Operation, Outcome,
-        PROTOCOL, Project, Request, RunOptions, VirtualFile,
+        PROTOCOL, Project, Request, RunOptions, Scope, Snapshot, VirtualFile,
     };
 
     #[derive(Debug, Default)]
@@ -1344,10 +1344,10 @@ mod browser_adapter {
     const EFFECT_FILE: &str = "browser-effects.velme";
     const FIXTURE_URL: &str = "https://rates.example/?a=1&a=2&b=3";
 
-    fn effect_project() -> Files {
+    fn effect_project(test: &str) -> Files {
         use serde_json::json;
         use velme_test_support::ir_json::input;
-        let dir = copy("add", "browser-fixtures-and-files");
+        let dir = copy("add", test);
         let source = r#"language: velme/0.5
 
 goal Fetch(url: Text) -> HttpResponse:
@@ -1377,6 +1377,79 @@ goal Put(path: Text, text: Text) -> OutputFile:
 goal Send() -> Boolean:
     effects send
     plan: "Return true."
+
+goal Notice(label: Text, body: Text) -> Boolean:
+    effects send
+    plan: "Send a notice."
+
+goal Immediate(label: Text, body: Text) -> HttpResponse:
+    effects send
+    plan: "Request a response."
+
+goal PublicNotice() -> Boolean:
+    effects send
+    plan: "Send a public notice."
+
+goal PublicFetch() -> HttpResponse:
+    effects fetch
+    plan: "Fetch a public response."
+
+goal Many(labels: List<Text>, body: Text) -> List<Boolean>:
+    effects send
+    call:
+        result = for label in labels: Notice(label, body)
+
+goal Conflict(path: Text, left: Text, right: Text) -> OutputFile:
+    effects write
+    call:
+        first = Put(path, left)
+        result = Put(path, right)
+
+goal Ordered(label: Text, body: Text) -> Boolean:
+    effects send
+    call:
+        first = Notice(label, body)
+        second = Immediate(label, body)
+        result = Notice(label, body)
+
+goal Repeated(url: Text, label: Text) -> Boolean:
+    effects fetch, send
+    call:
+        first = Notice(label, url)
+        middle = Fetch(url)
+        result = Notice(label, url)
+
+goal Forward(url: Text, label: Text) -> Boolean:
+    effects fetch, send
+    call:
+        response = Fetch(url)
+        result = Notice(label, response.body)
+
+goal Conditional(enabled: Boolean, label: Text, body: Text) -> Boolean:
+    effects send
+    call:
+        choose:
+            when enabled:
+                result = Notice(label, body)
+            otherwise:
+                result = Send()
+
+goal Bound() -> HttpResponse:
+    effects fetch
+    plan: "Read the private endpoint."
+
+goal SelectFetch(enabled: Boolean, url: Text) -> HttpResponse:
+    effects fetch
+    call:
+        choose:
+            when enabled:
+                result = Bound()
+            otherwise:
+                result = Fetch(url)
+
+goal Time() -> List<Number>:
+    effects clock, random
+    plan: "Return the clock and a seed."
 
 goal Snapshot(path: Text, text: Text) -> Text?:
     effects write, read
@@ -1482,7 +1555,18 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
                 "goal":goal,"effects":effects,"types":types,"domains":{},"inputs":inputs,"output":output,"body":body});
             install(&dir, EFFECT_FILE, &program, &ir.to_string());
         }
-        for goal in ["Snapshot", "Rollback", "ListingSnapshot"] {
+        for goal in [
+            "Snapshot",
+            "Rollback",
+            "ListingSnapshot",
+            "Ordered",
+            "Repeated",
+            "Many",
+            "Conflict",
+            "Forward",
+            "Conditional",
+            "SelectFetch",
+        ] {
             let ir = wired_goal(&program, goal_id(&program, goal)).expect("wired IR");
             install(
                 &dir,
@@ -1495,6 +1579,37 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
             .expect("IR JSON");
         ir["body"] = json!({"kind":"literal","type":{"t":"Boolean"},"value":true});
         install(&dir, EFFECT_FILE, &program, &ir.to_string());
+        for (goal, body) in [
+            (
+                "PublicNotice",
+                json!({"kind":"effect","op":"notify","args":[literal("events"),literal("{}"),literal("hi")]}),
+            ),
+            (
+                "PublicFetch",
+                json!({"kind":"effect","op":"fetch","args":[literal("https://rates.example/")]}),
+            ),
+            (
+                "Bound",
+                json!({"kind":"effect","op":"fetch","args":[literal("https://private.example/")]}),
+            ),
+            (
+                "Notice",
+                json!({"kind":"effect","op":"notify","args":[input("label"),literal("{}"),input("body")]}),
+            ),
+            (
+                "Immediate",
+                json!({"kind":"effect","op":"request","args":[input("label"),literal("POST"),literal("{}"),input("body")]}),
+            ),
+            (
+                "Time",
+                json!({"kind":"list","of":{"t":"Number"},"items":[{"kind":"effect","op":"now_ms","args":[]},{"kind":"effect","op":"fresh_seed","args":[]}]}),
+            ),
+        ] {
+            let mut ir =
+                serde_json::to_value(wired_goal(&program, goal_id(&program, goal)).expect("IR shell")).expect("IR");
+            ir["body"] = body;
+            install(&dir, EFFECT_FILE, &program, &ir.to_string());
+        }
         Files::new(&dir, EFFECT_FILE)
     }
 
@@ -1504,7 +1619,13 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         file_generation: u64,
         fixtures: &'a [FetchFixture<'a>],
     ) -> Operation<'a> {
-        Operation::RunWithEffects {
+        Operation::Inspect {
+            scope: Scope {
+                fetch: &["rates.example"],
+                read: &["data", "data/a", "data/nested/root"],
+                write: &["data", "data/archive.velme"],
+                ..Scope::default()
+            },
             handle,
             input: Some(input),
             options: RunOptions { trace: true },
@@ -1513,6 +1634,17 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
                 fixtures,
             },
         }
+    }
+
+    fn run_effects(adapter: &mut Adapter, revision: u64, inspect: Operation<'_>) -> Outcome {
+        match request(adapter, revision, inspect) {
+            Outcome::Scope(ticket) => request(adapter, revision, Operation::Accept(ticket)),
+            refusal => refusal,
+        }
+    }
+
+    fn accept_effects(adapter: &mut Adapter, inspect: Operation<'_>) -> Operation<'static> {
+        Operation::Accept(displayed(request(adapter, 1, inspect)))
     }
 
     fn effect_root(adapter: &mut Adapter, project: Project<'_>, goal: &str, revision: u64) -> Handle {
@@ -1535,7 +1667,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
     }
 
     fn fetch_fixture(adapter: &mut Adapter, handle: &Handle, input: &[u8], fixtures: &[FetchFixture<'_>]) -> Outcome {
-        request(adapter, 1, effect_run(handle, input, 0, fixtures))
+        run_effects(adapter, 1, effect_run(handle, input, 0, fixtures))
     }
 
     fn import_files(adapter: &mut Adapter, revision: u64, file_generation: u64, files: &[VirtualFile<'_>]) -> Outcome {
@@ -1695,15 +1827,12 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         ));
         let twice = effect_root(adapter, project, "FetchTwice", 1);
         let metered = assert_codes(
-            request(adapter, 1, effect_run(&twice, &input, 0, &[fixture])),
+            run_effects(adapter, 1, effect_run(&twice, &input, 0, &[fixture])),
             &["VL0611"],
         );
         assert!(metered.to_string().contains("fetch_max_ops"));
         let send = effect_root(adapter, project, "Send", 1);
-        assert!(matches!(
-            request(adapter, 1, effect_run(&send, b"{}", 0, &[])),
-            Outcome::Host(HostTag::EffectsUnavailable)
-        ));
+        assert_codes(run_effects(adapter, 1, effect_run(&send, b"{}", 0, &[])), &["VL0802"]);
     }
 
     fn virtual_commit(adapter: &mut Adapter, project: Project<'_>) {
@@ -1759,7 +1888,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         ));
         let scan = effect_root(adapter, project, "Scan", 1);
         let listed = assert_codes(
-            request(adapter, 1, effect_run(&scan, br#"{"path":"data//."}"#, 1, &[])),
+            run_effects(adapter, 1, effect_run(&scan, br#"{"path":"data//."}"#, 1, &[])),
             &[],
         );
         // Finding 6: uppercase B precedes lowercase aa in byte order.
@@ -1768,16 +1897,16 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
             serde_json::json!(["data/B", "data/aa", "data/z"])
         );
         assert_codes(
-            request(adapter, 1, effect_run(&scan, br#"{"path":"outside"}"#, 1, &[])),
+            run_effects(adapter, 1, effect_run(&scan, br#"{"path":"outside"}"#, 1, &[])),
             &["VL0803"],
         );
         let save = effect_root(adapter, project, "Save", 1);
         assert_codes(
-            request(adapter, 1, effect_run(&save, br#"{"text":"y"}"#, 1, &[])),
+            run_effects(adapter, 1, effect_run(&save, br#"{"text":"y"}"#, 1, &[])),
             &["VL0612"],
         );
         assert_codes(
-            request(adapter, 1, effect_run(&save, br#"{"text":"long"}"#, 1, &[])),
+            run_effects(adapter, 1, effect_run(&save, br#"{"text":"long"}"#, 1, &[])),
             &["VL0611"],
         );
         let mut another_worker = Adapter::new(Arc::new(Fixed), BUILD_ID);
@@ -1787,7 +1916,11 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
             Outcome::FilesImported
         ));
         let operation = effect_run(&save, br#"{"text":"zz"}"#, 1, &[]);
-        let pending = message(1, operation);
+        let other = accept_effects(
+            &mut another_worker,
+            effect_run(&other_save, br#"{"text":"zz"}"#, 1, &[]),
+        );
+        let pending = message(1, accept_effects(adapter, operation));
         let request_id = pending.request_id;
         let prepared = adapter.prepare(pending).expect("prepare");
         let duplicate = prepared.clone();
@@ -1795,7 +1928,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         let other_prepared = another_worker
             .prepare(Request {
                 request_id,
-                ..message(1, effect_run(&other_save, br#"{"text":"zz"}"#, 1, &[]))
+                ..message(1, other)
             })
             .expect("prepare on the other Worker");
         assert!(another_worker.complete(prepared.clone()).is_none());
@@ -1835,13 +1968,13 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         );
         assert_eq!(adapter.file_generation(), 2);
         assert!(matches!(
-            request(adapter, 1, effect_run(&save, br#"{"text":"x"}"#, 1, &[])),
+            run_effects(adapter, 1, effect_run(&save, br#"{"text":"x"}"#, 1, &[])),
             Outcome::Host(HostTag::StaleFiles)
         ));
 
         let snapshot = effect_root(adapter, project, "Snapshot", 1);
         let run = effect_run(&snapshot, br#"{"path":"data/z","text":"new"}"#, 2, &[]);
-        let observed = assert_codes(request(adapter, 1, run), &[]);
+        let observed = assert_codes(run_effects(adapter, 1, run), &[]);
         assert_eq!(observed["results"][0]["result"], "zz");
         assert_eq!(
             adapter
@@ -1853,7 +1986,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         );
         let rollback = effect_root(adapter, project, "Rollback", 1);
         assert_codes(
-            request(
+            run_effects(
                 adapter,
                 1,
                 effect_run(&rollback, br#"{"path":"data/z","text":"bad"}"#, 3, &[]),
@@ -1863,7 +1996,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         assert_eq!(adapter.file_generation(), 3);
         let put = effect_root(adapter, project, "Put", 1);
         assert_codes(
-            request(
+            run_effects(
                 adapter,
                 1,
                 effect_run(&put, br#"{"path":"data/b","text":"bad"}"#, 3, &[]),
@@ -1871,7 +2004,10 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
             &["VL0612"],
         );
 
-        let pending = message(1, effect_run(&put, br#"{"path":"data/z","text":"bad"}"#, 3, &[]));
+        let pending = message(
+            1,
+            accept_effects(adapter, effect_run(&put, br#"{"path":"data/z","text":"bad"}"#, 3, &[])),
+        );
         let id = pending.request_id;
         let cancelled = adapter.prepare(pending).expect("prepare");
         assert!(
@@ -1881,6 +2017,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         assert!(adapter.complete(cancelled).is_none());
         let put = effect_root(adapter, project, "Put", 1);
         let run = effect_run(&put, br#"{"path":"data/z","text":"bad"}"#, 3, &[]);
+        let run = accept_effects(adapter, run);
         let stale = adapter.prepare(message(1, run)).expect("prepare");
         assert!(matches!(request(adapter, 2, Operation::Reset), Outcome::Reset));
         assert!(adapter.complete(stale).is_none());
@@ -1904,7 +2041,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         assert!(matches!(import_files(adapter, 2, 3, &many), Outcome::FilesImported));
         let put = effect_root(adapter, project, "Put", 2);
         assert!(matches!(
-            request(
+            run_effects(
                 adapter,
                 2,
                 effect_run(&put, br#"{"path":"data/1000","text":"x"}"#, 4, &[])
@@ -1913,7 +2050,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         ));
         assert_eq!(adapter.file_generation(), 4);
         assert_codes(
-            request(adapter, 2, effect_run(&put, br#"{"path":"data/0","text":"x"}"#, 4, &[])),
+            run_effects(adapter, 2, effect_run(&put, br#"{"path":"data/0","text":"x"}"#, 4, &[])),
             &[],
         );
         assert_eq!(adapter.virtual_files().count(), 1_000);
@@ -1946,7 +2083,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
             Outcome::FilesImported
         ));
         assert!(matches!(
-            request(adapter, 2, effect_run(&put, br#"{"path":"data/z","text":"x"}"#, 6, &[])),
+            run_effects(adapter, 2, effect_run(&put, br#"{"path":"data/z","text":"x"}"#, 6, &[])),
             Outcome::Host(HostTag::BrowserResourceLimit)
         ));
         assert_eq!(adapter.file_generation(), 6);
@@ -1965,14 +2102,14 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         };
         let put = effect_root(&mut adapter, archive, "Put", 1);
         let save = effect_run(&put, br#"{"path":"data/archive.velme/report.txt","text":"ok"}"#, 0, &[]);
-        assert_codes(request(&mut adapter, 1, save), &[]);
+        assert_codes(run_effects(&mut adapter, 1, save), &[]);
         assert!(
             adapter
                 .virtual_files()
                 .any(|file| file.path == "data/archive.velme/report.txt")
         );
         let save = effect_run(&put, br#"{"path":"data/archive.velme/note.velme","text":"no"}"#, 1, &[]);
-        assert_codes(request(&mut adapter, 1, save), &["VL0803"]);
+        assert_codes(run_effects(&mut adapter, 1, save), &["VL0803"]);
 
         // Finding 2: a regular file cannot occupy or obstruct a declared root at import, bind or merge.
         let nested = Project {
@@ -1986,7 +2123,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
             assert_eq!(adapter.file_generation(), 1);
         }
         let save = effect_run(&put, br#"{"path":"data/a","text":"no"}"#, 1, &[]);
-        let denied = assert_codes(request(&mut adapter, 1, save), &["VL0608"]).to_string();
+        let denied = assert_codes(run_effects(&mut adapter, 1, save), &["VL0608"]).to_string();
         assert!(denied.contains("data/a"), "{denied}");
         assert_eq!(adapter.file_generation(), 1);
         let mut unbound = Adapter::new(Arc::new(Fixed), BUILD_ID);
@@ -2015,7 +2152,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
             Outcome::FilesImported
         ));
         let save = effect_run(&put, br#"{"path":"data/blocker/child","text":"no"}"#, 2, &[]);
-        let denied = assert_codes(request(&mut adapter, 1, save), &["VL0608"]).to_string();
+        let denied = assert_codes(run_effects(&mut adapter, 1, save), &["VL0608"]).to_string();
         assert!(
             denied.contains("`data/blocker`") && denied.contains("data/blocker/child"),
             "{denied}"
@@ -2036,6 +2173,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         ));
         // Finding 8: ScanAfter depends on Put, but its listing sees the committed snapshot.
         let run = effect_run(&handle, br#"{"path":"data/new","text":"ok"}"#, 1, &[]);
+        let run = accept_effects(&mut adapter, run);
         let prepared = adapter.prepare(message(1, run)).expect("prepare");
         assert!(!adapter.virtual_files().any(|file| file.path == "data/new"));
         let report = assert_codes(adapter.complete(prepared).expect("publish").outcome, &[]);
@@ -2043,16 +2181,571 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
         assert_eq!(report["results"][0]["saved"], serde_json::json!([{"path":"data/new"}]));
         let scan = effect_root(&mut adapter, project, "Scan", 1);
         let run = effect_run(&scan, br#"{"path":"data"}"#, 2, &[]);
-        let report = assert_codes(request(&mut adapter, 1, run), &[]);
+        let report = assert_codes(run_effects(&mut adapter, 1, run), &[]);
         assert_eq!(
             report["results"][0]["result"],
             serde_json::json!(["data/new", "data/old"])
         );
     }
 
+    const MIXED: &[u8] = br#"[effects]
+fetch = ["rates.example", "private.example", "127.0.0.1:80", "localhost", "*.google.internal"]
+write = ["data"]
+read = ["data"]
+clock = true
+random = true
+[effects.fetch_auth]
+"private.example" = { secret = "rates", as = "bearer" }
+[effects.send]
+events = { origin = "https://api.example.net", path = "/events", methods = ["POST"] }
+alerts = { origin = "https://hooks.example.net", path = "/hooks/{secret_path}", methods = ["POST"], secret = "hook", as = "url" }
+[effects.limits]
+send_max_ops = 3
+send_max_bytes = 128
+write_max_files = 2000
+"#;
+
+    fn inspect<'a>(
+        handle: &'a Handle,
+        input: &'a [u8],
+        scope: Scope<'a>,
+        fixtures: &'a [FetchFixture<'a>],
+    ) -> Operation<'a> {
+        Operation::Inspect {
+            handle,
+            input: Some(input),
+            options: RunOptions::default(),
+            effects: EffectSnapshot {
+                file_generation: 0,
+                fixtures,
+            },
+            scope,
+        }
+    }
+
+    fn displayed(outcome: Outcome) -> Box<Snapshot> {
+        match outcome {
+            Outcome::Scope(snapshot) => snapshot,
+            Outcome::Report(bytes) => panic!("scope refused: {}", String::from_utf8_lossy(&bytes)),
+            other => panic!("expected displayed scope, got {other:?}"),
+        }
+    }
+
+    fn preview_root(adapter: &mut Adapter, project: Project<'_>, goal: &str) -> Handle {
+        loaded(request(
+            adapter,
+            1,
+            Operation::LoadLocked {
+                project,
+                goal,
+                purpose: HandlePurpose::Preview,
+            },
+        ))
+    }
+
+    #[test]
+    fn preview_inspection_refuses_trace_before_send_guidance() {
+        let files = effect_project("preview-trace");
+        let artifacts = files.artifacts();
+        let project = Project {
+            config: Some(MIXED),
+            ..files.project(EFFECT_FILE, &artifacts)
+        };
+        let mut adapter = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        // Round 1 finding 5 also applies to a Preview of a send-free root.
+        for goal in ["PublicNotice", "PublicFetch"] {
+            let handle = preview_root(&mut adapter, project, goal);
+            let traced = Operation::Inspect {
+                handle: &handle,
+                input: Some(b"{}"),
+                options: RunOptions { trace: true },
+                effects: EffectSnapshot {
+                    file_generation: 0,
+                    fixtures: &[],
+                },
+                scope: Scope::default(),
+            };
+            assert!(matches!(
+                request(&mut adapter, 1, traced),
+                Outcome::Host(HostTag::MalformedProtocol)
+            ));
+        }
+    }
+
+    #[test]
+    fn displayed_scope_screens_unreferenced_credential_routes() {
+        let files = effect_project("preview-display");
+        let artifacts = files.artifacts();
+        let project = Project {
+            config: Some(MIXED),
+            ..files.project(EFFECT_FILE, &artifacts)
+        };
+        let mut adapter = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        let both = Scope {
+            send: &["events", "alerts"],
+            fetch: &["rates.example", "private.example"],
+            ..Scope::default()
+        };
+        let public = Scope {
+            send: &["events"],
+            fetch: &["rates.example"],
+            ..Scope::default()
+        };
+        for goal in ["PublicNotice", "PublicFetch"] {
+            let handle = preview_root(&mut adapter, project, goal);
+            assert_codes(
+                request(&mut adapter, 1, inspect(&handle, b"{}", both, &[])),
+                &["VL0803"],
+            );
+            let ticket = displayed(request(&mut adapter, 1, inspect(&handle, b"{}", public, &[])));
+            let shown = ticket.display().expect("public routes");
+            if goal == "PublicFetch" {
+                assert_eq!(shown.fetch(), ["rates.example"]);
+                assert_eq!(shown.send().len(), 0);
+            } else {
+                assert!(shown.fetch().is_empty());
+                let routes = serde_json::to_value(shown.send().collect::<Vec<_>>()).expect("public projection");
+                assert_eq!(
+                    routes,
+                    serde_json::json!([{
+                        "label":"events", "origin":"https://api.example.net", "template":"/events",
+                        "params":{}, "methods":["POST"]
+                    }])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn preview_access_log_tracks_authorized_lookups_and_rejected_results() {
+        let files = effect_project("preview-access");
+        let artifacts = files.artifacts();
+        let project = Project {
+            config: Some(MIXED),
+            ..files.project(EFFECT_FILE, &artifacts)
+        };
+        let mut adapter = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        let scope = Scope {
+            send: &["events"],
+            fetch: &["rates.example"],
+            read: &["data"],
+            write: &["data"],
+            ..Scope::default()
+        };
+        let mut run = |goal: &str, input: &[u8], fixtures: &[FetchFixture<'_>], codes: &[&str]| {
+            let handle = preview_root(&mut adapter, project, goal);
+            let ticket = displayed(request(&mut adapter, 1, inspect(&handle, input, scope, fixtures)));
+            let result = assert_codes(request(&mut adapter, 1, Operation::Accept(ticket)), codes);
+            velme_test_support::schema::assert_cli_envelope(&result);
+            result["results"][0]["outbound_preview"].clone()
+        };
+        let fixture = FetchFixture {
+            url: "https://rates.example/",
+            status: 200,
+            headers: &[],
+            body: b"offline",
+        };
+        let twice = run("FetchTwice", br#"{"url":"https://rates.example/"}"#, &[fixture], &[]);
+        assert_eq!(
+            twice["data_access"],
+            serde_json::json!([
+                {"invocation":[],"ordinal":0,"operation":"GET"},
+                {"invocation":[],"ordinal":1,"operation":"GET"}
+            ])
+        );
+        let rejected = run(
+            "PublicFetch",
+            b"{}",
+            &[FetchFixture { status: 101, ..fixture }],
+            &["VL0608"],
+        );
+        assert_eq!(
+            rejected["data_access"],
+            serde_json::json!([{"invocation":[],"ordinal":0,"operation":"GET"}])
+        );
+        let denied = run("Fetch", br#"{"url":"https://private.example/"}"#, &[], &["VL0803"]);
+        assert_eq!(denied["data_access"], serde_json::json!([]));
+        let outside = run("Read", br#"{"path":"outside"}"#, &[], &["VL0803"]);
+        assert_eq!(outside["data_access"], serde_json::json!([]));
+        let directory = run("Read", br#"{"path":"data"}"#, &[], &["VL0608"]);
+        assert_eq!(directory["data_access"][0]["operation"], "read_text");
+        let listed = run("ListingSnapshot", br#"{"path":"data/out","text":"ok"}"#, &[], &[]);
+        assert_eq!(
+            listed["data_access"],
+            serde_json::json!([{"invocation":["result"],"ordinal":0,"operation":"list_files"}])
+        );
+        assert_eq!(listed["local_files_staged"], true);
+        let conflict = run(
+            "Conflict",
+            br#"{"path":"data/out","left":"x","right":"y"}"#,
+            &[],
+            &["VL0612"],
+        );
+        assert_eq!(conflict["local_files_staged"], true);
+        assert_eq!(conflict["would_write"], serde_json::json!([]));
+        assert_eq!(adapter.file_generation(), 0);
+    }
+
+    #[test]
+    fn browser_preview_replies_match_cli_schema() {
+        let files = effect_project("preview-schema");
+        let artifacts = files.artifacts();
+        let config = std::str::from_utf8(MIXED)
+            .expect("config")
+            .replace("send_max_ops = 3", "send_max_ops = 100")
+            .replace("send_max_bytes = 128", "send_max_bytes = 65536");
+        let project = Project {
+            config: Some(config.as_bytes()),
+            ..files.project(EFFECT_FILE, &artifacts)
+        };
+        let mut adapter = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        let scope = Scope {
+            send: &["events"],
+            ..Scope::default()
+        };
+        let mut run = |goal: &str, input: &[u8], codes: &[&str]| {
+            let handle = preview_root(&mut adapter, project, goal);
+            let ticket = displayed(request(&mut adapter, 1, inspect(&handle, input, scope, &[])));
+            let result = assert_codes(request(&mut adapter, 1, Operation::Accept(ticket)), codes);
+            velme_test_support::schema::assert_cli_envelope(&result);
+            result
+        };
+        let ok = run("PublicNotice", b"{}", &[]);
+        let dry = &ok["results"][0]["outbound_preview"];
+        assert_eq!(dry["requests"][0]["private_route_verified"], false);
+        assert_eq!(dry["local_files_staged"], false);
+        assert_eq!(dry["data_access"], serde_json::json!([]));
+        let stopped = run("Ordered", br#"{"label":"events","body":"{}"}"#, &["VL0805"]);
+        assert_eq!(stopped["results"][0]["outbound_preview"]["incomplete"], true);
+
+        // Escaped bodies overflow the actual Worker message cap before the operation cap.
+        let body = "\u{1}".repeat(65536);
+        let input = serde_json::to_vec(&serde_json::json!({"labels":vec!["events";90],"body":body})).expect("input");
+        let fitted = run("Many", &input, &[]);
+        let dry = &fitted["results"][0]["outbound_preview"];
+        assert_eq!(dry["truncated"], true);
+        assert_eq!(dry["prepared_count"], 90);
+        let sent = dry["requests"].as_array().expect("safe prefix");
+        assert!(!sent.is_empty() && sent.len() < 90);
+        assert!(
+            sent.iter()
+                .all(|item| item["body"] == body && item["private_route_verified"] == false)
+        );
+    }
+
+    #[test]
+    fn ac_run_66_browser_scope_and_preview() {
+        let files = effect_project("browser-scope-and-preview");
+        let artifacts = files.artifacts();
+        let project = Project {
+            config: Some(MIXED),
+            ..files.project(EFFECT_FILE, &artifacts)
+        };
+        let mut adapter = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        let preview = |adapter: &mut Adapter, goal| preview_root(adapter, project, goal);
+        let public = Scope {
+            fetch: &["rates.example"],
+            send: &["events"],
+            write: &["data"],
+            read: &["data"],
+            limits: &[("send_max_ops", 100), ("send_max_bytes", 32)],
+            ..Scope::default()
+        };
+        let input = br#"{"url":"https://rates.example/","label":"events"}"#;
+        let fixture = FetchFixture {
+            url: "https://rates.example/",
+            status: 200,
+            headers: &[],
+            body: b"offline",
+        };
+        let forward = effect_root(&mut adapter, project, "Forward", 1);
+        for trace in [false, true] {
+            let run = |input| Operation::Run {
+                handle: &forward,
+                input: Some(input),
+                options: RunOptions { trace },
+            };
+            let result = assert_codes(request(&mut adapter, 1, run(input)), &["VL0802"]);
+            assert!(
+                result
+                    .to_string()
+                    .contains("This goal can send a request. Choose Preview to see what it would send.")
+            );
+            let invalid: Value =
+                serde_json::from_slice(&bytes(request(&mut adapter, 1, run(b"{}")))).expect("input failure");
+            assert!(!codes(&invalid).is_empty() && !invalid.to_string().contains("VL0802"));
+        }
+        let forward = preview(&mut adapter, "Forward");
+        let native = Scope {
+            native_approvals: Some(b"approval"),
+            ..public
+        };
+        assert_codes(
+            request(&mut adapter, 1, inspect(&forward, input, native, &[])),
+            &["VL0803"],
+        );
+        for fetch in [
+            &["rates.example", "private.example"],
+            &["rates.example", "localhost"],
+            // P7b2c finding 4: metadata.google.internal is selectable through this wildcard.
+            &["rates.example", "*.google.internal"],
+            &["rates.example", "127.0.0.1:80"],
+        ] {
+            assert_codes(
+                request(
+                    &mut adapter,
+                    1,
+                    inspect(&forward, input, Scope { fetch, ..public }, &[]),
+                ),
+                &["VL0803"],
+            );
+        }
+        // P7b2c finding 2: keeping a ticket cannot keep a previous fixture snapshot alive.
+        let superseded = displayed(request(&mut adapter, 1, inspect(&forward, input, public, &[fixture])));
+        let mut data = b"offline".to_vec();
+        let snapshot = displayed(request(
+            &mut adapter,
+            1,
+            inspect(&forward, input, public, &[FetchFixture { body: &data, ..fixture }]),
+        ));
+        data.fill(b'x');
+        assert!(superseded.display().is_none());
+        assert!(matches!(
+            request(&mut adapter, 1, Operation::Accept(superseded)),
+            Outcome::Host(HostTag::StaleHandle)
+        ));
+        assert_eq!(
+            (snapshot.goal(), snapshot.purpose(), snapshot.file_generation()),
+            ("Forward", HandlePurpose::Preview, 0)
+        );
+        let shown = snapshot.display().expect("current inspection");
+        assert_eq!(shown.fetch(), ["rates.example"]);
+        assert_eq!(shown.send().next().expect("events").origin, "https://api.example.net");
+        assert_eq!(shown.send().len(), 1);
+        assert_eq!(shown.limits()["send_max_ops"], 3);
+        assert_eq!(shown.limits()["send_max_bytes"], 32);
+        assert!(shown.read().next().is_none() && shown.write().next().is_none());
+        let result = assert_codes(request(&mut adapter, 1, Operation::Accept(snapshot)), &[]);
+        // P7b2c finding 8: schedule rejects a live send host or dispatch facts before returning a report.
+        let sent = &result["results"][0]["outbound_preview"]["requests"][0];
+        assert_eq!(sent["body"], "offline");
+        assert_eq!(sent["public_path"], "/events");
+        assert_eq!(sent["invocation"], serde_json::json!(["result"]));
+        assert_eq!(sent["encounter_index"], 0);
+        // P7b2c finding 3: the first Notice wins over Fetch in Notice, Fetch, Notice.
+        let repeated = preview(&mut adapter, "Repeated");
+        let both = Scope {
+            fetch: &["private.example"],
+            send: &["alerts"],
+            ..public
+        };
+        let refused = assert_codes(
+            request(&mut adapter, 1, inspect(&repeated, input, both, &[])),
+            &["VL0803"],
+        );
+        assert!(refused.to_string().contains("alerts"));
+        let forward = preview(&mut adapter, "Forward");
+
+        let all = Scope {
+            fetch: &["private.example", "localhost"],
+            send: &["alerts"],
+            ..public
+        };
+        let first = assert_codes(
+            request(&mut adapter, 1, inspect(&forward, input, all, &[])),
+            &["VL0803"],
+        );
+        assert!(first.to_string().contains("localhost"));
+        let mixed = Scope {
+            send: &["events", "alerts"],
+            ..public
+        };
+        let conditional = preview(&mut adapter, "Conditional");
+        let disabled = br#"{"enabled":false,"label":"events","body":"{}"}"#;
+        let refused = assert_codes(
+            request(&mut adapter, 1, inspect(&conditional, disabled, mixed, &[])),
+            &["VL0803"],
+        );
+        assert!(refused.to_string().contains("alerts"));
+
+        let ordered = preview(&mut adapter, "Ordered");
+        let args = br#"{"label":"events","body":"{}"}"#;
+        // P7b2c finding 9: valid notify text is an invalid JSON request operand.
+        let invalid = br#"{"label":"events","body":"not JSON"}"#.as_slice();
+        for (scope, input, code, count) in [
+            (public, invalid, "VL0803", 2),
+            (public, args.as_slice(), "VL0805", 2),
+            (
+                Scope {
+                    limits: &[("send_max_ops", 1)],
+                    ..public
+                },
+                invalid,
+                "VL0611",
+                1,
+            ),
+            (public, br#"{"label":"alerts","body":"{}"}"#.as_slice(), "VL0803", 0),
+            (public, br#"{"label":"absent","body":"{}"}"#.as_slice(), "VL0803", 0),
+        ] {
+            let snapshot = displayed(request(&mut adapter, 1, inspect(&ordered, input, scope, &[])));
+            let result = assert_codes(request(&mut adapter, 1, Operation::Accept(snapshot)), &[code]);
+            let dry = &result["results"][0]["outbound_preview"];
+            assert_eq!(dry["incomplete"], true);
+            assert_eq!(dry["truncated"], false);
+            assert!(dry.get("overflow").is_none());
+            assert_eq!(dry["prepared_count"], count);
+            let requests = dry["requests"].as_array().expect("request list");
+            assert_eq!(requests.len(), count);
+            if count > 0 {
+                assert_eq!(requests[0]["mode"], "staged");
+                assert_eq!(requests[0]["invocation"][0], "first");
+            }
+            if input == invalid && code == "VL0803" {
+                assert!(result.to_string().contains("one JSON value"));
+                assert_eq!(requests[1]["invocation"][0], "result");
+            } else if count == 2 {
+                assert_eq!(requests[1]["mode"], "immediate");
+                assert_eq!(requests[1]["encounter_index"], 1);
+                assert_eq!(requests[1]["invocation"][0], "second");
+            }
+        }
+
+        let notice = preview(&mut adapter, "Notice");
+        let limited = Scope {
+            limits: &[("send_max_bytes", 1)],
+            ..public
+        };
+        let snapshot = displayed(request(&mut adapter, 1, inspect(&notice, args, limited, &[])));
+        let result = assert_codes(request(&mut adapter, 1, Operation::Accept(snapshot)), &["VL0803"]);
+        assert!(result.to_string().contains("send_max_bytes"));
+
+        let save_input = br#"{"path":"data/out","text":"hello"}"#;
+        // P7b2c finding 1: a locked handle alone cannot authorize a write.
+        let put = effect_root(&mut adapter, project, "Put", 1);
+        let direct = Operation::Run {
+            handle: &put,
+            input: Some(save_input),
+            options: RunOptions::default(),
+        };
+        assert!(matches!(
+            request(&mut adapter, 1, direct),
+            Outcome::Host(HostTag::EffectsUnavailable)
+        ));
+        assert_eq!(adapter.file_generation(), 0);
+        let save = preview(&mut adapter, "Put");
+        let snapshot = displayed(request(&mut adapter, 1, inspect(&save, save_input, public, &[])));
+        let shown = snapshot.display().expect("current inspection");
+        assert_eq!(shown.write().collect::<Vec<_>>(), ["data"]);
+        assert_eq!(shown.limits()["write_max_files"], 1_000);
+        let result = assert_codes(request(&mut adapter, 1, Operation::Accept(snapshot)), &[]);
+        assert_eq!(
+            result["results"][0]["outbound_preview"]["would_write"],
+            serde_json::json!([{"action":"Would write","path":"data/out","bytes":5}])
+        );
+        assert_eq!(adapter.file_generation(), 0);
+        assert_eq!(adapter.virtual_files().count(), 0);
+
+        let fetch = effect_root(&mut adapter, project, "Fetch", 1);
+        for url in ["https://private.example/", "https://user@rates.example/"] {
+            let input = serde_json::to_vec(&serde_json::json!({"url":url})).expect("input");
+            let snapshot = displayed(request(&mut adapter, 1, inspect(&fetch, &input, public, &[])));
+            assert_codes(request(&mut adapter, 1, Operation::Accept(snapshot)), &["VL0803"]);
+        }
+        // An excluded literal route in an untaken arm does not disable a public request.
+        let select = effect_root(&mut adapter, project, "SelectFetch", 1);
+        for enabled in [false, true] {
+            let input = serde_json::to_vec(&serde_json::json!({"enabled":enabled,"url":fixture.url})).expect("input");
+            let snapshot = displayed(request(&mut adapter, 1, inspect(&select, &input, public, &[fixture])));
+            let expected: &[&str] = if enabled { &["VL0803"] } else { &[] };
+            let result = assert_codes(request(&mut adapter, 1, Operation::Accept(snapshot)), expected);
+            if !enabled {
+                assert_eq!(result["results"][0]["result"]["body"], "offline");
+            }
+        }
+        let time = effect_root(&mut adapter, project, "Time", 1);
+        let scope = Scope {
+            seed: Some(42),
+            now_ms: Some(123),
+            ..public
+        };
+        // P7b2c finding 6: only exactly portable run seeds can be displayed.
+        let at = |seed| {
+            inspect(
+                &time,
+                b"{}",
+                Scope {
+                    seed: Some(seed),
+                    ..scope
+                },
+                &[],
+            )
+        };
+        assert_eq!(
+            displayed(request(&mut adapter, 1, at((1 << 53) - 1)))
+                .display()
+                .expect("maximum")
+                .seed(),
+            Some((1 << 53) - 1)
+        );
+        assert!(matches!(
+            request(&mut adapter, 1, at(1 << 53)),
+            Outcome::Host(HostTag::MalformedProtocol)
+        ));
+        let make = |adapter: &mut Adapter| displayed(request(adapter, 1, inspect(&time, b"{}", scope, &[])));
+        let first = make(&mut adapter);
+        let shown = first.display().expect("time");
+        assert_eq!((shown.seed(), shown.now_ms()), (Some(42), Some(123)));
+        let result = assert_codes(request(&mut adapter, 1, Operation::Accept(first)), &[]);
+        assert_eq!(result["results"][0]["result"][0], 123);
+        let next = make(&mut adapter);
+        assert_eq!(
+            assert_codes(request(&mut adapter, 1, Operation::Accept(next)), &[]),
+            result
+        );
+        let other = make(&mut adapter);
+        let mut worker = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        effect_root(&mut worker, project, "Time", 1);
+        assert!(matches!(
+            request(&mut worker, 1, Operation::Accept(other)),
+            Outcome::Host(HostTag::StaleHandle)
+        ));
+        let stale = make(&mut adapter);
+        assert!(matches!(
+            import_files(&mut adapter, 1, 0, &[old_file("data/in")]),
+            Outcome::FilesImported
+        ));
+        assert!(matches!(
+            request(&mut adapter, 1, Operation::Accept(stale)),
+            Outcome::Host(HostTag::StaleFiles)
+        ));
+        let read = preview(&mut adapter, "Read");
+        let inspect_read = || Operation::Inspect {
+            handle: &read,
+            input: Some(br#"{"path":"data/in"}"#),
+            options: RunOptions::default(),
+            effects: EffectSnapshot {
+                file_generation: 1,
+                fixtures: &[],
+            },
+            scope: public,
+        };
+        let snapshot = displayed(request(&mut adapter, 1, inspect_read()));
+        let shown = snapshot.display().expect("current inspection");
+        assert_eq!(shown.read().collect::<Vec<_>>(), ["data"]);
+        let result = assert_codes(request(&mut adapter, 1, Operation::Accept(snapshot)), &[]);
+        assert_eq!(result["results"][0]["result"], "old");
+        assert_eq!(adapter.file_generation(), 1);
+        // P7b2c finding 10: change only the revision of a freshly inspected handle.
+        let old = displayed(request(&mut adapter, 1, inspect_read()));
+        assert!(matches!(
+            request(&mut adapter, 2, Operation::Accept(old)),
+            Outcome::Host(HostTag::StaleHandle)
+        ));
+    }
+
     #[test]
     fn browser_fixtures_and_virtual_commit() {
-        let files = effect_project();
+        let files = effect_project("browser-fixtures-and-files");
         let artifacts = files.artifacts();
         let project = files.project(EFFECT_FILE, &artifacts);
         let mut adapter = Adapter::new(Arc::new(Fixed), BUILD_ID);

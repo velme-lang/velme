@@ -69,6 +69,13 @@ fn matches_grant(grant: &str, host_lower: &str, port: Option<u16>) -> bool {
     }
 }
 
+/// A wildcard must exclude every blocked metadata name at admission, before a URL is selected.
+pub fn selects_metadata_host(grant: &str) -> bool {
+    crate::send::METADATA_HOSTS
+        .iter()
+        .any(|name| matches_grant(grant, name, None))
+}
+
 /// Whether a host spelling can carry a native fetch credential (R-SEC-20).
 pub fn eligible_authority(host: &str) -> bool {
     host.is_ascii() && !host.contains('%') && !host.ends_with('.')
@@ -141,16 +148,21 @@ pub fn safe_fetch_target(value: &str) -> String {
     url.into()
 }
 
+/// Whether the authority is selectable under any fetch grant, before scheme and host policy.
+pub fn granted_authority(grants: &[String], uri: &Uri, host: &str) -> bool {
+    let host_lower = host.to_ascii_lowercase();
+    grants
+        .iter()
+        .any(|grant| matches_grant(grant, &host_lower, uri.port_u16()))
+}
+
 /// Why the fetch grant refuses `uri` (R-SEC-14), or `None` when it admits it.
 pub fn grant_refusal(grants: &[String], uri: &Uri, scheme: &str, host: &str) -> Option<&'static str> {
-    let host_lower = host.to_ascii_lowercase();
-    let matched = grants
-        .iter()
-        .any(|grant| matches_grant(grant, &host_lower, uri.port_u16()));
-    if !matched {
+    if !granted_authority(grants, uri, host) {
         return Some("the host is outside the fetch grant");
     }
     if scheme == "http" {
+        let host_lower = host.to_ascii_lowercase();
         let loopback =
             host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
         let named_port = uri

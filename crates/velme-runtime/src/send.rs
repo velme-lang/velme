@@ -11,32 +11,7 @@ use velme_builtins::send::{CAPABILITY, Method};
 pub use velme_runtime_core::send::{Binding, Destination, LIMITS, Param, Placement, Route, SendConfig, Substitution};
 pub(crate) use velme_runtime_core::send::{metadata_host, valid_origin};
 
-/// Decode the operands already accepted by the send ABI.
-pub fn operands<'a>(
-    operation: &str,
-    args: &'a [velme_builtins::Value],
-) -> Result<(&'a str, Method, &'a str, Option<&'a str>), Error> {
-    use velme_builtins::{Value::Text, send};
-    let internal = || Error::Builtin(velme_builtins::Error::Internal);
-    match (operation, args) {
-        (send::REQUEST, [Text(label), Text(method), Text(route), Text(body)]) => {
-            let method = Method::parse(method).ok_or_else(internal)?;
-            Ok((
-                label,
-                method,
-                route,
-                (method != Method::Delete).then_some(body.as_ref()),
-            ))
-        }
-        (send::POST_JSON | send::NOTIFY, [Text(label), Text(route), Text(body)]) => {
-            Ok((label, Method::Post, route, Some(body)))
-        }
-        (send::PUT_JSON, [Text(label), Text(route), Text(body)]) => Ok((label, Method::Put, route, Some(body))),
-        (send::PATCH_JSON, [Text(label), Text(route), Text(body)]) => Ok((label, Method::Patch, route, Some(body))),
-        (send::DELETE, [Text(label), Text(route)]) => Ok((label, Method::Delete, route, None)),
-        _ => Err(internal()),
-    }
-}
+pub use velme_runtime_core::send::operands;
 
 /// Digest the same pre-attachment request in live preparation and offline replay.
 pub fn request_event(

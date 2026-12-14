@@ -11,8 +11,8 @@ use velme_runtime_core::files::{MAX_PATH_BYTES, StagedFile, component_refusal, f
 use crate::HostTag::{self, BrowserResourceLimit, MalformedProtocol};
 use crate::project::{MAX_MESSAGE_BYTES, MAX_PATH_COMPONENTS, SECTION_BYTES, WORKING_BYTES, spend};
 
-const MAX_FILES: usize = 1_000;
-const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_FILES: usize = 1_000;
+pub(super) const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 const FILE_ENTRY_BYTES: usize = 192;
 
 /// One UTF-8 regular file in the browser's virtual namespace (R-RUN-44).
@@ -293,7 +293,7 @@ fn checked_path(path: &str, directory: bool) -> Result<String, &'static str> {
     Ok(parts.join("/"))
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Roots {
     names: BTreeSet<String>,
 }

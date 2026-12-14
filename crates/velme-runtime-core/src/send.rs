@@ -1,5 +1,34 @@
 //! Host port for ordered outbound effects (R-RUN-31, D-288).
 
+use velme_builtins::{execution::Error, send::Method};
+
+/// Decode the operands already accepted by the send ABI.
+pub fn operands<'a>(
+    operation: &str,
+    args: &'a [velme_builtins::Value],
+) -> Result<(&'a str, Method, &'a str, Option<&'a str>), Error> {
+    use velme_builtins::{Value::Text, send};
+    let internal = || Error::Builtin(velme_builtins::Error::Internal);
+    match (operation, args) {
+        (send::REQUEST, [Text(label), Text(method), Text(route), Text(body)]) => {
+            let method = Method::parse(method).ok_or_else(internal)?;
+            Ok((
+                label,
+                method,
+                route,
+                (method != Method::Delete).then_some(body.as_ref()),
+            ))
+        }
+        (send::POST_JSON | send::NOTIFY, [Text(label), Text(route), Text(body)]) => {
+            Ok((label, Method::Post, route, Some(body)))
+        }
+        (send::PUT_JSON, [Text(label), Text(route), Text(body)]) => Ok((label, Method::Put, route, Some(body))),
+        (send::PATCH_JSON, [Text(label), Text(route), Text(body)]) => Ok((label, Method::Patch, route, Some(body))),
+        (send::DELETE, [Text(label), Text(route)]) => Ok((label, Method::Delete, route, None)),
+        _ => Err(internal()),
+    }
+}
+
 /// One validated operation at the point where the live host can prepare it.
 pub struct Invocation<'a> {
     /// Invocation path from the root.
@@ -245,6 +274,7 @@ pub trait LiveSend: std::fmt::Debug + Send + Sync {
 
 mod config;
 pub use config::LIMITS;
+pub(crate) use config::METADATA_HOSTS;
 pub use config::{
     Binding, Destination, Param, Placement, Route, SendConfig, Substitution, metadata_host, valid_origin,
 };

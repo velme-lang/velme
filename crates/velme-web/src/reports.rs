@@ -1,5 +1,6 @@
 //! The browser subset of the shared CLI report format.
 
+use velme_builtins::execution::HostBudget;
 use velme_diagnostics::Diagnostic;
 use velme_diagnostics::render::{JsonDiagnostic, JsonLabel, LineIndex};
 use velme_runtime_core::report::{CallJson, EncodeError, Envelope, JSON_FORMAT, JsonResult};
@@ -9,10 +10,82 @@ use velme_runtime_core::trace::OrderedValue;
 use crate::project::{MAX_MESSAGE_BYTES, REPORT_HEADER_BYTES, spend};
 use crate::{HostTag, Outcome};
 
+type BrowserResult<'a> = JsonResult<'a, (), (), (), crate::preview::Preview<'a>>;
+
+// Separate from the small terminal host tag. A maximum-size body may expand sixfold
+// when escaped. Always fit the actual complete envelope, even with this reserve.
+const PREVIEW_RESERVE: u64 = 512 * 1024;
+
+pub(super) fn preview(
+    path: &str,
+    source: &str,
+    diagnostics: &[Diagnostic],
+    goal: &str,
+    requests: &crate::preview::Requests,
+    host: &HostBudget,
+    schedule: impl FnOnce() -> Result<GoalRun, HostTag>,
+) -> Result<Outcome, HostTag> {
+    let reserved = PREVIEW_RESERVE.min(host.remaining());
+    if !host.reserve(reserved) {
+        return Err(HostTag::BrowserResourceLimit);
+    }
+    let execution = schedule();
+    host.release(reserved);
+    let log = requests.take()?;
+    let remaining = host.remaining() as usize;
+    let run = match execution {
+        Ok(run) => run,
+        Err(HostTag::BrowserResourceLimit) => return overflow(goal, &log, false, remaining),
+        Err(tag) => return Err(tag),
+    };
+    if host.exhausted() {
+        return overflow(goal, &log, run.had_staged_files, remaining);
+    }
+    if !run.reproducible() {
+        return Err(HostTag::WatchdogStop);
+    }
+
+    let render = || {
+        // A staging conflict leaves no final batch, even though the run staged files.
+        let batch = run.staged_files().unwrap_or_default();
+        let mut available = remaining;
+        spend(
+            &mut available,
+            batch
+                .iter()
+                .map(|(path, _)| size_of::<velme_runtime_core::files::StagedFile>() + path.len())
+                .sum(),
+        )?;
+        let mut report = Report::new(path, source, diagnostics, available)?;
+        report.run(goal, &run, false)?;
+        report.preview(&log, &batch, run.outcome.is_err(), run.had_staged_files)?;
+        report.finish()
+    };
+    match render() {
+        Err(HostTag::BrowserResourceLimit | HostTag::ReportTooLarge) => {
+            overflow(goal, &log, run.had_staged_files, remaining)
+        }
+        outcome => outcome,
+    }
+}
+
+fn overflow(goal: &str, log: &crate::preview::PreviewLog, staged: bool, remaining: usize) -> Result<Outcome, HostTag> {
+    // No diagnostic projections or run values compete with the retained requests.
+    let mut report = Report::new("", "", &[], remaining)?;
+    report.envelope.status = "failed";
+    let mut result = report.goal(goal, &[])?;
+    result.status = "failed";
+    let mut preview = crate::preview::Preview::new(log, &[], true, staged);
+    preview.mark_overflow();
+    result.outbound_preview = Some(preview);
+    report.envelope.results.push(result);
+    report.finish()
+}
+
 pub(super) struct Report<'a> {
     path: &'a str,
     lines: LineIndex<'a>,
-    envelope: Envelope<JsonResult<'a>>,
+    envelope: Envelope<BrowserResult<'a>>,
     remaining: usize,
     serializer_scratch: usize,
 }
@@ -79,9 +152,9 @@ impl<'a> Report<'a> {
         Ok(())
     }
 
-    fn goal(&mut self, goal: &str, diagnostics: &[Diagnostic]) -> Result<JsonResult<'a>, HostTag> {
+    fn goal(&mut self, goal: &str, diagnostics: &[Diagnostic]) -> Result<BrowserResult<'a>, HostTag> {
         // Vec growth can briefly overlap the old buffer.
-        spend(&mut self.remaining, 4 * size_of::<JsonResult<'a>>() + goal.len())?;
+        spend(&mut self.remaining, 4 * size_of::<BrowserResult<'a>>() + goal.len())?;
         self.reserve_diagnostics(diagnostics)?;
         Ok(JsonResult {
             goal: goal.to_owned(),
@@ -157,12 +230,73 @@ impl<'a> Report<'a> {
         Ok(())
     }
 
+    pub(super) fn preview(
+        &mut self,
+        log: &'a crate::preview::PreviewLog,
+        batch: &'a [velme_runtime_core::files::StagedFile],
+        incomplete: bool,
+        local_files_staged: bool,
+    ) -> Result<(), HostTag> {
+        spend(&mut self.remaining, batch.len() * 64)?;
+        let result = self.envelope.results.last_mut().ok_or(HostTag::MalformedProtocol)?;
+        result.outbound_preview = Some(crate::preview::Preview::new(log, batch, incomplete, local_files_staged));
+        Ok(())
+    }
+
+    // Fit a whole-request prefix, counting the actual escaped JSON envelope (R-RUN-44).
+    fn encode(&mut self, limit: usize) -> Result<String, EncodeError> {
+        match self.envelope.encode(limit) {
+            Err(EncodeError::Limit) => {}
+            other => return other,
+        }
+        let result = self.envelope.results.last_mut().ok_or(EncodeError::Limit)?;
+        let preview = result.outbound_preview.as_mut().ok_or(EncodeError::Limit)?;
+        preview.mark_overflow();
+        result.result = None;
+        result.trace = None;
+        result.calls.clear();
+        let requests = preview.requests;
+        // Keep requests first. A large access log must not crowd out the terminal report.
+        let accesses = preview.data_access;
+        let mut low = 0;
+        let mut high = requests.len() + accesses.len();
+        while low < high {
+            let count = (low + high).div_ceil(2);
+            self.prefix(requests, accesses, count)?;
+            match self.envelope.encode(limit) {
+                Ok(_) => low = count,
+                Err(EncodeError::Limit) => high = count - 1,
+                Err(error) => return Err(error),
+            }
+        }
+        self.prefix(requests, accesses, low)?;
+        self.envelope.encode(limit)
+    }
+
+    fn prefix(
+        &mut self,
+        requests: &'a [crate::preview::Prepared],
+        accesses: &'a [crate::preview::DataAccess],
+        count: usize,
+    ) -> Result<(), EncodeError> {
+        let preview = self
+            .envelope
+            .results
+            .last_mut()
+            .and_then(|r| r.outbound_preview.as_mut())
+            .ok_or(EncodeError::Limit)?;
+        preview.requests = requests.get(..count.min(requests.len())).ok_or(EncodeError::Limit)?;
+        preview.data_access = accesses
+            .get(..count.saturating_sub(requests.len()))
+            .ok_or(EncodeError::Limit)?;
+        Ok(())
+    }
+
     pub(super) fn finish(mut self) -> Result<Outcome, HostTag> {
         spend(&mut self.remaining, self.serializer_scratch)?;
         let message_limit = MAX_MESSAGE_BYTES - REPORT_HEADER_BYTES;
         let byte_limit = message_limit.min(self.remaining);
-        self.envelope
-            .encode(byte_limit)
+        self.encode(byte_limit)
             .map(|json| Outcome::Report(json.into_bytes()))
             .map_err(|error| match error {
                 EncodeError::Limit if byte_limit == message_limit => HostTag::ReportTooLarge,
@@ -239,6 +373,111 @@ mod tests {
         report.run("Example", &run, true).expect("trace views");
         report.remaining = trace_scratch(&run) - 1;
         assert!(matches!(report.finish(), Err(HostTag::BrowserResourceLimit)));
+    }
+
+    #[test]
+    fn preview_fits_whole_escaped_requests_and_flags_the_truncated_prefix() {
+        use velme_runtime_core::config::ProjectConfig;
+
+        let config = ProjectConfig::parse(
+            r#"[effects.send]
+events = { origin = "https://api.example.net", path = "/events/{id}", params = { id = "uint" }, methods = ["POST"] }
+"#,
+            "velme.toml",
+        )
+        .expect("route");
+        let host = HostBudget::new(WORKING_BYTES as u64, 128);
+        let requests = crate::preview::Requests::default();
+        for ordinal in 0..3 {
+            let args = [
+                Value::text("events"),
+                Value::text(r#"{"id":4}"#),
+                Value::text(&"\"".repeat(512)),
+            ];
+            requests
+                .prepare(&config.send, &host, &[], ordinal, "notify", &args)
+                .expect("prepared");
+        }
+        let requests = requests.take().expect("requests");
+        let mut run = GoalRun::unstarted("Preview", GoalKind::Leaf);
+        run.outcome = Ok(Value::Boolean(true));
+        let mut report = Report::new("a.velme", "", &[], WORKING_BYTES).expect("report");
+        report.run("Preview", &run, false).expect("result");
+        report.preview(&requests, &[], false, false).expect("preview");
+        let json = report.encode(3500).expect("fitted preview");
+        assert!(json.contains(r#""truncated": true"#));
+        assert!(json.contains(r#""public_path": "/events/4""#));
+        assert!(json.contains(r#""ordinal": 0"#));
+        assert!(!json.contains(r#""ordinal": 1"#));
+        assert!(json.len() <= 3500);
+    }
+
+    #[test]
+    fn preview_host_budget_exhaustion_retains_a_whole_screened_prefix() {
+        let config = velme_runtime_core::config::ProjectConfig::parse(
+            r#"[effects.send]
+events = { origin = "https://api.example.net", path = "/events", methods = ["POST"] }
+"#,
+            "velme.toml",
+        )
+        .expect("route");
+        let requests = crate::preview::Requests::default();
+        let host = HostBudget::new(PREVIEW_RESERVE + 150 * 1024, 128);
+        let outcome = preview("a.velme", "", &[], "Preview", &requests, &host, || {
+            let args = [
+                Value::text("events"),
+                Value::text("{}"),
+                Value::text(&"\u{1}".repeat(65536)),
+            ];
+            for ordinal in 0..2 {
+                requests
+                    .prepare(&config.send, &host, &[], ordinal, "notify", &args)
+                    .expect("prepared");
+            }
+            assert!(requests.prepare(&config.send, &host, &[], 2, "notify", &args).is_err());
+            assert!(host.exhausted());
+            let mut run = GoalRun::unstarted("Preview", GoalKind::Leaf);
+            run.had_staged_files = true;
+            Ok(run)
+        })
+        .expect("terminal report");
+        let Outcome::Report(bytes) = outcome else {
+            panic!("expected prefix")
+        };
+        let json = String::from_utf8(bytes).expect("UTF-8");
+        for field in [
+            r#""truncated": true"#,
+            r#""incomplete": true"#,
+            r#""local_files_staged": true"#,
+            r#""overflow": "browser_resource_limit""#,
+            r#""prepared_count": 2"#,
+            r#""encounter_index": 0"#,
+        ] {
+            assert!(json.contains(field), "{field}");
+        }
+        assert!(!json.contains(r#""encounter_index": 1"#));
+        assert_eq!(json.matches(r"\u0001").count(), 65536);
+
+        // Exhaustion before the first request is distinguishable unless even the header cannot fit.
+        for bytes in [8192, 1] {
+            let host = HostBudget::new(bytes, 128);
+            let outcome = preview("a.velme", "", &[], "Preview", &requests, &host, || {
+                assert!(!host.reserve(1));
+                Err(HostTag::BrowserResourceLimit)
+            });
+            if bytes == 1 {
+                assert!(matches!(outcome, Err(HostTag::BrowserResourceLimit)));
+            } else {
+                let Ok(Outcome::Report(bytes)) = outcome else {
+                    panic!("expected empty prefix")
+                };
+                assert!(
+                    String::from_utf8(bytes)
+                        .expect("JSON")
+                        .contains(r#""prepared_count": 0"#)
+                );
+            }
+        }
     }
 
     #[test]

@@ -161,7 +161,11 @@ impl<'a> Admitted<'a> {
             diagnostics.extend(velme_synth::domain_passes(program, self.source));
         }
         let effects = match config {
-            Ok(config) if !check => config.map(crate::browser_effects::ProjectEffects::from),
+            Ok(config) if !check => config.map(|config| {
+                let mut effects = crate::browser_effects::ProjectEffects::from(config);
+                effects.reserve = self.config.map_or(0, str::len) * 8;
+                effects
+            }),
             Ok(_) => None,
             Err(diagnostic) => {
                 diagnostics.push(diagnostic);
