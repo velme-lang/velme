@@ -35,6 +35,7 @@ velme-ir.workspace = true
 velme-runtime = { workspace = true, features = ["fetch"] }
 velme-sema.workspace = true
 velme-syntax.workspace = true
+velme-runtime-core.workspace = true
 velme-synth = { workspace = true, features = ["provider-anthropic", "provider-ollama", "provider-external"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -45,6 +46,7 @@ libc.workspace = true
 criterion.workspace = true
 insta.workspace = true
 velme-test-support.workspace = true
+velme-web = { path = "../velme-web", default-features = false }
 
 [[bench]]
 name = "run"

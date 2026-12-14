@@ -242,6 +242,7 @@ fn negated(levels: usize, inner: Json) -> Json {
 /// levels down to its first `apply` — runs on the CLI's 64 MiB stack (R-RUN-25), in an unoptimized build too.
 #[test]
 fn ac_run_37_the_deepest_local_recursion_fits_the_cli_stack() {
+    // P7b2a: browser host checks must leave room for this recursion on the native debug stack.
     // The function's body: `if` (1); `sum` and `map` for each of four levels (2–9), each lambda's body the next
     // `sum`; 52 `add`s (10–61) with the recursion in their left operand; `apply` (62) of `k - 1` (63) and its
     // operands (64).

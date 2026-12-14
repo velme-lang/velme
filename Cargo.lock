@@ -2152,10 +2152,12 @@ dependencies = [
  "velme-diagnostics",
  "velme-ir",
  "velme-runtime",
+ "velme-runtime-core",
  "velme-sema",
  "velme-syntax",
  "velme-synth",
  "velme-test-support",
+ "velme-web",
  "webpki-root-certs",
 ]
 
@@ -2339,6 +2341,19 @@ dependencies = [
  "wasm-encoder 0.258.3",
  "wasmparser 0.263.0",
  "wasmtime",
+]
+
+[[package]]
+name = "velme-web"
+version = "0.4.0-alpha.1"
+dependencies = [
+ "velme-builtins",
+ "velme-diagnostics",
+ "velme-ir",
+ "velme-runtime-core",
+ "velme-sema",
+ "velme-syntax",
+ "velme-synth",
 ]
 
 [[package]]

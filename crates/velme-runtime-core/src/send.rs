@@ -242,3 +242,9 @@ pub trait LiveSend: std::fmt::Debug + Send + Sync {
     /// Snapshot staged consent and the dispatch facts without consuming them.
     fn dispatch_facts(&self) -> (Approval, Vec<DispatchFact>);
 }
+
+mod config;
+pub use config::LIMITS;
+pub use config::{
+    Binding, Destination, Param, Placement, Route, SendConfig, Substitution, metadata_host, valid_origin,
+};

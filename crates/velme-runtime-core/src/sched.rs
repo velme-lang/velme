@@ -28,6 +28,8 @@ use crate::redaction::{Redaction, redacted};
 use crate::registry::Registry;
 use crate::wave::{AdmittedCall, Wave, WaveExecutor};
 
+use velme_builtins::execution::HostBudget;
+
 /// How a run is scheduled and watched.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -77,6 +79,8 @@ pub struct Options {
     pub record_events: bool,
     /// Run-wide fuel and output caps (R-RUN-26).
     pub limits: (u64, u64),
+    /// Optional physical-resource reservations for a browser run (D-295).
+    pub host_budget: Option<Arc<HostBudget>>,
     /// Optional counter for a clock driven by charged fuel (R-QA-02).
     #[doc(hidden)]
     pub test_fuel_clock: Option<Arc<AtomicU64>>,
@@ -114,6 +118,7 @@ impl Options {
             keep_events: false,
             record_events: false,
             limits: (MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES),
+            host_budget: None,
             test_fuel_clock: None,
         }
     }
@@ -184,6 +189,26 @@ impl Failed {
 
     fn internal(goal: &str) -> Failed {
         Failed::new(goal, vec![Diagnostic::internal_error()])
+    }
+
+    /// Bounds the browser's working space for projecting the diagnostic chain, before cloning it.
+    pub fn diagnostic_projection_bytes(&self) -> usize {
+        let chain_bytes = self
+            .path
+            .iter()
+            .map(|goal| goal.len() + size_of::<String>() + 24)
+            .sum::<usize>();
+        let notes = self
+            .notes
+            .iter()
+            .map(|note| size_of::<String>() + note.len())
+            .sum::<usize>();
+        let diagnostics = self
+            .diagnostics
+            .iter()
+            .map(|d| size_of::<Diagnostic>() + d.clone_heap_bytes() + chain_bytes)
+            .sum::<usize>();
+        (diagnostics + notes) * 4
     }
 
     /// The diagnostics to report. A goal that failed itself reports its own; one that failed because a call did reports
@@ -603,6 +628,7 @@ struct Shared<E> {
     /// The program's domains, for the requested goal's input walk and every output walk (`runtime/30` R-RUN-26–28).
     membership: Arc<Membership>,
     meter: Mutex<RunMeter>,
+    host_budget: Option<Arc<HostBudget>>,
     /// Every read and fetch event of the run, in arrival order (sorted when the run ends).
     events: Mutex<Vec<Arc<EffectEvent>>>,
     record_policy: crate::events::RecordPolicy,
@@ -636,6 +662,7 @@ struct RunMeter {
     watchdog: Option<Arc<Watchdog>>,
     fuel_limit: u64,
     output_limit: u64,
+    host_budget: Option<Arc<HostBudget>>,
     test_fuel_clock: Option<Arc<AtomicU64>>,
 }
 
@@ -660,6 +687,7 @@ impl Default for RunMeter {
             watchdog: None,
             fuel_limit: MAX_RUN_FUEL,
             output_limit: MAX_RUN_OUTPUT_BYTES,
+            host_budget: None,
             test_fuel_clock: None,
         }
     }
@@ -692,6 +720,10 @@ impl RunMeter {
                 self.stopped_by = Some(subtree.key.clone());
                 return false;
             }
+        }
+        // Each admitted invocation can leave a call, its metrics and a trace node live until the report.
+        if self.host_budget.as_ref().is_some_and(|host| !host.reserve(4096)) {
+            return false;
         }
         self.calls += 1;
         for subtree in subtrees {
@@ -775,6 +807,11 @@ impl RunMeter {
         self.output = self.output.saturating_add(bytes);
         if self.output > self.output_limit && self.stopped_by.is_none() {
             self.stopped_by = Some("max_run_output_bytes".into());
+        } else if self.stopped_by.is_none()
+            && let Some(host) = &self.host_budget
+        {
+            // Keep room for the retained value and metadata while its parent and the report use it.
+            host.reserve(bytes.saturating_mul(2));
         }
     }
 
@@ -1096,6 +1133,7 @@ fn run_goal_with<E: WaveExecutor>(
         defer_root_output,
         fuel_limit: options.limits.0,
         output_limit: options.limits.1,
+        host_budget: options.host_budget.clone(),
         test_fuel_clock: options.test_fuel_clock.clone(),
         watchdog: Some(Arc::clone(&watchdog)),
         ..RunMeter::default()
@@ -1126,6 +1164,7 @@ fn run_goal_with<E: WaveExecutor>(
         writes: options.writes.clone(),
         membership: Arc::new(membership),
         meter: Mutex::new(meter),
+        host_budget: options.host_budget.clone(),
         events: Mutex::new(Vec::new()),
         record_policy: options.record_policy,
         keep_events: options.keep_events,
@@ -1724,9 +1763,13 @@ impl<E> Shared<E> {
 
 /// The watchdog as the interpreter sees it: asked every so often, it says whether the run is out of time.
 fn watchdog<E>(shared: &Shared<E>) -> Interrupt {
-    match &shared.rebuild_budget {
+    let interrupt = match &shared.rebuild_budget {
         Some(budget) => budget.interrupt(&shared.watchdog),
         None => shared.watchdog.interrupt(),
+    };
+    match &shared.host_budget {
+        Some(host) => interrupt.with_host_budget(Arc::clone(host)),
+        None => interrupt,
     }
 }
 
@@ -2432,6 +2475,12 @@ async fn open<E: WaveExecutor>(
                     return true;
                 }
                 out.spent = total;
+                // Allow space for the wave's start, call report and output slot before growing their buffers.
+                if let (Ok(calls), Some(host)) = (&calls, &shared.host_budget)
+                    && !host.reserve((calls.len() as u64).saturating_mul(2048))
+                {
+                    return false;
+                }
                 match calls {
                     Ok(calls) if each => {
                         out.loops.push((i, calls.len()));
@@ -2678,6 +2727,7 @@ mod tests {
             writes: None,
             membership,
             meter: Mutex::default(),
+            host_budget: None,
             events: Mutex::default(),
             record_policy: options.record_policy,
             keep_events: false,

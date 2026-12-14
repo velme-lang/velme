@@ -25,10 +25,11 @@ use velme_builtins::Value;
 use velme_diagnostics::render::{self, JsonDiagnostic, LineIndex};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_runtime::{
-    ARTIFACT_FORMAT, Backend, BuildInput, CallStatus, EntryError, FetchCredentials, GoalRun, Lock, LockedGoal, Mode,
-    Options, OrderedValue, Registry, RunSnapshot, RunSources, Source, Status, Store, Trace, Wasm, decode_inputs,
-    explain, find_goal, load, run_goal, test_goal,
+    ARTIFACT_FORMAT, Backend, BuildInput, CallStatus, FetchCredentials, GoalRun, Lock, LockedGoal, Mode, Options,
+    OrderedValue, Registry, RunSnapshot, RunSources, Source, Status, Store, Trace, Wasm, decode_inputs, explain,
+    find_goal, load, run_goal, test_goal,
 };
+use velme_runtime_core::report::{self, CallJson, Envelope, JSON_FORMAT, SavedJson};
 use velme_sema::hir::{GoalId, Program};
 use velme_syntax::SourceFile;
 use velme_synth::{SynthBackend, SynthOptions};
@@ -56,9 +57,6 @@ const EXIT_PRECEDENCE: [u8; 6] = [
     EXIT_BUILD_FAILED,
     EXIT_EXECUTION_FAILED,
 ];
-
-/// The `--json` envelope version (D-49, R-CLI-15).
-const JSON_FORMAT: &str = "velme-cli/1";
 
 /// Stack for the threads commands and analysis run on. The D-71 and `compiler/21` §7 limits bound how deep parsing,
 /// checking, validation, evaluation and value rendering recurse (`runtime/30` §3); the main thread's default stack
@@ -143,7 +141,7 @@ fn internal_envelope(path: &str, notices: Vec<String>) -> Option<String> {
 /// The `--json` envelope of a command that only has `diagnostic` to report, on the file shown as `path`, with
 /// `notices`.
 fn diagnostic_envelope(diagnostic: Diagnostic, path: &str, notices: Vec<String>) -> Option<String> {
-    let envelope = Envelope {
+    let envelope: Envelope<JsonResult> = Envelope {
         format: JSON_FORMAT,
         status: "failed",
         results: Vec::new(),
@@ -151,8 +149,7 @@ fn diagnostic_envelope(diagnostic: Diagnostic, path: &str, notices: Vec<String>)
         notices,
         summary: None,
     };
-    let out = serde_json::to_string_pretty(&envelope).ok()?;
-    Some(format!("{}\n", render::escape_json(&out)))
+    envelope.encode(usize::MAX).ok()
 }
 
 /// Runs the command `args` name, and gives its exit code.
@@ -386,18 +383,7 @@ fn check(cli: &Cli) -> u8 {
         return finish(&analyzed, &bad, cli);
     }
     if let (Some(program), Some(text), Some(project)) = (&analyzed.program, &analyzed.text, &analyzed.project) {
-        let contradictions = on_big_stack(|| {
-            let mut diagnostics = Vec::new();
-            for (index, goal) in program.goals.iter().enumerate() {
-                if goal.kind == velme_sema::hir::GoalKind::Leaf && !goal.examples.is_empty() {
-                    match velme_check::GoalChecks::new(program, GoalId(index), text) {
-                        Ok(checks) => diagnostics.extend(checks.example_contradictions(|_| Vec::new())),
-                        Err(diagnostic) => diagnostics.push(diagnostic),
-                    }
-                }
-            }
-            diagnostics
-        });
+        let contradictions = on_big_stack(|| velme_runtime_core::locked::source_contradictions(program, text));
         outcome
             .diagnostics
             .extend(contradictions.unwrap_or_else(|| vec![Diagnostic::internal_error()]));
@@ -435,20 +421,12 @@ fn locked_ir_untimed(project: &Project, program: &Program) -> Result<Option<(usi
         return Ok(None);
     };
     let store = Store::new(&project.root);
-    let (mut locked, mut failed) = (0, Vec::new());
-    for (i, goal) in program.goals.iter().enumerate() {
-        if lock.entry(&project.file, &goal.name).is_none() {
-            continue;
-        }
-        match load(program, GoalId(i), &project.file, &lock, &store) {
-            Ok(_) => locked += 1,
-            Err(EntryError::Stale(causes)) if causes.iter().all(|c| c.is_source_change()) => {}
-            Err(error) => failed.push(GoalResult::new(
-                &goal.name,
-                Err(vec![error.diagnostic(&goal.name, goal.span)]),
-            )),
-        }
-    }
+    let lock = velme_runtime_core::lock::Lock::from(lock);
+    let (locked, failed) = velme_runtime_core::locked::check_pins(program, &project.file, &lock.entries, &store);
+    let failed = failed
+        .into_iter()
+        .map(|(name, diagnostic)| GoalResult::new(name, Err(vec![diagnostic])))
+        .collect();
     Ok(Some((locked, failed)))
 }
 
@@ -2048,7 +2026,7 @@ fn json_outcome(
     file: Vec<&Diagnostic>,
     notices: Vec<String>,
     exit: u8,
-) -> serde_json::Result<String> {
+) -> Result<String, report::EncodeError> {
     let path = &analyzed.path;
     let lines = LineIndex::new(analyzed.text.as_deref().unwrap_or(""));
     let results: Vec<JsonResult> = outcome
@@ -2085,7 +2063,7 @@ fn json_outcome(
         })
         .collect();
     let failed = exit != EXIT_OK || results.iter().any(|r| r.status == "failed");
-    let envelope = Envelope {
+    let envelope: Envelope<JsonResult> = Envelope {
         format: JSON_FORMAT,
         status: if failed { "failed" } else { "ok" },
         results,
@@ -2093,7 +2071,7 @@ fn json_outcome(
         notices: outcome.notices.iter().cloned().chain(notices).collect(),
         summary: outcome.summary.clone(),
     };
-    serde_json::to_string_pretty(&envelope)
+    envelope.encode(usize::MAX)
 }
 
 /// Prints `outcome`, with `notices` after its own under `--json`, and returns the exit code of every diagnostic in it.
@@ -2114,7 +2092,7 @@ fn print_outcome_to(
     let exit = exit_code(&all);
     if cli.json {
         match json_outcome(analyzed, outcome, file, notices, exit) {
-            Ok(out) => stdout(&format!("{}\n", render::escape_json(&out))),
+            Ok(out) => stdout(&out),
             Err(_) => return EXIT_INTERNAL,
         }
     } else {
@@ -2191,81 +2169,14 @@ fn on_big_stack<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
 
 /// The `--json` envelope (`tooling/40` §3.2). `diagnostics` holds the ones that belong to the file rather than to one
 /// goal, such as syntax errors (D-72).
-#[derive(Serialize)]
-struct Envelope<'a> {
-    format: &'static str,
-    status: &'static str,
-    results: Vec<JsonResult<'a>>,
-    diagnostics: Vec<JsonDiagnostic>,
-    notices: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    summary: Option<serde_json::Value>,
-}
-
-/// One goal in the `--json` envelope (R-CLI-15).
-#[derive(Serialize)]
-struct JsonResult<'a> {
-    goal: String,
-    status: &'static str,
-    diagnostics: Vec<JsonDiagnostic>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    result: Option<velme_runtime::DisplayValue<'a>>,
-    /// What `velme artifact` shows, beside `result`, which is only ever a goal's value (D-111).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    artifact: Option<ArtifactJson<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    trace: Option<Trace<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mutation: Option<mutants::MutationJson<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    branch_coverage: Option<&'a velme_runtime::BranchCoverage>,
-    /// The goals it called, in source order (R-CLI-27).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    calls: Vec<CallJson>,
-    /// The files a run saved, in staging order (R-CLI-27, 0.3).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    saved: Vec<SavedJson>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    outbound_preview: Option<&'a preview::Report>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    outbound: Option<&'a outbound::Report>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    historical_send: Option<&'a serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    local_publication: Option<velme_runtime::PublicationState>,
-}
-
-/// One file a run saved, in the `--json` envelope (R-CLI-27, D-201).
-#[derive(Debug, Clone, Serialize)]
-struct SavedJson {
-    path: String,
-}
-
-/// One call of a goal in the `--json` envelope (R-CLI-27): its binding, the goal called and how it ended.
-#[derive(Serialize, Clone)]
-struct CallJson {
-    binding: String,
-    goal: String,
-    /// A `for` iteration's item index (R-CLI-27, `runtime/30` R-RUN-30).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    index: Option<usize>,
-    status: &'static str,
-}
-
-impl CallJson {
-    fn of(call: &velme_runtime::CallRun, redact: &impl Fn(&str) -> String) -> CallJson {
-        CallJson {
-            binding: redact(&call.binding),
-            goal: redact(&call.callee),
-            index: call.index,
-            status: match call.status() {
-                CallStatus::Ok => "ok",
-                CallStatus::Failed => "failed",
-                CallStatus::Skipped => "skipped",
-            },
-        }
-    }
-}
+type JsonResult<'a> = report::JsonResult<
+    'a,
+    ArtifactJson<'a>,
+    mutants::MutationJson<'a>,
+    &'a velme_runtime::BranchCoverage,
+    &'a preview::Report,
+    &'a outbound::Report,
+>;
 
 /// The `artifact` of `velme artifact --json` (R-CLI-22, D-111): the artifact's hash, its manifest and its IR.
 #[derive(Serialize)]
@@ -2564,7 +2475,7 @@ mod tests {
     #[test]
     fn d_136_bug_notes_in_notices() {
         let noted = noted(bug_notes(), verbose_notes(), true, true);
-        let envelope = Envelope {
+        let envelope: Envelope<JsonResult> = Envelope {
             format: JSON_FORMAT,
             status: "ok",
             results: Vec::new(),

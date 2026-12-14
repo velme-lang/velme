@@ -5,9 +5,10 @@ use std::process::Command;
 
 use serde_json::Value;
 use xtask::layering::{Package, packages_from_metadata};
+use xtask::verify::TEST_PROVIDER;
 use xtask::workspace_root;
 
-const PORTABLE_ROOTS: &[&str] = &["velme-runtime-core"];
+const PORTABLE_ROOTS: &[&str] = &["velme-runtime-core", "velme-web"];
 const DEV_EXCEPTIONS: &[(&str, &str)] = &[("velme-runtime-core", "velme-test-support")];
 const BROWSER: &str = "wasm32-unknown-unknown";
 
@@ -68,6 +69,7 @@ fn forbidden(name: &str) -> bool {
             | "rustls"
             | "ring"
             | "getrandom"
+            | "velme-cli"
             | "velme-runtime"
             | "velme-test-support"
     ) || ["tokio-", "wasmtime-", "rustls-"]
@@ -168,7 +170,12 @@ fn ac_cmp_12_portable_graph() {
                     "{target} forbidden dev edge: {name} -> {dependency}"
                 );
             }
-            let build = output(cargo(&root).arg("build").args(args).arg("--message-format=json"));
+            let mut build = cargo(&root);
+            build.arg("build").args(args).arg("--message-format=json");
+            if *name == "velme-web" && target == BROWSER {
+                build.arg("--release");
+            }
+            let build = output(&mut build);
             // A successful cargo check reports only metadata, even when a prior build left an rlib on disk.
             assert!(
                 has_built_library(&build, name),
@@ -204,5 +211,57 @@ fn portable_graph_rejects_forbidden_edges_and_unified_features() {
     assert_eq!(
         resolved_violations("velme-runtime-core v0.4|\ngetrandom v0.3|std"),
         ["getrandom v0.3|std"]
+    );
+}
+
+fn locked_adapter_test_command(root: &Path) -> Command {
+    let mut command = cargo(root);
+    command.args([
+        "test",
+        "--locked",
+        "-p",
+        "velme-cli",
+        "--features",
+        TEST_PROVIDER,
+        "--test",
+        "locked",
+        "browser_adapter::locked_adapter_reports",
+        "--",
+        "--exact",
+    ]);
+    command
+}
+
+#[test]
+fn locked_adapter_cli_test_uses_verify_provider_feature() {
+    let command = locked_adapter_test_command(Path::new("."));
+    let args: Vec<_> = command.get_args().collect();
+    assert!(args.windows(2).any(|pair| pair == ["--features", TEST_PROVIDER]));
+}
+
+#[test]
+fn private_web_adapter_is_excluded_from_crate_publication() {
+    let root = workspace_root().expect("workspace");
+    let metadata = output(cargo(&root).args(["metadata", "--locked", "--no-deps", "--format-version", "1"]));
+    let value: serde_json::Value = serde_json::from_str(&metadata).expect("workspace metadata");
+    let web = value["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .find(|package| package["name"] == "velme-web")
+        .expect("web package");
+    assert_eq!(web["publish"], serde_json::json!([]));
+}
+
+// The CLI integration harness supplies the native binary and exercises the same project through both hosts.
+#[test]
+fn ac_cmp_13_locked_adapter_reports() {
+    let root = workspace_root().expect("workspace");
+    let result = output(&mut locked_adapter_test_command(&root));
+    assert!(result.contains("1 passed"), "{result}");
+    let result = output(cargo(&root).args(["test", "--locked", "-p", "velme-web", "--lib"]));
+    assert!(
+        result.contains("test result: ok.") && !result.contains("ok. 0 passed;"),
+        "{result}"
     );
 }

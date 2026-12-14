@@ -1209,3 +1209,697 @@ goal Alert(flag: Boolean) -> Boolean:
         assert!(human.stdout.contains(&expected), "{}", human.stdout);
     }
 }
+
+mod browser_adapter {
+    use super::*;
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use velme_runtime_core::clock::Clock;
+    use velme_web::{
+        Adapter, ArtifactBytes, Handle, HandlePurpose, HostTag, Operation, Outcome, PROTOCOL, Project, Request,
+        RunOptions,
+    };
+
+    #[derive(Debug, Default)]
+    struct Fixed;
+    impl Clock for Fixed {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct Expiring(AtomicU64);
+    impl Clock for Expiring {
+        fn now(&self) -> Duration {
+            Duration::from_secs(self.0.fetch_add(600, Ordering::Relaxed))
+        }
+    }
+
+    const BUILD_ID: &str = "browser-test-build";
+
+    fn message(revision: u64, operation: Operation<'_>) -> Request<'_> {
+        static ID: AtomicU64 = AtomicU64::new(1);
+        Request {
+            protocol: PROTOCOL,
+            build_id: BUILD_ID,
+            request_id: ID.fetch_add(1, Ordering::Relaxed),
+            revision,
+            operation,
+        }
+    }
+
+    fn request(adapter: &mut Adapter, revision: u64, operation: Operation<'_>) -> Outcome {
+        let request = message(revision, operation);
+        let id = request.request_id;
+        let reply = adapter.dispatch(request).expect("terminal reply");
+        assert_eq!((reply.request_id, reply.revision), (id, revision));
+        reply.outcome
+    }
+
+    fn bytes(outcome: Outcome) -> Vec<u8> {
+        let Outcome::Report(bytes) = outcome else {
+            panic!("expected a report: {outcome:?}");
+        };
+        bytes
+    }
+
+    fn loaded(outcome: Outcome) -> Handle {
+        let Outcome::Loaded(handle) = outcome else {
+            panic!("expected a complete closure: {outcome:?}");
+        };
+        handle
+    }
+
+    struct Files {
+        source: Vec<u8>,
+        lock: Vec<u8>,
+        config: Option<Vec<u8>>,
+        artifacts: Vec<(Fingerprint, Vec<u8>)>,
+    }
+
+    impl Files {
+        fn new(dir: &Path, source: &str) -> Self {
+            let lock = Lock::read(dir).expect("lock").expect("lock present");
+            let artifacts = lock
+                .entries()
+                .iter()
+                .filter(|entry| entry.file == source)
+                .map(|entry| {
+                    (
+                        entry.artifact,
+                        fs::read(Store::new(dir).path(entry.artifact)).expect("artifact bytes"),
+                    )
+                })
+                .collect();
+            Self {
+                source: fs::read(dir.join(source)).expect("source"),
+                lock: lock.to_text().into_bytes(),
+                config: fs::read(dir.join("velme.toml")).ok(),
+                artifacts,
+            }
+        }
+
+        fn artifacts(&self) -> Vec<ArtifactBytes<'_>> {
+            self.artifacts
+                .iter()
+                .map(|(id, bytes)| ArtifactBytes { id: *id, bytes })
+                .collect()
+        }
+
+        fn project<'a>(&'a self, file: &'a str, artifacts: &'a [ArtifactBytes<'a>]) -> Project<'a> {
+            Project {
+                path: file.as_bytes(),
+                source: &self.source,
+                lock: Some(&self.lock),
+                config: self.config.as_deref(),
+                artifacts,
+            }
+        }
+    }
+
+    fn assert_codes(outcome: Outcome, expected: &[&str]) -> Value {
+        let envelope = serde_json::from_slice(&bytes(outcome)).expect("report");
+        assert_eq!(codes(&envelope), expected, "{envelope}");
+        envelope
+    }
+
+    fn without_timings(text: &str) -> String {
+        let timing = ["\"start_us\"", "\"end_us\"", "\"duration_us\""];
+        text.lines()
+            .filter(|line| !timing.iter().any(|key| line.trim_start().starts_with(key)))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
+    #[test]
+    fn locked_adapter_reports() {
+        let dir = repo("examples/beginner");
+        let file = "double_then_add_one.velme";
+        let files = Files::new(&dir, file);
+        let artifacts = files.artifacts();
+        let project = files.project(file, &artifacts);
+        let mut adapter = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        let cli = velme(&dir, &["check", file, "--json"]);
+        assert_eq!(cli.code, 0, "{}", cli.stderr);
+        assert_eq!(
+            bytes(request(&mut adapter, 1, Operation::Check(project))),
+            cli.stdout.as_bytes()
+        );
+
+        let load = |project| Operation::LoadLocked {
+            project,
+            goal: "Main",
+            purpose: HandlePurpose::default(),
+        };
+        let first = loaded(request(&mut adapter, 1, load(project)));
+        let run = |handle, trace| Operation::Run {
+            handle,
+            input: Some(br#"{"x":4.005}"#),
+            options: RunOptions { trace },
+        };
+        let cli = velme(
+            &dir,
+            &[
+                "run",
+                file,
+                "--goal",
+                "Main",
+                "--arg",
+                "x=4.005",
+                "--locked",
+                "--backend",
+                "interp",
+                "--json",
+            ],
+        );
+        assert_eq!(cli.code, 0, "{}", cli.stderr);
+        assert_eq!(
+            bytes(request(&mut adapter, 1, run(&first, false))),
+            cli.stdout.as_bytes()
+        );
+
+        let trace_bytes = bytes(request(&mut adapter, 1, run(&first, true)));
+        let traced: Value = serde_json::from_slice(&trace_bytes).expect("trace report");
+        assert_eq!(traced["results"][0]["trace"]["goal"]["goal"], "Main");
+        assert!(traced["results"][0].get("artifact").is_none());
+        let cli = velme(
+            &dir,
+            &[
+                "trace",
+                file,
+                "--goal",
+                "Main",
+                "--arg",
+                "x=4.005",
+                "--locked",
+                "--backend",
+                "interp",
+                "--json",
+            ],
+        );
+        assert_eq!(cli.code, 0, "{}", cli.stderr);
+        assert_eq!(
+            without_timings(std::str::from_utf8(&trace_bytes).expect("UTF-8")),
+            without_timings(&cli.stdout)
+        );
+
+        // Finding 7: another build of the same package version cannot mutate this adapter's state.
+        let outcome = adapter
+            .dispatch(Request {
+                protocol: PROTOCOL,
+                build_id: "different",
+                request_id: 1,
+                revision: 2,
+                operation: load(project),
+            })
+            .expect("terminal reply")
+            .outcome;
+        assert!(matches!(outcome, Outcome::Host(HostTag::MalformedProtocol)));
+        let mut different_build = Adapter::new(Arc::new(Fixed), "different");
+        let same_package = different_build
+            .dispatch(message(2, load(project)))
+            .expect("terminal reply");
+        assert!(matches!(
+            same_package.outcome,
+            Outcome::Host(HostTag::MalformedProtocol)
+        ));
+        let outcome = adapter
+            .dispatch(Request {
+                protocol: "velme-web/99",
+                build_id: BUILD_ID,
+                request_id: 1,
+                revision: 2,
+                operation: load(project),
+            })
+            .expect("terminal reply")
+            .outcome;
+        assert!(matches!(outcome, Outcome::Host(HostTag::MalformedProtocol)));
+        assert!(matches!(
+            request(&mut adapter, 1, run(&first, false)),
+            Outcome::Report(_)
+        ));
+
+        let second = loaded(request(&mut adapter, 1, load(project)));
+        assert!(matches!(
+            request(&mut adapter, 1, run(&first, false)),
+            Outcome::Host(HostTag::StaleHandle)
+        ));
+        assert!(matches!(
+            request(&mut adapter, 2, run(&second, false)),
+            Outcome::Host(HostTag::StaleHandle)
+        ));
+        assert!(matches!(
+            request(&mut adapter, 1, load(project)),
+            Outcome::Host(HostTag::StaleHandle)
+        ));
+        let third = loaded(request(&mut adapter, 2, load(project)));
+        let mut other = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        let _other = loaded(request(&mut other, 2, load(project)));
+        assert!(matches!(
+            request(&mut other, 2, run(&third, false)),
+            Outcome::Host(HostTag::StaleHandle)
+        ));
+
+        assert!(matches!(
+            request(&mut adapter, 2, Operation::Release { handle: &third }),
+            Outcome::Released
+        ));
+        assert!(matches!(
+            request(&mut adapter, 2, Operation::Release { handle: &third }),
+            Outcome::Host(HostTag::StaleHandle)
+        ));
+        assert!(matches!(
+            request(&mut adapter, 2, run(&third, false)),
+            Outcome::Host(HostTag::StaleHandle)
+        ));
+        let fourth = loaded(request(&mut adapter, 2, load(project)));
+        for _ in 0..2 {
+            assert!(matches!(request(&mut adapter, 2, Operation::Reset), Outcome::Reset));
+        }
+        assert!(matches!(
+            request(&mut adapter, 2, run(&fourth, false)),
+            Outcome::Host(HostTag::StaleHandle)
+        ));
+        // Finding 5: cancelling a finished request in the same revision cannot remove a newer handle.
+        let finished = message(2, load(project));
+        let finished_id = finished.request_id;
+        let _ = loaded(adapter.dispatch(finished).expect("loaded").outcome);
+        let fifth = loaded(request(&mut adapter, 2, load(project)));
+        let cancel = |target_request_id| Operation::Cancel { target_request_id };
+        assert!(adapter.dispatch(message(2, cancel(finished_id))).is_none());
+        assert!(matches!(
+            request(&mut adapter, 2, run(&fifth, false)),
+            Outcome::Report(_)
+        ));
+
+        // Finding 5: resolve the target once, discard its late completion and any duplicate request.
+        let pending = message(2, run(&fifth, false));
+        let target_request_id = pending.request_id;
+        let completion = adapter.prepare(pending).expect("pending run");
+        let cancelled = adapter
+            .dispatch(message(2, cancel(target_request_id)))
+            .expect("cancelled");
+        assert_eq!((cancelled.request_id, cancelled.revision), (target_request_id, 2));
+        assert!(matches!(cancelled.outcome, Outcome::Host(HostTag::Cancelled)));
+        assert!(adapter.dispatch(message(2, cancel(target_request_id))).is_none());
+        assert!(
+            adapter
+                .dispatch(Request {
+                    request_id: target_request_id,
+                    ..message(2, run(&fifth, false))
+                })
+                .is_none()
+        );
+        assert!(adapter.complete(completion).is_none());
+        assert!(matches!(
+            request(&mut adapter, 2, run(&fifth, false)),
+            Outcome::Host(HostTag::StaleHandle)
+        ));
+        let prepared = adapter.prepare(message(2, load(project))).expect("pending load");
+        let sixth = loaded(adapter.complete(prepared.clone()).expect("loaded").outcome);
+        assert!(adapter.complete(prepared).is_none());
+        assert!(matches!(
+            request(&mut adapter, 2, run(&sixth, false)),
+            Outcome::Report(_)
+        ));
+
+        // Finding 6: a valid Preview handle cannot authorize a Run.
+        let preview = loaded(request(
+            &mut adapter,
+            2,
+            Operation::LoadLocked {
+                project,
+                goal: "Main",
+                purpose: HandlePurpose::Preview,
+            },
+        ));
+        assert!(matches!(
+            request(&mut adapter, 2, run(&preview, false)),
+            Outcome::Host(HostTag::StaleHandle)
+        ));
+        assert!(matches!(
+            request(&mut adapter, 2, Operation::Release { handle: &preview }),
+            Outcome::Released
+        ));
+
+        let mut expiring = Adapter::new(Arc::new(Expiring::default()), BUILD_ID);
+        let handle = loaded(request(&mut expiring, 1, load(project)));
+        assert!(matches!(
+            request(&mut expiring, 1, run(&handle, false)),
+            Outcome::Host(HostTag::WatchdogStop)
+        ));
+
+        let absent = Project {
+            artifacts: &[],
+            ..project
+        };
+        assert_codes(
+            request(
+                &mut adapter,
+                3,
+                load(Project {
+                    source: b"goal
+",
+                    lock: Some(b"!"),
+                    ..absent
+                }),
+            ),
+            &["VL0101"],
+        );
+        assert_codes(
+            request(
+                &mut adapter,
+                3,
+                load(Project {
+                    lock: Some(b"!"),
+                    ..absent
+                }),
+            ),
+            &["VL0901"],
+        );
+        // P7b2a review: malformed lock diagnostics belong in the selected result, and goal lookup comes first.
+        let malformed_dir = copy("add", "browser_malformed_lock");
+        let malformed_files = Files::new(&malformed_dir, ADD);
+        fs::write(malformed_dir.join("velme.lock"), b"!").expect("malformed lock");
+        let malformed_project = Project {
+            lock: Some(b"!"),
+            ..malformed_files.project(ADD, &[])
+        };
+        for goal in ["Add", "Unknown"] {
+            let cli = velme(
+                &malformed_dir,
+                &[
+                    "run", ADD, "--goal", goal, "--arg", "a=2", "--arg", "b=3", "--locked", "--json",
+                ],
+            );
+            assert_ne!(cli.code, 0, "{goal}");
+            let browser = bytes(request(
+                &mut adapter,
+                3,
+                Operation::LoadLocked {
+                    project: malformed_project,
+                    goal,
+                    purpose: HandlePurpose::default(),
+                },
+            ));
+            assert_eq!(std::str::from_utf8(&browser).expect("report"), cli.stdout, "{goal}");
+        }
+
+        // P7b2a review: aliases of unrelated files cannot block Check or the selected locked closure.
+        let mut unrelated_lock = Lock::read(&dir).expect("lock").expect("lock present");
+        let entry = unrelated_lock.entry(file, "Main").expect("Main pin").clone();
+        for name in ["Notes.velme", "notes.velme"] {
+            let mut entry = entry.clone();
+            entry.file = name.into();
+            unrelated_lock.insert(entry);
+        }
+        let text = unrelated_lock.to_text();
+        let with_unrelated = Project {
+            lock: Some(text.as_bytes()),
+            ..project
+        };
+        assert_eq!(
+            bytes(request(&mut adapter, 3, Operation::Check(with_unrelated))),
+            bytes(request(&mut adapter, 3, Operation::Check(project)))
+        );
+        let mut alias = entry;
+        alias.file = file.to_ascii_uppercase();
+        unrelated_lock.insert(alias);
+        let text = unrelated_lock.to_text();
+        assert!(matches!(
+            request(
+                &mut adapter,
+                3,
+                Operation::Check(Project {
+                    lock: Some(text.as_bytes()),
+                    ..project
+                })
+            ),
+            Outcome::Host(HostTag::MalformedProtocol)
+        ));
+        let mut alias_adapter = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        loaded(request(&mut alias_adapter, 3, load(with_unrelated)));
+
+        assert_codes(
+            request(&mut adapter, 3, load(Project { lock: None, ..absent })),
+            &["VL0702", "VL0702", "VL0702"],
+        );
+        let no_entries = Lock::new("velme/0.3").to_text();
+        assert_codes(
+            request(
+                &mut adapter,
+                3,
+                load(Project {
+                    lock: Some(no_entries.as_bytes()),
+                    ..absent
+                }),
+            ),
+            &["VL0702", "VL0702", "VL0702"],
+        );
+        let mut stale = Lock::read(&dir).expect("lock").expect("lock present");
+        let mut root = stale.entry(file, "Main").expect("root").clone();
+        let root_artifact = root.artifact;
+        root.contract_key = Fingerprint::of_bytes(b"stale");
+        stale.insert(root);
+        let stale_bytes = stale.to_text();
+        assert_codes(
+            request(
+                &mut adapter,
+                3,
+                load(Project {
+                    lock: Some(stale_bytes.as_bytes()),
+                    ..absent
+                }),
+            ),
+            &["VL0702", "VL0701", "VL0701"],
+        );
+
+        let root_only = artifacts
+            .iter()
+            .copied()
+            .filter(|artifact| artifact.id == root_artifact)
+            .collect::<Vec<_>>();
+        let missing = assert_codes(
+            request(
+                &mut adapter,
+                3,
+                load(Project {
+                    artifacts: &root_only,
+                    ..project
+                }),
+            ),
+            &["VL0701", "VL0701"],
+        );
+        let diagnostics = missing["results"][0]["diagnostics"]
+            .as_array()
+            .expect("closure diagnostics");
+        assert!(diagnostics[0]["message"].as_str().expect("message").contains("Double"));
+        assert!(diagnostics[1]["message"].as_str().expect("message").contains("AddOne"));
+        let mut corrupt = artifacts.clone();
+        corrupt
+            .iter_mut()
+            .find(|artifact| artifact.id == root_artifact)
+            .expect("root")
+            .bytes = b"changed";
+        assert_codes(
+            request(
+                &mut adapter,
+                3,
+                load(Project {
+                    artifacts: &corrupt,
+                    ..project
+                }),
+            ),
+            &["VL0703"],
+        );
+
+        let double = Lock::read(&dir).expect("lock").expect("present");
+        let mut replaced = double.entry(file, "Double").expect("Double pin").clone();
+        let mut invalid = artifacts.clone();
+        let target = invalid
+            .iter_mut()
+            .find(|artifact| artifact.id == replaced.artifact)
+            .expect("Double IR");
+        let ir = std::str::from_utf8(target.bytes).expect("artifact text");
+        let invalid_ir = ir.replace("\"op\":\"mul\"", "\"op\":\"and\"");
+        assert_ne!(ir, invalid_ir);
+        target.bytes = invalid_ir.as_bytes();
+        target.id = Fingerprint::of_bytes(target.bytes);
+        replaced.artifact = target.id;
+        let mut bad_lock = double.clone();
+        bad_lock.insert(replaced);
+        let bad_lock = bad_lock.to_text();
+        let rejected = assert_codes(
+            request(
+                &mut adapter,
+                3,
+                load(Project {
+                    lock: Some(bad_lock.as_bytes()),
+                    artifacts: &invalid,
+                    ..project
+                }),
+            ),
+            &["VL0702"],
+        );
+        assert!(
+            rejected["results"][0]["diagnostics"][0]["notes"]
+                .to_string()
+                .contains("Boolean")
+        );
+
+        let deep = format!("{}0{}", "[".repeat(129), "]".repeat(129));
+        let deep_artifact = ArtifactBytes {
+            id: Fingerprint::of_bytes(deep.as_bytes()),
+            bytes: deep.as_bytes(),
+        };
+        let mut root = double.entry(file, "Main").expect("Main pin").clone();
+        let contract_key = root.contract_key;
+        root.contract_key = Fingerprint::of_bytes(b"stale");
+        root.artifact = deep_artifact.id;
+        let mut stale = double;
+        stale.insert(root);
+        let stale_bytes = stale.to_text();
+        let deep_project = Project {
+            artifacts: &[deep_artifact],
+            ..project
+        };
+        // A diagnostic-only read can hit a browser cap just like a required read.
+        assert!(matches!(
+            request(
+                &mut adapter,
+                3,
+                load(Project {
+                    lock: Some(stale_bytes.as_bytes()),
+                    ..deep_project
+                }),
+            ),
+            Outcome::Host(HostTag::BrowserResourceLimit)
+        ));
+        let mut root = stale.entry(file, "Main").expect("Main pin").clone();
+        root.contract_key = contract_key;
+        stale.insert(root);
+        let current = stale.to_text();
+        assert!(matches!(
+            request(
+                &mut adapter,
+                3,
+                load(Project {
+                    lock: Some(current.as_bytes()),
+                    ..deep_project
+                })
+            ),
+            Outcome::Host(HostTag::BrowserResourceLimit)
+        ));
+
+        let broken = broken("browser_broken_example");
+        let files = Files::new(&broken, ADD);
+        let artifacts = files.artifacts();
+        let project = files.project(ADD, &artifacts);
+        assert_eq!(velme(&broken, &["test", ADD, "--locked"]).code, 3);
+        let _ = loaded(request(
+            &mut adapter,
+            4,
+            Operation::LoadLocked {
+                project,
+                goal: "Add",
+                purpose: HandlePurpose::default(),
+            },
+        ));
+
+        let membership = copy("add", "browser_membership");
+        let source = br#"language: velme/0.3
+
+type Ratio = Number where 10 / value != 0
+
+goal Divide(r: Ratio) -> Number:
+    plan: "Return r."
+    examples:
+        - Divide(0) == 0
+"#;
+        fs::write(membership.join(ADD), source).expect("membership source");
+        let project = Project {
+            source,
+            artifacts: &[],
+            lock: None,
+            ..project
+        };
+        let cli = velme(&membership, &["check", ADD, "--json"]);
+        assert_eq!(codes(&json_of(&cli)), ["VL0204"]);
+        assert_eq!(
+            bytes(request(&mut adapter, 5, Operation::Check(project))),
+            cli.stdout.as_bytes()
+        );
+
+        let file = "price_alert.velme";
+        let files = Files::new(&repo("examples/probe/price_alert"), file);
+        let artifacts = files.artifacts();
+        let handle = loaded(request(
+            &mut adapter,
+            6,
+            Operation::LoadLocked {
+                project: files.project(file, &artifacts),
+                goal: "FetchQuote",
+                purpose: HandlePurpose::Run,
+            },
+        ));
+        assert!(matches!(
+            request(
+                &mut adapter,
+                6,
+                Operation::Run {
+                    handle: &handle,
+                    input: Some(br#"{"url": "https://api.example.com/v1/latest"}"#),
+                    options: RunOptions::default(),
+                }
+            ),
+            Outcome::Host(HostTag::EffectsUnavailable)
+        ));
+
+        let dir = copy("add", "browser_file_input");
+        let files = Files::new(&dir, ADD);
+        let artifacts = files.artifacts();
+        let handle = loaded(request(
+            &mut adapter,
+            7,
+            Operation::LoadLocked {
+                project: files.project(ADD, &artifacts),
+                goal: "Add",
+                purpose: HandlePurpose::Run,
+            },
+        ));
+        let input = br#"{"a":"one","b":2}"#;
+        fs::write(dir.join("input.json"), input).expect("input file");
+        let cli = velme(
+            &dir,
+            &[
+                "run",
+                ADD,
+                "--goal",
+                "Add",
+                "--input",
+                "input.json",
+                "--locked",
+                "--backend",
+                "interp",
+                "--json",
+            ],
+        );
+        assert_eq!(cli.code, 64);
+        assert_eq!(
+            bytes(request(
+                &mut adapter,
+                7,
+                Operation::Run {
+                    handle: &handle,
+                    input: Some(input),
+                    options: RunOptions::default(),
+                }
+            )),
+            cli.stdout.as_bytes()
+        );
+    }
+}

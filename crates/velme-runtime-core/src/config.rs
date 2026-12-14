@@ -77,3 +77,6 @@ impl Default for EffectConfig {
         }
     }
 }
+
+mod project;
+pub use project::*;
