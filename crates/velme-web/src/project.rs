@@ -42,6 +42,7 @@ pub(super) fn request_header_bytes(build_id: &str) -> usize {
     REQUEST_HEADER_BYTES + crate::PROTOCOL.len() + build_id.len()
 }
 const SOURCE_RESERVE_PER_BYTE: usize = 32;
+const CONFIG_RESERVE_PER_BYTE: usize = 8;
 
 /// An exact artifact address and immutable bytes as stored by the native CLI.
 #[derive(Debug, Clone, Copy)]
@@ -125,7 +126,7 @@ impl<'a> Admitted<'a> {
         spend(&mut live, source_reserve(project.source.len()))?;
         spend(
             &mut live,
-            crate::browser_effects::CONFIG_RESERVE + config.len() * 8 + lock.len() * 4,
+            crate::browser_effects::CONFIG_RESERVE + config.len() * CONFIG_RESERVE_PER_BYTE + lock.len() * 4,
         )?;
         spend(&mut live, project.artifacts.len() * 96)?;
 
@@ -170,16 +171,16 @@ impl<'a> Admitted<'a> {
             .map_or(Budget::SYSTEM, |config| config.budget.effective());
         let file = SourceFile::new(self.path, self.source);
         let (mut program, mut diagnostics) = velme_sema::analyze_with(&file, defaults);
-        if let Some(program) = program
-            .as_ref()
-            .filter(|_| !diagnostics.iter().any(Diagnostic::is_error))
+        if let Some(program) = &program
+            && !diagnostics.iter().any(Diagnostic::is_error)
         {
             diagnostics.extend(velme_synth::domain_passes(program, self.source));
         }
+        let config_bytes = self.config.map_or(0, str::len);
         let effects = match config {
             Ok(config) if !check => config.map(|config| {
                 let mut effects = crate::browser_effects::ProjectEffects::from(config);
-                effects.reserve = self.config.map_or(0, str::len) * 8;
+                effects.reserve = config_bytes * CONFIG_RESERVE_PER_BYTE;
                 effects
             }),
             Ok(_) => None,
@@ -205,7 +206,7 @@ impl<'a> Admitted<'a> {
             program,
             diagnostics,
             effects,
-            config_bytes: self.config.map_or(0, str::len),
+            config_bytes,
         }
     }
 }
@@ -224,10 +225,9 @@ pub(super) struct Prepared<'a> {
 impl Prepared<'_> {
     pub(super) fn retained_bytes(&self) -> usize {
         source_reserve(self.source.len()) + self.store.initial - self.store.remaining()
-            + self
-                .effects
-                .as_ref()
-                .map_or(0, |_| crate::browser_effects::CONFIG_RESERVE + self.config_bytes * 8)
+            + self.effects.as_ref().map_or(0, |_| {
+                crate::browser_effects::CONFIG_RESERVE + self.config_bytes * CONFIG_RESERVE_PER_BYTE
+            })
     }
 
     pub(super) fn lock(&self) -> Result<Result<Option<Lock>, Diagnostic>, HostTag> {
@@ -274,7 +274,7 @@ fn source_reserve(bytes: usize) -> usize {
     bytes * SOURCE_RESERVE_PER_BYTE
 }
 
-fn utf8(bytes: &[u8]) -> Result<&str, HostTag> {
+pub(super) fn utf8(bytes: &[u8]) -> Result<&str, HostTag> {
     str::from_utf8(bytes).map_err(|_| MalformedProtocol)
 }
 
