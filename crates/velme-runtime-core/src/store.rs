@@ -44,20 +44,34 @@ pub fn encode(manifest: &Manifest, ir: &ValidIr) -> Result<(Fingerprint, String)
 
 /// Checks a stored artifact's size and address before decoding its UTF-8 text.
 pub fn read_text(id: Fingerprint, bytes: Vec<u8>) -> Result<String, LoadError> {
+    check_address(id, &bytes)?;
+    String::from_utf8(bytes).map_err(|error| LoadError::Malformed {
+        id,
+        reason: error.to_string(),
+    })
+}
+
+/// Checks an immutable artifact's size, address and UTF-8 without copying it (R-ART-10).
+pub fn checked_text(id: Fingerprint, bytes: &[u8]) -> Result<&str, LoadError> {
+    check_address(id, bytes)?;
+    std::str::from_utf8(bytes).map_err(|error| LoadError::Malformed {
+        id,
+        reason: error.to_string(),
+    })
+}
+
+fn check_address(id: Fingerprint, bytes: &[u8]) -> Result<(), LoadError> {
     if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_ARTIFACT_BYTES) {
         return Err(LoadError::Damaged {
             id,
             reason: format!("is longer than the {MAX_ARTIFACT_BYTES} bytes an artifact may be"),
         });
     }
-    let found = Fingerprint::of_bytes(&bytes);
+    let found = Fingerprint::of_bytes(bytes);
     if found != id {
         return Err(LoadError::Corrupt { id, found });
     }
-    String::from_utf8(bytes).map_err(|error| LoadError::Malformed {
-        id,
-        reason: error.to_string(),
-    })
+    Ok(())
 }
 
 /// Decodes a manifest from address-checked text even if the IR no longer decodes (R-ART-27).
@@ -233,10 +247,24 @@ impl std::error::Error for LoadError {}
 
 /// Reads committed artifacts. The manifest is only used to explain staleness.
 pub trait ArtifactReader: Sync {
+    /// Reserves space for the artifact during locked validation. Native readers need no extra ledger.
+    fn reserve_validation(&self, _id: Fingerprint) -> Result<Option<Box<dyn ValidationReservation + '_>>, LoadError> {
+        Ok(None)
+    }
     /// Loads an artifact by its exact address, after checking that its bytes match that address.
     fn get(&self, id: Fingerprint) -> Result<Artifact, LoadError>;
+    /// Loads an artifact for the details of a staleness diagnostic. A host may omit this optional work.
+    fn get_for_staleness(&self, id: Fingerprint) -> Result<Artifact, LoadError> {
+        self.get(id)
+    }
     /// Reads only the manifest for a diagnostic or a store lookup.
     fn manifest(&self, id: Fingerprint) -> Result<Manifest, LoadError>;
+}
+
+/// A host's working-space reservation for decoding and validating one locked artifact.
+pub trait ValidationReservation {
+    /// Keeps the space for the validated artifact when the host will retain it.
+    fn retain(self: Box<Self>);
 }
 
 /// One build's store view. The host defines when staged artifacts become visible (R-CMP-20).

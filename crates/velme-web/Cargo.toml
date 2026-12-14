@@ -1,0 +1,22 @@
+[package]
+name = "velme-web"
+description = "Velme: portable browser host adapter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+velme-builtins.workspace = true
+velme-diagnostics.workspace = true
+velme-ir.workspace = true
+velme-runtime-core.workspace = true
+velme-sema.workspace = true
+velme-synth.workspace = true
+velme-syntax.workspace = true
+
+[lints]
+workspace = true

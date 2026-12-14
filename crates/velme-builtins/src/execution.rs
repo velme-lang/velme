@@ -3,6 +3,7 @@
 //! WASM backend report the same failure in the same words (INV-3).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use velme_diagnostics::{Code, Diagnostic, Span};
 
@@ -84,6 +85,64 @@ pub struct Spent {
     pub memory: u64,
 }
 
+/// Optional host resource reservations, separate from language budgets (RFC 0008 D-295).
+#[derive(Debug)]
+pub struct HostBudget {
+    remaining: AtomicU64,
+    max_frames: usize,
+    exhausted: AtomicBool,
+}
+
+impl HostBudget {
+    /// Starts with the bytes available after fixed and already held allocations.
+    pub fn new(bytes: u64, max_frames: usize) -> Self {
+        Self {
+            remaining: AtomicU64::new(bytes),
+            max_frames,
+            exhausted: AtomicBool::new(false),
+        }
+    }
+
+    /// Reserves working space while the caller holds it.
+    pub fn reserve(&self, bytes: u64) -> bool {
+        if self.exhausted() {
+            return false;
+        }
+        if self
+            .remaining
+            .fetch_update(Relaxed, Relaxed, |left| left.checked_sub(bytes))
+            .is_err()
+        {
+            self.exhausted.store(true, Relaxed);
+            return false;
+        }
+        true
+    }
+
+    /// Returns bytes successfully reserved by the caller. A previous refusal still stops the run.
+    pub fn release(&self, bytes: u64) {
+        self.remaining.fetch_add(bytes, Relaxed);
+    }
+
+    /// Reserves stack headroom before an evaluator enters another node.
+    pub fn enter(&self, frames: usize) -> bool {
+        if frames > self.max_frames {
+            self.exhausted.store(true, Relaxed);
+        }
+        !self.exhausted()
+    }
+
+    /// Whether any host reservation was refused.
+    pub fn exhausted(&self) -> bool {
+        self.exhausted.load(Relaxed)
+    }
+
+    /// Working space remaining for the final report.
+    pub fn remaining(&self) -> u64 {
+        self.remaining.load(Relaxed)
+    }
+}
+
 /// A question asked of the outside at fixed points of the fuel meter: has the run been stopped? It is how the
 /// wall-clock watchdog reaches an evaluation without the interpreter holding a clock (`runtime/30` R-RUN-05, D-10): a
 /// run that is never stopped never notices it.
@@ -91,6 +150,7 @@ pub struct Spent {
 pub struct Interrupt {
     stopped: Arc<dyn Fn() -> bool + Send + Sync>,
     fuel: Option<SharedFuel>,
+    host: Option<Arc<HostBudget>>,
 }
 
 #[derive(Clone)]
@@ -105,6 +165,7 @@ impl Interrupt {
         Interrupt {
             stopped: Arc::new(stopped),
             fuel: None,
+            host: None,
         }
     }
 
@@ -121,6 +182,17 @@ impl Interrupt {
         self
     }
 
+    /// Includes a host's resource reservations in this evaluation.
+    pub fn with_host_budget(mut self, host: Arc<HostBudget>) -> Self {
+        self.host = Some(host);
+        self
+    }
+
+    /// The host budget, when evaluation is admitted under one.
+    pub fn host_budget(&self) -> Option<&HostBudget> {
+        self.host.as_deref()
+    }
+
     /// Fuel a builtin may still spend from the shared replay allowance (R-CLI-35).
     pub fn fuel_left(&self) -> Option<u64> {
         self.fuel.as_ref().map(|fuel| (fuel.remaining)())
@@ -133,7 +205,7 @@ impl Interrupt {
 
     /// Whether the run has been stopped.
     pub fn stopped(&self) -> bool {
-        (self.stopped)()
+        (self.stopped)() || self.host_budget().is_some_and(HostBudget::exhausted)
     }
 }
 
@@ -500,7 +572,23 @@ fn working_space(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, Scratch};
+    use super::{Error, HostBudget, Scratch};
+
+    #[test]
+    fn host_budget_stays_exhausted_after_the_byte_or_frame_limit() {
+        for bytes in [7, 8, 9] {
+            let budget = HostBudget::new(bytes, 128);
+            assert_eq!(budget.reserve(8), bytes >= 8);
+            assert_eq!(budget.remaining(), if bytes >= 8 { bytes - 8 } else { bytes });
+            assert_eq!(budget.exhausted(), bytes < 8);
+        }
+        let budget = HostBudget::new(0, 128);
+        assert!(budget.enter(127));
+        assert!(budget.enter(128));
+        assert!(!budget.enter(129));
+        assert!(!budget.enter(1));
+        assert!(!budget.reserve(0));
+    }
 
     /// Every evaluation step returns a `Result` holding an [`Error`], on the interpreter's Rust stack (R-RUN-25): an
     /// effect failure's text is boxed so an error is no bigger than the built-in error it wraps. Unboxed, P4m's effect

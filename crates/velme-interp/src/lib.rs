@@ -218,11 +218,14 @@ pub fn for_args(
         let Value::List(items) = evaluator.eval(list)? else {
             return Err(Error::Builtin(velme_builtins::Error::Internal).into());
         };
+        let args = ir.call_args(index);
+        let bytes_per_item = std::mem::size_of::<Vec<Value>>() + std::mem::size_of::<Value>() * args.len();
+        evaluator.reserve_host((items.len() * bytes_per_item) as u64)?;
         items
             .iter()
             .map(|value| {
-                ir.call_args(index)
-                    .into_iter()
+                args.iter()
+                    .copied()
                     .map(|arg| evaluator.eval_bound(item, value.clone(), arg))
                     .collect::<Result<Vec<_>, _>>()
             })

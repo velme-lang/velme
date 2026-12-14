@@ -15,6 +15,42 @@ use crate::artifact::{Artifact, Manifest};
 use crate::lock::{Entry, Pins};
 use crate::store::{ArtifactReader, LoadError};
 
+/// Reports failed pinned checks in declaration order and counts usable pins (R-ART-10).
+/// Pins stale only because the source changed are left to Build.
+pub fn check_pins<'a>(
+    program: &'a Program,
+    file: &str,
+    pins: &Pins,
+    store: &impl ArtifactReader,
+) -> (usize, Vec<(&'a str, Diagnostic)>) {
+    let (mut loaded, mut failed) = (0, Vec::new());
+    for (i, goal) in program.goals.iter().enumerate() {
+        if pins.entry(file, &goal.name).is_none() {
+            continue;
+        }
+        match load(program, GoalId(i), file, pins, store) {
+            Ok(_) => loaded += 1,
+            Err(EntryError::Stale(causes)) if causes.iter().all(Cause::is_source_change) => {}
+            Err(error) => failed.push((goal.name.as_str(), error.diagnostic(&goal.name, goal.span))),
+        }
+    }
+    (loaded, failed)
+}
+
+/// Checks contradictions in source examples without evaluating any synthesized goal (R-CHK-17).
+pub fn source_contradictions(program: &Program, text: &str) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for (index, goal) in program.goals.iter().enumerate() {
+        if goal.kind == hir::GoalKind::Leaf && !goal.examples.is_empty() {
+            match velme_check::GoalChecks::new(program, GoalId(index), text) {
+                Ok(checks) => diagnostics.extend(checks.example_contradictions(|_| Vec::new())),
+                Err(diagnostic) => diagnostics.push(diagnostic),
+            }
+        }
+    }
+    diagnostics
+}
+
 /// A goal's locked artifact, checked as `velme run` needs (R-ART-10): its bytes hash to its address, its manifest
 /// agrees with its lock entry and the current source, and its IR validates. It is not re-verified (D-46).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +81,10 @@ pub fn load(
     if entry.contract_key != computed_contract || entry.signature != computed_signature {
         // What the source was built from is known only from the stored artifact, which is read here just to word
         // the causes; its claims decide nothing (D-46). Without it, the source changed is all that is known.
-        let Ok(artifact) = store.get(entry.artifact) else {
+        let Ok(_space) = store.reserve_validation(entry.artifact) else {
+            return Err(EntryError::Stale(vec![Cause::Source]));
+        };
+        let Ok(artifact) = store.get_for_staleness(entry.artifact) else {
             // An artifact of an older IR no longer decodes; its manifest still says what it was built for (R-ART-27).
             let causes = store
                 .manifest(entry.artifact)
@@ -71,25 +110,34 @@ pub fn load(
         };
         return Err(EntryError::Stale(causes));
     }
-    let artifact = store.get(entry.artifact).map_err(|error| {
-        let causes = store
-            .manifest(entry.artifact)
-            .ok()
-            .filter(|manifest| manifest.goal == target.name)
-            .map(|manifest| versions(&manifest, program, target))
-            .unwrap_or_default();
-        if causes.is_empty() {
-            EntryError::Load(error)
-        } else {
-            EntryError::Stale(causes)
+    let space = store.reserve_validation(entry.artifact).map_err(EntryError::Load)?;
+    let artifact = match store.get(entry.artifact) {
+        Ok(artifact) => artifact,
+        Err(error) => {
+            drop(space);
+            let causes = store
+                .manifest(entry.artifact)
+                .ok()
+                .filter(|manifest| manifest.goal == target.name)
+                .map(|manifest| versions(&manifest, program, target))
+                .unwrap_or_default();
+            return Err(if causes.is_empty() {
+                EntryError::Load(error)
+            } else {
+                EntryError::Stale(causes)
+            });
         }
-    })?;
+    };
     let mut mismatches = versions(&artifact.manifest, program, target);
     mismatches.extend(self::mismatches(&artifact.manifest, entry, &target.effects));
     if !mismatches.is_empty() {
         return Err(EntryError::Stale(mismatches));
     }
-    validate_loaded(program, goal, entry, artifact, true)
+    let locked = validate_loaded(program, goal, entry, artifact, true)?;
+    if let Some(space) = space {
+        space.retain();
+    }
+    Ok(locked)
 }
 
 /// Validates stored IR against the checked declaration, using current wiring when requested.

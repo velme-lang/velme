@@ -1,7 +1,7 @@
 //! The two renderers (`compiler/20` R-CMP-15): human text through ariadne, and the JSON shape of `tooling/40` R-CLI-08
 //! (D-68). Both take one file's diagnostics together with its path and text; neither prints.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::ops::Range;
 
 use ariadne::{Config, IndexType, Label as AriadneLabel, Report, ReportKind, Source};
@@ -159,14 +159,20 @@ pub fn escape(s: &str) -> String {
 /// newline, so every character replaced here is inside a string.
 pub fn escape_json(json: &str) -> String {
     let mut out = String::with_capacity(json.len());
-    for c in json.chars() {
-        if is_unsafe(c) {
-            let _ = write!(out, "\\u{:04x}", u32::from(c));
-        } else {
-            out.push(c);
-        }
-    }
+    let _ = write_escaped_json(json, &mut out);
     out
+}
+
+/// Writes the terminal-safe JSON spelling to a sink, which can bound encoded bytes (R-CLI-17).
+#[allow(clippy::indexing_slicing)]
+pub fn write_escaped_json(json: &str, out: &mut impl fmt::Write) -> fmt::Result {
+    let mut start = 0;
+    for (offset, c) in json.char_indices().filter(|&(_, c)| is_unsafe(c)) {
+        out.write_str(&json[start..offset])?;
+        write!(out, "\\u{:04x}", u32::from(c))?;
+        start = offset + c.len_utf8();
+    }
+    out.write_str(&json[start..])
 }
 
 /// Replaces each unsafe character in quoted source with one `�`, keeping character offsets; a `\r` directly before

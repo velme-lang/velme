@@ -21,7 +21,8 @@ pub struct Step {
 
 /// The `velme-cli` feature that adds the `scripted` provider (`tooling/40` §5.2, D-94): on for the gate's tests, never for
 /// a release build.
-pub(crate) const TEST_PROVIDER: &str = "velme-cli/test-provider";
+/// The CLI feature shared by verify and its nested test runs.
+pub const TEST_PROVIDER: &str = "velme-cli/test-provider";
 
 fn cargo_step(name: &'static str, args: &[&str]) -> Step {
     Step {

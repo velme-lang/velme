@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use velme_builtins::effect::{EffectHandler, InvocationStep, effect_size};
-use velme_builtins::execution::{SCRATCH_FRAME_BYTES, Scratch};
+use velme_builtins::execution::{HostBudget, SCRATCH_FRAME_BYTES, Scratch};
 use velme_builtins::limits::{MAX_LIST_SIZE, MAX_RECURSION_DEPTH, SCRATCH_STACK_BYTES};
 use velme_builtins::memory::{HEADER_BYTES, OPTIONAL_BYTES, SLOT_BYTES, charged_bytes, value_bytes};
 use velme_builtins::{
@@ -95,6 +95,9 @@ pub struct Evaluator<'ir> {
     group: &'ir [LocalFn],
     /// Frames of local recursion open now (`runtime/30` R-RUN-35); never charged memory (R-RUN-36).
     depth: u64,
+    host_frames: usize,
+    host_allocated: u64,
+    host_scratch: u64,
     /// The frames collection nodes have open now (R-RUN-39).
     scratch: Scratch,
     handler: Option<&'ir dyn EffectHandler>,
@@ -238,6 +241,9 @@ impl<'ir> Evaluator<'ir> {
             next_poll: next_poll(budget.spent.fuel),
             group: &[],
             depth: 0,
+            host_frames: 0,
+            host_allocated: 0,
+            host_scratch: 0,
             scratch: Scratch::new(SCRATCH_STACK_BYTES),
             handler: None,
             effect_path: &[],
@@ -263,7 +269,9 @@ impl<'ir> Evaluator<'ir> {
 
     /// The same evaluator stopped from outside by `interrupt`.
     pub fn with_interrupt(mut self, interrupt: Option<Interrupt>) -> Self {
+        self.release_host_reservations();
         self.interrupt = interrupt;
+        self.host_scratch = self.reserve_on_host(self.scratch.open()).unwrap_or(0);
         self
     }
 
@@ -294,12 +302,27 @@ impl<'ir> Evaluator<'ir> {
     /// Pushes `bytes` on the scratch stack (`runtime/30` R-RUN-39): `VL0610` if the open frames would pass
     /// `SCRATCH_STACK_BYTES`, and nothing is pushed. A `decode` pushes its lists through here as they open and grow.
     pub fn push_scratch(&mut self, bytes: u64) -> Result<(), Failure> {
-        self.scratch.push(bytes).map_err(Failure::from)
+        self.scratch.push(bytes).map_err(Failure::from)?;
+        match self.reserve_on_host(bytes) {
+            Ok(reserved) => {
+                self.host_scratch += reserved;
+                Ok(())
+            }
+            Err(failure) => {
+                self.scratch.pop(bytes);
+                Err(failure)
+            }
+        }
     }
 
     /// Pops `bytes` pushed by [`Evaluator::push_scratch`].
     pub fn pop_scratch(&mut self, bytes: u64) {
         self.scratch.pop(bytes);
+        let reserved = self.host_scratch.min(bytes.saturating_mul(2));
+        if let Some(host) = self.host_budget() {
+            host.release(reserved);
+        }
+        self.host_scratch -= reserved;
     }
 
     /// Charges `fuel` for work outside any expression — a membership walk's visits and closed-set scans (`runtime/30`
@@ -342,10 +365,25 @@ impl<'ir> Evaluator<'ir> {
     /// The value of `node`, a part of the expression being evaluated.
     fn probed<P: Probe>(&mut self, node: &'ir Node, probe: &mut P) -> Eval {
         // Whatever a node brings into scope leaves with it, on failure too, so the evaluator stays usable.
+        if let Err(failure) = self.charge_node() {
+            return shown(node, Err(failure), probe);
+        }
+        self.host_frames += 1;
         let scope = self.locals.len();
         let value = self.node(node, probe);
         self.locals.truncate(scope);
+        self.host_frames -= 1;
         shown(node, value, probe)
+    }
+
+    // Keep the browser budget check out of the native evaluator's recursive stack frame.
+    #[inline(never)]
+    fn charge_node(&mut self) -> Result<(), Failure> {
+        self.charge(1)?;
+        if self.host_budget().is_some_and(|host| !host.enter(self.host_frames + 1)) {
+            return interrupted();
+        }
+        Ok(())
     }
 
     fn charge(&mut self, fuel: u64) -> Result<(), Failure> {
@@ -380,7 +418,35 @@ impl<'ir> Evaluator<'ir> {
         if total.is_none_or(|total| total > self.max_memory) {
             return Err(self.out_of_memory());
         }
+        self.reserve_host(bytes)
+    }
+
+    fn host_budget(&self) -> Option<&HostBudget> {
+        self.interrupt.as_ref().and_then(Interrupt::host_budget)
+    }
+
+    fn reserve_on_host(&self, bytes: u64) -> Result<u64, Failure> {
+        let Some(host) = self.host_budget() else {
+            return Ok(0);
+        };
+        let reserved = bytes.saturating_mul(2);
+        if !host.reserve(reserved) {
+            return interrupted();
+        }
+        Ok(reserved)
+    }
+
+    pub(crate) fn reserve_host(&mut self, bytes: u64) -> Result<(), Failure> {
+        self.host_allocated += self.reserve_on_host(bytes)?;
         Ok(())
+    }
+
+    fn release_host_reservations(&mut self) {
+        if let Some(host) = self.host_budget() {
+            host.release(self.host_allocated + self.host_scratch);
+        }
+        self.host_allocated = 0;
+        self.host_scratch = 0;
     }
 
     /// Charges the size of `value`, just created (§7.1).
@@ -484,7 +550,7 @@ impl<'ir> Evaluator<'ir> {
         let extra = fuel.saturating_sub(charged);
         self.debit_rebuild_builtin(extra);
         if extra < self.left() {
-            interrupted()?;
+            interrupted::<()>()?;
         }
         self.settle(Err(velme_builtins::Error::OutOfFuel), charged)
     }
@@ -499,7 +565,6 @@ impl<'ir> Evaluator<'ir> {
     /// the frame each level of nesting adds to the Rust stack is that kind's alone, not the sum of all of them: an
     /// unoptimized build keeps every arm's temporaries apart (R-RUN-25).
     fn node<P: Probe>(&mut self, node: &'ir Node, probe: &mut P) -> Eval {
-        self.charge(1)?;
         match node {
             // Decoded once, by the validator (D-83); evaluating it allocates nothing (§7.1).
             Node::Literal { value, .. } => value.decoded().cloned().ok_or_else(internal),
@@ -524,15 +589,17 @@ impl<'ir> Evaluator<'ir> {
             Node::Effect { op, args } => self.effect(op, args, probe),
             Node::LetFn { fns, body } => self.letfn(fns, body, probe),
             Node::Apply { func, args } => self.apply(func, args, probe),
-            Node::Decode { text, ty } => {
-                let text = self.probed(text, probe)?;
-                self.decode(text, ty)
-            }
+            Node::Decode { text, ty } => self.decode_node(text, ty, probe),
             Node::GroupBy { list, func } => self.group_by(node, list, func, probe),
             Node::ToMap { list, func, values } => self.build_map(node, list, func, values, probe),
             Node::MapLit { entries, values, .. } => self.map_lit(entries, values, probe),
             Node::Call(_) => Err(internal()),
         }
+    }
+
+    fn decode_node<P: Probe>(&mut self, text: &'ir Node, ty: &'ir Type, probe: &mut P) -> Eval {
+        let text = self.probed(text, probe)?;
+        self.decode(text, ty)
     }
 
     fn effect<P: Probe>(&mut self, op: &str, args: &'ir [Node], probe: &mut P) -> Eval {
@@ -1165,6 +1232,12 @@ impl<'ir> Evaluator<'ir> {
 }
 
 /// The fuel at which the interrupt is looked at next after `fuel` has been spent.
+impl Drop for Evaluator<'_> {
+    fn drop(&mut self) {
+        self.release_host_reservations();
+    }
+}
+
 fn next_poll(fuel: u64) -> u64 {
     (fuel / POLL_FUEL).saturating_add(1).saturating_mul(POLL_FUEL)
 }
@@ -1182,7 +1255,7 @@ fn unbound_local() -> Failure {
 
 #[cold]
 #[inline(never)]
-fn interrupted() -> Result<(), Failure> {
+fn interrupted<T>() -> Result<T, Failure> {
     Err(Error::Interrupted.into())
 }
 
@@ -1218,11 +1291,105 @@ fn truth(value: Value) -> Result<bool, Failure> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use velme_builtins::execution::{HostBudget, Interrupt};
     use velme_builtins::{BUILTINS_VERSION, Value};
     use velme_ir::IR_VERSION;
     use velme_test_support::{program, valid_ir};
 
-    use super::{Evaluator, Limits};
+    use super::{Error, Evaluator, Limits};
+
+    #[test]
+    fn host_meter_preserves_the_language_memory_error_and_unwinds_refused_scratch() {
+        let host = Arc::new(HostBudget::new(0, 128));
+        let mut eval = Evaluator::new(Limits {
+            memory: 1,
+            ..Limits::SYSTEM
+        })
+        .with_interrupt(Some(Interrupt::new(|| false).with_host_budget(Arc::clone(&host))));
+        assert!(matches!(
+            eval.allocate(2).expect_err("language limit").error,
+            Error::OutOfMemory { .. }
+        ));
+        assert!(!host.exhausted());
+        assert!(matches!(
+            eval.push_scratch(64).expect_err("host limit").error,
+            Error::Interrupted
+        ));
+        assert!(host.exhausted());
+        assert_eq!(eval.scratch.open(), 0);
+    }
+
+    #[test]
+    fn browser_frame_refusal_checks_invocation_and_run_fuel_first() {
+        let host = Arc::new(HostBudget::new(1024, 1));
+        let mut evaluator = Evaluator::new(Limits {
+            fuel: 1,
+            ..Limits::SYSTEM
+        })
+        .with_interrupt(Some(Interrupt::new(|| false).with_host_budget(Arc::clone(&host))));
+        evaluator.charge_node().expect("first frame fits");
+        evaluator.host_frames = 1;
+        assert!(matches!(
+            evaluator.charge_node().expect_err("invocation fuel").error,
+            Error::OutOfFuel { .. }
+        ));
+        assert!(!host.exhausted(), "invocation fuel must precede host depth");
+
+        let charges = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let interrupt = Interrupt::new(|| false)
+            .with_fuel_meter(
+                || 1,
+                move |_| charges.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0,
+            )
+            .with_host_budget(Arc::clone(&host));
+        let mut evaluator = Evaluator::new(Limits::SYSTEM).with_interrupt(Some(interrupt));
+        evaluator.charge_node().expect("first frame fits");
+        evaluator.host_frames = 1;
+        assert!(matches!(
+            evaluator.charge_node().expect_err("whole-run fuel").error,
+            Error::Interrupted
+        ));
+        assert!(!host.exhausted(), "whole-run fuel must precede host depth");
+
+        let mut evaluator = Evaluator::new(Limits::SYSTEM)
+            .with_interrupt(Some(Interrupt::new(|| false).with_host_budget(Arc::clone(&host))));
+        evaluator.host_frames = 1;
+        assert!(matches!(
+            evaluator.charge_node().expect_err("physical depth").error,
+            Error::Interrupted
+        ));
+        assert!(host.exhausted());
+    }
+
+    #[test]
+    fn browser_budget_releases_popped_scratch_and_finished_evaluations() {
+        let host = Arc::new(HostBudget::new(12 * 1024 * 1024, 128));
+        let interrupt = Interrupt::new(|| false).with_host_budget(Arc::clone(&host));
+        let bytes = 4 * 1024 * 1024;
+        let scratch = 64;
+        for _ in 0..16 {
+            let mut eval = Evaluator::new(Limits::SYSTEM).with_interrupt(Some(interrupt.clone()));
+            eval.allocate(bytes).expect("one leaf fits");
+            for _ in 0..16 {
+                eval.push_scratch(scratch).expect("one scratch frame fits");
+                eval.pop_scratch(scratch);
+                assert_eq!(host.remaining(), 4 * 1024 * 1024, "popped scratch is dead");
+            }
+            drop(eval);
+            assert_eq!(host.remaining(), 12 * 1024 * 1024, "finished leaf is dead");
+        }
+        let mut eval = Evaluator::new(Limits::SYSTEM).with_interrupt(Some(interrupt));
+        eval.allocate(bytes).expect("one leaf fits");
+        assert!(matches!(
+            eval.allocate(bytes).expect_err("both allocations are live").error,
+            Error::Interrupted
+        ));
+        drop(eval);
+        assert_eq!(host.remaining(), 12 * 1024 * 1024);
+        assert!(host.exhausted());
+    }
 
     /// Whatever a failed evaluation brought into scope leaves with it, and what was bound before stays: the `let`
     /// fails with `a` bound, the `map` inside its lambda with `x` bound and its scratch frame pushed, and the local

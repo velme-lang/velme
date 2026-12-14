@@ -18,6 +18,7 @@ const LIBRARIES: &[&str] = &[
     "velme-synth",
     "velme-wasm",
     "velme-runtime-core",
+    "velme-web",
     "velme-runtime",
 ];
 
@@ -62,6 +63,18 @@ pub const ALLOWED: &[(&str, &[&str])] = &[
             "velme-sema",
             "velme-builtins",
             "velme-diagnostics",
+        ],
+    ),
+    (
+        "velme-web",
+        &[
+            "velme-runtime-core",
+            "velme-builtins",
+            "velme-diagnostics",
+            "velme-ir",
+            "velme-sema",
+            "velme-synth",
+            "velme-syntax",
         ],
     ),
     (

@@ -321,6 +321,31 @@ impl Diagnostic {
         self
     }
 
+    /// Bounds the heap space used by a clone of this diagnostic.
+    pub fn clone_heap_bytes(&self) -> usize {
+        let labels = self
+            .labels
+            .iter()
+            .map(|label| size_of::<Label>() + label.text.len())
+            .sum::<usize>();
+        let notes = self
+            .notes
+            .iter()
+            .map(|note| size_of::<String>() + note.len())
+            .sum::<usize>();
+        let details = self.details.as_ref().map_or(0, |details| {
+            size_of::<Details>()
+                + details.effect_call.as_ref().map_or(0, String::len)
+                + std::mem::size_of_val(details.message_fields.as_ref())
+        });
+        self.message.len()
+            + labels
+            + notes
+            + details
+            + self.help.as_ref().map_or(0, |help| help.len())
+            + self.file.as_ref().map_or(0, |file| size_of::<String>() + file.len())
+    }
+
     /// Whether this diagnostic stops compilation.
     pub fn is_error(&self) -> bool {
         self.severity == Severity::Error
