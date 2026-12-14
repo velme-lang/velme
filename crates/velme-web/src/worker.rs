@@ -1,4 +1,4 @@
-//! One accepted Worker snapshot. Sections are little-endian u32 length + bytes.
+//! One immutable Worker inspection. Sections are little-endian u32 length + bytes.
 //! Only the bounded control header is JSON. Source, lock, config, input, artifacts
 //! virtual files and fixtures stay borrowed through admission, in that order.
 //! Each fixture has a URL, body, then one pair of sections per ordered header.
@@ -83,13 +83,70 @@ fn reply(mut report: Vec<u8>, adapter: &Adapter, imported: &[VirtualFile<'_>]) -
     Ok(report)
 }
 
-/// Execute an accepted, immutable Worker frame with host-supplied sources (R-RUN-44).
+enum Inspection {
+    Refused(Vec<u8>),
+    Ready(Box<Inspected>),
+}
+
+struct Inspected {
+    adapter: Adapter,
+    snapshot: Box<Snapshot>,
+    revision: u64,
+    request_id: u64,
+}
+
+impl Inspected {
+    fn accept(mut self) -> Result<Vec<u8>, HostTag> {
+        #[cfg(all(target_arch = "wasm32", feature = "parity"))]
+        wasm::observe_accept();
+        let imported = Arc::clone(&self.adapter.files);
+        let build = self.adapter.build_id.clone();
+        let outcome = self
+            .adapter
+            .dispatch(Request {
+                protocol: PROTOCOL,
+                build_id: &build,
+                request_id: self.request_id,
+                revision: self.revision,
+                operation: Operation::Accept(self.snapshot),
+            })
+            .ok_or(MalformedProtocol)?
+            .outcome;
+        let files = imported.iter().collect::<Vec<_>>();
+        #[cfg(feature = "parity")]
+        if self.adapter.probe.unchanged && !Arc::ptr_eq(&imported, &self.adapter.files) {
+            return Err(MalformedProtocol);
+        }
+        match outcome {
+            Outcome::Report(bytes) => reply(bytes, &self.adapter, &files),
+            Outcome::Host(tag) => Err(tag),
+            _ => Err(MalformedProtocol),
+        }
+    }
+}
+
+/// Native parity driver for an explicitly accepted dossier case (AC-RUN-67).
+#[cfg(feature = "parity")]
 pub fn execute_frame(
+    build_id: &str,
+    frame: &[u8],
+    clock: Arc<dyn Clock>,
+    snapshot: RunSnapshot,
+) -> Result<Vec<u8>, HostTag> {
+    match inspect_frame(build_id, frame, clock, snapshot, 1, 0)? {
+        Inspection::Refused(bytes) => Ok(bytes),
+        Inspection::Ready(inspection) => inspection.accept(),
+    }
+}
+
+fn inspect_frame(
     build_id: &str,
     mut frame: &[u8],
     clock: Arc<dyn Clock>,
     snapshot: RunSnapshot,
-) -> Result<Vec<u8>, HostTag> {
+    revision: u64,
+    generation: u64,
+) -> Result<Inspection, HostTag> {
     if frame.len() > project::MAX_MESSAGE_BYTES {
         return Err(BrowserResourceLimit);
     }
@@ -145,14 +202,14 @@ pub fn execute_frame(
     }
     files.sort_unstable_by_key(|file| file.path);
     let mut request_id = 0;
-    let mut dispatch = |operation| {
+    let mut dispatch = |adapter: &mut Adapter, operation| {
         request_id += 1;
         match adapter
             .dispatch(Request {
                 protocol: h.protocol,
                 build_id: h.build,
                 request_id,
-                revision: 1,
+                revision,
                 operation,
             })
             .ok_or(MalformedProtocol)?
@@ -164,15 +221,20 @@ pub fn execute_frame(
     };
     if !files.is_empty()
         && !matches!(
-            dispatch(Operation::ImportFiles {
-                file_generation: 0,
-                files: &files
-            })?,
+            dispatch(
+                &mut adapter,
+                Operation::ImportFiles {
+                    file_generation: 0,
+                    files: &files
+                }
+            )?,
             Outcome::FilesImported
         )
     {
         return Err(MalformedProtocol);
     }
+    // Import reconstructs the controller's committed generation, without a new edit.
+    adapter.file_generation = generation;
     let project = Project {
         path: h.path.as_bytes(),
         source,
@@ -180,17 +242,20 @@ pub fn execute_frame(
         config: (!config.is_empty()).then_some(config),
         artifacts: &artifacts,
     };
-    let handle = match dispatch(Operation::LoadLocked {
-        project,
-        goal: h.goal,
-        purpose: if h.preview {
-            HandlePurpose::Preview
-        } else {
-            HandlePurpose::Run
+    let handle = match dispatch(
+        &mut adapter,
+        Operation::LoadLocked {
+            project,
+            goal: h.goal,
+            purpose: if h.preview {
+                HandlePurpose::Preview
+            } else {
+                HandlePurpose::Run
+            },
         },
-    })? {
+    )? {
         Outcome::Loaded(handle) => handle,
-        Outcome::Report(bytes) => return reply(bytes, &adapter, &files),
+        Outcome::Report(bytes) => return reply(bytes, &adapter, &files).map(Inspection::Refused),
         _ => return Err(MalformedProtocol),
     };
     let fixtures = responses
@@ -202,40 +267,35 @@ pub fn execute_frame(
             body,
         })
         .collect::<Vec<_>>();
-    let inspection = dispatch(Operation::Inspect {
-        handle: &handle,
-        input: (!input.is_empty()).then_some(input),
-        options: RunOptions { trace: h.trace },
-        effects: EffectSnapshot {
-            file_generation: u64::from(!files.is_empty()),
-            fixtures: &fixtures,
+    let inspection = dispatch(
+        &mut adapter,
+        Operation::Inspect {
+            handle: &handle,
+            input: (!input.is_empty()).then_some(input),
+            options: RunOptions { trace: h.trace },
+            effects: EffectSnapshot {
+                file_generation: generation,
+                fixtures: &fixtures,
+            },
+            scope: Scope {
+                now_ms: Some(snapshot.now_ms),
+                seed: Some(snapshot.seed),
+                fetch: &h.fetch,
+                read: &h.read,
+                write: &h.write,
+                send: &h.send,
+                ..Scope::default()
+            },
         },
-        scope: Scope {
-            now_ms: Some(snapshot.now_ms),
-            seed: Some(snapshot.seed),
-            fetch: &h.fetch,
-            read: &h.read,
-            write: &h.write,
-            send: &h.send,
-            ..Scope::default()
-        },
-    })?;
-    let outcome = match inspection {
-        Outcome::Scope(ticket) => dispatch(Operation::Accept(ticket))?,
-        other => other,
-    };
-    #[cfg(feature = "parity")]
-    if adapter.probe.unchanged
-        && (adapter.file_generation() != u64::from(!files.is_empty())
-            || !adapter
-                .virtual_files()
-                .map(|f| (f.path, f.text))
-                .eq(files.iter().map(|f| (f.path, f.text))))
-    {
-        return Err(MalformedProtocol);
-    }
-    match outcome {
-        Outcome::Report(bytes) => reply(bytes, &adapter, &files),
+    )?;
+    match inspection {
+        Outcome::Scope(snapshot) => Ok(Inspection::Ready(Box::new(Inspected {
+            adapter,
+            snapshot,
+            revision,
+            request_id: request_id + 1,
+        }))),
+        Outcome::Report(bytes) => reply(bytes, &adapter, &files).map(Inspection::Refused),
         _ => Err(MalformedProtocol),
     }
 }
@@ -248,6 +308,9 @@ mod wasm {
 
     #[wasm_bindgen]
     extern "C" {
+        #[cfg(feature = "parity")]
+        #[wasm_bindgen(js_namespace = velmeHost)]
+        pub(super) fn observe_accept();
         #[wasm_bindgen(js_namespace = velmeHost)]
         fn monotonic() -> f64;
         #[wasm_bindgen(js_namespace = velmeHost)]
@@ -274,10 +337,70 @@ mod wasm {
         }
     }
 
-    /// Return the canonical report section, followed by committed path/text sections.
+    fn tag(error: HostTag) -> String {
+        error.as_str().to_owned()
+    }
+
+    /// An owned Worker inspection, retained until replacement or acceptance (R-RUN-44).
     #[wasm_bindgen]
-    pub fn execute(build_id: &str, frame: &[u8]) -> Result<Vec<u8>, String> {
-        execute_frame(build_id, frame, Arc::new(Host), RunSnapshot::capture(&Host))
-            .map_err(|tag| tag.as_str().to_owned())
+    pub struct WorkerInspection(Inspection);
+
+    /// Preflight a complete snapshot without executing its goal (R-RUN-44).
+    #[wasm_bindgen]
+    pub fn inspect(build_id: &str, frame: &[u8], revision: u64, generation: u64) -> Result<WorkerInspection, String> {
+        inspect_frame(
+            build_id,
+            frame,
+            Arc::new(Host),
+            RunSnapshot::capture(&Host),
+            revision,
+            generation,
+        )
+        .map(WorkerInspection)
+        .map_err(tag)
+    }
+
+    #[wasm_bindgen]
+    impl WorkerInspection {
+        /// Project only the accepted root and its effective public grants (R-RUN-44).
+        pub fn scope(&self) -> Result<Option<String>, String> {
+            let Inspection::Ready(inspection) = &self.0 else {
+                return Ok(None);
+            };
+            let snapshot = &inspection.snapshot;
+            let scope = snapshot.display().ok_or_else(|| tag(HostTag::StaleHandle))?;
+            let projection = serde_json::json!({
+                "goal": snapshot.goal(),
+                "preview": snapshot.purpose() == HandlePurpose::Preview,
+                "fetch": scope.fetch(),
+                "send": scope.send().collect::<Vec<_>>(),
+                "read": scope.read().collect::<Vec<_>>(),
+                "write": scope.write().collect::<Vec<_>>(),
+                "limits": scope.limits(),
+                "now_ms": scope.now_ms(),
+                "seed": scope.seed(),
+            })
+            .to_string();
+            if projection.len() > project::MAX_MESSAGE_BYTES {
+                return Err(tag(BrowserResourceLimit));
+            }
+            Ok(Some(projection))
+        }
+
+        /// Consume a terminal preflight report without issuing a ticket (R-RUN-44).
+        pub fn refusal(self) -> Result<Vec<u8>, String> {
+            match self.0 {
+                Inspection::Refused(bytes) => Ok(bytes),
+                Inspection::Ready(_) => Err(tag(MalformedProtocol)),
+            }
+        }
+
+        /// Consume this inspection once and return the report and file changes (R-RUN-44).
+        pub fn accept(self) -> Result<Vec<u8>, String> {
+            match self.0 {
+                Inspection::Ready(inspection) => inspection.accept().map_err(tag),
+                Inspection::Refused(_) => Err(tag(MalformedProtocol)),
+            }
+        }
     }
 }
