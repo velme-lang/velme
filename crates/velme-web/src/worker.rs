@@ -41,7 +41,7 @@ fn section<'a>(frame: &mut &'a [u8]) -> Result<&'a [u8], HostTag> {
 }
 
 fn text<'a>(frame: &mut &'a [u8]) -> Result<&'a str, HostTag> {
-    std::str::from_utf8(section(frame)?).map_err(|_| MalformedProtocol)
+    project::utf8(section(frame)?)
 }
 
 // Charge section views and outgoing buffers before allocating them.
@@ -72,11 +72,8 @@ fn reply(report: Vec<u8>, adapter: &Adapter, imported: &Arc<Files>) -> Result<Ve
     project::spend(&mut working, report.capacity().max(size))?;
     let mut bytes = buffer::<u8>(&mut working, size)?;
     let mut section = |field: &[u8]| -> Result<(), HostTag> {
-        bytes.extend(
-            u32::try_from(field.len())
-                .map_err(|_| BrowserResourceLimit)?
-                .to_le_bytes(),
-        );
+        let len = u32::try_from(field.len()).map_err(|_| BrowserResourceLimit)?;
+        bytes.extend(len.to_le_bytes());
         bytes.extend_from_slice(field);
         Ok(())
     };
@@ -152,13 +149,14 @@ fn inspect_frame(
     revision: u64,
     generation: u64,
 ) -> Result<Inspection, HostTag> {
-    if backing_bytes.max(frame.len()) > project::MAX_MESSAGE_BYTES {
+    let backing_bytes = backing_bytes.max(frame.len());
+    if backing_bytes > project::MAX_MESSAGE_BYTES {
         return Err(BrowserResourceLimit);
     }
     // Keep the JS backing store and the wasm-bindgen input copy charged across
     // dispatches. A subarray may own more storage than its visible frame.
     let mut left = project::WORKING_BYTES;
-    project::spend(&mut left, backing_bytes.max(frame.len()))?;
+    project::spend(&mut left, backing_bytes)?;
     project::spend(&mut left, frame.len())?;
     project::spend(&mut left, build_id.len())?;
     let header = section(&mut frame)?;

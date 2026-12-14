@@ -376,14 +376,7 @@ impl Adapter {
 
     /// Compare and publish the pending result and its virtual file update together (R-RUN-44).
     pub fn complete(&mut self, completion: Completion) -> Option<Reply> {
-        if !self
-            .pending
-            .as_ref()
-            .is_some_and(|p| Arc::ptr_eq(&p.ticket, &completion.0))
-        {
-            return None;
-        }
-        let pending = self.pending.take()?;
+        let pending = self.pending.take_if(|p| Arc::ptr_eq(&p.ticket, &completion.0))?;
         if self.revision != Some(pending.reply.revision) || self.file_generation != pending.file_generation {
             return None;
         }
@@ -474,7 +467,7 @@ impl Adapter {
                 if let Some(loaded) = &self.active
                     && let Some(diagnostic) = root_obstruction(&files, loaded.effects.as_deref(), working)?
                 {
-                    let mut report = reports::Report::new(&loaded.file, &loaded.source, &loaded.diagnostics, working)?;
+                    let mut report = loaded.report(working)?;
                     report.diagnostics(&[diagnostic])?;
                     return Ok((report.finish()?, keep));
                 }
@@ -530,6 +523,12 @@ fn check(project: Project<'_>, held: Working, frame: usize) -> Result<Outcome, H
     check_prepared(Admitted::new(project, None, held, frame)?.prepare(true))
 }
 
+impl Prepared<'_> {
+    fn report(&self) -> Result<reports::Report<'_>, HostTag> {
+        reports::Report::new(self.path, self.source, &self.diagnostics, self.store.remaining())
+    }
+}
+
 fn check_prepared(prepared: Prepared<'_>) -> Result<Outcome, HostTag> {
     let lock = prepared.program.as_ref().map(|_| prepared.lock()).transpose()?;
     let mut failures = Vec::new();
@@ -537,12 +536,7 @@ fn check_prepared(prepared: Prepared<'_>) -> Result<Outcome, HostTag> {
         (_, failures) = locked::check_pins(program, prepared.path, &lock.entries, &prepared.store);
     }
     prepared.store.check_limit()?;
-    let mut report = reports::Report::new(
-        prepared.path,
-        prepared.source,
-        &prepared.diagnostics,
-        prepared.store.remaining(),
-    )?;
+    let mut report = prepared.report()?;
     if let Some(Err(diagnostic)) = lock {
         report.diagnostics(&[diagnostic])?;
     }
@@ -585,12 +579,7 @@ fn load(
             Ok((Outcome::Loaded(handle), Update::Replace(Box::new(loaded))))
         }
         Err((goal, diagnostics)) => {
-            let mut report = reports::Report::new(
-                prepared.path,
-                prepared.source,
-                &prepared.diagnostics,
-                prepared.store.remaining(),
-            )?;
+            let mut report = prepared.report()?;
             if let Some(goal) = goal {
                 report.failed(goal, &diagnostics)?;
             } else {
@@ -643,6 +632,10 @@ fn prepare_root<'a>(prepared: &Prepared<'_>, goal: &'a str) -> Result<RootResult
 }
 
 impl Loaded {
+    fn report(&self, working: usize) -> Result<reports::Report<'_>, HostTag> {
+        reports::Report::new(&self.file, &self.source, &self.diagnostics, working)
+    }
+
     fn inspect(
         &self,
         input: Option<&[u8]>,
@@ -663,22 +656,25 @@ impl Loaded {
         let goal = &target.name;
         let inputs = decode_inputs(&self.program, self.goal, input, &[]);
         working += decode_scratch;
-        let failed = |diagnostics: &[Diagnostic]| {
-            let mut report = reports::Report::new(&self.file, &self.source, &self.diagnostics, working)?;
+        let failed = |working, diagnostics: &[Diagnostic]| {
+            let mut report = self.report(working)?;
             report.failed(goal, diagnostics)?;
             report.finish()
         };
         let inputs = match inputs {
             Ok(inputs) => inputs,
-            Err(diagnostics) => return failed(&diagnostics),
+            Err(diagnostics) => return failed(working, &diagnostics),
         };
         let effects = transitive_effects(&self.program, self.goal);
         if self.purpose == HandlePurpose::Run && effects.contains("send") {
-            return failed(&[Diagnostic::new(
-                Code::EffectNotAllowed,
-                target.span,
-                "This goal can send a request. Choose Preview to see what it would send.",
-            )]);
+            return failed(
+                working,
+                &[Diagnostic::new(
+                    Code::EffectNotAllowed,
+                    target.span,
+                    "This goal can send a request. Choose Preview to see what it would send.",
+                )],
+            );
         }
         if !effects.is_empty() && snapshot.is_none() {
             return Err(HostTag::EffectsUnavailable);
@@ -695,11 +691,14 @@ impl Loaded {
             return Err(HostTag::MalformedProtocol);
         }
         if scope.native_approvals.is_some() {
-            return failed(&[Diagnostic::new(
-                Code::EffectOutOfScope,
-                target.span,
-                "Native approvals cannot be imported into a browser run.",
-            )]);
+            return failed(
+                working,
+                &[Diagnostic::new(
+                    Code::EffectOutOfScope,
+                    target.span,
+                    "Native approvals cannot be imported into a browser run.",
+                )],
+            );
         }
         project::spend(&mut working, fixture_reserve)?;
         project::spend(
@@ -713,9 +712,7 @@ impl Loaded {
             .unwrap_or_else(|| ProjectConfig::default().into());
         project.restrict(&effects, scope);
         if let Err(diagnostic) = project.screen(self) {
-            let mut report = reports::Report::new(&self.file, &self.source, &self.diagnostics, working)?;
-            report.failed(goal, &[diagnostic])?;
-            return report.finish();
+            return failed(working, &[diagnostic]);
         }
         let frames = 128;
         #[cfg(feature = "parity")]
@@ -814,7 +811,7 @@ impl Loaded {
         } else {
             None
         };
-        let mut report = reports::Report::new(&self.file, &self.source, &self.diagnostics, remaining)?;
+        let mut report = self.report(remaining)?;
         #[cfg(feature = "parity")]
         adapter.probe.before_report(&mut run);
         report.run(goal, &run, flags.trace)?;
