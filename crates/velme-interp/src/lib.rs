@@ -190,10 +190,14 @@ pub fn call_args(
         );
     }
     in_scope(ir, inputs, bindings, budget, |evaluator| {
-        ir.call_args(index)
-            .into_iter()
-            .map(|arg| evaluator.eval(arg))
-            .collect::<Result<Vec<_>, _>>()
+        let args = ir.call_args(index);
+        evaluator.reserve_host((args.len() as u64).saturating_mul(size_of::<Value>() as u64))?;
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(evaluator.eval(arg)?);
+        }
+        evaluator.retain_arguments();
+        Ok(values)
     })
 }
 
@@ -219,17 +223,20 @@ pub fn for_args(
             return Err(Error::Builtin(velme_builtins::Error::Internal).into());
         };
         let args = ir.call_args(index);
-        let bytes_per_item = std::mem::size_of::<Vec<Value>>() + std::mem::size_of::<Value>() * args.len();
-        evaluator.reserve_host((items.len() * bytes_per_item) as u64)?;
-        items
-            .iter()
-            .map(|value| {
-                args.iter()
-                    .copied()
-                    .map(|arg| evaluator.eval_bound(item, value.clone(), arg))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .collect()
+        let bytes_per_item = (args.len() as u64)
+            .saturating_mul(size_of::<Value>() as u64)
+            .saturating_add(size_of::<Vec<Value>>() as u64);
+        evaluator.reserve_host((items.len() as u64).saturating_mul(bytes_per_item))?;
+        let mut calls = Vec::with_capacity(items.len());
+        for value in items.iter() {
+            let mut values = Vec::with_capacity(args.len());
+            for &arg in &args {
+                values.push(evaluator.eval_bound(item, value.clone(), arg)?);
+            }
+            calls.push(values);
+        }
+        evaluator.retain_arguments();
+        Ok(calls)
     })
 }
 

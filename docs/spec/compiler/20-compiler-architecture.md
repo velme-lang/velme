@@ -183,6 +183,12 @@ written to the store or lock (R-SYNTH-86, D-257).
 leaf invocation, clocks, entropy and synthesis retry sleeping. The core owns admission, ordered accounting and
 failure selection. Its serial executor runs every
 admitted sibling subject to the same run-wide stops and send gates as the native executor.
+The browser scheduler shares immutable call names across loop items. It keeps argument storage charged while
+the run retains it and reserves the checked size of the wave, including owned names, paths and child storage,
+before expanding it. The Worker carries one working-memory reservation from frame decoding through dispatch
+and reply encoding. It counts the input backing buffer and WebAssembly copy, retained project, fixture and file
+data, and overlapping reply buffers for as long as they coexist. The browser bounds the decoded input stream
+before assembling the full frame.
 The core's default-off build depends on no native scheduler, filesystem capability or WASM engine, vendor HTTP/TLS
 transport, or native random-source implementation (RFC 0008 §1, §5).
 

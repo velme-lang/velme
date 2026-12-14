@@ -1,13 +1,7 @@
-import { Controller } from "./controller.mjs";
+import { Controller, frame } from "./controller.mjs";
 
 function check(ok, message) {
   if (!ok) throw Error(message);
-}
-
-async function frame(name) {
-  const response = await fetch("./" + name + ".frame");
-  check(response.ok, "missing frame " + name);
-  return new Uint8Array(await response.arrayBuffer());
 }
 
 // Header, source, lock, config, input, artifacts, then path/text or URL/body pairs.
@@ -68,6 +62,43 @@ async function withWorker(entry, test) {
 function refused(reply, error, label) {
   check(reply.error === error && !reply.report && !reply.ticket && !reply.changes?.length,
     label + " should refuse without publication, got " + (reply.error ?? "success"));
+}
+
+// AC-RUN-67. Check both the response stream and the Worker input view.
+export async function p7b_g8_5_bounded_frame(utc, seed) {
+  const cap = 32 * 1024 * 1024;
+  const original = globalThis.fetch;
+  const bytes = new Uint8Array(cap + 1);
+  try {
+    for (const [length, size, expectedReads] of [[cap + 1, 0, 0], [null, cap, 2], [1, cap + 1, 2]]) {
+      let reads = 0, cancelled = false;
+      globalThis.fetch = async () => ({
+        ok: true, headers: new Headers(length === null ? {} : { "Content-Length": length }),
+        body: { getReader: () => ({
+          read: async () => {
+            if (++reads === 1) return { value: bytes.subarray(0, cap) };
+            if (reads === 2 && size > cap) return { value: bytes.subarray(cap) };
+            return { done: true };
+          },
+          cancel: async () => { cancelled = true; },
+          releaseLock() {},
+        }) },
+      });
+      const result = await frame("bounded").catch(error => error.message);
+      check(reads === expectedReads, "read past frame boundary");
+      if (size === cap) check(result.length === cap && !cancelled, "full frame refused");
+      else check(result === "browser_resource_limit" && cancelled, "oversize stream not cancelled");
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+  await withWorker("./parity-worker.mjs", async (controller, worker, send) => {
+    const ids = controller.begin(7, 3);
+    const reply = await send({ ...ids, op: "inspect", frame: bytes.subarray(0, 4), utc, seed });
+    check(reply.report === "browser_resource_limit" && !reply.ticket && !reply.changes.length,
+      "oversize backing buffer");
+    check(reply.executions === 0, "oversize frame executed");
+  });
 }
 
 // AC-RUN-66. Count actual Rust accept dispatches, including runs with no changes.

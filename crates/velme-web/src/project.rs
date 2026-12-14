@@ -68,6 +68,23 @@ pub struct Project<'a> {
     pub artifacts: &'a [ArtifactBytes<'a>],
 }
 
+/// A standalone request owns its wire buffers. Worker operations borrow sections
+/// of the same already reserved frame, including across inspection and acceptance.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Working {
+    pub(super) outer: Option<usize>,
+    pub(super) retained: usize,
+}
+
+impl Working {
+    pub(super) fn available(self, wire: usize) -> Result<usize, HostTag> {
+        let mut remaining = WORKING_BYTES;
+        spend(&mut remaining, self.outer.unwrap_or(wire))?;
+        spend(&mut remaining, self.retained)?;
+        Ok(remaining)
+    }
+}
+
 pub(super) struct Admitted<'a> {
     path: &'a str,
     source: &'a str,
@@ -77,7 +94,7 @@ pub(super) struct Admitted<'a> {
 }
 
 impl<'a> Admitted<'a> {
-    pub(super) fn new(project: Project<'a>, goal: Option<&str>, held: usize, frame: usize) -> Result<Self, HostTag> {
+    pub(super) fn new(project: Project<'a>, goal: Option<&str>, held: Working, frame: usize) -> Result<Self, HostTag> {
         let config = project.config.unwrap_or_default();
         let lock = project.lock.unwrap_or_default();
         path_caps(project.path)?;
@@ -103,8 +120,7 @@ impl<'a> Admitted<'a> {
             spend(&mut remaining, artifact.bytes.len())?;
         }
         // Keep room for the input buffers, fixed WASM stack/data, parsing and the handle's decoded registry.
-        let mut live = WORKING_BYTES - (MAX_MESSAGE_BYTES - remaining);
-        spend(&mut live, held)?;
+        let mut live = held.available(MAX_MESSAGE_BYTES - remaining)?;
         spend(&mut live, source_reserve(project.source.len()))?;
         spend(
             &mut live,
@@ -447,7 +463,7 @@ mod tests {
     }
 
     fn admit(project: Project<'_>) -> Result<(), HostTag> {
-        Admitted::new(project, None, 0, request_header_bytes("test-build")).map(|_| ())
+        Admitted::new(project, None, Default::default(), request_header_bytes("test-build")).map(|_| ())
     }
 
     #[test]
@@ -653,7 +669,7 @@ mod tests {
                     ..project()
                 },
                 None,
-                0,
+                Default::default(),
                 request_header_bytes("test-build"),
             )
             .expect("admitted");
@@ -690,7 +706,7 @@ mod tests {
             artifacts: &artifacts,
         };
         let prepare = |project| {
-            Admitted::new(project, None, 0, request_header_bytes("test-build"))
+            Admitted::new(project, None, Default::default(), request_header_bytes("test-build"))
                 .expect("admitted")
                 .prepare(true)
         };
@@ -740,7 +756,7 @@ mod tests {
                 artifacts: &artifacts,
             },
             None,
-            0,
+            Default::default(),
             request_header_bytes("test-build"),
         )
         .expect("admitted")
@@ -785,7 +801,7 @@ mod tests {
             "Double",
             HandlePurpose::Run,
             &crate::Files::default(),
-            0,
+            Default::default(),
             request_header_bytes("test-build"),
         )
         .expect("example load") else {
@@ -827,9 +843,14 @@ mod tests {
                 bytes: text.as_bytes(),
             }],
         };
-        let prepared = Admitted::new(project, Some("Main"), 0, request_header_bytes("test-build"))
-            .expect("admitted")
-            .prepare(false);
+        let prepared = Admitted::new(
+            project,
+            Some("Main"),
+            Default::default(),
+            request_header_bytes("test-build"),
+        )
+        .expect("admitted")
+        .prepare(false);
         let remaining = prepared.store.remaining();
         assert!(matches!(
             crate::prepare_root(&prepared, "Main"),

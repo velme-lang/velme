@@ -87,7 +87,7 @@ pub fn invocation_order(run: &crate::GoalRun) -> Vec<Vec<velme_builtins::effect:
         for call in &run.calls {
             if let Some(child) = &call.run {
                 let length = path.len();
-                path.push(InvocationStep::Binding(call.binding.clone()));
+                path.push(InvocationStep::Binding(call.binding.to_string()));
                 if let Some(index) = call.index {
                     path.push(InvocationStep::Index(index));
                 }

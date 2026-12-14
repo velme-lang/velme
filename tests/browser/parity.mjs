@@ -73,6 +73,7 @@ try {
     else {
       await checks.p7b_g8_1_inspection(utc, seed);
       await checks.p7b_g8_4_publication(utc, seed);
+      await checks.p7b_g8_5_bounded_frame(utc, seed);
     }
   }, { release: Boolean(stage), utc: gallery.utc, seed: gallery.seed });
   if (stage) {

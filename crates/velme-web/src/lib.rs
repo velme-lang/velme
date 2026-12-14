@@ -11,7 +11,7 @@ mod project;
 pub mod provider_exchange;
 mod reports;
 mod virtual_files;
-#[cfg(any(target_arch = "wasm32", feature = "parity"))]
+#[cfg(any(test, target_arch = "wasm32", feature = "parity"))]
 mod worker;
 #[cfg(feature = "parity")]
 pub use worker::execute_frame;
@@ -21,7 +21,9 @@ use std::time::Duration;
 
 use admission::Evaluation;
 use browser_effects::{BrowserEffects, ProjectEffects};
-use project::{Admitted, Prepared, WORKING_BYTES};
+#[cfg(test)]
+use project::WORKING_BYTES;
+use project::{Admitted, Prepared, Working};
 use velme_builtins::Value;
 use velme_builtins::execution::HostBudget;
 use velme_diagnostics::{Code, Diagnostic};
@@ -230,6 +232,7 @@ impl HostTag {
 
 /// A single Worker's revision and active locked root.
 pub struct Adapter {
+    outer: Option<usize>,
     #[cfg(feature = "parity")]
     probe: parity::Probe,
     clock: Arc<dyn Clock>,
@@ -287,6 +290,7 @@ impl Adapter {
         Self {
             #[cfg(feature = "parity")]
             probe: parity::Probe::default(),
+            outer: None,
             clock,
             build_id: build_id.into(),
             revision: None,
@@ -418,13 +422,20 @@ impl Adapter {
         }
     }
 
+    fn working(&self) -> Working {
+        Working {
+            outer: self.outer,
+            retained: self.files.retained_bytes() + self.active.as_ref().map_or(0, |loaded| loaded.retained_bytes),
+        }
+    }
+
     fn execute(&mut self, operation: Operation<'_>, frame: usize) -> Result<(Outcome, Update), HostTag> {
         // Release the previous inspection before allocating another request's working budget.
         // Only the client ticket keeps the payload alive between requests.
         if !matches!(operation, Operation::Accept(_)) {
             self.discard_inspection();
         }
-        let held = self.files.retained_bytes() + self.active.as_ref().map_or(0, |loaded| loaded.retained_bytes);
+        let held = self.working();
         let keep = Update::Keep;
         match operation {
             Operation::Check(project) => Ok((check(project, held, frame)?, keep)),
@@ -515,7 +526,7 @@ impl Adapter {
     }
 }
 
-fn check(project: Project<'_>, held: usize, frame: usize) -> Result<Outcome, HostTag> {
+fn check(project: Project<'_>, held: Working, frame: usize) -> Result<Outcome, HostTag> {
     check_prepared(Admitted::new(project, None, held, frame)?.prepare(true))
 }
 
@@ -546,7 +557,7 @@ fn load(
     goal: &str,
     purpose: HandlePurpose,
     files: &Files,
-    held: usize,
+    held: Working,
     frame: usize,
 ) -> Result<(Outcome, Update), HostTag> {
     let prepared = Admitted::new(project, Some(goal), held, frame)?.prepare(false);
@@ -644,9 +655,7 @@ impl Loaded {
         let (frame, fixture_reserve) = snapshot.map_or(Ok((frame, 0)), |snapshot| snapshot.measure(frame))?;
         let input = project::run_input(input, frame)?;
         let input_working = input.map_or(Ok(0), project::input_reserve)?;
-        let mut working = WORKING_BYTES;
-        project::spend(&mut working, self.retained_bytes + adapter.files.retained_bytes())?;
-        project::spend(&mut working, frame + input.map_or(0, str::len))?;
+        let mut working = adapter.working().available(frame + input.map_or(0, str::len))?;
         project::spend(&mut working, input_working)?;
         let decode_scratch = input_working;
         project::spend(&mut working, decode_scratch)?;

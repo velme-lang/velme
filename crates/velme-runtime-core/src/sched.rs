@@ -4,12 +4,14 @@
 //! [`GoalRun`], the record a trace is made from (§8).
 
 use std::future::Future;
+use std::mem::size_of_val;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use velme_builtins::Value;
+use velme_builtins::effect::InvocationStep;
 use velme_builtins::limits::{MAX_GOAL_CALLS, MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES, MAX_WALL_CLOCK_MS};
 use velme_check::{Membership, Outside, Part, Refused};
 use velme_diagnostics::{Code, Diagnostic, Span};
@@ -26,7 +28,7 @@ use crate::leaf::{Body, LeafInvoker, ObservedBody, Progress, limits, run_body};
 use crate::plan::{Unit, lines, steps, waves};
 use crate::redaction::{Redaction, redacted};
 use crate::registry::Registry;
-use crate::wave::{AdmittedCall, Wave, WaveExecutor};
+use crate::wave::{AdmittedCall, CallPosition, Wave, WaveExecutor};
 
 use velme_builtins::execution::HostBudget;
 
@@ -382,9 +384,9 @@ fn chain(path: &[String], message: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallRun {
     /// The bound name.
-    pub binding: String,
+    pub binding: Arc<str>,
     /// The goal called.
-    pub callee: String,
+    pub callee: Arc<str>,
     /// The wave it belongs to, from 1 (R-RUN-06).
     pub wave: usize,
     /// For a `for` binding, its item's index in the list, from 0: one call per item (R-RUN-30). `None` for any other
@@ -1496,7 +1498,7 @@ impl<E: WaveExecutor> velme_builtins::effect::EffectHandler for Metered<E> {
     /// The caller's stop is ignored: the run's own stop is the one that counts here.
     fn perform_with_stop(
         &self,
-        path: &[velme_builtins::effect::InvocationStep],
+        path: &[InvocationStep],
         ordinal: u64,
         operation: &str,
         args: &[Value],
@@ -1589,7 +1591,7 @@ impl<E: WaveExecutor> Metered<E> {
 
     fn perform_reserved(
         &self,
-        path: &[velme_builtins::effect::InvocationStep],
+        path: &[InvocationStep],
         ordinal: u64,
         operation: &str,
         args: &[Value],
@@ -1710,7 +1712,7 @@ impl<E> Shared<E> {
         self.timing_clock.now().saturating_sub(self.origin)
     }
 
-    fn close_send_gate(&self, path: &[velme_builtins::effect::InvocationStep]) {
+    fn close_send_gate(&self, path: &[InvocationStep]) {
         if let Some(handler) = &self.live_send {
             self.send_gate_closure
                 .lock()
@@ -1827,49 +1829,58 @@ fn invocation<E: WaveExecutor>(
     goal: GoalId,
     inputs: Vec<Value>,
     entry: bool,
-    mut subtrees: Vec<Arc<Subtree>>,
-    path: Vec<velme_builtins::effect::InvocationStep>,
+    subtrees: Vec<Arc<Subtree>>,
+    path: Vec<InvocationStep>,
 ) -> Pin<Box<dyn Future<Output = GoalRun> + Send>> {
-    Box::pin(async move {
-        let Some(target) = shared.program.goals.get(goal.0) else {
-            return GoalRun::unstarted("", GoalKind::Leaf);
+    Box::pin(invocation_task(shared, goal, inputs, entry, subtrees, path))
+}
+
+async fn invocation_task<E: WaveExecutor>(
+    shared: Arc<Shared<E>>,
+    goal: GoalId,
+    inputs: Vec<Value>,
+    entry: bool,
+    mut subtrees: Vec<Arc<Subtree>>,
+    path: Vec<InvocationStep>,
+) -> GoalRun {
+    let Some(target) = shared.program.goals.get(goal.0) else {
+        return GoalRun::unstarted("", GoalKind::Leaf);
+    };
+    if shared.rebuild_budget.as_ref().is_some_and(|budget| budget.stopped()) {
+        return GoalRun::unstarted(&target.name, target.kind);
+    }
+    if target.budget.max_goal_calls < MAX_GOAL_CALLS {
+        subtrees.push(Arc::new(Subtree {
+            calls: AtomicU64::new(0),
+            limit: target.budget.max_goal_calls,
+            key: format!("calls:{}", target.name),
+        }));
+    }
+    let started = shared.meter.lock().unwrap_or_else(|e| e.into_inner()).start(&subtrees);
+    // A start refused once the watchdog has fired is uncounted, and the call ends as the timeout `invoke` reports
+    // before any work, VL0603 (D-207); one refused by a stop never runs.
+    if !started && !shared.timed_out() {
+        return GoalRun {
+            outcome: Err(limited(&target.name, target.span)),
+            ..GoalRun::unstarted(&target.name, target.kind)
         };
-        if shared.rebuild_budget.as_ref().is_some_and(|budget| budget.stopped()) {
-            return GoalRun::unstarted(&target.name, target.kind);
-        }
-        if target.budget.max_goal_calls < MAX_GOAL_CALLS {
-            subtrees.push(Arc::new(Subtree {
-                calls: AtomicU64::new(0),
-                limit: target.budget.max_goal_calls,
-                key: format!("calls:{}", target.name),
-            }));
-        }
-        let started = shared.meter.lock().unwrap_or_else(|e| e.into_inner()).start(&subtrees);
-        // A start refused once the watchdog has fired is uncounted, and the call ends as the timeout `invoke` reports
-        // before any work, VL0603 (D-207); one refused by a stop never runs.
-        if !started && !shared.timed_out() {
-            return GoalRun {
-                outcome: Err(limited(&target.name, target.span)),
-                ..GoalRun::unstarted(&target.name, target.kind)
-            };
-        }
-        shared.executor.before_invocation(&target.name, &inputs).await;
-        let run = invoke(Arc::clone(&shared), goal, inputs, entry, subtrees, path).await;
-        let output_bytes = run
-            .outcome
-            .as_ref()
-            .ok()
-            .and_then(|value| velme_ir::encode_value(value).ok())
-            .map(|json| json.len() as u64);
-        let mut meter = shared.meter.lock().unwrap_or_else(|e| e.into_inner());
-        if entry && meter.defer_root_output {
-            meter.finish(&run, None);
-            meter.pending_root_output = output_bytes;
-        } else {
-            meter.finish(&run, output_bytes);
-        }
-        run
-    })
+    }
+    shared.executor.before_invocation(&target.name, &inputs).await;
+    let run = invoke(Arc::clone(&shared), goal, inputs, entry, subtrees, path).await;
+    let output_bytes = run
+        .outcome
+        .as_ref()
+        .ok()
+        .and_then(|value| velme_ir::encode_value(value).ok())
+        .map(|json| json.len() as u64);
+    let mut meter = shared.meter.lock().unwrap_or_else(|e| e.into_inner());
+    if entry && meter.defer_root_output {
+        meter.finish(&run, None);
+        meter.pending_root_output = output_bytes;
+    } else {
+        meter.finish(&run, output_bytes);
+    }
+    run
 }
 
 async fn invoke<E: WaveExecutor>(
@@ -1878,7 +1889,7 @@ async fn invoke<E: WaveExecutor>(
     inputs: Vec<Value>,
     entry: bool,
     subtrees: Vec<Arc<Subtree>>,
-    path: Vec<velme_builtins::effect::InvocationStep>,
+    path: Vec<InvocationStep>,
 ) -> GoalRun {
     let started = shared.elapsed();
     let Some(target) = shared.program.goals.get(goal.0) else {
@@ -1902,12 +1913,12 @@ async fn invoke<E: WaveExecutor>(
             .bindings
             .iter()
             .map(|binding| CallRun {
-                binding: binding.name.clone(),
+                binding: Arc::from(binding.name.as_str()),
                 callee: shared
                     .program
                     .goals
                     .get(binding.callee.0)
-                    .map_or_else(String::new, |g| g.name.clone()),
+                    .map_or_else(Arc::default, |g| Arc::from(g.name.as_str())),
                 wave: binding.wave,
                 index: None,
                 args: Vec::new(),
@@ -2012,7 +2023,13 @@ async fn invoke<E: WaveExecutor>(
                 if gate.conds.last().is_some_and(|(_, value)| value.is_some()) {
                     let arm_of = |i: usize| target.bindings.get(i).and_then(|b| b.arm).map(|a| a.arm);
                     let dropped: Vec<usize> = lines(target, gate.block).filter(|&i| arm_of(i) != gate.taken).collect();
-                    drop_lines(&mut run, &mut records, &dropped);
+                    if !dropped.is_empty()
+                        && !rebuild(&mut run, &mut records, shared.host_budget.as_deref(), |i| {
+                            dropped.contains(&i).then_some(0)
+                        })
+                    {
+                        return run;
+                    }
                     match gate.taken {
                         Some(arm) => arms.push((gate.block, arm)),
                         None => {
@@ -2043,20 +2060,22 @@ async fn invoke<E: WaveExecutor>(
                 }
                 return fail(&shared, run, started, failed);
             }
-            // A `for` binding's one record becomes one per item, each with its index (R-RUN-30).
+            // The arguments already have a reservation. Admit the whole wave before cloning
+            // paths, allocating futures or expanding a single loop record (D-295).
+            let ordered = shared.preview_send || shared.live_send.is_some();
             let loops = opened.loops;
-            if !loops.is_empty() {
-                rebuild(&mut run, &mut records, |i, calls| {
-                    match (loops.iter().find(|&&(j, _)| j == i), calls.first()) {
-                        (Some(&(_, n)), Some(call)) => (0..n)
-                            .map(|k| CallRun {
-                                index: Some(k),
-                                ..call.clone()
-                            })
-                            .collect(),
-                        _ => calls,
-                    }
-                });
+            if let Some(host) = &shared.host_budget {
+                let bytes = wave_bytes(&shared, target, &opened.starts, &path, subtrees.len(), ordered);
+                if !host.reserve(bytes.map_or(u64::MAX, |n| n as u64)) {
+                    return run;
+                }
+            }
+            if !loops.is_empty()
+                && !rebuild(&mut run, &mut records, shared.host_budget.as_deref(), |i| {
+                    loops.iter().find(|&&(j, _)| j == i).map(|&(_, n)| n)
+                })
+            {
+                return run;
             }
             for &(i, n) in &loops {
                 if let Some(slot) = items.get_mut(i) {
@@ -2064,8 +2083,9 @@ async fn invoke<E: WaveExecutor>(
                 }
             }
             let mut calls: Vec<AdmittedCall> = Vec::with_capacity(opened.starts.len());
-            let mut ordered_calls = std::collections::BTreeMap::new();
-            let ordered = shared.preview_send || shared.live_send.is_some();
+            let ordered_count = if ordered { opened.starts.len() } else { 0 };
+            let mut ordered_calls = Vec::with_capacity(ordered_count);
+            let mut paths = Vec::with_capacity(ordered_count);
             for (i, index, args) in opened.starts {
                 let Some(binding) = target.bindings.get(i) else {
                     return run;
@@ -2073,13 +2093,15 @@ async fn invoke<E: WaveExecutor>(
                 if !ordered && let Some(call) = record(&records, i, index).and_then(|r| run.calls.get_mut(r)) {
                     call.args.clone_from(&args);
                 }
-                let mut child_path = path.clone();
-                child_path.push(velme_builtins::effect::InvocationStep::Binding(binding.name.clone()));
+                let mut child_path = Vec::with_capacity(path.len() + 1 + usize::from(index.is_some()));
+                child_path.extend_from_slice(&path);
+                child_path.push(InvocationStep::Binding(binding.name.clone()));
                 if let Some(index) = index {
-                    child_path.push(velme_builtins::effect::InvocationStep::Index(index));
+                    child_path.push(InvocationStep::Index(index));
                 }
                 if ordered {
-                    ordered_calls.insert((i, index), (child_path.clone(), args.clone()));
+                    ordered_calls.push(((i, index), args.clone()));
+                    paths.push(((i, index), child_path.clone()));
                 }
                 calls.push((
                     (i, index),
@@ -2095,13 +2117,12 @@ async fn invoke<E: WaveExecutor>(
             }
             let stop_after = ordered.then(|| {
                 let shared = Arc::clone(&shared);
-                let paths = ordered_calls
-                    .iter()
-                    .map(|(position, (path, _))| (*position, path.clone()))
-                    .collect::<std::collections::BTreeMap<_, _>>();
+                paths.sort_unstable_by_key(|(position, _)| *position);
+                ordered_calls.sort_unstable_by_key(|(position, _)| *position);
                 Box::new(move |position, child: &GoalRun| {
                     if child.outcome.is_err()
-                        && let Some(child_path) = paths.get(&position)
+                        && let Ok(i) = paths.binary_search_by_key(&position, |(key, _)| *key)
+                        && let Some((_, child_path)) = paths.get(i)
                     {
                         shared.close_send_gate(child_path);
                     }
@@ -2118,15 +2139,15 @@ async fn invoke<E: WaveExecutor>(
             let outcomes = shared.executor.execute(Wave { calls, stop_after }).await;
             let mut done = outcomes.completed;
             for &((i, index), _) in &done {
-                if let Some((_, args)) = ordered_calls.remove(&(i, index))
+                if let Ok(k) = ordered_calls.binary_search_by_key(&(i, index), |(key, _)| *key)
+                    && let Some((_, args)) = ordered_calls.get_mut(k)
                     && let Some(call) = record(&records, i, index).and_then(|r| run.calls.get_mut(r))
                 {
-                    call.args = args;
+                    call.args = std::mem::take(args);
                 }
             }
             let lost = outcomes.lost;
-            done.sort_by_key(|(position, _)| *position);
-            let done: Vec<_> = done.into_iter().map(|((i, index), child)| (i, index, child)).collect();
+            done.sort_unstable_by_key(|(position, _)| *position);
             let preview_ended = shared.preview_ended.load(Ordering::Relaxed);
             // P4d2 review F1: a stopped wave must not assemble or open any later work.
             if shared
@@ -2145,7 +2166,7 @@ async fn invoke<E: WaveExecutor>(
                         Some(Diagnostic::internal_error())
                     } else {
                         done.iter()
-                            .filter_map(|(_, _, child)| verification_abort(child))
+                            .filter_map(|(_, child)| verification_abort(child))
                             .min_by_key(|diagnostic| diagnostic.code != Code::InternalError)
                     };
                     if let Some(diagnostic) = abort {
@@ -2154,7 +2175,7 @@ async fn invoke<E: WaveExecutor>(
                 }
                 return fail(&shared, run, started, limited(name, target.span));
             }
-            for (i, index, child) in done {
+            for ((i, index), child) in done {
                 let record = record(&records, i, index).and_then(|r| run.calls.get_mut(r));
                 // A plain call's output is its name's value; a `for` call's is its item's place in the list.
                 let value = match index {
@@ -2406,10 +2427,79 @@ async fn invoke<E: WaveExecutor>(
     run
 }
 
+type Start = (usize, Option<usize>, Vec<Value>);
+
+/// Peak allocations made together for one admitted wave. Values share their payloads,
+/// but invocation paths, child goal names and parameter names are owned. Measure the
+/// executor-specific future without boxing it or polling an invocation.
+fn wave_bytes<E: WaveExecutor>(
+    shared: &Arc<Shared<E>>,
+    target: &Goal,
+    starts: &[Start],
+    path: &[InvocationStep],
+    subtrees: usize,
+    ordered: bool,
+) -> Option<usize> {
+    let future = invocation_task(Arc::clone(shared), GoalId(0), Vec::new(), false, Vec::new(), Vec::new());
+    let fixed = size_of_val(&future)
+        .checked_add(size_of::<AdmittedCall>() + size_of::<(CallPosition, GoalRun)>())?
+        .checked_add(subtrees.checked_add(1)?.checked_mul(size_of::<Arc<Subtree>>())?)?;
+    let ancestors = path.iter().try_fold(0usize, |bytes, step| {
+        bytes.checked_add(match step {
+            InvocationStep::Binding(name) => name.len(),
+            InvocationStep::Index(_) => 0,
+        })
+    })?;
+    let mut total = fixed.checked_mul(starts.len())?;
+    for group in starts.chunk_by(|a, b| a.0 == b.0) {
+        let (i, index, _) = group.first()?;
+        let binding = target.bindings.get(*i)?;
+        let child = shared.program.goals.get(binding.callee.0)?;
+        let steps = path.len().checked_add(1 + usize::from(index.is_some()))?;
+        let path_bytes = steps
+            .checked_mul(size_of::<InvocationStep>())?
+            .checked_add(ancestors)?
+            .checked_add(binding.name.len())?;
+        // GoalRun and its initial failure each own the goal name. A tighter subtree
+        // limit also owns a counter key. Nested call records share names per binding.
+        let mut item = path_bytes.checked_add(child.name.len().checked_mul(2)?)?;
+        if child.budget.max_goal_calls < MAX_GOAL_CALLS {
+            item = item
+                .checked_add(size_of::<Subtree>() + "calls:".len())?
+                .checked_add(child.name.len())?;
+        }
+        for param in &child.params {
+            item = item
+                .checked_add(size_of::<(String, Value)>())?
+                .checked_add(param.name.len())?;
+        }
+        for nested in &child.bindings {
+            let callee = shared.program.goals.get(nested.callee.0)?;
+            item = item
+                .checked_add(size_of::<CallRun>() + 4 * size_of::<usize>())?
+                .checked_add(nested.name.len())?
+                .checked_add(callee.name.len())?;
+        }
+        if index.is_some() {
+            item = item.checked_add(size_of::<CallRun>() + size_of::<Option<Value>>())?;
+        }
+        if ordered {
+            item = item.checked_add(path_bytes)?.checked_add(
+                size_of::<(CallPosition, Vec<InvocationStep>)>() + size_of::<(CallPosition, Vec<Value>)>(),
+            )?;
+        }
+        total = total.checked_add(item.checked_mul(group.len())?)?;
+        for (_, _, args) in group {
+            total = total.checked_add(args.len().checked_mul(size_of::<Value>())?)?;
+        }
+    }
+    Some(total)
+}
+
 /// What evaluating a wave's or sub-wave's arguments and conditions on the parent's budget gave (R-RUN-17, R-RUN-29).
 struct Opened {
     /// Each call to start, in source order: its binding, its item's index for a `for` binding, and its arguments.
-    starts: Vec<(usize, Option<usize>, Vec<Value>)>,
+    starts: Vec<Start>,
     /// Each `for` binding opened, with how many items its list has (R-RUN-30).
     loops: Vec<(usize, usize)>,
     /// Each conditional block evaluated, in source order.
@@ -2480,11 +2570,18 @@ async fn open<E: WaveExecutor>(
                     return true;
                 }
                 out.spent = total;
-                // Allow space for the wave's start, call report and output slot before growing their buffers.
-                if let (Ok(calls), Some(host)) = (&calls, &shared.host_budget)
-                    && !host.reserve((calls.len() as u64).saturating_mul(2048))
-                {
-                    return false;
+                // Starts are collected across bindings before the wave can be admitted.
+                if let (Ok(calls), Some(host)) = (&calls, &shared.host_budget) {
+                    let bytes = calls.len().checked_mul(size_of::<Start>());
+                    if !host.reserve(bytes.map_or(u64::MAX, |n| n as u64)) {
+                        return false;
+                    }
+                    let scratch = size_of_val(out.starts.as_slice()) as u64;
+                    if !host.reserve(scratch) {
+                        return false;
+                    }
+                    out.starts.reserve_exact(calls.len());
+                    host.release(scratch);
                 }
                 match calls {
                     Ok(calls) if each => {
@@ -2575,6 +2672,9 @@ async fn open<E: WaveExecutor>(
                     }
                 }
             }
+            if shared.host_budget.as_ref().is_some_and(|host| host.exhausted()) {
+                return None;
+            }
             Some(out)
         })
         .await
@@ -2594,27 +2694,47 @@ fn used<'e>(exprs: impl IntoIterator<Item = &'e Expr>) -> Vec<usize> {
     found
 }
 
-/// Drops the records of the bindings `lines` from `run.calls`: lines of arms not taken, which are not calls
-/// (R-RUN-29). `records` maps each binding to its records, and is kept in step.
-fn drop_lines(run: &mut GoalRun, records: &mut [(usize, usize)], lines: &[usize]) {
-    if !lines.is_empty() {
-        rebuild(
-            run,
-            records,
-            |i, calls| if lines.contains(&i) { Vec::new() } else { calls },
-        );
+/// Keep each binding's records in source order, dropping unselected lines or expanding
+/// a previously unopened loop. Only the index differs between its shared call records.
+fn rebuild(
+    run: &mut GoalRun,
+    records: &mut [(usize, usize)],
+    host: Option<&HostBudget>,
+    replace: impl Fn(usize) -> Option<usize>,
+) -> bool {
+    // The old buffer overlaps the replacement. Additional loop records have
+    // already been charged to the wave and survive this move.
+    let scratch = size_of_val(run.calls.as_slice()) as u64;
+    if host.is_some_and(|host| !host.reserve(scratch)) {
+        return false;
     }
-}
-
-/// Rebuilds `run.calls` binding by binding in source order, each binding's records replaced by what `f` makes of them;
-/// `records` holds each binding's (first, count) in `run.calls`, and is kept in step.
-fn rebuild(run: &mut GoalRun, records: &mut [(usize, usize)], mut f: impl FnMut(usize, Vec<CallRun>) -> Vec<CallRun>) {
-    let mut old = std::mem::take(&mut run.calls).into_iter();
+    let count = records
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, n))| replace(i).unwrap_or(n))
+        .sum();
+    let mut old = std::mem::replace(&mut run.calls, Vec::with_capacity(count)).into_iter();
     for (i, (first, count)) in records.iter_mut().enumerate() {
-        let calls = f(i, old.by_ref().take(*count).collect());
-        (*first, *count) = (run.calls.len(), calls.len());
-        run.calls.extend(calls);
+        *first = run.calls.len();
+        let mut calls = old.by_ref().take(*count);
+        if let Some(n) = replace(i) {
+            if let Some(call) = calls.next() {
+                run.calls.extend((0..n).map(|k| CallRun {
+                    index: Some(k),
+                    ..call.clone()
+                }));
+            }
+            calls.for_each(drop);
+        } else {
+            run.calls.extend(calls);
+        }
+        *count = run.calls.len() - *first;
     }
+    drop(old);
+    if let Some(host) = host {
+        host.release(scratch);
+    }
+    true
 }
 
 /// Where binding `i`'s record for item `index` (the only one, for a call that isn't a `for` binding's) is in
@@ -2751,8 +2871,8 @@ mod tests {
 
         let child = GoalRun::unstarted("Child", GoalKind::Leaf);
         root.calls.push(CallRun {
-            binding: "x".to_owned(),
-            callee: child.goal.clone(),
+            binding: "x".into(),
+            callee: child.goal.clone().into(),
             wave: 1,
             index: None,
             args: Vec::new(),

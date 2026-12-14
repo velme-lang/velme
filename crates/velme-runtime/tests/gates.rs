@@ -376,7 +376,7 @@ fn ac_run_21_a_gate_runs_in_its_wave_and_its_arm_in_sub_waves() {
     let run = run(&project, &program, "Chain", &[3]);
     // a = 3, b = BigGift(3) = 6, c = SmallGift(6) = 7.
     assert_eq!(run.result(), Ok(number_value(7)));
-    let waves: Vec<(String, usize)> = run.calls.iter().map(|c| (c.binding.clone(), c.wave)).collect();
+    let waves: Vec<(String, usize)> = run.calls.iter().map(|c| (c.binding.to_string(), c.wave)).collect();
     assert_eq!(waves, [("a".to_owned(), 1), ("b".to_owned(), 2), ("c".to_owned(), 2)]);
     // `c` starts after `b` ends: the arm's second sub-wave.
     let trace = run.trace(FILE).to_json();

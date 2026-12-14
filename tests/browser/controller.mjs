@@ -3,6 +3,39 @@ let sequence = 0;
 
 const maxFrame = 32 * 1024 * 1024;
 
+// Content-Length can be absent or describe compressed bytes. Enforce the cap
+// on the decoded stream before growing the frame or transferring it to a Worker.
+export async function frame(name, signal = AbortSignal.timeout(30_000)) {
+  const response = await fetch("./" + name + ".frame", { signal });
+  if (!response.ok || !response.body) throw Error("missing frame " + name);
+  const reader = response.body.getReader();
+  let bytes = new Uint8Array(0);
+  let used = 0;
+  try {
+    if (Number(response.headers.get("content-length")) > maxFrame) throw Error("browser_resource_limit");
+    for (let reads = 0; reads <= maxFrame; ++reads) {
+      const { done, value } = await reader.read();
+      if (done) return used === bytes.length ? bytes : bytes.slice(0, used);
+      if (!value.length) throw Error("empty frame chunk");
+      if (value.length > maxFrame - used) throw Error("browser_resource_limit");
+      const end = used + value.length;
+      if (end > bytes.length) {
+        const grown = new Uint8Array(Math.min(maxFrame, Math.max(end, bytes.length * 2)));
+        grown.set(bytes);
+        bytes = grown;
+      }
+      bytes.set(value, used);
+      used = end;
+    }
+    throw Error("browser_resource_limit");
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 // Finding 1: only the actual snapshot reply supplies the fresh Worker's file sections.
 function publish(frame, changes) {
   if (changes.length !== 1) throw Error("missing committed change");
@@ -59,6 +92,7 @@ export async function run(input, cancel = false) {
   active = controller;
   const ids = controller.begin(input.revision ?? 1, input.fileGeneration ?? 0);
   let timer, cancelTimer;
+  const request = new AbortController();
   try {
     return await new Promise((resolve, reject) => {
       timer = setTimeout(() => reject(Error("case expired")), cancel ? 4_000 : 30_000);
@@ -86,15 +120,20 @@ export async function run(input, cancel = false) {
           resolve({ worker, data });
         }, 50);
       };
-      fetch("./" + input.name + ".frame").then(async response => {
-        if (!response.ok) throw Error("missing frame " + input.name);
-        let frame = new Uint8Array(await response.arrayBuffer());
-        if (input.name === "read-back") frame = publish(frame, input.changes);
+      frame(input.name, request.signal).then(bytes => {
+        if (input.name === "read-back") bytes = publish(bytes, input.changes);
         const controls = input.release ? {} : { ...input, stress: cancel };
-        worker.postMessage({ ...controls, ...ids, op: "inspect", frame }, [frame.buffer]);
-      }).catch(reject);
+        worker.postMessage({ ...controls, ...ids, op: "inspect", frame: bytes }, [bytes.buffer]);
+      }).catch(error => {
+        if (error.message === "browser_resource_limit" && !cancel) {
+          resolve({ report: error.message, changes: [] });
+        } else {
+          reject(error);
+        }
+      });
     });
   } finally {
+    request.abort();
     clearTimeout(timer);
     clearTimeout(cancelTimer);
     worker.terminate();

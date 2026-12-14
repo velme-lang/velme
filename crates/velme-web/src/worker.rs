@@ -44,43 +44,48 @@ fn text<'a>(frame: &mut &'a [u8]) -> Result<&'a str, HostTag> {
     std::str::from_utf8(section(frame)?).map_err(|_| MalformedProtocol)
 }
 
-// Encode the canonical report and changed path/text pairs as length-prefixed sections.
-// Charge the complete reply before making room for any file payload.
-fn reply(mut report: Vec<u8>, adapter: &Adapter, imported: &[VirtualFile<'_>]) -> Result<Vec<u8>, HostTag> {
-    let changes = adapter
-        .virtual_files()
-        .filter(|file| {
-            imported
-                .binary_search_by_key(&file.path, |entry| entry.path)
-                .ok()
-                .and_then(|i| imported.get(i))
-                .is_none_or(|old| old.text != file.text)
-        })
-        .collect::<Vec<_>>();
+// Charge section views and outgoing buffers before allocating them.
+fn buffer<T>(left: &mut usize, count: usize) -> Result<Vec<T>, HostTag> {
+    project::spend(left, count.checked_mul(size_of::<T>()).ok_or(BrowserResourceLimit)?)?;
+    let mut values = Vec::new();
+    values.try_reserve_exact(count).map_err(|_| BrowserResourceLimit)?;
+    Ok(values)
+}
+
+// The inspection payload and scheduler have dropped. The adapter, original frame,
+// old and new files and serialized report still overlap the outgoing buffer.
+fn reply(report: Vec<u8>, adapter: &Adapter, imported: &Arc<Files>) -> Result<Vec<u8>, HostTag> {
+    let mut working = adapter.working().available(0)?;
+    if !Arc::ptr_eq(imported, &adapter.files) {
+        project::spend(&mut working, imported.additional_bytes(&adapter.files))?;
+    }
     let mut left = project::MAX_MESSAGE_BYTES;
-    project::spend(&mut left, 4 + report.len())?;
-    for file in &changes {
-        project::spend(&mut left, 8 + file.path.len() + file.text.len())?;
+    project::spend(&mut left, project::SECTION_BYTES + report.len())?;
+    for file in adapter.files.changed_since(imported) {
+        project::spend(
+            &mut left,
+            2 * project::SECTION_BYTES + file.path.len() + file.text.len(),
+        )?;
     }
-    let size = report.len();
-    report
-        .try_reserve_exact(project::MAX_MESSAGE_BYTES - left - size)
-        .map_err(|_| BrowserResourceLimit)?;
-    report.resize(size + 4, 0);
-    report.copy_within(..size, 4);
-    *report.first_chunk_mut::<4>().ok_or(MalformedProtocol)? =
-        u32::try_from(size).map_err(|_| BrowserResourceLimit)?.to_le_bytes();
-    for file in changes {
-        for field in [file.path, file.text] {
-            report.extend(
-                u32::try_from(field.len())
-                    .map_err(|_| BrowserResourceLimit)?
-                    .to_le_bytes(),
-            );
-            report.extend_from_slice(field.as_bytes());
-        }
+    let size = project::MAX_MESSAGE_BYTES - left;
+    // The report is dropped before the WASM return buffer is copied into JS.
+    project::spend(&mut working, report.capacity().max(size))?;
+    let mut bytes = buffer::<u8>(&mut working, size)?;
+    let mut section = |field: &[u8]| -> Result<(), HostTag> {
+        bytes.extend(
+            u32::try_from(field.len())
+                .map_err(|_| BrowserResourceLimit)?
+                .to_le_bytes(),
+        );
+        bytes.extend_from_slice(field);
+        Ok(())
+    };
+    section(&report)?;
+    for file in adapter.files.changed_since(imported) {
+        section(file.path.as_bytes())?;
+        section(file.text.as_bytes())?;
     }
-    Ok(report)
+    Ok(bytes)
 }
 
 enum Inspection {
@@ -112,13 +117,12 @@ impl Inspected {
             })
             .ok_or(MalformedProtocol)?
             .outcome;
-        let files = imported.iter().collect::<Vec<_>>();
         #[cfg(feature = "parity")]
         if self.adapter.probe.unchanged && !Arc::ptr_eq(&imported, &self.adapter.files) {
             return Err(MalformedProtocol);
         }
         match outcome {
-            Outcome::Report(bytes) => reply(bytes, &self.adapter, &files),
+            Outcome::Report(bytes) => reply(bytes, &self.adapter, &imported),
             Outcome::Host(tag) => Err(tag),
             _ => Err(MalformedProtocol),
         }
@@ -133,7 +137,7 @@ pub fn execute_frame(
     clock: Arc<dyn Clock>,
     snapshot: RunSnapshot,
 ) -> Result<Vec<u8>, HostTag> {
-    match inspect_frame(build_id, frame, clock, snapshot, 1, 0)? {
+    match inspect_frame(build_id, frame, frame.len(), clock, snapshot, 1, 0)? {
         Inspection::Refused(bytes) => Ok(bytes),
         Inspection::Ready(inspection) => inspection.accept(),
     }
@@ -142,18 +146,29 @@ pub fn execute_frame(
 fn inspect_frame(
     build_id: &str,
     mut frame: &[u8],
+    backing_bytes: usize,
     clock: Arc<dyn Clock>,
     snapshot: RunSnapshot,
     revision: u64,
     generation: u64,
 ) -> Result<Inspection, HostTag> {
-    if frame.len() > project::MAX_MESSAGE_BYTES {
+    if backing_bytes.max(frame.len()) > project::MAX_MESSAGE_BYTES {
         return Err(BrowserResourceLimit);
     }
+    // Keep the JS backing store and the wasm-bindgen input copy charged across
+    // dispatches. A subarray may own more storage than its visible frame.
+    let mut left = project::WORKING_BYTES;
+    project::spend(&mut left, backing_bytes.max(frame.len()))?;
+    project::spend(&mut left, frame.len())?;
+    project::spend(&mut left, build_id.len())?;
     let header = section(&mut frame)?;
     if header.len() > MAX_HEADER {
         return Err(BrowserResourceLimit);
     }
+    // Borrowed string arrays can use two pointer pairs per three JSON bytes
+    // during growth. Include the header's other vectors and decoder scratch.
+    const HEADER_RESERVE_PER_BYTE: usize = 16;
+    project::spend(&mut left, header.len() * HEADER_RESERVE_PER_BYTE)?;
     let h: Header<'_> = serde_json::from_slice(header).map_err(|_| MalformedProtocol)?;
     if h.files > virtual_files::MAX_FILES {
         return Err(BrowserResourceLimit);
@@ -162,33 +177,32 @@ fn inspect_frame(
     let lock = section(&mut frame)?;
     let config = section(&mut frame)?;
     let input = section(&mut frame)?;
-    let artifacts = h
-        .artifacts
-        .into_iter()
-        .map(|id| {
-            Ok(ArtifactBytes {
-                id,
-                bytes: section(&mut frame)?,
-            })
-        })
-        .collect::<Result<Vec<_>, HostTag>>()?;
-    let mut files = (0..h.files)
-        .map(|_| {
-            let path = text(&mut frame)?;
-            let text = text(&mut frame)?;
-            Ok(VirtualFile { path, text })
-        })
-        .collect::<Result<Vec<_>, HostTag>>()?;
-    let mut responses = Vec::new();
+    let mut artifacts = buffer(&mut left, h.artifacts.len())?;
+    for id in h.artifacts {
+        artifacts.push(ArtifactBytes {
+            id,
+            bytes: section(&mut frame)?,
+        });
+    }
+    let mut files = buffer(&mut left, h.files)?;
+    for _ in 0..h.files {
+        files.push(VirtualFile {
+            path: text(&mut frame)?,
+            text: text(&mut frame)?,
+        });
+    }
+    let mut responses = buffer(&mut left, h.fixtures.len())?;
+    let mut fixtures = buffer(&mut left, h.fixtures.len())?;
     for (status, count) in h.fixtures {
         if count > velme_runtime_core::fetch::MAX_RESPONSE_HEADERS {
             return Err(BrowserResourceLimit);
         }
         let url = text(&mut frame)?;
         let body = section(&mut frame)?;
-        let headers = (0..count)
-            .map(|_| Ok((text(&mut frame)?, text(&mut frame)?)))
-            .collect::<Result<Vec<_>, HostTag>>()?;
+        let mut headers = buffer(&mut left, count)?;
+        for _ in 0..count {
+            headers.push((text(&mut frame)?, text(&mut frame)?));
+        }
         responses.push((url, status, headers, body));
     }
     if !frame.is_empty() {
@@ -196,6 +210,7 @@ fn inspect_frame(
     }
 
     let mut adapter = Adapter::new(clock, build_id);
+    adapter.outer = Some(project::WORKING_BYTES - left);
     #[cfg(feature = "parity")]
     {
         adapter.probe = h.probe;
@@ -255,18 +270,17 @@ fn inspect_frame(
         },
     )? {
         Outcome::Loaded(handle) => handle,
-        Outcome::Report(bytes) => return reply(bytes, &adapter, &files).map(Inspection::Refused),
+        Outcome::Report(bytes) => return reply(bytes, &adapter, &adapter.files).map(Inspection::Refused),
         _ => return Err(MalformedProtocol),
     };
-    let fixtures = responses
-        .iter()
-        .map(|(url, status, headers, body)| FetchFixture {
+    for (url, status, headers, body) in &responses {
+        fixtures.push(FetchFixture {
             url,
             status: *status,
             headers,
             body,
-        })
-        .collect::<Vec<_>>();
+        });
+    }
     let inspection = dispatch(
         &mut adapter,
         Operation::Inspect {
@@ -295,7 +309,7 @@ fn inspect_frame(
             revision,
             request_id: request_id + 1,
         }))),
-        Outcome::Report(bytes) => reply(bytes, &adapter, &files).map(Inspection::Refused),
+        Outcome::Report(bytes) => reply(bytes, &adapter, &adapter.files).map(Inspection::Refused),
         _ => Err(MalformedProtocol),
     }
 }
@@ -341,16 +355,84 @@ mod wasm {
         error.as_str().to_owned()
     }
 
+    // Serialize borrowed fields directly. Count the exact escaped size before
+    // allocating the scope string alongside the retained inspection.
+    #[derive(serde::Serialize)]
+    struct Projection<'a> {
+        goal: &'a str,
+        preview: bool,
+        fetch: &'a [String],
+        send: Vec<PublicRoute<'a>>,
+        read: Vec<&'a str>,
+        write: Vec<&'a str>,
+        limits: &'a std::collections::BTreeMap<String, u64>,
+        now_ms: Option<u64>,
+        seed: Option<u64>,
+    }
+
+    #[derive(Default)]
+    struct Count(usize);
+
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn project_scope(snapshot: &Snapshot, scope: &EffectiveScope) -> Result<String, HostTag> {
+        let payload = snapshot.payload.lock().map_err(|_| MalformedProtocol)?;
+        let mut left = payload.as_ref().ok_or(HostTag::StaleHandle)?.host.remaining() as usize;
+        let mut send = buffer(&mut left, scope.send().len())?;
+        let mut read = buffer(&mut left, scope.read().count())?;
+        let mut write = buffer(&mut left, scope.write().count())?;
+        send.extend(scope.send());
+        read.extend(scope.read());
+        write.extend(scope.write());
+        let projection = Projection {
+            goal: snapshot.goal(),
+            preview: snapshot.purpose() == HandlePurpose::Preview,
+            fetch: scope.fetch(),
+            send,
+            read,
+            write,
+            limits: scope.limits(),
+            now_ms: scope.now_ms(),
+            seed: scope.seed(),
+        };
+        let mut count = Count::default();
+        serde_json::to_writer(&mut count, &projection).map_err(|_| MalformedProtocol)?;
+        if count.0 > project::MAX_MESSAGE_BYTES {
+            return Err(BrowserResourceLimit);
+        }
+        // The JS string can take two bytes per UTF-8 input byte while copying.
+        project::spend(&mut left, 2 * count.0)?;
+        let mut bytes = buffer(&mut left, count.0)?;
+        serde_json::to_writer(&mut bytes, &projection).map_err(|_| MalformedProtocol)?;
+        String::from_utf8(bytes).map_err(|_| MalformedProtocol)
+    }
+
     /// An owned Worker inspection, retained until replacement or acceptance (R-RUN-44).
     #[wasm_bindgen]
     pub struct WorkerInspection(Inspection);
 
     /// Preflight a complete snapshot without executing its goal (R-RUN-44).
     #[wasm_bindgen]
-    pub fn inspect(build_id: &str, frame: &[u8], revision: u64, generation: u64) -> Result<WorkerInspection, String> {
+    pub fn inspect(
+        build_id: &str,
+        frame: &[u8],
+        revision: u64,
+        generation: u64,
+        backing_bytes: usize,
+    ) -> Result<WorkerInspection, String> {
         inspect_frame(
             build_id,
             frame,
+            backing_bytes,
             Arc::new(Host),
             RunSnapshot::capture(&Host),
             revision,
@@ -369,22 +451,7 @@ mod wasm {
             };
             let snapshot = &inspection.snapshot;
             let scope = snapshot.display().ok_or_else(|| tag(HostTag::StaleHandle))?;
-            let projection = serde_json::json!({
-                "goal": snapshot.goal(),
-                "preview": snapshot.purpose() == HandlePurpose::Preview,
-                "fetch": scope.fetch(),
-                "send": scope.send().collect::<Vec<_>>(),
-                "read": scope.read().collect::<Vec<_>>(),
-                "write": scope.write().collect::<Vec<_>>(),
-                "limits": scope.limits(),
-                "now_ms": scope.now_ms(),
-                "seed": scope.seed(),
-            })
-            .to_string();
-            if projection.len() > project::MAX_MESSAGE_BYTES {
-                return Err(tag(BrowserResourceLimit));
-            }
-            Ok(Some(projection))
+            project_scope(snapshot, &scope).map(Some).map_err(tag)
         }
 
         /// Consume a terminal preflight report without issuing a ticket (R-RUN-44).
@@ -402,5 +469,98 @@ mod wasm {
                 Inspection::Refused(_) => Err(tag(MalformedProtocol)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::Path};
+    use velme_runtime_core::lock::{LOCK_FILE, Lock};
+
+    #[test]
+    fn p7b_g8_5_aggregate_frame_and_reply() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/beginner");
+        let file = "double_then_add_one.velme";
+        let mut source = fs::read(dir.join(file)).expect("source");
+        source.resize(256 * 1024, b' ');
+        let lock = fs::read_to_string(dir.join(LOCK_FILE)).expect("lock");
+        let parsed = Lock::parse(&lock).expect("valid lock");
+        let id = parsed.entries.entry(file, "Double").expect("Double pin").artifact;
+        let artifact = fs::read(dir.join(format!(".velme/artifacts/b3-{}.json", id.hex()))).expect("artifact");
+        let header = serde_json::json!({
+            "protocol":PROTOCOL, "build":RELEASE, "path":file, "goal":"Double",
+            "trace":false, "preview":false, "files":1, "fetch":[], "send":[], "read":[], "write":[],
+            "artifacts":[id], "fixtures":[[200,0]]
+        })
+        .to_string();
+        let mut frame = Vec::with_capacity(project::MAX_MESSAGE_BYTES);
+        for bytes in [
+            header.as_bytes(),
+            &source,
+            lock.as_bytes(),
+            b"[effects.limits]\nfetch_max_bytes = \"16 MiB\"\n",
+            br#"{"x":3.5}"#,
+            &artifact,
+            b"data/file",
+        ] {
+            frame.extend(u32::try_from(bytes.len()).expect("section").to_le_bytes());
+            frame.extend_from_slice(bytes);
+        }
+        frame.extend(
+            u32::try_from(virtual_files::MAX_FILE_BYTES)
+                .expect("file size")
+                .to_le_bytes(),
+        );
+        frame.resize(frame.len() + virtual_files::MAX_FILE_BYTES, b'x');
+        let url = b"https://rates.example/";
+        frame.extend(u32::try_from(url.len()).expect("url").to_le_bytes());
+        frame.extend(url);
+        let body = project::MAX_MESSAGE_BYTES - frame.len() - project::SECTION_BYTES;
+        frame.extend(u32::try_from(body).expect("body").to_le_bytes());
+        frame.resize(project::MAX_MESSAGE_BYTES, b'x');
+        let inspect = |backing| {
+            inspect_frame(
+                RELEASE,
+                &frame,
+                backing,
+                Arc::new(ZeroClock),
+                RunSnapshot { now_ms: 0, seed: 1 },
+                1,
+                0,
+            )
+        };
+        assert!(matches!(inspect(frame.len() + 1), Err(BrowserResourceLimit)));
+        let ready = || match inspect(frame.len()).expect("full frame fits") {
+            Inspection::Ready(request) => request,
+            Inspection::Refused(bytes) => panic!("refused {:?}", String::from_utf8_lossy(&bytes)),
+        };
+        let request = ready();
+        let Inspected { adapter, snapshot, .. } = *request;
+        let retained = 2 * frame.len() + virtual_files::MAX_FILE_BYTES;
+        {
+            let payload = snapshot.payload.lock().expect("inspection");
+            let live = payload.as_ref().expect("payload").host.remaining() as usize;
+            assert!(live < project::WORKING_BYTES - retained - body - source.len());
+        }
+        drop(snapshot);
+        // The original frame and imported files survive through the last reply copy.
+        let remaining = adapter.working().available(0).expect("retained state");
+        assert!(remaining < project::WORKING_BYTES - retained);
+        let limit = remaining / 2;
+        assert!((16 * 1024 * 1024..project::MAX_MESSAGE_BYTES).contains(&limit));
+        let encode = |size| {
+            let mut report = vec![b' '; size - project::SECTION_BYTES];
+            report[..2].copy_from_slice(b"{}");
+            reply(report, &adapter, &adapter.files)
+        };
+        assert_eq!(encode(limit).expect("last fitting reply").len(), limit);
+        assert!(matches!(encode(limit + 1), Err(BrowserResourceLimit)));
+        drop(adapter);
+        let reply = ready().accept().expect("run");
+        let mut bytes = reply.as_slice();
+        let report: serde_json::Value = serde_json::from_slice(section(&mut bytes).expect("report")).expect("JSON");
+        assert_eq!(report["results"][0]["result"], 7);
+        assert!(bytes.is_empty());
     }
 }

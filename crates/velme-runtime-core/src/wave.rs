@@ -55,7 +55,10 @@ impl Wave {
 
     /// Executes in batch order. Only the scheduler's live effect policy can omit later calls.
     pub async fn run_serial(self) -> WaveOutcomes {
-        let mut outcomes = WaveOutcomes::default();
+        let mut outcomes = WaveOutcomes {
+            completed: Vec::with_capacity(self.calls.len()),
+            lost: false,
+        };
         for (position, invocation) in self.calls {
             let run = invocation.await;
             let stop = self.stop_after.as_ref().is_some_and(|stop| stop(position, &run));
