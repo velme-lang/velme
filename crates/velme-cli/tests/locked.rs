@@ -1219,8 +1219,8 @@ mod browser_adapter {
 
     use velme_runtime_core::clock::Clock;
     use velme_web::{
-        Adapter, ArtifactBytes, Handle, HandlePurpose, HostTag, Operation, Outcome, PROTOCOL, Project, Request,
-        RunOptions,
+        Adapter, ArtifactBytes, EffectSnapshot, FetchFixture, Handle, HandlePurpose, HostTag, Operation, Outcome,
+        PROTOCOL, Project, Request, RunOptions, VirtualFile,
     };
 
     #[derive(Debug, Default)]
@@ -1228,6 +1228,12 @@ mod browser_adapter {
     impl Clock for Fixed {
         fn now(&self) -> Duration {
             Duration::ZERO
+        }
+    }
+
+    impl velme_synth::WallClock for Fixed {
+        fn unix_millis(&self) -> i64 {
+            0
         }
     }
 
@@ -1333,6 +1339,727 @@ mod browser_adapter {
             .filter(|line| !timing.iter().any(|key| line.trim_start().starts_with(key)))
             .map(|line| format!("{line}\n"))
             .collect()
+    }
+
+    const EFFECT_FILE: &str = "browser-effects.velme";
+    const FIXTURE_URL: &str = "https://rates.example/?a=1&a=2&b=3";
+
+    fn effect_project() -> Files {
+        use serde_json::json;
+        use velme_test_support::ir_json::input;
+        let dir = copy("add", "browser-fixtures-and-files");
+        let source = r#"language: velme/0.5
+
+goal Fetch(url: Text) -> HttpResponse:
+    effects fetch
+    plan: "Fetch the response."
+
+goal FetchTwice(url: Text) -> List<Text?>:
+    effects fetch
+    plan: "Fetch the text twice."
+
+goal Read(path: Text) -> Text?:
+    effects read
+    plan: "Read the path."
+
+goal Scan(path: Text) -> List<Text>:
+    effects read
+    plan: "List the directory."
+
+goal Save(text: Text) -> List<OutputFile>:
+    effects write
+    plan: "Save files in order."
+
+goal Put(path: Text, text: Text) -> OutputFile:
+    effects write
+    plan: "Save the file."
+
+goal Send() -> Boolean:
+    effects send
+    plan: "Return true."
+
+goal Snapshot(path: Text, text: Text) -> Text?:
+    effects write, read
+    call:
+        written = Put(path, text)
+        result = Read(written.path)
+
+goal Rollback(path: Text, text: Text) -> List<Text>:
+    effects write, read
+    call:
+        written = Put(path, text)
+        result = Scan(written.path)
+
+goal ScanAfter(written: OutputFile) -> List<Text>:
+    effects read
+    plan: "List the data directory after the write."
+
+goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
+    effects write, read
+    call:
+        written = Put(path, text)
+        result = ScanAfter(written)
+"#;
+        fs::write(dir.join(EFFECT_FILE), source).expect("source");
+        fs::write(
+            dir.join("velme.toml"),
+            "[effects]\nfetch = [\"rates.example\"]\nread = [\"data\"]\nwrite = [\"data\"]\n\
+             [effects.limits]\nfetch_max_bytes = 32\nfetch_max_ops = 1\nwrite_max_files = 2\nwrite_max_bytes = 4\n",
+        )
+        .expect("effect grants");
+        let program = program(source);
+        let text = json!({"t":"Text"});
+        let optional = json!({"t":"Optional","of":text});
+        let header = json!({"t":"Record","name":"HttpHeader"});
+        let response = json!({"t":"Record","name":"HttpResponse"});
+        let file = json!({"t":"Record","name":"OutputFile"});
+        let list = |of: &Value| json!({"t":"List","of":of});
+        let literal = |value: &str| json!({"kind":"literal","type":text,"value":value});
+        let effect = |op: &str, arg: &str| json!({"kind":"effect","op":op,"args":[input(arg)]});
+        let save =
+            |path: Value, text: Value| json!({"kind":"record","type":"OutputFile","fields":{"path":path,"text":text}});
+        let files = json!({"OutputFile":{"fields":[["path",text],["text",text]]}});
+        let http = json!({
+            "HttpHeader":{"fields":[["name",text],["value",text]]},
+            "HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",list(&header)],["body",text]]}
+        });
+        let rows = [
+            (
+                "Fetch",
+                http.clone(),
+                json!([["url", text]]),
+                response,
+                effect("fetch", "url"),
+            ),
+            (
+                "FetchTwice",
+                http,
+                json!([["url", text]]),
+                list(&optional),
+                json!({"kind":"list","of":optional,"items":[effect("fetch_text","url"),effect("fetch_text","url")]}),
+            ),
+            (
+                "Read",
+                json!({}),
+                json!([["path", text]]),
+                optional,
+                effect("read_text", "path"),
+            ),
+            (
+                "Scan",
+                json!({}),
+                json!([["path", text]]),
+                list(&text),
+                effect("list_files", "path"),
+            ),
+            (
+                "ScanAfter",
+                files.clone(),
+                json!([["written", file]]),
+                list(&text),
+                json!({"kind":"effect","op":"list_files","args":[literal("data")]}),
+            ),
+            (
+                "Save",
+                files.clone(),
+                json!([["text", text]]),
+                list(&file),
+                json!({"kind":"list","of":file,"items":[
+                save(literal("data/z"),literal("zz")),save(literal("data//z"),input("text")),save(literal("data/a"),literal("y"))
+                ]}),
+            ),
+            (
+                "Put",
+                files,
+                json!([["path", text], ["text", text]]),
+                file,
+                save(input("path"), input("text")),
+            ),
+        ];
+        for (goal, types, inputs, output, body) in rows {
+            let effects = &program.goals[goal_id(&program, goal).0].effects;
+            let ir = json!({"ir_version":velme_ir::IR_VERSION,"builtins_version":velme_builtins::BUILTINS_VERSION,
+                "goal":goal,"effects":effects,"types":types,"domains":{},"inputs":inputs,"output":output,"body":body});
+            install(&dir, EFFECT_FILE, &program, &ir.to_string());
+        }
+        for goal in ["Snapshot", "Rollback", "ListingSnapshot"] {
+            let ir = wired_goal(&program, goal_id(&program, goal)).expect("wired IR");
+            install(
+                &dir,
+                EFFECT_FILE,
+                &program,
+                &serde_json::to_string(&ir).expect("IR JSON"),
+            );
+        }
+        let mut ir = serde_json::to_value(wired_goal(&program, goal_id(&program, "Send")).expect("send IR shell"))
+            .expect("IR JSON");
+        ir["body"] = json!({"kind":"literal","type":{"t":"Boolean"},"value":true});
+        install(&dir, EFFECT_FILE, &program, &ir.to_string());
+        Files::new(&dir, EFFECT_FILE)
+    }
+
+    fn effect_run<'a>(
+        handle: &'a Handle,
+        input: &'a [u8],
+        file_generation: u64,
+        fixtures: &'a [FetchFixture<'a>],
+    ) -> Operation<'a> {
+        Operation::RunWithEffects {
+            handle,
+            input: Some(input),
+            options: RunOptions { trace: true },
+            effects: EffectSnapshot {
+                file_generation,
+                fixtures,
+            },
+        }
+    }
+
+    fn effect_root(adapter: &mut Adapter, project: Project<'_>, goal: &str, revision: u64) -> Handle {
+        let outcome = request(
+            adapter,
+            revision,
+            Operation::LoadLocked {
+                project,
+                goal,
+                purpose: HandlePurpose::default(),
+            },
+        );
+        if let Outcome::Report(bytes) = &outcome {
+            panic!(
+                "could not load {goal}: {}",
+                String::from_utf8_lossy(bytes).replace('\n', "")
+            );
+        }
+        loaded(outcome)
+    }
+
+    fn fetch_fixture(adapter: &mut Adapter, handle: &Handle, input: &[u8], fixtures: &[FetchFixture<'_>]) -> Outcome {
+        request(adapter, 1, effect_run(handle, input, 0, fixtures))
+    }
+
+    fn import_files(adapter: &mut Adapter, revision: u64, file_generation: u64, files: &[VirtualFile<'_>]) -> Outcome {
+        request(adapter, revision, Operation::ImportFiles { file_generation, files })
+    }
+
+    fn old_file(path: &str) -> VirtualFile<'_> {
+        VirtualFile { path, text: "old" }
+    }
+
+    fn fixture_fetch(adapter: &mut Adapter, project: Project<'_>) {
+        let handle = effect_root(adapter, project, "Fetch", 1);
+        let fixture = FetchFixture {
+            url: FIXTURE_URL,
+            status: 200,
+            headers: &[("X-Test", " value "), ("Set-Cookie", "hidden"), ("X-Test", "another")],
+            body: b"offline",
+        };
+        let input = serde_json::to_vec(&serde_json::json!({"url": FIXTURE_URL})).expect("input");
+        assert!(matches!(
+            request(
+                adapter,
+                1,
+                Operation::Run {
+                    handle: &handle,
+                    input: Some(&input),
+                    options: RunOptions::default(),
+                }
+            ),
+            Outcome::Host(HostTag::EffectsUnavailable)
+        ));
+        let result = assert_codes(fetch_fixture(adapter, &handle, &input, &[fixture]), &[]);
+        assert_eq!(
+            result["results"][0]["result"],
+            serde_json::json!({
+                "status":200,"headers":[{"name":"x-test","value":"value"},{"name":"x-test","value":"another"}],"body":"offline"
+            })
+        );
+        assert!(matches!(
+            fetch_fixture(adapter, &handle, &input, &[fixture, fixture]),
+            Outcome::Host(HostTag::MalformedProtocol)
+        ));
+        for url in [
+            "https://rates.example/?b=3&a=1&a=2",
+            "https://rates.example/?a=2&a=1&b=3",
+        ] {
+            let input = serde_json::to_vec(&serde_json::json!({"url":url})).expect("input");
+            let miss = assert_codes(fetch_fixture(adapter, &handle, &input, &[fixture]), &["VL0608"]).to_string();
+            assert!(miss.contains("No offline fixture for this request"));
+            assert!(miss.contains("\"ordinal\":0"), "{miss}");
+            assert!(miss.contains("\"retries\":0"), "{miss}");
+        }
+        // Finding 5: wire-equivalent spellings must match the native `given` lookup.
+        use velme_builtins::{Value as RuntimeValue, effect::EffectStub};
+        use velme_runtime_core::{sched::Options, verification};
+        let native_program = Arc::new(program(std::str::from_utf8(project.source).expect("source")));
+        let options = Options::new(Arc::new(Fixed), Arc::new(Fixed), Arc::new(Fixed));
+        let given = velme_synth::VerificationEffects::Given(vec![EffectStub {
+            op: "fetch_text".into(),
+            args: vec![RuntimeValue::text(FIXTURE_URL)],
+            result: RuntimeValue::text("offline"),
+        }]);
+        let native = verification::options(&native_program, &options, &given);
+        for (url, matches) in [
+            (FIXTURE_URL, true),
+            ("https://RATES.example/?a=1&a=2&b=3", false),
+            ("https://rates.example:443/?a=1&a=2&b=3", false),
+            ("https://rates.example/?a=1&a=2&b=3#fragment", false),
+        ] {
+            let native_hit = native
+                .effects
+                .perform(&[], 0, "fetch_text", &[RuntimeValue::text(url)])
+                .is_ok();
+            assert_eq!(native_hit, matches, "native fixture for {url}");
+            let input = serde_json::to_vec(&serde_json::json!({"url":url})).expect("input");
+            let expected: &[&str] = if native_hit { &[] } else { &["VL0608"] };
+            let result = assert_codes(fetch_fixture(adapter, &handle, &input, &[fixture]), expected);
+            if !native_hit {
+                assert!(
+                    result.to_string().contains("No offline fixture for this request"),
+                    "{url}: {result}"
+                );
+            }
+        }
+        // Finding 3: native fetch rejects unsupported and stacked Content-Encoding values.
+        let gzip = FetchFixture {
+            headers: &[("Content-Encoding", "GZip")],
+            ..fixture
+        };
+        assert_codes(fetch_fixture(adapter, &handle, &input, &[gzip]), &[]);
+        for (headers, coding) in [
+            (&[("Content-Encoding", "br")][..], "br"),
+            (&[("content-encoding", "GZip, deflate")][..], "gzip, deflate"),
+            (
+                &[("content-encoding", "gzip"), ("Content-Encoding", "identity")][..],
+                "gzip, identity",
+            ),
+        ] {
+            let denied = assert_codes(
+                fetch_fixture(adapter, &handle, &input, &[FetchFixture { headers, ..fixture }]),
+                &["VL0608"],
+            );
+            assert!(
+                denied
+                    .to_string()
+                    .contains(&format!("unsupported Content-Encoding: {coding}"))
+            );
+        }
+        let many_headers = [("x", "y"); 65];
+        let big_header = "a".repeat(16 * 1024);
+        let big_header = [("x", big_header.as_str())];
+        for bad in [
+            FetchFixture {
+                body: &[b'a'; 33],
+                ..fixture
+            },
+            FetchFixture {
+                body: &[0xff],
+                ..fixture
+            },
+            FetchFixture { status: 101, ..fixture },
+            FetchFixture { status: 204, ..fixture },
+            FetchFixture {
+                headers: &[("bad name", "x")],
+                ..fixture
+            },
+            FetchFixture {
+                headers: &[("x", "a\r\nb")],
+                ..fixture
+            },
+            FetchFixture {
+                headers: &many_headers,
+                ..fixture
+            },
+            FetchFixture {
+                headers: &big_header,
+                ..fixture
+            },
+        ] {
+            assert_codes(fetch_fixture(adapter, &handle, &input, &[bad]), &["VL0608"]);
+        }
+        let oversized = vec![b'x'; 16 * 1024 * 1024];
+        let aggregated = [
+            FetchFixture {
+                body: &oversized[..oversized.len() / 2],
+                ..fixture
+            },
+            FetchFixture {
+                url: "https://rates.example/other",
+                body: &oversized[oversized.len() / 2..],
+                ..fixture
+            },
+        ];
+        assert!(matches!(
+            fetch_fixture(adapter, &handle, &input, &aggregated),
+            Outcome::Host(HostTag::BrowserResourceLimit)
+        ));
+        let twice = effect_root(adapter, project, "FetchTwice", 1);
+        let metered = assert_codes(
+            request(adapter, 1, effect_run(&twice, &input, 0, &[fixture])),
+            &["VL0611"],
+        );
+        assert!(metered.to_string().contains("fetch_max_ops"));
+        let send = effect_root(adapter, project, "Send", 1);
+        assert!(matches!(
+            request(adapter, 1, effect_run(&send, b"{}", 0, &[])),
+            Outcome::Host(HostTag::EffectsUnavailable)
+        ));
+    }
+
+    fn virtual_commit(adapter: &mut Adapter, project: Project<'_>) {
+        for bad in [
+            "data//x",
+            "data/./x",
+            "data/../x",
+            "/data/x",
+            "data/COM1.txt",
+            "velme.lock",
+            ".velme/x",
+        ] {
+            assert!(
+                matches!(
+                    import_files(adapter, 1, 0, &[old_file(bad)]),
+                    Outcome::Host(HostTag::MalformedProtocol)
+                ),
+                "{bad}"
+            );
+        }
+        for bad in [
+            ["data/a", "data/a"],
+            ["data/A", "data/a"],
+            ["Data/a", "data/b"],
+            ["data/a", "data/a/b"],
+        ] {
+            assert!(
+                matches!(
+                    import_files(adapter, 1, 0, &bad.map(old_file)),
+                    Outcome::Host(HostTag::MalformedProtocol)
+                ),
+                "{bad:?}"
+            );
+        }
+        assert!(matches!(
+            import_files(
+                adapter,
+                1,
+                0,
+                &[
+                    old_file("data/z"),
+                    old_file("data/nested/file"),
+                    old_file("data/B"),
+                    old_file("data/aa"),
+                    old_file("outside/f")
+                ]
+            ),
+            Outcome::FilesImported
+        ));
+        assert!(matches!(
+            import_files(adapter, 1, 0, &[]),
+            Outcome::Host(HostTag::StaleFiles)
+        ));
+        let scan = effect_root(adapter, project, "Scan", 1);
+        let listed = assert_codes(
+            request(adapter, 1, effect_run(&scan, br#"{"path":"data//."}"#, 1, &[])),
+            &[],
+        );
+        // Finding 6: uppercase B precedes lowercase aa in byte order.
+        assert_eq!(
+            listed["results"][0]["result"],
+            serde_json::json!(["data/B", "data/aa", "data/z"])
+        );
+        assert_codes(
+            request(adapter, 1, effect_run(&scan, br#"{"path":"outside"}"#, 1, &[])),
+            &["VL0803"],
+        );
+        let save = effect_root(adapter, project, "Save", 1);
+        assert_codes(
+            request(adapter, 1, effect_run(&save, br#"{"text":"y"}"#, 1, &[])),
+            &["VL0612"],
+        );
+        assert_codes(
+            request(adapter, 1, effect_run(&save, br#"{"text":"long"}"#, 1, &[])),
+            &["VL0611"],
+        );
+        let mut another_worker = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        let other_save = effect_root(&mut another_worker, project, "Save", 1);
+        assert!(matches!(
+            import_files(&mut another_worker, 1, 0, &adapter.virtual_files().collect::<Vec<_>>()),
+            Outcome::FilesImported
+        ));
+        let operation = effect_run(&save, br#"{"text":"zz"}"#, 1, &[]);
+        let pending = message(1, operation);
+        let request_id = pending.request_id;
+        let prepared = adapter.prepare(pending).expect("prepare");
+        let duplicate = prepared.clone();
+        // Finding 7: matching pending revision, request ID and generation still require the right Worker.
+        let other_prepared = another_worker
+            .prepare(Request {
+                request_id,
+                ..message(1, effect_run(&other_save, br#"{"text":"zz"}"#, 1, &[]))
+            })
+            .expect("prepare on the other Worker");
+        assert!(another_worker.complete(prepared.clone()).is_none());
+        assert!(adapter.complete(other_prepared.clone()).is_none());
+        assert_eq!(another_worker.file_generation(), 1);
+        assert_codes(
+            another_worker
+                .complete(other_prepared)
+                .expect("publish on the other Worker")
+                .outcome,
+            &[],
+        );
+        assert_eq!(another_worker.file_generation(), 2);
+        assert_eq!(adapter.file_generation(), 1);
+        assert_eq!(
+            adapter
+                .virtual_files()
+                .find(|file| file.path == "data/z")
+                .expect("committed")
+                .text,
+            "old"
+        );
+        let saved = assert_codes(adapter.complete(prepared).expect("publish").outcome, &[]);
+        assert_eq!(
+            saved["results"][0]["saved"],
+            serde_json::json!([{"path":"data/z"},{"path":"data/a"}])
+        );
+        assert!(adapter.complete(duplicate).is_none());
+        let operation = effect_run(&save, br#"{"text":"zz"}"#, 1, &[]);
+        assert!(
+            adapter
+                .dispatch(Request {
+                    request_id,
+                    ..message(1, operation)
+                })
+                .is_none()
+        );
+        assert_eq!(adapter.file_generation(), 2);
+        assert!(matches!(
+            request(adapter, 1, effect_run(&save, br#"{"text":"x"}"#, 1, &[])),
+            Outcome::Host(HostTag::StaleFiles)
+        ));
+
+        let snapshot = effect_root(adapter, project, "Snapshot", 1);
+        let run = effect_run(&snapshot, br#"{"path":"data/z","text":"new"}"#, 2, &[]);
+        let observed = assert_codes(request(adapter, 1, run), &[]);
+        assert_eq!(observed["results"][0]["result"], "zz");
+        assert_eq!(
+            adapter
+                .virtual_files()
+                .find(|file| file.path == "data/z")
+                .expect("committed")
+                .text,
+            "new"
+        );
+        let rollback = effect_root(adapter, project, "Rollback", 1);
+        assert_codes(
+            request(
+                adapter,
+                1,
+                effect_run(&rollback, br#"{"path":"data/z","text":"bad"}"#, 3, &[]),
+            ),
+            &["VL0608"],
+        );
+        assert_eq!(adapter.file_generation(), 3);
+        let put = effect_root(adapter, project, "Put", 1);
+        assert_codes(
+            request(
+                adapter,
+                1,
+                effect_run(&put, br#"{"path":"data/b","text":"bad"}"#, 3, &[]),
+            ),
+            &["VL0612"],
+        );
+
+        let pending = message(1, effect_run(&put, br#"{"path":"data/z","text":"bad"}"#, 3, &[]));
+        let id = pending.request_id;
+        let cancelled = adapter.prepare(pending).expect("prepare");
+        assert!(
+            matches!(adapter.dispatch(message(1, Operation::Cancel { target_request_id: id })),
+            Some(reply) if reply.request_id == id && matches!(reply.outcome, Outcome::Host(HostTag::Cancelled)))
+        );
+        assert!(adapter.complete(cancelled).is_none());
+        let put = effect_root(adapter, project, "Put", 1);
+        let run = effect_run(&put, br#"{"path":"data/z","text":"bad"}"#, 3, &[]);
+        let stale = adapter.prepare(message(1, run)).expect("prepare");
+        assert!(matches!(request(adapter, 2, Operation::Reset), Outcome::Reset));
+        assert!(adapter.complete(stale).is_none());
+        assert_eq!(adapter.file_generation(), 3);
+        assert_eq!(
+            adapter
+                .virtual_files()
+                .find(|file| file.path == "data/z")
+                .expect("committed")
+                .text,
+            "new"
+        );
+
+        let paths: Vec<_> = (0..=1_000).map(|index| format!("data/{index}")).collect();
+        let mut many: Vec<_> = paths.iter().map(|path| old_file(path)).collect();
+        assert!(matches!(
+            import_files(adapter, 2, 3, &many),
+            Outcome::Host(HostTag::BrowserResourceLimit)
+        ));
+        many.pop();
+        assert!(matches!(import_files(adapter, 2, 3, &many), Outcome::FilesImported));
+        let put = effect_root(adapter, project, "Put", 2);
+        assert!(matches!(
+            request(
+                adapter,
+                2,
+                effect_run(&put, br#"{"path":"data/1000","text":"x"}"#, 4, &[])
+            ),
+            Outcome::Host(HostTag::BrowserResourceLimit)
+        ));
+        assert_eq!(adapter.file_generation(), 4);
+        assert_codes(
+            request(adapter, 2, effect_run(&put, br#"{"path":"data/0","text":"x"}"#, 4, &[])),
+            &[],
+        );
+        assert_eq!(adapter.virtual_files().count(), 1_000);
+        let big_text = "é".repeat(8 * 1024 * 1024);
+        assert!(matches!(
+            import_files(
+                adapter,
+                2,
+                5,
+                &[
+                    VirtualFile {
+                        path: "data/full",
+                        text: &big_text
+                    },
+                    old_file("data/z")
+                ]
+            ),
+            Outcome::Host(HostTag::BrowserResourceLimit)
+        ));
+        assert!(matches!(
+            import_files(
+                adapter,
+                2,
+                5,
+                &[VirtualFile {
+                    path: "data/full",
+                    text: &big_text
+                }]
+            ),
+            Outcome::FilesImported
+        ));
+        assert!(matches!(
+            request(adapter, 2, effect_run(&put, br#"{"path":"data/z","text":"x"}"#, 6, &[])),
+            Outcome::Host(HostTag::BrowserResourceLimit)
+        ));
+        assert_eq!(adapter.file_generation(), 6);
+        assert_eq!(
+            adapter.virtual_files().next().expect("committed").text.len(),
+            big_text.len()
+        );
+    }
+
+    fn virtual_root_regressions(project: Project<'_>) {
+        let mut adapter = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        // Finding 1: a grant ending in .velme is a directory, and a .velme file is still protected.
+        let archive = Project {
+            config: Some(b"[effects]\nwrite = ['data/archive.velme']\n"),
+            ..project
+        };
+        let put = effect_root(&mut adapter, archive, "Put", 1);
+        let save = effect_run(&put, br#"{"path":"data/archive.velme/report.txt","text":"ok"}"#, 0, &[]);
+        assert_codes(request(&mut adapter, 1, save), &[]);
+        assert!(
+            adapter
+                .virtual_files()
+                .any(|file| file.path == "data/archive.velme/report.txt")
+        );
+        let save = effect_run(&put, br#"{"path":"data/archive.velme/note.velme","text":"no"}"#, 1, &[]);
+        assert_codes(request(&mut adapter, 1, save), &["VL0803"]);
+
+        // Finding 2: a regular file cannot occupy or obstruct a declared root at import, bind or merge.
+        let nested = Project {
+            config: Some(b"[effects]\nread = ['data', 'data/a', 'data/nested/root']\nwrite = ['data']\n"),
+            ..project
+        };
+        let put = effect_root(&mut adapter, nested, "Put", 1);
+        for (file, root) in [("data/a", "data/a"), ("data/NESTED", "data/nested/root")] {
+            let denied = assert_codes(import_files(&mut adapter, 1, 1, &[old_file(file)]), &["VL0608"]).to_string();
+            assert!(denied.contains(file) && denied.contains(root), "{denied}");
+            assert_eq!(adapter.file_generation(), 1);
+        }
+        let save = effect_run(&put, br#"{"path":"data/a","text":"no"}"#, 1, &[]);
+        let denied = assert_codes(request(&mut adapter, 1, save), &["VL0608"]).to_string();
+        assert!(denied.contains("data/a"), "{denied}");
+        assert_eq!(adapter.file_generation(), 1);
+        let mut unbound = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        assert!(matches!(
+            import_files(&mut unbound, 1, 0, &[old_file("data/a")]),
+            Outcome::FilesImported
+        ));
+        let denied = assert_codes(
+            request(
+                &mut unbound,
+                1,
+                Operation::LoadLocked {
+                    project: nested,
+                    goal: "Put",
+                    purpose: HandlePurpose::default(),
+                },
+            ),
+            &["VL0608"],
+        )
+        .to_string();
+        assert!(denied.contains("data/a"), "{denied}");
+
+        // Finding 4: writing under a file reports the blocked path as VL0608.
+        assert!(matches!(
+            import_files(&mut adapter, 1, 1, &[old_file("data/blocker")]),
+            Outcome::FilesImported
+        ));
+        let save = effect_run(&put, br#"{"path":"data/blocker/child","text":"no"}"#, 2, &[]);
+        let denied = assert_codes(request(&mut adapter, 1, save), &["VL0608"]).to_string();
+        assert!(
+            denied.contains("`data/blocker`") && denied.contains("data/blocker/child"),
+            "{denied}"
+        );
+        assert_eq!(adapter.file_generation(), 2);
+        assert_eq!(
+            adapter.virtual_files().map(|file| file.path).collect::<Vec<_>>(),
+            ["data/blocker"]
+        );
+    }
+
+    fn listing_sees_committed_snapshot(project: Project<'_>) {
+        let mut adapter = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        let handle = effect_root(&mut adapter, project, "ListingSnapshot", 1);
+        assert!(matches!(
+            import_files(&mut adapter, 1, 0, &[old_file("data/old")]),
+            Outcome::FilesImported
+        ));
+        // Finding 8: ScanAfter depends on Put, but its listing sees the committed snapshot.
+        let run = effect_run(&handle, br#"{"path":"data/new","text":"ok"}"#, 1, &[]);
+        let prepared = adapter.prepare(message(1, run)).expect("prepare");
+        assert!(!adapter.virtual_files().any(|file| file.path == "data/new"));
+        let report = assert_codes(adapter.complete(prepared).expect("publish").outcome, &[]);
+        assert_eq!(report["results"][0]["result"], serde_json::json!(["data/old"]));
+        assert_eq!(report["results"][0]["saved"], serde_json::json!([{"path":"data/new"}]));
+        let scan = effect_root(&mut adapter, project, "Scan", 1);
+        let run = effect_run(&scan, br#"{"path":"data"}"#, 2, &[]);
+        let report = assert_codes(request(&mut adapter, 1, run), &[]);
+        assert_eq!(
+            report["results"][0]["result"],
+            serde_json::json!(["data/new", "data/old"])
+        );
+    }
+
+    #[test]
+    fn browser_fixtures_and_virtual_commit() {
+        let files = effect_project();
+        let artifacts = files.artifacts();
+        let project = files.project(EFFECT_FILE, &artifacts);
+        let mut adapter = Adapter::new(Arc::new(Fixed), BUILD_ID);
+        fixture_fetch(&mut adapter, project);
+        virtual_commit(&mut adapter, project);
+        virtual_root_regressions(project);
+        listing_sees_committed_snapshot(project);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,10 @@ use ureq::unversioned::transport::NextTimeout;
 use velme_builtins::Value;
 use velme_builtins::effect::StopCheck;
 use velme_builtins::execution::{Error, Failure};
+use velme_runtime_core::fetch::{
+    MAX_RESPONSE_HEADER_BYTES, MAX_RESPONSE_HEADERS, SET_COOKIE, content_encoding, effective_port, floor_address,
+    grant_refusal, request_host, request_uri, safe_fetch_target,
+};
 
 use super::{FetchCredentials, Grants};
 use crate::credentials::{contains_credential, percent_escape, redacted};
@@ -17,13 +21,10 @@ use ureq::unversioned::transport::{Buffers, ConnectionDetails, Connector, Defaul
 
 mod auth;
 
-use auth::{Attachment, Credential, USER_AGENT_VALUE, WireRequest, effective_port, resolve_redirect, same_origin};
+use auth::{Attachment, Credential, USER_AGENT_VALUE, WireRequest, resolve_redirect, same_origin};
 
 #[cfg(test)]
 mod authenticated_tests;
-
-const MAX_RESPONSE_HEADERS: usize = 64;
-const MAX_RESPONSE_HEADER_BYTES: usize = 16 * 1024;
 
 struct CaptureConnector {
     captured: Arc<Mutex<Vec<u8>>>,
@@ -754,7 +755,7 @@ fn decode_response(
             .ok_or_else(|| failed("invalid response header"))?;
         let name = std::str::from_utf8(line.get(..colon).ok_or_else(|| failed("invalid response header"))?)
             .map_err(|_| failed("invalid response header name"))?;
-        if name.eq_ignore_ascii_case("set-cookie") {
+        if name.eq_ignore_ascii_case(SET_COOKIE) {
             continue;
         }
         let value = line.get(colon + 1..).ok_or_else(|| failed("invalid response header"))?;
@@ -799,30 +800,14 @@ fn read_body(
         .headers()
         .get_all("content-encoding")
         .iter()
-        .map(|value| {
-            value
-                .to_str()
-                .map(str::to_ascii_lowercase)
-                .map_err(|_| failed("invalid Content-Encoding"))
-        })
+        .map(|value| value.to_str().map_err(|_| failed("invalid Content-Encoding")))
         .collect::<Result<Vec<_>, _>>()?;
-    let encodings = header_values
-        .iter()
-        // Each listed coding by name; an empty one is shown as `""` so the message still names it.
-        .flat_map(|value| value.split(',').map(str::trim))
-        .map(|name| if name.is_empty() { "\"\"" } else { name })
-        .collect::<Vec<_>>();
-    let encoding = if encodings.is_empty() {
-        "identity".to_owned()
-    } else {
-        encodings.join(", ")
-    };
-    if !["identity", "gzip", "x-gzip", "deflate"].contains(&encoding.as_str()) {
-        return Err(failed(&format!(
+    let encoding = content_encoding(header_values).map_err(|encoding| {
+        failed(&format!(
             "unsupported Content-Encoding: {}",
             redacted(snapshot, &encoding)
-        )));
-    }
+        ))
+    })?;
     let limit = grants.limit("fetch_max_bytes") as usize;
     let mut bytes = Vec::new();
     let raw = response.body_mut().as_reader();
@@ -981,67 +966,18 @@ impl Drop for WaitGuard<'_> {
     }
 }
 
-pub(super) fn floor_address(address: IpAddr) -> bool {
-    fn v4(address: Ipv4Addr) -> bool {
-        address.is_link_local() || address == Ipv4Addr::new(100, 100, 100, 200)
-    }
-    match address {
-        IpAddr::V4(address) => v4(address),
-        IpAddr::V6(address) => {
-            let parts = address.segments();
-            let nat64 = parts[..6] == [0x64, 0xff9b, 0, 0, 0, 0];
-            address.is_unicast_link_local()
-                || address == Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)
-                || address.to_ipv4().is_some_and(v4)
-                || (nat64
-                    && v4(Ipv4Addr::new(
-                        (parts[6] >> 8) as u8,
-                        parts[6] as u8,
-                        (parts[7] >> 8) as u8,
-                        parts[7] as u8,
-                    )))
-        }
-    }
-}
-
-fn safe_fetch_target(value: &str) -> String {
-    let Ok(mut url) = url::Url::parse(value) else {
-        return "<invalid URL>".to_owned();
-    };
-    let _ = url.set_username("");
-    let _ = url.set_password(None);
-    url.set_query(None);
-    url.set_fragment(None);
-    url.into()
-}
-
 pub(super) fn check_fetch_target(grants: &Grants, url: &str) -> Result<(), Failure> {
-    let target = safe_fetch_target(url);
-    let refuse = |reason: &str| {
-        Failure::from(velme_builtins::execution::Error::out_of_scope(
-            "fetch", &target, reason, None,
-        ))
-    };
-    if url.len() > 2048 {
-        return Err(refuse("a URL can be at most 2048 bytes"));
-    }
-    let uri: ureq::http::Uri = url.parse().map_err(|_| refuse("the URL is invalid"))?;
-    if uri
-        .authority()
-        .is_some_and(|authority| authority.as_str().contains('@'))
-    {
-        return Err(refuse("credentials in URLs are not allowed"));
-    }
-    let host = uri.host().ok_or_else(|| refuse("the URL has no host"))?;
-    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let refuse = |reason: &str| Failure::from(Error::out_of_scope("fetch", &safe_fetch_target(url), reason, None));
+    let uri = request_uri(url).map_err(refuse)?;
+    let host = request_host(&uri).ok_or_else(|| refuse("the URL has no host"))?;
     if crate::send::metadata_host(host) || host.parse::<IpAddr>().is_ok_and(floor_address) {
         return Err(refuse("the host is refused by the fixed floor"));
     }
     let scheme = uri.scheme_str().ok_or_else(|| refuse("the URL has no scheme"))?;
-    match grant_refusal(grants, &uri, scheme, host) {
-        Some(reason) => Err(refuse(reason)),
-        None => Ok(()),
+    if let Some(reason) = grant_refusal(&grants.config.fetch, &uri, scheme, host) {
+        return Err(refuse(reason));
     }
+    Ok(())
 }
 
 /// Whether the fetch grant admits `url`'s host, port and scheme, leaving the fixed floor aside: a redirect hop the
@@ -1053,43 +989,10 @@ fn fetch_grant_admits(grants: &Grants, url: &str) -> bool {
     match (uri.scheme_str(), uri.host()) {
         (Some(scheme), Some(host)) => {
             let host = host.trim_start_matches('[').trim_end_matches(']');
-            grant_refusal(grants, &uri, scheme, host).is_none()
+            grant_refusal(&grants.config.fetch, &uri, scheme, host).is_none()
         }
         _ => false,
     }
-}
-
-/// Why the fetch grant refuses `uri` (R-SEC-14), or `None` when it admits it.
-fn grant_refusal(grants: &Grants, uri: &ureq::http::Uri, scheme: &str, host: &str) -> Option<&'static str> {
-    let host_lower = host.to_ascii_lowercase();
-    let matched = grants.config.fetch.iter().any(|grant| {
-        if let Some(suffix) = grant.strip_prefix("*.") {
-            host_lower
-                .strip_suffix(suffix)
-                .is_some_and(|prefix| prefix.ends_with('.') && prefix.len() > 1)
-        } else {
-            grant == &host_lower
-                || uri
-                    .port_u16()
-                    .is_some_and(|port| grant == &format!("{host_lower}:{port}"))
-        }
-    });
-    if !matched {
-        return Some("the host is outside the fetch grant");
-    }
-    if scheme == "http" {
-        let loopback =
-            host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-        let named_port = uri
-            .port_u16()
-            .is_some_and(|port| grants.config.fetch.contains(&format!("{host_lower}:{port}")));
-        if !loopback || !named_port {
-            return Some("plain http needs a granted loopback port");
-        }
-    } else if scheme != "https" {
-        return Some("only https and granted loopback http are allowed");
-    }
-    None
 }
 
 #[cfg(test)]

@@ -444,6 +444,44 @@ reaches the goal.
 
 Record and replay follow R-RUN-38 and R-CLI-32–34.
 
+**R-RUN-44** Browser effect authority (RFC 0008 §3, D-294). Authority is the intersection of transitive declarations,
+project grants and the displayed browser scope accepted for an immutable run. The accepted scope binds the root,
+revision, Worker, input, lock, fixture bytes, virtual roots and file generation, clock and seed, and effective
+limits. Display the effective routes, roots and limits before accepting the Run or Preview gesture. Effective limits
+can only tighten project and browser ceilings. Preflight the envelope, locked closure and input first. Run and Trace
+then refuse a transitive `send` root with `VL0802` and “This goal can send a request. Choose Preview to see what it
+would send.” Preview and runs without `send` screen every route the intersection can select, including conditional
+calls and dynamic labels, in canonical invocation and route order. The first refusal in that order wins.
+
+Use the pure route floors and request normalizers. Admit public routes permitted by the effect policies and refuse
+private or special-use addresses, blocked names, URL credentials, credential-bound routes and unresolved labels.
+Refuse imported native approvals on admission. An unrelated credential binding outside the effective grant cannot
+block a public route. Recheck requests when preparing them and fail a selected label outside the effective grant with
+`VL0803` before fixture lookup or preview preparation. Browser runtime performs no DNS or egress and has no unattended
+send. Provider authorization only applies to a separate, explicit synthesis build (R-CMP-19).
+
+Fetch resolves supplied offline fixtures by the native verification fixture identity, matching the literal URL
+spelling and preserving query order and repeated pairs. Reject duplicate keys on admission. Admit only screened
+`HttpResponse` fields (status, admitted headers and UTF-8 body), with normal body, header and per-run limits
+(AC-SEC-16) and a 16 MiB aggregate fixture cap. A miss fails at the effect ordinal with `VL0608` and “No offline
+fixture for this request”, without retry or transport.
+
+Virtual files use a distinct project-relative namespace with scoped roots, separate from editor, lock and artifact
+buffers. Apply the native lexical floor and path folding and refuse aliases and case collisions on import.
+`list_files` returns only regular files directly in the requested directory, as paths in byte order. There are no
+links. The merged committed snapshot holds at most 1,000 files and 16 MiB of UTF-8. Reads and listings see the
+accepted committed snapshot. Writes follow R-RUN-33 staging order, metering, same-text deduplication and
+conflicting-text refusal. After a bounded report and merge succeed, publish files and result together in one
+controller transaction only if the Worker, revision, request and file generation still match. Stale or duplicate
+completions cannot publish. Failure, cancellation and Preview discard staged files.
+
+Preview uses the pure request preparer without the native send host. Visit waves in RFC 0007 §8 order and report
+screened requests by encounter index, invocation path and ordinal. Include the first prepared immediate request
+and stop evaluation with `VL0805`. Approved fixture fetches and virtual reads still work. Keep the safe prepared
+prefix through an execution cap and report truncation or an overflow stop explicitly at the shared preview limits
+and message cap. Preview can show staged paths and sizes marked “Would write.” It publishes no files, makes no
+recording and dispatches zero requests (D-269/277/285, Q-48).
+
 ## 5. Failure semantics
 
 | Outcome | Meaning | Codes |
@@ -861,3 +899,4 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-63 | A live transitive send run invokes siblings serially in source order at any job count. After a required check or result budget failure, a prepared immediate request stays unsent with `gate_closed` before consent, charge or DNS. A successful evaluation sorts the staged batch by canonical invocation order and ordinal, takes consent before publication, then dispatches serially after publication and stops at the first failure. A watchdog stop before publication commits rolls back the staged files and the batch remains unsent (R-RUN-42–43). |
 | AC-RUN-64 | The approved send operation, unattended, response, attempt-time and cumulative wait limits are enforced. Unattended immediate attempts are charged before DNS and the unattended batch fits wholly or is refused. Watchdog, cumulative wait and attempt expiry take precedence in that order at a tie. Each ordinal has at most one attempt. Immediate response fixtures reject a nonempty 204 or 304 body and header values containing DEL or any other ASCII control byte except horizontal tab, with `VL0204`. An invalid wire header value remains `VL0608`, and replay rejects an invalid normalized response with `VL0904` (R-RUN-42, R-RUN-38). |
 | AC-RUN-65 | Live run and trace of a transitive send root refuse missing approval, one-run permission, missing or rotated pins, terminal stdin for `--input -`, and an unverifiable store; effective secrets are checked before execution (R-RUN-41, R-CLI-37). |
+| AC-RUN-66 | Browser Run and Preview bind the displayed immutable scope, intersect grants and screen selectable routes in deterministic order, then recheck requests. Native approvals and credential-bound routes inside the effective grant are refused. A mixed project can use public fixtures and preview routes when its credential route is excluded. Transitive send is Preview-only with `VL0802` guidance, and a selection outside the grant fails with `VL0803`. Offline fetch observes native identity, duplicate, miss and response limits. Virtual files enforce scoped paths, byte-ordered listings, committed reads and metered staging. Bounded success publishes result and files once for the matching Worker, revision, request and file generation. Stale, duplicate, failed and cancelled work cannot publish. Preview orders screened requests, stops at the first immediate request, preserves a bounded safe prefix with explicit truncation or overflow, and can show proposed writes. Preview publishes and records nothing, and neither browser path uses runtime DNS or dispatches a request (R-RUN-44). |

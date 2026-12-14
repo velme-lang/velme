@@ -26,9 +26,6 @@ use velme_builtins::limits::MAX_LIST_SIZE;
 use crate::HostFiles;
 use crate::config::EffectConfig;
 
-/// The most bytes an operation path may have (the fixed floor, R-SEC-14).
-pub(crate) const MAX_PATH_BYTES: usize = 1024;
-
 /// Makes temporary names unique within this process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -299,44 +296,14 @@ impl From<std::io::Error> for PublishError {
     }
 }
 
-pub(crate) use velme_runtime_core::files::fold;
+pub(crate) use velme_runtime_core::files::{MAX_PATH_BYTES, fold, protected};
 
-/// Whether a write to `parts` names a protected file: `velme.toml`, `velme.lock`, anything under `.velme/` or a `*.velme`
-/// file, compared under [`fold`] (R-SEC-14, D-200, D-201).
-pub(crate) fn protected(parts: &[impl AsRef<str>]) -> bool {
-    let folded: Vec<String> = parts.iter().map(|p| fold(p.as_ref())).collect();
-    let last = folded.last().map(String::as_str).unwrap_or_default();
-    folded.iter().any(|p| p == ".velme") || last == "velme.toml" || last == "velme.lock" || last.ends_with(".velme")
-}
-
-/// Why the path component `part` is refused on its own, if it is: a character a path can't hold, or a name Windows reads
-/// differently. Applied on every platform, so a path means the same everywhere (D-201).
 fn component_refusal(part: &str) -> Option<Refusal> {
-    if part.contains(['\\', ':', '<', '>', '"', '|', '?', '*']) || crate::config::has_forbidden_chars(part) {
-        return Some(Refusal::Characters);
-    }
-    if part.ends_with(['.', ' ']) || device_name(part) {
-        return Some(Refusal::WindowsName);
-    }
-    None
-}
-
-/// Whether `part` is a Windows device name, with or without an extension: `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`,
-/// `LPT0`–`LPT9` (superscript digits too), `CONIN$` or `CONOUT$`, in any case.
-fn device_name(part: &str) -> bool {
-    let stem = part
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    let numbered = |prefix: &str| {
-        stem.strip_prefix(prefix).is_some_and(|n| {
-            let mut chars = n.chars();
-            matches!((chars.next(), chars.next()), (Some('0'..='9' | '¹' | '²' | '³'), None))
-        })
-    };
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT")
+    use velme_runtime_core::files::PathComponentRefusal;
+    velme_runtime_core::files::component_refusal(part).map(|refusal| match refusal {
+        PathComponentRefusal::Characters => Refusal::Characters,
+        PathComponentRefusal::WindowsName => Refusal::WindowsName,
+    })
 }
 
 /// Whether `part` is a drive prefix such as `C:`, allowed only as the first component of an absolute path.

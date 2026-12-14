@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use velme_diagnostics::Diagnostic;
 use velme_ir::Fingerprint;
 use velme_runtime_core::artifact::{Artifact, Manifest};
-use velme_runtime_core::config::{PROJECT_FILE, ProjectConfig, has_forbidden_chars};
-use velme_runtime_core::files::fold;
+use velme_runtime_core::config::{PROJECT_FILE, ProjectConfig};
+use velme_runtime_core::files::{MAX_PATH_BYTES, component_refusal, fold};
 use velme_runtime_core::input::MAX_INPUT_BYTES;
 use velme_runtime_core::lock::{Lock, MAX_LOCK_BYTES};
 use velme_runtime_core::locked::source_contradictions;
@@ -18,8 +18,7 @@ use velme_syntax::SourceFile;
 
 use crate::HostTag::{self, BrowserResourceLimit, MalformedProtocol};
 
-const MAX_PATH_BYTES: usize = 1024;
-const MAX_PATH_COMPONENTS: usize = 32;
+pub(super) const MAX_PATH_COMPONENTS: usize = 32;
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
 pub(super) const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
@@ -32,7 +31,7 @@ pub(super) const TERMINAL_REPLY_BYTES: usize = 256;
 pub(super) const WORKING_BYTES: usize = MAX_LIVE_BYTES - FIXED_BYTES - TERMINAL_REPLY_BYTES;
 
 // A frame length, operation tag and two correlation IDs, followed by length-prefixed sections.
-const SECTION_BYTES: usize = 4;
+pub(super) const SECTION_BYTES: usize = 4;
 const FRAME_HEADER_BYTES: usize = 4 + 1 + 2 * 8;
 const REQUEST_HEADER_BYTES: usize = FRAME_HEADER_BYTES + 2 * SECTION_BYTES;
 const PROJECT_HEADER_BYTES: usize = 5 * SECTION_BYTES; // Four project buffers and an artifact count.
@@ -107,7 +106,10 @@ impl<'a> Admitted<'a> {
         let mut live = WORKING_BYTES - (MAX_MESSAGE_BYTES - remaining);
         spend(&mut live, held)?;
         spend(&mut live, source_reserve(project.source.len()))?;
-        spend(&mut live, config.len() * 8 + lock.len() * 4)?;
+        spend(
+            &mut live,
+            crate::browser_effects::CONFIG_RESERVE + config.len() * 8 + lock.len() * 4,
+        )?;
         spend(&mut live, project.artifacts.len() * 96)?;
 
         let path = utf8(project.path)?;
@@ -158,9 +160,14 @@ impl<'a> Admitted<'a> {
         {
             diagnostics.extend(velme_synth::domain_passes(program, self.source));
         }
-        if let Err(diagnostic) = config {
-            diagnostics.push(diagnostic);
-        }
+        let effects = match config {
+            Ok(config) if !check => config.map(crate::browser_effects::ProjectEffects::from),
+            Ok(_) => None,
+            Err(diagnostic) => {
+                diagnostics.push(diagnostic);
+                None
+            }
+        };
         if check
             && !diagnostics.iter().any(Diagnostic::is_error)
             && let Some(program) = &program
@@ -177,6 +184,8 @@ impl<'a> Admitted<'a> {
             store: self.store,
             program,
             diagnostics,
+            effects,
+            config_bytes: self.config.map_or(0, str::len),
         }
     }
 }
@@ -188,11 +197,17 @@ pub(super) struct Prepared<'a> {
     pub(super) diagnostics: Vec<Diagnostic>,
     pub(super) store: Store<'a>,
     lock: Option<&'a str>,
+    pub(super) effects: Option<crate::browser_effects::ProjectEffects>,
+    config_bytes: usize,
 }
 
 impl Prepared<'_> {
     pub(super) fn retained_bytes(&self) -> usize {
         source_reserve(self.source.len()) + self.store.initial - self.store.remaining()
+            + self
+                .effects
+                .as_ref()
+                .map_or(0, |_| crate::browser_effects::CONFIG_RESERVE + self.config_bytes * 8)
     }
 
     pub(super) fn lock(&self) -> Result<Result<Option<Lock>, Diagnostic>, HostTag> {
@@ -245,36 +260,13 @@ fn path_caps(path: &[u8]) -> Result<(), HostTag> {
 }
 
 fn path_check(path: &str) -> Result<(), HostTag> {
-    if path.split('/').any(invalid_component) {
+    if path
+        .split('/')
+        .any(|part| part.is_empty() || component_refusal(part).is_some())
+    {
         return Err(MalformedProtocol);
     }
     Ok(())
-}
-
-fn invalid_component(part: &str) -> bool {
-    if part.is_empty()
-        || part.ends_with(['.', ' '])
-        || part.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
-        || has_forbidden_chars(part)
-    {
-        return true;
-    }
-    let stem = part
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || stem
-            .strip_prefix("COM")
-            .or_else(|| stem.strip_prefix("LPT"))
-            .is_some_and(|number| {
-                matches!(
-                    number,
-                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str, HostTag> {
@@ -766,7 +758,7 @@ mod tests {
 
     #[test]
     fn run_releases_the_scheduler_project_copy_before_reporting() {
-        use crate::{HandlePurpose, HandleUpdate, HostBudget, RunOptions, ZeroClock};
+        use crate::{HandlePurpose, HostBudget, Options, Update, ZeroClock};
         use std::sync::Arc;
 
         let source = fs::read(example().join(EXAMPLE)).expect("example source");
@@ -784,10 +776,11 @@ mod tests {
                 bytes: text.as_bytes(),
             }],
         };
-        let (_, HandleUpdate::Replace(loaded)) = crate::load(
+        let (_, Update::Replace(loaded)) = crate::load(
             project,
             "Double",
             HandlePurpose::Run,
+            &crate::Files::default(),
             0,
             request_header_bytes("test-build"),
         )
@@ -798,13 +791,11 @@ mod tests {
             crate::decode_inputs(&loaded.program, loaded.goal, Some(r#"{"x":3.5}"#), &[]).expect("example inputs");
         let copy = loaded.retained_bytes as u64;
         let host = Arc::new(HostBudget::new(copy * 2, 128));
+        let mut options = Options::new(Arc::new(ZeroClock), Arc::new(ZeroClock), Arc::new(ZeroClock));
+        options.keep_events = true;
+        options.host_budget = Some(Arc::clone(&host));
         let run = loaded
-            .schedule(
-                input,
-                &(Arc::new(ZeroClock) as Arc<dyn crate::Clock>),
-                RunOptions { trace: true },
-                &host,
-            )
+            .schedule(input, options, &host)
             .expect("evaluation fits alongside the copy");
         assert!(run.outcome.is_ok(), "{:?}", run.outcome);
         assert!(host.remaining() > copy, "the scheduler's copy remained charged");

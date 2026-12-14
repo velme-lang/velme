@@ -8,6 +8,7 @@ pub mod clock;
 pub mod config;
 pub mod effects;
 pub mod events;
+pub mod fetch;
 pub mod files;
 pub mod input;
 pub mod leaf;

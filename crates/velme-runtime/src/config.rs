@@ -2,6 +2,6 @@
 
 pub use velme_runtime_core::config::{
     ApprovalDocument, BudgetConfig, EffectConfig, FetchAuthBinding, FetchAuthDestinations, FetchAuthPlacement,
-    PROJECT_FILE, ProjectConfig, UserConfig, effect_limit_help, fetch_wait_ceiling, has_forbidden_chars,
-    inside_project, project_relative_grant,
+    PROJECT_FILE, ProjectConfig, UserConfig, effect_limit_help, fetch_wait_ceiling, inside_project,
+    project_relative_grant,
 };
