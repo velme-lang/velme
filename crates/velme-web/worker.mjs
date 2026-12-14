@@ -11,6 +11,7 @@ async function load() {
 }
 
 globalThis.velmeHost = Object.freeze({
+  admit_inspection: discard,
   utc: () => Date.now(),
   monotonic: () => performance.now(),
   entropy() {
@@ -59,7 +60,6 @@ function dispatch(data, ids) {
   if (!data) throw Error(malformed);
   const inspecting = data.op === "inspect";
   if (!inspecting && data.op !== "accept") throw Error(malformed);
-  if (inspecting) discard();
   const payload = inspecting ? "frame" : "ticket";
   if (Object.keys(data).some(key => key !== "op" && key !== payload && !Object.hasOwn(ids, key)) ||
       Object.values(ids).some(value => !Number.isSafeInteger(value) || value < 0)) throw Error(malformed);

@@ -5,9 +5,8 @@ use std::sync::Arc;
 
 use velme_builtins::Value;
 use velme_builtins::execution::{Error, Failure};
-use velme_runtime_core::config::effect_limit_help;
 use velme_runtime_core::files::{
-    ListFailure, MAX_PATH_BYTES, StagedFile, component_refusal, fold, protected, protected_directory,
+    ListFailure, MAX_PATH_BYTES, ReadFailure, StagedFile, component_refusal, fold, protected, protected_directory,
 };
 
 use crate::HostTag::{self, BrowserResourceLimit, MalformedProtocol};
@@ -181,7 +180,7 @@ impl Files {
 
     pub(super) fn read(&self, path: &str, roots: &Roots, limit: u64) -> Result<Value, Failure> {
         if roots.names.contains(path) {
-            return Err(Error::effect_failed("read", path, "it is a virtual directory", None).into());
+            return Err(ReadFailure::GrantRoot.failure(path));
         }
         let Some(text) = self.entries.get(path) else {
             let prefix = format!("{path}/");
@@ -191,12 +190,12 @@ impl Files {
                 .next()
                 .is_some_and(|(file, _)| file.starts_with(&prefix))
             {
-                return Err(Error::effect_failed("read", path, "it is a virtual directory", None).into());
+                return Err(ReadFailure::NotRegular.failure(path));
             }
             return Ok(Value::Nothing);
         };
         if text.len() as u64 > limit {
-            return Err(read_limit("read", path, "its text exceeds `read_max_bytes`"));
+            return Err(ReadFailure::TooLarge(limit).failure(path));
         }
         Ok(Value::Text(Arc::clone(text)))
     }
@@ -250,10 +249,6 @@ impl Files {
         }
         Ok(Value::list(listed))
     }
-}
-
-fn read_limit(action: &str, path: &str, reason: &str) -> Failure {
-    Error::effect_failed(action, path, reason, effect_limit_help("read_max_bytes")).into()
 }
 
 fn folded_path_reserve<'a>(paths: impl Iterator<Item = &'a str>) -> usize {

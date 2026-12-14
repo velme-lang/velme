@@ -2618,15 +2618,23 @@ async fn open<E: WaveExecutor>(
                 for (k, cond) in block.conds.iter().enumerate() {
                     let (holds, total) = velme_check::condition(ir, g, k, &inputs, &values, budget(out.spent));
                     if holds.as_ref().is_err_and(unavailable) {
+                        if let Some(host) = &shared.host_budget {
+                            host.release(run.conds.iter().map(|(text, _)| text.len() as u64).sum());
+                        }
                         out.spent = before_gate;
                         continue 'unit;
                     }
                     out.spent = total;
-                    let text = shared
-                        .source
-                        .get(cond.span.start..cond.span.end)
-                        .unwrap_or_default()
-                        .to_owned();
+                    let text = shared.source.get(cond.span.start..cond.span.end).unwrap_or_default();
+                    // Each invocation retains its own condition text in the trace (D-295).
+                    if shared
+                        .host_budget
+                        .as_ref()
+                        .is_some_and(|host| !host.reserve(text.len() as u64))
+                    {
+                        return None;
+                    }
+                    let text = text.to_owned();
                     match holds {
                         Ok(holds) => {
                             run.conds.push((text, Some(holds)));
@@ -2883,7 +2891,10 @@ mod tests {
 
     #[test]
     fn p6x_gate_f1_unbound_condition_restores_fuel_and_memory() {
-        let (shared, goal) = preflight_fixture();
+        let (mut shared, goal) = preflight_fixture();
+        let host = Arc::new(HostBudget::new(4096, 128));
+        Arc::get_mut(&mut shared).expect("fresh fixture").host_budget = Some(Arc::clone(&host));
+        let available = host.remaining();
         let executor = SerialWaveExecutor;
         let before = Spent { fuel: 7, memory: 23 };
         let inputs = [Value::from(Number::from(1_i64))];
@@ -2919,6 +2930,7 @@ mod tests {
         assert!(opened.gates.is_empty());
         assert!(opened.starts.is_empty());
         assert_eq!(opened.spent, before);
+        assert_eq!(host.remaining(), available, "release the first guard's text");
     }
 
     #[test]

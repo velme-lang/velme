@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
 
 const ASSETS: [&str; 3] = ["velme_web_bg.wasm", "velme_web.js", "worker.mjs"];
+const GALLERY_SOURCE: &str = "double_then_add_one.velme";
 const LABEL: &str = "full-runtime size, info only";
 
 fn hash(path: &Path, bytes: &[u8]) -> String {
@@ -40,7 +41,7 @@ fn manifest(root: &Path, dir: &Path) -> Value {
     let gallery = read(&root.join("tests/browser/gallery.json"));
     assert_eq!(gallery.as_array().expect("gallery").len(), 1);
     let pin = &gallery[0];
-    assert_eq!(pin["source"], "examples/beginner/double_then_add_one.velme");
+    assert_eq!(pin["source"], format!("examples/beginner/{GALLERY_SOURCE}"));
     assert_eq!(pin["lock"], "examples/beginner/velme.lock");
     assert_eq!(pin["goal"], "Main");
     assert_eq!(pin["input"], json!({"x":4}));
@@ -196,6 +197,9 @@ pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path) -> (String,
 
 pub(super) fn check_gallery(stage: &Path, dir: &Path) {
     let pin = &read(&stage.join("manifest.json"))["gallery"][0];
+    let project = tempfile::tempdir_in(dir).expect("locked gallery project");
+    let store = project.path().join(".velme/artifacts");
+    fs::create_dir_all(&store).expect("gallery store");
     for name in ["gallery", "gallery-trace"] {
         let frame = fs::read(dir.join(format!("{name}.frame"))).expect("gallery frame");
         let mut bytes = frame.as_slice();
@@ -211,19 +215,44 @@ pub(super) fn check_gallery(stage: &Path, dir: &Path) {
         };
         let header: Value = serde_json::from_slice(section()).expect("header");
         assert_eq!(header["goal"], pin["goal"]);
+        let source = section();
+        let lock = section();
         let mut files = json!({});
-        for key in ["source", "lock"] {
-            files[pin[key].as_str().expect("path")] = json!(format!("{:x}", Sha256::digest(section())));
-        }
+        files[pin["source"].as_str().expect("source path")] = json!(format!("{:x}", Sha256::digest(source)));
+        files[pin["lock"].as_str().expect("lock path")] = json!(format!("{:x}", Sha256::digest(lock)));
         assert!(section().is_empty());
         assert_eq!(serde_json::from_slice::<Value>(section()).expect("input"), pin["input"]);
+        let mut artifacts = Vec::new();
         for artifact in header["artifacts"].as_array().expect("closure") {
             let hash = artifact.as_str().expect("artifact id").replace(':', "-");
+            assert!(hash.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'), "artifact id");
+            let data = section();
             files[format!("examples/beginner/.velme/artifacts/{hash}.json")] =
-                json!(format!("{:x}", Sha256::digest(section())));
+                json!(format!("{:x}", Sha256::digest(data)));
+            artifacts.push((hash, data));
         }
         assert_eq!(files, pin["sha256"], "gallery closure");
+        if name == "gallery" {
+            fs::write(project.path().join(GALLERY_SOURCE), source).expect("gallery source");
+            fs::write(project.path().join("velme.lock"), lock).expect("gallery lock");
+            for (hash, data) in artifacts {
+                fs::write(store.join(format!("{hash}.json")), data).expect("gallery artifact");
+            }
+        }
     }
+    // RFC 0008 §2: test the pinned closure, including examples beyond the gallery invocation.
+    let root = super::workspace_root().expect("workspace");
+    let cli = super::parity::artifact(
+        super::cargo(&root).args(["build", "--locked", "-p", "velme-cli", "--bin", "velme"]),
+        "velme",
+    );
+    super::parity::run_harness(
+        Command::new(cli["executable"].as_str().expect("velme executable"))
+            .current_dir(project.path())
+            .args(["test", GALLERY_SOURCE, "--locked"]),
+        std::time::Duration::from_secs(180),
+    )
+    .expect("locked gallery example verification");
 }
 
 // A wasm32 memory with a 2048-page maximum and a mutable i32 stack pointer at 2 MiB.
@@ -456,6 +485,51 @@ fn tampered_glue_fails_before_browser_launch() {
         error.to_string().contains("release digest mismatch: velme_web.js"),
         "{error}"
     );
+}
+
+#[test]
+fn p7b_g8_r4_failing_gallery_example_blocks_publication() {
+    let root = super::workspace_root().expect("workspace");
+    let target = tempfile::tempdir().expect("target");
+    let old = target.path().join("browser-release");
+    fs::create_dir(&old).expect("previous release");
+    fs::write(old.join("manifest.json"), b"{}").expect("previous manifest");
+    let before = contents(&old);
+    let fixture = tempfile::tempdir_in(target.path()).expect("gallery fixture");
+    let dir = &fixture.path().join("failing-gallery");
+    super::parity::run_harness(
+        Command::new(super::parity::native_driver(&root))
+            .env("VELME_DOSSIER", fixture.path())
+            .args(["--exact", "browser_adapter::parity::p7b_g8_r4_failing_gallery_fixture"]),
+        std::time::Duration::from_secs(30),
+    )
+    .expect("failing gallery fixture");
+
+    let mut gallery = read(&root.join("tests/browser/gallery.json"));
+    let mut pins = json!({});
+    for name in [GALLERY_SOURCE, "velme.lock"] {
+        pins[format!("examples/beginner/{name}")] = json!(digest(&dir.join(name)));
+    }
+    for entry in fs::read_dir(dir.join(".velme/artifacts")).expect("closure") {
+        let file = entry.expect("artifact");
+        let name = file.file_name().into_string().expect("artifact name");
+        pins[format!("examples/beginner/.velme/artifacts/{name}")] = json!(digest(&file.path()));
+    }
+    assert_eq!(pins.as_object().expect("pins").len(), 5);
+    gallery[0]["sha256"] = pins;
+    let failure = std::panic::catch_unwind(|| {
+        publish(target.path(), |stage| {
+            write(&stage.join("manifest.json"), &json!({"gallery":gallery}));
+            check_gallery(stage, dir);
+        });
+    })
+    .expect_err("example must block release");
+    let message = failure.downcast_ref::<String>().expect("verification failure");
+    assert!(
+        message.contains("locked gallery example verification") && message.contains("VL0502"),
+        "{message}"
+    );
+    assert_eq!(contents(&old), before);
 }
 
 #[test]

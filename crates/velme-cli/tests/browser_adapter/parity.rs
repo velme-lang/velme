@@ -186,6 +186,61 @@ struct Cases {
 }
 
 impl Cases {
+    fn repeated_gate_condition(&mut self) {
+        let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("gate project");
+        let dir = scratch.path();
+        let source = format!(
+            r#"language: velme/0.5
+
+goal Identity(x: Number) -> Number:
+    plan: "Return x."
+
+goal Gated(x: Number) -> Number:
+    call:
+        choose:
+            when x{}> 0:
+                result = Identity(x)
+            otherwise:
+                result = Identity(0)
+
+goal Pass(xs: List<Number>) -> List<Number>:
+    plan: "Return xs."
+
+goal Repeat(xs: List<Number>) -> List<Number>:
+    call:
+        items = for x in xs: Gated(x)
+        result = Pass(items)
+"#,
+            " ".repeat(160 * 1024)
+        );
+        fs::write(dir.join(PURE), &source).expect("source");
+        let program = program(&source);
+        for goal in ["Identity", "Gated", "Pass", "Repeat"] {
+            let mut ir =
+                serde_json::to_value(wired_goal(&program, goal_id(&program, goal)).expect("shell")).expect("IR");
+            if matches!(goal, "Identity" | "Pass") {
+                ir["body"] = input(if goal == "Pass" { "xs" } else { "x" });
+            }
+            install(dir, PURE, &program, &ir.to_string());
+        }
+        let files = Files::new(dir, PURE);
+        let mut case = Case::new(&files, PURE, "Repeat", r#"{"xs":[1,0]}"#);
+        // D-295: the scheduler retains conditions even when no trace is rendered.
+        case.header["trace"] = json!(false);
+        case.header["probe"] = json!({"live":16 * 1024 * 1024, "unchanged":true});
+        assert_eq!(
+            self.add("gate-condition-small", &case, "")["results"][0]["result"],
+            json!([1, 0])
+        );
+        case.input = json!({"xs":vec![1;128]}).to_string();
+        assert!(self.add("gate-condition-repeated", &case, LIMIT).is_null());
+        case.header["probe"]["live"] = json!(32 * 1024 * 1024);
+        assert_eq!(
+            self.add("gate-condition-fitting", &case, "")["results"][0]["result"],
+            json!(vec![1; 128])
+        );
+    }
+
     fn p7b_g8_2_long_identifier_loop(&mut self) {
         let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("scratch project");
         let dir = scratch.path();
@@ -488,6 +543,47 @@ fn p7b_g8_5_fitting_stop() {
 }
 
 #[test]
+fn p7b_g8_r4_failing_gallery_fixture() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("gallery fixture");
+    let dir = std::env::var_os("VELME_DOSSIER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| scratch.path().to_owned())
+        .join("failing-gallery");
+    fs::create_dir(&dir).expect("fresh gallery fixture");
+    let file = "double_then_add_one.velme";
+    let original = repo("examples/beginner");
+    let source = format!("{}\n        - Main(5) == 12\n", read(&original.join(file)));
+    fs::write(dir.join(file), &source).expect("gallery source");
+    let program = program(&source);
+    let pinned = Files::new(&original, file);
+    for (_, bytes) in pinned.artifacts {
+        let artifact: Value = serde_json::from_slice(&bytes).expect("pinned artifact");
+        install(&dir, file, &program, &artifact["ir"].to_string());
+    }
+    let files = Files::new(&dir, file);
+    let mut case = Case::new(&files, file, "Main", r#"{"x":4}"#);
+    case.header.as_object_mut().expect("header").remove("probe");
+    let mut cases = Cases {
+        out: dir,
+        entries: vec![],
+    };
+    for (name, trace) in [("gallery", false), ("gallery-trace", true)] {
+        case.header["trace"] = json!(trace);
+        assert_eq!(cases.add(name, &case, "")["results"][0]["result"], 9);
+    }
+}
+
+#[test]
+fn p7b_g8_r1_repeated_gate_condition() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("scratch dossier");
+    Cases {
+        out: scratch.path().to_owned(),
+        entries: vec![],
+    }
+    .repeated_gate_condition();
+}
+
+#[test]
 fn p7b_g8_2_long_identifier_loop() {
     let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("scratch dossier");
     Cases {
@@ -514,15 +610,27 @@ fn native_dossier() {
         let files = dossier(&dir);
         cases.pure(&dir, &files);
         cases.list_files_reasons();
+        cases.read_reasons();
         cases.effects(&dir, &effects);
         cases.resources(&files, &effects);
         cases.p7b_g8_2_long_identifier_loop();
+        cases.repeated_gate_condition();
     }
     fs::write(
         cases.out.join("cases.json"),
         serde_json::to_vec(&cases.entries).expect("cases"),
     )
     .expect("write dossier");
+}
+
+#[test]
+fn p7b_g8_r3_read_reason_parity() {
+    let out = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("case output");
+    Cases {
+        out: out.path().to_owned(),
+        entries: vec![],
+    }
+    .read_reasons();
 }
 
 #[test]
@@ -536,6 +644,31 @@ fn ac_run_67_p7b_g8_9_list_files_reason_parity() {
 }
 
 impl Cases {
+    fn read_reasons(&mut self) {
+        let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("read project");
+        let dir = scratch.path();
+        let mut files = effect_project_in(dir.to_owned());
+        files.config = Some(b"[effects]\nread = [\"data\"]\n[effects.limits]\nread_max_bytes = 4\n".to_vec());
+        for (name, path, reason) in [
+            ("read-limit", "data/sub/file", "it's bigger than `read_max_bytes` (4 B)"),
+            (
+                "read-directory",
+                "data/sub",
+                "it isn't a regular file (only regular files are read, never a FIFO, device, socket or directory)",
+            ),
+            ("read-root", "data", "it's a directory, not a file"),
+        ] {
+            let input = json!({"path":path}).to_string();
+            let mut case = Case::new(&files, EFFECT_FILE, "Read", &input);
+            case.store.push(("data/sub/file".into(), "12345".into()));
+            let report = self.with_runtime(dir, name, &case, "VL0608");
+            assert_eq!(
+                report["results"][0]["diagnostics"][0]["message"],
+                format!("`Read` couldn't read `{path}`: {reason}.")
+            );
+        }
+    }
+
     fn list_files_reasons(&mut self) {
         let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("list project");
         let dir = scratch.path();

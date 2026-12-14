@@ -3,6 +3,34 @@
 use unicode_normalization::UnicodeNormalization;
 use velme_builtins::execution::{Error, Failure};
 
+/// Host-independent failures while reading text (R-RUN-32, AC-RUN-67).
+pub enum ReadFailure {
+    /// The path names the read grant itself.
+    GrantRoot,
+    /// The entry below the grant is not a regular file.
+    NotRegular,
+    /// The file exceeds the configured read limit.
+    TooLarge(u64),
+}
+
+impl ReadFailure {
+    /// Construct the same VL0608 diagnostic and trace reason on both hosts (AC-RUN-67).
+    pub fn failure(self, path: &str) -> Failure {
+        let failed = |reason: &str, help| Error::effect_failed("read", path, reason, help).into();
+        match self {
+            Self::GrantRoot => failed("it's a directory, not a file", None),
+            Self::NotRegular => failed(
+                "it isn't a regular file (only regular files are read, never a FIFO, device, socket or directory)",
+                None,
+            ),
+            Self::TooLarge(limit) => failed(
+                &format!("it's bigger than `read_max_bytes` ({})", read_size(limit)),
+                crate::config::effect_limit_help("read_max_bytes"),
+            ),
+        }
+    }
+}
+
 /// Host-independent failures while listing a directory (R-RUN-32, AC-RUN-67).
 pub enum ListFailure {
     /// No such directory in the committed snapshot.

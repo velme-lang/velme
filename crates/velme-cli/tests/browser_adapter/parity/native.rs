@@ -29,8 +29,9 @@ pub(super) fn reports(dir: &Path, case: &Case<'_>) -> [String; 2] {
     [Options::default(), Options::default().with_jobs(1)].map(|mut options| {
         let root = tempfile::tempdir_in(dir).expect("native file root");
         for (path, contents) in &case.store {
-            fs::create_dir_all(root.path().join("data")).expect("data directory");
-            fs::write(root.path().join(path), contents).expect("seed native file");
+            let file = root.path().join(path);
+            fs::create_dir_all(file.parent().expect("file parent")).expect("data directory");
+            fs::write(file, contents).expect("seed native file");
         }
         let grants = Grants::new(config.effects.clone(), root.path().to_owned());
         options = options.with_effects(Arc::new(grants), MAX_SEED, case.utc);

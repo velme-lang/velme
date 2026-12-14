@@ -859,12 +859,21 @@ fn language_14_read_text_and_list_files_semantics() {
         "`Load` couldn't read `data/big.txt`: it's bigger than `read_max_bytes` (2 KiB)."
     );
     assert!(diagnostic.help.as_deref().is_some_and(|h| h.contains("read_max_bytes")));
-    assert_eq!(
-        failed(perform(&reader, "read_text", "data/latin1.txt")),
-        Code::EffectFailed
-    );
-    assert_eq!(failed(perform(&reader, "read_text", "data/sub")), Code::EffectFailed);
-    assert_eq!(failed(perform(&reader, "read_text", "data")), Code::EffectFailed);
+    // p7b_g8_r3_read_reason_parity: pin the original native VL0608 text.
+    for (path, reason) in [
+        ("data/latin1.txt", "it isn't UTF-8 text"),
+        (
+            "data/sub",
+            "it isn't a regular file (only regular files are read, never a FIFO, device, socket or directory)",
+        ),
+        ("data", "it's a directory, not a file"),
+    ] {
+        let error = perform(&reader, "read_text", path).expect_err("invalid file");
+        assert_eq!(error.code(), Code::EffectFailed);
+        let diagnostic = error.diagnostic("Load", velme_diagnostics::Span::default());
+        assert_eq!(diagnostic.message, format!("`Load` couldn't read `{path}`: {reason}."));
+        assert!(diagnostic.help.is_none());
+    }
     // Regular files directly in the directory, in byte order, as paths in the grant's form.
     assert_eq!(
         perform(&reader, "list_files", "data/").expect("listed"),
@@ -903,14 +912,24 @@ fn ac_run_31_a_fifo_in_the_grant_is_vl0608_without_blocking() {
         .status()
         .expect("mkfifo runs");
     assert!(made.success());
-    let reader = handler(&dir, "[effects]\nread = [\"data\"]\n");
-    let fifo = perform(&reader, "read_text", "data/pipe").expect_err("not a regular file");
-    assert_eq!(fifo.code(), Code::EffectFailed);
-    assert!(
-        fifo.diagnostic("G", velme_diagnostics::Span::default())
-            .message
-            .contains("isn't a regular file")
+    // The entry check sees the FIFO directly. A followed link reaches the open handle check.
+    std::os::unix::fs::symlink("pipe", dir.join("data/link")).expect("link to pipe");
+    let reader = handler(
+        &dir,
+        "[effects]\nread = [\"data\"]\n[effects.options]\nread_follow_symlinks = true\n",
     );
+    for path in ["data/pipe", "data/link"] {
+        let fifo = perform(&reader, "read_text", path).expect_err("not a regular file");
+        assert_eq!(fifo.code(), Code::EffectFailed);
+        let diagnostic = fifo.diagnostic("G", velme_diagnostics::Span::default());
+        assert_eq!(
+            diagnostic.message,
+            format!(
+                "`G` couldn't read `{path}`: it isn't a regular file (only regular files are read, never a FIFO, device, socket or directory)."
+            )
+        );
+        assert!(diagnostic.help.is_none());
+    }
     assert_eq!(
         perform(&reader, "list_files", "data").expect("listed"),
         texts(&["data/a.txt"])

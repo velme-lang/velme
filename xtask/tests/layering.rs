@@ -219,6 +219,27 @@ fn ac_rel_01_p7b_g8_10_publishable_web() -> anyhow::Result<()> {
 }
 
 #[test]
+fn p7b_g8_r5_split_module_alias() -> anyhow::Result<()> {
+    let dir = membership_workspace()?;
+    let root = dir.path();
+    common::write(
+        root,
+        "crates/velme-web/src/lib.rs",
+        "use velme_check::Membership as Walk; mod child;",
+    )?;
+    common::write(
+        root,
+        "crates/velme-web/src/child.rs",
+        "fn f(m: &super::Walk) {\n    m.inputs(g, &values, b);\n    m.output(g, v, b);\n    super::Walk::output(m, g, v, b);\n}",
+    )?;
+    assert_eq!(
+        layering::check_workspace(root)?,
+        [2, 3, 4].map(|line| format!("crates/velme-web/src/child.rs:{line}: forbidden membership Walk (AC-CMP-09)"))
+    );
+    Ok(())
+}
+
+#[test]
 fn ac_cmp_09_p7b_g8_10_only_core_invokes_membership() -> anyhow::Result<()> {
     let dir = membership_workspace()?;
     for (name, call) in [

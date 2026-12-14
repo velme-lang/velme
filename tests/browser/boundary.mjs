@@ -155,6 +155,15 @@ export async function p7b_g8_1_inspection(utc, seed) {
       await stale(old.ticket, key, { ...ids, [key]: ids[key] + 1 });
     }
     const last = await inspect(snapshot);
+    // AC-CMP-13, p7b_g8_r2_rejected_build_keeps_inspection
+    for (const [key, value] of [["build", "0".repeat(64)], ["protocol", "mismatch"]]) {
+      const frame = replace(snapshot, 0, text => JSON.stringify({ ...JSON.parse(text), [key]: value }));
+      const rejected = await send({ ...ids, op: "inspect", frame, utc, seed });
+      refused(rejected, "malformed_protocol", key);
+      check(rejected.executions === 0, "rejected inspection executed");
+    }
+    refused(await send({ ...ids, op: "inspect", frame: snapshot.subarray(0, -1), utc, seed }),
+      "malformed_protocol", "truncated replacement");
     const result = await accept(last.ticket);
     check(result.executions === 1 && result.report && JSON.stringify(result.changes) === '[["data/new","ok"]]',
       "valid ticket failed");

@@ -83,9 +83,35 @@ struct MembershipCall {
     line: usize,
 }
 
-/// The membership calls in the source `text`, comments aside and spacing and line breaks ignored, on any receiver. A
-/// walk's name isn't unique (`command.output()`, `reader.output(…)`), so it counts in a file that names `Membership` and
-/// only with arguments.
+// A walk takes goal, value and budget, plus the receiver in associated function syntax.
+// Count outer arguments so command.output() and the two-argument WASM reader stay out.
+fn walk_arguments(rest: &str, required: usize) -> bool {
+    let mut depth = 0;
+    let mut count = 0;
+    let mut start = true;
+    for byte in rest.bytes() {
+        match byte {
+            b')' if depth == 0 => break,
+            b',' if depth == 0 => {
+                start = true;
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            _ => {}
+        }
+        if start {
+            count += 1;
+            if count == required {
+                return true;
+            }
+            start = false;
+        }
+    }
+    false
+}
+
+/// Scan any receiver, including a type aliased in another module (AC-CMP-09).
 fn membership_calls(text: &str) -> Vec<MembershipCall> {
     // The code squeezed of whitespace, and the line of each of its bytes.
     let mut code = String::new();
@@ -97,7 +123,6 @@ fn membership_calls(text: &str) -> Vec<MembershipCall> {
             lines.resize(code.len(), n + 1);
         }
     }
-    let names = code.contains("Membership") || code.contains("membership");
     let mut found = Vec::new();
     let mut add = |pattern: &str, kind: CallKind, wanted: &dyn Fn(&str) -> bool| {
         for (at, _) in code.match_indices(pattern) {
@@ -107,12 +132,11 @@ fn membership_calls(text: &str) -> Vec<MembershipCall> {
             }
         }
     };
-    if names {
-        let with_arguments = |rest: &str| !rest.starts_with(')');
-        add(".inputs(", CallKind::Walk, &with_arguments);
-        add(".output(", CallKind::Walk, &with_arguments);
-        add("Membership::inputs(", CallKind::Walk, &with_arguments);
-        add("Membership::output(", CallKind::Walk, &with_arguments);
+    for method in [".inputs(", ".output("] {
+        add(method, CallKind::Walk, &|rest| walk_arguments(rest, 3));
+    }
+    for function in ["::inputs(", "::output("] {
+        add(function, CallKind::Walk, &|rest| walk_arguments(rest, 4));
     }
     add(".member(", CallKind::Member, &|_| true);
     add(".member_within(", CallKind::Member, &|_| true);
