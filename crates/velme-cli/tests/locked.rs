@@ -1211,6 +1211,9 @@ goal Alert(flag: Boolean) -> Boolean:
 }
 
 mod browser_adapter {
+    mod parity;
+    #[path = "../../../../tests/browser/projection.rs"]
+    mod projection;
     mod provider;
 
     use super::*;
@@ -1335,21 +1338,16 @@ mod browser_adapter {
         envelope
     }
 
-    fn without_timings(text: &str) -> String {
-        let timing = ["\"start_us\"", "\"end_us\"", "\"duration_us\""];
-        text.lines()
-            .filter(|line| !timing.iter().any(|key| line.trim_start().starts_with(key)))
-            .map(|line| format!("{line}\n"))
-            .collect()
-    }
-
     const EFFECT_FILE: &str = "browser-effects.velme";
     const FIXTURE_URL: &str = "https://rates.example/?a=1&a=2&b=3";
 
     fn effect_project(test: &str) -> Files {
+        effect_project_in(copy("add", test))
+    }
+
+    fn effect_project_in(dir: PathBuf) -> Files {
         use serde_json::json;
         use velme_test_support::ir_json::input;
-        let dir = copy("add", test);
         let source = r#"language: velme/0.5
 
 goal Fetch(url: Text) -> HttpResponse:
@@ -1449,6 +1447,10 @@ goal SelectFetch(enabled: Boolean, url: Text) -> HttpResponse:
             otherwise:
                 result = Fetch(url)
 
+goal ReadPair(first: Text, second: Text) -> List<Text?>:
+    effects clock, read
+    plan: "Consult the clock, then read both paths in order."
+
 goal Time() -> List<Number>:
     effects clock, random
     plan: "Return the clock and a seed."
@@ -1517,7 +1519,7 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
                 "Read",
                 json!({}),
                 json!([["path", text]]),
-                optional,
+                optional.clone(),
                 effect("read_text", "path"),
             ),
             (
@@ -1601,6 +1603,11 @@ goal ListingSnapshot(path: Text, text: Text) -> List<Text>:
             (
                 "Immediate",
                 json!({"kind":"effect","op":"request","args":[input("label"),literal("POST"),literal("{}"),input("body")]}),
+            ),
+            (
+                "ReadPair",
+                json!({"kind":"let","bind":[["timestamp",{"kind":"effect","op":"now_ms","args":[]}]],
+                    "body":{"kind":"list","of":optional,"items":[effect("read_text","first"),effect("read_text","second")]}}),
             ),
             (
                 "Time",
@@ -2825,8 +2832,8 @@ write_max_files = 2000
         );
         assert_eq!(cli.code, 0, "{}", cli.stderr);
         assert_eq!(
-            without_timings(std::str::from_utf8(&trace_bytes).expect("UTF-8")),
-            without_timings(&cli.stdout)
+            projection::project(std::str::from_utf8(&trace_bytes).expect("UTF-8")),
+            projection::project(&cli.stdout)
         );
 
         // Finding 7: another build of the same package version cannot mutate this adapter's state.

@@ -31,6 +31,12 @@ jobs:
       - uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
         with:
           tool: cargo-deny
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo install wasm-bindgen-cli --version 0.2.114 --locked
+      - run: npm ci
+        working-directory: tests/browser
+      - run: npx --yes playwright@1.64.1 install chromium-headless-shell
+        working-directory: tests/browser
       - run: cargo xtask verify
 
   test:
@@ -46,6 +52,12 @@ jobs:
           fetch-depth: 0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       # --no-fail-fast: a failing test binary doesn't hide the failures in the ones after it.
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo install wasm-bindgen-cli --version 0.2.114 --locked
+      - run: npm ci
+        working-directory: tests/browser
+      - run: npx --yes playwright@1.64.1 install chromium-headless-shell
+        working-directory: tests/browser
       - run: cargo test --workspace --all-targets --locked --no-fail-fast --features velme-cli/test-provider
 
   msrv:

@@ -88,6 +88,8 @@ pub(super) struct Report<'a> {
     envelope: Envelope<BrowserResult<'a>>,
     remaining: usize,
     serializer_scratch: usize,
+    #[cfg(feature = "parity")]
+    report_limit: Option<usize>,
 }
 
 impl<'a> Report<'a> {
@@ -107,6 +109,8 @@ impl<'a> Report<'a> {
             lines: LineIndex::new(source),
             remaining,
             serializer_scratch: 0,
+            #[cfg(feature = "parity")]
+            report_limit: None,
             envelope: Envelope {
                 format: JSON_FORMAT,
                 status: "ok",
@@ -292,9 +296,21 @@ impl<'a> Report<'a> {
         Ok(())
     }
 
+    #[cfg(feature = "parity")]
+    pub(super) fn tighten(&mut self, probe: &crate::parity::Probe) {
+        self.report_limit = probe.report;
+        if let Some(result) = self.envelope.results.last_mut()
+            && let Some(limit) = probe.trace
+        {
+            result.trace = result.trace.take().map(|trace| trace.with_value_limit(limit));
+        }
+    }
+
     pub(super) fn finish(mut self) -> Result<Outcome, HostTag> {
         spend(&mut self.remaining, self.serializer_scratch)?;
         let message_limit = MAX_MESSAGE_BYTES - REPORT_HEADER_BYTES;
+        #[cfg(feature = "parity")]
+        let message_limit = message_limit.min(self.report_limit.unwrap_or(message_limit));
         let byte_limit = message_limit.min(self.remaining);
         self.encode(byte_limit)
             .map(|json| Outcome::Report(json.into_bytes()))

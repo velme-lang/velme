@@ -2,7 +2,7 @@
 //! itself, having no dependency on this crate) and the release-mode targets that start the `velme` binary (D-130).
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The provider settings never let into a run, so it goes as it does with no key, no provider and no live tests
@@ -39,18 +39,44 @@ fn scrub_secrets(command: &mut Command) {
     }
 }
 
+fn playwright_cache(home: Option<&Path>) -> Option<PathBuf> {
+    let cache = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .or_else(|| home.map(Path::to_owned))
+                .map(|profile| profile.join("AppData/Local"))
+        })?
+    } else if cfg!(target_os = "macos") {
+        home?.join("Library/Caches")
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.map(|home| home.join(".cache")))?
+    };
+    Some(cache.join("ms-playwright"))
+}
+
 /// Removes provider settings and Velme secrets from `command`'s environment, and points the user-level config
 /// (`$XDG_CONFIG_HOME`, `%APPDATA%`, and `HOME` for the platform equivalent) at `home`, an empty directory, so a run never
 /// reads the developer's own settings (AC-QA-02). The toolchain keeps the homes it had.
 pub fn scrub_provider_env(command: &mut Command, home: &Path) {
     scrub_secrets(command);
-    let old_home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let old_home = std::env::var_os("HOME").map(PathBuf::from);
     for (var, dir) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
         if std::env::var_os(var).is_none()
             && let Some(old) = &old_home
         {
             command.env(var, old.join(dir));
         }
+    }
+    // Playwright resolves its installed browser relative to the home it sees at launch.
+    const BROWSERS: &str = "PLAYWRIGHT_BROWSERS_PATH";
+    if std::env::var_os(BROWSERS).is_none()
+        && !command.get_envs().any(|(key, _)| key == BROWSERS)
+        && let Some(cache) = playwright_cache(old_home.as_deref())
+    {
+        command.env(BROWSERS, cache);
     }
     command
         .env("HOME", home)
@@ -69,6 +95,61 @@ pub fn scrub_provider_env(command: &mut Command, home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verify_fresh_home_keeps_playwright_browser_cache() -> std::io::Result<()> {
+        const KEY: &str = "PLAYWRIGHT_BROWSERS_PATH";
+        const CHILD: &str = "VELME_TEST_PLAYWRIGHT_CACHE";
+        let old = Path::new("original");
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").map_or("tests", |(_, module)| module);
+            for value in [None, Some("0")] {
+                let mut child = test_command(std::env::current_exe()?);
+                child
+                    .args([
+                        "--exact",
+                        &format!("{module}::verify_fresh_home_keeps_playwright_browser_cache"),
+                    ])
+                    .env(CHILD, "1")
+                    .env("HOME", old)
+                    .env("LOCALAPPDATA", "local")
+                    .env_remove("XDG_CACHE_HOME")
+                    .env_remove(KEY);
+                if let Some(value) = value {
+                    child.env(KEY, value);
+                }
+                let output = child.output()?;
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+            }
+            return Ok(());
+        }
+
+        let mut command = test_command("unused");
+        scrub_provider_env(&mut command, Path::new("empty"));
+        let assigned = command.get_envs().find(|(key, _)| *key == KEY);
+        if std::env::var_os(KEY).is_some() {
+            assert!(assigned.is_none(), "inherit the explicit browser path");
+        } else {
+            let cache = if cfg!(windows) {
+                Path::new("local").to_owned()
+            } else if cfg!(target_os = "macos") {
+                old.join("Library/Caches")
+            } else {
+                old.join(".cache")
+            };
+            let expected = cache.join("ms-playwright");
+            assert_eq!(assigned.and_then(|(_, v)| v).map(Path::new), Some(expected.as_path()));
+        }
+        command.env(KEY, "custom");
+        scrub_provider_env(&mut command, Path::new("another"));
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == KEY && value == Some(OsStr::new("custom")))
+        );
+        Ok(())
+    }
 
     #[test]
     fn p6s_gate_c3_test_commands_scrub_velme_secrets() -> std::io::Result<()> {

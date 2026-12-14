@@ -4,11 +4,17 @@
 
 mod admission;
 mod browser_effects;
+#[cfg(feature = "parity")]
+mod parity;
 mod preview;
 mod project;
 pub mod provider_exchange;
 mod reports;
 mod virtual_files;
+#[cfg(any(target_arch = "wasm32", feature = "parity"))]
+mod worker;
+#[cfg(feature = "parity")]
+pub use worker::execute_frame;
 
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -224,6 +230,8 @@ impl HostTag {
 
 /// A single Worker's revision and active locked root.
 pub struct Adapter {
+    #[cfg(feature = "parity")]
+    probe: parity::Probe,
     clock: Arc<dyn Clock>,
     build_id: Box<str>,
     revision: Option<u64>,
@@ -267,9 +275,18 @@ struct Loaded {
 }
 
 impl Adapter {
+    fn injected_timeout(&self) -> bool {
+        #[cfg(feature = "parity")]
+        return self.probe.timeout;
+        #[cfg(not(feature = "parity"))]
+        false
+    }
+
     /// Starts an empty adapter for an exact runtime build and the host's monotonic watchdog clock.
     pub fn new(clock: Arc<dyn Clock>, build_id: impl Into<Box<str>>) -> Self {
         Self {
+            #[cfg(feature = "parity")]
+            probe: parity::Probe::default(),
             clock,
             build_id: build_id.into(),
             revision: None,
@@ -691,7 +708,10 @@ impl Loaded {
             report.failed(goal, &[diagnostic])?;
             return report.finish();
         }
-        let host = Arc::new(HostBudget::new(working as u64, 128));
+        let frames = 128;
+        #[cfg(feature = "parity")]
+        let (working, frames) = adapter.probe.tighten(working, frames);
+        let host = Arc::new(HostBudget::new(working as u64, frames));
         let browser = BrowserEffects::new(
             Arc::new(project),
             Arc::clone(&adapter.files),
@@ -735,15 +755,15 @@ impl Loaded {
                 goal,
                 requests,
                 &host,
-                || self.schedule(inputs, options, &host),
+                || self.schedule(inputs, options, &host, adapter),
             )?;
             return Ok((outcome, None));
         }
-        let mut run = self.schedule(inputs, options, &host)?;
+        let mut run = self.schedule(inputs, options, &host, adapter)?;
         if host.exhausted() {
             return Err(HostTag::BrowserResourceLimit);
         }
-        if !run.reproducible() {
+        if !run.reproducible() && !adapter.injected_timeout() {
             return Err(HostTag::WatchdogStop);
         }
         let mut remaining = host.remaining() as usize;
@@ -786,11 +806,21 @@ impl Loaded {
             None
         };
         let mut report = reports::Report::new(&self.file, &self.source, &self.diagnostics, remaining)?;
+        #[cfg(feature = "parity")]
+        adapter.probe.before_report(&mut run);
         report.run(goal, &run, flags.trace)?;
+        #[cfg(feature = "parity")]
+        report.tighten(&adapter.probe);
         Ok((report.finish()?, files))
     }
 
-    fn schedule(&self, inputs: Vec<Value>, options: Options, host: &Arc<HostBudget>) -> Result<GoalRun, HostTag> {
+    fn schedule(
+        &self,
+        inputs: Vec<Value>,
+        options: Options,
+        host: &Arc<HostBudget>,
+        _adapter: &Adapter,
+    ) -> Result<GoalRun, HostTag> {
         // A browser run must never enter a dispatch-capable or recording scheduler.
         if options.live_send.is_some() || options.record_events {
             return Err(HostTag::EffectsUnavailable);
@@ -800,8 +830,12 @@ impl Loaded {
         if !host.reserve(scheduler_copy) {
             return Err(HostTag::BrowserResourceLimit);
         }
+        #[cfg(not(feature = "parity"))]
+        let executor = Arc::new(SerialWaveExecutor);
+        #[cfg(feature = "parity")]
+        let (executor, options) = _adapter.probe.schedule(options);
         let run = sched::run_goal(
-            &Arc::new(SerialWaveExecutor),
+            &executor,
             &self.program,
             self.goal,
             &self.source,
@@ -810,6 +844,8 @@ impl Loaded {
             options,
         );
         host.release(scheduler_copy);
+        #[cfg(feature = "parity")]
+        executor.check_admission()?;
         if run.send_execution.is_some() {
             return Err(HostTag::EffectsUnavailable);
         }

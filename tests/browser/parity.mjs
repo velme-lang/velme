@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { chromium } from "playwright-core";
+
+const [dir, native] = process.argv.slice(2);
+const started = performance.now();
+function expire(label, ms) {
+  return setTimeout(() => {
+    console.error(label + " deadline exceeded");
+    process.exit(1);
+  }, ms);
+}
+const watchdog = expire("parity", 180_000);
+const fixture = spawnSync(native, ["--exact", "browser_adapter::parity::native_dossier"], {
+  env: { ...process.env, VELME_DOSSIER: dir },
+  encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL",
+});
+assert.equal(fixture.status, 0, fixture.error?.message || fixture.stdout + fixture.stderr);
+assert.match(fixture.stdout, /1 passed/);
+const cases = JSON.parse(await readFile(join(dir, "cases.json"), "utf8"));
+assert.ok(cases.length && new Set(cases.map(c => c.name)).size === cases.length);
+const browser = await chromium.launch({ headless: true });
+try {
+  console.log("Chromium " + browser.version());
+  assert.equal(browser.version(), "156.0.8078.4");
+  const page = await browser.newPage();
+  const files = new Set(["velme_web.js", "velme_web_bg.wasm", ...cases.map(c => c.name + ".frame")]);
+  await page.route("**/*", async route => {
+    const url = new URL(route.request().url());
+    const file = url.pathname.slice(1);
+    if (url.origin !== "http://localhost") return route.abort();
+    const headers = {
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Cross-Origin-Embedder-Policy": "require-corp",
+    };
+    if (!file) return route.fulfill({ headers, contentType: "text/html", body: "<!doctype html>" });
+    if (file === "worker.mjs" || file === "controller.mjs") {
+      return route.fulfill({ headers, contentType: "text/javascript", body: await readFile(new URL(file, import.meta.url)) });
+    }
+    if (!files.has(file)) return route.abort();
+    return route.fulfill({ path: join(dir, file) });
+  });
+  await page.goto("http://localhost/");
+  const gallery = cases.find(c => c.name === "gallery");
+  assert.ok(gallery);
+  let published;
+  for (const c of [...cases, { ...gallery, cancel: true }]) {
+    const { name, utc, seed, timeout, cancel } = c;
+    const timer = expire(cancel ? "watchdog" : name, cancel ? 8_000 : 30_000);
+    try {
+      const result = await page.evaluate(async input => {
+        const controller = await import("./controller.mjs");
+        return input.cancel ? controller.watchdog(input) : controller.run(input);
+      }, { name, utc, seed, timeout, cancel, expected: cancel ? gallery.native : undefined,
+        changes: name === "read-back" ? published : undefined });
+      assert.ok(result.report.length);
+      assert.deepEqual(result.changes, c.changes);
+      if (name === "snapshot") published = result.changes;
+      if (cancel) assert.equal(result.report, gallery.native);
+      else await writeFile(join(dir, name + ".actual"), result.report, { flag: "wx" });
+    } catch (error) {
+      throw Error(name + ": " + error);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+} finally {
+  await browser.close();
+}
+clearTimeout(watchdog);
+const elapsed = performance.now() - started;
+assert.ok(elapsed < 180_000);
+console.log("Parity process " + (elapsed / 1000).toFixed(2) + " s");
