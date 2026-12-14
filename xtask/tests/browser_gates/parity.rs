@@ -217,6 +217,7 @@ pub(super) fn check(root: &Path, release: bool) {
     let dir = scratch.path();
     if release {
         super::release::publish(&root.join("target"), |stage| run(root, dir, Some(stage)));
+        super::release::p7b_g8_3_production_worker(root);
     } else {
         run(root, dir, None);
     }
@@ -224,7 +225,10 @@ pub(super) fn check(root: &Path, release: bool) {
 
 fn run(root: &Path, dir: &Path, stage: Option<&Path>) {
     let native = build(root, dir, stage.is_some());
-    fs::copy(root.join("tests/browser/worker.mjs"), dir.join("worker.mjs")).expect("Worker entry");
+    if stage.is_none() {
+        super::release::copy_worker(root, dir);
+        fs::copy(root.join("tests/browser/worker.mjs"), dir.join("parity-worker.mjs")).expect("parity driver");
+    }
     let id = super::release::digest(&dir.join("velme_web_bg.wasm"));
     let mut node = Command::new("node");
     node.env("VELME_BROWSER_RELEASE", &id)

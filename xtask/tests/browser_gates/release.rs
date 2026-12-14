@@ -24,16 +24,7 @@ fn write(path: &Path, value: &Value) {
 }
 
 fn compiler_revision(root: &Path) -> String {
-    let top = Command::new("git")
-        .current_dir(root)
-        .args(["rev-parse", "--show-toplevel"])
-        .output();
-    if let Ok(out) = top
-        && out.status.success()
-        && let Ok(path) = String::from_utf8(out.stdout)
-        && let Ok(top) = Path::new(path.trim_end()).canonicalize()
-        && root.canonicalize().is_ok_and(|workspace| workspace == top)
-    {
+    if root.join(".git").exists() {
         let revision = output(Command::new("git").current_dir(root).args(["log", "-1", "--format=%H"]));
         assert!(!revision.trim().is_empty());
         return revision.trim().to_owned();
@@ -78,7 +69,22 @@ pub(super) fn publish(target: &Path, gate: impl FnOnce(&Path)) {
     fs::rename(stage, published).expect("publish verified release");
 }
 
+pub(super) fn p7b_g8_3_production_worker(root: &Path) {
+    let release = root.join("target/browser-release");
+    let manifest = read(&release.join("manifest.json"));
+    let production = digest(&root.join("crates/velme-web/worker.mjs"));
+    assert_eq!(manifest["sha256"]["worker.mjs"], production);
+    assert_eq!(digest(&release.join("worker.mjs")), production);
+    assert!(!release.join("parity-worker.mjs").exists());
+    assert_ne!(production, digest(&root.join("tests/browser/worker.mjs")));
+}
+
+pub(super) fn copy_worker(root: &Path, dir: &Path) {
+    fs::copy(root.join("crates/velme-web/worker.mjs"), dir.join("worker.mjs")).expect("production Worker entry");
+}
+
 pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path, id: &str) {
+    copy_worker(root, dir);
     let value = manifest(root, dir);
     assert_eq!(value["release_id"], id);
     for name in ASSETS {

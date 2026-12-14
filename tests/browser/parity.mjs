@@ -54,8 +54,11 @@ try {
       const contentType = file.endsWith(".wasm") ? "application/wasm" : "text/javascript";
       return route.fulfill({ headers, contentType, body: assets.get(file) });
     }
-    if (file === "controller.mjs") {
+    if (file === "controller.mjs" || file === "boundary.mjs") {
       return route.fulfill({ headers, contentType: "text/javascript", body: await readFile(new URL(file, import.meta.url)) });
+    }
+    if (!stage && file === "parity-worker.mjs") {
+      return route.fulfill({ headers, contentType: "text/javascript", path: join(dir, file) });
     }
     if (!files.has(file)) return route.abort();
     if (file === "worker.mjs") return route.fulfill({ headers, contentType: "text/javascript", path: join(dir, file) });
@@ -64,6 +67,14 @@ try {
   await page.goto("http://localhost/");
   const gallery = cases.find(c => c.name === "gallery");
   assert.ok(gallery);
+  await page.evaluate(async ({ release, utc, seed }) => {
+    const checks = await import("./boundary.mjs");
+    if (release) await checks.p7b_g8_3_release_controls();
+    else {
+      await checks.p7b_g8_1_inspection(utc, seed);
+      await checks.p7b_g8_4_publication(utc, seed);
+    }
+  }, { release: Boolean(stage), utc: gallery.utc, seed: gallery.seed });
   if (stage) {
     // Finding 1: the default runtime must reject the dossier-only live probe.
     const frame = await readFile(join(dir, "gallery.frame"));
@@ -77,17 +88,17 @@ try {
     await assert.rejects(page.evaluate(async input => {
       const controller = await import("./controller.mjs");
       return controller.run(input);
-    }, { name: "probe", utc: gallery.utc, seed: gallery.seed }), /malformed_protocol/);
+    }, { name: "probe", release: true }), /malformed_protocol/);
   }
   let published;
-  for (const c of [...cases, { ...gallery, cancel: true }]) {
+  for (const c of stage ? cases : [...cases, { ...gallery, cancel: true }]) {
     const { name, utc, seed, timeout, cancel } = c;
     const timer = expire(cancel ? "watchdog" : name, cancel ? 8_000 : 30_000);
     try {
       const result = await page.evaluate(async input => {
         const controller = await import("./controller.mjs");
         return input.cancel ? controller.watchdog(input) : controller.run(input);
-      }, { name, utc, seed, timeout, cancel, expected: cancel ? gallery.native : undefined,
+      }, { name, utc, seed, timeout, cancel, release: Boolean(stage), expected: cancel ? gallery.native : undefined,
         changes: name === "read-back" ? published : undefined });
       assert.ok(result.report.length);
       assert.deepEqual(result.changes, c.changes);
