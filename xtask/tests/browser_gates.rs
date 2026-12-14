@@ -148,6 +148,33 @@ fn ac_cmp_12_portable_graph() {
                 production.lines().any(|line| line.starts_with(&format!("{name} "))),
                 "{name} was not resolved"
             );
+            if *name == "velme-web" {
+                // Seam 2: the ordinary build must exclude the harness even if defaults change.
+                let defaults = output(cargo(&root).args([
+                    "tree",
+                    "--locked",
+                    "-p",
+                    name,
+                    "--target",
+                    target,
+                    "-e",
+                    "normal,build",
+                    "--depth",
+                    "0",
+                    "--prefix",
+                    "none",
+                    "--format",
+                    "{p}|{f}",
+                ]));
+                assert!(defaults.starts_with("velme-web "), "missing default web root");
+                for line in [defaults.as_str(), production.lines().next().expect("web root")] {
+                    let (_, features) = line.trim().split_once('|').expect("resolved web features");
+                    assert!(
+                        !features.split(',').any(|f| f == "parity"),
+                        "test probes leaked into {target}: {line}"
+                    );
+                }
+            }
             let violations = resolved_violations(&production);
             assert!(violations.is_empty(), "{target} production graph: {violations:?}");
 
@@ -264,4 +291,14 @@ fn ac_cmp_13_locked_adapter_reports() {
         result.contains("test result: ok.") && !result.contains("ok. 0 passed;"),
         "{result}"
     );
+}
+
+#[path = "browser_gates/parity.rs"]
+mod parity;
+#[path = "../../tests/browser/projection.rs"]
+mod projection;
+
+#[test]
+fn ac_run_67_browser_native_parity() {
+    parity::check(&workspace_root().expect("workspace"));
 }

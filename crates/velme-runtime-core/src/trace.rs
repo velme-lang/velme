@@ -146,12 +146,19 @@ impl Serialize for DisplayValue<'_> {
 /// value budget are left out and `"truncated": true` stands in their place (R-RUN-20).
 #[derive(Debug, Clone, Copy)]
 pub struct Trace<'a> {
+    value_bytes: u64,
     run: &'a GoalRun,
     file: &'a str,
     fields: DisplayFields<'a>,
 }
 
 impl<'a> Trace<'a> {
+    /// Tighten the rendered value budget without changing the run (R-RUN-20).
+    pub fn with_value_limit(mut self, bytes: u64) -> Self {
+        self.value_bytes = self.value_bytes.min(bytes);
+        self
+    }
+
     /// Use the run's credential snapshot when rendering this trace (R-CLI-17).
     pub fn redacting(mut self, credentials: Option<&'a dyn Redaction>) -> Self {
         self.fields = DisplayFields(credentials);
@@ -207,6 +214,7 @@ impl GoalRun {
     /// This run's trace, for `file` (project-relative).
     pub fn trace<'a>(&'a self, file: &'a str) -> Trace<'a> {
         Trace {
+            value_bytes: MAX_TRACE_VALUE_BYTES,
             run: self,
             file,
             fields: DisplayFields::default(),
@@ -242,7 +250,7 @@ impl Serialize for Trace<'_> {
         if let Some(now) = self.fields.number(self.run.now_ms) {
             map.serialize_entry("now_ms", &now)?;
         }
-        let budget = ValueBudget::with_fields(MAX_TRACE_VALUE_BYTES, self.fields);
+        let budget = ValueBudget::with_fields(self.value_bytes, self.fields);
         map.serialize_entry("goal", &GoalEvent(self.run, &budget))?;
         map.end()
     }

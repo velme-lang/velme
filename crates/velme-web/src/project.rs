@@ -799,7 +799,12 @@ mod tests {
         options.keep_events = true;
         options.host_budget = Some(Arc::clone(&host));
         let run = loaded
-            .schedule(input, options, &host)
+            .schedule(
+                input,
+                options,
+                &host,
+                &crate::Adapter::new(Arc::new(ZeroClock), "test-build"),
+            )
             .expect("evaluation fits alongside the copy");
         assert!(run.outcome.is_ok(), "{:?}", run.outcome);
         assert!(host.remaining() > copy, "the scheduler's copy remained charged");

@@ -45,8 +45,9 @@ libc.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 insta.workspace = true
+tempfile.workspace = true
 velme-test-support.workspace = true
-velme-web = { path = "../velme-web", default-features = false }
+velme-web = { path = "../velme-web", default-features = false, features = ["parity"] }
 
 [[bench]]
 name = "run"

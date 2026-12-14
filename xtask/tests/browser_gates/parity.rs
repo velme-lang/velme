@@ -1,0 +1,285 @@
+//! RFC 0008 §5. Only the build runs outside the bounded parity process.
+#![allow(clippy::expect_used, clippy::indexing_slicing)]
+
+use super::{BROWSER, TEST_PROVIDER, cargo, output, projection::project};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
+use std::time::{Duration, Instant};
+
+fn artifact(command: &mut Command, name: &str) -> Value {
+    output(command.arg("--message-format=json"))
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == name)
+        .expect("built artifact")
+}
+
+fn build(root: &Path, dir: &Path) -> PathBuf {
+    let wasm = artifact(cargo(root).args([
+        "build", "--locked", "--release", "--target", BROWSER, "-p", "velme-web", "--features", "parity",
+        "--config", r#"target.wasm32-unknown-unknown.rustflags=["-C","link-arg=-zstack-size=2097152","-C","link-arg=--max-memory=134217728"]"#,
+    ]), "velme_web");
+    let binary = wasm["filenames"]
+        .as_array()
+        .expect("outputs")
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|name| name.ends_with(".wasm"))
+        .expect("Worker WASM");
+    let local = root
+        .join("target/browser-tools/bin")
+        .join(format!("wasm-bindgen{}", std::env::consts::EXE_SUFFIX));
+    let tool = if local.is_file() {
+        local
+    } else {
+        PathBuf::from("wasm-bindgen")
+    };
+    assert_eq!(
+        output(Command::new(&tool).arg("--version")).trim(),
+        "wasm-bindgen 0.2.114"
+    );
+    output(
+        Command::new(tool)
+            .args(["--target", "web", "--out-dir"])
+            .arg(dir)
+            .arg(binary),
+    );
+
+    let native = artifact(
+        cargo(root).args([
+            "test",
+            "--locked",
+            "--no-run",
+            "-p",
+            "velme-cli",
+            "--features",
+            TEST_PROVIDER,
+            "--test",
+            "locked",
+        ]),
+        "locked",
+    );
+    PathBuf::from(native["executable"].as_str().expect("native test executable"))
+}
+
+fn gallery(name: &str, bytes: &str) {
+    if matches!(name, "gallery" | "gallery-trace") {
+        let value: Value = serde_json::from_str(bytes).expect("gallery JSON");
+        let result = &value["results"][0];
+        assert_eq!(result["goal"], "Main");
+        assert_eq!(result["result"], 9);
+        let calls = &result["calls"];
+        assert_eq!(calls.as_array().expect("calls").len(), 2);
+        for (i, (goal, input)) in [("Double", 4), ("AddOne", 8)].into_iter().enumerate() {
+            assert_eq!(calls[i]["goal"], goal);
+            if name == "gallery-trace" {
+                let call = &result["trace"]["goal"]["calls"][i];
+                assert_eq!(call["goal"], goal);
+                assert_eq!(call["args"][0]["value"], input);
+            }
+        }
+    }
+}
+
+fn compare(dir: &Path) {
+    let cases: Vec<Value> =
+        serde_json::from_slice(&fs::read(dir.join("cases.json")).expect("native cases")).expect("dossier");
+    let mut actual = BTreeMap::new();
+    for case in &cases {
+        let name = case["name"].as_str().expect("case name");
+        let raw = fs::read_to_string(dir.join(format!("{name}.actual"))).expect("Worker response");
+        let native = case["native"].as_str().expect("native report");
+        gallery(name, &raw);
+        gallery(name, native);
+        // The injected clocks are identical. Compare even the raw timing fields
+        // and cap keys for the same schedule, before projecting across schedules.
+        assert_eq!(raw, native, "{name}");
+        if name == "timeout" {
+            let projected = project(&raw);
+            assert!(projected.contains("\"VL0603\""));
+            assert_eq!(projected, project(native));
+        }
+        let cli = case["cli"].as_array().expect("CLI reports");
+        if matches!(
+            name,
+            "gallery"
+                | "gallery-trace"
+                | "loop"
+                | "fail"
+                | "fail-reverse"
+                | "decimal"
+                | "membership"
+                | "membership-invalid"
+                | "replay"
+        ) {
+            assert_eq!(cli.len(), 2, "{name}: production jobs and --jobs 1");
+        }
+        for text in cli {
+            let bytes = text.as_str().expect("CLI output");
+            gallery(name, bytes);
+            if name == "gallery" {
+                assert_eq!(bytes, raw);
+            } else {
+                assert_eq!(project(bytes), project(&raw), "{name}");
+            }
+        }
+        assert!(actual.insert(name, raw).is_none());
+    }
+    for name in [
+        "gallery",
+        "gallery-trace",
+        "loop",
+        "decimal",
+        "eve",
+        "midnight",
+        "hit",
+        "miss",
+        "timeout",
+        "seed",
+        "wide",
+        "rollback",
+        "preview",
+        "replay",
+        "base",
+        "tiny-live",
+        "tiny-decode",
+        "tiny-merge",
+    ] {
+        assert!(actual.contains_key(name), "missing case {name}");
+    }
+    // Findings 1, 2, 5–9: keep each regression in the browser run.
+    let required = [
+        "snapshot",
+        "read-back",
+        "fixture-headers",
+        "membership",
+        "membership-cap",
+        "membership-at",
+        "membership-invalid",
+        "ordered-effects",
+        "depth-127",
+        "depth-128",
+        "depth-129",
+        "reverse-import",
+    ];
+    let missing = required
+        .into_iter()
+        .filter(|name| !actual.contains_key(name))
+        .collect::<Vec<_>>();
+    assert!(missing.is_empty(), "missing regressions {missing:?}");
+    let size = actual["base"].len();
+    for (prefix, limits) in [
+        ("merge", &[0, 1, 2][..]),
+        ("files", &[998, 999, 1000]),
+        ("stack", &[0, 1, 2, 3]),
+        ("trace", &[0, 3, 4, 5]),
+        ("retained", &[0, 1, 2, 3]),
+        ("decode", &[127, 128, 129]),
+        ("report", &[0, size - 1, size, size + 1]),
+    ] {
+        for limit in limits {
+            let name = format!("{prefix}-{limit}");
+            assert!(actual.contains_key(name.as_str()), "missing case {name}");
+        }
+    }
+    let cap = |name: &str| {
+        let value: Value = serde_json::from_str(&actual[name]).expect("stopped trace");
+        value["results"][0]["trace"]["stopped_by"].clone()
+    };
+    assert_ne!(cap("cap"), cap("cap-reverse"));
+    for name in ["cap", "fail"] {
+        assert_eq!(
+            project(&actual[name]),
+            project(&actual[format!("{name}-reverse").as_str()])
+        );
+    }
+}
+
+pub(super) fn check(root: &Path) {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("browser scratch");
+    let dir = scratch.path();
+    let native = build(root, dir);
+    run_harness(
+        Command::new("node")
+            .current_dir(root)
+            .arg("tests/browser/parity.mjs")
+            .arg(dir)
+            .arg(native),
+        Duration::from_secs(180),
+    )
+    .expect("Node browser harness");
+    compare(dir);
+}
+
+fn run_harness(cmd: &mut Command, limit: Duration) -> std::io::Result<()> {
+    // A pipe can fill while the parent polls the deadline. Keep only the tail in the failure.
+    let mut stderr = tempfile::tempfile()?;
+    cmd.stderr(stderr.try_clone()?);
+    let error = match run_bounded(cmd, limit) {
+        Ok(status) if status.success() => return Ok(()),
+        Ok(status) => std::io::Error::other(format!("parity process: {status}")),
+        Err(error) => error,
+    };
+    let offset = stderr.metadata()?.len().saturating_sub(8192);
+    stderr.seek(SeekFrom::Start(offset))?;
+    let mut tail = Vec::new();
+    stderr.take(8192).read_to_end(&mut tail)?;
+    Err(std::io::Error::new(
+        error.kind(),
+        format!("{error}\n{}", String::from_utf8_lossy(&tail)),
+    ))
+}
+
+#[test]
+fn failed_parity_process_reports_stderr_tail() {
+    let error = run_harness(
+        Command::new("node").args([
+            "-e",
+            "console.error('prefix' + 'x'.repeat(100000) + 'browser missing'); process.exitCode = 1",
+        ]),
+        Duration::from_secs(5),
+    )
+    .expect_err("nonzero exit");
+    let message = error.to_string();
+    assert!(message.contains("parity process") && message.contains("browser missing"));
+    assert!(!message.contains("prefix"));
+}
+
+fn run_bounded(cmd: &mut Command, limit: Duration) -> std::io::Result<ExitStatus> {
+    let start = Instant::now();
+    let mut child = cmd.spawn()?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if start.elapsed() < limit => {
+                std::thread::sleep(Duration::from_millis(20).min(limit.saturating_sub(start.elapsed())));
+            }
+            result => {
+                let killed = child.kill();
+                child.wait()?;
+                result?;
+                killed?;
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "parity runner deadline",
+                ));
+            }
+        }
+    }
+}
+
+// Finding 4: a paused runner cannot service its own JavaScript timer.
+#[test]
+fn parent_deadline_reaps_unresponsive_runner() {
+    let start = Instant::now();
+    let result = run_bounded(
+        Command::new("node").args(["-e", "setTimeout(() => {}, 2000)"]),
+        Duration::from_millis(150),
+    );
+    assert_eq!(result.expect_err("deadline").kind(), std::io::ErrorKind::TimedOut);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}

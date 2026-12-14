@@ -249,6 +249,7 @@ impl BrowserEffects {
     ) -> Options {
         let mut options = Options::new(clock, Arc::new(crate::ZeroClock), Arc::new(crate::ZeroClock));
         options.keep_events = trace;
+        options.record_policy = velme_runtime_core::events::RecordPolicy::of(&self.project.config);
         options.host_budget = Some(Arc::clone(&self.host));
         if self.preview.is_some() {
             options.commit_writes = false;

@@ -45,7 +45,15 @@ impl Wave {
         self.calls
     }
 
-    /// Executes in admission order. Only the scheduler's live effect policy can omit later calls.
+    /// Change execution order without changing accounting positions or live effect order.
+    pub fn reverse_unordered(mut self) -> Self {
+        if !self.is_ordered() {
+            self.calls.reverse();
+        }
+        self
+    }
+
+    /// Executes in batch order. Only the scheduler's live effect policy can omit later calls.
     pub async fn run_serial(self) -> WaveOutcomes {
         let mut outcomes = WaveOutcomes::default();
         for (position, invocation) in self.calls {
