@@ -14,7 +14,7 @@ use velme_runtime_core::clock::Clock;
 use velme_sema::LanguageVersion;
 use velme_synth::{
     AnthropicConfig, Called, Identity, ProviderError, Sleeper, SynthLimits, SynthOptions, SynthProvider, SynthReply,
-    SynthRequest, anthropic_codec, with_generation_retries,
+    SynthRequest, anthropic_codec, openai_codec, with_generation_retries,
 };
 
 use crate::HostTag;
@@ -40,6 +40,12 @@ pub enum Tuple {
     /// Explicit selection.
     #[serde(rename = "anthropic-messages-sonnet-5-5")]
     Sonnet,
+    /// Explicit selection.
+    #[serde(rename = "openai-responses-gpt-6.3-astra")]
+    Astra,
+    /// Explicit selection.
+    #[serde(rename = "openai-responses-gpt-6.1-sol")]
+    Sol,
 }
 
 /// Attachment instructions for the page's own manifest. Never taken from a request.
@@ -57,11 +63,14 @@ pub enum Credential {
 pub enum Codec {
     /// Anthropic Messages.
     Messages,
+    /// OpenAI Responses.
+    Responses,
 }
 
 impl Codec {
     fn input_version(self, options: &SynthOptions, version: LanguageVersion) -> String {
         match self {
+            Self::Responses => openai_codec::input_version(options),
             Self::Messages => anthropic_codec::input_version(options, version),
         }
     }
@@ -74,6 +83,7 @@ impl Codec {
         limits: &SynthLimits,
     ) -> Result<String, ProviderError> {
         match self {
+            Self::Responses => openai_codec::request_body(model, options, request),
             Self::Messages => {
                 let mut config = AnthropicConfig::new(model);
                 config.options = options.clone();
@@ -84,18 +94,20 @@ impl Codec {
 
     fn status_error(self, status: u16, retry_after: Option<Duration>) -> Option<ProviderError> {
         match self {
+            Self::Responses => openai_codec::status_error(status, retry_after),
             Self::Messages => anthropic_codec::status_error(status, retry_after),
         }
     }
 
     fn decode(self, bytes: &[u8], elapsed: Duration) -> Called {
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return failed(ProviderError::Malformed(Some(
+                velme_synth::MalformedReason::ResponseNotJson,
+            )));
+        };
         match self {
-            Self::Messages => match std::str::from_utf8(bytes) {
-                Ok(text) => anthropic_codec::decode(text, elapsed),
-                Err(_) => failed(ProviderError::Malformed(Some(
-                    velme_synth::MalformedReason::ResponseNotJson,
-                ))),
-            },
+            Self::Messages => anthropic_codec::decode(text, elapsed),
+            Self::Responses => openai_codec::decode(text, elapsed),
         }
     }
 }
@@ -143,7 +155,19 @@ impl Tuple {
                 credential: Credential::ApiKey,
             }
         }
+        const fn openai(model: &'static str) -> Target {
+            Target {
+                provider: "openai",
+                url: "https://api.openai.com/v1/responses",
+                model,
+                codec: Codec::Responses,
+                headers: &[("content-type", "application/json")],
+                credential: Credential::Bearer,
+            }
+        }
         match self {
+            Self::Astra => openai("gpt-6.3-astra"),
+            Self::Sol => openai("gpt-6.1-sol"),
             Self::Haiku => anthropic("claude-haiku-5-5"),
             Self::Sonnet => anthropic("claude-sonnet-5-5"),
         }

@@ -454,19 +454,64 @@ fn ac_synth_91_probe_renders_require_a_recipe_or_prompt_bump() {
     assert_successive_golden_edits();
     let (actual, shown) = renders();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recipe-golden.json");
-    let expected: Value = std::fs::read(&path)
+    check_recipe_golden(&path, &actual, "VELME_BLESS_FIXTURES");
+    insta::assert_json_snapshot!("recipe_probe_renders", shown);
+}
+
+#[test]
+fn finding_f2_responses_render_changes_require_new_identity() {
+    let program = velme_test_support::program(SOURCE);
+    let mut versions = BTreeMap::new();
+    for format in [ReplyFormat::IrJson, ReplyFormat::Notation] {
+        let earlier = attempts(format);
+        for history in [RetryHistory::Latest, RetryHistory::All] {
+            let options = SynthOptions {
+                reply_format: format,
+                retry_history: history,
+                max_output_tokens: Some(4096),
+                ..SynthOptions::default()
+            };
+            let mut request =
+                build_request(&program, velme_test_support::goal_id(&program, "Score"), SOURCE).expect("probe request");
+            let mut bodies = Vec::new();
+            for count in 0..=earlier.len() {
+                request.attempts = crate::synthesize::carried(&earlier[..count], false, history, format);
+                bodies.push(
+                    crate::openai_codec::request_body("probe-model", &options, &request).expect("Responses render"),
+                );
+            }
+            assert!(
+                bodies.len() > 1 && bodies.first() != bodies.last(),
+                "initial and retry must differ"
+            );
+            versions.insert(
+                format!("responses/{}/{history:?}", format.name()),
+                json!({
+                    "render_digest": Fingerprint::of(&json!(bodies)).expect("render digest").to_string(),
+                    "input_version": crate::openai_codec::input_version(&options),
+                }),
+            );
+        }
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/responses-recipe-golden.json");
+    check_recipe_golden(&path, &json!(versions), "VELME_BLESS");
+}
+
+fn check_recipe_golden(path: &Path, actual: &Value, flag: &str) {
+    let bless = std::env::var(flag).as_deref() == Ok("1");
+    let expected: Value = std::fs::read(path)
         .ok()
         .map(|bytes| serde_json::from_slice(&bytes).expect("golden JSON"))
         .unwrap_or(Value::Null);
-    let bless = std::env::var("VELME_BLESS_FIXTURES").as_deref() == Ok("1");
-    if needs_bless(&expected, &actual, bless).unwrap_or_else(|why| panic!("{why}")) {
+    if needs_bless(&expected, actual, bless)
+        .unwrap_or_else(|why| panic!("{}", why.replace("VELME_BLESS_FIXTURES", flag)))
+    {
         std::fs::write(
-            &path,
-            format!("{}\n", serde_json::to_string_pretty(&actual).expect("golden JSON")),
+            path,
+            format!("{}\n", serde_json::to_string_pretty(actual).expect("golden JSON")),
         )
         .expect("write recipe golden");
     }
-    insta::assert_json_snapshot!("recipe_probe_renders", shown);
 }
 
 fn assert_successive_golden_edits() {
