@@ -24,7 +24,7 @@ use crate::artifact::{ArtifactFormat, Child, Manifest, Verification};
 use crate::lock::{Entry, Lock};
 use crate::locked::{LockedGoal, load};
 use crate::registry::Registry;
-use crate::store::{ArtifactReader, BuildStore, StoreError};
+use crate::store::{ArtifactReader, BuildStore, PublishError, StoreError};
 
 mod stub_literals;
 
@@ -228,16 +228,17 @@ pub struct SynthesisTiming {
 /// (`tooling/41` R-SEC-12); a build that contacts none never calls it.
 /// `program` must have passed `velme_synth::domain_passes` after analysis: an example input outside its domain is
 /// `VL0607`, a Velme bug, only because that pass refused it first (R-RUN-28).
-pub async fn build(
+/// A host refusal replaces the report and never publishes a rebuild (D-295).
+pub async fn build<S: BuildStore>(
     input: &BuildInput<'_>,
-    mut store: impl BuildStore,
+    mut store: S,
     host: &dyn VerificationHost,
     timing: SynthesisTiming,
     first_contact: &mut dyn FnMut(),
-) -> (BuildReport, Option<Rebuild>) {
+) -> Result<(BuildReport, Option<Rebuild>), S::Rejection> {
     let lock = match store.lock() {
         Ok(lock) => lock.unwrap_or_else(|| Lock::new(input.program.language_version.clone())),
-        Err(error) => return (BuildReport::failed(error.diagnostic()), None),
+        Err(error) => return Ok((BuildReport::failed(error.diagnostic()), None)),
     };
     Build::new(input, lock, &mut store, host, timing)
         .run(first_contact)
@@ -268,9 +269,9 @@ pub struct Rebuild {
     pub inputs: BTreeMap<GoalId, Result<Arc<TestInputs>, Diagnostic>>,
 }
 
-struct Build<'a> {
+struct Build<'a, E> {
     input: &'a BuildInput<'a>,
-    store: &'a mut dyn BuildStore,
+    store: &'a mut dyn BuildStore<Rejection = E>,
     host: &'a dyn VerificationHost,
     lock: Lock,
     session: Session,
@@ -291,11 +292,11 @@ struct Build<'a> {
     summary: Summary,
 }
 
-impl<'a> Build<'a> {
+impl<'a, E> Build<'a, E> {
     fn new(
         input: &'a BuildInput<'a>,
         lock: Lock,
-        store: &'a mut dyn BuildStore,
+        store: &'a mut dyn BuildStore<Rejection = E>,
         host: &'a dyn VerificationHost,
         timing: SynthesisTiming,
     ) -> Self {
@@ -318,10 +319,10 @@ impl<'a> Build<'a> {
         }
     }
 
-    async fn run(mut self, first_contact: &mut dyn FnMut()) -> (BuildReport, Option<Rebuild>) {
+    async fn run(mut self, first_contact: &mut dyn FnMut()) -> Result<(BuildReport, Option<Rebuild>), E> {
         let diagnostics = self.host.example_contradictions(&self.lock, &*self.store);
         if !diagnostics.is_empty() {
-            return (
+            return Ok((
                 BuildReport {
                     goals: Vec::new(),
                     diagnostics,
@@ -329,7 +330,7 @@ impl<'a> Build<'a> {
                     summary: self.summary,
                 },
                 None,
-            );
+            ));
         }
         let before = self.lock.clone();
         let mut goals = Vec::new();
@@ -369,7 +370,8 @@ impl<'a> Build<'a> {
                     })
                 }
                 Ok(false) => {}
-                Err(error) => diagnostics.push(
+                Err(PublishError::Host(rejection)) => return Err(rejection),
+                Err(PublishError::Io(error)) => diagnostics.push(
                     Diagnostic::new(
                         Code::FileError,
                         Span::default(),
@@ -381,7 +383,7 @@ impl<'a> Build<'a> {
         }
         self.summary.calls = self.session.calls();
         self.summary.usage = self.session.usage();
-        (
+        Ok((
             BuildReport {
                 goals,
                 diagnostics,
@@ -389,7 +391,7 @@ impl<'a> Build<'a> {
                 summary: self.summary,
             },
             rebuild,
-        )
+        ))
     }
 
     async fn goal(&mut self, id: GoalId, first_contact: &mut dyn FnMut()) -> GoalOutcome {
@@ -1035,12 +1037,12 @@ pub fn manifest(program: &Program, id: GoalId, ir: &ValidIr, key: Fingerprint) -
 }
 
 /// Runs a candidate of one goal through the scheduler with the goals built so far (`compiler/22` R-SYNTH-14, D-98).
-struct Runner<'b, 'a> {
-    build: &'b Build<'a>,
+struct Runner<'b, 'a, E> {
+    build: &'b Build<'a, E>,
     goal: GoalId,
 }
 
-impl ChildRunner for Runner<'_, '_> {
+impl<E> ChildRunner for Runner<'_, '_, E> {
     fn admit(&self, inputs: &[TestInput]) -> Result<(), Diagnostic> {
         self.build.host.admit(self.goal, inputs)
     }

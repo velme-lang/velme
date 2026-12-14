@@ -8,20 +8,22 @@ use velme_diagnostics::Diagnostic;
 use velme_ir::Fingerprint;
 use velme_runtime_core::artifact::{Artifact, Manifest};
 use velme_runtime_core::config::{PROJECT_FILE, ProjectConfig};
-use velme_runtime_core::files::{MAX_PATH_BYTES, component_refusal, fold};
+#[cfg(test)]
+use velme_runtime_core::files::MAX_PATH_BYTES;
+use velme_runtime_core::files::fold;
 use velme_runtime_core::input::MAX_INPUT_BYTES;
 use velme_runtime_core::lock::{Lock, MAX_LOCK_BYTES};
 use velme_runtime_core::locked::source_contradictions;
+use velme_runtime_core::memory::{ARTIFACT_HEADER_BYTES, PROJECT_HEADER_BYTES, path_fits, valid_source_path};
+pub(super) use velme_runtime_core::memory::{MAX_MESSAGE_BYTES, MAX_PATH_COMPONENTS, SECTION_BYTES};
 use velme_runtime_core::store::{self, ArtifactReader, LoadError, MAX_ARTIFACT_BYTES, ValidationReservation};
 use velme_sema::hir::{Budget, Program};
 use velme_syntax::SourceFile;
 
 use crate::HostTag::{self, BrowserResourceLimit, MalformedProtocol};
 
-pub(super) const MAX_PATH_COMPONENTS: usize = 32;
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
-pub(super) const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_JSON_FRAMES: usize = 128;
 const JSON_SLOT_BYTES: usize = 96;
 const MAX_LIVE_BYTES: usize = 128 * 1024 * 1024;
@@ -31,12 +33,9 @@ pub(super) const TERMINAL_REPLY_BYTES: usize = 256;
 pub(super) const WORKING_BYTES: usize = MAX_LIVE_BYTES - FIXED_BYTES - TERMINAL_REPLY_BYTES;
 
 // A frame length, operation tag and two correlation IDs, followed by length-prefixed sections.
-pub(super) const SECTION_BYTES: usize = 4;
 const FRAME_HEADER_BYTES: usize = 4 + 1 + 2 * 8;
 const REQUEST_HEADER_BYTES: usize = FRAME_HEADER_BYTES + 2 * SECTION_BYTES;
-const PROJECT_HEADER_BYTES: usize = 5 * SECTION_BYTES; // Four project buffers and an artifact count.
 const RUN_HEADER_BYTES: usize = 8 + 1 + SECTION_BYTES; // Handle, options and input length.
-const ARTIFACT_HEADER_BYTES: usize = 32 + SECTION_BYTES;
 pub(super) const REPORT_HEADER_BYTES: usize = FRAME_HEADER_BYTES + SECTION_BYTES;
 
 pub(super) fn request_header_bytes(build_id: &str) -> usize {
@@ -97,7 +96,9 @@ impl<'a> Admitted<'a> {
     pub(super) fn new(project: Project<'a>, goal: Option<&str>, held: Working, frame: usize) -> Result<Self, HostTag> {
         let config = project.config.unwrap_or_default();
         let lock = project.lock.unwrap_or_default();
-        path_caps(project.path)?;
+        if !path_fits(project.path) {
+            return Err(BrowserResourceLimit);
+        }
         cap(project.source.len(), MAX_SOURCE_BYTES)?;
         cap(config.len(), MAX_CONFIG_BYTES)?;
         cap(lock.len(), MAX_LOCK_BYTES as usize)?;
@@ -129,8 +130,7 @@ impl<'a> Admitted<'a> {
         spend(&mut live, project.artifacts.len() * 96)?;
 
         let path = utf8(project.path)?;
-        path_check(path)?;
-        if !path.ends_with(".velme") || path.split('/').any(|part| fold(part) == ".velme") {
+        if !valid_source_path(path) {
             return Err(MalformedProtocol);
         }
         let source = utf8(project.source)?;
@@ -272,21 +272,6 @@ pub(super) fn input_reserve(text: &str) -> Result<usize, HostTag> {
 
 fn source_reserve(bytes: usize) -> usize {
     bytes * SOURCE_RESERVE_PER_BYTE
-}
-
-fn path_caps(path: &[u8]) -> Result<(), HostTag> {
-    cap(path.len(), MAX_PATH_BYTES)?;
-    cap(path.split(|&byte| byte == b'/').count(), MAX_PATH_COMPONENTS)
-}
-
-fn path_check(path: &str) -> Result<(), HostTag> {
-    if path
-        .split('/')
-        .any(|part| part.is_empty() || component_refusal(part).is_some())
-    {
-        return Err(MalformedProtocol);
-    }
-    Ok(())
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str, HostTag> {
