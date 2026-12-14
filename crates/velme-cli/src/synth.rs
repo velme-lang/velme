@@ -73,7 +73,7 @@ fn unknown_provider(name: &str) -> Diagnostic {
         Span::default(),
         format!("I don't know a provider called `{name}`."),
     )
-    .with_help("the providers are anthropic, ollama, external and replay")
+    .with_help("the providers are anthropic, ollama, external, paste and replay")
 }
 
 /// Whether `d` is the library's own `VL0405` for a provider that isn't set up, not a rejected key (R-SYNTH-07).
@@ -136,7 +136,11 @@ pub fn synth_options(name: &str, project: &Project, settings: &Settings) -> (Syn
     }));
     options.max_output_tokens = config.max_output_tokens;
     options.schema_in_prompt = config.schema_in_prompt.unwrap_or(options.schema_in_prompt);
-    options.reply_format = config.reply_format.unwrap_or(options.reply_format);
+    options.reply_format = if name == "paste" {
+        velme_synth::ReplyFormat::Notation
+    } else {
+        config.reply_format.unwrap_or(options.reply_format)
+    };
     options.retry_history = config.retry_history.unwrap_or(options.retry_history);
     options.stop_on_repeat = config.stop_on_repeat.unwrap_or(options.stop_on_repeat);
     options.max_prompt_examples = config.max_prompt_examples.unwrap_or(options.max_prompt_examples);
@@ -404,7 +408,7 @@ fn parse_url(text: &str, what: &str) -> Result<ExternalUrl, Diagnostic> {
 /// The provider name and the flag values of a build that constructs no provider (`--locked`, `--offline`), checked as a
 /// build would: the same `VL0902`, with no provider built and no key or token read (`tooling/40` R-CLI-21).
 pub fn check_flags(name: &str, flags: &BuildFlags) -> Result<(), Diagnostic> {
-    if !(["anthropic", "ollama", "external", "replay"].contains(&name)
+    if !(["anthropic", "ollama", "external", "paste", "replay"].contains(&name)
         || (cfg!(feature = "test-provider") && name == "scripted"))
     {
         return Err(unknown_provider(name));

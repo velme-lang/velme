@@ -48,6 +48,35 @@ R-ART-10) only.
 **R-CLI-14** `--build` together with `--locked` is a usage error, `VL0902` inside the normal `--json` envelope, exit `64`,
 rather than silently ignoring `--build` (the flags table already notes the combination); nothing is built or run. Any other
 bad flag or flag value is `VL0902` in the same way (D-108).
+**R-CLI-38** Manual continuation (D-298, R-SYNTH-87). On `build --provider paste` and delegated `--build` commands, prompt in dependency
+order. On terminal stdin, read until a line containing only `:end`. EOF before it leaves that reply pending.
+With both submission flags read one reply to EOF, up to 128 KiB. Empty input or no explicit submission on
+redirected stdin leaves the goal pending (exit 2). Show the prompt and token in human output and as
+`summary.paste` fields `goal`, `prompt`, `continuation` in JSON. Recompute scope before accepting a reply.
+Refuse stale tokens before validation. Keep verified lock entries across pending builds. Rejection retries the
+same goal within the ordinary attempt limit. Bind the ordered screened cause identities and run-cap state
+to the token so repetition and exhaustion count all attempts (R-SYNTH-11, R-SYNTH-31, R-SYNTH-37).
+Bind earlier terminally failed goal names and diagnostic codes too. Resume reports those failures and skips
+their attempts while independent goals continue. No token contains a reply or prompt. Check source and
+bounded, no-follow lock generation again after reading and immediately before lock replacement. Refuse a
+stale submission with `VL0902` (exit 64) without replacing the lock. An unreadable lock or reply file gives
+`VL0901` with its path. A reply over 128 KiB or token over 16 KiB gives `VL0902`. R-CLI-05 and locked mode
+still construct no provider. Both submission flags together require an unlocked, online paste build.
+Reject `run --build` or `trace --build` with both `--input -` and `--paste-reply -` as `VL0902` before reading either stream.
+Pending JSON keeps top-level `failed` and per-goal `pending` with `VL0408`, including delegated builds and builds
+with an earlier independent failure. Exit 2 remains subject to mixed-failure precedence (R-CLI-16).
+
+The opaque token begins with `v1.`. Bind the version and canonical fields with a domain-separated BLAKE3
+checksum. Reject unknown versions or malformed state with `VL0902` and help to restart. Check the history
+against the current dependency order. Only earlier synthesis-eligible goals ending in `VL0403` or `VL0611`
+can be retained. Recheck the complete prompt scope before reading a submission. Stateless checks detect
+stale or accidentally altered state but cannot authenticate plausible history or caller-chosen locations.
+Replay against identical state is allowed (D-298). Native builds serialize the final generation check and
+rename by locking `.velme/.gitignore`. Create it if absent as in R-SYNTH-23 and preserve existing bytes.
+Open without following links and require a regular file, otherwise report `VL0901` without publishing.
+Advance the generation only after successful replacement. External editors
+that ignore the advisory lock can still race the final check and replacement.
+
 **R-CLI-05** `--offline` forbids network access and constructs no provider at all, including the local `ollama`
 and `external` ones (D-41). When a build needs synthesis, a stale goal fails with `VL0404 ProviderUnavailable`
 instead of attempting a request. From 0.3, a `run` or `trace` under `--offline` whose goal's call subtree declares
@@ -70,7 +99,9 @@ spelling suggestion.
 |---|---|---|
 | `--json` | off | machine-readable output on stdout: envelope, diagnostics, result value, trace (schema in §3.2) |
 | `--color auto\|always\|never` | `auto` | ANSI colour, decided for each stream by its own state: `auto` disables colour on a stream that is not a TTY, or when `NO_COLOR` is set (R-CLI-28) |
-| `--provider NAME` | `velme.toml` → `anthropic` | synthesis provider: `anthropic`, `ollama`, `external`, `replay`, `scripted` (test builds only) |
+| `--provider NAME` | `velme.toml` → `anthropic` | synthesis provider: `anthropic`, `ollama`, `external`, `paste`, `replay`, `scripted` (test builds only) |
+| `--paste-reply FILE` | absent | one manual reply, `-` for stdin, incompatible with `--input -` when reading stdin (R-CLI-38) |
+| `--continuation TOKEN` | absent | scope issued with the prompt, required with `--paste-reply` |
 | `--model ID` | `VELME_MODEL` / `velme.toml` | model id for `anthropic` / `ollama`; never a code constant (D-14); when `allowed_models` is set, a model outside it is `VL0405` (R-CLI-26, D-50) |
 | `--external-url URL` | `VELME_EXTERNAL_URL` / user config | the base URL of the `external` backend's service (`compiler/22` §3.2, D-101); see R-CLI-13 |
 | `--ollama-url URL` | `VELME_OLLAMA_URL` / user config | the base URL of the Ollama server; same source and URL rules as `--external-url` (R-CLI-13) |
@@ -342,7 +373,7 @@ and a project wanting 0.4 writes the header in each file (D-246).
 language = "velme/0.3"          # checked only; a file without a header is always 0.3 (D-246)
 
 [synthesis]
-provider = "anthropic"          # anthropic | ollama | external | replay (`scripted` is flag-only, D-111)
+provider = "anthropic"          # anthropic | ollama | external | paste | replay (`scripted` is flag-only, D-111)
 model = "…"                     # required for anthropic and ollama; no built-in default constant
 max_retries = 3                 # 0..=3 (compiler/22 R-SYNTH-11); external defaults to 0 (R-SYNTH-30)
 # timeout_secs = 360            # per provider request; the default is per provider: 360 for anthropic, 60 for ollama (D-210, D-212)

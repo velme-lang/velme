@@ -36,7 +36,7 @@ mod verification;
 
 pub use artifact::{ARTIFACT_FORMAT, Artifact, ArtifactFormat, Child, Kind, Manifest, Verification};
 pub use backend::{Backend, MAX_WASM_RUNS, Unrun, Wasm, eval_leaf, eval_leaf_after};
-pub use build::{BuildInput, BuildReport, GoalOutcome, Mode, Source, Status, Summary, build};
+pub use build::{BuildInput, BuildReport, GoalOutcome, Mode, Source, Status, Summary, build, build_with_lock_guard};
 pub use clock::{Clock, SystemClock};
 pub use config::{
     ApprovalDocument, BudgetConfig, EffectConfig, FetchAuthBinding, FetchAuthPlacement, PROJECT_FILE, ProjectConfig,

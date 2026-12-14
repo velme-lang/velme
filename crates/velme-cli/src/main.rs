@@ -6,6 +6,7 @@ mod args;
 mod config;
 mod mutants;
 mod outbound;
+mod paste;
 mod preview;
 mod project;
 mod record;
@@ -73,7 +74,7 @@ const CHECK_LINES: [(&str, &[&str]); 3] = [
 ];
 
 const USAGE: &str = "usage: velme check FILE [--json]\n       \
-                     velme build FILE [--provider NAME] [--model ID] [--external-url URL] [--ollama-url URL] [--locked] [--offline] [-v] [--json]\n       \
+                     velme build FILE [--provider NAME] [--paste-reply FILE|- --continuation TOKEN] [--model ID] [--external-url URL] [--ollama-url URL] [--locked] [--offline] [-v] [--json]\n       \
                      velme run FILE --goal G [--input FILE.json|-] [--arg NAME=JSON]... [--jobs N] [--build|--dry-run] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
                      velme test FILE [--goal G] [--jobs N] [--build] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
                      velme test FILE --mutants [--backend interp] [--goal G] [--jobs N] [--locked] [--offline] [--json]\n       \
@@ -489,10 +490,30 @@ fn build_untimed(cli: &Cli, analyzed: &Analyzed, file: (&Program, &str, &Project
         (SynthOptions::default(), Vec::new())
     };
     // The names and values are still checked, without building anything or reading a key (R-CLI-21).
-    if !contacts && let Err(diagnostic) = synth::check_flags(name, &flags) {
+    if (!contacts || name == "paste")
+        && let Err(diagnostic) = synth::check_flags(name, &flags)
+    {
         return Outcome::with(vec![diagnostic]);
     }
-    let chosen = contacts.then(|| backend(name, project, &flags, &options));
+    let manual = contacts && name == "paste";
+    if cli.paste_reply.is_some() != cli.continuation.is_some()
+        || (!manual && (cli.paste_reply.is_some() || cli.continuation.is_some()))
+    {
+        return Outcome::with(vec![paste::invalid(
+            "Use --paste-reply and --continuation together with an unlocked, online paste build.",
+        )]);
+    }
+    let mut exchange = None;
+    let chosen = if manual {
+        let (provider, state) = match paste::start(cli, project, program, text, &options) {
+            Ok(pair) => pair,
+            Err(d) => return Outcome::with(vec![d]),
+        };
+        exchange = Some(state);
+        Some(Ok((Box::new(provider) as Box<dyn SynthBackend>, String::new())))
+    } else {
+        contacts.then(|| backend(name, project, &flags, &options))
+    };
     // A provider that can't be used doesn't stop a build that needs none; a name or script that is wrong does.
     if let Some(Err(diagnostic)) = &chosen
         && matches!(diagnostic.code, Code::InvalidInput | Code::FileError)
@@ -538,7 +559,16 @@ fn build_untimed(cli: &Cli, analyzed: &Analyzed, file: (&Program, &str, &Project
         options,
         run: Options::default(),
     };
-    let report = velme_runtime::build(&input, &mut || announce(&notice));
+    let report = if let Some(state) = &exchange {
+        velme_runtime::build_with_lock_guard(
+            &input,
+            &mut || announce(&notice),
+            &|| paste::can_publish(state),
+            &|lock| paste::published(state, lock),
+        )
+    } else {
+        velme_runtime::build(&input, &mut || announce(&notice))
+    };
     for line in &report.notices {
         announce(line);
     }
@@ -593,6 +623,9 @@ fn build_untimed(cli: &Cli, analyzed: &Analyzed, file: (&Program, &str, &Project
         "store_hits": summary.store_hits,
         "synthesized": summary.synthesized,
     }));
+    if let Some(state) = exchange {
+        paste::finish(&state, &mut outcome);
+    }
     outcome.notices.splice(..0, notices);
     outcome
 }
@@ -692,6 +725,15 @@ fn run_with_outbound(
         .and_then(|path| record::refused(path, &project.root, &project.file, &host_files))
     {
         return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
+    }
+    if cli.build && cli.input.as_deref() == Some("-") && cli.paste_reply.as_deref() == Some("-") {
+        return finish(
+            &analyzed,
+            &Outcome::with(vec![paste::invalid(
+                "Use a file for either --input or --paste-reply so only one reads stdin.",
+            )]),
+            cli,
+        );
     }
     let input = match cli.input.as_deref().map(read_input).transpose() {
         Ok(input) => input,

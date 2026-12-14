@@ -13,8 +13,12 @@ use crate::store::VELME_DIR;
 /// The log's file name inside [`VELME_DIR`].
 pub const SYNTH_LOG_FILE: &str = "synth-log.jsonl";
 
-/// What `.velme/.gitignore` holds: the log, and nothing else (D-109).
-const GITIGNORE: &str = "synth-log.jsonl\n";
+pub(crate) const GITIGNORE: &str = ".gitignore";
+
+/// Create the default ignore file once, preserving any local rules (D-109).
+pub(crate) fn ensure_gitignore(dir: &Path) -> std::io::Result<()> {
+    create_file_if_absent(dir, GITIGNORE, b"synth-log.jsonl\n")
+}
 
 /// The `format` member of every line.
 const FORMAT: &str = "velme-synth-log/2";
@@ -34,7 +38,7 @@ pub(crate) fn append(project: &Path, goal: &Goal<'_>, records: &[CallRecord]) ->
         return Ok(());
     }
     let dir = project.join(VELME_DIR);
-    let written = create_file_if_absent(&dir, ".gitignore", GITIGNORE.as_bytes()).and_then(|()| {
+    let written = ensure_gitignore(&dir).and_then(|()| {
         records
             .iter()
             .try_for_each(|record| append_file(&dir, SYNTH_LOG_FILE, line(goal, record).as_bytes()))

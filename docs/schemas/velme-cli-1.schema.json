@@ -23,7 +23,7 @@
     },
     "summary": {
       "type": "object",
-      "description": "Build only (R-SYNTH-21), or `removed` for `velme gc` and `velme cache clean`.",
+      "description": "Build, including delegated --build (R-SYNTH-21, R-CLI-38), or `removed` for `velme gc` and `velme cache clean`.",
       "properties": {
         "calls": { "type": "integer", "minimum": 0 },
         "input_tokens": { "type": "integer", "minimum": 0 },
@@ -33,6 +33,16 @@
         "lock_hits": { "type": "integer", "minimum": 0 },
         "store_hits": { "type": "integer", "minimum": 0 },
         "synthesized": { "type": "integer", "minimum": 0 },
+        "paste": {
+          "type": "object",
+          "description": "Pending manual reply (R-CLI-38). Only prompt goes to the model.",
+          "required": ["goal", "prompt", "continuation"],
+          "properties": {
+            "goal": { "type": "string", "minLength": 1 },
+            "prompt": { "type": "string", "minLength": 1 },
+            "continuation": { "type": "string", "minLength": 1 }
+          }
+        },
         "removed": { "type": "integer", "minimum": 0 }
       }
     }

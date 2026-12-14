@@ -68,6 +68,16 @@ pub trait SynthProvider: Send + Sync {
     /// `anthropic`, `ollama`, `external`, `replay` or `scripted`.
     fn id(&self) -> &str;
 
+    /// A terminal failure already reached before this build was suspended.
+    fn prior_failure(&self, _goal: &str) -> Option<velme_diagnostics::Code> {
+        None
+    }
+
+    /// Retry position when resuming a suspended goal (R-SYNTH-87).
+    fn resume_at(&self, _goal: &str) -> (u32, Option<RetryState>) {
+        (0, None)
+    }
+
     /// The model id (or `<model>+<retry_model>`, R-SYNTH-39), Ollama's digest, or an external `<backend>@<backend_version>`.
     fn model(&self) -> &str;
 
@@ -103,6 +113,11 @@ pub trait SynthProvider: Send + Sync {
 
     /// Asks for one candidate for `request`.
     async fn complete(&self, request: &SynthRequest, limits: &SynthLimits) -> Result<SynthReply, ProviderError>;
+
+    /// A manual host can report the received byte count before extracting a candidate (R-SYNTH-23).
+    async fn call_with_size(&self, request: &SynthRequest, limits: &SynthLimits) -> (Called, Option<usize>) {
+        (self.call(request, limits).await, None)
+    }
 
     /// [`SynthProvider::complete`], and what a response that held no reply showed (R-SYNTH-23, D-155). A provider that can
     /// tell overrides it and makes `complete` call it; the rest have nothing to add.
@@ -189,6 +204,28 @@ pub struct Seen {
 /// The default `max_output_tokens` of a provider that has no smaller one (`tooling/40` §5.1).
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 16000;
 
+/// One screened rejection in attempt order. Repeated identities retain their counts (R-SYNTH-31).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryCause {
+    /// Digest of the code and the check, example or rule identity.
+    pub key: Fingerprint,
+    /// Primary diagnostic.
+    pub code: velme_diagnostics::Code,
+    /// Closed synth-log token, never text from the candidate.
+    pub label: String,
+}
+
+/// Screened loop state for a suspended attempt (R-SYNTH-11, R-SYNTH-37).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryState {
+    /// Exactly one cause per submitted attempt.
+    pub causes: Vec<RetryCause>,
+    /// Whether every completed candidate exceeded the run cap, or none completed.
+    pub all_capped: bool,
+    /// Whether the loop has a run-cap diagnostic to report on exhaustion.
+    pub run_limit: bool,
+}
+
 /// What bounds one call, and which goal it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SynthLimits {
@@ -203,6 +240,8 @@ pub struct SynthLimits {
     /// Which attempt of the goal's loop this call is, from 0: what `retry_model` keys on (R-SYNTH-39). A request that
     /// carries earlier feedback (R-SYNTH-46) is still attempt 0, so the request itself is unchanged.
     pub attempt: u32,
+    /// Screened state for a resumable retry (R-SYNTH-87).
+    pub previous: Option<RetryState>,
 }
 
 impl SynthLimits {
@@ -213,6 +252,7 @@ impl SynthLimits {
             max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
             synthesis_key,
             attempt: 0,
+            previous: None,
         }
     }
 }

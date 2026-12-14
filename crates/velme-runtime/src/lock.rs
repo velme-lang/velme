@@ -35,16 +35,27 @@ impl Lock {
 
     /// Reads the lock of `project`; `None` if it has none. It must be a regular file of at most [`MAX_LOCK_BYTES`].
     pub fn read(project: &Path) -> Result<Option<Lock>, LockError> {
+        Self::decode(Self::read_bytes(project)?)
+    }
+
+    pub(crate) fn decode(bytes: Option<Vec<u8>>) -> Result<Option<Lock>, LockError> {
+        bytes
+            .map(|bytes| {
+                let text = String::from_utf8(bytes).map_err(|e| LockError::Malformed { reason: e.to_string() })?;
+                Lock::parse(&text)
+            })
+            .transpose()
+    }
+
+    /// Exact generation bytes, using the same bounds and no-follow policy as lock loading.
+    pub fn read_bytes(project: &Path) -> Result<Option<Vec<u8>>, LockError> {
         match read_file(&Lock::path(project), MAX_LOCK_BYTES) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(LockError::Unreadable { error }),
             Ok(None) => Err(LockError::Malformed {
                 reason: format!("it is longer than the {MAX_LOCK_BYTES} bytes a lock may be"),
             }),
-            Ok(Some(bytes)) => {
-                let text = String::from_utf8(bytes).map_err(|e| LockError::Malformed { reason: e.to_string() })?;
-                Lock::parse(&text).map(Some)
-            }
+            Ok(Some(bytes)) => Ok(Some(bytes)),
         }
     }
 
@@ -118,20 +129,56 @@ impl From<Lock> for CoreLock {
 }
 
 pub(crate) fn write(project: &Path, text: &str) -> io::Result<()> {
+    // Direct lock installation has no build generation or synth-log files.
+    replace(project, text, &|| true, &|_| {})
+}
+
+pub(crate) fn write_guarded(
+    project: &Path,
+    text: &str,
+    guard: &dyn Fn() -> bool,
+    published: &dyn Fn(&str),
+) -> io::Result<()> {
+    let velme = project.join(VELME_DIR);
+    // The destination inode changes on rename. The synth log's ignore file stays in place.
+    crate::synth_log::ensure_gitignore(&velme)?;
+    let dir = cap_std::fs::Dir::open_ambient_dir(&velme, cap_std::ambient_authority())?;
+    let name = crate::synth_log::GITIGNORE;
+    let not_regular = || io::Error::other(".velme/.gitignore is not a regular file");
+    if !dir.symlink_metadata(name)?.is_file() {
+        return Err(not_regular());
+    }
+    let writer = crate::scope::open_file(&dir, name)?.into_std();
+    if !writer.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    writer.lock()?;
+    replace(project, text, guard, published)
+}
+
+fn replace(project: &Path, text: &str, guard: &dyn Fn() -> bool, published: &dyn Fn(&str)) -> io::Result<()> {
+    let check = || {
+        if guard() {
+            Ok(())
+        } else {
+            Err(io::Error::other("the build inputs changed before publication"))
+        }
+    };
     let path = Lock::path(project);
     if let Ok(Some(old)) = read_file(&path, MAX_LOCK_BYTES)
         && old == text.as_bytes()
     {
-        return Ok(());
+        return check();
     }
     let velme = project.join(VELME_DIR);
     let tmp = velme.join(TMP_DIR);
     refuse_links(&[&velme, &tmp])?;
     fs::create_dir_all(&tmp)?;
     let temp = write_temp(&tmp, LOCK_FILE, text.as_bytes())?;
-    if let Err(e) = fs::rename(&temp, &path) {
+    if let Err(e) = check().and_then(|()| fs::rename(&temp, &path)) {
         let _ = fs::remove_file(&temp);
         return Err(e);
     }
+    published(text);
     sync_dir(project)
 }
