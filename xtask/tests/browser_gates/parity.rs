@@ -50,7 +50,7 @@ pub(super) fn check_release_memory(bytes: &[u8]) {
     assert_eq!(stack, Some(STACK_BYTES), "release stack size (bytes)");
 }
 
-fn artifact(command: &mut Command, name: &str) -> Value {
+pub(super) fn artifact(command: &mut Command, name: &str) -> Value {
     output(command.arg("--message-format=json"))
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -107,6 +107,10 @@ fn build(root: &Path, dir: &Path, release: bool) -> PathBuf {
             .arg(binary),
     );
 
+    native_driver(root)
+}
+
+pub(super) fn native_driver(root: &Path) -> PathBuf {
     let native = artifact(
         cargo(root).args([
             "test",
@@ -154,6 +158,9 @@ const RUNTIME_CASES: &[&str] = &[
     "list-missing",
     "list-below-file",
     "list-name-limit",
+    "read-limit",
+    "read-directory",
+    "read-root",
 ];
 
 fn compare(dir: &Path, release: bool) {
@@ -251,6 +258,9 @@ fn compare(dir: &Path, release: bool) {
         "depth-128",
         "depth-129",
         "reverse-import",
+        "gate-condition-small",
+        "gate-condition-repeated",
+        "gate-condition-fitting",
     ];
     let missing = required
         .into_iter()

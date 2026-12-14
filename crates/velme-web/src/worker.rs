@@ -205,10 +205,14 @@ fn inspect_frame(
         }
         responses.push((url, status, headers, body));
     }
-    if !frame.is_empty() {
+    if !frame.is_empty() || h.protocol != PROTOCOL || h.build != build_id {
         return Err(MalformedProtocol);
     }
 
+    // Only an admitted frame supersedes the ticket. Free it before loading
+    // another project against the same working-memory allowance (AC-CMP-13).
+    #[cfg(target_arch = "wasm32")]
+    wasm::admit_inspection();
     let mut adapter = Adapter::new(clock, build_id);
     adapter.outer = Some(project::WORKING_BYTES - left);
     #[cfg(feature = "parity")]
@@ -322,6 +326,8 @@ mod wasm {
 
     #[wasm_bindgen]
     extern "C" {
+        #[wasm_bindgen(js_namespace = velmeHost)]
+        pub(super) fn admit_inspection();
         #[cfg(feature = "parity")]
         #[wasm_bindgen(js_namespace = velmeHost)]
         pub(super) fn observe_accept();

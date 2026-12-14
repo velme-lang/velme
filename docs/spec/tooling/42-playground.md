@@ -13,7 +13,8 @@ Worker binds UTC, monotonic time and 53-bit entropy to browser sources. Its Insp
 reject parity controls with `malformed_protocol`.
 Include the checked-in gallery pin for `examples/beginner/double_then_add_one.velme`, its
 `examples/beginner/velme.lock`, the selected `.velme` artifact closure and all their digests, and the
-`Main` input `x=4`.
+`Main` input `x=4`. Before publication, run `velme test --locked` on the pinned source with that lock and
+artifact closure. A failure blocks publication and leaves the previous release intact.
 
 Build the parity, production and portable-graph WASM targets in separate Cargo target directories.
 Before staging the production module, check its memory maximum against the linker limit of 128 MiB
@@ -32,6 +33,6 @@ as **full-runtime size, info only**. There is no size budget at this gate.
 
 | ID | Acceptance criterion |
 |---|---|
-| AC-WEB-01 | G8 rejects a missing or incorrect memory maximum or stack pointer before staging. Verify the generated manifest against the release assets and the nonempty locked gallery against the tree. Missing entries, files or digests and mismatches fail the gate. Check the Worker and its manifest digest against the production source and verify the parity driver is absent. In Chromium, send each of `utc`, `seed`, `timeout`, `stress`, `progress`, `expected` and `rejectAt` separately on Inspect and Accept to the staged entry and require `malformed_protocol`. Run the pinned entry in Chromium and natively. Require exact report bytes and equal projected traces (AC-RUN-67). Missing inputs, a missing runner, a timeout or a nonzero exit fail the gate. Print the complete size table and write it as JSON beside the manifest. Publish only the verified buffers and reports. Mutating any staged asset, manifest or size report after verification must fail publication and leave the previous release byte-identical. Reject changed assets or unexpected files in the private generation. Exercise rollback on a failed fallback rename. |
+| AC-WEB-01 | G8 rejects a missing or incorrect memory maximum or stack pointer before staging. Verify the generated manifest against the release assets and the nonempty locked gallery against the tree. Missing entries, files or digests and mismatches fail the gate. Check the Worker and its manifest digest against the production source and verify the parity driver is absent. In Chromium, send each of `utc`, `seed`, `timeout`, `stress`, `progress`, `expected` and `rejectAt` separately on Inspect and Accept to the staged entry and require `malformed_protocol`. Run the pinned entry in Chromium and natively. Exercise a gallery fixture whose run and trace pass at `Main(4)` but whose example at `Main(5)` fails. Require VL0502, refused publication and a byte-identical previous release. Require exact report bytes and equal projected traces (AC-RUN-67). Missing inputs, a missing runner, a timeout or a nonzero exit fail the gate. Print the complete size table and write it as JSON beside the manifest. Publish only the verified buffers and reports. Mutating any staged asset, manifest or size report after verification must fail publication and leave the previous release byte-identical. Reject changed assets or unexpected files in the private generation. Exercise rollback on a failed fallback rename. |
 
 P7p covers Pages, CSP and Worker confinement (R-WEB-02) and state (R-WEB-03).

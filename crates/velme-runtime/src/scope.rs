@@ -202,7 +202,7 @@ pub(crate) enum CommitError {
 }
 
 pub use velme_runtime_core::files::PublicationState;
-use velme_runtime_core::files::{ListFailure, read_size};
+use velme_runtime_core::files::{ListFailure, ReadFailure};
 
 /// A destination whose pre-commit state could not be restored (R-RUN-34).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -588,7 +588,7 @@ impl Grants {
             return Err(out_of_scope("read", target, Capability::Read, Refusal::HostFile));
         }
         let Some((last, dirs)) = checked.below.split_last() else {
-            return Err(failed("read", target, "it's a directory, not a file", None));
+            return Err(ReadFailure::GrantRoot.failure(target));
         };
         let base = self.open_grant(Capability::Read, checked.grant, false, None, None);
         let dir = match base.and_then(|base| self.walk(Capability::Read, base, dirs, false, None, None)) {
@@ -612,7 +612,7 @@ impl Grants {
                 Err(Reach::Failed(e)) => return Err(failed(&io_reason(&e))),
             },
             Entry::File => (dir, last.to_owned()),
-            Entry::Dir | Entry::Other => return Err(not_regular(target)),
+            Entry::Dir | Entry::Other => return Err(ReadFailure::NotRegular.failure(target)),
         };
         if self.host_files.contains_at(&dir.dir, &dir.path, name.as_ref()) {
             return Err(refused(Refusal::HostFile));
@@ -632,7 +632,7 @@ impl Grants {
             return Err(refused(Refusal::HostFile));
         }
         if !meta.is_file() {
-            return Err(not_regular(target));
+            return Err(ReadFailure::NotRegular.failure(target));
         }
         let max = self.limit("read_max_bytes");
         let mut bytes = Vec::new();
@@ -642,12 +642,7 @@ impl Grants {
             .read_to_end(&mut bytes)
             .map_err(|e| failed(&io_reason(&e)))?;
         if bytes.len() as u64 > max {
-            return Err(self::failed(
-                "read",
-                target,
-                &format!("it's bigger than `read_max_bytes` ({})", read_size(max)),
-                crate::config::effect_limit_help("read_max_bytes"),
-            ));
+            return Err(ReadFailure::TooLarge(max).failure(target));
         }
         let text = String::from_utf8(bytes).map_err(|_| failed("it isn't UTF-8 text"))?;
         Ok(Value::text(&text))
@@ -1535,16 +1530,6 @@ pub(crate) fn out_of_scope(action: &str, target: &str, capability: Capability, r
 /// `VL0608` for `action` on `target`.
 fn failed(action: &str, target: &str, reason: &str, help: Option<String>) -> Failure {
     Error::effect_failed(action, target, reason, help).into()
-}
-
-/// `VL0608` for a read of something that isn't a regular file (R-RUN-32).
-fn not_regular(target: &str) -> Failure {
-    failed(
-        "read",
-        target,
-        "it isn't a regular file (only regular files are read, never a FIFO, device, socket or directory)",
-        None,
-    )
 }
 
 /// The reason an I/O error gives, in words that are the same on every OS.

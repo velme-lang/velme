@@ -6,6 +6,7 @@ const host = globalThis.velmeHost;
 let sources = host;
 let executions = 0;
 globalThis.velmeHost = {
+  admit_inspection: host.admit_inspection,
   observe_accept: () => ++executions,
   utc: () => sources.utc(),
   entropy: () => sources.entropy(),
