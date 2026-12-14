@@ -18,9 +18,18 @@ fn artifact(command: &mut Command, name: &str) -> Value {
         .expect("built artifact")
 }
 
-fn build(root: &Path, dir: &Path) -> PathBuf {
-    let wasm = artifact(cargo(root).args([
-        "build", "--locked", "--release", "--target", BROWSER, "-p", "velme-web", "--features", "parity",
+fn build(root: &Path, dir: &Path, release: bool) -> PathBuf {
+    // Both feature sets normally write the same cdylib. Hold the lock through bindgen.
+    static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = BUILD.lock().expect("wasm build lock");
+    let mut command = cargo(root);
+    if !release {
+        command.args(["build", "--features", "parity"]);
+    } else {
+        command.arg("build");
+    }
+    let wasm = artifact(command.args([
+        "--locked", "--release", "--target", BROWSER, "-p", "velme-web",
         "--config", r#"target.wasm32-unknown-unknown.rustflags=["-C","link-arg=-zstack-size=2097152","-C","link-arg=--max-memory=134217728"]"#,
     ]), "velme_web");
     let binary = wasm["filenames"]
@@ -49,6 +58,7 @@ fn build(root: &Path, dir: &Path) -> PathBuf {
             .arg(binary),
     );
 
+    drop(guard);
     let native = artifact(
         cargo(root).args([
             "test",
@@ -85,7 +95,7 @@ fn gallery(name: &str, bytes: &str) {
     }
 }
 
-fn compare(dir: &Path) {
+fn compare(dir: &Path, release: bool) {
     let cases: Vec<Value> =
         serde_json::from_slice(&fs::read(dir.join("cases.json")).expect("native cases")).expect("dossier");
     let mut actual = BTreeMap::new();
@@ -129,9 +139,12 @@ fn compare(dir: &Path) {
         }
         assert!(actual.insert(name, raw).is_none());
     }
+    assert!(actual.contains_key("gallery") && actual.contains_key("gallery-trace"));
+    if release {
+        assert_eq!(actual.len(), 2);
+        return;
+    }
     for name in [
-        "gallery",
-        "gallery-trace",
         "loop",
         "decimal",
         "eve",
@@ -199,23 +212,39 @@ fn compare(dir: &Path) {
     }
 }
 
-pub(super) fn check(root: &Path) {
+pub(super) fn check(root: &Path, release: bool) {
     let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("browser scratch");
     let dir = scratch.path();
-    let native = build(root, dir);
-    run_harness(
-        Command::new("node")
-            .current_dir(root)
-            .arg("tests/browser/parity.mjs")
-            .arg(dir)
-            .arg(native),
-        Duration::from_secs(180),
-    )
-    .expect("Node browser harness");
-    compare(dir);
+    if release {
+        super::release::publish(&root.join("target"), |stage| run(root, dir, Some(stage)));
+    } else {
+        run(root, dir, None);
+    }
 }
 
-fn run_harness(cmd: &mut Command, limit: Duration) -> std::io::Result<()> {
+fn run(root: &Path, dir: &Path, stage: Option<&Path>) {
+    let native = build(root, dir, stage.is_some());
+    fs::copy(root.join("tests/browser/worker.mjs"), dir.join("worker.mjs")).expect("Worker entry");
+    let id = super::release::digest(&dir.join("velme_web_bg.wasm"));
+    let mut node = Command::new("node");
+    node.env("VELME_BROWSER_RELEASE", &id)
+        .env_remove("VELME_GALLERY_ONLY")
+        .current_dir(root)
+        .arg("tests/browser/parity.mjs")
+        .arg(dir)
+        .arg(native);
+    if let Some(stage) = stage {
+        super::release::stage_release(root, dir, stage, &id);
+        node.arg(stage);
+    }
+    run_harness(&mut node, Duration::from_secs(180)).expect("Node browser harness");
+    compare(dir, stage.is_some());
+    if let Some(stage) = stage {
+        super::release::check_gallery(stage, dir);
+    }
+}
+
+pub(super) fn run_harness(cmd: &mut Command, limit: Duration) -> std::io::Result<()> {
     // A pipe can fill while the parent polls the deadline. Keep only the tail in the failure.
     let mut stderr = tempfile::tempfile()?;
     cmd.stderr(stderr.try_clone()?);

@@ -1,6 +1,17 @@
 import init, { execute } from "./velme_web.js";
 
-const ready = init();
+async function load() {
+  const response = await fetch(new URL("./velme_web_bg.wasm", import.meta.url));
+  if (!response.ok) throw Error("missing runtime");
+  const bytes = await response.arrayBuffer();
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const build = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+  const { memory } = await init({ module_or_path: bytes });
+  return { memory, build };
+}
+
+const ready = load();
+let build;
 let memory;
 const host = {
   utc: () => Date.now(),
@@ -53,7 +64,7 @@ function publish(frame, changes) {
 function run(frame) {
   if (frame.byteLength > maxFrame) throw Error("oversize Worker frame");
   try {
-    const bytes = execute(frame);
+    const bytes = execute(build, frame);
     if (memory.buffer.byteLength > 128 * 1024 * 1024) throw Error("linear memory limit");
     return decode(bytes);
   } catch (error) {
@@ -90,7 +101,7 @@ function liveBoundary(frame, expected) {
 
 self.onmessage = async ({ data }) => {
   try {
-    ({ memory } = await ready);
+    ({ memory, build } = await ready);
     const { id, name, utc, seed, timeout, stress } = data;
     const response = await fetch("./" + name + ".frame");
     if (!response.ok) throw Error("missing frame " + name);

@@ -136,9 +136,60 @@ pub fn run_steps(root: &Path, steps: &[Step]) -> Vec<&'static str> {
                 command.status().is_ok_and(|s| s.success())
             }
         });
+        if passed && step.args.iter().any(|arg| arg == "browser_gates") {
+            match browser_size_table(root) {
+                Ok(table) => println!("{table}"),
+                Err(error) => {
+                    eprintln!("browser size report: {error:#}");
+                    failed.push(step.name);
+                }
+            }
+        }
         if !passed {
             failed.push(step.name);
         }
     }
     failed
+}
+
+fn browser_size_table(root: &Path) -> Result<String> {
+    let path = root.join("target/browser-release/size.json");
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).with_context(|| path.display().to_string())?)?;
+    let sizes = report
+        .get("gzip_bytes")
+        .and_then(|v| v.as_object())
+        .context("missing gzip sizes")?;
+    let mut table = String::from("full-runtime size, info only (gzip -n -9, bytes)");
+    let mut total = 0_u64;
+    for name in ["velme_web_bg.wasm", "velme_web.js", "worker.mjs"] {
+        let size = sizes
+            .get(name)
+            .and_then(|v| v.as_u64())
+            .with_context(|| format!("missing {name} size"))?;
+        total = total.checked_add(size).context("size overflow")?;
+        table.push_str(&format!("\n{name} {size}"));
+    }
+    anyhow::ensure!(
+        report.get("total").and_then(|v| v.as_u64()) == Some(total),
+        "wrong gzip total"
+    );
+    Ok(format!("{table}\ntotal {total}"))
+}
+
+#[test]
+fn browser_size_table_survives_test_capture() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    assert!(browser_size_table(root.path()).is_err());
+    let dir = root.path().join("target/browser-release");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join("size.json"),
+        br#"{"gzip_bytes":{"velme_web_bg.wasm":3,"velme_web.js":2,"worker.mjs":1},"total":6}"#,
+    )?;
+    assert_eq!(
+        browser_size_table(root.path())?,
+        "full-runtime size, info only (gzip -n -9, bytes)\nvelme_web_bg.wasm 3\nvelme_web.js 2\nworker.mjs 1\ntotal 6"
+    );
+    Ok(())
 }

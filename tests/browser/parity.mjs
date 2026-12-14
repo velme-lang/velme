@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 
-const [dir, native] = process.argv.slice(2);
+const [dir, native, stage] = process.argv.slice(2);
 const started = performance.now();
 function expire(label, ms) {
   return setTimeout(() => {
@@ -13,6 +14,19 @@ function expire(label, ms) {
   }, ms);
 }
 const watchdog = expire("parity", 180_000);
+const assets = new Map();
+if (stage) {
+  const manifest = JSON.parse(await readFile(join(stage, "manifest.json"), "utf8"));
+  for (const name of ["velme_web_bg.wasm", "velme_web.js", "worker.mjs"]) {
+    const bytes = await readFile(join(stage, name));
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    assert.equal(hash, manifest.sha256[name], "release digest mismatch: " + name);
+    assets.set(name, bytes);
+  }
+  assert.equal(manifest.release_id, manifest.sha256["velme_web_bg.wasm"]);
+  assert.equal(manifest.release_id, process.env.VELME_BROWSER_RELEASE);
+  process.env.VELME_GALLERY_ONLY = "1";
+}
 const fixture = spawnSync(native, ["--exact", "browser_adapter::parity::native_dossier"], {
   env: { ...process.env, VELME_DOSSIER: dir },
   encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL",
@@ -26,7 +40,7 @@ try {
   console.log("Chromium " + browser.version());
   assert.equal(browser.version(), "156.0.8078.4");
   const page = await browser.newPage();
-  const files = new Set(["velme_web.js", "velme_web_bg.wasm", ...cases.map(c => c.name + ".frame")]);
+  const files = new Set(["worker.mjs", "velme_web.js", "velme_web_bg.wasm", ...cases.map(c => c.name + ".frame")]);
   await page.route("**/*", async route => {
     const url = new URL(route.request().url());
     const file = url.pathname.slice(1);
@@ -36,15 +50,35 @@ try {
       "Cross-Origin-Embedder-Policy": "require-corp",
     };
     if (!file) return route.fulfill({ headers, contentType: "text/html", body: "<!doctype html>" });
-    if (file === "worker.mjs" || file === "controller.mjs") {
+    if (assets.has(file)) {
+      const contentType = file.endsWith(".wasm") ? "application/wasm" : "text/javascript";
+      return route.fulfill({ headers, contentType, body: assets.get(file) });
+    }
+    if (file === "controller.mjs") {
       return route.fulfill({ headers, contentType: "text/javascript", body: await readFile(new URL(file, import.meta.url)) });
     }
     if (!files.has(file)) return route.abort();
+    if (file === "worker.mjs") return route.fulfill({ headers, contentType: "text/javascript", path: join(dir, file) });
     return route.fulfill({ path: join(dir, file) });
   });
   await page.goto("http://localhost/");
   const gallery = cases.find(c => c.name === "gallery");
   assert.ok(gallery);
+  if (stage) {
+    // Finding 1: the default runtime must reject the dossier-only live probe.
+    const frame = await readFile(join(dir, "gallery.frame"));
+    const end = 4 + frame.readUInt32LE();
+    const header = JSON.parse(frame.subarray(4, end));
+    assert.ok(!("probe" in header));
+    const control = Buffer.from(JSON.stringify({ ...header, probe: { live: 1 } }));
+    const size = Buffer.alloc(4);
+    size.writeUInt32LE(control.length);
+    assets.set("probe.frame", Buffer.concat([size, control, frame.subarray(end)]));
+    await assert.rejects(page.evaluate(async input => {
+      const controller = await import("./controller.mjs");
+      return controller.run(input);
+    }, { name: "probe", utc: gallery.utc, seed: gallery.seed }), /malformed_protocol/);
+  }
   let published;
   for (const c of [...cases, { ...gallery, cancel: true }]) {
     const { name, utc, seed, timeout, cancel } = c;
