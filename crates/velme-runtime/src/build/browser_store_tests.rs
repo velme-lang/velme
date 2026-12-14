@@ -5,7 +5,13 @@ use std::time::Duration;
 use serde_json::json;
 use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopCheck};
 use velme_diagnostics::Code;
-use velme_runtime_core::memory::{MemoryBuild, MemoryStore};
+use velme_runtime_core::files::MAX_PATH_BYTES;
+use velme_runtime_core::lock::MAX_LOCK_BYTES;
+use velme_runtime_core::memory::{
+    ARTIFACT_HEADER_BYTES, BrowserResourceLimit, MAX_MESSAGE_BYTES, MAX_PATH_COMPONENTS, MemoryBuild, MemoryStore,
+    PROJECT_HEADER_BYTES,
+};
+use velme_runtime_core::store::{MAX_ARTIFACT_BYTES, encode};
 use velme_runtime_core::{sched::Options as CoreOptions, verification, wave::SerialWaveExecutor};
 use velme_synth::{Identity, MonotonicClock, ProviderError, Scripted, Step, SynthProvider, WallClock};
 use velme_test_support::{goal_id, ir_json::literal, program};
@@ -127,8 +133,24 @@ fn run(
     file: &str,
     mode: Mode,
     backend: &dyn SynthBackend,
-    mut first_contact: impl FnMut(),
+    first_contact: impl FnMut(),
 ) -> (BuildReport, (usize, usize), Vec<CallRecord>) {
+    let (report, invocations, calls) = try_run(tx, source, file, mode, backend, first_contact);
+    (report.unwrap(), invocations, calls)
+}
+
+fn try_run(
+    tx: MemoryBuild,
+    source: &str,
+    file: &str,
+    mode: Mode,
+    backend: &dyn SynthBackend,
+    mut first_contact: impl FnMut(),
+) -> (
+    Result<BuildReport, BrowserResourceLimit>,
+    (usize, usize),
+    Vec<CallRecord>,
+) {
     let program = Arc::new(program(source));
     let clock = Arc::new(TestClock::default());
     let mut run = CoreOptions::new(clock.clone(), clock.clone(), clock.clone());
@@ -154,7 +176,7 @@ fn run(
             ..SynthOptions::default()
         },
     };
-    let (report, _) = tokio::runtime::Builder::new_current_thread()
+    let result = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
         .block_on(core::build(
@@ -169,7 +191,7 @@ fn run(
             &mut first_contact,
         ));
     (
-        report,
+        result.map(|(report, _)| report),
         host.invocations.into_inner().unwrap(),
         host.calls.into_inner().unwrap(),
     )
@@ -194,19 +216,16 @@ fn reply(body: serde_json::Value) -> String {
 }
 
 fn pick(value: i64) -> (MemoryStore, CoreLock) {
+    pick_at(value, "pick.velme")
+}
+
+fn pick_at(value: i64, file: &str) -> (MemoryStore, CoreLock) {
     let store = MemoryStore::new(1);
     let provider = Scripted::replies([reply(literal(value))]);
-    let (report, _, calls) = run(
-        store.begin(1).unwrap(),
-        PICK,
-        "pick.velme",
-        Mode::Build,
-        &provider,
-        || {
-            assert!(store.begin(1).is_none(), "a second build acquired publication rights");
-            assert!(store.lock().is_none());
-        },
-    );
+    let (report, _, calls) = run(store.begin(1).unwrap(), PICK, file, Mode::Build, &provider, || {
+        assert!(store.begin(1).is_none(), "a second build acquired publication rights");
+        assert!(store.lock().is_none());
+    });
     assert_eq!(
         report.goals[0].status,
         Status::Built(Source::Synthesized),
@@ -216,6 +235,169 @@ fn pick(value: i64) -> (MemoryStore, CoreLock) {
     let lock = store.lock().expect("published lock");
     assert_eq!(CoreLock::parse(&lock.to_text()).unwrap(), lock);
     (store, lock)
+}
+
+#[test]
+fn ac_cmp_13_browser_store_build_transaction_p7b_g8_6_folded_collision() {
+    let (store, prior) = pick_at(1, "A.velme");
+    let original = prior.entries.entry("A.velme", "Pick").unwrap().artifact;
+    let source = PICK.replace("Pick()", "Other()");
+    for path in ["a.velme", "Ａ.velme"] {
+        let provider = Scripted::replies([reply(literal(2))]);
+        let (report, _, _) = run(store.begin(1).unwrap(), &source, path, Mode::Build, &provider, || {});
+        assert_eq!(report.goals[0].status, Status::Built(Source::Synthesized));
+        assert_eq!(report.diagnostics.len(), 1, "{report:#?}");
+        assert_eq!(report.diagnostics[0].code, Code::FileError);
+        assert_eq!(store.lock().as_ref(), Some(&prior));
+        store.get(original).expect("previous generation still readable");
+    }
+    // A refused generation must not leave a store hit or keep publication rights.
+    let provider = Scripted::replies([reply(literal(2))]);
+    let (report, _, _) = run(
+        store.begin(1).unwrap(),
+        &source,
+        "B.velme",
+        Mode::Build,
+        &provider,
+        || {},
+    );
+    assert_eq!(report.goals[0].status, Status::Built(Source::Synthesized));
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(store.lock().unwrap().entries.entries().len(), 2);
+}
+
+#[test]
+fn ac_cmp_13_browser_store_build_transaction_p7b_g8_6_carried_path_over_limit() {
+    let (store, prior) = pick(1);
+    let bytes = format!("{}é.velme", "x".repeat(MAX_PATH_BYTES - "x.velme".len()));
+    let depth = format!("{}a.velme", "d/".repeat(MAX_PATH_COMPONENTS));
+    for path in [
+        bytes.as_str(),
+        depth.as_str(),
+        "/a.velme",
+        "a//b.velme",
+        "./a.velme",
+        "../a.velme",
+        "a\\b.velme",
+        "a:/b.velme",
+        "a./b.velme",
+        "a /b.velme",
+        "CON.velme",
+        ".VELME/a.velme",
+        "a.VELME",
+    ] {
+        let mut outgoing = prior.clone();
+        let mut carried = prior.entries.entries()[0].clone();
+        carried.file = path.to_owned();
+        outgoing.entries.insert(carried);
+        let mut tx = store.begin(1).unwrap();
+        assert!(
+            matches!(tx.publish(&outgoing, true, true), Err(PublishError::Io(_))),
+            "{path}"
+        );
+        assert_eq!(store.lock().as_ref(), Some(&prior));
+
+        let (report, _, _) = run(
+            store.begin(1).unwrap(),
+            PICK,
+            path,
+            Mode::Build,
+            &NoProvider(true),
+            || {},
+        );
+        assert_eq!(report.goals[0].status, Status::Built(Source::Store));
+        assert_eq!(report.diagnostics.len(), 1, "{path}");
+        assert_eq!(report.diagnostics[0].code, Code::FileError);
+        assert_eq!(store.lock().as_ref(), Some(&prior));
+    }
+}
+
+#[test]
+fn ac_cmp_13_browser_store_build_transaction_p7b_g8_6_shared_exact_path_accepted() {
+    let dirs = "d/".repeat(MAX_PATH_COMPONENTS - 1);
+    let path = format!(
+        "{dirs}{}.velme",
+        "x".repeat(MAX_PATH_BYTES - dirs.len() - ".velme".len())
+    );
+    let source = PICK.to_owned() + "\n" + &PICK.replace("Pick()", "Other()");
+    let store = MemoryStore::new(1);
+    let provider = Scripted::replies([reply(literal(1)), reply(literal(2))]);
+    let (report, _, _) = run(store.begin(1).unwrap(), &source, &path, Mode::Build, &provider, || {});
+    assert!(report.diagnostics.is_empty(), "{report:#?}");
+    let lock = store.lock().unwrap();
+    for name in ["Pick", "Other"] {
+        store.get(lock.entries.entry(&path, name).unwrap().artifact).unwrap();
+    }
+    for mode in [Mode::Build, Mode::Offline, Mode::Locked] {
+        let (report, _, _) = run(store.begin(1).unwrap(), &source, &path, mode, &NoProvider(false), || {});
+        assert!(report.diagnostics.is_empty(), "{report:#?}");
+        assert_eq!(report.summary.lock_hits, 2);
+        assert_eq!(store.lock().as_ref(), Some(&lock));
+    }
+}
+
+fn assert_build_overflow(store: &MemoryStore, prior: &CoreLock) {
+    let provider = Scripted::replies([reply(literal(2))]);
+    let source = PICK.replace("Pick()", "Other()");
+    let (result, _, _) = try_run(
+        store.begin(1).unwrap(),
+        &source,
+        "other.velme",
+        Mode::Build,
+        &provider,
+        || {},
+    );
+    assert_eq!(result.unwrap_err(), BrowserResourceLimit);
+    assert_eq!(store.lock().as_ref(), Some(prior));
+    store
+        .get(prior.entries.entry("pick.velme", "Pick").unwrap().artifact)
+        .unwrap();
+    assert!(store.begin(1).is_some());
+}
+
+#[test]
+fn ac_cmp_13_browser_store_build_transaction_p7b_g8_6_lock_over_limit() {
+    let (store, mut lock) = pick(1);
+    let mut extra = lock.entries.entries()[0].clone();
+    extra.file = "extra.velme".into();
+    lock.entries.insert(extra.clone());
+    let padding = MAX_LOCK_BYTES as usize - lock.to_text().len();
+    lock.entries.remove(&extra.file, &extra.name);
+    extra.name.push_str(&"x".repeat(padding));
+    lock.entries.insert(extra);
+    assert_eq!(lock.to_text().len(), MAX_LOCK_BYTES as usize);
+    assert!(store.begin(1).unwrap().publish(&lock, true, true).unwrap());
+    assert_build_overflow(&store, &lock);
+}
+
+#[test]
+fn ac_cmp_13_browser_store_build_transaction_p7b_g8_6_generation_over_limit() {
+    let (store, lock) = pick(1);
+    let p = program(PICK);
+    let artifact =
+        velme_runtime_core::locked::load(&p, goal_id(&p, "Pick"), "pick.velme", &lock.entries, &store).unwrap();
+    let mut tx = store.begin(1).unwrap();
+    let (_, text) = encode(&artifact.manifest, &artifact.ir).unwrap();
+    let mut left = MAX_MESSAGE_BYTES - PROJECT_HEADER_BYTES - lock.to_text().len() - ARTIFACT_HEADER_BYTES - text.len();
+    // Fill the retained cache exactly, restaging the pinned artifact without charging it twice.
+    tx.stage(&artifact.manifest, &artifact.ir).unwrap();
+    let mut manifest = artifact.manifest.clone();
+    while left > 0 {
+        manifest.provider = left.to_string();
+        let size = (left - ARTIFACT_HEADER_BYTES).min(MAX_ARTIFACT_BYTES as usize);
+        let base = encode(&manifest, &artifact.ir).unwrap().1.len();
+        manifest.provider.push_str(&"x".repeat(size - base));
+        tx.stage(&manifest, &artifact.ir).unwrap();
+        left -= ARTIFACT_HEADER_BYTES + size;
+    }
+    assert!(!tx.publish(&lock, false, true).unwrap());
+    let mut over = lock.clone();
+    over.language.push('x');
+    assert!(matches!(
+        store.begin(1).unwrap().publish(&over, true, true),
+        Err(PublishError::Host(BrowserResourceLimit))
+    ));
+    assert_build_overflow(&store, &lock);
 }
 
 #[test]

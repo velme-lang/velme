@@ -267,8 +267,26 @@ pub trait ValidationReservation {
     fn retain(self: Box<Self>);
 }
 
+/// Publication can fail with a file diagnostic or a terminal host outcome (R-CMP-20, D-295).
+#[derive(Debug)]
+pub enum PublishError<E> {
+    /// An ordinary lock write failure.
+    Io(io::Error),
+    /// The host refused the generation before publication.
+    Host(E),
+}
+
+impl<E> From<io::Error> for PublishError<E> {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
 /// One build's store view. The host defines when staged artifacts become visible (R-CMP-20).
 pub trait BuildStore: ArtifactReader {
+    /// Terminal host outcome, uninhabited for native builds (D-295).
+    type Rejection;
+
     /// Reads the current project lock, if present.
     fn lock(&self) -> Result<Option<Lock>, LockError>;
     /// Enumerates committed artifacts under the given synthesis key in store order.
@@ -279,5 +297,5 @@ pub trait BuildStore: ArtifactReader {
     fn stage(&mut self, manifest: &Manifest, ir: &ValidIr) -> Result<Fingerprint, StoreError>;
 
     /// Completes an authoring build. Returns true when a changed lock was published.
-    fn publish(&mut self, lock: &Lock, changed: bool, successful: bool) -> io::Result<bool>;
+    fn publish(&mut self, lock: &Lock, changed: bool, successful: bool) -> Result<bool, PublishError<Self::Rejection>>;
 }

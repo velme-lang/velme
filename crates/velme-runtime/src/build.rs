@@ -1,7 +1,6 @@
 //! Native build facade and the scheduler adapter used by portable verification.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -13,7 +12,7 @@ use velme_diagnostics::Diagnostic;
 use velme_ir::{Fingerprint, ValidIr};
 use velme_runtime_core::build::{self as core, LogGoal, VerificationHost};
 use velme_runtime_core::lock::Lock as CoreLock;
-use velme_runtime_core::store::{ArtifactReader, BuildStore};
+use velme_runtime_core::store::{ArtifactReader, BuildStore, PublishError};
 use velme_sema::hir::{GoalId, Program};
 use velme_synth::{CallRecord, SynthBackend, SynthOptions, TestInput, TestInputs, VerificationEffects};
 
@@ -68,7 +67,7 @@ pub fn build_with_lock_guard(
     };
     runtime.block_on(async {
         let host = NativeVerification::new(input);
-        let (mut report, rebuilt) = core::build(
+        let Ok((mut report, rebuilt)) = core::build(
             &core::BuildInput {
                 program: input.program,
                 source: input.source,
@@ -125,6 +124,8 @@ impl ArtifactReader for NativeStore<'_> {
 }
 
 impl BuildStore for NativeStore<'_> {
+    type Rejection = std::convert::Infallible;
+
     fn lock(&self) -> Result<Option<CoreLock>, LockError> {
         let bytes = Lock::read_bytes(self.project)?;
         self.generation.get_or_init(|| bytes.as_deref().map(blake3::hash));
@@ -143,7 +144,12 @@ impl BuildStore for NativeStore<'_> {
         self.store.put(manifest, ir)
     }
 
-    fn publish(&mut self, lock: &CoreLock, changed: bool, _successful: bool) -> io::Result<bool> {
+    fn publish(
+        &mut self,
+        lock: &CoreLock,
+        changed: bool,
+        _successful: bool,
+    ) -> Result<bool, PublishError<Self::Rejection>> {
         if changed {
             let text = lock.to_text();
             let current = || {

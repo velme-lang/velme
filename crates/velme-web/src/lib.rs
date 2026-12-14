@@ -208,7 +208,7 @@ impl HostTag {
             Self::MalformedProtocol => "malformed_protocol",
             Self::StaleHandle => "stale_handle",
             Self::StaleFiles => "stale_files",
-            Self::BrowserResourceLimit | Self::ReportTooLarge => "browser_resource_limit",
+            Self::BrowserResourceLimit | Self::ReportTooLarge => velme_runtime_core::memory::BrowserResourceLimit::TAG,
             Self::Cancelled => "cancelled",
             Self::WatchdogStop => "watchdog_stop",
             Self::EffectsUnavailable => "effects_unavailable",
