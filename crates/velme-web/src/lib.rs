@@ -2,17 +2,21 @@
 
 #![forbid(unsafe_code)]
 
+mod browser_effects;
 mod project;
 mod reports;
+mod virtual_files;
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use browser_effects::{BrowserEffects, ProjectEffects};
 use project::{Admitted, Prepared, WORKING_BYTES};
 use velme_builtins::Value;
 use velme_builtins::execution::HostBudget;
-use velme_diagnostics::Diagnostic;
+use velme_diagnostics::{Code, Diagnostic};
 use velme_runtime_core::clock::Clock;
+use velme_runtime_core::config::ProjectConfig;
 use velme_runtime_core::input::{decode_inputs, find_goal};
 use velme_runtime_core::locked;
 use velme_runtime_core::registry::Registry;
@@ -20,8 +24,11 @@ use velme_runtime_core::run_record::transitive_effects;
 use velme_runtime_core::sched::{self, GoalRun, Options};
 use velme_runtime_core::wave::SerialWaveExecutor;
 use velme_sema::hir::{GoalId, Program};
+use virtual_files::{Files, MergeError};
 
+pub use browser_effects::{EffectSnapshot, FetchFixture};
 pub use project::{ArtifactBytes, Project};
+pub use virtual_files::VirtualFile;
 
 /// The message protocol selected before any operation is dispatched.
 pub const PROTOCOL: &str = "velme-web/1";
@@ -43,7 +50,7 @@ pub struct Request<'a> {
     pub operation: Operation<'a>,
 }
 
-/// The operations available to a Worker with no provider or effect host.
+/// The locked operations available to a browser Worker (R-RUN-44).
 #[derive(Debug)]
 pub enum Operation<'a> {
     /// Analyze the source and validate any applicable pins.
@@ -66,6 +73,24 @@ pub enum Operation<'a> {
         /// Options for this evaluation.
         options: RunOptions,
     },
+    /// Evaluate a locked root with offline fixtures and the accepted virtual file generation (R-RUN-44).
+    RunWithEffects {
+        /// Handle issued by this adapter for the current revision.
+        handle: &'a Handle,
+        /// Optional UTF-8 JSON input object.
+        input: Option<&'a [u8]>,
+        /// Options for this evaluation.
+        options: RunOptions,
+        /// Fixture input and generation accepted for this run.
+        effects: EffectSnapshot<'a>,
+    },
+    /// Replace the committed virtual namespace with an imported snapshot (R-RUN-44).
+    ImportFiles {
+        /// Generation this import may replace.
+        file_generation: u64,
+        /// Complete replacement files.
+        files: &'a [VirtualFile<'a>],
+    },
     /// Release the active validated root.
     Release {
         /// The active handle.
@@ -83,7 +108,7 @@ pub enum Operation<'a> {
 /// Operation authorized by a locked handle.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HandlePurpose {
-    /// Execute a pure goal.
+    /// Execute a locked goal.
     #[default]
     Run,
     /// Use the validated root for Preview.
@@ -125,6 +150,8 @@ pub enum Outcome {
     Report(Vec<u8>),
     /// A complete validated root is active.
     Loaded(Handle),
+    /// The virtual file import was committed (R-RUN-44).
+    FilesImported,
     /// The active root was released.
     Released,
     /// Clear the active root.
@@ -140,6 +167,8 @@ pub enum HostTag {
     MalformedProtocol,
     /// The revision or handle is no longer active on this adapter.
     StaleHandle,
+    /// The supplied virtual file generation is no longer committed (R-RUN-44).
+    StaleFiles,
     /// A browser byte, working-memory or stack limit was crossed.
     BrowserResourceLimit,
     /// The complete report reply exceeds the message cap.
@@ -158,6 +187,7 @@ impl HostTag {
         match self {
             Self::MalformedProtocol => "malformed_protocol",
             Self::StaleHandle => "stale_handle",
+            Self::StaleFiles => "stale_files",
             Self::BrowserResourceLimit | Self::ReportTooLarge => "browser_resource_limit",
             Self::Cancelled => "cancelled",
             Self::WatchdogStop => "watchdog_stop",
@@ -171,6 +201,7 @@ impl HostTag {
             Self::ReportTooLarge => Some("This report is too large for the Playground. No files were saved."),
             Self::MalformedProtocol
             | Self::StaleHandle
+            | Self::StaleFiles
             | Self::BrowserResourceLimit
             | Self::Cancelled
             | Self::WatchdogStop
@@ -187,22 +218,26 @@ pub struct Adapter {
     latest_request: Option<u64>,
     pending: Option<Pending>,
     active: Option<Loaded>,
+    files: Arc<Files>,
+    file_generation: u64,
 }
 
 struct Pending {
     ticket: Arc<()>,
     reply: Reply,
-    update: HandleUpdate,
+    update: Update,
+    file_generation: u64,
 }
 
 /// An opaque ticket for a Worker result awaiting acceptance by the controller.
 #[derive(Clone)]
 pub struct Completion(Arc<()>);
 
-enum HandleUpdate {
+enum Update {
     Keep,
     Clear,
     Replace(Box<Loaded>),
+    Files { generation: u64, snapshot: Arc<Files> },
 }
 
 struct Loaded {
@@ -215,6 +250,7 @@ struct Loaded {
     goal: GoalId,
     registry: Registry,
     retained_bytes: usize,
+    effects: Option<Arc<ProjectEffects>>,
 }
 
 impl Adapter {
@@ -227,7 +263,19 @@ impl Adapter {
             latest_request: None,
             pending: None,
             active: None,
+            files: Arc::default(),
+            file_generation: 0,
         }
+    }
+
+    /// Generation of the committed virtual namespace (R-RUN-44).
+    pub fn file_generation(&self) -> u64 {
+        self.file_generation
+    }
+
+    /// Committed regular files, in path byte order (R-RUN-44).
+    pub fn virtual_files(&self) -> impl Iterator<Item = VirtualFile<'_>> {
+        self.files.iter()
     }
 
     /// Runs a request and accepts its completion synchronously.
@@ -280,16 +328,17 @@ impl Adapter {
         let ticket = Arc::new(());
         let (outcome, update) = self
             .execute(request.operation, frame)
-            .unwrap_or_else(|tag| (Outcome::Host(tag), HandleUpdate::Keep));
+            .unwrap_or_else(|tag| (Outcome::Host(tag), Update::Keep));
         self.pending = Some(Pending {
             ticket: Arc::clone(&ticket),
             reply: reply(outcome),
             update,
+            file_generation: self.file_generation,
         });
         Ok(Completion(ticket))
     }
 
-    /// Accepts a Worker result only while its request is pending here.
+    /// Compare and publish the pending result and its virtual file update together (R-RUN-44).
     pub fn complete(&mut self, completion: Completion) -> Option<Reply> {
         if !self
             .pending
@@ -299,10 +348,17 @@ impl Adapter {
             return None;
         }
         let pending = self.pending.take()?;
+        if self.revision != Some(pending.reply.revision) || self.file_generation != pending.file_generation {
+            return None;
+        }
         match pending.update {
-            HandleUpdate::Keep => {}
-            HandleUpdate::Clear => self.active = None,
-            HandleUpdate::Replace(loaded) => self.active = Some(*loaded),
+            Update::Keep => {}
+            Update::Clear => self.active = None,
+            Update::Replace(loaded) => self.active = Some(*loaded),
+            Update::Files { generation, snapshot } => {
+                self.files = snapshot;
+                self.file_generation = generation;
+            }
         }
         Some(pending.reply)
     }
@@ -324,26 +380,65 @@ impl Adapter {
         })
     }
 
-    fn execute(&self, operation: Operation<'_>, frame: usize) -> Result<(Outcome, HandleUpdate), HostTag> {
-        let held = self.active.as_ref().map_or(0, |loaded| loaded.retained_bytes);
-        let keep = HandleUpdate::Keep;
+    fn execute(&self, operation: Operation<'_>, frame: usize) -> Result<(Outcome, Update), HostTag> {
+        let held = self.files.retained_bytes() + self.active.as_ref().map_or(0, |loaded| loaded.retained_bytes);
+        let keep = Update::Keep;
         match operation {
             Operation::Check(project) => Ok((check(project, held, frame)?, keep)),
-            Operation::LoadLocked { project, goal, purpose } => load(project, goal, purpose, held, frame),
-            Operation::Run { handle, input, options } => {
+            Operation::LoadLocked { project, goal, purpose } => load(project, goal, purpose, &self.files, held, frame),
+            Operation::Run { handle, input, options }
+            | Operation::RunWithEffects {
+                handle, input, options, ..
+            } => {
                 let active = self.active(handle)?;
                 if active.purpose != HandlePurpose::Run {
                     return Err(HostTag::StaleHandle);
                 }
-                Ok((active.run(input, options, &self.clock, frame)?, keep))
+                let snapshot = match operation {
+                    Operation::RunWithEffects { effects, .. } => Some(effects),
+                    _ => None,
+                };
+                let (outcome, files) = active.run(input, options, self, frame, snapshot)?;
+                Ok((outcome, files.map_or(Ok(keep), |files| self.file_update(files))?))
+            }
+            Operation::ImportFiles { file_generation, files } => {
+                self.check_generation(file_generation)?;
+                let (files, working) = Files::import(files, held, frame)?;
+                if let Some(loaded) = &self.active
+                    && let Some(diagnostic) = root_obstruction(&files, loaded.effects.as_deref(), working)?
+                {
+                    let mut report = reports::Report::new(&loaded.file, &loaded.source, &loaded.diagnostics, working)?;
+                    report.diagnostics(&[diagnostic])?;
+                    return Ok((report.finish()?, keep));
+                }
+                Ok((Outcome::FilesImported, self.file_update(files)?))
             }
             Operation::Release { handle } => {
                 self.active(handle)?;
-                Ok((Outcome::Released, HandleUpdate::Clear))
+                Ok((Outcome::Released, Update::Clear))
             }
-            Operation::Reset => Ok((Outcome::Reset, HandleUpdate::Clear)),
+            Operation::Reset => Ok((Outcome::Reset, Update::Clear)),
             Operation::Cancel { .. } => Err(HostTag::MalformedProtocol),
         }
+    }
+
+    fn check_generation(&self, generation: u64) -> Result<(), HostTag> {
+        if generation == self.file_generation {
+            Ok(())
+        } else {
+            Err(HostTag::StaleFiles)
+        }
+    }
+
+    fn file_update(&self, files: Files) -> Result<Update, HostTag> {
+        let generation = self
+            .file_generation
+            .checked_add(1)
+            .ok_or(HostTag::BrowserResourceLimit)?;
+        Ok(Update::Files {
+            generation,
+            snapshot: Arc::new(files),
+        })
     }
 
     fn active(&self, handle: &Handle) -> Result<&Loaded, HostTag> {
@@ -384,11 +479,18 @@ fn load(
     project: Project<'_>,
     goal: &str,
     purpose: HandlePurpose,
+    files: &Files,
     held: usize,
     frame: usize,
-) -> Result<(Outcome, HandleUpdate), HostTag> {
+) -> Result<(Outcome, Update), HostTag> {
     let prepared = Admitted::new(project, Some(goal), held, frame)?.prepare(false);
-    match prepare_root(&prepared, goal)? {
+    let mut root = prepare_root(&prepared, goal)?;
+    if root.is_ok()
+        && let Some(diagnostic) = root_obstruction(files, prepared.effects.as_ref(), prepared.store.remaining())?
+    {
+        root = Err((Some(goal), vec![diagnostic]));
+    }
+    match root {
         Ok((id, registry)) => {
             let handle = Handle(Arc::new(()));
             let loaded = Loaded {
@@ -401,8 +503,9 @@ fn load(
                 program: prepared.program.ok_or(HostTag::MalformedProtocol)?,
                 goal: id,
                 registry,
+                effects: prepared.effects.map(Arc::new),
             };
-            Ok((Outcome::Loaded(handle), HandleUpdate::Replace(Box::new(loaded))))
+            Ok((Outcome::Loaded(handle), Update::Replace(Box::new(loaded))))
         }
         Err((goal, diagnostics)) => {
             let mut report = reports::Report::new(
@@ -416,9 +519,26 @@ fn load(
             } else {
                 report.diagnostics(&diagnostics)?;
             }
-            Ok((report.finish()?, HandleUpdate::Keep))
+            Ok((report.finish()?, Update::Keep))
         }
     }
+}
+
+fn root_obstruction(
+    files: &Files,
+    effects: Option<&ProjectEffects>,
+    working: usize,
+) -> Result<Option<Diagnostic>, HostTag> {
+    let Some(effects) = effects else { return Ok(None) };
+    Ok(files
+        .root_obstruction(effects.directories(), working)?
+        .map(|(file, root)| {
+            Diagnostic::new(
+                Code::EffectFailed,
+                Default::default(),
+                format!("The virtual file `{file}` blocks the granted directory `{root}`."),
+            )
+        }))
 }
 
 type RootResult<'a> = Result<(GoalId, Registry), (Option<&'a str>, Vec<Diagnostic>)>;
@@ -450,18 +570,21 @@ impl Loaded {
         &self,
         input: Option<&[u8]>,
         flags: RunOptions,
-        clock: &Arc<dyn Clock>,
+        adapter: &Adapter,
         frame: usize,
-    ) -> Result<Outcome, HostTag> {
+        snapshot: Option<EffectSnapshot<'_>>,
+    ) -> Result<(Outcome, Option<Files>), HostTag> {
+        let (frame, fixture_reserve) = snapshot.map_or(Ok((frame, 0)), |snapshot| snapshot.measure(frame))?;
         let input = project::run_input(input, frame)?;
         let input_working = input.map_or(Ok(0), project::input_reserve)?;
         let mut working = WORKING_BYTES;
-        project::spend(&mut working, self.retained_bytes)?;
+        project::spend(&mut working, self.retained_bytes + adapter.files.retained_bytes())?;
         project::spend(&mut working, frame + input.map_or(0, str::len))?;
         project::spend(&mut working, input_working)?;
         let decode_scratch = input_working;
         project::spend(&mut working, decode_scratch)?;
-        let goal = &self.program.goals.get(self.goal.0).ok_or(HostTag::StaleHandle)?.name;
+        let target = self.program.goals.get(self.goal.0).ok_or(HostTag::StaleHandle)?;
+        let goal = &target.name;
         let inputs = decode_inputs(&self.program, self.goal, input, &[]);
         working += decode_scratch;
         let inputs = match inputs {
@@ -469,37 +592,100 @@ impl Loaded {
             Err(diagnostics) => {
                 let mut report = reports::Report::new(&self.file, &self.source, &self.diagnostics, working)?;
                 report.failed(goal, &diagnostics)?;
-                return report.finish();
+                return Ok((report.finish()?, None));
             }
         };
-        if !transitive_effects(&self.program, self.goal).is_empty() {
+
+        let effects = transitive_effects(&self.program, self.goal);
+        if effects
+            .iter()
+            .any(|effect| !matches!(*effect, "fetch" | "read" | "write"))
+            || (!effects.is_empty() && snapshot.is_none())
+        {
             return Err(HostTag::EffectsUnavailable);
         }
+        if let Some(snapshot) = snapshot {
+            adapter.check_generation(snapshot.file_generation)?;
+        }
+        project::spend(&mut working, fixture_reserve)?;
+        if snapshot.is_some() && self.effects.is_none() {
+            project::spend(&mut working, browser_effects::CONFIG_RESERVE)?;
+        }
         let host = Arc::new(HostBudget::new(working as u64, 128));
-        let run = self.schedule(inputs, clock, flags, &host)?;
+        let browser = snapshot
+            .map(|snapshot| {
+                let config = self
+                    .effects
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(ProjectConfig::default().into()));
+                BrowserEffects::new(config, Arc::clone(&adapter.files), snapshot, Arc::clone(&host))
+            })
+            .transpose()?;
+
+        let mut options = Options::new(Arc::clone(&adapter.clock), Arc::new(ZeroClock), Arc::new(ZeroClock));
+        options.keep_events = flags.trace;
+        options.host_budget = Some(Arc::clone(&host));
+        if let Some(browser) = &browser {
+            browser.configure(&mut options, effects.contains("write"));
+        }
+        let mut run = self.schedule(inputs, options, &host)?;
         if !run.reproducible() {
             return Err(HostTag::WatchdogStop);
         }
-        let mut report = reports::Report::new(&self.file, &self.source, &self.diagnostics, host.remaining() as usize)?;
+        let mut remaining = host.remaining() as usize;
+        let files = if let Some(browser) = browser {
+            let batch = browser.take_staged()?;
+            if run.outcome.is_ok() && !batch.is_empty() {
+                let merged = match adapter.files.merge(&batch, &mut remaining) {
+                    Ok(files) => match root_obstruction(&files, self.effects.as_deref(), remaining)? {
+                        Some(diagnostic) => Err(diagnostic),
+                        None => Ok(files),
+                    },
+                    Err(MergeError::Limit) => return Err(HostTag::BrowserResourceLimit),
+                    Err(MergeError::Collision) => Err(Diagnostic::new(
+                        Code::WriteConflict,
+                        target.span,
+                        "The saved paths conflict with the virtual files. No files were saved.",
+                    )),
+                    Err(MergeError::Obstructed { file, descendant }) => Err(Diagnostic::new(
+                        Code::EffectFailed,
+                        target.span,
+                        format!(
+                            "The virtual file `{file}` blocks a directory needed for `{descendant}`. No files were saved."
+                        ),
+                    )),
+                };
+                match merged {
+                    Ok(files) => {
+                        project::spend(
+                            &mut remaining,
+                            batch.iter().map(|(path, _)| size_of::<String>() + path.len()).sum(),
+                        )?;
+                        run.saved = batch.into_iter().map(|(path, _)| path).collect();
+                        Some(files)
+                    }
+                    Err(diagnostic) => {
+                        run.outcome = Err(sched::Failed::new(goal, vec![diagnostic]));
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut report = reports::Report::new(&self.file, &self.source, &self.diagnostics, remaining)?;
         report.run(goal, &run, flags.trace)?;
-        report.finish()
+        Ok((report.finish()?, files))
     }
 
-    fn schedule(
-        &self,
-        inputs: Vec<Value>,
-        clock: &Arc<dyn Clock>,
-        flags: RunOptions,
-        host: &Arc<HostBudget>,
-    ) -> Result<GoalRun, HostTag> {
+    fn schedule(&self, inputs: Vec<Value>, options: Options, host: &Arc<HostBudget>) -> Result<GoalRun, HostTag> {
         // The scheduler owns a second copy of the loaded project only during evaluation.
         let scheduler_copy = self.retained_bytes as u64;
         if !host.reserve(scheduler_copy) {
             return Err(HostTag::BrowserResourceLimit);
         }
-        let mut options = Options::new(Arc::clone(clock), Arc::new(ZeroClock), Arc::new(ZeroClock));
-        options.keep_events = flags.trace;
-        options.host_budget = Some(Arc::clone(host));
         let run = sched::run_goal(
             &Arc::new(SerialWaveExecutor),
             &self.program,

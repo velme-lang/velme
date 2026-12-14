@@ -36,7 +36,10 @@ impl EffectHandler for GivenHandler {
         let result = if stopped() {
             Err(Error::RunStopped.into())
         } else {
-            let given = self.0.iter().find(|s| s.op == op && s.args == args);
+            let given = self
+                .0
+                .iter()
+                .find(|s| s.op == op && given_args_match(op, &s.args, args));
             if let Some(stub) = given {
                 sized(op, args, stub.result.clone())
             } else if op == velme_builtins::TODAY
@@ -56,6 +59,15 @@ impl EffectHandler for GivenHandler {
             retries: 0,
             proxied: false,
         }
+    }
+}
+
+fn given_args_match(op: &str, supplied: &[Value], args: &[Value]) -> bool {
+    match (op, supplied, args) {
+        ("fetch" | "fetch_text", [Value::Text(supplied)], [Value::Text(url)]) => {
+            crate::fetch::fixture_request_identity(supplied) == crate::fetch::fixture_request_identity(url)
+        }
+        _ => supplied == args,
     }
 }
 

@@ -4,7 +4,8 @@ use ureq::http::{Uri, Version};
 use velme_builtins::execution::{Error, Failure};
 
 use super::{FetchCredentials, safe_fetch_target};
-use crate::{FetchAuthBinding, FetchAuthPlacement};
+use crate::FetchAuthPlacement;
+use velme_runtime_core::fetch::{credential_grant_matches, default_port, effective_port, eligible_authority};
 
 const MAX_WIRE_URL: usize = 16 * 1024;
 const MAX_REQUEST_HEADERS: usize = 8 * 1024;
@@ -18,25 +19,12 @@ pub(super) struct Credential<'a> {
 
 impl<'a> Credential<'a> {
     pub(super) fn for_initial_url(snapshot: &'a FetchCredentials, uri: &Uri) -> Option<Self> {
-        let host = uri.host()?;
-        let authority = uri.authority()?.as_str();
-        if !eligible_authority(host) || (authority != host && uri.port_u16().is_none()) {
-            return None;
-        }
-        let scheme = uri.scheme_str()?;
-        let port = effective_port(uri);
         snapshot.bindings.iter().find_map(|(grant, binding)| {
-            let (bound_host, bound_port, http_fixture) = FetchAuthBinding::origin(grant)?;
-            let explicit_port = grant.contains(':');
-            if !bound_host.eq_ignore_ascii_case(host)
-                || port != bound_port
-                || (explicit_port && uri.port_u16() != Some(port))
-                || !(scheme == "https" || (scheme == "http" && http_fixture))
-            {
+            if !credential_grant_matches(grant, uri) {
                 return None;
             }
             Some(Self {
-                explicit_port,
+                explicit_port: grant.contains(':'),
                 placement: binding.placement(),
                 value: snapshot.values.get(binding.secret())?,
             })
@@ -46,18 +34,6 @@ impl<'a> Credential<'a> {
     pub(super) fn accepts_port(&self, uri: &Uri) -> bool {
         !self.explicit_port || uri.port_u16().is_some()
     }
-}
-
-fn eligible_authority(host: &str) -> bool {
-    host.is_ascii() && !host.contains('%') && !host.ends_with('.')
-}
-
-pub(super) fn effective_port(uri: &Uri) -> u16 {
-    uri.port_u16().unwrap_or_else(|| default_port(uri))
-}
-
-fn default_port(uri: &Uri) -> u16 {
-    if uri.scheme_str() == Some("https") { 443 } else { 80 }
 }
 
 pub(super) fn same_origin(current: &Uri, next: &Uri) -> bool {

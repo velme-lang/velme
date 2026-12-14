@@ -138,6 +138,17 @@ impl<'a> Report<'a> {
             .iter()
             .map(|call| CallJson::of(call, &str::to_owned))
             .collect();
+        for path in &run.saved {
+            spend(
+                &mut self.remaining,
+                size_of::<velme_runtime_core::report::SavedJson>() + path.len(),
+            )?;
+        }
+        result.saved = run
+            .saved
+            .iter()
+            .map(|path| velme_runtime_core::report::SavedJson { path: path.clone() })
+            .collect();
         if trace {
             self.serializer_scratch = trace_scratch(run);
             result.trace = Some(run.trace(self.path));
