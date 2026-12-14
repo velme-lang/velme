@@ -5,6 +5,7 @@
 
 #[cfg(feature = "provider-anthropic")]
 mod anthropic;
+pub mod anthropic_codec;
 mod attempt;
 mod domain;
 #[cfg(feature = "provider-external")]
@@ -25,7 +26,6 @@ mod options;
 mod probe;
 mod prompt;
 mod provider;
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
 mod recipe;
 mod record;
 mod replay;
@@ -39,7 +39,8 @@ mod url;
 mod verify;
 
 #[cfg(feature = "provider-anthropic")]
-pub use anthropic::{Anthropic, AnthropicConfig, ApiKey, KeyError};
+pub use anthropic::{Anthropic, ApiKey, KeyError};
+pub use anthropic_codec::AnthropicConfig;
 pub use attempt::{Cause, LogCause, Rejection};
 #[cfg(feature = "provider-external")]
 pub use external::{External, ExternalConfig, ExternalToken, TOKEN_VARIABLE, TokenMalformed, has_certificate};

@@ -6,6 +6,7 @@ mod admission;
 mod browser_effects;
 mod preview;
 mod project;
+pub mod provider_exchange;
 mod reports;
 mod virtual_files;
 

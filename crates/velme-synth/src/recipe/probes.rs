@@ -180,7 +180,7 @@ fn renders() -> (Value, Value) {
                 ..SynthOptions::default()
             };
             let envelope = match provider {
-                "anthropic" => crate::anthropic::envelope(&options, velme_sema::LanguageVersion::DEFAULT),
+                "anthropic" => crate::anthropic_codec::envelope(&options, velme_sema::LanguageVersion::DEFAULT),
                 _ => crate::ollama::envelope(&options, velme_sema::LanguageVersion::DEFAULT),
             };
             let version = options.input_version_with_recipe(&envelope);
@@ -534,7 +534,7 @@ fn provider_token_limits_match_the_key_when_call_limits_differ() {
             serde_json::from_str(&Anthropic::new(config).request_body(&request, &limits).expect("body")).expect("JSON");
         assert_eq!(
             body["max_tokens"],
-            crate::anthropic::envelope(&options, velme_sema::LanguageVersion::DEFAULT)["max_tokens"]
+            crate::anthropic_codec::envelope(&options, velme_sema::LanguageVersion::DEFAULT)["max_tokens"]
         );
         let mut config = OllamaConfig::new("probe-model");
         config.options = options.clone();
@@ -566,10 +566,10 @@ fn finding_4_date_reply_schema_is_in_the_provider_envelope_hash() {
     config.options = options.clone();
     let anthropic = Anthropic::new(config);
     let body: Value = serde_json::from_str(&anthropic.request_body(&request, &limits).expect("body")).expect("JSON");
-    let mut sent = crate::anthropic::envelope(&options, LanguageVersion::V03);
+    let mut sent = crate::anthropic_codec::envelope(&options, LanguageVersion::V03);
     sent["tools"] = body["tools"].clone();
     assert!(sent["tools"].to_string().contains(r#""const":"Date""#));
-    assert_eq!(sent, crate::anthropic::envelope(&options, program.version()));
+    assert_eq!(sent, crate::anthropic_codec::envelope(&options, program.version()));
     let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
     let identity = runtime
         .block_on(anthropic.identify_for_language(program.version()))

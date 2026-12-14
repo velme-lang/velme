@@ -1,7 +1,6 @@
 //! Reply notation (`compiler/22` §4.2): text is lowered before the IR trust boundary.
 
 mod hints;
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
 pub(crate) use hints::recipe;
 mod lex;
 mod lower;
@@ -43,7 +42,6 @@ macro_rules! rules {
         pub enum Rule { $( $(#[$doc])* $variant, )* }
 
         impl Rule {
-            #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
             pub(crate) const ALL: &'static [Self] = &[$(Self::$variant),*];
         }
     };

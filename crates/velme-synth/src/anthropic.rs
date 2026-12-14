@@ -10,32 +10,23 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use serde_json::{Map, Value, json};
-use velme_ir::{MAX_JSON_DEPTH, from_json_str_within, to_canonical_string};
 
+#[cfg(test)]
+use crate::DEFAULT_MAX_OUTPUT_TOKENS;
+#[cfg(test)]
+use crate::anthropic_codec::envelope;
+use crate::anthropic_codec::{API_VERSION, AnthropicConfig, SYSTEM, read_response, status_error};
 use crate::http::{agent, read_body, rejected, transport_error};
+#[cfg(test)]
 use crate::options::{ReplyFormat, SynthOptions};
-use crate::prompt::{Role, render_with};
-use crate::provider::{
-    Called, DEFAULT_MAX_OUTPUT_TOKENS, Identity, MalformedReason, ProviderError, ReplyMeta, SynthBackend, SynthLimits,
-    SynthProvider, SynthReply, Unread, Usage, unread,
-};
+use crate::provider::{Called, Identity, ProviderError, SynthBackend, SynthLimits, SynthProvider, SynthReply};
 use crate::request::SynthRequest;
-use crate::schema::{notation_reply_schema, reply_schema_for};
-use crate::transport::{ENVELOPE_DEPTH, Sleeper, StdSleeper, with_generation_retries};
+use crate::transport::{Sleeper, StdSleeper, with_generation_retries};
+#[cfg(test)]
+use serde_json::json;
 
 /// Where the Messages API is, unless a test says otherwise (D-98).
 const BASE_URL: &str = "https://api.anthropic.com";
-
-/// The API version header value.
-const API_VERSION: &str = "2023-06-01";
-
-/// The tool whose input is a goal's body, and the one whose input is a question (R-SYNTH-44).
-const WRITE_GOAL: &str = "write_goal";
-const ASK_QUESTION: &str = "ask_question";
-
-/// The system prompt: `tool_choice` can't force a tool on current models, so the request asks for one (R-SYNTH-44).
-const SYSTEM: &str = "Answer only by calling exactly one of the two tools, `write_goal` or `ask_question`, once. Write no text before or after the call: put everything in the tool input.";
 
 /// An API key. Its `Debug` and `Display` print `***` (R-SEC-06); the text leaves it only into the request header.
 #[derive(Clone, PartialEq, Eq)]
@@ -107,31 +98,6 @@ impl fmt::Display for ApiKey {
     }
 }
 
-/// The settings of the `anthropic` provider (`tooling/40` §5.1).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AnthropicConfig {
-    /// The model id; there is no built-in default.
-    pub model: String,
-    /// The model for retries; attempt 0 uses `model` (R-SYNTH-39).
-    pub retry_model: Option<String>,
-    /// Whether the end of the fixed prompt prefix is a cache breakpoint (R-SYNTH-34).
-    pub prompt_cache: bool,
-    /// The settings that shape the prompt and enter `input_version` (R-SYNTH-40).
-    pub options: SynthOptions,
-}
-
-impl AnthropicConfig {
-    /// The defaults with `model`.
-    pub fn new(model: impl Into<String>) -> Self {
-        AnthropicConfig {
-            model: model.into(),
-            retry_model: None,
-            prompt_cache: true,
-            options: SynthOptions::default(),
-        }
-    }
-}
-
 /// Where the key is read from, each time a request is made.
 #[derive(Clone)]
 enum KeySource {
@@ -178,13 +144,9 @@ impl Anthropic {
 
     /// The provider for `config`, talking to the real API with the key from the environment.
     pub fn new(config: AnthropicConfig) -> Self {
-        let model = match &config.retry_model {
-            Some(retry) => format!("{}+{retry}", config.model),
-            None => config.model.clone(),
-        };
-        let input_version = config
-            .options
-            .input_version_with_recipe(&envelope(&config.options, velme_sema::LanguageVersion::DEFAULT));
+        let Identity {
+            model, input_version, ..
+        } = config.identity(velme_sema::LanguageVersion::DEFAULT);
         Anthropic {
             config,
             model,
@@ -219,70 +181,11 @@ impl Anthropic {
         self
     }
 
-    /// The model for attempt `attempt` of a goal: `model` for attempt 0, `retry_model` for the rest (R-SYNTH-39).
-    fn model_for(&self, attempt: u32) -> &str {
-        match (&self.config.retry_model, attempt) {
-            (Some(retry), 1..) => retry,
-            _ => &self.config.model,
-        }
-    }
-
     /// The request body: the conversation of R-SYNTH-11, the two tools and the system prompt asking for one of them. It is
     /// what `call` sends, built with no network and no key, so a tool can show exactly what the model would be asked.
     #[doc(hidden)]
     pub fn request_body(&self, request: &SynthRequest, limits: &SynthLimits) -> Result<String, ProviderError> {
-        let prompt = render_with(request, &self.config.options.prompt())
-            .map_err(|_| ProviderError::Internal("the prompt could not be rendered".to_owned()))?;
-        let mut messages = Vec::new();
-        let mut prefix = json!({"type": "text", "text": prompt.prefix});
-        if self.config.prompt_cache
-            && let Some(block) = prefix.as_object_mut()
-        {
-            // The end of the fixed prefix: everything up to here is the same for every goal (R-SYNTH-34).
-            block.insert("cache_control".to_owned(), json!({"type": "ephemeral"}));
-        }
-        let first = [prefix, json!({"type": "text", "text": prompt.task})];
-        messages.push(json!({"role": "user", "content": first}));
-        // An earlier reply goes back as the tool call it was and its feedback as that call's result; a reply that isn't
-        // a JSON object, and its feedback, stay text (R-SYNTH-11, D-150).
-        let mut call: Option<String> = None;
-        for (n, turn) in prompt.retries.iter().enumerate() {
-            let message = match turn.role {
-                Role::Assistant => match from_json_str_within::<Value>(&turn.text, MAX_JSON_DEPTH) {
-                    Ok(input @ Value::Object(_)) => {
-                        let name = if input.get("question").is_some() && input.get("body").is_none() {
-                            ASK_QUESTION
-                        } else {
-                            WRITE_GOAL
-                        };
-                        let id = format!("toolu_retry_{n}");
-                        let block = json!({"type": "tool_use", "id": id, "name": name, "input": input});
-                        call = Some(id);
-                        json!({"role": "assistant", "content": [block]})
-                    }
-                    _ => {
-                        call = None;
-                        json!({"role": "assistant", "content": [{"type": "text", "text": turn.text}]})
-                    }
-                },
-                Role::User => match call.take() {
-                    Some(id) => json!({"role": "user", "content": [
-                        {"type": "tool_result", "tool_use_id": id, "content": turn.text},
-                    ]}),
-                    None => json!({"role": "user", "content": [{"type": "text", "text": turn.text}]}),
-                },
-            };
-            messages.push(message);
-        }
-        let body = json!({
-            "model": self.model_for(limits.attempt),
-            "max_tokens": self.config.options.max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
-            "system": SYSTEM,
-            "messages": messages,
-            "tools": tools(request, self.config.options.reply_format)?,
-            "tool_choice": tool_choice(),
-        });
-        to_canonical_string(&body).map_err(|_| ProviderError::Internal("the request could not be written".to_owned()))
+        self.config.request_body(request, limits)
     }
 
     /// One HTTP exchange: the response body of a success, or the error the status or the transport means.
@@ -304,140 +207,14 @@ impl Anthropic {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map(Duration::from_secs);
-        match status {
-            200..=299 => read_body(&mut response),
-            401 | 403 => Err(ProviderError::KeyRejected),
-            404 => Err(ProviderError::NotConfigured),
-            429 => Err(ProviderError::RateLimited { retry_after }),
-            300..=399 | 408 | 500..=599 => Err(ProviderError::Unavailable(format!(
-                "the provider answered with status {status}"
-            ))),
-            400..=499 => Err(rejected(status, &mut response, "/error/message", Some(key.0.as_str()))),
-            _ => Err(ProviderError::Internal(format!(
-                "the provider answered with status {status}"
-            ))),
+        match status_error(status, retry_after) {
+            None => read_body(&mut response),
+            Some(ProviderError::Rejected { .. }) => {
+                Err(rejected(status, &mut response, "/error/message", Some(key.0.as_str())))
+            }
+            Some(error) => Err(error),
         }
     }
-}
-
-fn tool_choice() -> Value {
-    json!({"type": "auto"})
-}
-
-#[allow(clippy::expect_used)] // The built-in reply schema always defines both tools.
-pub(crate) fn envelope(options: &SynthOptions, version: velme_sema::LanguageVersion) -> Value {
-    json!({
-        "api_version": API_VERSION,
-        "system": SYSTEM,
-        "tools": tools_from_schema(&reply_schema_for(options.reply_format, version), options.reply_format)
-            .expect("the built-in reply schema defines both tools"),
-        "tool_choice": tool_choice(),
-        "max_tokens": options.max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
-    })
-}
-
-/// The two tools of R-SYNTH-44. `write_goal` takes the body object (D-103), `ask_question` the question object; the reply
-/// schema's shared definitions move under the goal's, where its `$ref`s resolve.
-fn tools(request: &SynthRequest, format: ReplyFormat) -> Result<Value, ProviderError> {
-    tools_from_schema(&request.output_schema, format)
-}
-
-fn tools_from_schema(schema: &Value, format: ReplyFormat) -> Result<Value, ProviderError> {
-    let bad = || ProviderError::Internal("the reply schema has no goal or question".to_owned());
-    let (goal, question) = match format {
-        ReplyFormat::IrJson => {
-            let mut defs: Map<String, Value> = schema
-                .get("$defs")
-                .and_then(Value::as_object)
-                .cloned()
-                .ok_or_else(bad)?;
-            let Value::Object(mut goal) = defs.remove("Body").ok_or_else(bad)? else {
-                return Err(bad());
-            };
-            let question = defs.remove("Question").ok_or_else(bad)?;
-            goal.insert("$defs".to_owned(), Value::Object(defs));
-            (Value::Object(goal), question)
-        }
-        ReplyFormat::Notation => match notation_reply_schema()
-            .get("anyOf")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-        {
-            Some([goal, question]) => (goal.clone(), question.clone()),
-            _ => return Err(bad()),
-        },
-    };
-    let shape = if format == ReplyFormat::Notation {
-        "\"<notation text>\""
-    } else {
-        "<expression>"
-    };
-    let description = format!("Return the goal's body: {{\"body\": {shape}}}.");
-    Ok(json!([
-        {
-            "name": WRITE_GOAL,
-            "description": description,
-            "input_schema": goal,
-        },
-        {
-            "name": ASK_QUESTION,
-            "description": "Ask one question, only when the plan leaves open a choice that changes the result.",
-            "input_schema": question,
-        },
-    ]))
-}
-
-/// The reply and the tokens of a successful response (R-SYNTH-44): the input of the one tool called. A refusal is
-/// `Refused`; no tool call, a second one, an unknown tool or a cut-off reply is `Malformed`.
-// A response that gave no reply is rare and read once; boxing it would only add noise to every `?`.
-#[allow(clippy::result_large_err)]
-fn read_response(text: &str) -> Result<(String, Usage, ReplyMeta), Unread> {
-    let malformed = |why: MalformedReason| ProviderError::Malformed(Some(why));
-    // The envelope adds a few levels around a reply, which is itself held to the IR depth limit.
-    let doc: Value = from_json_str_within(text, MAX_JSON_DEPTH + ENVELOPE_DEPTH)
-        .map_err(|_| (malformed(MalformedReason::ResponseNotJson), None))?;
-    // Cache use is reported by the fields being there; `0` is a report (R-SYNTH-23).
-    let reported = |name: &str| doc.pointer(&format!("/usage/{name}")).and_then(Value::as_u64);
-    let usage = Usage {
-        input_tokens: reported("input_tokens").unwrap_or(0),
-        output_tokens: reported("output_tokens").unwrap_or(0),
-        cache_read_tokens: reported("cache_read_input_tokens"),
-        cache_write_tokens: reported("cache_creation_input_tokens"),
-    };
-    let blocks = doc.get("content").and_then(Value::as_array).map(|blocks| {
-        blocks
-            .iter()
-            .map(|block| block.get("type").and_then(Value::as_str).unwrap_or_default().to_owned())
-            .collect()
-    });
-    let meta = ReplyMeta {
-        stop_reason: doc.get("stop_reason").and_then(Value::as_str).map(str::to_owned),
-        blocks,
-    };
-    // A failure from here on still shows how the response looked and what it billed.
-    let unread = |why: ProviderError| unread(why, &meta, usage);
-    match doc.get("stop_reason").and_then(Value::as_str) {
-        Some("refusal") => return Err(unread(ProviderError::Refused(String::new()))),
-        Some("max_tokens") => return Err(unread(malformed(MalformedReason::CutOff))),
-        _ => {}
-    }
-    let mut calls = doc
-        .get("content")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-        .iter()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"));
-    let (Some(call), None) = (calls.next(), calls.next()) else {
-        return Err(unread(malformed(MalformedReason::NotOneTool)));
-    };
-    let name = call.get("name").and_then(Value::as_str);
-    let input = call.get("input").filter(|input| input.is_object());
-    let (true, Some(input)) = (matches!(name, Some(WRITE_GOAL | ASK_QUESTION)), input) else {
-        return Err(unread(malformed(MalformedReason::UnknownTool)));
-    };
-    let reply = to_canonical_string(input).map_err(|_| unread(malformed(MalformedReason::ReplyNotJson)))?;
-    Ok((reply, usage, meta.clone()))
 }
 
 #[async_trait]
@@ -459,14 +236,7 @@ impl SynthBackend for Anthropic {
     }
 
     async fn identify_for_language(&self, version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
-        let mut identity = self.identify().await?;
-        if version != velme_sema::LanguageVersion::DEFAULT {
-            identity.input_version = self
-                .config
-                .options
-                .input_version_with_recipe(&envelope(&self.config.options, version));
-        }
-        Ok(identity)
+        Ok(self.config.identity(version))
     }
 
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {

@@ -28,7 +28,6 @@ const NOTE_HELP: &str = "; {}";
 const NOTE_SEPARATOR: &str = "; ";
 const VERIFY_FAILURE: &str = "The candidate failed verification: {}";
 
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
 pub(crate) const FEEDBACK_TEXTS: &[&str] = &[
     GENERATED,
     GIVEN,

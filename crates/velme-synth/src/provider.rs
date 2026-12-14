@@ -123,8 +123,8 @@ pub struct Called {
     pub seen: Option<Seen>,
 }
 
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
 impl Called {
+    #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
     /// A call that got no response to read: nothing was seen.
     pub(crate) fn unsent(error: ProviderError) -> Self {
         Self {
@@ -134,17 +134,22 @@ impl Called {
     }
 
     /// The call whose transport gave `sent` (the response text) at `started`, read by `read`.
+    #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
     pub(crate) fn from_sent(sent: Result<String, ProviderError>, started: Instant, read: fn(&str) -> Read) -> Self {
         let text = match sent {
             Ok(text) => text,
             Err(error) => return Self::unsent(error),
         };
-        match read(&text) {
+        Self::from_response(read(&text), || started.elapsed())
+    }
+
+    pub(crate) fn from_response(response: Read, latency: impl FnOnce() -> Duration) -> Self {
+        match response {
             Ok((reply_json, usage, meta)) => Self {
                 result: Ok(SynthReply {
                     reply_json,
                     usage,
-                    latency: started.elapsed(),
+                    latency: latency(),
                     meta,
                 }),
                 seen: None,
@@ -158,15 +163,12 @@ impl Called {
 }
 
 /// A response that gave no reply: why, and what it showed if it was read (D-155).
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
 pub(crate) type Unread = (ProviderError, Option<Seen>);
 
 /// The reply, usage and shape of a response that held one.
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
 pub(crate) type Read = Result<(String, Usage, ReplyMeta), Unread>;
 
 /// A failure after the response was read, which still shows how it looked and what it billed.
-#[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
 pub(crate) fn unread(why: ProviderError, meta: &ReplyMeta, usage: Usage) -> Unread {
     let seen = Seen {
         meta: meta.clone(),
@@ -346,7 +348,6 @@ pub enum MalformedReason {
 
 impl MalformedReason {
     /// Every malformed-response clause covered by the recipe.
-    #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama", test))]
     pub(crate) const ALL: [Self; 8] = [
         Self::TooLarge,
         Self::ResponseNotJson,
