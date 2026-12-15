@@ -3,6 +3,9 @@
   import type { Controller } from "./controller";
   import { host, demoProject, diagnosticsOf, successful, verifiedArtifacts } from "./host";
   import type { DemoSpec } from "./stage1";
+  // D-309: the demo pane and Stage 1 binding are bundled into the integrity-checked controller; only the editor loads
+  // lazily (Q-52).
+  import DemoPane from "./Demo.svelte";
   import { operationOf, tabs, type Tab, type Problem, type Operation } from "./state";
   import { activate, cap, frame, fragment, gallery, inflate, payload, readProject, unzip, zip,
     type Card, type Project } from "./project";
@@ -27,8 +30,6 @@
   });
   let demos: DemoSpec[] = [];
   let demoActive: DemoSpec | undefined;
-  let DemoPane: typeof import("./Demo.svelte").default | undefined;
-  $: if (demoActive && !DemoPane) void import("./Demo.svelte").then(m => DemoPane = m.default);
   let pasteReply = "";
   let pasteCopyStatus = "";
   let pasteFallback = false;
@@ -608,8 +609,8 @@
             </div>
             {#if project.lock !== original.lock}<h2>Unverified lock text</h2><pre>{safe(project.lock)}</pre>{/if}
           {:else if panel === "Preview"}
-            {#if demoActive && DemoPane}
-              <svelte:component this={DemoPane} view={$demoView} modified={$state.modified} act={actDemo} restart={restartDemo} />
+            {#if demoActive}
+              <DemoPane view={$demoView} modified={$state.modified} act={actDemo} restart={restartDemo} />
             {/if}
             <div class="trusted"><b>Velme</b><h2>Nothing was sent</h2>
               <button on:click={() => action("Preview")}>{operation === "Preview" ? "Cancel" : "Preview requests"}</button>

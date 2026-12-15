@@ -6,7 +6,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
-import { serve } from "./pages.mjs";
+import { grants, serve } from "./pages.mjs";
 
 export function browserLaunchEnv(env = process.env) {
   const clean = {};
@@ -107,6 +107,7 @@ async function main() {
       "",
     ].join("\n");
     const lock = 'version = 1\nlanguage = "0.3"\n';
+    await grants(page);
     const result = await page.evaluate(async ({ source, lock, tupleId, release, key, cap }) => {
       const enc = new TextEncoder();
       const header = {
@@ -129,7 +130,7 @@ async function main() {
           limits: { output_tokens: cap, build_ms: 60_000, attempt_ms: 20_000, attempts: 3 },
         }, () => "1");
         if ("refused" in session) return { ok: false, reason: "refused" };
-        const built = await session.approve();
+        const built = await session.approve(window.__grants.shift());
         return { ok: built.status === "ok" && typeof built.lock === "string", lock: built.lock ?? "" };
       } finally {
         window.velme.forgetKey();

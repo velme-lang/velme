@@ -5,8 +5,10 @@ import { StateHost } from "./stage1.ts";
 // A stand-in Worker: the binding's fence, busy, stale and termination rules, without a browser.
 const workers = [];
 let nextHandshake;
+let nextWarm;
 class FakeWorker {
   constructor(url, options) {
+    this.warm = 1;
     this.url = url;
     this.options = options;
     this.handshake = nextHandshake;
@@ -17,9 +19,15 @@ class FakeWorker {
   postMessage(data) {
     this.sent.push(data);
     if (data.op === "init" && this.handshake !== "silent") queueMicrotask(() => this.onmessage?.({ data: this.handshake ?? handshake }));
+    // D-308: the start-up warm-up step (one per demo) is answered like any step unless a test holds or fails it.
+    if (data.op === "step" && this.warm-- > 0 && nextWarm !== "silent") {
+      const reply = nextWarm === "error" ? { op: "step", error: "fuel" } : { op: "step", reply: frame(header(this, { status: "ok" }), "{}", "[]") };
+      queueMicrotask(() => this.onmessage?.({ data: reply }));
+    }
   }
   terminate() {
     this.terminated = true;
+    this.terminations = (this.terminations ?? 0) + 1;
   }
 }
 globalThis.Worker = FakeWorker;
@@ -37,8 +45,8 @@ const table = JSON.stringify({ format: "velme-state-table/1", release: "r",
 const fence = { epoch: "1", revision: "2", generation: "3" };
 const encoder = new TextEncoder();
 
-function host(digest = "t") {
-  return new StateHost(manifest, new ArrayBuffer(8), pin, async () => encoder.encode(table).buffer, async () => digest);
+function host(digest = "t", bytes = table) {
+  return new StateHost(manifest, new ArrayBuffer(8), pin, async () => encoder.encode(bytes).buffer, async () => digest);
 }
 
 function frame(...fields) {
@@ -105,7 +113,7 @@ test("p7p4a binding fences replies, refuses stale ones and keeps one step in fli
 
   // A reply fenced to another event or generation is stale: discarded, and the step waits for its own reply.
   const waiting = state.step("cart", "add", "{}", "{}", fence);
-  worker.onmessage({ data: { op: "step", reply: frame(header(worker, { status: "ok" }).replace('"event":"3"', '"event":"2"'), "{}", "[]") } });
+  worker.onmessage({ data: { op: "step", reply: frame(header(worker, { status: "ok" }).replace(/"event":"(\d+)"/, (_, n) => '"event":"' + (n - 1) + '"'), "{}", "[]") } });
   worker.onmessage({ data: { op: "step", reply: frame(header(worker, { status: "ok" }).replace('"generation":"3"', '"generation":"4"'), "{}", "[]") } });
   await assert.rejects(state.step("cart", "add", "{}", "{}", fence), /busy/);
   worker.onmessage({ data: { op: "step", reply: frame(header(worker, { status: "ok" }), "{}", "[1]") } });
@@ -295,7 +303,45 @@ function port() {
   return self;
 }
 const ok = (state, intents = []) => ({ status: "ok", nextState: JSON.stringify(state), intents: JSON.stringify(intents) });
-const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+// A fake clock: the lane's watchdog (the global setTimeout) expires only when a test advances it, never with wall time.
+const realImmediate = setImmediate;
+const clock = {
+  now: 0, next: 1, timers: new Map(),
+  set(fn, ms = 0) { const id = clock.next++; clock.timers.set(id, { at: clock.now + ms, fn, id }); return id; },
+  clear(id) { clock.timers.delete(id); },
+  advance(ms) {
+    const target = clock.now + ms;
+    for (;;) {
+      const due = [...clock.timers.values()].filter(t => t.at <= target).sort((a, b) => a.at - b.at || a.id - b.id)[0];
+      if (!due) break;
+      clock.timers.delete(due.id);
+      clock.now = Math.max(clock.now, due.at);
+      due.fn();
+    }
+    clock.now = target;
+  },
+};
+// Lets every queued microtask, message and the watchdog's MessageChannel yield run, however loaded the machine is.
+async function flush() {
+  for (let i = 0; i < 6; i++) {
+    await new Promise(resolve => realImmediate(resolve));
+    await new Promise(resolve => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); resolve(); }; c.port2.postMessage(0); });
+  }
+}
+const tick = async (ms = 0) => { await flush(); clock.advance(ms); await flush(); };
+function laneTest(name, fn) {
+  test(name, async t => {
+    const saved = [globalThis.setTimeout, globalThis.clearTimeout];
+    clock.timers.clear();
+    globalThis.setTimeout = (fn, ms) => clock.set(fn, ms);
+    globalThis.clearTimeout = id => clock.clear(id);
+    try {
+      await fn(t);
+    } finally {
+      [globalThis.setTimeout, globalThis.clearTimeout] = saved;
+    }
+  });
+}
 
 function lane(watchdog = 100) {
   const p = port();
@@ -305,7 +351,7 @@ function lane(watchdog = 100) {
   return { p, l, events };
 }
 
-test("p7p4b lane sends canonical payloads, one step at a time, and commits next state with intents together", async () => {
+laneTest("p7p4b lane sends canonical payloads, one step at a time, and commits next state with intents together", async () => {
   const { p, l, events } = lane();
   l.send("add", ["mug"], true);
   l.send("remove", ["mug"], true);
@@ -321,7 +367,7 @@ test("p7p4b lane sends canonical payloads, one step at a time, and commits next 
   assert.deepEqual(p.sent[1].fence, { epoch: "1", revision: "0", generation: "1" });
   const view = l.view();
   assert.deepEqual(view.intents, [{ kind: "scroll", target: "cart.total" }]);
-  assert.equal(view.lines[0].price, "12.00");
+  assert.equal(view.lines[0].price, "12");
   assert.deepEqual(events.map(e => e.kind), ["demo_activate", "demo_step", "demo_commit", "demo_step"]);
   assert(events.every(e => e.epoch === "1"));
   // A form payload is Velme canonical text (R-IR-21 escapes): sorted keys, `\"` and `\n`, other text literal. Text that
@@ -340,7 +386,7 @@ test("p7p4b lane sends canonical payloads, one step at a time, and commits next 
   assert.match(form.view().status, /cannot be sent/);
 });
 
-test("p7p4b lane refuses a ninth waiting event with a visible status and keeps the queue", async () => {
+laneTest("p7p4b lane refuses a ninth waiting event with a visible status and keeps the queue", async () => {
   const { p, l } = lane();
   for (let i = 0; i < 10; i++) l.send("add", ["mug"], true);
   await tick();
@@ -349,7 +395,7 @@ test("p7p4b lane refuses a ninth waiting event with a visible status and keeps t
   assert.equal(p.sent.length, 1);
 });
 
-test("p7p4b watchdog terminates the Worker, drops the queue, keeps the state, applies no intents and restarts lazily", async () => {
+laneTest("p7p4b watchdog terminates the Worker, drops the queue, keeps the state, applies no intents and restarts lazily", async () => {
   const { p, l, events } = lane(20);
   l.send("add", ["mug"], true);
   await tick();
@@ -378,7 +424,7 @@ test("p7p4b watchdog terminates the Worker, drops the queue, keeps the state, ap
   assert.equal(l.view().lines.length, 2);
 });
 
-test("p7p4b three consecutive failures disable the demo for the page load; a commit resets the count", async () => {
+laneTest("p7p4b three consecutive failures disable the demo for the page load; a commit resets the count", async () => {
   const { p, l, events } = lane(5);
   for (let i = 0; i < 2; i++) { l.send("add", ["mug"], true); await tick(30); }
   l.send("add", ["mug"], true);
@@ -402,7 +448,7 @@ test("p7p4b three consecutive failures disable the demo for the page load; a com
   assert.match(l.view().status, /three failed steps/);
 });
 
-test("p7p4b refused replies commit nothing, apply no intents and count toward the disable rule", async () => {
+laneTest("p7p4b refused replies commit nothing, apply no intents and count toward the disable rule", async () => {
   const { p, l } = lane();
   l.send("add", ["mug"], true);
   await tick();
@@ -413,7 +459,7 @@ test("p7p4b refused replies commit nothing, apply no intents and count toward th
   assert.match(l.view().status, /refused/);
 });
 
-test("p7p4b selectors are host-minted, valid for one commit and refused when stale", async () => {
+laneTest("p7p4b selectors are host-minted, valid for one commit and refused when stale", async () => {
   const { p, l } = lane();
   l.send("add", ["mug"], true);
   await tick();
@@ -444,7 +490,7 @@ test("p7p4b selectors are host-minted, valid for one commit and refused when sta
   assert.match(l.view().status, /out of date/);
 });
 
-test("p7p4b a reply that arrives after a restart is discarded and a new epoch starts from the initial state", async () => {
+laneTest("p7p4b a reply that arrives after a restart is discarded and a new epoch starts from the initial state", async () => {
   const { p, l, events } = lane();
   l.send("add", ["mug"], true);
   await tick();
@@ -464,19 +510,30 @@ test("p7p4b a reply that arrives after a restart is discarded and a new epoch st
   assert.equal(l.view().id, "cart");
 });
 
-test("p7p4b a commit Stage 0 does not apply is discarded", async () => {
+laneTest("p7p4b, arch F7: a commit Stage 0 does not apply commits nothing and fails the step as malformed_protocol", async () => {
   const p = port();
-  const l = new DemoLane(p, { stage0: kind => kind !== "demo_commit", changed: () => {} });
+  const events = [];
+  const l = new DemoLane(p, { stage0: (kind, fields) => { events.push({ kind, ...fields }); return kind !== "demo_commit"; },
+    changed: () => {} });
   l.activate(cartSpec, "1");
-  l.send("add", ["mug"], true);
-  await tick();
-  p.answer(ok({ lines: [line("mug")], selected: "" }, [{ kind: "focus", target: "cart.total" }]));
-  await tick();
-  assert.equal(l.view().lines.length, 0);
-  assert.deepEqual(l.view().intents, []);
+  for (let i = 0; i < 3; i++) {
+    l.send("add", ["mug"], true);
+    l.send("add", ["tea"], true);
+    await tick();
+    p.answer(ok({ lines: [line("mug")], selected: "" }, [{ kind: "focus", target: "cart.total" }]));
+    await tick();
+    assert.equal(l.view().lines.length, 0);
+    assert.deepEqual(l.view().intents, []);
+    // Loud, not frozen: the failure is reported, the queue behind it dropped, and it counts toward the Disable rule.
+    assert.equal(l.view().queued, 0);
+    assert.equal(events.at(-1).kind, "demo_failed");
+    assert.equal(events.at(-1).code, i < 2 ? "malformed_protocol" : "disabled");
+  }
+  assert.equal(l.view().disabled, true);
+  assert.equal(p.sent.length, 3);
 });
 
-test("p7p4b intents go through the closed target map and never steal focus", () => {
+laneTest("p7p4b intents go through the closed target map and never steal focus", () => {
   const focused = [];
   const scrolled = [];
   const element = target => ({ dataset: { target }, focus() { focused.push(target); }, scrollIntoView() { scrolled.push(target); } });
@@ -507,7 +564,7 @@ test("p7p4b intents go through the closed target map and never steal focus", () 
   assert.deepEqual(focused, ["cart.add:mug"]);
 });
 
-test("p7p4b the binding loads the demos from the verified table without starting a Worker", async () => {
+laneTest("p7p4b the binding loads the demos from the verified table without starting a Worker", async () => {
   workers.length = 0;
   const state = host();
   const demos = await state.load();
@@ -516,7 +573,7 @@ test("p7p4b the binding loads the demos from the verified table without starting
   await assert.rejects(host("x").load(), /mixed state table/);
 });
 
-test("p7p4b review finding 7: a select queued behind any step is refused, even when that step was refused", async () => {
+laneTest("p7p4b review finding 7: a select queued behind any step is refused, even when that step was refused", async () => {
   const { p, l } = lane();
   l.send("add", ["mug"], true);
   l.send("select", ["mug"], true);
@@ -527,7 +584,7 @@ test("p7p4b review finding 7: a select queued behind any step is refused, even w
   assert.match(l.view().status, /out of date/);
 });
 
-test("p7p4b review finding 6: refused events do not mint selectors or evict a committed one", async () => {
+laneTest("p7p4b review finding 6: refused events do not mint selectors or evict a committed one", async () => {
   const { p, l } = lane();
   l.send("add", ["mug"], true);
   await tick();
@@ -543,4 +600,150 @@ test("p7p4b review finding 6: refused events do not mint selectors or evict a co
   for (let i = 0; i < 100; i++) l.send("select", ["mug"], true);
   assert.equal(l.view().queued, 8);
   assert.equal(l.view().lines[0].selected, true, "the committed selector survives refused clicks");
+});
+
+laneTest("arch F4: the cart pane shows Velme number text verbatim and the total the goal produced", async () => {
+  const { p, l } = lane();
+  // The catalog prices keep their text; the pane never formats them.
+  assert.deepEqual(l.view().catalog.map(item => item.price), ["12", "4.5"]);
+  l.send("add", ["tea"], true);
+  await tick();
+  // Float arithmetic would show 0.30000000000000004 and round the 20-digit price; the state's own text is shown.
+  p.answer({ status: "ok", intents: "[]", nextState:
+    '{"lines":[{"name":"t","price":0.1,"quantity":3,"sku":"t"},{"name":"u","price":12345678901234567890.25,"quantity":1,"sku":"u"}],"selected":"","total":0.3}' });
+  await tick();
+  const view = l.view();
+  assert.deepEqual(view.lines.map(line => [line.price, line.quantity]), [["0.1", "3"], ["12345678901234567890.25", "1"]]);
+  assert.equal(view.total, "0.3");
+  // A state without a total shows none: the page never computes one.
+  l.send("add", ["tea"], true);
+  await tick();
+  p.answer(ok({ lines: [line("mug", 2)], selected: "" }));
+  await tick();
+  assert.equal(l.view().total, "");
+});
+
+laneTest("arch F3: the failure count survives activation, Start over and a new epoch; only a commit resets it", async () => {
+  for (const between of [
+    l => l.activate(cartSpec, "1"),
+    l => l.restart(),
+    l => l.activate(cartSpec, "2"),
+    l => { l.deactivate(); l.activate(cartSpec, "3"); },
+  ]) {
+    const { p, l } = lane(5);
+    for (let i = 0; i < 2; i++) { l.send("add", ["mug"], true); await tick(30); }
+    between(l);
+    assert.equal(l.view().disabled, false);
+    l.send("add", ["mug"], true);
+    await tick(30);
+    assert.equal(l.view().disabled, true, "two failures, reopen, one failure: disabled");
+    assert.equal(p.terminations >= 3, true);
+  }
+  // The count is per demo: two cart failures never count for the form.
+  const { l } = lane(5);
+  for (let i = 0; i < 2; i++) { l.send("add", ["mug"], true); await tick(30); }
+  l.activate({ ...cartSpec, id: "form", kinds: ["commit"] }, "1");
+  l.send("commit", ["name", "x"], true);
+  await tick(30);
+  assert.equal(l.view().disabled, false);
+});
+
+laneTest("arch F1: the watchdog yields once, so a reply already queued when it expires commits", async () => {
+  // `late` false: the reply is due in the same advance as the watchdog, so it is queued before the yield ends and wins.
+  // `late` true: it arrives after the yield, when the Worker is already terminated, and the step is a timeout.
+  for (const late of [false, true]) {
+    const p = port();
+    const step = p.step;
+    p.step = (...args) => {
+      const reply = step(...args);
+      setTimeout(() => p.pending && p.answer(ok({ lines: [line("mug")], selected: "" })), late ? 21 : 20);
+      return reply;
+    };
+    const events = [];
+    const l = new DemoLane(p, { stage0: (kind, fields) => { events.push({ kind, ...fields }); return true; }, changed: () => {} }, 20);
+    l.activate(cartSpec, "1");
+    l.send("add", ["mug"], true);
+    await tick(20);
+    if (late) await tick(1);
+    if (!late) {
+      assert.equal(p.terminations, 0);
+      assert.equal(l.view().lines.length, 1);
+      assert.deepEqual(events.map(e => e.kind), ["demo_activate", "demo_step", "demo_commit"]);
+    } else {
+      assert.equal(p.terminations, 1);
+      assert.equal(l.view().lines.length, 0);
+      assert.deepEqual(events.map(e => e.kind), ["demo_activate", "demo_step", "demo_failed"]);
+    }
+  }
+});
+
+const warmTable = JSON.stringify({ format: "velme-state-table/1", release: "r", demos: [
+  { id: "cart", initial: '{"lines":[],"selected":"","total":0}',
+    events: [{ kind: "add", payloads: ['{"name":"Mug","price":12,"sku":"mug"}', '{"name":"Tea","price":4.5,"sku":"tea"}'] }] },
+  { id: "form", initial: '{"errors":[],"fields":[]}', events: [{ kind: "commit", fields: [["name", "Text"], ["value", "Text"]] }] },
+] });
+
+function sentFrame(worker, index) {
+  const bytes = worker.sent[index].frame;
+  const view = new DataView(bytes.buffer);
+  const out = [];
+  for (let offset = 0; offset < bytes.length;) {
+    const end = offset + 4 + view.getUint32(offset, true);
+    out.push(new TextDecoder().decode(bytes.subarray(offset + 4, end)));
+    offset = end;
+  }
+  return out;
+}
+
+test("arch F1: start() runs one untimed warm-up step per demo after the handshake, before the Worker is published", async () => {
+  workers.length = 0;
+  nextWarm = "silent";
+  const state = host("t", warmTable);
+  const started = state.start();
+  await settle();
+  const worker = workers[0];
+  worker.warm = 0;
+  assert.equal(state.running, false, "not published while warming");
+  const [cartHeader, cartState, cartPayload] = sentFrame(worker, 1);
+  assert.equal(JSON.parse(cartHeader).kind, "add");
+  assert.equal(JSON.parse(cartHeader).demo, "cart");
+  assert.equal(cartState, '{"lines":[],"selected":"","total":0}');
+  assert.equal(cartPayload, '{"name":"Mug","price":12,"sku":"mug"}');
+  worker.onmessage({ data: { op: "step", reply: frame(header(worker, { status: "refused", code: "invalid_state" })) } });
+  await settle();
+  // A refused warm-up is discarded; the next demo warms with a sample of its event's fields.
+  const [formHeader, , formPayload] = sentFrame(worker, 2);
+  assert.equal(JSON.parse(formHeader).demo, "form");
+  assert.equal(formPayload, '{"name":"name","value":"value"}');
+  assert.equal(state.running, false);
+  worker.onmessage({ data: { op: "step", reply: frame(header(worker, { status: "ok" }), "{}", "[]") } });
+  await started;
+  assert.equal(state.running, true);
+  nextWarm = undefined;
+});
+
+test("arch F1: a warm-up fault fails the start, and a stop during the warm-up leaves no Worker", async () => {
+  for (const fault of ["error", "mixed"]) {
+    workers.length = 0;
+    nextWarm = "silent";
+    const state = host("t", warmTable);
+    const started = state.start();
+    await settle();
+    const worker = workers[0];
+    worker.onmessage({ data: fault === "error" ? { op: "step", error: "fuel" }
+      : { op: "step", reply: frame(header(worker, { status: "ok" }).replace('"instance"', '"other"'), "{}", "[]") } });
+    await assert.rejects(started, /startup warm-up/);
+    assert.equal(worker.terminated, true);
+    assert.equal(state.running, false);
+  }
+  workers.length = 0;
+  const state = host("t", warmTable);
+  const started = state.start();
+  await settle();
+  state.terminate();
+  await assert.rejects(started, /terminated/);
+  // Ended once: the AC-WEB-05 leave check counts terminations.
+  assert.equal(workers[0].terminations, 1);
+  assert.equal(state.running, false);
+  nextWarm = undefined;
 });

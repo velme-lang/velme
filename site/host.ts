@@ -1,9 +1,9 @@
 import { hostTables } from "./host-tables.ts";
 import { get, readonly } from "svelte/store";
-import type { BuildResult, BuildSession, Controller, PastePromptView, PasteSession } from "./controller";
+import type { BuildResult, BuildSession, Controller, Grant, PastePromptView, PasteSession } from "./controller";
 import type { BuildLimits, DisclosureView } from "./provider";
 import { frame, parseExact, type Project } from "./project.ts";
-import type { DemoLane, DemoSpec } from "./stage1";
+import { DemoLane, type DemoSpec } from "./stage1.ts";
 import { operationOf, session, type Active, type Problem, type Report, type TraceGoal } from "./state.ts";
 
 export type Result = { report: Report; time: string; duration: number; revision: string };
@@ -71,6 +71,7 @@ function safeBuildError(error: unknown): string {
   if (text === "browser_resource_limit" || /limit/i.test(text)) return "Build stopped at the limit";
   if (text === "malformed_protocol") return "Build stopped: protocol refusal";
   if (text === "cancelled") return "Build cancelled";
+  if (text === "user_activation") return "Build cancelled";
   return "Build failed";
 }
 
@@ -118,6 +119,9 @@ export function host(
   }
 
   let wanted = 0;
+  // D-310: single-use grants minted by the latest Paste / Switch to paste and Approve clicks.
+  let pasteGrant: Grant | undefined;
+  let approveGrant: Grant | undefined;
 
   async function startDemo(demo: DemoSpec) {
     const token = ++wanted;
@@ -130,11 +134,9 @@ export function host(
         if (attempt >= 20) throw error;
         await new Promise(resolve => setTimeout(resolve, 250));
       }
+      // P7p4b review finding 5: leaving the demo (or opening another) while the awaits ran cancels this start.
       if (token !== wanted) return;
     }
-    const { DemoLane } = await import("./stage1.ts");
-    // P7p4b review finding 5: leaving the demo (or opening another) while the awaits ran cancels this start.
-    if (token !== wanted) return;
     lane ??= new DemoLane(shared, {
       stage0: (kind, fields) => dispatch({ kind, ...fields } as Parameters<typeof dispatch>[0]),
       changed: () => demoView.write(lane?.view()),
@@ -301,7 +303,9 @@ export function host(
     let problems = false;
     let published = false;
     try {
-      const result: BuildResult = await held.session.approve();
+      const grant = approveGrant;
+      approveGrant = undefined;
+      const result: BuildResult = await held.session.approve(grant);
       if (!sameJob(job, active) || get(state).revision !== revision || get(state).generation !== generation) return;
       activeSession = undefined;
       disclosure.write(undefined);
@@ -328,10 +332,12 @@ export function host(
     try {
       await controller.ready();
       if (!sameJob(job, active) || get(state).revision !== revision) return;
+      const grant = pasteGrant;
+      pasteGrant = undefined;
       const started = await controller.beginPaste(frame(draft, release), {
         revision: BigInt(revision).toString(),
         lockGeneration: lockGeneration.toString(),
-      });
+      }, grant);
       if (!sameJob(job, active) || get(state).revision !== revision) {
         if ("cancel" in started) started.cancel();
         return;
@@ -478,17 +484,21 @@ export function host(
     dispatch({ kind: "explicit", operation: "Build", mode: "direct" });
   }
 
+  // D-310: the click that asks for a paste or an approval mints the grant now; the queued work spends it later.
   function startPaste() {
+    pasteGrant = controller.grant();
     dispatch({ kind: "explicit", operation: "Build", mode: "paste" });
   }
 
   function switchToPaste() {
+    pasteGrant = controller.grant();
     dispatch({ kind: "switch_to_paste" });
   }
 
   function approveBuild() {
     const current = get(state);
     if (current.active?.kind !== "Build" || current.active.phase !== "pending_approval") return;
+    approveGrant = controller.grant();
     dispatch({ kind: "approve_build", epoch: current.epoch, revision: current.revision, generation: current.generation, requestId: current.active.requestId });
   }
 

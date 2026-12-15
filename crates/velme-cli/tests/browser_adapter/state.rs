@@ -250,7 +250,7 @@ fn cli_parity(entries: &[Value]) -> usize {
 /// Admission refusals the browser must reproduce too, after the 1,000 events of each demo.
 fn refusals(run: &mut Run<'_>, cart: &str) {
     let line = r#"{"name":"n","price":1,"quantity":1,"sku":"s"}"#;
-    let over = format!(r#"{{"lines":[{}],"selected":""}}"#, vec![line; 21].join(","));
+    let over = format!(r#"{{"lines":[{}],"selected":"","total":21}}"#, vec![line; 21].join(","));
     for (demo, kind, state, payload) in [
         (
             "cart",
@@ -261,7 +261,7 @@ fn refusals(run: &mut Run<'_>, cart: &str) {
         (
             "cart",
             "add",
-            r#"{"selected":"","lines":[]}"#.to_owned(),
+            r#"{"selected":"","lines":[],"total":0}"#.to_owned(),
             r#"{"name":"Green tea","price":4.5,"sku":"green-tea"}"#,
         ),
         ("cart", "remove", over, r#"{"sku":"s"}"#),

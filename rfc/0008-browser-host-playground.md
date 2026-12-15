@@ -361,7 +361,7 @@ key service (Turnstile, rate limits, spend cap), a fetch proxy
 | Rule | Boundary |
 |---|---|
 | S1 | Rust produces validator, lock, check and trace facts. Trusted Svelte panels take verdict, associated text and style from host-owned tables and components. |
-| S2 | The host mints opaque selectors that bind panel/table kind, Worker instance, project revision, result generation and row. Unknown, forged or stale selectors clear selection and leave the trusted fact and its verified status intact. |
+| S2 | The host mints opaque selectors that bind panel/table kind, Worker instance, project revision, result generation and row. Stage 1 demo selectors instead bind the demo run, its committed generation and row, never the project revision (`tooling/42` R-WEB-03, D-308). Unknown, forged or stale selectors clear selection and leave the trusted fact and its verified status intact. |
 | S3 | The host owns consent end to end, including batch contents, mounting outside Velme-driven layout and the fresh gesture that conveys approval. Goals cannot invoke run, build, clipboard, navigation or approval. |
 | S4 | State goals are effect-free. Admit focus and scroll only within the owning preview pane, on its allowlisted targets. Preference persistence waits for Stage 3. Network or file I/O requires declared effects outside this state path. |
 | S5 | Pin the release-authored state goals and their lock. Revalidate the entire effect-free subtree with synthesis disabled and test with `velme test --locked`. A user's valid lock does not confer state-goal provenance. |
@@ -400,9 +400,12 @@ intent allowlist and the caps. Stage 1 runs in a dedicated role-fixed state Work
 the release runtime WASM with a state-only export. Each step is stateless: the controller sends the fence, demo,
 kind, canonical state and payload, and the Worker replies with the echoed fence and the next state and intents or a
 refusal code (`invalid_state`, `invalid_intent`, `fuel`, `not_pinned`, `malformed_protocol`). Selectors are
-`s<decimal>`, opaque to Velme. The controller gives each event a 100 ms watchdog.
-Cancel or timeout terminates the Worker. Fence replies by release, instance, project revision, epoch, event ID
-and state generation. Termination keeps the last valid state and trusted panels, applies zero intents, and
+`s<decimal>`, opaque to Velme. The controller gives each event a 100 ms watchdog over the page-observed round trip
+from post to reply; at expiry it yields once so a reply already queued wins, and each (re)start runs one untimed
+warm-up step per demo inside the handshake (D-308).
+Cancel or timeout terminates the Worker. Fence replies by release, instance, epoch, a demo-scoped revision (moved
+only by Start over and activation, never by editor edits), event ID and the demo's committed generation
+(`tooling/42` R-WEB-03, D-308). Termination keeps the last valid state and trusted panels, applies zero intents, and
 restarts from committed state. Use one typed goal per cart add
 or remove and per form field commit or reset. Editing text updates TypeScript immediately. Keystrokes never go
 through Velme. Return local focus/scroll intents only. Measure event round trip including encoding, execution,
@@ -415,7 +418,7 @@ in an isolated process. Use nearest-rank percentiles per demo. Report and enforc
 | Event p95 / p99 | 4 ms / 8 ms |
 | Fuel per event, including scheduler and membership | 200,000 |
 | Canonical next-state bytes / items per list | 64 KiB (65,536 bytes) / 1,000 |
-| Stage 1 incremental bytes (state Worker entry + in-tree binding) | 15,000 bytes gzip (`gzip -n -9`, D-305) |
+| Stage 1 incremental bytes (state Worker entry + in-tree binding and demo pane, measured alone, D-309) | 15,000 bytes gzip (`gzip -n -9`, D-305) |
 
 The binding in this budget is the in-tree wrapper. The state Worker reuses the release runtime WASM and glue, which
 D-299 already bounds; a run-only adapter measured 698,451–769,828 B gzip against the former 400,000 B row, so it

@@ -241,6 +241,15 @@ impl std::fmt::Debug for StateAdapter {
     }
 }
 
+/// A demo id (D-307): a lowercase ASCII letter, then at most 31 lowercase letters, digits or `-`, the grammar the
+/// page's Stage 0 reducer accepts (`^[a-z][a-z0-9-]{0,31}$`), so a table demo never reaches a page that refuses it.
+pub fn demo_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    bytes.next().is_some_and(|first| first.is_ascii_lowercase())
+        && id.len() <= 32
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 impl StateAdapter {
     /// Load every demo of a table generated for `build`. Any digest, effect or schema mismatch is `not_pinned`.
     pub fn new(build: &str, table: &[u8]) -> Result<Self, StateCode> {
@@ -255,7 +264,7 @@ impl StateAdapter {
         let mut ids = BTreeSet::new();
         let mut demos = Vec::with_capacity(table.demos.len());
         for demo in &table.demos {
-            if !ids.insert(demo.id.as_str()) {
+            if !demo_id(&demo.id) || !ids.insert(demo.id.as_str()) {
                 return Err(MalformedProtocol);
             }
             demos.push(load(demo)?);
@@ -906,7 +915,59 @@ mod tests {
     }
 
     const TEA: &[u8] = br#"{"name":"Green tea","price":4.5,"sku":"green-tea"}"#;
-    const EMPTY: &[u8] = br#"{"lines":[],"selected":""}"#;
+    const EMPTY: &[u8] = br#"{"lines":[],"selected":"","total":0}"#;
+
+    #[test]
+    fn arch_f7_demo_ids_outside_the_stage0_grammar_are_refused() {
+        for id in ["cart", "a", "todo-list-2", &format!("a{}", "b".repeat(31))] {
+            assert!(demo_id(id), "{id}");
+        }
+        for id in [
+            "",
+            "Cart2",
+            "todo_list",
+            "2cart",
+            "-cart",
+            "cart.x",
+            "é",
+            &format!("a{}", "b".repeat(32)),
+        ] {
+            assert!(!demo_id(id), "{id}");
+            let bytes = edit(|table| table.demos[0].id = id.to_owned());
+            assert_eq!(
+                StateAdapter::new(RELEASE, &bytes).err(),
+                Some(MalformedProtocol),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn arch_f4_the_cart_total_is_the_sum_the_goals_keep() {
+        let adapter = adapter();
+        let mut state = String::from_utf8(EMPTY.to_vec()).expect("UTF-8");
+        let mug = br#"{"name":"Mug","price":12,"sku":"mug"}"#;
+        for payload in [TEA, TEA, &mug[..]] {
+            state = adapter
+                .step("cart", "add", state.as_bytes(), payload)
+                .expect("add")
+                .next_state;
+        }
+        assert!(state.ends_with(r#""total":21}"#), "{state}");
+        state = adapter
+            .step("cart", "remove", state.as_bytes(), br#"{"sku":"green-tea"}"#)
+            .expect("remove")
+            .next_state;
+        assert!(state.ends_with(r#""total":16.5}"#), "{state}");
+        let selected = adapter
+            .step("cart", "select", state.as_bytes(), br#"{"selected":"s1"}"#)
+            .expect("select");
+        assert!(
+            selected.next_state.ends_with(r#""selected":"s1","total":16.5}"#),
+            "{}",
+            selected.next_state
+        );
+    }
 
     #[test]
     fn p7p4a_table_is_canonical_and_generated_from_sema() {
@@ -947,7 +1008,7 @@ mod tests {
         let stepped = adapter.step("cart", "add", EMPTY, TEA).expect("add");
         assert_eq!(
             stepped.next_state,
-            r#"{"lines":[{"name":"Green tea","price":4.5,"quantity":1,"sku":"green-tea"}],"selected":""}"#
+            r#"{"lines":[{"name":"Green tea","price":4.5,"quantity":1,"sku":"green-tea"}],"selected":"","total":4.5}"#
         );
         assert_eq!(stepped.intents, r#"[{"kind":"scroll","target":"cart.lines"}]"#);
         assert!(stepped.fuel > 0 && stepped.fuel <= STEP_FUEL);
@@ -981,17 +1042,20 @@ mod tests {
     fn p7p4a_refuses_invalid_state_payload_and_unknown_events() {
         let adapter = adapter();
         for state in [
-            &br#"{"selected":"","lines":[]}"#[..],
-            br#"{"lines":[],"selected":"","x":1}"#,
-            br#"{"lines":[],"selected":1}"#,
-            br#"{"lines":[],"selected":"","selected":""}"#,
+            &br#"{"selected":"","lines":[],"total":0}"#[..],
+            br#"{"lines":[],"selected":"","total":0,"x":1}"#,
+            br#"{"lines":[],"selected":1,"total":0}"#,
+            br#"{"lines":[],"selected":"","selected":"","total":0}"#,
+            br#"{"lines":[],"selected":"","total":"0"}"#,
+            // arch F4: the cart keeps its own total, so a state without one is not a CartState.
+            br#"{"lines":[],"selected":""}"#,
             b"not json",
         ] {
             assert_eq!(adapter.step("cart", "add", state, TEA), Err(InvalidState));
         }
         // A state over the demo's list cap is refused before it runs.
         let line = r#"{"name":"n","price":1,"quantity":1,"sku":"s"}"#;
-        let full = format!(r#"{{"lines":[{}],"selected":""}}"#, vec![line; 21].join(","));
+        let full = format!(r#"{{"lines":[{}],"selected":"","total":21}}"#, vec![line; 21].join(","));
         assert_eq!(
             adapter.step("cart", "remove", full.as_bytes(), br#"{"sku":"s"}"#),
             Err(InvalidState)
@@ -1049,7 +1113,7 @@ mod tests {
     fn p7p4a_next_state_over_its_caps_is_invalid_state() {
         let line = |i: usize| format!(r#"{{"name":"n","price":1,"quantity":1,"sku":"s{i}"}}"#);
         let lines = (0..20).map(line).collect::<Vec<_>>().join(",");
-        let state = format!(r#"{{"lines":[{lines}],"selected":""}}"#);
+        let state = format!(r#"{{"lines":[{lines}],"selected":"","total":20}}"#);
         let adapter = adapter();
         let full = adapter.step("cart", "add", state.as_bytes(), TEA).expect("full cart");
         assert_eq!(full.next_state, state, "a full cart keeps its lines");
@@ -1062,7 +1126,7 @@ mod tests {
         };
         assert_eq!(
             tight(Caps {
-                next_state_bytes: 30,
+                next_state_bytes: 40,
                 list_items: 20
             }),
             Err(InvalidState)
@@ -1157,7 +1221,7 @@ mod tests {
         );
         assert_eq!(
             section(&mut rest),
-            Ok(&br#"{"lines":[{"name":"Green tea","price":4.5,"quantity":1,"sku":"green-tea"}],"selected":""}"#[..])
+            Ok(&br#"{"lines":[{"name":"Green tea","price":4.5,"quantity":1,"sku":"green-tea"}],"selected":"","total":4.5}"#[..])
         );
         assert_eq!(
             section(&mut rest),

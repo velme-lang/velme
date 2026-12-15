@@ -27,7 +27,8 @@ export type Report = {
     trace?: { goal: TraceGoal } }[];
 };
 // A live preview demo (D-306): Stage 0 holds only its generation, demo-scoped revision and status. The state bytes,
-// intents and queue are host data.
+// intents and queue are host data. `status` is advisory: no UI reads it, and a step that Start over discards leaves it
+// "stepping" until the demo's next event, so a replay may show a status the lane no longer has.
 export type DemoState = { generation: string; revision: string; status: "idle" | "stepping" | "failed" | "disabled" };
 type Intent = { kind: Operation; revision: string; mode?: BuildMode };
 export type Active = Intent & {
@@ -473,7 +474,17 @@ export function session() {
     }
     const next = reduce(state, event);
     if (next.epoch !== state.epoch) seen.clear();
-    else if (!automatic) seen.add(event.eventId);
+    else {
+      if (!automatic) seen.add(event.eventId);
+      // A completion id "<request>:..." names its request, and an event of a request that is not active is stale, so
+      // those ids are dropped when the active request changes. The oldest go past 1,000 ids, the log's event window:
+      // ids without a request prefix are test-only and are not deduplicated once 1,000 newer ids have passed.
+      const current = next.active?.requestId;
+      if (current !== state.active?.requestId) {
+        for (const id of seen) if (id.includes(":") && id.split(":")[0] !== current) seen.delete(id);
+      }
+      while (seen.size > 1000) seen.delete(seen.values().next().value!);
+    }
     counts.applied++;
     if (log) {
       log.events.push({ arrival: String(arrival), event });
@@ -492,5 +503,5 @@ export function session() {
     }
     return true;
   }
-  return { subscribe, dispatch, counts, log };
+  return { subscribe, dispatch, counts, log, seenIds: () => seen.size };
 }

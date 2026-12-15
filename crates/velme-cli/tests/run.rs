@@ -838,7 +838,7 @@ const RUNS: [(&str, &str, &str, &[&str]); 10] = [
         "cart.velme",
         "CartAdd",
         &[
-            r#"state={"lines":[{"sku":"mug","name":"Mug","price":12,"quantity":2}],"selected":"s1"}"#,
+            r#"state={"lines":[{"sku":"mug","name":"Mug","price":12,"quantity":2}],"selected":"s1","total":24}"#,
             r#"event={"sku":"green-tea","name":"Green tea","price":4.5}"#,
         ],
     ),

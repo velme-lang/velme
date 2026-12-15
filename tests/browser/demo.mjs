@@ -3,6 +3,7 @@
 // the verified ones. Every check is run again against a variant of the shipped Stage 1 chunk that breaks exactly the
 // rule it names, and must fail there.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chromium } from "playwright-core";
 import { serve } from "./pages.mjs";
 
@@ -58,7 +59,8 @@ const add = (page, sku) => page.locator(`[data-target="cart.add:${sku}"]`).click
 const counts = page => page.evaluate(() => [window.stateWorkers, window.stateTerminated]);
 // Poll from Node: the page's CSP forbids evaluating predicate source.
 async function waitLines(page, test) {
-  const until = Date.now() + 3000;
+  // Generous: a restart instantiates the runtime WASM and runs the untimed warm-up step (D-308), slow under verify load.
+  const until = Date.now() + 8000;
   let rows = [];
   while (Date.now() < until) {
     rows = await lines(page);
@@ -89,8 +91,14 @@ const scenarios = {
   async steps(page) {
     assert.deepEqual(await lines(page), ["The cart is empty."]);
     await add(page, "green-tea");
-    await waitLines(page, rows => rows[0]?.includes('Green tea × 1 · 4.50'));
-    assert.match(await page.locator('[data-target="cart.total"]').innerText(), /Total: 4\.50/);
+    // Arch F4: prices and the total are the state's own Velme number text, never reformatted or computed here.
+    await waitLines(page, rows => rows[0]?.includes('Green tea × 1 · 4.5'));
+    assert.match(await page.locator('[data-target="cart.total"]').innerText(), /^Total: 4\.5$/);
+    await add(page, "mug");
+    await waitLines(page, rows => rows[1]?.includes('Mug × 1 · 12'));
+    assert.match(await page.locator('[data-target="cart.total"]').innerText(), /^Total: 16\.5$/);
+    await page.getByRole("button", { name: "Remove one Mug" }).click();
+    await waitLines(page, rows => rows.length === 1);
     await page.locator(".cm-content").click();
     await page.keyboard.type("# edit");
     await page.getByText("Your edits do not change it.").waitFor(short);
@@ -179,6 +187,19 @@ const scenarios = {
     }
     assert.equal(await page.locator('[data-target^="cart.add:"][disabled]').count(), 0, "not disabled by 4 failures in 5");
   },
+  // Arch F3 (D-308): the count is per demo for the page load, so leaving and reopening does not reset it.
+  async recount(page) {
+    await delay(page, 150);
+    for (let i = 0; i < 2; i++) {
+      await add(page, "mug");
+      await waitStatus(page, "took too long");
+    }
+    await page.getByRole("button", { name: "Gallery", exact: true }).click();
+    await open(page);
+    await add(page, "mug");
+    await waitStatus(page, "three failed steps");
+    assert.equal(await page.locator('[data-target^="cart.add:"]:not([disabled])').count(), 0, "two failures, reopen, one failure");
+  },
   // A selector names a row for one commit; one queued behind another step is refused when its turn comes.
   async selector(page) {
     await add(page, "mug");
@@ -243,14 +264,27 @@ const scenarios = {
   },
 };
 
-// Apply a variant to the shipped Stage 1 chunk. This runs outside the rejection check: a variant that no longer
-// matches (or no longer changes the chunk) is a broken gate, not a passing one.
+// Apply a variant to the shipped Stage 1 code, which D-309 bundles into the SRI-checked controller: the server also
+// serves a manifest and bootstrap that pin the variant, so the page loads it. This runs outside the rejection check:
+// a variant that no longer matches (or no longer changes the controller) is a broken gate, not a passing one.
 function install(variant, mutate) {
-  const path = [...site.files.keys()].find(key => /^\/assets\/stage1-.*\.js$/.test(key));
-  const source = site.files.get(path).toString();
-  const broken = mutate(source);
-  assert.notEqual(broken, source, "the variant must change the shipped chunk: " + variant);
-  site.state.replace.set(path, Buffer.from(broken));
+  const path = "/" + site.manifest.controller;
+  const bytes = site.files.get(path);
+  const source = bytes.toString();
+  const broken = Buffer.from(mutate(source));
+  assert.notEqual(broken.toString(), source, "the variant must change the shipped controller: " + variant);
+  const sri = data => "sha256-" + createHash("sha256").update(data).digest("base64");
+  const hex = data => createHash("sha256").update(data).digest("hex");
+  const manifest = structuredClone(site.manifest);
+  assert.equal(manifest.sha256[path.slice(1)], hex(bytes), "the manifest pins the controller");
+  manifest.sha256[path.slice(1)] = hex(broken);
+  const manifestBytes = Buffer.from(JSON.stringify(manifest));
+  const index = site.files.get("/index.html").toString();
+  const pinned = index.replaceAll(sri(bytes), sri(broken)).replaceAll(hex(site.files.get("/manifest.json")), hex(manifestBytes));
+  assert.notEqual(pinned, index, "the bootstrap pins the variant: " + variant);
+  site.state.replace.set(path, broken);
+  site.state.replace.set("/manifest.json", manifestBytes);
+  site.state.replace.set("/index.html", Buffer.from(pinned));
 }
 
 // An error from the scenario itself is tagged, so a variant that only breaks setup (the chunk fails to load, the demo
@@ -309,8 +343,13 @@ try {
     ["focus", "intents steal focus from the editor", s => s.replace(/\(\w+\.contains\(\w+\)\|\|\w+===document\.body\)&&/, "")],
     ["overflow", "unbounded queue", s => s.replace(/(\w+\.queue\.length>=)8\b/, (_, head) => head + "800")],
     ["watchdog", "no watchdog", s => s.replace(/(constructor\(\w+,\w+,\w+=)100\)/, (_, head) => head + "1e7)")],
-    ["disable", "never disabled", s => s.replace(/(\w+\.failures>=)3\b/, (_, head) => head + "3000")],
-    ["consecutive", "failures never reset by a commit", s => s.replace(/(\w+\.failures)=0,/, "$1=$1,")],
+    ["disable", "never disabled", s => s.replace(/(let \w+=\w+>=)3;/, (_, head) => head + "3000;")],
+    ["consecutive", "failures never reset by a commit", s => s.replace(/this\.#\w+\.delete\(\w+\.spec\.id\)/, "void 0")],
+    // Arch F3: the count reset on every activation (the per-run count it replaced).
+    ["recount", "activation resets the failure count", s => {
+      const field = /\(this\.(#\w+)\.get\(\w+\.spec\.id\)\?\?0\)\+1/.exec(s)[1];
+      return s.replace(/(this\.#\w+=\w+,)(this\.#\w+\(\w+,`demo_activate`)/, (_, head, tail) => head + "this." + field + ".clear()," + tail);
+    }],
     // Finding 7 made "queued behind a step" refuse on its own; the variant drops that and the generation check.
     ["selector", "stale selector accepted", s => s.replace(/\w+\.committed===void 0&&\w+\.generation===\w+\.generation&&/, "")
       .replace(/\w+\.behind\|\|/, "")],
