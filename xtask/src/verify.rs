@@ -162,7 +162,7 @@ fn browser_size_table(root: &Path) -> Result<String> {
         .context("missing gzip sizes")?;
     let mut table = String::from("full-runtime size, budget 1750000 (gzip -n -9, bytes)");
     let mut total = 0_u64;
-    for name in ["velme_web_bg.wasm", "velme_web.js", "worker.mjs"] {
+    for name in ["velme_web_bg.wasm", "velme_web.js", "worker.mjs", "typescript_adapter"] {
         let size = sizes
             .get(name)
             .and_then(|v| v.as_u64())
@@ -185,11 +185,11 @@ fn browser_size_table_survives_test_capture() -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     std::fs::write(
         dir.join("size.json"),
-        br#"{"gzip_bytes":{"velme_web_bg.wasm":3,"velme_web.js":2,"worker.mjs":1},"total":6}"#,
+        br#"{"gzip_bytes":{"velme_web_bg.wasm":3,"velme_web.js":2,"worker.mjs":1,"typescript_adapter":4},"total":10}"#,
     )?;
     assert_eq!(
         browser_size_table(root.path())?,
-        "full-runtime size, budget 1750000 (gzip -n -9, bytes)\nvelme_web_bg.wasm 3\nvelme_web.js 2\nworker.mjs 1\ntotal 6"
+        "full-runtime size, budget 1750000 (gzip -n -9, bytes)\nvelme_web_bg.wasm 3\nvelme_web.js 2\nworker.mjs 1\ntypescript_adapter 4\ntotal 10"
     );
     Ok(())
 }

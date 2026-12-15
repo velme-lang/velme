@@ -86,7 +86,7 @@ fn reply(report: Vec<u8>, adapter: &Adapter, imported: &Arc<Files>) -> Result<Ve
 }
 
 enum Inspection {
-    Refused(Vec<u8>),
+    Report(Vec<u8>),
     Ready(Box<Inspected>),
 }
 
@@ -134,8 +134,8 @@ pub fn execute_frame(
     clock: Arc<dyn Clock>,
     snapshot: RunSnapshot,
 ) -> Result<Vec<u8>, HostTag> {
-    match inspect_frame(build_id, frame, frame.len(), clock, snapshot, 1, 0)? {
-        Inspection::Refused(bytes) => Ok(bytes),
+    match inspect_frame(build_id, frame, frame.len(), clock, snapshot, (1, 0), false)? {
+        Inspection::Report(bytes) => Ok(bytes),
         Inspection::Ready(inspection) => inspection.accept(),
     }
 }
@@ -146,8 +146,8 @@ fn inspect_frame(
     backing_bytes: usize,
     clock: Arc<dyn Clock>,
     snapshot: RunSnapshot,
-    revision: u64,
-    generation: u64,
+    (revision, generation): (u64, u64),
+    check: bool,
 ) -> Result<Inspection, HostTag> {
     let backing_bytes = backing_bytes.max(frame.len());
     if backing_bytes > project::MAX_MESSAGE_BYTES {
@@ -259,6 +259,12 @@ fn inspect_frame(
         config: (!config.is_empty()).then_some(config),
         artifacts: &artifacts,
     };
+    if check {
+        return match dispatch(&mut adapter, Operation::Check(project))? {
+            Outcome::Report(bytes) => reply(bytes, &adapter, &adapter.files).map(Inspection::Report),
+            _ => Err(MalformedProtocol),
+        };
+    }
     let handle = match dispatch(
         &mut adapter,
         Operation::LoadLocked {
@@ -272,7 +278,7 @@ fn inspect_frame(
         },
     )? {
         Outcome::Loaded(handle) => handle,
-        Outcome::Report(bytes) => return reply(bytes, &adapter, &adapter.files).map(Inspection::Refused),
+        Outcome::Report(bytes) => return reply(bytes, &adapter, &adapter.files).map(Inspection::Report),
         _ => return Err(MalformedProtocol),
     };
     for (url, status, headers, body) in &responses {
@@ -311,7 +317,7 @@ fn inspect_frame(
             revision,
             request_id: request_id + 1,
         }))),
-        Outcome::Report(bytes) => reply(bytes, &adapter, &adapter.files).map(Inspection::Refused),
+        Outcome::Report(bytes) => reply(bytes, &adapter, &adapter.files).map(Inspection::Report),
         _ => Err(MalformedProtocol),
     }
 }
@@ -424,7 +430,13 @@ mod wasm {
     #[wasm_bindgen]
     pub struct WorkerInspection(Inspection);
 
-    /// Preflight a complete snapshot without executing its goal (R-RUN-44).
+    /// Identify the protocol of the instantiated module (R-WEB-02).
+    #[wasm_bindgen]
+    pub fn protocol() -> String {
+        PROTOCOL.to_owned()
+    }
+
+    /// Check or inspect the transferred project without executing it (R-WEB-02).
     #[wasm_bindgen]
     pub fn inspect(
         build_id: &str,
@@ -432,6 +444,7 @@ mod wasm {
         revision: u64,
         generation: u64,
         backing_bytes: usize,
+        check: bool,
     ) -> Result<WorkerInspection, String> {
         inspect_frame(
             build_id,
@@ -439,8 +452,8 @@ mod wasm {
             backing_bytes,
             Arc::new(Host),
             RunSnapshot::capture(&Host),
-            revision,
-            generation,
+            (revision, generation),
+            check,
         )
         .map(WorkerInspection)
         .map_err(tag)
@@ -461,7 +474,7 @@ mod wasm {
         /// Consume a terminal preflight report without issuing a ticket (R-RUN-44).
         pub fn refusal(self) -> Result<Vec<u8>, String> {
             match self.0 {
-                Inspection::Refused(bytes) => Ok(bytes),
+                Inspection::Report(bytes) => Ok(bytes),
                 Inspection::Ready(_) => Err(tag(MalformedProtocol)),
             }
         }
@@ -470,7 +483,7 @@ mod wasm {
         pub fn accept(self) -> Result<Vec<u8>, String> {
             match self.0 {
                 Inspection::Ready(inspection) => inspection.accept().map_err(tag),
-                Inspection::Refused(_) => Err(tag(MalformedProtocol)),
+                Inspection::Report(_) => Err(tag(MalformedProtocol)),
             }
         }
     }
@@ -481,6 +494,38 @@ mod tests {
     use super::*;
     use std::{fs, path::Path};
     use velme_runtime_core::lock::{LOCK_FILE, Lock};
+
+    #[test]
+    fn ac_sec_22_build_check_has_no_execution_ticket() {
+        let header = serde_json::json!({
+            "protocol":PROTOCOL, "build":RELEASE, "path":"example.velme", "goal":"Main",
+            "trace":false, "preview":false, "files":0, "fetch":[], "send":[], "read":[], "write":[],
+            "artifacts":[], "fixtures":[]
+        })
+        .to_string();
+        let mut frame = Vec::new();
+        for field in [header.as_bytes(), b"bad source", b"", b"", b"{}"] {
+            frame.extend(u32::try_from(field.len()).expect("length").to_le_bytes());
+            frame.extend(field);
+        }
+        let Inspection::Report(bytes) = inspect_frame(
+            RELEASE,
+            &frame,
+            frame.len(),
+            Arc::new(ZeroClock),
+            RunSnapshot { now_ms: 0, seed: 1 },
+            (1, 0),
+            true,
+        )
+        .expect("check") else {
+            panic!("Check admitted execution")
+        };
+        let mut reply = bytes.as_slice();
+        let report: serde_json::Value = serde_json::from_slice(section(&mut reply).expect("report")).expect("JSON");
+        assert!(report["results"].as_array().expect("results").is_empty());
+        assert!(!report["diagnostics"].as_array().expect("diagnostics").is_empty());
+        assert!(reply.is_empty());
+    }
 
     #[test]
     fn p7b_g8_5_aggregate_frame_and_reply() {
@@ -530,14 +575,14 @@ mod tests {
                 backing,
                 Arc::new(ZeroClock),
                 RunSnapshot { now_ms: 0, seed: 1 },
-                1,
-                0,
+                (1, 0),
+                false,
             )
         };
         assert!(matches!(inspect(frame.len() + 1), Err(BrowserResourceLimit)));
         let ready = || match inspect(frame.len()).expect("full frame fits") {
             Inspection::Ready(request) => request,
-            Inspection::Refused(bytes) => panic!("refused {:?}", String::from_utf8_lossy(&bytes)),
+            Inspection::Report(bytes) => panic!("refused {:?}", String::from_utf8_lossy(&bytes)),
         };
         let request = ready();
         let Inspected { adapter, snapshot, .. } = *request;

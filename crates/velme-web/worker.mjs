@@ -1,13 +1,21 @@
-import init, { inspect } from "./velme_web.js";
+import init, { inspect, protocol, glueBuild, glueSource } from "./velme_web.js";
 
-async function load() {
-  const response = await fetch(new URL("./velme_web_bg.wasm", import.meta.url));
-  if (!response.ok) throw Error("missing runtime");
-  const bytes = await response.arrayBuffer();
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const build = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
-  const { memory } = await init({ module_or_path: bytes });
-  return { memory, build };
+// Stamped independently of the glue and the transferred WASM (R-WEB-02).
+const build = "__VELME_RELEASE__";
+const workerSource = "__VELME_WORKER__";
+let memory;
+let role;
+
+export async function initialize(data) {
+  if (role || data?.op !== "init" || !["build", "execution"].includes(data.role) ||
+      !(data.bytes instanceof ArrayBuffer) || Object.keys(data).length !== 3) throw Error(malformed);
+  role = data.role;
+  if (glueBuild !== build) throw Error("mixed glue");
+  const digest = await crypto.subtle.digest("SHA-256", data.bytes);
+  const id = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+  if (id !== build) throw Error("mixed Worker");
+  ({ memory } = await init({ module_or_path: data.bytes }));
+  return { build, protocol: protocol(), role, workerSource, glueSource };
 }
 
 globalThis.velmeHost = Object.freeze({
@@ -18,12 +26,6 @@ globalThis.velmeHost = Object.freeze({
     const [high, low] = crypto.getRandomValues(new Uint32Array(2));
     return (high >>> 11) * 2 ** 32 + low;
   },
-});
-
-let build;
-let memory;
-export const ready = load().then(runtime => {
-  ({ build, memory } = runtime);
 });
 
 const maxFrame = 32 * 1024 * 1024;
@@ -57,8 +59,8 @@ function discard() {
 }
 
 function dispatch(data, ids) {
-  if (!data) throw Error(malformed);
-  const inspecting = data.op === "inspect";
+  if (!memory || !data || (role === "build") !== (data.op === "check")) throw Error(malformed);
+  const inspecting = data.op === "inspect" || data.op === "check";
   if (!inspecting && data.op !== "accept") throw Error(malformed);
   const payload = inspecting ? "frame" : "ticket";
   if (Object.keys(data).some(key => key !== "op" && key !== payload && !Object.hasOwn(ids, key)) ||
@@ -69,7 +71,7 @@ function dispatch(data, ids) {
     if (!(frame instanceof Uint8Array) || !(frame.buffer instanceof ArrayBuffer)) throw Error(malformed);
     if (frame.buffer.byteLength > maxFrame) return { report: "browser_resource_limit", changes: [] };
     const ticket = crypto.randomUUID();
-    const inspection = inspect(build, frame, BigInt(ids.revision), BigInt(ids.fileGeneration), frame.buffer.byteLength);
+    const inspection = inspect(build, frame, BigInt(ids.revision), BigInt(ids.fileGeneration), frame.buffer.byteLength, role === "build");
     let scope;
     try {
       const projection = inspection.scope();
@@ -108,11 +110,8 @@ export function handle(data) {
 
 self.onmessage = async ({ data }) => {
   try {
-    await ready;
+    self.postMessage(data?.op === "init" ? await initialize(data) : handle(data));
   } catch (error) {
-    const { workerId, id, revision, fileGeneration } = data ?? {};
-    self.postMessage({ workerId, id, revision, fileGeneration, error: error.message ?? String(error) });
-    return;
+    self.postMessage({ error: error.message ?? malformed });
   }
-  self.postMessage(handle(data));
 };

@@ -1,4 +1,4 @@
-import { Controller, frame } from "./controller.mjs";
+import { Controller, frame, boot } from "./controller.mjs";
 
 function check(ok, message) {
   if (!ok) throw Error(message);
@@ -47,6 +47,7 @@ async function withWorker(entry, test) {
   }
   let timer;
   try {
+    if (entry === "./worker.mjs") await boot(worker);
     await Promise.race([
       test(controller, worker, send),
       new Promise((_, reject) => {

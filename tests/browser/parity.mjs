@@ -41,6 +41,8 @@ try {
   console.log("Chromium " + browser.version());
   assert.equal(browser.version(), "156.0.8078.4");
   const page = await browser.newPage();
+  const glue = assets.get("velme_web.js") ?? await readFile(join(dir, "velme_web.js"));
+  assets.set("velme_web-" + createHash("sha256").update(glue).digest("hex") + ".js", glue);
   const files = new Set([...releaseAssets, ...cases.map(c => c.name + ".frame")]);
   await page.route("**/*", async route => {
     const url = new URL(route.request().url());
