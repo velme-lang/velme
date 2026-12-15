@@ -17,6 +17,13 @@ contract_key  = "b3:55175d29ee9b538045fa6419cce48809a79b392eb7d2e8a7c9531a796fb0
 artifact      = "b3:de8dcfec5dc84c8e25d962cbc67e6727e11dded7cb651b6eb41e620e70995472"
 
 [[goal]]
+file          = "cart.velme"
+name          = "CartSelect"
+signature     = "b3:f39cf73facd8d63f438cf600a9f3162917726c5938b7be1ec9d83b82fb21cc7d"
+contract_key  = "b3:dd438408be2a3c8292a1b8f092a2f05ea489f58816d17265a7a31a3b9a40ff9e"
+artifact      = "b3:9140546115412824f4940900d9eb3c1ce42f84bbfccad3cc9b4019e38c96fb7e"
+
+[[goal]]
 file          = "form.velme"
 name          = "FormCommit"
 signature     = "b3:0727ba942f7ebaf5f06098ff79449ff28e67d93c33997edf6b0c8736bcb386d4"

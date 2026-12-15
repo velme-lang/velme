@@ -21,6 +21,9 @@ type AddEvent:
 type RemoveEvent:
     sku: Text
 
+type SelectEvent:
+    selected: Text
+
 type Intent:
     kind: Text
     target: Text
@@ -63,3 +66,15 @@ goal CartRemove(state: CartState, event: RemoveEvent) -> Step:
         - CartRemove(CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 2)], selected: "s1"), RemoveEvent(sku: "tea")) == Step(state: CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 1)], selected: "s1"), intents: [])
         - CartRemove(CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 1), Line(sku: "mug", name: "Mug", price: 12, quantity: 1)], selected: "s1"), RemoveEvent(sku: "tea")) == Step(state: CartState(lines: [Line(sku: "mug", name: "Mug", price: 12, quantity: 1)], selected: ""), intents: [Intent(kind: "focus", target: "cart.lines")])
         - CartRemove(CartState(lines: [], selected: "s2"), RemoveEvent(sku: "tea")) == Step(state: CartState(lines: [], selected: "s2"), intents: [])
+
+goal CartSelect(state: CartState, event: SelectEvent) -> Step:
+    plan: |
+        Return the state with selected set to the event's selected, keeping every line and the line order unchanged,
+        and no intents. The host mints the selector and decides whether it still names a row.
+    check:
+        - result.state.lines.length == state.lines.length
+        - result.state.selected == event.selected
+        - result.intents is empty
+    examples:
+        - CartSelect(CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 1)], selected: ""), SelectEvent(selected: "s4")) == Step(state: CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 1)], selected: "s4"), intents: [])
+        - CartSelect(CartState(lines: [], selected: "s1"), SelectEvent(selected: "")) == Step(state: CartState(lines: [], selected: ""), intents: [])

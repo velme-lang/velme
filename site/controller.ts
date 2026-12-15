@@ -1,3 +1,4 @@
+import { sharedBinding } from "./binding";
 import { mount } from "svelte";
 import App from "./App.svelte";
 import {
@@ -253,6 +254,7 @@ function buildKey(build: readonly [string, string]): string {
 export class Controller {
   #instances = new Map<Role, Instance>();
   #runtime?: Awaited<ReturnType<typeof runtime>>;
+  #state?: InstanceType<typeof import("./stage1").StateHost>;
   #sequence = 0;
   #workerSeq = 0n;
   #pasteOpSeq = 0n;
@@ -288,9 +290,11 @@ export class Controller {
 
   /** The Stage 1 binding over this verified release (D-305), loaded on first use. */
   async stateHost() {
-    if (this.#starting || !this.#runtime) throw Error("unavailable");
-    const { StateHost } = await import("./stage1");
-    return new StateHost(JSON.parse(this.#runtime.json), this.#runtime.bytes, pin, asset, sha256);
+    const made = await sharedBinding(this.#state, this.#starting || !this.#runtime, async () => {
+      const { StateHost } = await import("./stage1");
+      return new StateHost(JSON.parse(this.#runtime!.json), this.#runtime!.bytes, pin, asset, sha256);
+    });
+    return this.#state ??= made;
   }
 
   get committed() {
@@ -383,6 +387,7 @@ export class Controller {
   }
 
   dispose() {
+    this.#state?.terminate();
     this.#provider.dispose();
     this.#boundWorker = undefined;
     this.cancel();

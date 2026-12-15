@@ -18,7 +18,7 @@ header, footer, .actions, .hint { display: flex; align-items: center; gap: 8px; 
 header, .files, [role=tablist], .hint, .notice { border-bottom: 1px solid var(--line) }
 header strong { font-size: 18px; letter-spacing: -.5px }
 .title { flex: 1; min-width: 0; overflow-wrap: anywhere }
-.title::first-letter, .card strong::first-letter { text-transform: uppercase }
+.title::first-letter, .card strong::first-letter, .demo-card strong::first-letter { text-transform: uppercase }
 button, select, input { font: inherit; color: inherit; max-width: 100% }
 button, select, input:not([type=range]) {
   background: var(--paper); border: 1px solid var(--line); border-radius: 7px; padding: 7px 12px;
@@ -34,9 +34,9 @@ button.primary:focus-visible { outline-color: white }
 h1 { font-size: 32px; line-height: 1.15; letter-spacing: -1px }
 h2 { font-size: 18px; margin: 12px 0 8px }
 p { margin: 8px 0 }
-.card { display: grid; text-align: left; padding: 24px; gap: 10px; width: 100%; margin: 24px 0 }
-.card strong { font-size: 22px; color: var(--accent) }
-.card code, .card span:last-child { font-size: 14px; color: var(--muted) }
+.card, .demo-card { display: grid; text-align: left; padding: 24px; gap: 10px; width: 100%; margin: 24px 0 }
+.card strong, .demo-card strong { font-size: 22px; color: var(--accent) }
+.card code, .card span:last-child, .demo-card code, .demo-card span:last-child { font-size: 14px; color: var(--muted) }
 .actions { padding: 0; flex-wrap: wrap }
 .hint, .notice { background: var(--soft); flex-wrap: wrap; padding: 6px 16px; overflow-wrap: anywhere }
 .hint button { margin-left: auto }
@@ -94,7 +94,7 @@ h3 { font-size: 16px; margin: 12px 0 6px }
   .release { font-size: 12px }
   #panel { padding: 10px }
   .hint { font-size: 14px }
-  .card { padding: 14px; overflow-wrap: anywhere }
+  .card, .demo-card { padding: 14px; overflow-wrap: anywhere }
   .gallery { margin-top: 0 }
 }
 .paste-panel { flex: 1; overflow: auto; padding: 14px }
@@ -103,3 +103,8 @@ h3 { font-size: 16px; margin: 12px 0 6px }
 .paste-steps label { display: block; margin-top: 6px }
 .paste-box { width: 100%; box-sizing: border-box; margin-top: 4px; font-family: monospace; font-size: 13px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); resize: vertical }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; animation: none; transition: none } }
+.demo { margin-bottom: 16px; padding: 14px; border: 1px solid var(--muted); border-radius: 9px; text-align: left }
+.demo ul { list-style: none; padding: 0; margin: 8px 0 }
+.demo-catalog { max-height: 160px; overflow: auto }
+.demo-status { min-height: 1.4em; color: var(--muted); font-size: 14px }
+.demo label { display: grid; gap: 4px; margin: 6px 0 }

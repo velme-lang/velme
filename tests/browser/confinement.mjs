@@ -397,6 +397,9 @@ try {
     const allowed = ["/", "/" + site.manifest.controller, ...fetches,
       ...Object.keys(site.manifest.sha256).filter(name => name.endsWith(".css")).map(name => "/" + name)];
     for (let i = 0; i < count; i++) allowed.push(site.worker, site.glue);
+    // The page reads the state table at start (R-WEB-03), which loads the Stage 1 chunk; the module graph requests it
+    // once more than the page's own fetch.
+    allowed.push(...Object.keys(site.manifest.sha256).filter(name => /^assets\/stage1-.*\.js$/.test(name)).map(name => "/" + name));
     assert.deepEqual(outside, [], "cross-origin egress");
     assert.deepEqual([...site.hits].sort(), allowed.sort(), "unexpected Worker egress");
     await stateConfinement(browser, site);

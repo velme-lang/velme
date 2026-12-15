@@ -460,7 +460,8 @@ try {
 
   // === Scenario C: Negative control (Finding 5) — broken variant skipping isTrusted guard MUST fail ===
   const bundleEntry = [...zeroServer.files.entries()].find(
-    ([path, bytes]) => path.endsWith(".js") && bytes.toString("utf8").includes(".isTrusted"),
+    ([path, bytes]) => path.endsWith(".js") && bytes.toString("utf8").includes(".isTrusted") &&
+      bytes.toString("utf8").includes("Prompt copied"),
   );
   assert.ok(bundleEntry, "controller bundle with isTrusted guard must exist");
   const [bundlePath, bundleBytes] = bundleEntry;

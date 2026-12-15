@@ -26,6 +26,9 @@ export type Report = {
   results: { result: unknown; diagnostics: Problem[]; outbound_preview?: unknown;
     trace?: { goal: TraceGoal } }[];
 };
+// A live preview demo (D-306): Stage 0 holds only its generation, demo-scoped revision and status. The state bytes,
+// intents and queue are host data.
+export type DemoState = { generation: string; revision: string; status: "idle" | "stepping" | "failed" | "disabled" };
 type Intent = { kind: Operation; revision: string; mode?: BuildMode };
 export type Active = Intent & {
   epoch: string;
@@ -42,7 +45,7 @@ export const initial = {
   epoch: "0", generation: "0", revision: "0", sequence: "0", elapsed: 0, buildDeadline: 90, status: "Ready", panel: "Check" as Tab,
   active: undefined as Active | undefined, queuedExplicit: undefined as Intent | undefined,
   pendingCheck: undefined as { revision: string; ready: boolean } | undefined,
-  admitting: 0, lastChecked: "",
+  admitting: 0, lastChecked: "", demos: {} as Readonly<Record<string, DemoState>>,
   check: "", run: "", preview: "", build: "", hasPreviousLock: false,
   modified: false, undo: false, hint: false,
   shared: false, theme: "system", font: "monospace", size: 16, split: 55,
@@ -66,6 +69,8 @@ function validEventId(v: unknown) {
     default: return false;
   }
 }
+const demoId = (v: unknown): v is string => typeof v === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(v);
+const demoFence = { demo: demoId, rev: decimal, from: decimal };
 const boolean = (v: unknown): v is boolean => typeof v === "boolean";
 function oneOf<const T extends readonly string[]>(...values: T) {
   return (v: unknown): v is T[number] => typeof v === "string" && values.includes(v);
@@ -97,6 +102,12 @@ const schemas = {
     size: oneOf("16", "18", "20", "24") },
   split: { split: decimal },
   tick: { ...identity, elapsed: (v: unknown): v is string => decimal(v) && Number.isSafeInteger(Number(v)) },
+  demo_activate: { demo: demoId },
+  demo_step: demoFence,
+  demo_commit: demoFence,
+  demo_failed: { ...demoFence, code: oneOf("invalid_state", "invalid_intent", "fuel", "not_pinned", "malformed_protocol",
+    "timeout", "worker_failed", "unavailable", "disabled") },
+  demo_reset: { demo: demoId },
   reserve: {}, release: {}, cancel: {}, key_changed: {}, revert_lock: {}, invalidate: {},
   dismiss: {}, expire: {}, gallery: {}, reset: {},
 };
@@ -177,6 +188,11 @@ function schedule(state: State): State {
     ? { ...state, pendingCheck: undefined } : start(state, "Check", false, true);
 }
 
+function setDemo(state: State, id: string, change: Partial<DemoState>): State {
+  const demo = Object.hasOwn(state.demos, id) ? state.demos[id] : undefined;
+  return demo ? { ...state, demos: { ...state.demos, [id]: { ...demo, ...change } } } : state;
+}
+
 export function reduce(state: State, event: Event): State {
   const { active, generation, revision } = state;
   switch (event.kind) {
@@ -194,7 +210,7 @@ export function reduce(state: State, event: Event): State {
         check: "", run: "", preview: "", build: "", hasPreviousLock: false,
       };
       return event.kind === "invalidate" ? next : {
-        ...next, epoch: increment(state.epoch), revision: increment(revision), panel: "Code" as const,
+        ...next, demos: {}, epoch: increment(state.epoch), revision: increment(revision), panel: "Code" as const,
         modified: false, undo: false, shared: event.kind === "open" && event.shared,
         hint: event.kind === "open" && event.hint,
       };
@@ -320,6 +336,14 @@ export function reduce(state: State, event: Event): State {
         status: "Reverted to previous lock",
       };
     }
+    case "demo_activate": return { ...state, demos: { ...state.demos, [event.demo]: {
+      generation: "0", revision: "0", status: state.demos[event.demo]?.status === "disabled" ? "disabled" : "idle" } } };
+    case "demo_step": return setDemo(state, event.demo, { status: "stepping" });
+    case "demo_commit": return setDemo(state, event.demo, { generation: increment(state.demos[event.demo].generation), status: "idle" });
+    case "demo_failed": return setDemo(state, event.demo, { status: event.code === "disabled" ? "disabled" : "failed" });
+    case "demo_reset": return setDemo(state, event.demo, {
+      generation: "0", revision: increment(state.demos[event.demo].revision),
+      status: state.demos[event.demo].status === "disabled" ? "disabled" : "idle" });
     case "reserve": return { ...state, admitting: state.admitting + 1 };
     case "release": return schedule({ ...state, admitting: Math.max(0, state.admitting - 1) });
     case "cancel": {
@@ -404,6 +428,13 @@ export function replay(log: Log) {
 
 function stale(state: State, event: Entry) {
   if (event.epoch !== state.epoch) return true;
+  if ("demo" in event) {
+    // A demo event applies to its own demo at the generation and revision it was sent from, in this epoch.
+    if (event.kind === "demo_activate") return false;
+    const demo = Object.hasOwn(state.demos, event.demo) ? state.demos[event.demo] : undefined;
+    if (!demo) return true;
+    return "from" in event && (event.from !== demo.generation || event.rev !== demo.revision);
+  }
   if (!("generation" in event)) return false;
   if (event.generation !== state.generation) return true;
   if (event.kind === "due") return event.revision !== state.pendingCheck?.revision;

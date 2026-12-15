@@ -15,3 +15,10 @@ name          = "CartRemove"
 signature     = "b3:e4f0634a0ca66717bf8293cce05fdf7a722055ede1c82d3756ca896b600a9333"
 contract_key  = "b3:55175d29ee9b538045fa6419cce48809a79b392eb7d2e8a7c9531a796fb05085"
 artifact      = "b3:612b786c60533f15b9c759ea06af1db447e351b855ff2022dde3e8f3c12d96a2"
+
+[[goal]]
+file          = "cart.velme"
+name          = "CartSelect"
+signature     = "b3:f39cf73facd8d63f438cf600a9f3162917726c5938b7be1ec9d83b82fb21cc7d"
+contract_key  = "b3:dd438408be2a3c8292a1b8f092a2f05ea489f58816d17265a7a31a3b9a40ff9e"
+artifact      = "b3:08d73199324e7fab95f119c325d533fb576b91b7779457ca14de983dab9625f0"

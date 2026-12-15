@@ -351,7 +351,7 @@ fn compare(dir: &Path, release: bool) {
 
 pub(super) fn check(root: &Path, release: bool) {
     if release {
-        // AC-WEB-01, AC-WEB-02, AC-WEB-03, AC-SEC-21, AC-SEC-22 and the Stage 1 state parity share one verified release
+        // AC-WEB-01, AC-WEB-02, AC-WEB-03, AC-WEB-05, AC-SEC-21, AC-SEC-22 and the Stage 1 state parity share one verified release
         // run per test binary.
         static RELEASE: std::sync::Once = std::sync::Once::new();
         RELEASE.call_once(|| {
@@ -394,6 +394,7 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
         super::release::state::revalidate(root, &stage);
         let measured = super::release::state::parity(root, &stage, &stage.join("site"), dir);
         reports.record_stage1(&stage, measured);
+        reports.record_latency(&stage, super::release::state::latency(root, &stage.join("site"), dir));
         reports.finish(&stage, output);
         super::release::p7b_g8_3_production_worker(root, output);
         run_harness(
@@ -414,6 +415,14 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
             Duration::from_secs(125),
         )
         .expect("locked gallery shell");
+        run_harness(
+            Command::new("node")
+                .current_dir(root)
+                .arg("tests/browser/demo.mjs")
+                .arg(output.join("site")),
+            Duration::from_secs(175),
+        )
+        .expect("AC-WEB-05 locked preview state gate");
         run_provider_gate(root, dir, &output.join("site"));
         reports.verify(&stage, output);
     }
