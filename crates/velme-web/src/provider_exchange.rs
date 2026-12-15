@@ -19,6 +19,7 @@ use velme_synth::{
 
 use crate::HostTag;
 
+pub mod paste;
 #[cfg(target_arch = "wasm32")]
 mod synthesis;
 mod wire;
@@ -564,7 +565,8 @@ impl ProviderExchange {
         Ok(disclosure)
     }
 
-    /// Consume the exact disclosure at the Build gesture. Clamp before deriving the local identity.
+    /// Consume the exact disclosure at the Build gesture. Clamp configured output tokens to 4,096
+    /// for local recipe identity while applying any stricter user ceiling to the outgoing request.
     pub fn authorize(&mut self, disclosure: Disclosure, version: LanguageVersion) -> Result<BrowserProvider, HostTag> {
         if self
             .disclosed
@@ -577,6 +579,13 @@ impl ProviderExchange {
             return Err(HostTag::MalformedProtocol);
         }
         let target = disclosure.scope.tuple.target();
+        let mut identity_options = disclosure.scope.options.clone();
+        identity_options.max_output_tokens = Some(
+            identity_options
+                .max_output_tokens
+                .unwrap_or(u32::MAX)
+                .min(Limits::default().output_tokens),
+        );
         let mut options = disclosure.scope.options.clone();
         options.max_output_tokens = Some(disclosure.limits.output_tokens);
         let id = disclosure.build;
@@ -591,7 +600,7 @@ impl ProviderExchange {
         });
         Ok(BrowserProvider {
             id,
-            identity: target.identity(&options, version),
+            identity: target.identity(&identity_options, version),
             target,
             options,
             shared: self.shared.clone(),
@@ -1068,5 +1077,83 @@ mod tests {
         assert!(exchange.is_idle());
         let shown3 = exchange.disclose(scope).expect("third disclose after invalidate");
         assert_eq!(shown3.build.serial, 3);
+    }
+
+    #[test]
+    fn recipe_cap_lowered_user_ceiling_preserves_recipe_identity() {
+        for tuple in [Tuple::Haiku, Tuple::Astra] {
+            let mut ex1 = ProviderExchange::new(1, Arc::new(crate::ZeroClock));
+            let scope_default = Scope {
+                tuple,
+                revision: 1,
+                key_generation: 1,
+                options: SynthOptions::default(),
+                ceiling: Limits::default(),
+            };
+            let d1 = ex1.disclose(scope_default).expect("default disclose");
+            let p1 = ex1.authorize(d1, LanguageVersion::DEFAULT).expect("default authorize");
+
+            let mut ex2 = ProviderExchange::new(2, Arc::new(crate::ZeroClock));
+            let scope_lowered = Scope {
+                tuple,
+                revision: 1,
+                key_generation: 1,
+                options: SynthOptions::default(),
+                ceiling: Limits {
+                    output_tokens: 512,
+                    ..Limits::default()
+                },
+            };
+            let d2 = ex2.disclose(scope_lowered).expect("lowered disclose");
+            let p2 = ex2.authorize(d2, LanguageVersion::DEFAULT).expect("lowered authorize");
+
+            assert_eq!(
+                p1.identity(),
+                p2.identity(),
+                "lowered user ceiling must keep recipe identity"
+            );
+            assert_eq!(p1.options().max_output_tokens, Some(4096));
+            assert_eq!(p2.options().max_output_tokens, Some(512));
+
+            let mut ex3 = ProviderExchange::new(3, Arc::new(crate::ZeroClock));
+            let cfg_opts = SynthOptions {
+                max_output_tokens: Some(2048),
+                ..SynthOptions::default()
+            };
+            let scope_cfg = Scope {
+                tuple,
+                revision: 1,
+                key_generation: 1,
+                options: cfg_opts.clone(),
+                ceiling: Limits::default(),
+            };
+            let d3 = ex3.disclose(scope_cfg).expect("configured disclose");
+            let p3 = ex3
+                .authorize(d3, LanguageVersion::DEFAULT)
+                .expect("configured authorize");
+            assert_ne!(
+                p1.identity(),
+                p3.identity(),
+                "configured cap below 4096 enters recipe identity"
+            );
+
+            let mut ex4 = ProviderExchange::new(4, Arc::new(crate::ZeroClock));
+            let scope_cfg_lowered = Scope {
+                tuple,
+                revision: 1,
+                key_generation: 1,
+                options: cfg_opts,
+                ceiling: Limits {
+                    output_tokens: 512,
+                    ..Limits::default()
+                },
+            };
+            let d4 = ex4.disclose(scope_cfg_lowered).expect("configured+lowered disclose");
+            let p4 = ex4
+                .authorize(d4, LanguageVersion::DEFAULT)
+                .expect("configured+lowered authorize");
+            assert_eq!(p3.identity(), p4.identity());
+            assert_eq!(p4.options().max_output_tokens, Some(512));
+        }
     }
 }

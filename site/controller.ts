@@ -54,6 +54,46 @@ export type BuildSession = {
   cancel(): void;
 };
 
+export type PastePromptView = {
+  session: string;
+  exchange: string;
+  revision: string;
+  lock_generation: string;
+  goal: string;
+  key: string;
+  attempt: number;
+  goal_index: number;
+  goal_total: number;
+  verified_goals: string[];
+  goals_in_scope: string[];
+  prompt_text: string;
+  prompt_bytes: number;
+  feedback: string;
+  data: string;
+  notice: string;
+  max_reply_bytes: number;
+};
+
+export type PasteSubmissionPayload = {
+  session: string;
+  exchange: string;
+  revision: string;
+  lock_generation: string;
+  goal: string;
+  key: string;
+  attempt: number;
+};
+
+export type PasteStepResult =
+  | { kind: "prompt"; prompt: PastePromptView }
+  | { kind: "done"; result: BuildResult };
+
+export type PasteSession = {
+  readonly prompt: PastePromptView;
+  submit(replyText: string, override?: Partial<PasteSubmissionPayload>): Promise<PasteStepResult>;
+  cancel(): void;
+};
+
 async function asset(path: string, cap: number) {
   const response = await fetch("/" + path, {
     signal: AbortSignal.timeout(deadline), redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
@@ -208,6 +248,7 @@ export class Controller {
   #runtime?: Awaited<ReturnType<typeof runtime>>;
   #sequence = 0;
   #workerSeq = 0n;
+  #pasteOpSeq = 0n;
   #revision = 0;
   #generation = 0;
   #frame?: Uint8Array;
@@ -256,6 +297,10 @@ export class Controller {
 
   get summaries(): readonly SafeSummary[] {
     return this.#provider.summaries;
+  }
+
+  get portOpen(): boolean {
+    return this.#boundWorker !== undefined;
   }
 
   setKey(key: string) {
@@ -717,6 +762,202 @@ export class Controller {
       };
     } catch (error) {
       this.#provider.invalidate();
+      releaseSlot();
+      throw error;
+    }
+  }
+
+  // Port-free manual paste build over the build Worker's release-internal control messages (D-304).
+  // Never opens the velme-web/1 provider port, touches a key, or invokes Fetch.
+  async beginPaste(
+    frame: Uint8Array,
+    options: { revision: string; lockGeneration: string },
+  ): Promise<PasteSession | { done: BuildResult } | { refused: BuildResult }> {
+    if (this.#active || this.#starting) throw Error("busy");
+    if (this.#instances.size !== 2) throw Error("unavailable");
+    if (parseDecimalU64(options.revision) === undefined || parseDecimalU64(options.lockGeneration) === undefined) {
+      throw Error("malformed_protocol");
+    }
+    unpack(frame);
+
+    const instance = this.#instances.get("build")!;
+    const { worker } = instance;
+    let cancelledEarly = false;
+    let pasteBeginSent = false;
+    let abortInFlight: ((err: Error) => void) | undefined;
+    const nextOpId = () => {
+      this.#pasteOpSeq += 1n;
+      return this.#pasteOpSeq.toString();
+    };
+    let cancelSession: () => void = () => {
+      cancelledEarly = true;
+      abortInFlight?.(Error("cancelled"));
+      if (pasteBeginSent && this.#instances.get("build") === instance) {
+        worker.postMessage({ op: "paste_cancel", opId: nextOpId() });
+      }
+      releaseSlot();
+    };
+    const abortActive = () => cancelSession();
+    this.#active = abortActive;
+    const releaseSlot = () => {
+      if (this.#active === abortActive) this.#active = undefined;
+    };
+
+    try {
+      await this.#buildReplyFence;
+      await this.#portFence;
+      if (cancelledEarly || this.#active !== abortActive || this.#instances.get("build") !== instance) {
+        throw Error("cancelled");
+      }
+
+      const sendControl = (msg: Record<string, unknown>, transfer: Transferable[] = []) => {
+        const opId = nextOpId();
+        return new Promise<{ status: string; prompt?: PastePromptView; result?: string }>((resolve, reject) => {
+          let settled = false;
+          const done = () => {
+            settled = true;
+            clearTimeout(timer);
+            if (abortInFlight === cancelInFlight) abortInFlight = undefined;
+            if (this.#active === abortActive && this.#instances.get("build") === instance) {
+              worker.onmessage = worker.onerror = worker.onmessageerror = null;
+            }
+          };
+          const cancelInFlight = (error: Error) => {
+            if (settled) return;
+            done();
+            reject(error);
+          };
+          abortInFlight = cancelInFlight;
+          const fail = (error: Error, retireWorker = false) => {
+            if (settled) return;
+            done();
+            if (retireWorker && this.#active === abortActive && this.#instances.get("build") === instance) {
+              this.#retireBuildWorker(instance);
+              releaseSlot();
+              this.#ready.then(() => reject(error), reject);
+              return;
+            }
+            reject(error);
+          };
+          const timer = window.setTimeout(() => {
+            if (settled || this.#active !== abortActive || this.#instances.get("build") !== instance) return;
+            fail(Error("timeout"), true);
+          }, deadline);
+          worker.onerror = worker.onmessageerror = () => fail(Error("Worker failed"), true);
+          worker.onmessage = ({ data }) => {
+            if (data?.opId !== opId) return;
+            if (data.op === "paste_reply") {
+              done();
+              resolve({ status: data.status, prompt: data.prompt ?? undefined, result: data.result ?? undefined });
+            } else if (data.op === "paste_error") {
+              const code = data.error ?? "malformed_protocol";
+              fail(Error(code), code === "linear memory limit");
+            }
+          };
+          worker.postMessage({ ...msg, opId }, transfer);
+        });
+      };
+
+      const copy = frame.slice();
+      const settings = JSON.stringify({
+        mode: "paste",
+        revision: options.revision,
+        lock_generation: options.lockGeneration,
+      });
+      pasteBeginSent = true;
+      const started = await sendControl({ op: "paste_begin", settings, frame: copy }, [copy.buffer]);
+      if (cancelledEarly || this.#active !== abortActive || this.#instances.get("build") !== instance) {
+        worker.postMessage({ op: "paste_cancel", opId: nextOpId(), session: started.prompt?.session });
+        throw Error("cancelled");
+      }
+      if (started.status === "refused" && started.result) {
+        releaseSlot();
+        return { refused: JSON.parse(started.result) };
+      }
+      if (started.status === "done" && started.result) {
+        releaseSlot();
+        return { done: JSON.parse(started.result) };
+      }
+      if (started.status !== "prompt" || !started.prompt) {
+        throw Error("malformed_protocol");
+      }
+
+      let currentPrompt: PastePromptView = started.prompt;
+      let finished = false;
+      let submitting = false;
+
+      const cancelPaste = () => {
+        if (finished) return;
+        finished = true;
+        abortInFlight?.(Error("cancelled"));
+        if (this.#instances.get("build") === instance) {
+          worker.onmessage = worker.onerror = worker.onmessageerror = null;
+          worker.postMessage({ op: "paste_cancel", opId: nextOpId(), session: currentPrompt.session });
+        }
+        releaseSlot();
+      };
+      cancelSession = cancelPaste;
+
+      const submit = async (
+        replyText: string,
+        override?: Partial<PasteSubmissionPayload>,
+      ): Promise<PasteStepResult> => {
+        if (finished || submitting || this.#active !== abortActive || this.#instances.get("build") !== instance) {
+          throw Error("stale_handle");
+        }
+        const replyBytes = encoder.encode(replyText);
+        if (replyBytes.byteLength > currentPrompt.max_reply_bytes) {
+          throw Error("reply_too_large");
+        }
+        submitting = true;
+        const submission: PasteSubmissionPayload = {
+          session: override?.session ?? currentPrompt.session,
+          exchange: override?.exchange ?? currentPrompt.exchange,
+          revision: override?.revision ?? currentPrompt.revision,
+          lock_generation: override?.lock_generation ?? currentPrompt.lock_generation,
+          goal: override?.goal ?? currentPrompt.goal,
+          key: override?.key ?? currentPrompt.key,
+          attempt: override?.attempt ?? currentPrompt.attempt,
+        };
+        try {
+          const step = await sendControl(
+            { op: "paste_submit", submission: JSON.stringify(submission), reply: replyBytes },
+            [replyBytes.buffer],
+          );
+          if (finished || this.#active !== abortActive) throw Error("cancelled");
+          if (step.status === "prompt" && step.prompt) {
+            currentPrompt = step.prompt;
+            return { kind: "prompt", prompt: currentPrompt };
+          }
+          if (step.status === "done" && step.result) {
+            finished = true;
+            releaseSlot();
+            return { kind: "done", result: JSON.parse(step.result) };
+          }
+          throw Error("malformed_protocol");
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (msg === "stale_handle") throw error;
+          if (!finished) {
+            finished = true;
+            if (this.#instances.get("build") === instance) {
+              worker.onmessage = worker.onerror = worker.onmessageerror = null;
+              worker.postMessage({ op: "paste_cancel", opId: nextOpId(), session: currentPrompt.session });
+            }
+            releaseSlot();
+          }
+          throw error;
+        } finally {
+          submitting = false;
+        }
+      };
+
+      return {
+        get prompt() { return currentPrompt; },
+        submit,
+        cancel: cancelPaste,
+      };
+    } catch (error) {
       releaseSlot();
       throw error;
     }

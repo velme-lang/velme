@@ -1,5 +1,6 @@
 //! One bound dedicated `velme-web/1` port on the build Worker (R-SEC-22).
 //! The execution Worker owns no port. No JS value enters a provider future.
+use super::paste::{PasteExchange, PastePrompt, PasteSubmission, parse_decimal_u64};
 use super::{BrowserProvider, Disclosure, Limits, ProviderExchange, Scope, Tuple};
 use crate::HostTag::{self, BrowserResourceLimit, MalformedProtocol};
 use crate::project::{self, Admitted, ArtifactBytes, Project, Working};
@@ -22,13 +23,13 @@ use velme_runtime_core::{
     clock::Clock,
     config::{PROJECT_FILE, ProjectConfig},
     lock::Lock,
-    memory::MemoryStore,
+    memory::{MemoryBuild, MemoryStore},
     sched::Options,
-    store::ArtifactReader,
+    store::{ArtifactReader, BuildStore},
     verification,
     wave::SerialWaveExecutor,
 };
-use velme_sema::hir::{GoalId, Program};
+use velme_sema::hir::{GoalId, GoalKind, Program};
 use velme_synth::{
     CallRecord, CheckMeter, Identity, MonotonicClock, ProviderError, Sleeper, SynthBackend, SynthOptions,
     SynthProvider, TestInput, VerificationEffects, WallClock,
@@ -397,30 +398,54 @@ impl Draft {
         };
         let mut noop = || {};
         let mut fut = Box::pin(build::build(&input, tx, &*self.host, timing, &mut noop));
+        let non_wired = |name: &str| {
+            self.host
+                .program
+                .goals
+                .iter()
+                .find(|g| g.name == name)
+                .is_some_and(|g| g.kind != GoalKind::Wired)
+        };
         match fut.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(Ok((report, _))) => Ok(report
                 .goals
                 .into_iter()
-                .filter(|g| !matches!(g.status, Status::Built(_)))
+                .filter(|g| !matches!(g.status, Status::Built(_)) && non_wired(&g.goal))
                 .map(|g| g.goal)
                 .collect()),
-            _ => Ok(self.host.program.goals.iter().map(|g| g.name.clone()).collect()),
+            _ => Ok(self
+                .host
+                .program
+                .goals
+                .iter()
+                .filter(|g| g.kind != GoalKind::Wired)
+                .map(|g| g.name.clone())
+                .collect()),
         }
     }
 
-    fn run(&self, provider: BrowserProvider) -> Result<Task, HostTag> {
+    fn run<B: SynthBackend + 'static>(&self, backend: B, options: SynthOptions) -> Result<Task, HostTag> {
+        self.run_with_store(backend, options, |tx| tx)
+    }
+
+    fn run_with_store<B, S, F>(&self, backend: B, options: SynthOptions, wrap_store: F) -> Result<Task, HostTag>
+    where
+        B: SynthBackend + 'static,
+        S: BuildStore<Rejection = velme_runtime_core::memory::BrowserResourceLimit> + 'static,
+        F: FnOnce(MemoryBuild) -> S,
+    {
         let host = self.host.clone();
         let store = self.store.clone();
         let preserved_lock_entries = self.preserved_lock_entries.clone();
-        let tx = store.begin(self.revision).ok_or(MalformedProtocol)?;
+        let tx = wrap_store(store.begin(self.revision).ok_or(MalformedProtocol)?);
         Ok(Box::pin(async move {
             let input = BuildInput {
                 program: &host.program,
                 source: &host.source,
                 file: &host.file,
                 mode: Mode::Build,
-                backend: Some(&provider),
-                options: provider.options().clone(),
+                backend: Some(&backend),
+                options,
             };
             let clock = Arc::new(Host);
             let timing = SynthesisTiming {
@@ -488,28 +513,231 @@ impl Draft {
     }
 }
 
+#[derive(Default, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum BuildMode {
+    #[default]
+    Direct,
+    Paste,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
+    #[serde(default)]
+    mode: BuildMode,
     revision: String,
     #[serde(default)]
+    lock_generation: Option<String>,
+    #[serde(default)]
     serial: Option<String>,
-    key_generation: String,
-    tuple: Tuple,
-    output_tokens: u32,
-    reply_bytes: usize,
-    request_bytes: usize,
-    attempts: u8,
-    attempt_ms: u32,
-    build_ms: u32,
-    max_calls_per_build: u32,
+    #[serde(default)]
+    key_generation: Option<String>,
+    #[serde(default)]
+    tuple: Option<Tuple>,
+    #[serde(default)]
+    output_tokens: Option<u32>,
+    #[serde(default)]
+    reply_bytes: Option<usize>,
+    #[serde(default)]
+    request_bytes: Option<usize>,
+    #[serde(default)]
+    attempts: Option<u8>,
+    #[serde(default)]
+    attempt_ms: Option<u32>,
+    #[serde(default)]
+    build_ms: Option<u32>,
+    #[serde(default)]
+    max_calls_per_build: Option<u32>,
 }
 
-fn decimal(s: &str) -> Result<u64, HostTag> {
-    s.parse::<u64>()
-        .ok()
-        .filter(|n| n.to_string() == s)
-        .ok_or(MalformedProtocol)
+#[derive(serde::Serialize)]
+struct PasteStepReply {
+    status: &'static str,
+    prompt: Option<PastePrompt>,
+    result: Option<String>,
+}
+
+struct ActivePaste {
+    exchange: PasteExchange,
+    task: Task,
+}
+
+/// Port-free build session on the build Worker for manual paste and shared artifact caching (D-304).
+#[wasm_bindgen]
+pub struct BuildSession {
+    cache: BTreeMap<Fingerprint, String>,
+    cache_bytes: usize,
+    project_key: String,
+    paste_serial: u64,
+    active_paste: Option<ActivePaste>,
+}
+
+impl Default for BuildSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BuildSession {
+    fn store_cache(&mut self, committed: Vec<(Fingerprint, String)>) {
+        for (id, text) in committed {
+            if self.cache.contains_key(&id) {
+                continue;
+            }
+            if self.cache_bytes.saturating_add(text.len()) > MAX_CACHE_BYTES {
+                continue;
+            }
+            self.cache_bytes += text.len();
+            self.cache.insert(id, text);
+        }
+    }
+
+    fn poll_paste(&mut self) -> Result<String, HostTag> {
+        let Some(active) = &mut self.active_paste else {
+            return Err(HostTag::StaleHandle);
+        };
+        let polled = active.task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        match polled {
+            Poll::Pending => {
+                let prompt = active.exchange.pending_prompt().ok_or(MalformedProtocol)?;
+                let reply = PasteStepReply {
+                    status: "prompt",
+                    prompt: Some(prompt),
+                    result: None,
+                };
+                serde_json::to_string(&reply).map_err(|_| BrowserResourceLimit)
+            }
+            Poll::Ready(Ok(BuildOutcome::Published { payload, committed })) => {
+                self.active_paste = None;
+                self.store_cache(committed);
+                let reply = PasteStepReply {
+                    status: "done",
+                    prompt: None,
+                    result: Some(payload),
+                };
+                serde_json::to_string(&reply).map_err(|_| BrowserResourceLimit)
+            }
+            Poll::Ready(Ok(BuildOutcome::Failed(payload))) => {
+                self.active_paste = None;
+                let reply = PasteStepReply {
+                    status: "done",
+                    prompt: None,
+                    result: Some(payload),
+                };
+                serde_json::to_string(&reply).map_err(|_| BrowserResourceLimit)
+            }
+            Poll::Ready(Err(tag)) => {
+                self.active_paste = None;
+                Err(tag)
+            }
+        }
+    }
+
+    fn start_paste(&mut self, release: &str, settings: &str, bytes: &[u8]) -> Result<String, HostTag> {
+        if self.active_paste.is_some() {
+            return Err(MalformedProtocol);
+        }
+        let s: Settings = serde_json::from_str(settings).map_err(|_| MalformedProtocol)?;
+        if s.mode != BuildMode::Paste
+            || s.tuple.is_some()
+            || s.key_generation.is_some()
+            || s.serial.is_some()
+            || s.output_tokens.is_some()
+            || s.reply_bytes.is_some()
+            || s.request_bytes.is_some()
+            || s.attempts.is_some()
+            || s.attempt_ms.is_some()
+            || s.build_ms.is_some()
+        {
+            return Err(MalformedProtocol);
+        }
+        let revision = parse_decimal_u64(&s.revision)?;
+        let lock_generation = parse_decimal_u64(s.lock_generation.as_deref().ok_or(MalformedProtocol)?)?;
+        let draft = match Draft::read(release, bytes, revision, &mut self.cache, &mut self.project_key)? {
+            DraftLoaded::Refused(refused) => {
+                let reply = PasteStepReply {
+                    status: "refused",
+                    prompt: None,
+                    result: Some(refused),
+                };
+                return serde_json::to_string(&reply).map_err(|_| BrowserResourceLimit);
+            }
+            DraftLoaded::Ready(draft) => draft,
+        };
+        let goals = draft.locked_check()?;
+        let mut options = draft.synth_options.clone();
+        if let Some(max_calls) = s.max_calls_per_build {
+            options.max_calls_per_build = options.max_calls_per_build.min(max_calls);
+        }
+        self.paste_serial = self.paste_serial.checked_add(1).ok_or(BrowserResourceLimit)?;
+        let exchange = PasteExchange::new(self.paste_serial, revision, lock_generation, goals);
+        let backend = exchange.provider(options);
+        let paste_options = backend.options().clone();
+        let task = draft.run_with_store(backend, paste_options, |tx| exchange.wrap_store(tx))?;
+        self.active_paste = Some(ActivePaste { exchange, task });
+        self.poll_paste()
+    }
+
+    fn deliver_paste(&mut self, submission: &str, reply: Vec<u8>) -> Result<String, HostTag> {
+        let sub: PasteSubmission = serde_json::from_str(submission).map_err(|_| MalformedProtocol)?;
+        let Some(active) = &self.active_paste else {
+            return Err(HostTag::StaleHandle);
+        };
+        // Validate bindings BEFORE extraction; stale or duplicate submissions keep the prompt active.
+        active.exchange.submit(&sub, reply)?;
+        self.poll_paste()
+    }
+
+    fn abort_paste(&mut self, session: Option<String>) -> Result<bool, HostTag> {
+        let expected = session.as_deref().map(parse_decimal_u64).transpose()?;
+        let Some(active) = &self.active_paste else {
+            return Ok(false);
+        };
+        if let Some(id) = expected
+            && active.exchange.session_id() != id
+        {
+            return Ok(false);
+        }
+        active.exchange.cancel();
+        self.active_paste = None;
+        Ok(true)
+    }
+}
+
+#[wasm_bindgen]
+impl BuildSession {
+    /// Construct a port-free build session for manual paste (D-304).
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            cache: BTreeMap::new(),
+            cache_bytes: 0,
+            project_key: String::new(),
+            paste_serial: 0,
+            active_paste: None,
+        }
+    }
+
+    /// Admit a project frame and start a manual paste build, returning the first prompt or result.
+    pub fn begin_paste(&mut self, release: &str, settings: &str, bytes: &[u8]) -> Result<String, String> {
+        self.start_paste(release, settings, bytes).map_err(tag)
+    }
+
+    /// Deliver one manual reply bound to the active prompt and advance the build.
+    pub fn submit_paste(&mut self, submission: &str, reply: Vec<u8>) -> Result<String, String> {
+        self.deliver_paste(submission, reply).map_err(tag)
+    }
+
+    /// Cancel an active paste session, discarding any staged generation.
+    pub fn cancel_paste(&mut self, session: Option<String>) -> Result<bool, String> {
+        self.abort_paste(session).map_err(tag)
+    }
+
+    /// Whether no paste session is currently active.
+    pub fn is_idle(&self) -> bool {
+        self.active_paste.is_none()
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -540,39 +768,41 @@ struct ActiveBuild {
 #[wasm_bindgen]
 pub struct ProviderPort {
     exchange: ProviderExchange,
-    cache: BTreeMap<Fingerprint, String>,
-    cache_bytes: usize,
-    project_key: String,
+    session: BuildSession,
     active: Option<ActiveBuild>,
     outbound_body: Vec<u8>,
     published: Option<String>,
 }
 
 impl ProviderPort {
-    fn store_cache(&mut self, committed: Vec<(Fingerprint, String)>) {
-        for (id, text) in committed {
-            if self.cache.contains_key(&id) {
-                continue;
-            }
-            if self.cache_bytes.saturating_add(text.len()) > MAX_CACHE_BYTES {
-                continue;
-            }
-            self.cache_bytes += text.len();
-            self.cache.insert(id, text);
-        }
-    }
-
     fn start_build(&mut self, release: &str, settings: &str, bytes: &[u8]) -> Result<String, HostTag> {
         if self.active.is_some() || !self.exchange.is_idle() {
             return Err(MalformedProtocol);
         }
         let s: Settings = serde_json::from_str(settings).map_err(|_| MalformedProtocol)?;
-        let revision = decimal(&s.revision)?;
-        let key_generation = decimal(&s.key_generation)?;
-        if let Some(serial) = &s.serial {
-            self.exchange.advance_serial_to(decimal(serial)?)?;
+        if s.mode != BuildMode::Direct || s.lock_generation.is_some() {
+            return Err(MalformedProtocol);
         }
-        let draft = match Draft::read(release, bytes, revision, &mut self.cache, &mut self.project_key)? {
+        let revision = parse_decimal_u64(&s.revision)?;
+        let key_generation = parse_decimal_u64(s.key_generation.as_deref().ok_or(MalformedProtocol)?)?;
+        let tuple = s.tuple.ok_or(MalformedProtocol)?;
+        let output_tokens = s.output_tokens.ok_or(MalformedProtocol)?;
+        let reply_bytes = s.reply_bytes.ok_or(MalformedProtocol)?;
+        let request_bytes = s.request_bytes.ok_or(MalformedProtocol)?;
+        let attempts = s.attempts.ok_or(MalformedProtocol)?;
+        let attempt_ms = s.attempt_ms.ok_or(MalformedProtocol)?;
+        let build_ms = s.build_ms.ok_or(MalformedProtocol)?;
+        let max_calls_per_build = s.max_calls_per_build.ok_or(MalformedProtocol)?;
+        if let Some(serial) = &s.serial {
+            self.exchange.advance_serial_to(parse_decimal_u64(serial)?)?;
+        }
+        let draft = match Draft::read(
+            release,
+            bytes,
+            revision,
+            &mut self.session.cache,
+            &mut self.session.project_key,
+        )? {
             DraftLoaded::Refused(refused) => {
                 let reply = BeginReply {
                     status: "refused",
@@ -589,19 +819,19 @@ impl ProviderPort {
         };
         let goals = draft.locked_check()?;
         let mut options = draft.synth_options.clone();
-        options.max_calls_per_build = options.max_calls_per_build.min(s.max_calls_per_build);
+        options.max_calls_per_build = options.max_calls_per_build.min(max_calls_per_build);
         let scope = Scope {
             revision,
             key_generation,
-            tuple: s.tuple,
+            tuple,
             options,
             ceiling: Limits {
-                output_tokens: s.output_tokens,
-                reply_bytes: s.reply_bytes,
-                request_bytes: s.request_bytes,
-                attempts: s.attempts,
-                attempt: Duration::from_millis(s.attempt_ms.into()),
-                build: Duration::from_millis(s.build_ms.into()),
+                output_tokens,
+                reply_bytes,
+                request_bytes,
+                attempts,
+                attempt: Duration::from_millis(attempt_ms.into()),
+                build: Duration::from_millis(build_ms.into()),
             },
         };
         // Dry-run to the first uncached request in an isolated transaction BEFORE disclosing on
@@ -627,7 +857,8 @@ impl ProviderPort {
         let mut preview = ProviderExchange::new(0, Arc::new(Host));
         let shown = preview.disclose(preview_scope.clone())?;
         let provider = preview.authorize(shown, draft.host.program.version())?;
-        let mut task = preview_draft.run(provider)?;
+        let provider_options = provider.options().clone();
+        let mut task = preview_draft.run(provider, provider_options)?;
         let (request_bytes, request_text, cached) = match task.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(_) => (0, String::new(), true),
             Poll::Pending => {
@@ -683,7 +914,8 @@ impl ProviderPort {
             if let Some(provider) = self.exchange.handle(meta.as_bytes(), body, version)?
                 && let Some(active) = &mut self.active
             {
-                active.task = Some(active.draft.run(provider)?);
+                let provider_options = provider.options().clone();
+                active.task = Some(active.draft.run(provider, provider_options)?);
             }
         }
         self.exchange.tick();
@@ -716,7 +948,7 @@ impl ProviderPort {
                     self.exchange.discard_unpublishable(build_id);
                     return self.exchange.take_terminal().map(|t| t.metadata()).transpose();
                 }
-                self.store_cache(committed);
+                self.session.store_cache(committed);
                 self.published = Some(payload);
             }
             Poll::Ready(Ok(BuildOutcome::Failed(payload))) => {
@@ -754,9 +986,7 @@ impl ProviderPort {
         let exchange = ProviderExchange::bind(release, bind_meta.as_bytes(), Arc::new(Host)).map_err(tag)?;
         Ok(Self {
             exchange,
-            cache: BTreeMap::new(),
-            cache_bytes: 0,
-            project_key: String::new(),
+            session: BuildSession::new(),
             active: None,
             outbound_body: Vec::new(),
             published: None,

@@ -3,7 +3,14 @@ import { writable } from "svelte/store";
 export const tabs = ["Code", "Check", "Run", "Trace", "Lock", "Preview"] as const;
 export type Tab = typeof tabs[number];
 export type Operation = "Check" | "Run" | "Preview" | "Build";
-export type BuildPhase = "disclosing" | "pending_approval" | "in_flight";
+export type BuildMode = "direct" | "paste";
+export type BuildPhase =
+  | "disclosing"
+  | "pending_approval"
+  | "in_flight"
+  | "paste_preparing"
+  | "paste_awaiting"
+  | "paste_verifying";
 export type Problem = {
   code: string; severity: string; message: string; file: string;
   span?: { line: number; column: number; start: number; end: number };
@@ -17,7 +24,7 @@ export type Report = {
   results: { result: unknown; diagnostics: Problem[]; outbound_preview?: unknown;
     trace?: { goal: TraceGoal } }[];
 };
-type Intent = { kind: Operation; revision: number };
+type Intent = { kind: Operation; revision: number; mode?: BuildMode };
 export type Active = Intent & {
   generation: number;
   requestId: number;
@@ -42,10 +49,13 @@ type Identity = Pick<Active, "generation" | "requestId">;
 type Event =
   | { kind: "open"; shared: boolean; hint: boolean }
   | { kind: "edit"; modified: boolean; undo: boolean }
-  | { kind: "explicit"; operation: Operation }
+  | { kind: "explicit"; operation: Operation; mode?: BuildMode }
+  | { kind: "switch_to_paste" }
   | { kind: "due"; revision: number; generation: number }
   | ({ kind: "disclosed"; buildMs: number } & Identity)
   | ({ kind: "approve_build" } & Identity)
+  | ({ kind: "paste_prompt"; goalIndex: number; goalTotal: number; attempt: number } & Identity)
+  | ({ kind: "paste_submit" | "paste_stale" } & Identity)
   | ({ kind: "finish"; status: string; report: number; problems: boolean; published?: boolean } & Identity)
   | { kind: "select"; panel: Tab }
   | { kind: "settings"; theme: string; font: string; size: number }
@@ -53,16 +63,17 @@ type Event =
   | ({ kind: "tick"; elapsed: number } & Identity)
   | { kind: "reserve" | "release" | "cancel" | "key_changed" | "revert_lock" | "invalidate" | "dismiss" | "expire" | "gallery" };
 
-function start(state: State, kind: Operation, runAfter = false, automatic = false): State {
+function start(state: State, kind: Operation, runAfter = false, automatic = false, mode?: BuildMode): State {
   const requestId = state.sequence + 1;
   const operation: Operation = runAfter ? "Run" : kind;
   const isBuild = kind === "Build";
+  const buildMode: BuildMode | undefined = isBuild ? (mode ?? "direct") : undefined;
   return {
     ...state,
     sequence: requestId,
     elapsed: 0,
     buildDeadline: isBuild ? 90 : state.buildDeadline,
-    status: isBuild ? "Preparing build…" : operation,
+    status: isBuild ? (buildMode === "paste" ? "Preparing paste…" : "Preparing build…") : operation,
     active: {
       kind,
       requestId,
@@ -70,7 +81,7 @@ function start(state: State, kind: Operation, runAfter = false, automatic = fals
       generation: state.generation,
       runAfter,
       automatic,
-      ...(isBuild ? { phase: "disclosing" as const } : {}),
+      ...(isBuild ? { mode: buildMode, phase: buildMode === "paste" ? "paste_preparing" as const : "disclosing" as const } : {}),
     },
     check: kind === "Check" ? 0 : state.check,
     run: runAfter || kind === "Run" ? 0 : state.run,
@@ -84,8 +95,8 @@ function start(state: State, kind: Operation, runAfter = false, automatic = fals
 function schedule(state: State): State {
   if (state.active || state.admitting) return state;
   if (state.queuedExplicit) {
-    const { kind } = state.queuedExplicit;
-    return start({ ...state, queuedExplicit: undefined }, kind === "Run" ? "Check" : kind, kind === "Run", false);
+    const { kind, mode } = state.queuedExplicit;
+    return start({ ...state, queuedExplicit: undefined }, kind === "Run" ? "Check" : kind, kind === "Run", false, mode);
   }
   if (!state.pendingCheck?.ready) return state;
   return state.lastChecked === state.pendingCheck.revision
@@ -130,11 +141,21 @@ export function reduce(state: State, event: Event): State {
         active?.kind === "Check" && active.automatic;
       return schedule({
         ...state, active: interrupt ? undefined : active,
-        queuedExplicit: { kind: event.operation, revision },
+        queuedExplicit: { kind: event.operation, revision, ...(event.mode ? { mode: event.mode } : {}) },
+      });
+    }
+    case "switch_to_paste": {
+      if (active?.kind === "Build" && active.mode === "paste") return state;
+      const interrupt = active?.kind === "Build" || (active?.kind === "Check" && active.automatic);
+      return schedule({
+        ...state,
+        active: interrupt ? undefined : active,
+        elapsed: interrupt ? 0 : state.elapsed,
+        queuedExplicit: { kind: "Build", revision, mode: "paste" },
       });
     }
     case "disclosed": {
-      if (generation !== event.generation || active?.kind !== "Build" ||
+      if (generation !== event.generation || active?.kind !== "Build" || active.mode === "paste" ||
           active.requestId !== event.requestId || active.phase !== "disclosing" ||
           active.revision !== revision) return state;
       return {
@@ -146,7 +167,7 @@ export function reduce(state: State, event: Event): State {
       };
     }
     case "approve_build": {
-      if (generation !== event.generation || active?.kind !== "Build" ||
+      if (generation !== event.generation || active?.kind !== "Build" || active.mode === "paste" ||
           active.requestId !== event.requestId || active.phase !== "pending_approval" ||
           active.revision !== revision) return state;
       return {
@@ -156,9 +177,43 @@ export function reduce(state: State, event: Event): State {
         status: "Build",
       };
     }
+    case "paste_prompt": {
+      if (generation !== event.generation || active?.kind !== "Build" || active.mode !== "paste" ||
+          active.requestId !== event.requestId ||
+          (active.phase !== "paste_preparing" && active.phase !== "paste_verifying") ||
+          active.revision !== revision) return state;
+      return {
+        ...state,
+        active: { ...active, phase: "paste_awaiting" },
+        elapsed: 0,
+        status: event.attempt > 0
+          ? `Paste · retry goal ${event.goalIndex} of ${event.goalTotal}`
+          : `Paste · goal ${event.goalIndex} of ${event.goalTotal}`,
+      };
+    }
+    case "paste_submit": {
+      if (generation !== event.generation || active?.kind !== "Build" || active.mode !== "paste" ||
+          active.requestId !== event.requestId || active.phase !== "paste_awaiting" ||
+          active.revision !== revision) return state;
+      return {
+        ...state,
+        active: { ...active, phase: "paste_verifying" },
+        status: "Verifying reply…",
+      };
+    }
+    case "paste_stale": {
+      if (generation !== event.generation || active?.kind !== "Build" || active.mode !== "paste" ||
+          active.requestId !== event.requestId || active.phase !== "paste_verifying" ||
+          active.revision !== revision) return state;
+      return {
+        ...state,
+        active: { ...active, phase: "paste_awaiting" },
+        status: "Stale submission refused",
+      };
+    }
     case "key_changed": {
-      const building = active?.kind === "Build";
-      const queuedBuild = state.queuedExplicit?.kind === "Build";
+      const building = active?.kind === "Build" && active.mode !== "paste";
+      const queuedBuild = state.queuedExplicit?.kind === "Build" && state.queuedExplicit.mode !== "paste";
       if (!building && !queuedBuild) return state;
       return schedule({
         ...state,
@@ -196,9 +251,11 @@ export function reduce(state: State, event: Event): State {
         return state;
       }
       const isBuild = active.kind === "Build";
-      const status = isBuild && active.phase !== "in_flight"
-        ? "Build cancelled"
-        : operationOf(active) + " stopped by the user after " + state.elapsed + " s";
+      const status = isBuild && active.mode === "paste"
+        ? "Paste cancelled"
+        : isBuild && active.phase !== "in_flight"
+          ? "Build cancelled"
+          : operationOf(active) + " stopped by the user after " + state.elapsed + " s";
       return schedule({
         ...state,
         active: undefined,

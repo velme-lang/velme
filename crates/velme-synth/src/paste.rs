@@ -179,7 +179,13 @@ impl Paste {
         }
     }
 
-    pub(crate) fn render(&self, request: &SynthRequest, limits: &SynthLimits) -> Result<Prompt, ProviderError> {
+    /// Normalized synthesis options used for paste (`reply_format = Notation`).
+    pub fn options(&self) -> &SynthOptions {
+        &self.options
+    }
+
+    /// Render one manual prompt with screened retry feedback (R-SYNTH-87).
+    pub fn render(&self, request: &SynthRequest, limits: &SynthLimits) -> Result<Prompt, ProviderError> {
         let mut clean = request.clone();
         clean.attempts.clear();
         let rendered = crate::prompt::render_contract(&clean, &self.options.prompt(), Some(&body_schema()))
@@ -206,7 +212,8 @@ impl Paste {
     }
 }
 
-pub(crate) fn extract(text: &str) -> Option<String> {
+/// Extract a single bare or fenced notation JSON object from a manual reply (R-SYNTH-87).
+pub fn extract(text: &str) -> Option<String> {
     if text.len() > MAX_REPLY {
         return None;
     }
