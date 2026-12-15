@@ -1,7 +1,7 @@
 # 42 — Playground
 
 **Status:** v0.3 · **Area:** WEB
-**Read when:** building or verifying a browser host release.
+**Read when:** building or verifying a browser host release or the playground UI.
 **Depends on:** [SPEC](../SPEC.md), [32-artifacts-cache](../runtime/32-artifacts-cache.md)
 
 ## 1. Browser host release
@@ -75,5 +75,91 @@ stack and allocation caps independently. Terminate the owner on cancellation or 
 Run or Preview. Keep the current project, latest committed report and file snapshots in page memory. Restart
 from those snapshots on a fresh submission without publishing interrupted work. Ignore stale replies by
 instance, revision, request id and file generation (AC-SEC-22, RFC 0008 §6).
+
+## 3. Playground UX
+
+These rules fix the playground's behaviour for P7p1b, P7p2a, P7p2b and P7p4. Visual detail (spacing, colour
+values, icons) is left to the build. Every panel reads host snapshots (R-WEB-02); none of these rules lets
+program output or provider text supply markup, links, styles or trusted labels.
+
+**R-WEB-04** **Layout.** At 768 px and wider the page has a top bar, an editor with file tabs on the left, one
+tabbed results pane on the right (Check, Run, Trace, Lock, Preview, in that order) and a status bar. The split
+between editor and pane is resizable; panes do not dock or detach. The top bar shows the project title, a
+modified marker, Check, Run, Build, Share, a Reset menu, settings and a shortcuts ("?") dialog. The status bar
+shows the current operation and its elapsed time, the revision the visible results belong to, and the release
+id. The pane switches to Check when a check reports problems and to Run when a run starts. Below 768 px the page
+is one column with a bottom tab bar (Code, Check, Run, Trace, Lock, Preview), a Run button that stays visible and
+inputs of at least 16 px. Settings hold only theme (light, dark, system), font and font size.
+
+**R-WEB-05** **Trusted frame.** Host facts (check verdicts, lock state, trace verdicts, Build disclosure and
+approval) render inside one host-owned visual frame whose style no program, gallery or provider text can set.
+Run output, Preview requests and pasted replies render as text outside that frame. Preview items carry a
+persistent "nothing was sent" banner and no send action.
+
+**R-WEB-06** **Editor.** CodeMirror 6, loaded lazily, with highlighting, problem underlines and gutter markers
+from the current check, and no language server. Its styles must satisfy the page CSP: first a shadow root with
+constructable stylesheets, else exact `style-src-elem` hashes; relaxing `style-src` needs a new decision.
+Shortcuts: Ctrl/Cmd+Enter runs, Ctrl/Cmd+Shift+Enter checks, F8 and Shift+F8 move to the next and previous
+problem, Escape in the results pane cancels the active operation, and Escape followed by Tab leaves the editor.
+No shortcut uses a key the browser owns (reload, save, close, history). The "?" dialog lists every shortcut.
+No alternative keymaps ship in v1.
+
+**R-WEB-07** **Check and Run.** A check starts 700 ms after the last edit. A check that is running when the
+text changes runs to completion; its result is discarded as stale and a check of the newest revision follows.
+Run is always enabled: it cancels a running automatic check, checks the current revision and then runs it.
+Each new check or run clears the previous results of its kind before showing new ones; results of an older
+revision are never shown as current. A finished check shows its revision, wall-clock time and duration, and
+"No problems" when it found none. Each diagnostic shows its code, severity, message and location; selecting it
+moves the editor there. Run output is capped; past the cap a row states how many lines were hidden.
+
+**R-WEB-08** **Cancel and limits.** While an operation runs, its button becomes Cancel. Every operation ends
+with a status line naming its outcome: finished, problems found, stopped by the user after N s, or stopped at
+the limit. A countdown appears in the last 10 seconds of the 30-second Check, Run and Preview limit (§2) and of
+the provider build deadline (RFC 0008 §4). The user cannot raise these limits. The first load shows download
+progress for the runtime in bytes.
+
+**R-WEB-09** **Gallery and reset.** A first visit opens the gallery: one card per project with its title, one
+line on what it teaches and the panels it exercises, plus a secondary "Start empty". Selecting a card opens a
+volatile copy (§2 limits). The first opened project shows a dismissible three-step hint (run, edit, check),
+shown once per page load and never stored. The Reset menu offers "Reset this file" and "Reset project to the
+gallery original"; each is undoable for 10 seconds. Switching project, opening a share link or leaving the page
+while modified asks first, in the page and through `beforeunload`. Nothing about the project, its edits or
+preferences is persisted in the browser (D-37, R-WEB-03).
+
+**R-WEB-10** **Stale lock.** When an edit leaves goals without a valid lock entry, Run's refusal names those
+goals and offers one action, "Build N goals", and the Lock panel marks the same goals "needs build". The action
+opens the Build chooser: direct provider when a key is present and an enabled tuple exists (R-SEC-22),
+otherwise paste.
+
+**R-WEB-11** **Build disclosure.** Before the authorizing gesture the Build dialog shows the provider and model,
+the goals in scope, the classes of data sent (plan, types, checks, examples), the output-token cap, the request
+size, that charges are billed to the user's key by the provider with no estimate from the playground, and an
+expandable read-only view of the exact request text. The key field lives in this dialog, with the notice that
+the key stays in this tab's memory and goes only to the named provider on Build; "Forget key" is beside it.
+Paste uses the same disclosure before the gesture that copies the prompt.
+
+**R-WEB-12** **Build result.** A verified build publishes to the lock as native Build does. The Lock panel marks
+entries added or changed against the previous lock, and "Revert to previous lock" restores that lock until the
+next build or project switch. The page keeps at most one previous lock in memory for this.
+
+**R-WEB-13** **Paste.** Paste runs in a side panel, one goal at a time, with progress ("goal 2 of 3") and three
+numbered steps: Copy prompt, paste it into your assistant, paste the reply. Copy needs a fresh gesture and falls
+back to a selectable text box when clipboard access is refused. A refused reply shows the screened reason and
+"Copy retry prompt". Cancel, an edit or a failure discards the staged generation (RFC 0008 §4).
+
+**R-WEB-14** **Share links (D-301).** "Copy link" encodes the volatile project (files and lock, deflate then
+base64url) with the release id into the URL fragment only; an unmodified gallery project encodes only its
+gallery id. Never put a key, provider reply, run value or trace in a link. Above 8 KiB the dialog warns that
+chat apps may truncate the link and offers "Download project (.zip)"; Import accepts that file. An opened link
+or import is an untrusted project under §2 admission limits: its lock is verified as any loaded lock, and
+nothing checks automatically, runs or builds until the user acts. A link from another release opens with a
+notice naming both releases. The disclosure states that a link carries the program into browser history and
+anywhere it is pasted.
+
+**R-WEB-15** **Accessibility.** Meet WCAG 2.2 AA. Use landmarks, ARIA tabs for the results pane and bottom bar,
+one polite live region carrying only status lines, keyboard navigation of diagnostics, trace and lock rows,
+visible focus, text or shape beside every colour signal, and `prefers-reduced-motion` and
+`prefers-color-scheme`. The P7p1b gate runs axe with zero violations on every panel and records one VoiceOver
+pass.
 
 P7p also covers playground state ownership (R-WEB-03).

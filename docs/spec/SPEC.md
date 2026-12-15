@@ -42,7 +42,7 @@ Each child file states what it is for in its first five lines, so you can route 
 | Fingerprints, artifacts, manifest, lockfile, cache layout, Coach (Future) | `runtime/32` |
 | CLI commands, input/output format, explain, trace, exit codes | `tooling/40` |
 | Capability model, effect grants and approval, threat model, secrets, learner privacy | `tooling/41` |
-| Browser host release identity, locked gallery and size baseline | `tooling/42` |
+| Browser host release identity, locked gallery, size baseline and playground UX | `tooling/42` |
 | Sequencing, MVP scope, what is not MVP, success criteria | `delivery/50` |
 | Tests, golden files, fuzzing, differential testing, benchmarks, quality gates | `delivery/51` |
 | Repo layout, CI, releases, distribution, license, governance, RFCs | `delivery/52` |
