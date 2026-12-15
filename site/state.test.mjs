@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { initial, reduce } from "./state.ts";
+import { initial, reduce, session, replay } from "./state.ts";
 
 const apply = (state, ...events) => events.reduce(reduce, state);
 const open = { kind: "open", shared: false, hint: true };
 const edit = { kind: "edit", modified: true, undo: false };
-const due = ({ generation, revision }) => ({ kind: "due", generation, revision });
+const due = ({ epoch, generation, revision }) => ({ kind: "due", epoch, generation, revision });
 const explicit = operation => ({ kind: "explicit", operation });
 const finish = ({ active }, problems = false) => ({
-  kind: "finish", generation: active.generation, requestId: active.requestId,
-  report: active.requestId, status: "done", problems,
+  kind: "finish", epoch: active.epoch, revision: active.revision, generation: active.generation, requestId: active.requestId,
+  report: active.requestId, status: "Check finished", problems,
 });
+const drained = ({ active: { epoch, revision, generation, requestId } }) =>
+  ({ kind: "drained", epoch, revision, generation, requestId });
 const edited = apply(initial, open, edit);
 const checking = reduce(edited, due(edited));
 
@@ -19,8 +21,8 @@ test("p7p1b_r3_3 explicit Preview precedes the newest due Check", () => {
   const next = reduce(manual, edit);
   const queued = apply(next, due(next), explicit("Run"), explicit("Preview"));
   assert.equal(queued.active, manual.active);
-  const preview = reduce(queued, finish(manual, true));
-  assert.equal(preview.check, 0);
+  const preview = reduce(queued, drained(manual));
+  assert.equal(preview.check, "");
   assert.equal(preview.active.kind, "Preview");
   for (const event of [finish(preview), { kind: "cancel" }]) {
     const latest = reduce(preview, event);
@@ -29,7 +31,7 @@ test("p7p1b_r3_3 explicit Preview precedes the newest due Check", () => {
     assert.equal(reduce(latest, finish(latest)).active, undefined);
   }
   const autoNext = reduce(checking, edit);
-  const autoPreview = reduce(apply(autoNext, due(autoNext), explicit("Preview")), finish(checking, true));
+  const autoPreview = reduce(apply(autoNext, due(autoNext), explicit("Preview")), drained(checking));
   assert.equal(autoPreview.active.kind, "Preview");
   assert.equal(reduce(autoPreview, finish(autoPreview)).active.revision, autoNext.revision);
 });
@@ -44,13 +46,13 @@ test("p7p1b_r3_7 replacement fences stale completions, ticks and timers", () => 
   const interrupted = apply(checking, edit, explicit("Preview"));
   for (const event of [open, { kind: "gallery" }, { kind: "invalidate" }]) {
     const next = reduce(interrupted, event);
-    assert.equal(next.generation, interrupted.generation + 1);
+    assert.equal(next.generation, String(BigInt(interrupted.generation) + 1n));
     assert.equal(next.status, "Ready");
     for (const key of ["active", "pendingCheck", "queuedExplicit"]) assert.equal(next[key], undefined);
     assert.equal(apply(next, finish(checking), due(interrupted)), next);
     const current = reduce(next, explicit("Check"));
     const stale = { ...finish(current), generation: checking.generation };
-    assert.equal(apply(current, stale, { ...stale, kind: "tick", elapsed: 12 },
+    assert.equal(apply(current, stale, { ...stale, kind: "tick", elapsed: "12" },
       { ...finish(current), requestId: checking.active.requestId }), current);
   }
 });
@@ -69,7 +71,7 @@ test("a manual Check consumes the debounce and a Run needs a successful prefligh
 test("an edit invalidates earlier timers and queued intents without interrupting Check", () => {
   const next = apply(checking, explicit("Preview"), edit, edit);
   assert.equal(next.active, checking.active);
-  assert.equal(apply(next, due(edited), finish(checking)).active, undefined);
+  assert.equal(apply(next, due(edited), drained(checking)).active, undefined);
   const preview = reduce(checking, explicit("Preview"));
   const done = reduce(preview, finish(checking));
   assert.equal(done.active.kind, "Preview");
@@ -131,8 +133,8 @@ test("p7p1b_r5_2 edit during Run preflight lets it finish and runs the newest re
   const next = reduce(preflight, edit);
   assert.equal(next.active, preflight.active);
   assert.equal(next.status, "Run");
-  const latest = reduce(next, finish(preflight, true));
-  assert.equal(latest.check, 0);
+  const latest = reduce(next, drained(preflight));
+  assert.equal(latest.check, "");
   assert.equal(latest.panel, "Run");
   assert.equal(latest.active.kind, "Check");
   assert.equal(latest.active.runAfter, true);
@@ -155,10 +157,10 @@ test("p7p2a build disclosure, approval, publish bumps generation once, and rever
   assert.equal(reduce(disclosing, explicit("Build")), disclosing);
   // Ticks do not advance elapsed before approval.
   assert.equal(reduce(disclosing, {
-    kind: "tick", generation: disclosing.generation, requestId: disclosing.active.requestId, elapsed: 5,
+    kind: "tick", generation: disclosing.generation, requestId: disclosing.active.requestId, elapsed: "5",
   }), disclosing);
   const pending = reduce(disclosing, {
-    kind: "disclosed", generation: disclosing.generation, requestId: disclosing.active.requestId, buildMs: 90000,
+    kind: "disclosed", generation: disclosing.generation, requestId: disclosing.active.requestId, buildMs: "90000",
   });
   assert.equal(pending.active.phase, "pending_approval");
   assert.equal(pending.buildDeadline, 90);
@@ -167,14 +169,14 @@ test("p7p2a build disclosure, approval, publish bumps generation once, and rever
   });
   assert.equal(inFlight.active.phase, "in_flight");
   const ticked = reduce(inFlight, {
-    kind: "tick", generation: inFlight.generation, requestId: inFlight.active.requestId, elapsed: 12,
+    kind: "tick", generation: inFlight.generation, requestId: inFlight.active.requestId, elapsed: "12",
   });
   assert.equal(ticked.elapsed, 12);
   const published = reduce(ticked, {
     kind: "finish", generation: ticked.generation, requestId: ticked.active.requestId,
     report: ticked.active.requestId, status: "Build finished", problems: false, published: true,
   });
-  assert.equal(published.generation, ticked.generation + 1);
+  assert.equal(published.generation, String(BigInt(ticked.generation) + 1n));
   assert.equal(published.active, undefined);
   assert.equal(published.hasPreviousLock, true);
   assert.equal(published.panel, "Lock");
@@ -184,7 +186,7 @@ test("p7p2a build disclosure, approval, publish bumps generation once, and rever
     report: 99, status: "stale", problems: false, published: true,
   }), published);
   const reverted = reduce(published, { kind: "revert_lock" });
-  assert.equal(reverted.generation, published.generation + 1);
+  assert.equal(reverted.generation, String(BigInt(published.generation) + 1n));
   assert.equal(reverted.hasPreviousLock, false);
   assert.equal(reverted.status, "Reverted to previous lock");
 });
@@ -196,7 +198,7 @@ test("p7p2a edit, cancel, failure or key change invalidates queued, pending and 
   assert.equal(queued.queuedExplicit.kind, "Build");
   const editedQueued = reduce(queued, edit);
   assert.equal(editedQueued.queuedExplicit, undefined);
-  assert.equal(reduce(editedQueued, finish(manual)).active, undefined);
+  assert.equal(reduce(editedQueued, drained(manual)).active, undefined);
 
   // Queued cancel clears queued Build.
   const cancelledQueued = reduce(apply(edited, { kind: "reserve" }, explicit("Build")), { kind: "cancel" });
@@ -206,7 +208,7 @@ test("p7p2a edit, cancel, failure or key change invalidates queued, pending and 
   // Pending disclosure cancelled on edit, cancel or key_changed.
   const disclosing = reduce(edited, explicit("Build"));
   const pending = reduce(disclosing, {
-    kind: "disclosed", generation: disclosing.generation, requestId: disclosing.active.requestId, buildMs: 90000,
+    kind: "disclosed", generation: disclosing.generation, requestId: disclosing.active.requestId, buildMs: "90000",
   });
   assert.equal(reduce(pending, edit).active, undefined);
   assert.equal(reduce(pending, { kind: "cancel" }).active, undefined);
@@ -234,7 +236,7 @@ test("p7p2a edit, cancel, failure or key change invalidates queued, pending and 
 test("p7p2a_f4 queued explicit Run and Preview survive lock publication and run against the new generation", () => {
   const disclosing = reduce(edited, explicit("Build"));
   const pending = reduce(disclosing, {
-    kind: "disclosed", generation: disclosing.generation, requestId: disclosing.active.requestId, buildMs: 90000,
+    kind: "disclosed", generation: disclosing.generation, requestId: disclosing.active.requestId, buildMs: "90000",
   });
   const inFlight = reduce(pending, {
     kind: "approve_build", generation: pending.generation, requestId: pending.active.requestId,
@@ -247,18 +249,18 @@ test("p7p2a_f4 queued explicit Run and Preview survive lock publication and run 
     kind: "finish", generation: inFlight.generation, requestId: inFlight.active.requestId,
     report: inFlight.active.requestId, status: "Build finished", problems: false, published: true,
   });
-  assert.equal(afterRunPublish.generation, inFlight.generation + 1);
+  assert.equal(afterRunPublish.generation, String(BigInt(inFlight.generation) + 1n));
   assert.equal(afterRunPublish.hasPreviousLock, true);
   assert.equal(afterRunPublish.queuedExplicit, undefined);
   assert.equal(afterRunPublish.active.kind, "Check");
   assert.equal(afterRunPublish.active.runAfter, true);
   assert.equal(afterRunPublish.active.automatic, false);
-  assert.equal(afterRunPublish.active.generation, inFlight.generation + 1);
+  assert.equal(afterRunPublish.active.generation, String(BigInt(inFlight.generation) + 1n));
   assert.equal(afterRunPublish.active.revision, inFlight.revision);
   assert.equal(afterRunPublish.panel, "Run");
   const running = reduce(afterRunPublish, finish(afterRunPublish));
   assert.equal(running.active.kind, "Run");
-  assert.equal(running.active.generation, inFlight.generation + 1);
+  assert.equal(running.active.generation, String(BigInt(inFlight.generation) + 1n));
 
   // Queue Preview while Build is in flight, then publish the new lock.
   const queuedPreview = reduce(inFlight, explicit("Preview"));
@@ -266,10 +268,10 @@ test("p7p2a_f4 queued explicit Run and Preview survive lock publication and run 
     kind: "finish", generation: inFlight.generation, requestId: inFlight.active.requestId,
     report: inFlight.active.requestId, status: "Build finished", problems: false, published: true,
   });
-  assert.equal(afterPreviewPublish.generation, inFlight.generation + 1);
+  assert.equal(afterPreviewPublish.generation, String(BigInt(inFlight.generation) + 1n));
   assert.equal(afterPreviewPublish.hasPreviousLock, true);
   assert.equal(afterPreviewPublish.active.kind, "Preview");
-  assert.equal(afterPreviewPublish.active.generation, inFlight.generation + 1);
+  assert.equal(afterPreviewPublish.active.generation, String(BigInt(inFlight.generation) + 1n));
 });
 
 test("p7p2b paste lifecycle: prompt, retry, resume, key isolation, cancel/edit discard, switch from direct, and queued op survives publish", () => {
@@ -284,7 +286,7 @@ test("p7p2b paste lifecycle: prompt, retry, resume, key isolation, cancel/edit d
   // Receive prompt for goal 1 of 2.
   const awaiting1 = reduce(prep, {
     kind: "paste_prompt", generation: prep.generation, requestId: prep.active.requestId,
-    goalIndex: 1, goalTotal: 2, attempt: 0,
+    goalIndex: "1", goalTotal: "2", attempt: "0",
   });
   assert.equal(awaiting1.active.phase, "paste_awaiting");
   assert.equal(awaiting1.status, "Paste · goal 1 of 2");
@@ -292,18 +294,18 @@ test("p7p2b paste lifecycle: prompt, retry, resume, key isolation, cancel/edit d
 
   // Submit reply -> verifying -> stale refusal returns to awaiting.
   const verifying1 = reduce(awaiting1, {
-    kind: "paste_submit", generation: awaiting1.generation, requestId: awaiting1.active.requestId,
+    kind: "paste_submit", submission: "1", generation: awaiting1.generation, requestId: awaiting1.active.requestId,
   });
   assert.equal(verifying1.active.phase, "paste_verifying");
   const afterStale = reduce(verifying1, {
-    kind: "paste_stale", generation: verifying1.generation, requestId: verifying1.active.requestId,
+    kind: "paste_stale", submission: "1", generation: verifying1.generation, requestId: verifying1.active.requestId,
   });
   assert.equal(afterStale.active.phase, "paste_awaiting");
 
   // Retry prompt on goal 1 of 2.
   const retry1 = reduce(verifying1, {
     kind: "paste_prompt", generation: verifying1.generation, requestId: verifying1.active.requestId,
-    goalIndex: 1, goalTotal: 2, attempt: 1,
+    goalIndex: "1", goalTotal: "2", attempt: "1",
   });
   assert.equal(retry1.active.phase, "paste_awaiting");
   assert.equal(retry1.status, "Paste · retry goal 1 of 2");
@@ -323,20 +325,212 @@ test("p7p2b paste lifecycle: prompt, retry, resume, key isolation, cancel/edit d
     kind: "finish", generation: verifying1.generation, requestId: verifying1.active.requestId,
     report: verifying1.active.requestId, status: "Build finished", problems: false, published: true,
   });
-  assert.equal(published.generation, verifying1.generation + 1);
+  assert.equal(published.generation, String(BigInt(verifying1.generation) + 1n));
   assert.equal(published.hasPreviousLock, true);
   assert.equal(published.active.kind, "Check");
   assert.equal(published.active.runAfter, true);
-  assert.equal(published.active.generation, verifying1.generation + 1);
+  assert.equal(published.active.generation, String(BigInt(verifying1.generation) + 1n));
 
   // Switch from direct build to paste cancels direct build and starts paste with a fresh requestId.
   const direct = reduce(edited, explicit("Build"));
   const directPending = reduce(direct, {
-    kind: "disclosed", generation: direct.generation, requestId: direct.active.requestId, buildMs: 90000,
+    kind: "disclosed", generation: direct.generation, requestId: direct.active.requestId, buildMs: "90000",
   });
   const switched = reduce(directPending, { kind: "switch_to_paste" });
   assert.equal(switched.active.kind, "Build");
   assert.equal(switched.active.mode, "paste");
   assert.equal(switched.active.phase, "paste_preparing");
   assert.notEqual(switched.active.requestId, directPending.active.requestId);
+});
+
+function live() {
+  const store = session();
+  let current;
+  store.subscribe(value => current = value);
+  return { ...store, read: () => current };
+}
+
+test("ac_web_04 exact records refuse malformed events and redact host data", () => {
+  const { dispatch, read, counts, log } = live();
+  dispatch(explicit("Check"));
+  const before = read();
+  const completion = finish(before);
+  const tick = { ...drained(before), kind: "tick", elapsed: "2" };
+  const invalid = [
+    null, [], {}, { kind: "constructor" }, { kind: "unknown" }, { kind: "edit", modified: true },
+    { ...edit, undo: "false" }, { ...completion, status: "secret" }, { ...completion, report: "secret" },
+    { ...completion, requestId: 1 }, { ...completion, revision: undefined }, { ...completion, generation: 0 },
+    { ...edit, [Symbol()]: true }, { kind: "settings", theme: "secret", font: "Menlo", size: "16" },
+    { kind: "select", panel: "secret" }, { kind: "filter", selector: "secret" },
+    ...["buffer", "key", "diagnostics", "result", "prompt", "disclosure"].map(k => ({ ...edit, [k]: "secret" })),
+    ...[0, 1.5, NaN, Infinity, "01", "-1", "1e1", "18446744073709551616", new Date(), new Map(),
+      ["1"], { tag: "some", value: "1" }].map(elapsed => ({ ...tick, elapsed })),
+  ];
+  for (const event of invalid) dispatch(event);
+  assert.equal(counts.refused, invalid.length);
+  assert.equal(read(), before);
+  assert.equal(log.events.length, 1);
+  dispatch(tick);
+  tick.elapsed = "secret";
+  dispatch(completion);
+  dispatch({ kind: "split", split: "18446744073709551615" });
+  assert.equal(read().split, 70);
+  assert.equal(read().check, "1");
+  assert.doesNotMatch(JSON.stringify(log), /secret/);
+  assert.deepEqual(replay(log), read());
+});
+
+test("ac_web_04 serial edit discards stale completions before releasing the Check slot", () => {
+  const { subscribe, dispatch, read, counts, log } = live();
+  let sent = false;
+  subscribe(state => {
+    if (!state.active || sent) return;
+    sent = true;
+    dispatch(edit);
+    // p7p1b_r1_11: the held Check still owns the timer after an edit.
+    dispatch({ ...drained(state), kind: "tick", elapsed: "1" });
+    dispatch(finish(state));
+    dispatch(drained(state));
+  });
+  dispatch(explicit("Check"));
+  assert.deepEqual(log.events.map(e => e.event.kind), ["explicit", "edit", "tick", "drained"]);
+  assert.equal(counts.discarded, 1);
+  assert.equal(read().elapsed, 1);
+  dispatch(due(read()));
+  const current = read();
+  const done = finish(current);
+  for (const name of ["generation", "revision", "requestId"]) dispatch({ ...done, [name]: "99" });
+  assert.equal(read(), current);
+  assert.equal(counts.discarded, 4);
+  dispatch(done);
+  assert.equal(read().check, current.active.requestId);
+  assert.deepEqual(replay(log), read());
+});
+
+test("ac_web_04 duplicate discard and reset fence reused identities", () => {
+  const { dispatch, counts, read, log } = live();
+  const first = { ...explicit("Check"), eventId: "7" };
+  dispatch(first);
+  dispatch(first);
+  assert.equal(counts.discarded, 1);
+  dispatch({ kind: "select", panel: "Run" });
+  dispatch(log.events.at(-1).event);
+  assert.equal(counts.discarded, 2);
+  const old = finish(read());
+  dispatch({ kind: "reset" });
+  assert.deepEqual(read(), { ...initial, epoch: "1" });
+  dispatch(first);
+  dispatch(old);
+  dispatch({ ...edit, epoch: "0" });
+  assert.equal(counts.discarded, 4);
+  assert.equal(read().active.requestId, old.requestId);
+  assert.deepEqual(replay(log), read());
+  assert.throws(() => replay({ ...log, version: "wrong" }), /version/);
+});
+
+test("ac_web_04 oldest whole events advance checkpoint at both caps", () => {
+  const { dispatch, read, log, counts } = live();
+  dispatch({ ...edit, eventId: "9" });
+  for (let i = 0; i < 1000; i++) dispatch({ kind: "split", split: "48" });
+  assert.equal(log.events.length, 1000);
+  assert.equal(log.checkpoint.revision, "1");
+  dispatch({ ...edit, eventId: "9" });
+  assert.equal(counts.discarded, 1);
+  assert.deepEqual(replay(log), read());
+  const max = "18446744073709551615";
+  dispatch({ kind: "explicit", operation: "Build", mode: "paste" });
+  for (let i = 0; i < 1000; i++) {
+    dispatch({ ...drained(read()), kind: "paste_prompt", goalIndex: max, goalTotal: max, attempt: max,
+      eventId: "00000000-0000-4000-8000-" + String(i).padStart(12, "0") });
+  }
+  assert.equal(counts.refused, 0);
+  assert.ok(Buffer.byteLength(JSON.stringify(log)) <= 256 * 1024);
+  assert.ok(log.events.length > 0 && log.events.length < 1000);
+  assert.deepEqual(replay(log), read());
+});
+
+import { host } from "./host.ts";
+import { get } from "svelte/store";
+
+const draft = { source: "", lock: "", input: "", artifacts: [], id: "test" };
+function page(overrides = {}) {
+  const app = host({
+    onReplacement() {}, onKeyChange() {}, unload() {}, cancel() {}, ready() {}, ...overrides,
+  }, "test");
+  app.install(draft);
+  return app;
+}
+
+test("ac_web_04 finding_1 page receives read-only views", () => {
+  const app = page();
+  for (const key of ["buildFeedback", "disclosure", "pastePrompt", "pasteError", "lockMarks", "builtArtifacts"]) {
+    assert.deepEqual(Object.keys(app[key]), ["subscribe"]);
+  }
+  assert.deepEqual(Object.keys(app.results), ["get"]);
+  assert.equal(app.results.set, undefined);
+});
+
+test("ac_web_04_finding_2_redelivery", async () => {
+  const prompt = { goal_index: 1, goal_total: 2, attempt: 0 };
+  const app = page({ beginPaste: () => ({
+    prompt, cancel() {},
+    submit(reply) {
+      if (reply === "stale") throw Error("stale_handle");
+      return { kind: "prompt", prompt: { ...prompt, attempt: reply === "retry" ? 1 : 0 } };
+    },
+  }) });
+  app.startPaste();
+  await new Promise(resolve => setImmediate(resolve));
+  const { log, counts } = app.state;
+  const prompts = () => log.events.filter(({ event }) => event.kind === "paste_prompt");
+  assert.equal(prompts().length, 1);
+  await app.submitPasteReply("redeliver");
+  assert.equal(prompts().length, 1);
+  assert.equal(counts.discarded, 1);
+  assert.equal(get(app.state).active.phase, "paste_awaiting");
+  for (const reply of ["stale", "stale", "retry"]) await app.submitPasteReply(reply);
+  assert.deepEqual(prompts().map(({ event }) => event.attempt), ["0", "1"]);
+  assert.equal(counts.discarded, 1);
+  assert.equal(counts.refused, 0);
+  assert.deepEqual(replay(log), get(app.state));
+});
+
+test("ac_web_04 finding_3 activation and reset preserve display and undo", () => {
+  const app = { state: session() };
+  const { dispatch } = app.state;
+  const display = { theme: "dark", font: "Menlo", size: 20, split: 42 };
+  dispatch({ kind: "settings", theme: "dark", font: "Menlo", size: "20" });
+  dispatch({ kind: "split", split: "42" });
+  dispatch(open);
+  assert.equal(get(app.state).epoch, "1");
+  dispatch({ kind: "gallery" });
+  assert.equal(get(app.state).epoch, "2");
+  dispatch(explicit("Check"));
+  dispatch({ kind: "reset" });
+  assert.deepEqual(get(app.state), { ...initial, ...display, epoch: "3" });
+  dispatch({ ...edit, undo: true });
+  assert.equal(get(app.state).undo, true);
+  dispatch(edit);
+  assert.equal(get(app.state).undo, false);
+  assert.deepEqual(replay(app.state.log), get(app.state));
+});
+
+test("ac_web_04 finding_6 refused completion ends Build safely", async () => {
+  for (const ms of [1500.5, 1e21]) {
+    const app = page({ beginBuild: () => ({ disclosure: { build_ms: ms }, cancel() {} }) });
+    app.startBuild("test");
+    await new Promise(resolve => setImmediate(resolve));
+    const state = get(app.state);
+    if (ms === 1500.5) {
+      assert.equal(state.active?.phase, "pending_approval");
+      assert.equal(app.state.log.events.at(-1).event.buildMs, "1500");
+    } else {
+      assert.equal(state.active, undefined);
+      assert.equal(state.status, "Build failed");
+      assert.equal(app.state.counts.refused, 1);
+      assert.equal(get(app.disclosure), undefined);
+    }
+    assert.equal(app.state.dispatch({ kind: "bad" }), false);
+    assert.equal(app.state.dispatch(edit), true);
+  }
 });

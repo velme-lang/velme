@@ -1,18 +1,19 @@
-import { get, writable } from "svelte/store";
+import { hostTables } from "./host-tables.ts";
+import { get, readonly } from "svelte/store";
 import type { BuildResult, BuildSession, Controller, PastePromptView, PasteSession } from "./controller";
 import type { BuildLimits, DisclosureView } from "./provider";
-import { frame, parseExact, type Project } from "./project";
-import { operationOf, session, type Active, type Problem, type Report, type TraceGoal } from "./state";
+import { frame, parseExact, type Project } from "./project.ts";
+import { operationOf, session, type Active, type Problem, type Report, type TraceGoal } from "./state.ts";
 
-type Result = { report: Report; time: string; duration: number; revision: number };
+export type Result = { report: Report; time: string; duration: number; revision: string };
 export type BuildDisclosureState = {
   disclosure: DisclosureView;
   goals: string[];
   requestText: string;
   requestBytes: number;
   cached: boolean;
-  generation: number;
-  requestId: number;
+  generation: string;
+  requestId: string;
 };
 export type BuildFeedback = {
   status: string;
@@ -79,19 +80,13 @@ export function host(
 ) {
   const state = session();
   const { dispatch } = state;
-  const results = new Map<number, Result>();
-  const buildFeedback = writable<BuildFeedback | undefined>(undefined);
-  const disclosure = writable<BuildDisclosureState | undefined>(undefined);
-  const pastePrompt = writable<PastePromptView | undefined>(undefined);
-  const pasteError = writable<string | undefined>(undefined);
-  const lockMarks = writable<ReadonlyMap<string, "added" | "changed">>(new Map());
-  const builtArtifacts = writable<ReadonlyMap<string, string>>(new Map());
+  const { record, retain, results, buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts } = hostTables();
   let project: Project | undefined;
   let previousLock: { lock: string; artifacts: [string, string][] } | undefined;
   let lockGeneration = 0n;
   let active: Active | undefined;
-  let activeSession: { session: BuildSession; requestId: number; generation: number } | undefined;
-  let activePaste: { session: PasteSession; requestId: number; generation: number } | undefined;
+  let activeSession: { session: BuildSession; requestId: string; generation: string } | undefined;
+  let activePaste: { session: PasteSession; submissions: bigint; requestId: string; generation: string } | undefined;
   let buildChoice: { tuple: string; limits?: Partial<BuildLimits> } | undefined;
   let timer = 0;
   let operation = Promise.resolve();
@@ -107,7 +102,25 @@ export function host(
   });
 
   function sameJob(a?: Active, b?: Active) {
-    return a?.generation === b?.generation && a?.requestId === b?.requestId;
+    return a?.epoch === b?.epoch && a?.generation === b?.generation && a?.requestId === b?.requestId;
+  }
+
+  function complete(job: Active, event: Parameters<typeof dispatch>[0]) {
+    const before = state.counts.refused;
+    const fields = [job.requestId, event.kind];
+    switch (event.kind) {
+      case "paste_prompt": fields.push(event.goalIndex, event.attempt); break;
+      case "paste_submit": case "paste_stale": fields.push(event.submission); break;
+      case "tick": fields.push(event.elapsed); break;
+    }
+    const eventId = fields.join(":");
+    const applied = dispatch({ ...event, eventId });
+    if (!applied && state.counts.refused !== before && sameJob(job, active)) {
+      const { epoch, revision, generation, requestId } = job;
+      dispatch({ kind: "finish", epoch, revision, generation, requestId, eventId: requestId + ":finish",
+        status: operationOf(job) + " failed", problems: true, report: "" });
+    }
+    return applied;
   }
 
   function clearPendingSession() {
@@ -121,9 +134,9 @@ export function host(
       activePaste = undefined;
       p.cancel();
     }
-    disclosure.set(undefined);
-    pastePrompt.set(undefined);
-    pasteError.set(undefined);
+    disclosure.write(undefined);
+    pastePrompt.write(undefined);
+    pasteError.write(undefined);
   }
 
   function applyBuildResult(draft: Project, result: BuildResult): { status: string; problems: boolean; published: boolean } {
@@ -131,15 +144,15 @@ export function host(
       previousLock = { lock: draft.lock, artifacts: draft.artifacts };
       const updated: Project = { ...draft, lock: result.lock, artifacts: result.artifacts };
       lockGeneration += 1n;
-      lockMarks.set(diffLock(draft.lock, result.lock, draft.id));
-      builtArtifacts.set(lockPins(result.lock, draft.id.split("/").at(-1) ?? draft.id));
+      lockMarks.write(diffLock(draft.lock, result.lock, draft.id));
+      builtArtifacts.write(lockPins(result.lock, draft.id.split("/").at(-1) ?? draft.id));
       install(updated, frame(updated, release));
       onLockChange?.(updated);
-      buildFeedback.set({ status: "Build finished", diagnostics: result.diagnostics });
+      buildFeedback.write({ status: "Build finished", diagnostics: result.diagnostics });
       return { status: "Build finished", problems: false, published: true };
     }
     const status = "Build · problems found";
-    buildFeedback.set({ status, diagnostics: result.diagnostics });
+    buildFeedback.write({ status, diagnostics: result.diagnostics });
     return { status, problems: true, published: false };
   }
 
@@ -148,11 +161,11 @@ export function host(
     const label = operationOf(job)!;
     const key = kind === "Run" ? "run" : kind === "Check" ? "check" : "preview";
     const start = performance.now();
-    const clock = window.setInterval(() => dispatch({ kind: "tick", requestId, generation,
-      elapsed: Math.floor((performance.now() - start) / 1000) }), 1000);
+    const clock = window.setInterval(() => complete(job, { kind: "tick", epoch: job.epoch, revision, requestId, generation,
+      elapsed: String(Math.floor((performance.now() - start) / 1000)) }), 1000);
     let status = label + " finished";
     let problems = false;
-    let report = 0;
+    let report = "";
     try {
       await controller.ready();
       if (!sameJob(job, active)) return;
@@ -163,22 +176,25 @@ export function host(
       const value: Report = parseExact(raw);
       problems = !successful(value);
       if (problems) status = (kind === "Check" ? "Check" : label) + " · problems found";
-      results.set(requestId, { report: value, time: new Date().toLocaleTimeString(),
+      record(requestId, { report: value, time: new Date().toLocaleTimeString(),
         duration: Math.round(performance.now() - start), revision });
       report = requestId;
     } catch (error) {
       status = label + (/limit|timeout/i.test(String(error)) ? " stopped at the limit" : " failed");
     } finally {
       clearInterval(clock);
-      dispatch({ kind: "finish", generation, requestId, status, problems, report });
+      complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status, problems, report });
+      if (sameJob(job, active) && revision !== get(state).revision) {
+        complete(job, { kind: "drained", epoch: job.epoch, revision, generation, requestId });
+      }
     }
   }
 
   async function beginBuild(job: Active, draft: Project) {
     const { requestId, revision, generation } = job;
     const choice = buildChoice;
-    buildFeedback.set(undefined);
-    disclosure.set(undefined);
+    buildFeedback.write(undefined);
+    disclosure.write(undefined);
     try {
       await controller.ready();
       if (!sameJob(job, active) || get(state).revision !== revision || !choice) return;
@@ -193,13 +209,13 @@ export function host(
       }
       if ("refused" in started) {
         const refused = started.refused;
-        buildFeedback.set({ status: "Build refused", diagnostics: refused.diagnostics });
-        dispatch({ kind: "finish", generation, requestId, status: "Build · problems found",
+        buildFeedback.write({ status: "Build refused", diagnostics: refused.diagnostics });
+        complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status: "Build · problems found",
           report: requestId, problems: true, published: false });
         return;
       }
       activeSession = { session: started, requestId, generation };
-      disclosure.set({
+      disclosure.write({
         disclosure: started.disclosure,
         goals: started.goals,
         requestText: started.requestText,
@@ -208,22 +224,22 @@ export function host(
         generation,
         requestId,
       });
-      dispatch({ kind: "disclosed", generation, requestId, buildMs: started.disclosure.build_ms });
+      complete(job, { kind: "disclosed", epoch: job.epoch, revision, generation, requestId, buildMs: String(Math.floor(started.disclosure.build_ms)) });
     } catch (error) {
       if (!sameJob(job, active)) return;
       const status = safeBuildError(error);
-      buildFeedback.set({ status, diagnostics: [], error: status });
-      dispatch({ kind: "finish", generation, requestId, status, report: requestId, problems: true, published: false });
+      buildFeedback.write({ status, diagnostics: [], error: status });
+      complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status, report: requestId, problems: true, published: false });
     }
   }
 
   async function runApprovedBuild(job: Active, draft: Project) {
     const { requestId, revision, generation } = job;
     const held = activeSession;
-    if (!held || held.requestId !== requestId || held.generation !== generation) return;
+    if (!held || !sameJob(job, active) || held.requestId !== requestId || held.generation !== generation) return;
     const start = performance.now();
-    const clock = window.setInterval(() => dispatch({
-      kind: "tick", requestId, generation, elapsed: Math.floor((performance.now() - start) / 1000),
+    const clock = window.setInterval(() => complete(job, {
+      kind: "tick", epoch: job.epoch, revision, requestId, generation, elapsed: String(Math.floor((performance.now() - start) / 1000)),
     }), 1000);
     let status = "Build finished";
     let problems = false;
@@ -232,27 +248,27 @@ export function host(
       const result: BuildResult = await held.session.approve();
       if (!sameJob(job, active) || get(state).revision !== revision || get(state).generation !== generation) return;
       activeSession = undefined;
-      disclosure.set(undefined);
+      disclosure.write(undefined);
       ({ status, problems, published } = applyBuildResult(draft, result));
     } catch (error) {
       if (!sameJob(job, active)) return;
       activeSession = undefined;
-      disclosure.set(undefined);
+      disclosure.write(undefined);
       problems = true;
       status = safeBuildError(error);
-      buildFeedback.set({ status, diagnostics: [], error: status });
+      buildFeedback.write({ status, diagnostics: [], error: status });
     } finally {
       clearInterval(clock);
-      dispatch({ kind: "finish", generation, requestId, status, problems, report: requestId, published });
+      complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status, problems, report: requestId, published });
     }
   }
 
   async function beginPaste(job: Active, draft: Project) {
     const { requestId, revision, generation } = job;
-    buildFeedback.set(undefined);
-    disclosure.set(undefined);
-    pastePrompt.set(undefined);
-    pasteError.set(undefined);
+    buildFeedback.write(undefined);
+    disclosure.write(undefined);
+    pastePrompt.write(undefined);
+    pasteError.write(undefined);
     try {
       await controller.ready();
       if (!sameJob(job, active) || get(state).revision !== revision) return;
@@ -265,31 +281,31 @@ export function host(
         return;
       }
       if ("refused" in started) {
-        buildFeedback.set({ status: "Build refused", diagnostics: started.refused.diagnostics });
-        dispatch({ kind: "finish", generation, requestId, status: "Build · problems found",
+        buildFeedback.write({ status: "Build refused", diagnostics: started.refused.diagnostics });
+        complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status: "Build · problems found",
           report: requestId, problems: true, published: false });
         return;
       }
       if ("done" in started) {
         const outcome = applyBuildResult(draft, started.done);
-        dispatch({ kind: "finish", generation, requestId, report: requestId, ...outcome });
+        complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, report: requestId, ...outcome });
         return;
       }
-      activePaste = { session: started, requestId, generation };
-      pastePrompt.set(started.prompt);
-      dispatch({
-        kind: "paste_prompt",
+      activePaste = { session: started, submissions: 0n, requestId, generation };
+      pastePrompt.write(started.prompt);
+      complete(job, {
+        kind: "paste_prompt", epoch: job.epoch, revision,
         generation,
         requestId,
-        goalIndex: started.prompt.goal_index,
-        goalTotal: started.prompt.goal_total,
-        attempt: started.prompt.attempt,
+        goalIndex: String(started.prompt.goal_index),
+        goalTotal: String(started.prompt.goal_total),
+        attempt: String(started.prompt.attempt),
       });
     } catch (error) {
       if (!sameJob(job, active)) return;
       const status = safeBuildError(error);
-      buildFeedback.set({ status, diagnostics: [], error: status });
-      dispatch({ kind: "finish", generation, requestId, status, report: requestId, problems: true, published: false });
+      buildFeedback.write({ status, diagnostics: [], error: status });
+      complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status, report: requestId, problems: true, published: false });
     }
   }
 
@@ -305,60 +321,63 @@ export function host(
     const { requestId, revision, generation } = job;
     const limit = get(pastePrompt)?.max_reply_bytes;
     if (limit !== undefined && new TextEncoder().encode(replyText).byteLength > limit) {
-      pasteError.set(`Reply exceeds the ${limit} byte limit.`);
+      pasteError.write(`Reply exceeds the ${limit} byte limit.`);
       return;
     }
-    pasteError.set(undefined);
-    dispatch({ kind: "paste_submit", generation, requestId });
+    pasteError.write(undefined);
+    const submission = String(++held.submissions);
+    if (!complete(job, { kind: "paste_submit", submission, epoch: job.epoch, revision, generation, requestId })) return;
     try {
       const step = await held.session.submit(replyText);
       if (!sameJob(job, active) || get(state).revision !== revision || get(state).generation !== generation) return;
       if (step.kind === "prompt") {
-        pastePrompt.set(step.prompt);
-        dispatch({
-          kind: "paste_prompt",
+        const applied = complete(job, {
+          kind: "paste_prompt", epoch: job.epoch, revision,
           generation,
           requestId,
-          goalIndex: step.prompt.goal_index,
-          goalTotal: step.prompt.goal_total,
-          attempt: step.prompt.attempt,
+          goalIndex: String(step.prompt.goal_index),
+          goalTotal: String(step.prompt.goal_total),
+          attempt: String(step.prompt.attempt),
         });
+        if (applied) pastePrompt.write(step.prompt);
+        else if (sameJob(job, active)) {
+          // A redelivered prompt consumed this submission without advancing the exchange.
+          complete(job, { kind: "paste_stale", submission, epoch: job.epoch, revision, generation, requestId });
+        }
       } else {
         activePaste = undefined;
-        pastePrompt.set(undefined);
+        pastePrompt.write(undefined);
         const outcome = applyBuildResult(draft, step.result);
-        dispatch({ kind: "finish", generation, requestId, report: requestId, ...outcome });
+        complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, report: requestId, ...outcome });
       }
     } catch (error) {
       if (!sameJob(job, active)) return;
       const msg = error instanceof Error ? error.message : String(error);
       if (msg === "stale_handle" || msg === "reply_too_large") {
-        pasteError.set(
+        pasteError.write(
           msg === "reply_too_large"
             ? `Reply exceeds the ${get(pastePrompt)?.max_reply_bytes ?? 0} byte limit.`
             : "Submission no longer matches the current prompt.",
         );
-        dispatch({ kind: "paste_stale", generation, requestId });
+        complete(job, { kind: "paste_stale", submission, epoch: job.epoch, revision, generation, requestId });
         return;
       }
       activePaste = undefined;
-      pastePrompt.set(undefined);
+      pastePrompt.write(undefined);
       const status = safeBuildError(error);
-      buildFeedback.set({ status, diagnostics: [], error: status });
-      dispatch({ kind: "finish", generation, requestId, status, report: requestId, problems: true, published: false });
+      buildFeedback.write({ status, diagnostics: [], error: status });
+      complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status, report: requestId, problems: true, published: false });
     }
   }
 
   // Only the reducer chooses the next operation. Effects follow identity and phase changes.
   state.subscribe(next => {
-    for (const key of results.keys()) {
-      if (![next.check, next.run, next.preview].includes(key)) results.delete(key);
-    }
+    retain([next.check, next.run, next.preview]);
     if (!next.pendingCheck) clearTimeout(timer);
     if (!next.hasPreviousLock && previousLock) {
       previousLock = undefined;
-      lockMarks.set(new Map());
-      builtArtifacts.set(new Map());
+      lockMarks.write(new Map());
+      builtArtifacts.write(new Map());
     }
     const previous = active;
     active = next.active;
@@ -386,11 +405,11 @@ export function host(
 
   function edit(next: Project, modified: boolean, undo: boolean) {
     project = next;
-    builtArtifacts.set(new Map());
+    builtArtifacts.write(new Map());
     dispatch({ kind: "edit", modified, undo });
-    const { revision, generation } = get(state);
+    const { epoch, revision, generation } = get(state);
     clearTimeout(timer);
-    timer = window.setTimeout(() => dispatch({ kind: "due", revision, generation }), 700);
+    timer = window.setTimeout(() => dispatch({ kind: "due", epoch, revision, generation }), 700);
   }
 
   function startBuild(tuple: string, limits?: Partial<BuildLimits>) {
@@ -409,7 +428,7 @@ export function host(
   function approveBuild() {
     const current = get(state);
     if (current.active?.kind !== "Build" || current.active.phase !== "pending_approval") return;
-    dispatch({ kind: "approve_build", generation: current.generation, requestId: current.active.requestId });
+    dispatch({ kind: "approve_build", epoch: current.epoch, revision: current.revision, generation: current.generation, requestId: current.active.requestId });
   }
 
   function revertLock() {
@@ -417,9 +436,9 @@ export function host(
     const restored: Project = { ...project, lock: previousLock.lock, artifacts: previousLock.artifacts };
     previousLock = undefined;
     lockGeneration += 1n;
-    lockMarks.set(new Map());
-    builtArtifacts.set(new Map());
-    buildFeedback.set(undefined);
+    lockMarks.write(new Map());
+    builtArtifacts.write(new Map());
+    buildFeedback.write(undefined);
     install(restored, frame(restored, release));
     onLockChange?.(restored);
     dispatch({ kind: "revert_lock" });
@@ -476,7 +495,9 @@ export function host(
   }
 
   return {
-    state, results, disclosure, pastePrompt, pasteError, buildFeedback, lockMarks, builtArtifacts,
+    state, results: { get: results.get.bind(results) },
+    disclosure: readonly(disclosure), pastePrompt: readonly(pastePrompt), pasteError: readonly(pasteError),
+    buildFeedback: readonly(buildFeedback), lockMarks: readonly(lockMarks), builtArtifacts: readonly(builtArtifacts),
     stop, edit, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
   };
 }

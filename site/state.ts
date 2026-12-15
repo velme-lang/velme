@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+import { parseDecimalU64 } from "./provider.ts";
 import { writable } from "svelte/store";
 
 export const tabs = ["Code", "Check", "Run", "Trace", "Lock", "Preview"] as const;
@@ -24,10 +26,11 @@ export type Report = {
   results: { result: unknown; diagnostics: Problem[]; outbound_preview?: unknown;
     trace?: { goal: TraceGoal } }[];
 };
-type Intent = { kind: Operation; revision: number; mode?: BuildMode };
+type Intent = { kind: Operation; revision: string; mode?: BuildMode };
 export type Active = Intent & {
-  generation: number;
-  requestId: number;
+  epoch: string;
+  generation: string;
+  requestId: string;
   runAfter: boolean;
   automatic: boolean;
   phase?: BuildPhase;
@@ -36,35 +39,105 @@ export function operationOf(active?: Active): Operation | undefined {
   return active ? (active.runAfter ? "Run" : active.kind) : undefined;
 }
 export const initial = {
-  generation: 0, revision: 0, sequence: 0, elapsed: 0, buildDeadline: 90, status: "Ready", panel: "Check" as Tab,
+  epoch: "0", generation: "0", revision: "0", sequence: "0", elapsed: 0, buildDeadline: 90, status: "Ready", panel: "Check" as Tab,
   active: undefined as Active | undefined, queuedExplicit: undefined as Intent | undefined,
-  pendingCheck: undefined as { revision: number; ready: boolean } | undefined,
-  admitting: 0, lastChecked: -1,
-  check: 0, run: 0, preview: 0, build: 0, hasPreviousLock: false,
+  pendingCheck: undefined as { revision: string; ready: boolean } | undefined,
+  admitting: 0, lastChecked: "",
+  check: "", run: "", preview: "", build: "", hasPreviousLock: false,
   modified: false, undo: false, hint: false,
   shared: false, theme: "system", font: "monospace", size: 16, split: 55,
 };
 type State = typeof initial;
-type Identity = Pick<Active, "generation" | "requestId">;
-type Event =
-  | { kind: "open"; shared: boolean; hint: boolean }
-  | { kind: "edit"; modified: boolean; undo: boolean }
-  | { kind: "explicit"; operation: Operation; mode?: BuildMode }
-  | { kind: "switch_to_paste" }
-  | { kind: "due"; revision: number; generation: number }
-  | ({ kind: "disclosed"; buildMs: number } & Identity)
-  | ({ kind: "approve_build" } & Identity)
-  | ({ kind: "paste_prompt"; goalIndex: number; goalTotal: number; attempt: number } & Identity)
-  | ({ kind: "paste_submit" | "paste_stale" } & Identity)
-  | ({ kind: "finish"; status: string; report: number; problems: boolean; published?: boolean } & Identity)
-  | { kind: "select"; panel: Tab }
-  | { kind: "settings"; theme: string; font: string; size: number }
-  | { kind: "split"; split: number }
-  | ({ kind: "tick"; elapsed: number } & Identity)
-  | { kind: "reserve" | "release" | "cancel" | "key_changed" | "revert_lock" | "invalidate" | "dismiss" | "expire" | "gallery" };
+const increment = (id: string) => String(BigInt(id) + 1n);
+const decimal = (v: unknown): v is string => parseDecimalU64(v) !== undefined;
+const identifier = (v: unknown): v is string => decimal(v) ||
+  (typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v));
+// Dispatcher IDs have their own namespace. Only their original arrival can apply them.
+const automaticId = (v: unknown) => typeof v === "string" && v.startsWith("@") && decimal(v.slice(1));
+function validEventId(v: unknown) {
+  if (identifier(v) || automaticId(v)) return true;
+  if (typeof v !== "string") return false;
+  const [request, kind, ...fields] = v.split(":");
+  if (!decimal(request) || !fields.every(decimal)) return false;
+  switch (kind) {
+    case "paste_prompt": return fields.length === 2;
+    case "paste_submit": case "paste_stale": case "tick": return fields.length === 1;
+    case "disclosed": case "finish": case "drained": return fields.length === 0;
+    default: return false;
+  }
+}
+const boolean = (v: unknown): v is boolean => typeof v === "boolean";
+function oneOf<const T extends readonly string[]>(...values: T) {
+  return (v: unknown): v is T[number] => typeof v === "string" && values.includes(v);
+}
+const operation = oneOf("Check", "Run", "Preview", "Build");
+const terminal = oneOf(
+  ...["Check", "Run", "Preview", "Build"].flatMap(op =>
+    [" finished", " · problems found", " stopped at the limit", " failed"].map(end => op + end)),
+  "Build stopped: protocol refusal", "Build cancelled",
+);
+const revision = { epoch: decimal, generation: identifier, revision: identifier };
+const identity = { ...revision, requestId: identifier };
+const schemas = {
+  open: { shared: boolean, hint: boolean },
+  edit: { modified: boolean, undo: boolean },
+  explicit: { operation, mode: oneOf("direct", "paste") },
+  switch_to_paste: {},
+  due: revision,
+  drained: identity,
+  disclosed: { ...identity, buildMs: decimal },
+  approve_build: identity,
+  paste_prompt: { ...identity, goalIndex: decimal, goalTotal: decimal, attempt: decimal },
+  paste_submit: { ...identity, submission: decimal },
+  paste_stale: { ...identity, submission: decimal },
+  finish: { ...identity, status: terminal, report: (v: unknown): v is string => v === "" || identifier(v),
+    problems: boolean, published: boolean },
+  select: { panel: oneOf(...tabs) },
+  settings: { theme: oneOf("system", "light", "dark"), font: oneOf("monospace", "Menlo", "Courier"),
+    size: oneOf("16", "18", "20", "24") },
+  split: { split: decimal },
+  tick: { ...identity, elapsed: (v: unknown): v is string => decimal(v) && Number.isSafeInteger(Number(v)) },
+  reserve: {}, release: {}, cancel: {}, key_changed: {}, revert_lock: {}, invalidate: {},
+  dismiss: {}, expire: {}, gallery: {}, reset: {},
+};
+type Fields<K extends keyof typeof schemas> = {
+  [P in keyof typeof schemas[K]]: typeof schemas[K][P] extends (v: unknown) => v is infer T ? T : never
+};
+type Optional = "mode" | "published";
+type Event = {
+  [K in keyof typeof schemas]: { kind: K } & Omit<Fields<K>, Optional> &
+    Partial<Pick<Fields<K>, Extract<keyof Fields<K>, Optional>>>
+}[keyof typeof schemas];
+type Entry = Event & { epoch: string; eventId: string };
+
+// Copy only own data properties, in schema order, before a subscriber can mutate the input.
+function checked(input: unknown, epoch: string, eventId: string): Entry | undefined {
+  if (!input || typeof input !== "object" || Object.getPrototypeOf(input) !== Object.prototype) return;
+  const fields = Object.getOwnPropertyDescriptors(input);
+  const kind = fields.kind?.value;
+  if (typeof kind !== "string" || !Object.hasOwn(schemas, kind)) return;
+  const schema = schemas[kind as keyof typeof schemas];
+  const copy: Record<string, unknown> = { kind };
+  let count = 1;
+  for (const [name, valid] of Object.entries({ ...schema, epoch: decimal, eventId: validEventId })) {
+    if (!Object.hasOwn(fields, name)) {
+      if (name === "mode" || name === "published") continue;
+      if (name === "epoch" && !("epoch" in schema)) copy.epoch = epoch;
+      else if (name === "eventId") copy.eventId = eventId;
+      else return;
+    } else {
+      const value = fields[name].value;
+      if (!valid(value)) return;
+      copy[name] = value;
+      count++;
+    }
+  }
+  if (Reflect.ownKeys(fields).length !== count) return;
+  return copy as Entry;
+}
 
 function start(state: State, kind: Operation, runAfter = false, automatic = false, mode?: BuildMode): State {
-  const requestId = state.sequence + 1;
+  const requestId = increment(state.sequence);
   const operation: Operation = runAfter ? "Run" : kind;
   const isBuild = kind === "Build";
   const buildMode: BuildMode | undefined = isBuild ? (mode ?? "direct") : undefined;
@@ -76,6 +149,7 @@ function start(state: State, kind: Operation, runAfter = false, automatic = fals
     status: isBuild ? (buildMode === "paste" ? "Preparing paste…" : "Preparing build…") : operation,
     active: {
       kind,
+      epoch: state.epoch,
       requestId,
       revision: state.revision,
       generation: state.generation,
@@ -83,10 +157,10 @@ function start(state: State, kind: Operation, runAfter = false, automatic = fals
       automatic,
       ...(isBuild ? { mode: buildMode, phase: buildMode === "paste" ? "paste_preparing" as const : "disclosing" as const } : {}),
     },
-    check: kind === "Check" ? 0 : state.check,
-    run: runAfter || kind === "Run" ? 0 : state.run,
-    preview: kind === "Preview" ? 0 : state.preview,
-    build: isBuild ? 0 : state.build,
+    check: kind === "Check" ? "" : state.check,
+    run: runAfter || kind === "Run" ? "" : state.run,
+    preview: kind === "Preview" ? "" : state.preview,
+    build: isBuild ? "" : state.build,
     panel: operation === "Run" ? "Run" : state.panel,
     pendingCheck: kind === "Check" ? undefined : state.pendingCheck,
   };
@@ -106,28 +180,33 @@ function schedule(state: State): State {
 export function reduce(state: State, event: Event): State {
   const { active, generation, revision } = state;
   switch (event.kind) {
+    case "reset": {
+      const { theme, font, size, split, admitting } = state;
+      return { ...initial, epoch: increment(state.epoch), theme, font, size, split, admitting };
+    }
+    case "drained": return schedule({ ...state, active: undefined, status: "Edited" });
     case "invalidate":
     case "gallery":
     case "open": {
       const next = {
-        ...state, generation: generation + 1, active: undefined, queuedExplicit: undefined,
-        pendingCheck: undefined, lastChecked: -1, elapsed: 0, status: "Ready",
-        check: 0, run: 0, preview: 0, build: 0, hasPreviousLock: false,
+        ...state, generation: increment(generation), active: undefined, queuedExplicit: undefined,
+        pendingCheck: undefined, lastChecked: "", elapsed: 0, status: "Ready",
+        check: "", run: "", preview: "", build: "", hasPreviousLock: false,
       };
       return event.kind === "invalidate" ? next : {
-        ...next, revision: revision + 1, panel: "Code" as const,
+        ...next, epoch: increment(state.epoch), revision: increment(revision), panel: "Code" as const,
         modified: false, undo: false, shared: event.kind === "open" && event.shared,
         hint: event.kind === "open" && event.hint,
       };
     }
     case "edit": {
       const checking = active?.kind === "Check" ? active : undefined;
-      const nextRevision = revision + 1;
+      const nextRevision = increment(revision);
       return {
         ...state, revision: nextRevision, active: checking,
         queuedExplicit: checking?.runAfter ? { kind: "Run", revision: nextRevision } : undefined,
         pendingCheck: { revision: nextRevision, ready: false }, elapsed: checking ? state.elapsed : 0,
-        status: checking ? operationOf(checking)! : "Edited", check: 0, run: 0, preview: 0, build: 0,
+        status: checking ? operationOf(checking)! : "Edited", check: "", run: "", preview: "", build: "",
         modified: event.modified, hint: false, undo: event.undo,
       };
     }
@@ -162,7 +241,7 @@ export function reduce(state: State, event: Event): State {
         ...state,
         active: { ...active, phase: "pending_approval" },
         elapsed: 0,
-        buildDeadline: Math.max(1, Math.floor(event.buildMs / 1000)),
+        buildDeadline: Math.max(1, Number(BigInt(event.buildMs) / 1000n)),
         status: "Build awaiting approval",
       };
     }
@@ -186,7 +265,7 @@ export function reduce(state: State, event: Event): State {
         ...state,
         active: { ...active, phase: "paste_awaiting" },
         elapsed: 0,
-        status: event.attempt > 0
+        status: event.attempt !== "0"
           ? `Paste · retry goal ${event.goalIndex} of ${event.goalTotal}`
           : `Paste · goal ${event.goalIndex} of ${event.goalTotal}`,
       };
@@ -227,15 +306,15 @@ export function reduce(state: State, event: Event): State {
       if (!state.hasPreviousLock) return state;
       return {
         ...state,
-        generation: generation + 1,
+        generation: increment(generation),
         active: undefined,
         queuedExplicit: undefined,
         pendingCheck: undefined,
-        lastChecked: -1,
-        check: 0,
-        run: 0,
-        preview: 0,
-        build: 0,
+        lastChecked: "",
+        check: "",
+        run: "",
+        preview: "",
+        build: "",
         hasPreviousLock: false,
         elapsed: 0,
         status: "Reverted to previous lock",
@@ -267,18 +346,18 @@ export function reduce(state: State, event: Event): State {
     }
     case "finish": {
       if (generation !== event.generation || active?.requestId !== event.requestId) return state;
-      if (active.revision !== revision) return schedule({ ...state, active: undefined, status: "Edited" });
+      if (active.revision !== revision) return state;
       if (active.kind === "Build") {
         if (event.published) {
           return schedule({
             ...state,
-            generation: generation + 1,
+            generation: increment(generation),
             active: undefined,
             pendingCheck: undefined,
-            lastChecked: -1,
-            check: 0,
-            run: 0,
-            preview: 0,
+            lastChecked: "",
+            check: "",
+            run: "",
+            preview: "",
             build: event.report,
             hasPreviousLock: true,
             elapsed: 0,
@@ -306,33 +385,81 @@ export function reduce(state: State, event: Event): State {
     case "tick":
       if (generation !== event.generation || active?.requestId !== event.requestId) return state;
       if (active.kind === "Build" && active.phase !== "in_flight") return state;
-      return { ...state, elapsed: event.elapsed };
+      return { ...state, elapsed: Number(event.elapsed) };
     case "select": return { ...state, panel: event.panel };
-    case "settings": return { ...state, theme: event.theme, font: event.font, size: event.size };
-    case "split": return { ...state, split: Math.max(30, Math.min(70, event.split)) };
+    case "settings": return { ...state, theme: event.theme, font: event.font, size: Number(event.size) };
+    case "split": return { ...state, split: Math.max(30, Math.min(70, Number(event.split))) };
     case "dismiss": return { ...state, hint: false };
     case "expire": return { ...state, undo: false };
   }
 }
 
-// Subscribers may enqueue another event while the current notification is being delivered.
+const version = "stage0/1";
+type RecordEntry = { arrival: string; event: Entry };
+type Log = { version: string; checkpoint: State; events: RecordEntry[] };
+export function replay(log: Log) {
+  if (log.version !== version) throw Error("Reducer version mismatch");
+  return log.events.reduce((state, entry) => reduce(state, entry.event), log.checkpoint);
+}
+
+function stale(state: State, event: Entry) {
+  if (event.epoch !== state.epoch) return true;
+  if (!("generation" in event)) return false;
+  if (event.generation !== state.generation) return true;
+  if (event.kind === "due") return event.revision !== state.pendingCheck?.revision;
+  if (event.requestId !== state.active?.requestId || event.revision !== state.active.revision) return true;
+  // R-WEB-07 keeps the old Check and its timer alive, never its verdict.
+  if (event.kind === "tick") return false;
+  return event.kind === "drained" ? event.revision === state.revision : event.revision !== state.revision;
+}
+
+// Reduce synchronously so even a reentrant caller knows its outcome. Deliver snapshots in order.
 export function session() {
   let state = initial;
   const { subscribe, set } = writable(state);
-  const queue: Event[] = [];
+  const queue: State[] = [];
+  const counts = { refused: 0, discarded: 0, applied: 0 };
+  const log: Log | undefined = (import.meta.env?.DEV ?? true)
+    ? { version, checkpoint: initial, events: [] } : undefined;
+  const seen = new Set<string>();
+  let arrival = 0n;
   let draining = false;
-  function dispatch(event: Event) {
-    queue.push(event);
-    if (draining) return;
-    draining = true;
-    try {
-      while (queue.length) {
-        const next = reduce(state, queue.shift()!);
-        if (next !== state) set(state = next);
+  function dispatch(input: Event & { epoch?: string; eventId?: string }) {
+    const event = checked(input, state.epoch, "@" + String(++arrival));
+    if (!event) {
+      counts.refused++;
+      if (import.meta.env?.DEV) {
+        const kind = input && Object.getOwnPropertyDescriptor(input, "kind")?.value;
+        console.debug(typeof kind === "string" && Object.hasOwn(schemas, kind) ? kind : "unknown");
       }
-    } finally {
-      draining = false;
+      return false;
     }
+    const automatic = automaticId(event.eventId);
+    const duplicate = automatic ? event.eventId !== "@" + arrival : seen.has(event.eventId);
+    if (stale(state, event) || duplicate) {
+      counts.discarded++;
+      return false;
+    }
+    const next = reduce(state, event);
+    if (next.epoch !== state.epoch) seen.clear();
+    else if (!automatic) seen.add(event.eventId);
+    counts.applied++;
+    if (log) {
+      log.events.push({ arrival: String(arrival), event });
+      while (log.events.length > 1000 || new TextEncoder().encode(JSON.stringify(log)).length > 256 * 1024) {
+        log.checkpoint = reduce(log.checkpoint, log.events.shift()!.event);
+      }
+    }
+    if (next !== state) queue.push(state = next);
+    if (!draining) {
+      draining = true;
+      try {
+        while (queue.length) set(queue.shift()!);
+      } finally {
+        draining = false;
+      }
+    }
+    return true;
   }
-  return { subscribe, dispatch };
+  return { subscribe, dispatch, counts, log };
 }

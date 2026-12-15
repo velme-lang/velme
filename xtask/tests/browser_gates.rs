@@ -341,6 +341,64 @@ fn ac_web_03_paste_authoring() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+const STAGE_ZERO_TESTS: &[&str] = &[
+    "ac_web_04 lint rejects direct writes and aliased writable",
+    "ac_web_04 finding_1 host writers stay private",
+    "ac_web_04 finding_4 store references and Svelte bindings",
+    "ac_web_04 exact records refuse malformed events and redact host data",
+    "ac_web_04 serial edit discards stale completions before releasing the Check slot",
+    "ac_web_04 duplicate discard and reset fence reused identities",
+    "ac_web_04 oldest whole events advance checkpoint at both caps",
+    "ac_web_04 finding_1 page receives read-only views",
+    "ac_web_04_finding_2_redelivery",
+    "ac_web_04 finding_3 activation and reset preserve display and undo",
+    "ac_web_04 finding_6 refused completion ends Build safely",
+];
+
+fn stage_zero_passed(tap: &str) -> bool {
+    let ran = tap.lines().any(|line| {
+        line.strip_prefix("# pass ")
+            .and_then(|count| count.parse::<usize>().ok())
+            .is_some_and(|count| count > 0)
+    });
+    ran && STAGE_ZERO_TESTS.iter().all(|name| {
+        tap.lines().any(|line| {
+            line.strip_prefix("ok ")
+                .and_then(|rest| rest.split_once(" - "))
+                .is_some_and(|(number, title)| number.parse::<usize>().is_ok() && title == *name)
+        })
+    })
+}
+
+#[test]
+fn ac_web_04_reducer_replay() {
+    let result = Command::new("npm")
+        .arg("test")
+        .current_dir(workspace_root().expect("workspace").join("site"))
+        .output()
+        .expect("run Stage 0 checks");
+    let tap = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && stage_zero_passed(&tap),
+        "Stage 0 checks failed or incomplete: {}\n{tap}\n{}",
+        result.status,
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn stage_zero_finding_5_missing_or_skipped_tests_fail() {
+    let mut tap = String::from("# pass 1\n");
+    for name in STAGE_ZERO_TESTS {
+        assert!(!stage_zero_passed(&tap));
+        tap.push_str(&format!("ok 1 - {name}\n"));
+    }
+    assert!(stage_zero_passed(&tap));
+    assert!(!stage_zero_passed(&tap.replace("# pass 1", "# pass 0")));
+    assert!(!stage_zero_passed(&tap.replacen("ok 1", "not ok 1", 1)));
+    assert!(!stage_zero_passed(&tap.replacen("writable", "writable # SKIP", 1)));
+}
+
 #[test]
 fn d_302_site_budget_is_inclusive() {
     release::check_site_budget(release::SITE_BUDGET);
