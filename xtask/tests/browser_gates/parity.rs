@@ -302,7 +302,11 @@ pub(super) fn check(root: &Path, release: bool) {
     let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("browser scratch");
     let dir = scratch.path();
     if release {
-        super::release::publish(&root.join("target"), |generation| run(root, dir, Some(generation)));
+        // AC-WEB-01 and AC-SEC-22 share one verified exchange even under parallel cargo test.
+        static RELEASE: std::sync::Once = std::sync::Once::new();
+        RELEASE.call_once(|| {
+            super::release::publish(&root.join("target"), |generation| run(root, dir, Some(generation)));
+        });
     } else {
         run(root, dir, None);
     }
@@ -325,7 +329,7 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
         .current_dir(root)
         .arg("tests/browser/parity.mjs")
         .arg(dir)
-        .arg(native);
+        .arg(&native);
     if let Some(output) = generation {
         node.arg(&stage).arg(output);
     }
@@ -335,6 +339,17 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
         super::release::check_gallery(&stage, dir);
         reports.finish(&stage, output);
         super::release::p7b_g8_3_production_worker(root, output);
+        run_harness(
+            Command::new("node")
+                .current_dir(root)
+                .arg("tests/browser/confinement.mjs")
+                .arg(output.join("site"))
+                .arg(dir)
+                .arg(native),
+            Duration::from_secs(125),
+        )
+        .expect("production confinement");
+        reports.verify(&stage, output);
     }
 }
 

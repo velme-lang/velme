@@ -84,6 +84,22 @@ export class Controller {
   }
 }
 
+export async function boot(worker) {
+  const response = await fetch("./velme_web_bg.wasm", { signal: AbortSignal.timeout(30_000) });
+  if (!response.ok) throw Error("release WASM");
+  const bytes = await response.arrayBuffer();
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error("release startup deadline")), 30_000);
+    worker.onerror = event => { clearTimeout(timer); reject(Error(event.message)); };
+    worker.onmessage = ({ data }) => {
+      clearTimeout(timer);
+      if (data.error || !data.build || !data.protocol) reject(Error(data.error ?? "release startup"));
+      else resolve();
+    };
+    worker.postMessage({ op: "init", role: "execution", bytes }, [bytes]);
+  });
+}
+
 let active;
 
 export async function run(input, cancel = false) {
@@ -94,6 +110,7 @@ export async function run(input, cancel = false) {
   let timer, cancelTimer;
   const request = new AbortController();
   try {
+    if (input.release) await boot(worker);
     return await new Promise((resolve, reject) => {
       timer = setTimeout(() => reject(Error("case expired")), cancel ? 4_000 : 30_000);
       worker.onerror = event => reject(Error(event.message));

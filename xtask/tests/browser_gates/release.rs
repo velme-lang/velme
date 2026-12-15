@@ -1,6 +1,9 @@
 //! Release assets and the locked input consumed by both parity runners.
 #![allow(clippy::expect_used, clippy::indexing_slicing)]
 
+#[path = "site.rs"]
+mod site;
+
 use super::output;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -9,7 +12,7 @@ use std::{fs, path::Path, process::Command};
 const ASSETS: [&str; 3] = ["velme_web_bg.wasm", "velme_web.js", "worker.mjs"];
 const GALLERY_SOURCE: &str = "double_then_add_one.velme";
 const LABEL: &str = "full-runtime size, budget 1750000";
-/// G8 budget for the summed `gzip -n -9` bytes of WASM, glue and Worker (D-299).
+/// G8 budget for the summed `gzip -n -9` bytes of WASM, glue, Worker and adapter (D-299).
 pub(super) const GZIP_BUDGET: usize = 1_750_000;
 
 /// Fails the gate, before anything is published, when the measured total exceeds the budget (D-299).
@@ -65,7 +68,7 @@ fn manifest(root: &Path, dir: &Path) -> Value {
         assets[name] = json!(digest(&dir.join(name)));
     }
     json!({"release_id":assets[ASSETS[0]], "compiler_revision":compiler_revision(root),
-           "sha256":assets,"typescript_adapter":"absent-in-P7b","gallery":gallery})
+           "sha256":assets,"gallery":gallery})
 }
 
 fn verify(root: &Path, dir: &Path) -> bool {
@@ -105,20 +108,42 @@ fn replace_by_rename(private: tempfile::TempDir, generation: &Path, published: &
 
 pub(super) fn p7b_g8_3_production_worker(root: &Path, release: &Path) {
     let manifest = read(&release.join("manifest.json"));
-    let production = digest(&root.join("crates/velme-web/worker.mjs"));
+    let source = worker_source(root, release);
+    let production = hash(&release.join("worker.mjs"), source.as_bytes());
     assert_eq!(manifest["sha256"]["worker.mjs"], production);
     assert_eq!(digest(&release.join("worker.mjs")), production);
     assert!(!release.join("parity-worker.mjs").exists());
     assert_ne!(production, digest(&root.join("tests/browser/worker.mjs")));
 }
 
-pub(super) fn copy_worker(root: &Path, dir: &Path) {
-    fs::copy(root.join("crates/velme-web/worker.mjs"), dir.join("worker.mjs")).expect("production Worker entry");
+fn worker_source(root: &Path, dir: &Path) -> String {
+    let glue = digest(&dir.join(ASSETS[1]));
+    let path = root.join("crates/velme-web/worker.mjs");
+    let template = fs::read_to_string(&path).expect("production Worker");
+    template
+        .replace("__VELME_WORKER__", &hash(&path, template.as_bytes()))
+        .replace("__VELME_RELEASE__", &digest(&dir.join(ASSETS[0])))
+        .replace("./velme_web.js", &format!("./velme_web-{glue}.js"))
+}
+
+pub(super) fn copy_worker(root: &Path, dir: &Path) -> String {
+    use std::io::Write;
+    let id = digest(&dir.join(ASSETS[0]));
+    let source = digest(&dir.join(ASSETS[1]));
+    let mut glue = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join(ASSETS[1]))
+        .expect("bindgen glue");
+    writeln!(glue, "\nexport const glueBuild = \"{id}\";").expect("stamp glue");
+    writeln!(glue, "export const glueSource = \"{source}\";").expect("stamp glue source");
+    fs::write(dir.join(ASSETS[2]), worker_source(root, dir)).expect("stamp Worker");
+    source
 }
 
 pub(super) struct Reports {
     manifest: Value,
     sizes: Value,
+    site: site::Tree,
 }
 
 impl Reports {
@@ -129,9 +154,16 @@ impl Reports {
         for (name, value) in reports {
             write(&generation.join(name), value);
         }
+        site::copy(&self.site, generation);
+        self.verify(stage, generation);
+    }
+
+    pub(super) fn verify(&self, stage: &Path, generation: &Path) {
+        let reports = [("manifest.json", &self.manifest), ("size.json", &self.sizes)];
         for dir in [stage, generation] {
             let entries = fs::read_dir(dir).expect("release files");
-            assert_eq!(entries.count(), ASSETS.len() + reports.len(), "release file count");
+            assert_eq!(entries.count(), ASSETS.len() + reports.len() + 1, "release file count");
+            site::verify(&self.site, dir);
             for name in ASSETS {
                 let path = dir.join(name);
                 assert!(
@@ -166,8 +198,8 @@ pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path) -> (String,
     super::parity::check_release_memory(&wasm);
     let id = hash(&path, &wasm);
     fs::create_dir(release).expect("release stage");
-    copy_worker(root, dir);
-    let value = manifest(root, dir);
+    let glue_source = copy_worker(root, dir);
+    let mut value = manifest(root, dir);
     assert_eq!(value["release_id"], id);
     for name in ASSETS {
         fs::copy(dir.join(name), release.join(name)).expect("release asset");
@@ -175,25 +207,25 @@ pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path) -> (String,
     write(&release.join("manifest.json"), &value);
     assert!(verify(root, release), "release mismatch");
 
+    let (site, other) = site::build(root, release, &mut value, &glue_source);
+    write(&release.join("manifest.json"), &value);
     let mut sizes = json!({});
     let mut total = 0;
     println!("{LABEL} (gzip -n -9, bytes)");
     for name in ASSETS {
-        let compressed = Command::new("gzip")
-            .args(["-n", "-9", "-c"])
-            .arg(release.join(name))
-            .output()
-            .expect("gzip");
-        assert!(compressed.status.success());
-        let size = compressed.stdout.len();
-        assert!(size > 0);
+        let size = site::gzip(&release.join(name));
         sizes[name] = json!(size);
         total += size;
         println!("{name} {size}");
     }
+    let adapter = usize::try_from(value["typescript_adapter"].as_u64().expect("adapter bytes")).expect("gzip size");
+    sizes["typescript_adapter"] = json!(adapter);
+    total += adapter;
+    println!("typescript_adapter {adapter}");
+    println!("other site assets (info only) {other}");
     println!("total {total}");
     check_gzip_budget(total);
-    let report = json!({"label":LABEL,"gzip_bytes":sizes,"total":total,"budget":GZIP_BUDGET});
+    let report = json!({"label":LABEL,"gzip_bytes":sizes,"total":total,"budget":GZIP_BUDGET,"site_info_only":other});
     let path = release.join("size.json");
     write(&path, &report);
     assert_eq!(read(&path), report);
@@ -202,6 +234,7 @@ pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path) -> (String,
         Reports {
             manifest: value,
             sizes: report,
+            site,
         },
     )
 }
@@ -277,6 +310,30 @@ fn fixture(dir: &Path, memory: &[u8], stack: &[u8]) {
 }
 
 #[test]
+fn ac_web_01_concurrent_stages_keep_independent_controller_pins() {
+    let root = super::workspace_root().expect("workspace");
+    let ready = std::sync::Barrier::new(2);
+    let stage = |glue: &str| {
+        ready.wait();
+        let scratch = tempfile::tempdir().expect("scratch");
+        let dir = scratch.path();
+        fixture(dir, MEMORY, STACK);
+        fs::write(dir.join(ASSETS[1]), glue).expect("fixture glue");
+        let output = dir.join("stage");
+        let (_, reports) = stage_release(&root, dir, &output);
+        let entry = reports.manifest["controller"].as_str().expect("controller");
+        let script = fs::read_to_string(output.join("site").join(entry)).expect("controller bytes");
+        assert!(script.contains(&digest(&dir.join(ASSETS[1]))));
+        entry.to_owned()
+    };
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| stage("first"));
+        let second = scope.spawn(|| stage("second"));
+        assert_ne!(first.join().expect("first stage"), second.join().expect("second stage"));
+    });
+}
+
+#[test]
 fn ac_web_01_p7b_g8_7_rejects_linker_mismatch_before_staging() {
     let root = super::workspace_root().expect("workspace");
     let scratch = tempfile::tempdir().expect("scratch");
@@ -322,12 +379,9 @@ fn ac_web_01_p7b_g8_7_rejects_linker_mismatch_before_staging() {
 }
 
 fn contents(dir: &Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
-    fs::read_dir(dir)
-        .expect("generation")
-        .map(|entry| {
-            let entry = entry.expect("entry");
-            (entry.file_name(), fs::read(entry.path()).expect("bytes"))
-        })
+    site::files(dir)
+        .into_iter()
+        .map(|(name, bytes)| (name.into(), bytes))
         .collect()
 }
 
@@ -347,12 +401,13 @@ fn ac_web_01_p7b_g8_8_refuses_mutation_and_preserves_previous_release() {
         }
     };
     publish(dir, |generation| {
-        for name in verified.keys() {
+        for name in ASSETS {
             fs::write(generation.join(name), b"previous").expect("previous release");
         }
     });
     let previous = contents(&published);
-    for name in ASSETS.into_iter().chain(["manifest.json", "size.json"]) {
+    for key in verified.keys() {
+        let name = key.to_str().expect("asset name");
         let path = stage.join(name);
         let mut changed = fs::read(&path).expect("staged bytes");
         changed.push(b' '); // Even a semantically equivalent JSON report must fail.

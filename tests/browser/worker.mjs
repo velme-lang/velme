@@ -1,6 +1,10 @@
 // Only the parity build loads this driver. Use the production message boundary
 // for both the externally accepted case and the driver's repeated probes.
-import { handle, ready } from "./worker.mjs";
+import { handle, initialize } from "./worker.mjs";
+
+const ready = fetch("./velme_web_bg.wasm", { signal: AbortSignal.timeout(30_000) })
+  .then(response => response.arrayBuffer())
+  .then(bytes => initialize({ op: "init", role: "execution", bytes }));
 
 const host = globalThis.velmeHost;
 let sources = host;
