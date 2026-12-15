@@ -127,7 +127,7 @@
   }
 
   async function open(id: string, shared?: ReturnType<typeof readProject> | true, origin = $state.revision, hash = "", token = ++activation) {
-    const generation = $state.generation;
+    const { epoch, generation } = $state;
     abandon();
     loading = true;
     message = "";
@@ -139,7 +139,7 @@
       const next = incoming ? { ...base, source: incoming.source, lock: incoming.lock } : { ...base };
       const bytes = frame(next, release);
       function superseded() {
-        if (token !== activation || generation !== $state.generation) return true;
+        if (token !== activation || epoch !== $state.epoch || generation !== $state.generation) return true;
         if (origin === $state.revision || !$state.modified) return false;
         guard(() => void open(id, shared, $state.revision, hash));
         return true;
@@ -173,14 +173,14 @@
   async function follow(hash: string) {
     const token = ++activation;
     const origin = $state.revision;
-    const generation = $state.generation;
+    const { epoch, generation } = $state;
     abandon();
     loading = false;
     try {
       if (hash.startsWith("#gallery=")) await open(decodeURIComponent(hash.slice(9)), true, origin, hash, token);
       else if (hash.startsWith("#project=")) {
         const incoming = readProject(await inflate(hash.slice(9)));
-        if (token !== activation || generation !== $state.generation) return;
+        if (token !== activation || epoch !== $state.epoch || generation !== $state.generation) return;
         if (origin !== $state.revision && $state.modified) {
           guard(() => void open(incoming.id, incoming, $state.revision, hash));
           return;
@@ -194,10 +194,10 @@
   }
 
   async function home(origin = $state.revision, token = ++activation) {
-    const generation = $state.generation;
+    const { epoch, generation } = $state;
     abandon();
     await replace(async () => {
-      if (token !== activation || generation !== $state.generation) return;
+      if (token !== activation || epoch !== $state.epoch || generation !== $state.generation) return;
       if (origin !== $state.revision && $state.modified) {
         guard(() => void home());
         return;
@@ -315,10 +315,12 @@
     clearTimeout(undoTimer);
     const before = project;
     project = undo ? previous! : all ? { ...original } : { ...project, source: original.source };
+    if (!undo && (all || before.source !== project.source)) dispatch({ kind: "reset" });
     previous = undo ? undefined : before;
+    const epoch = $state.epoch;
     if (!undo) undoTimer = window.setTimeout(() => {
       previous = undefined;
-      dispatch({ kind: "expire" });
+      dispatch({ kind: "expire", epoch });
     }, 10000);
     edit(project, project.source !== original.source || project.lock !== original.lock, !undo);
     void attach();
@@ -326,7 +328,7 @@
 
   async function share() {
     if (!project) return;
-    const revision = $state.revision;
+    const { revision, epoch } = $state;
     if (new TextEncoder().encode(project.source).length > 262144) {
       message = "Reduce the source to 256 KiB before sharing.";
       return;
@@ -339,7 +341,7 @@
     message = "";
     const suffix = !changed && project.id !== empty.id ? "#gallery=" + encodeURIComponent(project.id)
       : await fragment(bytes);
-    if (revision !== $state.revision) return;
+    if (epoch !== $state.epoch || revision !== $state.revision) return;
     archive = bytes;
     link = location.origin + location.pathname + suffix;
     show("Share");
@@ -397,7 +399,7 @@
     document.getElementById("tab-" + visible[next])?.focus();
   }
   function settings(theme = $state.theme, font = $state.font, size = $state.size) {
-    dispatch({ kind: "settings", theme, font, size });
+    dispatch({ kind: "settings", theme, font, size: String(size) });
   }
 </script>
 
@@ -453,13 +455,13 @@
         <div class="editor" bind:this={holder}></div>
       </div>
       <input class="divider desktop" type="range" aria-label="Editor width" min="30" max="70" value={$state.split}
-        on:input={e => dispatch({ kind: "split", split: e.currentTarget.valueAsNumber })}
+        on:input={e => dispatch({ kind: "split", split: e.currentTarget.value })}
         on:pointerdown={e => {
           e.preventDefault();
           e.currentTarget.focus();
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
-        on:pointermove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) dispatch({ kind: "split", split: e.clientX / area.clientWidth * 100 }); }}>
+        on:pointermove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) dispatch({ kind: "split", split: String(Math.max(0, Math.round(e.clientX / area.clientWidth * 100))) }); }}>
       <div class="results">
         {#if $state.active?.kind === "Build" && $state.active.mode === "paste"}
           <section class="paste-panel" aria-label="Paste build">

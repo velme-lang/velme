@@ -1,0 +1,26 @@
+import { writable } from "svelte/store";
+import type { PastePromptView } from "./controller";
+import type { BuildDisclosureState, BuildFeedback, Result } from "./host";
+
+function table<T>(initial: T) {
+  const { subscribe, set } = writable(initial);
+  return { subscribe, write: (value: T) => set(value) };
+}
+
+export function hostTables() {
+  const results = new Map<string, Result>();
+  const buildFeedback = table<BuildFeedback | undefined>(undefined);
+  const disclosure = table<BuildDisclosureState | undefined>(undefined);
+  const pastePrompt = table<PastePromptView | undefined>(undefined);
+  const pasteError = table<string | undefined>(undefined);
+  const lockMarks = table<ReadonlyMap<string, "added" | "changed">>(new Map());
+  const builtArtifacts = table<ReadonlyMap<string, string>>(new Map());
+  return {
+    results: results as ReadonlyMap<string, Result>,
+    record: (id: string, result: Result) => results.set(id, result),
+    retain(ids: string[]) {
+      for (const id of results.keys()) if (!ids.includes(id)) results.delete(id);
+    },
+    buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts,
+  };
+}
