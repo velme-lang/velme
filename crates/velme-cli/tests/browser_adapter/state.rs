@@ -1,0 +1,329 @@
+//! Native side of the Stage 1 state gate (RFC 0008 §7, D-305). The release generates the state table here, and the
+//! native state adapter answers the seeded event sequence the browser state Worker must reproduce byte for byte.
+
+use super::*;
+use serde_json::{Value, json};
+use velme_web::state::{STEP_FUEL, StateAdapter, generate};
+
+const PIN: &str = "tests/browser/state.json";
+const EVENTS: usize = 1000;
+const CLI_EVERY: usize = 20;
+
+fn build_id() -> String {
+    std::env::var("VELME_BROWSER_RELEASE").unwrap_or_else(|_| velme_web::RELEASE.to_owned())
+}
+
+fn read(path: &str) -> Option<Vec<u8>> {
+    fs::read(repo(path)).ok()
+}
+
+fn table(release: &str) -> Vec<u8> {
+    let pin = fs::read(repo(PIN)).expect("state pin");
+    generate(release, &pin, &read).unwrap_or_else(|error| panic!("state table: {error}"))
+}
+
+/// The release writes the generated table where `VELME_STATE_TABLE` says; without it this only checks it generates.
+#[test]
+fn state_table() {
+    let bytes = table(&build_id());
+    if let Some(path) = std::env::var_os("VELME_STATE_TABLE") {
+        fs::write(path, bytes).expect("write state table");
+    }
+}
+
+/// A seeded linear congruential sequence, so the dossier is the same on every machine (INV-3).
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self, below: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) % below as u64) as usize
+    }
+}
+
+struct Case {
+    demo: &'static str,
+    kind: &'static str,
+    state: String,
+    payload: String,
+}
+
+struct Run<'a> {
+    adapter: &'a StateAdapter,
+    entries: Vec<Value>,
+    measure: BTreeMap<&'static str, (u64, usize, usize, usize)>,
+}
+
+fn largest_list(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => items.iter().map(largest_list).max().unwrap_or(0).max(items.len()),
+        Value::Object(fields) => fields.values().map(largest_list).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+impl Run<'_> {
+    /// Run `case` natively and record it; return the next committed state.
+    fn step(&mut self, case: &Case) -> String {
+        let reply = self
+            .adapter
+            .step(case.demo, case.kind, case.state.as_bytes(), case.payload.as_bytes());
+        let mut entry = json!({
+            "demo": case.demo, "kind": case.kind, "state": case.state, "payload": case.payload,
+        });
+        let next = match reply {
+            Ok(stepped) => {
+                let parsed: Value = serde_json::from_str(&stepped.next_state).expect("next state JSON");
+                let seen = self.measure.entry(case.demo).or_default();
+                seen.0 = seen.0.max(stepped.fuel);
+                seen.1 = seen.1.max(stepped.next_state.len());
+                seen.2 = seen.2.max(largest_list(&parsed));
+                seen.3 += 1;
+                entry["status"] = json!("ok");
+                entry["next_state"] = json!(stepped.next_state);
+                entry["intents"] = json!(stepped.intents);
+                stepped.next_state
+            }
+            Err(code) => {
+                entry["status"] = json!("refused");
+                entry["code"] = json!(code.as_str());
+                case.state.clone()
+            }
+        };
+        self.entries.push(entry);
+        next
+    }
+}
+
+fn catalog(adapter_table: &Value) -> Vec<String> {
+    adapter_table["demos"][0]["events"][0]["payloads"]
+        .as_array()
+        .expect("catalog")
+        .iter()
+        .map(|payload| payload.as_str().expect("canonical payload").to_owned())
+        .collect()
+}
+
+/// Grow the cart to its 20-line cap and past it, raise quantities to their cap, empty it again, then mix.
+fn cart(run: &mut Run<'_>, initial: &str, catalog: &[String], seed: &mut Seeded) {
+    let sku = |payload: &str| {
+        let value: Value = serde_json::from_str(payload).expect("catalog item");
+        format!(r#"{{"sku":"{}"}}"#, value["sku"].as_str().expect("sku"))
+    };
+    let mut state = initial.to_owned();
+    let send = |run: &mut Run<'_>, state: &mut String, kind: &'static str, payload: String| {
+        *state = run.step(&Case {
+            demo: "cart",
+            kind,
+            state: state.clone(),
+            payload,
+        });
+    };
+    for item in catalog {
+        send(run, &mut state, "add", item.clone());
+    }
+    for _ in 0..10 {
+        for item in &catalog[..20] {
+            send(run, &mut state, "add", item.clone());
+        }
+    }
+    for _ in 0..10 {
+        for item in catalog[..20].iter().rev() {
+            send(run, &mut state, "remove", sku(item));
+        }
+    }
+    assert_eq!(state, initial, "the cart grows to its cap and back");
+    while run.entries.len() < EVENTS {
+        let item = &catalog[seed.next(catalog.len())];
+        match seed.next(5) {
+            0 | 1 => send(run, &mut state, "add", item.clone()),
+            2 | 3 => send(run, &mut state, "remove", sku(item)),
+            _ => send(run, &mut state, "remove", r#"{"sku":"not-in-the-cart"}"#.to_owned()),
+        }
+    }
+}
+
+const VALUES: &[(&str, &[&str])] = &[
+    ("name", &["", "  Ann  ", "Bo", "Zoë", "\u{202e}x"]),
+    ("email", &["x", "a@b.org", "@", " c@d.io ", ""]),
+    (
+        "age",
+        &["42", "4.5", "-1", "151", "150", "0", "abc", "007", " 30 ", "1e2", "+3"],
+    ),
+    ("city", &["Riga", "", "São Paulo"]),
+    (
+        "zip",
+        &["12345", "1234", "123456", "12a45", "00000", "12.45", "-1234", " 54321 "],
+    ),
+    ("notes", &["hi", "see http://x", "", "https"]),
+    ("phone", &["555"]),
+];
+
+/// Commit valid and invalid values to every field, an unknown field, and reset now and then.
+fn form(run: &mut Run<'_>, initial: &str, seed: &mut Seeded) {
+    let mut state = initial.to_owned();
+    for i in 0..EVENTS {
+        let (kind, payload) = if i % 50 == 49 {
+            ("reset", "{}".to_owned())
+        } else {
+            let (name, values) = VALUES[seed.next(VALUES.len())];
+            let value = values[seed.next(values.len())];
+            let payload = json!({"name": name, "value": value});
+            (
+                "commit",
+                velme_ir::to_canonical_string(&payload).expect("canonical payload"),
+            )
+        };
+        state = run.step(&Case {
+            demo: "form",
+            kind,
+            state,
+            payload,
+        });
+    }
+}
+
+/// `velme run --locked --json` on every [`CLI_EVERY`]th event agrees with the adapter.
+fn cli_parity(entries: &[Value]) -> usize {
+    let goals = [
+        ("cart", "add", "cart.velme", "CartAdd", Some("event")),
+        ("cart", "remove", "cart.velme", "CartRemove", Some("event")),
+        ("form", "commit", "form.velme", "FormCommit", Some("commit")),
+        ("form", "reset", "form.velme", "FormReset", None),
+    ];
+    let mut compared = 0;
+    for entry in entries
+        .iter()
+        .filter(|entry| entry["status"] == "ok")
+        .step_by(CLI_EVERY)
+    {
+        let (_, _, file, goal, input) = goals
+            .iter()
+            .find(|(demo, kind, ..)| entry["demo"] == *demo && entry["kind"] == *kind)
+            .expect("event goal");
+        let path = format!("examples/playground/{file}");
+        let state = format!("state={}", entry["state"].as_str().expect("state"));
+        let mut args = vec![
+            "run",
+            path.as_str(),
+            "--goal",
+            goal,
+            "--locked",
+            "--json",
+            "--arg",
+            state.as_str(),
+        ];
+        let payload = input.map(|name| format!("{name}={}", entry["payload"].as_str().expect("payload")));
+        if let Some(payload) = &payload {
+            args.extend(["--arg", payload]);
+        }
+        let out = velme_command(env!("CARGO_BIN_EXE_velme"), env!("CARGO_TARGET_TMPDIR"))
+            .args(&args)
+            .current_dir(repo(""))
+            .output()
+            .expect("velme runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        let report: Value = serde_json::from_slice(&out.stdout).expect("velme-cli/1 JSON");
+        let result = &report["results"][0]["result"];
+        let parse = |field: &str| -> Value {
+            serde_json::from_str(entry[field].as_str().expect("canonical text")).expect("canonical JSON")
+        };
+        assert_eq!(result["state"], parse("next_state"), "{entry}");
+        assert_eq!(result["intents"], parse("intents"), "{entry}");
+        compared += 1;
+    }
+    compared
+}
+
+/// Admission refusals the browser must reproduce too, after the 1,000 events of each demo.
+fn refusals(run: &mut Run<'_>, cart: &str) {
+    let line = r#"{"name":"n","price":1,"quantity":1,"sku":"s"}"#;
+    let over = format!(r#"{{"lines":[{}],"selected":""}}"#, vec![line; 21].join(","));
+    for (demo, kind, state, payload) in [
+        (
+            "cart",
+            "add",
+            cart.to_owned(),
+            r#"{"name":"Free","price":0,"sku":"green-tea"}"#,
+        ),
+        (
+            "cart",
+            "add",
+            r#"{"selected":"","lines":[]}"#.to_owned(),
+            r#"{"name":"Green tea","price":4.5,"sku":"green-tea"}"#,
+        ),
+        ("cart", "remove", over, r#"{"sku":"s"}"#),
+        ("cart", "checkout", cart.to_owned(), "{}"),
+        ("form", "reset", r#"{"errors":[],"fields":[]}"#.to_owned(), ""),
+    ] {
+        run.step(&Case {
+            demo,
+            kind,
+            state,
+            payload: payload.to_owned(),
+        });
+    }
+}
+
+/// The 1,000-event dossier per demo, written for the browser gate under `VELME_STATE_DOSSIER` with the go/no-go
+/// measurements (RFC 0008 §7 budgets, D-305), and checked against `velme run --locked --json` on 100 events.
+#[test]
+fn state_dossier() {
+    let release = build_id();
+    let bytes = match std::env::var_os("VELME_STATE_TABLE") {
+        Some(path) => fs::read(path).expect("staged state table"),
+        None => table(&release),
+    };
+    let adapter = StateAdapter::new(&release, &bytes).expect("the staged table loads natively");
+    let parsed: Value = serde_json::from_slice(&bytes).expect("table JSON");
+    let initial = |i: usize| parsed["demos"][i]["initial"].as_str().expect("initial").to_owned();
+    let mut run = Run {
+        adapter: &adapter,
+        entries: Vec::new(),
+        measure: BTreeMap::new(),
+    };
+    let mut seed = Seeded(0x5eed_0001);
+    cart(&mut run, &initial(0), &catalog(&parsed), &mut seed);
+    form(&mut run, &initial(1), &mut seed);
+    let events = run.entries.len();
+    assert_eq!(events, 2 * EVENTS);
+    assert_eq!(
+        run.measure["cart"].3 + run.measure["form"].3,
+        events,
+        "every sequence event commits"
+    );
+    assert_eq!(cli_parity(&run.entries), 100);
+    let cart_initial = initial(0);
+    refusals(&mut run, &cart_initial);
+    assert!(run.entries[events..].iter().all(|entry| entry["status"] == "refused"));
+    let mut measure = json!({});
+    for (demo, (fuel, bytes, items, count)) in &run.measure {
+        assert!(*fuel <= STEP_FUEL && *bytes <= 65_536 && *items <= 1_000, "{demo}");
+        measure[*demo] =
+            json!({"events": count, "max_fuel": fuel, "max_next_state_bytes": bytes, "max_list_items": items});
+    }
+    // The cart reaches its 20-line cap; the form keeps its six fields.
+    assert_eq!(
+        (
+            measure["cart"]["max_list_items"].as_u64(),
+            measure["form"]["max_list_items"].as_u64()
+        ),
+        (Some(20), Some(6))
+    );
+    let out = std::env::var_os("VELME_STATE_DOSSIER").map(PathBuf::from);
+    if let Some(out) = out {
+        fs::write(
+            out.join("state-cases.json"),
+            serde_json::to_vec(&run.entries).expect("cases"),
+        )
+        .expect("dossier");
+        fs::write(
+            out.join("state-measure.json"),
+            serde_json::to_vec(&measure).expect("measure"),
+        )
+        .expect("measure");
+    }
+}

@@ -27,10 +27,7 @@ const PASTE_NOTICE: &str =
 
 /// Parse a canonical unsigned decimal 64-bit integer string (no leading zeros except `"0"`).
 pub fn parse_decimal_u64(s: &str) -> Result<u64, HostTag> {
-    s.parse::<u64>()
-        .ok()
-        .filter(|n| n.to_string() == s)
-        .ok_or(HostTag::MalformedProtocol)
+    crate::fence::canonical_u64(s).ok_or(HostTag::MalformedProtocol)
 }
 
 /// Host-visible paste prompt emitted by the build Worker for one goal attempt (D-304, R-WEB-13).

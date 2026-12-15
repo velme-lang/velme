@@ -341,6 +341,13 @@ fn ac_web_03_paste_authoring() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+// The Stage 1 state Worker reproduces the native state adapter on 1,000 seeded events per demo, `velme run --locked
+// --json` agrees on 100 of them, and the go/no-go figures stay within RFC 0008 §7 and D-305 (P7p4a).
+#[test]
+fn p7p4a_state_parity() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 const STAGE_ZERO_TESTS: &[&str] = &[
     "ac_web_04 lint rejects direct writes and aliased writable",
     "ac_web_04 finding_1 host writers stay private",

@@ -5,15 +5,25 @@
 pub(super) mod evidence;
 #[path = "site.rs"]
 pub(super) mod site;
+#[path = "state.rs"]
+pub(super) mod state;
 
 use super::output;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
 
-const ASSETS: [&str; 3] = ["velme_web_bg.wasm", "velme_web.js", "worker.mjs"];
+const ASSETS: [&str; 5] = [
+    "velme_web_bg.wasm",
+    "velme_web.js",
+    "worker.mjs",
+    state::WORKER,
+    state::TABLE,
+];
 const GALLERY_SOURCE: &str = "double_then_add_one.velme";
 const LABEL: &str = "full-runtime size, budget 1750000";
+/// The Stage 1 go/no-go report beside `size.json` (D-305).
+const STAGE1: &str = "stage1.json";
 /// G8 budget for the summed `gzip -n -9` bytes of WASM, glue, Worker and adapter (D-299).
 pub(super) const GZIP_BUDGET: usize = 1_750_000;
 
@@ -75,12 +85,16 @@ fn manifest(root: &Path, dir: &Path) -> Value {
     for (path, hash) in files {
         assert_eq!(*hash, digest(&root.join(path)), "{path}");
     }
+    state::check_pin(root);
     let mut assets = json!({});
     for name in ASSETS {
         assets[name] = json!(digest(&dir.join(name)));
     }
+    // The explicit Worker entry set: each role's entry script is fixed by the release (D-305). Only `state` fixes its
+    // role in the script; `worker.mjs` takes `build` or `execution` from its `init` message.
+    let workers = json!({"build": ASSETS[2], "execution": ASSETS[2], "state": state::WORKER});
     json!({"release_id":assets[ASSETS[0]], "compiler_revision":compiler_revision(root),
-           "sha256":assets,"gallery":gallery})
+           "sha256":assets,"gallery":gallery,"workers":workers,"state_table":state::TABLE})
 }
 
 fn verify(root: &Path, dir: &Path) -> bool {
@@ -126,6 +140,11 @@ pub(super) fn p7b_g8_3_production_worker(root: &Path, release: &Path) {
     assert_eq!(digest(&release.join("worker.mjs")), production);
     assert!(!release.join("parity-worker.mjs").exists());
     assert_ne!(production, digest(&root.join("tests/browser/worker.mjs")));
+    let state = state::worker_source(root, release);
+    let stamped = hash(&release.join(state::WORKER), state.as_bytes());
+    assert_eq!(manifest["sha256"][state::WORKER], stamped);
+    assert_eq!(digest(&release.join(state::WORKER)), stamped);
+    assert!(!state.contains("__VELME_"), "unstamped state Worker");
 }
 
 fn worker_source(root: &Path, dir: &Path) -> String {
@@ -155,17 +174,28 @@ pub(super) fn copy_worker(root: &Path, dir: &Path) -> String {
 pub(super) struct Reports {
     manifest: Value,
     sizes: Value,
+    stage1: Value,
     site: site::Tree,
     publishable: bool,
 }
 
 impl Reports {
+    /// Add the measured state parity figures to the go/no-go report beside `size.json` (D-305).
+    pub(super) fn record_stage1(&mut self, stage: &Path, measured: Value) {
+        self.stage1["measured"] = measured;
+        write(&stage.join(STAGE1), &self.stage1);
+    }
+
     pub(super) fn finish(&self, stage: &Path, generation: &Path) {
         assert!(self.publishable, "refusing to publish fixture-evidenced release");
         evidence::assert_publishable_manifest(&self.manifest);
         // The harness wrote its verified buffers. Check both trees against the
         // original manifest and the exact JSON bytes we staged.
-        let reports = [("manifest.json", &self.manifest), ("size.json", &self.sizes)];
+        let reports = [
+            ("manifest.json", &self.manifest),
+            ("size.json", &self.sizes),
+            (STAGE1, &self.stage1),
+        ];
         for (name, value) in reports {
             write(&generation.join(name), value);
         }
@@ -174,7 +204,11 @@ impl Reports {
     }
 
     pub(super) fn verify(&self, stage: &Path, generation: &Path) {
-        let reports = [("manifest.json", &self.manifest), ("size.json", &self.sizes)];
+        let reports = [
+            ("manifest.json", &self.manifest),
+            ("size.json", &self.sizes),
+            (STAGE1, &self.stage1),
+        ];
         for dir in [stage, generation] {
             let entries = fs::read_dir(dir).expect("release files");
             assert_eq!(entries.count(), ASSETS.len() + reports.len() + 1, "release file count");
@@ -239,6 +273,7 @@ pub(super) fn stage_release_with_evidence(
     let id = hash(&path, &wasm);
     fs::create_dir(release).expect("release stage");
     let glue_source = copy_worker(root, dir);
+    state::stage(root, dir, &id);
     let mut value = manifest(root, dir);
     assert_eq!(value["release_id"], id);
     for name in ASSETS {
@@ -262,14 +297,24 @@ pub(super) fn stage_release_with_evidence(
         total += size;
         println!("{name} {size}");
     }
-    let adapter = usize::try_from(value["typescript_adapter"].as_u64().expect("adapter bytes")).expect("gzip size");
+    let gzip = |field: &str| usize::try_from(value[field].as_u64().expect("adapter bytes")).expect("gzip size");
+    let adapter = gzip("typescript_adapter");
     sizes["typescript_adapter"] = json!(adapter);
     total += adapter;
     println!("typescript_adapter {adapter}");
+    // The in-tree state binding is the rest of the runtime's in-tree adapter (D-299, D-305).
+    let binding = gzip("state_binding");
+    sizes["state_binding"] = json!(binding);
+    total += binding;
+    println!("state_binding {binding}");
     println!("other site assets {other}, budget {SITE_BUDGET}");
     println!("total {total}");
+    let stage1 = json!({state::WORKER: sizes[state::WORKER], "state_binding": binding});
+    let stage1_total = binding + usize::try_from(sizes[state::WORKER].as_u64().expect("state Worker")).expect("size");
+    println!("Stage 1 incremental {stage1_total}, budget {}", state::STAGE1_BUDGET);
     check_gzip_budget(total);
     check_site_budget(other);
+    state::check_stage1_budget(stage1_total);
     let report = json!({
         "label": LABEL,
         "gzip_bytes": sizes,
@@ -277,16 +322,22 @@ pub(super) fn stage_release_with_evidence(
         "budget": GZIP_BUDGET,
         "site_gzip_bytes": other,
         "site_budget": SITE_BUDGET,
+        "stage1_gzip_bytes": stage1_total,
+        "stage1_budget": state::STAGE1_BUDGET,
         "provider_tuples": provider_tuples,
     });
     let path = release.join("size.json");
     write(&path, &report);
     assert_eq!(read(&path), report);
+    let mut stage1 = state::report(&stage1, &Value::Null);
+    stage1["total"] = json!(stage1_total);
+    write(&release.join(STAGE1), &stage1);
     (
         id,
         Reports {
             manifest: value,
             sizes: report,
+            stage1,
             site,
             publishable,
         },

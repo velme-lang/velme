@@ -80,7 +80,7 @@ pub(super) fn verify(expected: &Tree, dir: &Path) {
     }
 }
 
-fn headers(immutable: &[String], worker: &str, origins: &[String]) -> String {
+fn headers(immutable: &[String], workers: &[&str], origins: &[String]) -> String {
     const MAX_RULES: usize = 100;
     const MAX_RULE_CHARS: usize = 2000;
     assert!(immutable.len() < MAX_RULES, "Pages rule count");
@@ -95,7 +95,7 @@ fn headers(immutable: &[String], worker: &str, origins: &[String]) -> String {
             "/{name}\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable"
         )
         .expect("immutable asset");
-        if name == worker {
+        if workers.contains(&name.as_str()) {
             writeln!(
                 rules,
                 "  ! Content-Security-Policy\n  Content-Security-Policy: {WORKER}"
@@ -105,6 +105,18 @@ fn headers(immutable: &[String], worker: &str, origins: &[String]) -> String {
         assert!(rules.len() - start <= MAX_RULE_CHARS, "Pages rule length");
     }
     rules
+}
+
+/// Immutable release paths of [`ASSETS`], in order: each Worker entry and the state table carry their digest.
+fn runtime_paths(base: &str, manifest: &Value) -> [String; 5] {
+    let hash = |asset: &str| manifest["sha256"][asset].as_str().expect("runtime digest").to_owned();
+    [
+        format!("{base}/{}", ASSETS[0]),
+        format!("{base}/velme_web-{}.js", hash(ASSETS[1])),
+        format!("{base}/worker-{}.mjs", hash(ASSETS[2])),
+        format!("{base}/state-worker-{}.mjs", hash(ASSETS[3])),
+        format!("{base}/state-table-{}.json", hash(ASSETS[4])),
+    ]
 }
 
 pub(super) fn build(
@@ -124,15 +136,15 @@ pub(super) fn build(
         .as_str()
         .expect("runtime digest")
         .to_owned();
+    let state_worker = manifest["sha256"][ASSETS[3]].as_str().expect("state Worker").to_owned();
+    let state_table = manifest["sha256"][ASSETS[4]].as_str().expect("state table").to_owned();
     let base = format!("releases/{id}");
-    let runtime = [
-        format!("{base}/{}", ASSETS[0]),
-        format!("{base}/velme_web-{glue_hash}.js"),
-        format!("{base}/worker-{worker_hash}.mjs"),
-    ];
+    let runtime = runtime_paths(&base, manifest);
     let pin = json!({
         "id":&id, "glue":&glue_hash, "worker":&worker_hash,
         "workerSource":digest(&root.join("crates/velme-web/worker.mjs")), "glueSource":glue_source,
+        "stateWorker":&state_worker, "stateWorkerSource":digest(&root.join("crates/velme-web/state-worker.mjs")),
+        "stateTable":&state_table,
     });
     // Vite 8 locks the whole project. Each gate owns a fresh stage and never writes site/dist.
     let mut npm = Command::new("npm");
@@ -164,6 +176,7 @@ pub(super) fn build(
     fs::write(&error, "<!doctype html><title>Not found</title><p>Not found</p>").expect("inert error page");
     let mut other = gzip(&error);
     let mut controller = None;
+    let mut binding = None;
     let mut names = Vec::new();
     for name in files(&dir).into_keys() {
         if name == "index.html" || name == "404.html" {
@@ -172,6 +185,10 @@ pub(super) fn build(
         if name.starts_with("assets/controller-") && name.ends_with(".js") {
             assert!(controller.replace(name.clone()).is_none());
             manifest["typescript_adapter"] = json!(gzip(&dir.join(&name)));
+        } else if name.starts_with("assets/stage1-") && name.ends_with(".js") {
+            // The in-tree state binding counts toward D-299 and D-305, not the site budget.
+            assert!(binding.replace(name.clone()).is_none());
+            manifest["state_binding"] = json!(gzip(&dir.join(&name)));
         } else {
             assert!(name.starts_with("assets/"));
             other += gzip(&dir.join(&name));
@@ -179,6 +196,7 @@ pub(super) fn build(
         names.push(name);
     }
     let entry = controller.expect("one controller");
+    binding.expect("one state binding chunk");
     let bootstrap = dir.join("index.html");
     let html = fs::read_to_string(&bootstrap).expect("bootstrap");
     let src = format!("src=\"/{entry}\"");
@@ -205,7 +223,11 @@ pub(super) fn build(
         assert_eq!(manifest["sha256"][asset], digest(&dir.join(name)));
         names.push(name.clone());
     }
-    fs::write(dir.join("_headers"), headers(&names, &runtime[2], &resolved.origins)).expect("Pages rules");
+    fs::write(
+        dir.join("_headers"),
+        headers(&names, &[&runtime[2], &runtime[3]], &resolved.origins),
+    )
+    .expect("Pages rules");
     names.extend(["404.html".into(), "_headers".into()]);
     for name in names {
         manifest["sha256"][&name] = json!(digest(&dir.join(&name)));
@@ -248,12 +270,12 @@ pub(crate) fn restage_with_evidence(
     let id = manifest["release_id"].as_str().expect("id").to_owned();
     let glue = manifest["sha256"][ASSETS[1]].as_str().expect("glue").to_owned();
     let worker_hash = manifest["sha256"][ASSETS[2]].as_str().expect("worker").to_owned();
+    let runtime = runtime_paths(&format!("releases/{id}"), &manifest);
     let entry = manifest["controller"].as_str().expect("controller").to_owned();
     let controller_digest = manifest["sha256"][&entry]
         .as_str()
         .expect("controller digest")
         .to_owned();
-    let worker_path = format!("releases/{id}/worker-{worker_hash}.mjs");
     let digests = ReleaseDigests {
         release_id: &id,
         glue: &glue,
@@ -266,7 +288,7 @@ pub(crate) fn restage_with_evidence(
     let immutable: Vec<String> = files(dest_site).into_keys().filter(|n| n != "404.html").collect();
     fs::write(
         dest_site.join("_headers"),
-        headers(&immutable, &worker_path, &resolved.origins),
+        headers(&immutable, &[&runtime[2], &runtime[3]], &resolved.origins),
     )
     .expect("Pages rules");
     manifest["sha256"]["_headers"] = json!(digest(&dest_site.join("_headers")));
@@ -283,21 +305,21 @@ pub(crate) fn restage_with_evidence(
 #[test]
 fn ac_sec_22_pages_counts_the_catch_all() {
     let mut names: Vec<_> = (0..99).map(|i| format!("assets/{i}.js")).collect();
-    let accepted = headers(&names, "assets/0.js", &[]);
+    let accepted = headers(&names, &["assets/0.js"], &[]);
     assert_eq!(accepted.lines().filter(|line| line.starts_with('/')).count(), 100);
     names.push("extra.js".into());
-    let error = std::panic::catch_unwind(|| headers(&names, "assets/0.js", &[])).expect_err("101 rules");
+    let error = std::panic::catch_unwind(|| headers(&names, &["assets/0.js"], &[])).expect_err("101 rules");
     assert_eq!(error.downcast_ref::<&str>(), Some(&"Pages rule count"));
 }
 
 #[test]
 fn ac_sec_22_pages_counts_the_entire_exception() {
-    let overhead = headers(&["x".into()], "x", &[]).len() - headers(&[], "x", &[]).len() - 1;
+    let overhead = headers(&["x".into()], &["x"], &[]).len() - headers(&[], &["x"], &[]).len() - 1;
     let mut name = "x".repeat(2000 - overhead);
-    headers(std::slice::from_ref(&name), &name, &[]);
+    headers(std::slice::from_ref(&name), &[&name], &[]);
     name.push('x');
     let error =
-        std::panic::catch_unwind(|| headers(std::slice::from_ref(&name), &name, &[])).expect_err("2001 characters");
+        std::panic::catch_unwind(|| headers(std::slice::from_ref(&name), &[&name], &[])).expect_err("2001 characters");
     assert_eq!(error.downcast_ref::<&str>(), Some(&"Pages rule length"));
 }
 
@@ -314,7 +336,7 @@ fn ac_sec_22_pages_enforcement_controls() {
     fs::write(dir.join(&worker), b"void 0;").expect("worker");
     fs::write(dir.join("index.html"), "<!doctype html><body></body>").expect("page");
     fs::write(dir.join("404.html"), "<!doctype html><title>Not found</title>").expect("404");
-    fs::write(dir.join("_headers"), headers(&names, &worker, &[])).expect("headers");
+    fs::write(dir.join("_headers"), headers(&names, &[&worker], &[])).expect("headers");
     let mut manifest = json!({"release_id":hash, "sha256":{"worker.mjs":hash}, "providers":{"tuples":[]}});
     for name in names.into_iter().chain(["404.html".into(), "_headers".into()]) {
         manifest["sha256"][&name] = json!(digest(&dir.join(&name)));

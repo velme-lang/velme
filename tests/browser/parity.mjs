@@ -15,7 +15,7 @@ function expire(label, ms) {
 }
 const watchdog = expire("parity", 180_000);
 const assets = new Map();
-const releaseAssets = ["velme_web_bg.wasm", "velme_web.js", "worker.mjs"];
+const releaseAssets = ["velme_web_bg.wasm", "velme_web.js", "worker.mjs", "state-worker.mjs", "state-table.json"];
 if (stage) {
   const manifest = JSON.parse(await readFile(join(stage, "manifest.json"), "utf8"));
   for (const name of releaseAssets) {

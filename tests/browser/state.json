@@ -1,0 +1,233 @@
+{
+  "dir": "examples/playground",
+  "demos": [
+    {
+      "id": "cart",
+      "file": "cart.velme",
+      "state": "CartState",
+      "initial": {
+        "lines": [],
+        "selected": ""
+      },
+      "events": [
+        {
+          "kind": "add",
+          "goal": "CartAdd",
+          "payloads": [
+            {
+              "name": "Green tea",
+              "price": 4.5,
+              "sku": "green-tea"
+            },
+            {
+              "name": "Black tea",
+              "price": 3.75,
+              "sku": "black-tea"
+            },
+            {
+              "name": "Mug",
+              "price": 12,
+              "sku": "mug"
+            },
+            {
+              "name": "Teapot",
+              "price": 29.9,
+              "sku": "teapot"
+            },
+            {
+              "name": "Kettle",
+              "price": 35,
+              "sku": "kettle"
+            },
+            {
+              "name": "Honey",
+              "price": 6.25,
+              "sku": "honey"
+            },
+            {
+              "name": "Lemon",
+              "price": 0.8,
+              "sku": "lemon"
+            },
+            {
+              "name": "Sugar",
+              "price": 2,
+              "sku": "sugar"
+            },
+            {
+              "name": "Milk",
+              "price": 1.5,
+              "sku": "milk"
+            },
+            {
+              "name": "Spoon",
+              "price": 3,
+              "sku": "spoon"
+            },
+            {
+              "name": "Tray",
+              "price": 14,
+              "sku": "tray"
+            },
+            {
+              "name": "Coaster",
+              "price": 2.5,
+              "sku": "coaster"
+            },
+            {
+              "name": "Napkins",
+              "price": 1.25,
+              "sku": "napkins"
+            },
+            {
+              "name": "Biscuits",
+              "price": 4,
+              "sku": "biscuits"
+            },
+            {
+              "name": "Scones",
+              "price": 5.5,
+              "sku": "scones"
+            },
+            {
+              "name": "Jam",
+              "price": 3.2,
+              "sku": "jam"
+            },
+            {
+              "name": "Butter",
+              "price": 2.8,
+              "sku": "butter"
+            },
+            {
+              "name": "Cream",
+              "price": 1.9,
+              "sku": "cream"
+            },
+            {
+              "name": "Strainer",
+              "price": 7,
+              "sku": "strainer"
+            },
+            {
+              "name": "Timer",
+              "price": 9.99,
+              "sku": "timer"
+            },
+            {
+              "name": "Cosy",
+              "price": 11,
+              "sku": "cosy"
+            },
+            {
+              "name": "Cups",
+              "price": 16,
+              "sku": "cups"
+            },
+            {
+              "name": "Saucers",
+              "price": 13,
+              "sku": "saucers"
+            },
+            {
+              "name": "Gift box",
+              "price": 5,
+              "sku": "gift-box"
+            }
+          ]
+        },
+        {
+          "kind": "remove",
+          "goal": "CartRemove"
+        }
+      ],
+      "intents": {
+        "kinds": [
+          "focus",
+          "scroll"
+        ],
+        "targets": [
+          "cart.lines",
+          "cart.total"
+        ],
+        "max_per_step": 4
+      },
+      "caps": {
+        "next_state_bytes": 65536,
+        "list_items": 20
+      }
+    },
+    {
+      "id": "form",
+      "file": "form.velme",
+      "state": "FormState",
+      "initial": {
+        "errors": [],
+        "fields": [
+          {
+            "name": "name",
+            "value": ""
+          },
+          {
+            "name": "email",
+            "value": ""
+          },
+          {
+            "name": "age",
+            "value": ""
+          },
+          {
+            "name": "city",
+            "value": ""
+          },
+          {
+            "name": "zip",
+            "value": ""
+          },
+          {
+            "name": "notes",
+            "value": ""
+          }
+        ]
+      },
+      "events": [
+        {
+          "kind": "commit",
+          "goal": "FormCommit"
+        },
+        {
+          "kind": "reset",
+          "goal": "FormReset"
+        }
+      ],
+      "intents": {
+        "kinds": [
+          "focus"
+        ],
+        "targets": [
+          "form.errors",
+          "form.field:name",
+          "form.field:email",
+          "form.field:age",
+          "form.field:city",
+          "form.field:zip",
+          "form.field:notes"
+        ],
+        "max_per_step": 4
+      },
+      "caps": {
+        "next_state_bytes": 65536,
+        "list_items": 6
+      }
+    }
+  ],
+  "sha256": {
+    "examples/playground/.velme/artifacts/b3-04ea665fc643cc39a7b067442558a3521288dd25bf26e87d35186c45197f2f6a.json": "d3698ab7b82b41781b7be1358244963bcc835e69b4d4e71550241eb742ad1366",
+    "examples/playground/.velme/artifacts/b3-0eef266f143febdd03f0432358927cf176d6f402918540b0c4050c1f3332d015.json": "2ee6c772754d6eb8a05ad7d26ddef46bffa4bf015b2cd3880a7c812cb38c5016",
+    "examples/playground/.velme/artifacts/b3-36ef10aa022aa3516a38237c570ad536f0cf27695c1e62e20be2bc16615ad5b1.json": "259c2d6706ce118f29770368a9d9192f0c79ef8f83c9bde8b3f15aecf6544e9b",
+    "examples/playground/.velme/artifacts/b3-de8dcfec5dc84c8e25d962cbc67e6727e11dded7cb651b6eb41e620e70995472.json": "4d649858c34b142004c0a8278a6f4ebe224d19bfe0311080e14890ea1a294c22",
+    "examples/playground/cart.velme": "7fdd04952e7aa4a4b4ea9992731f52d36ff7671f02b8ca2cb7054922df1a8dc2",
+    "examples/playground/form.velme": "26547191c7c5d16a66b34b0aca329a2cf61d41e2db3948fac2b9ea1c42268406",
+    "examples/playground/velme.lock": "e7047e9556b84df0b1d6f15b6c63c0ac1bb6b6139b5c59f652ae99432147bade"
+  }
+}

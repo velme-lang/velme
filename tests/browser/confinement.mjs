@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { deployment, integrity, routes } from "./deployment.mjs";
 import { chromium } from "playwright-core";
 import { checkHeaders, probeExternal, probePage, probeWorker, serve } from "./pages.mjs";
+import { stateConfinement } from "./state-confinement.mjs";
 
 const watchdog = setTimeout(() => { console.error("confinement deadline"); process.exit(1); }, 120_000);
 const [dir, scratch, native] = process.argv.slice(2);
@@ -398,6 +399,7 @@ try {
     for (let i = 0; i < count; i++) allowed.push(site.worker, site.glue);
     assert.deepEqual(outside, [], "cross-origin egress");
     assert.deepEqual([...site.hits].sort(), allowed.sort(), "unexpected Worker egress");
+    await stateConfinement(browser, site);
   } finally {
     await browser.close();
   }

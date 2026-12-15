@@ -8,13 +8,17 @@
 
 **R-WEB-01** The P7b release manifest identifies the runtime by the SHA-256 hash of the built WASM. Use that
 release id as the Worker build id. Record the compiler revision and SHA-256 digest of every release asset.
-Stage and hash the production Worker entry only. Keep the parity driver out of the release. The production
+Stage and hash the production Worker entries only, listed by role in the manifest `workers` set (`build` and
+`execution` share `worker.mjs`; `state` is the role-fixed `state-worker.mjs`, D-305). Keep the parity driver out of
+the release. The production
 Worker binds UTC, monotonic time and 53-bit entropy to browser sources. Its Inspect and Accept messages
 reject parity controls with `malformed_protocol`.
 Include the checked-in gallery pin for `examples/beginner/double_then_add_one.velme`, its
 `examples/beginner/velme.lock`, the selected `.velme` artifact closure and all their digests, and the
 `Main` input `x=4`. Before publication, run `velme test --locked` on the pinned source with that lock and
 artifact closure. A failure blocks publication and leaves the previous release intact.
+The Stage 1 state table `state-table.json` (`velme-state-table/1`, D-307) is a release asset with its digest in the
+manifest, generated from the checked-in state pin `tests/browser/state.json` for `examples/playground/` (R-WEB-03).
 
 Build the parity, production and portable-graph WASM targets in separate Cargo target directories.
 Before staging the production module, check its memory maximum against the linker limit of 128 MiB
@@ -30,7 +34,8 @@ previous release aside and restore it if the final rename fails.
 Measure the built WASM, browser glue, Worker entry scripts and in-tree TypeScript adapter individually with
 `gzip -n -9`. Report each compressed byte count and their sum
 as **full-runtime size** with its budget. The sum must not exceed 1,750,000 B (D-299); a larger sum fails the gate
-before publication. Raising the budget needs a new decision with its reason.
+before publication. The state Worker entry, state table and in-tree state binding count in that sum. Report the
+state Worker entry plus binding separately as **Stage 1 incremental size**; above 15,000 B it fails the gate (D-305). Raising the budget needs a new decision with its reason.
 
 | ID | Acceptance criterion |
 |---|---|
@@ -74,7 +79,9 @@ Forbid inline, blob and data scripts and generic eval. Keep provider authority o
 and render untrusted values only as text, never as markup, links, styles or trusted labels.
 
 Use separate build and execution Workers with independent WASM instances, registries and locks. Admit one
-active operation across both, with at most one pending report per instance. Enforce message, depth, project,
+active operation across both, with at most one pending report per instance. The Stage 1 state Worker is outside
+that admission: its own lane admits one step in flight and a FIFO of at most 8 events per demo, refuses overflow
+with a status line and has its own memory bound (D-306, INV-5). Enforce message, depth, project,
 stack and allocation caps independently. Terminate the owner on cancellation or after 30 seconds of Check,
 Run or Preview. Keep the current project, latest committed report and file snapshots in page memory. Restart
 from those snapshots on a fresh submission without publishing interrupted work. Ignore stale replies by
@@ -167,3 +174,23 @@ visible focus, text or shape beside every colour signal, and `prefers-reduced-mo
 pass.
 
 P7p also covers playground state ownership (R-WEB-03).
+
+## 4. Playground state
+
+**R-WEB-03** **State ownership.** Playground state follows D-293, D-305 and D-306 (RFC 0008 §7). Trusted facts and
+every authority decision stay in host Rust and host-owned components; Velme state refers to them only through
+host-minted opaque selectors (`s<decimal>`) and returns only allowlisted local intents.
+
+- **Stage 0** (P7p3). Every store write goes through one serial dispatcher applying the pure reducer to typed
+  per-kind events with opaque Text ids and canonical decimal numbers. Host tables stay host-owned and reach the
+  page as read-only views. Replay runs from an in-memory, redacted, versioned log (AC-WEB-04).
+- **Stage 1** (P7p4). Release-authored cart and form demos in `examples/playground/` run as pure, effect-free,
+  locked goals in a dedicated role-fixed state Worker over the release runtime WASM, with no provider port and the
+  Worker CSP of R-WEB-02. The state table pins each demo's source, lock and artifacts, its sema-generated record
+  schema, canonical initial state, event-to-goal table, intent allowlist (kinds `focus` and `scroll`, listed
+  targets, at most 4 per step) and caps (D-307). Each step is stateless and fenced by release, instance, epoch,
+  revision, event and generation; the Worker refuses unpinned or effectful artifacts (`not_pinned`), state over
+  64 KiB or 1,000 items per list (`invalid_state`), intents outside the allowlist (`invalid_intent`), more than
+  200,000 fuel (`fuel`) and malformed frames (`malformed_protocol`), and commits next state and intents together
+  or neither. Before publication the release revalidates the demos with `velme check --locked` and
+  `velme test --locked` with synthesis disabled; a user's valid lock confers no state provenance.

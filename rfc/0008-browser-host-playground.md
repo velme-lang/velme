@@ -337,7 +337,9 @@ including the Stage 1 Worker when enabled. Provider access belongs solely to the
 characters and render untrusted values as text. User text never supplies markup, active links, styles or trusted labels.
 
 User programs run in a separate execution Web Worker with its own WASM, registry and lock. The trusted build
-Worker has its own instance. Admit one active operation across all Workers and one pending report per instance.
+Worker has its own instance. Admit one active operation across the execution and build Workers and one pending
+report per instance. The Stage 1 state Worker has its own bounded lane (D-306): one step in flight, a FIFO of at
+most 8 pending events per demo, overflow refused with a status line, and its own memory bound.
 The controller watchdog terminates the owning Worker on cancellation or timeout (30 seconds for check/run/preview
 and active paste processing, and §4's deadline for provider Build). A paste wait consumes no Worker time. The user
 resumes the revision with a fresh submission. Enforce project, depth, stack, allocation and message caps separately.
@@ -354,7 +356,7 @@ key service (Turnstile, rate limits, spend cap), a fetch proxy
 
 ### 7. State ownership (P-2, INV-1/2/4–8, R-TYP-02/08, R-RUN-13/31, new R-WEB-03, D-293, Q-19/21/49–51)
 
-**Proposed D-293.** Pure, effect-free, locked Velme goals may own playground state. Trusted facts (the validator, lock, check and trace verdicts) and every authority decision (consent, approval, secrets, starting a run or build) stay in host Rust and in components the host owns. Velme state refers to facts only through non-authoritative selectors, and its intents come from a closed, UI-only allowlist per panel. This amends Q-19; INV-1, INV-2, INV-4 and INV-5 are unchanged.
+**D-293.** Pure, effect-free, locked Velme goals may own playground state. Trusted facts (the validator, lock, check and trace verdicts) and every authority decision (consent, approval, secrets, starting a run or build) stay in host Rust and in components the host owns. Velme state refers to facts only through non-authoritative selectors, and its intents come from a closed, UI-only allowlist per panel. This amends Q-19; INV-1, INV-2, INV-4 and INV-5 are unchanged.
 
 | Rule | Boundary |
 |---|---|
@@ -391,7 +393,14 @@ with a 1,000-event and 256 KiB total cap including the checkpoint. Evict oldest 
 redacted checkpoint to preserve replay. Log only allowlisted fields. There is no persistence, export or
 analytics. Any future persisted schema needs D-37 approval and versioning (Q-51).
 
-Pin the Stage 1 event table and types in release assets. The controller gives each event a 100 ms watchdog.
+Pin the Stage 1 event table and types in release assets (D-305, D-307): one `velme-state-table/1` asset whose
+digest the manifest carries, holding per demo the pinned source, lock and artifacts, the record schema generated
+from sema, the canonical initial state, the event-to-goal table with payload fields and allowed payloads, the
+intent allowlist and the caps. Stage 1 runs in a dedicated role-fixed state Worker (`state-worker-<hash>.mjs`) over
+the release runtime WASM with a state-only export. Each step is stateless: the controller sends the fence, demo,
+kind, canonical state and payload, and the Worker replies with the echoed fence and the next state and intents or a
+refusal code (`invalid_state`, `invalid_intent`, `fuel`, `not_pinned`, `malformed_protocol`). Selectors are
+`s<decimal>`, opaque to Velme. The controller gives each event a 100 ms watchdog.
 Cancel or timeout terminates the Worker. Fence replies by release, instance, project revision, epoch, event ID
 and state generation. Termination keeps the last valid state and trusted panels, applies zero intents, and
 restarts from committed state. Use one typed goal per cart add
@@ -406,9 +415,12 @@ in an isolated process. Use nearest-rank percentiles per demo. Report and enforc
 | Event p95 / p99 | 4 ms / 8 ms |
 | Fuel per event, including scheduler and membership | 200,000 |
 | Canonical next-state bytes / items per list | 64 KiB (65,536 bytes) / 1,000 |
-| Run-only WASM adapter, glue and Worker bootstrap / binding | 400 KB / 15 KB gzip (400,000 / 15,000 bytes, `gzip -n -9`) |
+| Stage 1 incremental bytes (state Worker entry + in-tree binding) | 15,000 bytes gzip (`gzip -n -9`, D-305) |
 
-The binding in this budget is the in-tree wrapper. Q-44 stays open. Retain the shadow corpus as locked examples
+The binding in this budget is the in-tree wrapper. The state Worker reuses the release runtime WASM and glue, which
+D-299 already bounds; a run-only adapter measured 698,451–769,828 B gzip against the former 400,000 B row, so it
+waits for Q-44 (D-305). Native parity runs 1,000 seeded events per demo in process against the state Worker's
+exact bytes and `velme run --locked --json` on 100 of them (D-307). Q-44 stays open. Retain the shadow corpus as locked examples
 and rerun it on version bumps. Re-synthesis can drift even when a new candidate verifies.
 
 ### 8. Browser threats (INV-1/4/5/8, R-SEC-08–10/14/17/20/21, new R-SEC-22)

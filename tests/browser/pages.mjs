@@ -26,12 +26,14 @@ function evidencedOrigins(manifest) {
 
 export function parse(text, paths, worker, origins = []) {
   const pagePolicy = pagePolicyFor(origins);
+  // Each Worker entry of the explicit entry set gets the Worker policy (D-305).
+  const workers = [worker].flat();
   assert(text.endsWith("\n"));
   const blocks = text.slice(0, -1).split(/\n(?=\/)/);
   assert(blocks.length <= 100, "Pages rule count");
   const expected = new Set(paths);
   for (const name of ["/index.html", "/manifest.json", "/404.html"]) assert(expected.delete(name), name);
-  assert(expected.has(worker), "missing Worker");
+  for (const path of workers) assert(expected.has(path), "missing Worker " + path);
   const rules = new Map();
   for (const [index, block] of blocks.entries()) {
     assert(block.length + 1 <= 2000, "Pages rule length");
@@ -56,7 +58,7 @@ export function parse(text, paths, worker, origins = []) {
       }
     }
     assert.equal(headers["cache-control"], index === 0 ? "no-cache" : "public, max-age=31536000, immutable", "cache " + path);
-    assert.equal(headers["content-security-policy"], path === worker ? workerPolicy : pagePolicy, "CSP " + path);
+    assert.equal(headers["content-security-policy"], workers.includes(path) ? workerPolicy : pagePolicy, "CSP " + path);
     rules.set(index === 0 ? "/" : path, headers);
   }
   assert.equal(expected.size, 0, "missing immutable asset rules");
@@ -77,11 +79,14 @@ export async function serve(dir) {
   const manifest = JSON.parse(files.get("/manifest.json"));
   const base = "/releases/" + manifest.release_id + "/";
   const worker = base + "worker-" + manifest.sha256["worker.mjs"] + ".mjs";
+  const staged = name => manifest.sha256[name] && base + name.replace(".", "-" + manifest.sha256[name] + ".");
+  const stateWorker = staged("state-worker.mjs");
+  const stateTable = staged("state-table.json");
   const glue = base + "velme_web-" + manifest.sha256["velme_web.js"] + ".js";
   const wasm = base + "velme_web_bg.wasm";
   const origins = evidencedOrigins(manifest);
   const pagePolicy = pagePolicyFor(origins);
-  const rules = parse(raw, files.keys(), worker, origins);
+  const rules = parse(raw, files.keys(), [worker, stateWorker].filter(Boolean), origins);
   for (const [path, bytes] of [...files, ["/_headers", raw]]) {
     if (path !== "/manifest.json" && path !== "/index.html") {
       assert.equal(createHash("sha256").update(bytes).digest("hex"), manifest.sha256[path.slice(1)], path);
@@ -110,7 +115,7 @@ export async function serve(dir) {
   });
   server.on("upgrade", (req, socket) => { hits.push(req.url); socket.destroy(); });
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
-  return { server, files, state, rules, raw, hits, worker, glue, wasm, manifest, pagePolicy, origins,
+  return { server, files, state, rules, raw, hits, worker, stateWorker, stateTable, glue, wasm, manifest, pagePolicy, origins,
     origin: "http://127.0.0.1:" + server.address().port };
 }
 

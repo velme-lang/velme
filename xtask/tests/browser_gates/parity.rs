@@ -351,7 +351,8 @@ fn compare(dir: &Path, release: bool) {
 
 pub(super) fn check(root: &Path, release: bool) {
     if release {
-        // AC-WEB-01, AC-WEB-02, AC-WEB-03, AC-SEC-21 and AC-SEC-22 share one verified release run per test binary.
+        // AC-WEB-01, AC-WEB-02, AC-WEB-03, AC-SEC-21, AC-SEC-22 and the Stage 1 state parity share one verified release
+        // run per test binary.
         static RELEASE: std::sync::Once = std::sync::Once::new();
         RELEASE.call_once(|| {
             let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("browser scratch");
@@ -388,8 +389,11 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
     }
     run_harness(&mut node, Duration::from_secs(180)).expect("Node browser harness");
     compare(dir, generation.is_some());
-    if let Some((reports, output)) = reports.zip(generation) {
+    if let Some((mut reports, output)) = reports.zip(generation) {
         super::release::check_gallery(&stage, dir);
+        super::release::state::revalidate(root, &stage);
+        let measured = super::release::state::parity(root, &stage, &stage.join("site"), dir);
+        reports.record_stage1(&stage, measured);
         reports.finish(&stage, output);
         super::release::p7b_g8_3_production_worker(root, output);
         run_harness(
