@@ -264,3 +264,283 @@ test("p7p4a arch C1: the state Worker posts only safe codes and refuses every st
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// P7p4b: the live preview lane over a stand-in port (queue, watchdog, disable rule, selectors, restart, intents).
+const { DemoLane, applyIntents } = await import("./stage1.ts");
+const cartSpec = {
+  id: "cart", file: "cart.velme", initial: '{"lines":[],"selected":""}', kinds: ["add", "remove", "select"],
+  catalog: ['{"name":"Mug","price":12,"sku":"mug"}', '{"name":"Tea","price":4.5,"sku":"tea"}'],
+  targets: ["cart.add:mug", "cart.total"], source: "", lock: "", artifacts: [], goal: "CartAdd", input: "{}",
+};
+const line = (sku, quantity = 1, price = 12) => ({ sku, name: sku, price, quantity });
+
+// A port whose replies the test releases by hand; `terminate` rejects the step in flight like the real binding.
+function port() {
+  const sent = [];
+  const self = {
+    running: true, starts: 0, terminations: 0, sent,
+    async start() { self.starts += 1; self.running = true; },
+    terminate() {
+      self.terminations += 1;
+      self.running = false;
+      self.pending?.reject(Error("terminated"));
+      self.pending = undefined;
+    },
+    step(demo, kind, state, payload, fence) {
+      sent.push({ demo, kind, state, payload, fence });
+      return new Promise((resolve, reject) => { self.pending = { resolve, reject }; });
+    },
+    answer(reply) { const p = self.pending; self.pending = undefined; p.resolve(reply); },
+  };
+  return self;
+}
+const ok = (state, intents = []) => ({ status: "ok", nextState: JSON.stringify(state), intents: JSON.stringify(intents) });
+const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+
+function lane(watchdog = 100) {
+  const p = port();
+  const events = [];
+  const l = new DemoLane(p, { stage0: (kind, fields) => { events.push({ kind, ...fields }); return true; }, changed: () => {} }, watchdog);
+  l.activate(cartSpec, "1");
+  return { p, l, events };
+}
+
+test("p7p4b lane sends canonical payloads, one step at a time, and commits next state with intents together", async () => {
+  const { p, l, events } = lane();
+  l.send("add", ["mug"], true);
+  l.send("remove", ["mug"], true);
+  await tick();
+  assert.equal(p.sent.length, 1);
+  assert.equal(p.sent[0].payload, '{"name":"Mug","price":12,"sku":"mug"}');
+  assert.deepEqual(p.sent[0].fence, { epoch: "1", revision: "0", generation: "0" });
+  assert.equal(l.view().queued, 1);
+  p.answer(ok({ lines: [line("mug")], selected: "" }, [{ kind: "scroll", target: "cart.total" }]));
+  await tick();
+  assert.equal(p.sent[1].payload, '{"sku":"mug"}');
+  assert.equal(p.sent[1].state, ok({ lines: [line("mug")], selected: "" }).nextState);
+  assert.deepEqual(p.sent[1].fence, { epoch: "1", revision: "0", generation: "1" });
+  const view = l.view();
+  assert.deepEqual(view.intents, [{ kind: "scroll", target: "cart.total" }]);
+  assert.equal(view.lines[0].price, "12.00");
+  assert.deepEqual(events.map(e => e.kind), ["demo_activate", "demo_step", "demo_commit", "demo_step"]);
+  assert(events.every(e => e.epoch === "1"));
+  // A form payload is Velme canonical text (R-IR-21 escapes): sorted keys, `\"` and `\n`, other text literal. Text that
+  // is not well formed is refused before anything is sent.
+  const formPort = port();
+  const form = new DemoLane(formPort, { stage0: () => true, changed: () => {} });
+  form.activate({ ...cartSpec, id: "form", kinds: ["commit"] }, "1");
+  form.send("commit", ["name", 'a"\u2028\u007f\n\u0001\\é'], true);
+  await tick();
+  assert.equal(formPort.sent[0].payload, '{"name":"name","value":"a\\"\u2028\u007f\\n\\u0001\\\\é"}');
+  formPort.answer(ok({ fields: [], errors: [] }));
+  await tick();
+  form.send("commit", ["name", "\ud800"], true);
+  await tick();
+  assert.equal(formPort.sent.length, 1);
+  assert.match(form.view().status, /cannot be sent/);
+});
+
+test("p7p4b lane refuses a ninth waiting event with a visible status and keeps the queue", async () => {
+  const { p, l } = lane();
+  for (let i = 0; i < 10; i++) l.send("add", ["mug"], true);
+  await tick();
+  assert.equal(l.view().queued, 8);
+  assert.match(l.view().status, /Too many actions/);
+  assert.equal(p.sent.length, 1);
+});
+
+test("p7p4b watchdog terminates the Worker, drops the queue, keeps the state, applies no intents and restarts lazily", async () => {
+  const { p, l, events } = lane(20);
+  l.send("add", ["mug"], true);
+  await tick();
+  p.answer(ok({ lines: [line("mug")], selected: "" }));
+  await tick();
+  l.send("add", ["tea"], true);
+  l.send("add", ["tea"], true);
+  await tick(60);
+  assert.equal(p.terminations, 1);
+  const view = l.view();
+  assert.equal(view.queued, 0);
+  assert.equal(view.lines.length, 1);
+  assert.deepEqual(view.intents, []);
+  assert.match(view.status, /too long/);
+  assert.equal(events.at(-1).kind, "demo_failed");
+  assert.equal(events.at(-1).code, "timeout");
+  // The next event restarts the Worker (the handshake is not watched) and runs from the committed state.
+  const starts = p.starts;
+  l.send("add", ["tea"], true);
+  await tick();
+  assert.equal(p.starts, starts + 1);
+  assert.equal(p.sent.at(-1).state, ok({ lines: [line("mug")], selected: "" }).nextState);
+  assert.equal(p.sent.at(-1).fence.generation, "1");
+  p.answer(ok({ lines: [line("mug"), line("tea")], selected: "" }));
+  await tick();
+  assert.equal(l.view().lines.length, 2);
+});
+
+test("p7p4b three consecutive failures disable the demo for the page load; a commit resets the count", async () => {
+  const { p, l, events } = lane(5);
+  for (let i = 0; i < 2; i++) { l.send("add", ["mug"], true); await tick(30); }
+  l.send("add", ["mug"], true);
+  await tick();
+  p.answer(ok({ lines: [line("mug")], selected: "" }));
+  await tick();
+  // The commit broke the run: two more timeouts do not disable.
+  for (let i = 0; i < 2; i++) { l.send("add", ["mug"], true); await tick(30); }
+  assert.equal(l.view().disabled, false);
+  l.send("add", ["mug"], true);
+  await tick(30);
+  assert.equal(l.view().disabled, true);
+  assert.equal(events.at(-1).code, "disabled");
+  const sent = p.sent.length;
+  l.send("add", ["mug"], true);
+  await tick(10);
+  assert.equal(p.sent.length, sent);
+  // Activation again in the same page load keeps it disabled.
+  l.activate(cartSpec, "2");
+  assert.equal(l.view().disabled, true);
+  assert.match(l.view().status, /three failed steps/);
+});
+
+test("p7p4b refused replies commit nothing, apply no intents and count toward the disable rule", async () => {
+  const { p, l } = lane();
+  l.send("add", ["mug"], true);
+  await tick();
+  p.answer({ status: "refused", code: "fuel" });
+  await tick();
+  assert.equal(l.view().lines.length, 0);
+  assert.deepEqual(l.view().intents, []);
+  assert.match(l.view().status, /refused/);
+});
+
+test("p7p4b selectors are host-minted, valid for one commit and refused when stale", async () => {
+  const { p, l } = lane();
+  l.send("add", ["mug"], true);
+  await tick();
+  p.answer(ok({ lines: [line("mug")], selected: "" }));
+  await tick();
+  l.send("select", ["mug"], true);
+  await tick();
+  assert.equal(p.sent.at(-1).payload, '{"selected":"s1"}');
+  p.answer(ok({ lines: [line("mug")], selected: "s1" }));
+  await tick();
+  let view = l.view();
+  assert.equal(view.lines[0].selected, true);
+  assert.equal(view.lines[0].selector, "s1");
+  // The next commit moves the rows: the selection renders as none even though the state still says s1.
+  l.send("add", ["mug"], true);
+  await tick();
+  p.answer(ok({ lines: [line("mug", 2)], selected: "s1" }));
+  await tick();
+  assert.equal(l.view().lines[0].selected, false);
+  // A select queued behind another step is stale when its turn comes: refused, nothing sent.
+  l.send("add", ["mug"], true);
+  l.send("select", ["mug"], true);
+  await tick();
+  const sent = p.sent.length;
+  p.answer(ok({ lines: [line("mug", 3)], selected: "s1" }));
+  await tick();
+  assert.equal(p.sent.length, sent);
+  assert.match(l.view().status, /out of date/);
+});
+
+test("p7p4b a reply that arrives after a restart is discarded and a new epoch starts from the initial state", async () => {
+  const { p, l, events } = lane();
+  l.send("add", ["mug"], true);
+  await tick();
+  l.restart();
+  p.answer(ok({ lines: [line("mug")], selected: "" }, [{ kind: "focus", target: "cart.total" }]));
+  await tick();
+  assert.equal(l.view().lines.length, 0);
+  assert.deepEqual(l.view().intents, []);
+  assert(!events.some(e => e.kind === "demo_commit"));
+  l.send("add", ["tea"], true);
+  await tick();
+  assert.deepEqual(p.sent.at(-1).fence, { epoch: "1", revision: "1", generation: "0" });
+  p.answer(ok({ lines: [line("tea")], selected: "" }));
+  await tick();
+  l.activate(cartSpec, "2");
+  assert.equal(l.view().lines.length, 0);
+  assert.equal(l.view().id, "cart");
+});
+
+test("p7p4b a commit Stage 0 does not apply is discarded", async () => {
+  const p = port();
+  const l = new DemoLane(p, { stage0: kind => kind !== "demo_commit", changed: () => {} });
+  l.activate(cartSpec, "1");
+  l.send("add", ["mug"], true);
+  await tick();
+  p.answer(ok({ lines: [line("mug")], selected: "" }, [{ kind: "focus", target: "cart.total" }]));
+  await tick();
+  assert.equal(l.view().lines.length, 0);
+  assert.deepEqual(l.view().intents, []);
+});
+
+test("p7p4b intents go through the closed target map and never steal focus", () => {
+  const focused = [];
+  const scrolled = [];
+  const element = target => ({ dataset: { target }, focus() { focused.push(target); }, scrollIntoView() { scrolled.push(target); } });
+  const total = element("cart.total");
+  const add = element("cart.add:mug");
+  const pane = { querySelectorAll: () => ({ forEach: f => [total, add].forEach(f) }), contains: node => node === inside };
+  const inside = {};
+  globalThis.document = { activeElement: inside, body: {} };
+  const targets = ["cart.add:mug", "cart.total"];
+  const intents = [
+    { kind: "focus", target: "cart.total" }, { kind: "scroll", target: "cart.total" },
+    { kind: "focus", target: "cart.add:mug" }, { kind: "focus", target: "x\"] , body" },
+    { kind: "focus", target: "cart.add:not-there" },
+  ];
+  applyIntents(pane, targets, intents, true);
+  assert.deepEqual(focused, ["cart.add:mug"]);
+  assert.deepEqual(scrolled, ["cart.total"]);
+  // Focus is never taken when the editor (outside the pane) holds it, or when the event was not a pane gesture.
+  focused.length = 0;
+  globalThis.document.activeElement = {};
+  applyIntents(pane, targets, intents, true);
+  globalThis.document.activeElement = inside;
+  applyIntents(pane, targets, intents, false);
+  assert.deepEqual(focused, []);
+  // A control replaced by the commit leaves focus on the body: the intent may move it, in the pane's own gesture.
+  globalThis.document.activeElement = globalThis.document.body;
+  applyIntents(pane, targets, intents, true);
+  assert.deepEqual(focused, ["cart.add:mug"]);
+});
+
+test("p7p4b the binding loads the demos from the verified table without starting a Worker", async () => {
+  workers.length = 0;
+  const state = host();
+  const demos = await state.load();
+  assert.equal(workers.length, 0);
+  assert.equal(demos[0].id, "cart");
+  await assert.rejects(host("x").load(), /mixed state table/);
+});
+
+test("p7p4b review finding 7: a select queued behind any step is refused, even when that step was refused", async () => {
+  const { p, l } = lane();
+  l.send("add", ["mug"], true);
+  l.send("select", ["mug"], true);
+  await tick();
+  p.answer({ status: "refused", code: "fuel" });
+  await tick();
+  assert.equal(p.sent.length, 1, "the select was never sent");
+  assert.match(l.view().status, /out of date/);
+});
+
+test("p7p4b review finding 6: refused events do not mint selectors or evict a committed one", async () => {
+  const { p, l } = lane();
+  l.send("add", ["mug"], true);
+  await tick();
+  p.answer(ok({ lines: [line("mug")], selected: "" }));
+  await tick();
+  l.send("select", ["mug"], true);
+  await tick();
+  p.answer(ok({ lines: [line("mug")], selected: "s1" }));
+  await tick();
+  assert.equal(l.view().lines[0].selected, true);
+  l.send("add", ["mug"], true);
+  for (let i = 0; i < 8; i++) l.send("add", ["mug"], true);
+  for (let i = 0; i < 100; i++) l.send("select", ["mug"], true);
+  assert.equal(l.view().queued, 8);
+  assert.equal(l.view().lines[0].selected, true, "the committed selector survives refused clicks");
+});

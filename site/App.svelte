@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import type { Controller } from "./controller";
-  import { host, diagnosticsOf, successful, verifiedArtifacts } from "./host";
+  import { host, demoProject, diagnosticsOf, successful, verifiedArtifacts } from "./host";
+  import type { DemoSpec } from "./stage1";
   import { operationOf, tabs, type Tab, type Problem, type Operation } from "./state";
   import { activate, cap, frame, fragment, gallery, inflate, payload, readProject, unzip, zip,
     type Card, type Project } from "./project";
@@ -18,11 +19,16 @@
   let keyError = "";
   const {
     state, results, disclosure, pastePrompt, pasteError, buildFeedback, lockMarks, builtArtifacts,
+    demoView, loadDemos, startDemo, stopDemo, actDemo, restartDemo,
     edit, stop, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
   } = host(controller, release, updated => {
     project = updated;
     if (menu === "Build" && dialog?.open) dialog.close();
   });
+  let demos: DemoSpec[] = [];
+  let demoActive: DemoSpec | undefined;
+  let DemoPane: typeof import("./Demo.svelte").default | undefined;
+  $: if (demoActive && !DemoPane) void import("./Demo.svelte").then(m => DemoPane = m.default);
   let pasteReply = "";
   let pasteCopyStatus = "";
   let pasteFallback = false;
@@ -133,8 +139,9 @@
     message = "";
     try {
       const card = cards.find(item => item.source === id);
-      if (!card && id !== empty.id) throw Error("Unknown project");
-      const base = card ? await activate(card, asset, sha256) : empty;
+      const demo = card ? undefined : (await loadDemos()).find(item => demoProject(item).id === id);
+      if (!card && !demo && id !== empty.id) throw Error("Unknown project");
+      const base = card ? await activate(card, asset, sha256) : demo ? demoProject(demo) : empty;
       const incoming = shared && shared !== true ? shared : undefined;
       const next = incoming ? { ...base, source: incoming.source, lock: incoming.lock } : { ...base };
       const bytes = frame(next, release);
@@ -147,11 +154,13 @@
       if (superseded()) return;
       await replace(async () => {
         if (superseded()) return;
-        const admitted = card && await admit(bytes);
+        const admitted = (card || demo) && await admit(bytes);
         if (superseded()) return;
         // A fresh link may be an unfinished source draft. It can be edited and
         // diagnosed, but cannot replace an existing project or publish a frame.
-        if (card && !admitted && (!incoming || project)) throw Error("project refused");
+        if ((card || demo) && !admitted && (!incoming || project)) throw Error("project refused");
+        stopDemo();
+        demoActive = undefined;
         install(next, admitted ? bytes : undefined);
         accepted = hash;
         history.replaceState(null, "", location.pathname + accepted);
@@ -159,6 +168,11 @@
         project = next;
         notice = incoming && incoming.release !== release ? "Shared from " + incoming.release + " · current " + release : "";
         dispatch({ kind: "open", shared: !!shared, hint: first });
+        if (demo) {
+          demoActive = demo;
+          void startDemo(demo).catch(() => { message = "The live preview could not start. Open the example again to retry."; });
+          select("Preview");
+        }
         first = false;
         previous = undefined;
         await attach();
@@ -202,6 +216,8 @@
         guard(() => void home());
         return;
       }
+      stopDemo();
+      demoActive = undefined;
       install();
       editor?.destroy();
       editor = undefined;
@@ -297,6 +313,7 @@
   }
 
   onMount(() => {
+    void loadDemos().then(list => demos = list);
     try { cards = gallery(manifest, controller.manifestText); }
     catch { message = "Invalid gallery manifest."; return; }
     const unsubKey = controller.onKeyChange(() => { hasKey = controller.hasKey; });
@@ -435,6 +452,14 @@
           <span>Follow a number through two goal calls.</span>
           <code>{name(card.source)}</code>
           <span>Check · Run · Trace · Lock · Preview</span>
+        </button>
+      {/each}
+      {#each demos as demo}
+        <button class="demo-card" disabled={loading} on:click={() => open(demoProject(demo).id)}>
+          <strong>{title(demo.file)}</strong>
+          <span>A live preview that keeps its state as you use it.</span>
+          <code>{name(demo.file)}</code>
+          <span>Live preview · Check · Run · Lock</span>
         </button>
       {/each}
       <div class="actions">
@@ -583,6 +608,9 @@
             </div>
             {#if project.lock !== original.lock}<h2>Unverified lock text</h2><pre>{safe(project.lock)}</pre>{/if}
           {:else if panel === "Preview"}
+            {#if demoActive && DemoPane}
+              <svelte:component this={DemoPane} view={$demoView} modified={$state.modified} act={actDemo} restart={restartDemo} />
+            {/if}
             <div class="trusted"><b>Velme</b><h2>Nothing was sent</h2>
               <button on:click={() => action("Preview")}>{operation === "Preview" ? "Cancel" : "Preview requests"}</button>
             </div>

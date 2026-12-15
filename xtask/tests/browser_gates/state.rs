@@ -16,6 +16,10 @@ pub(super) const STAGE1_BUDGET: usize = 15_000;
 const STEP_FUEL: u64 = 200_000;
 const STATE_BYTES: u64 = 65_536;
 const LIST_ITEMS: u64 = 1_000;
+/// Q17 and D-130: nearest-rank per-event limits in milliseconds, enforced only on the reference machine.
+const LATENCY_P95_MS: f64 = 4.0;
+const LATENCY_P99_MS: f64 = 8.0;
+const LATENCY_WARMUP: u64 = 100;
 
 pub(super) fn check_stage1_budget(total: usize) {
     assert!(
@@ -223,6 +227,55 @@ pub(crate) fn parity(root: &Path, stage: &Path, site: &Path, scratch: &Path) -> 
     measured
 }
 
+/// P7p4b: measure the production binding over the seeded dossier in a dedicated headless Chromium and return the
+/// report, held to the limits only when `VELME_LATENCY_REFERENCE=1` names this machine the reference.
+pub(crate) fn latency(root: &Path, site: &Path, scratch: &Path) -> Value {
+    let dir = scratch.join("state");
+    super::super::parity::run_harness(
+        Command::new("node")
+            .current_dir(root)
+            .arg("tests/browser/latency.mjs")
+            .arg(site)
+            .arg(&dir),
+        Duration::from_secs(155),
+    )
+    .expect("browser latency");
+    check_latency(
+        &read(&dir.join("latency-measure.json")),
+        std::env::var_os("VELME_LATENCY_REFERENCE").is_some_and(|value| value == "1"),
+    )
+}
+
+/// Every measured number is checked for sense; the limits fail the run only when `enforced`, else the report says
+/// they are information only.
+pub(super) fn check_latency(measured: &Value, enforced: bool) -> Value {
+    for demo in ["cart", "form"] {
+        let figures = &measured["demos"][demo];
+        assert_eq!(figures["events"], 1000, "{demo} latency events");
+        assert_eq!(figures["warmup"], LATENCY_WARMUP, "{demo} latency warm-up");
+        let at = |field: &str| figures[field].as_f64().expect("latency figure");
+        let (p50, p95, p99, max) = (at("p50"), at("p95"), at("p99"), at("max"));
+        assert!(
+            // Chromium coarsens `performance.now()` to 100 µs without cross-origin isolation, so a fast median can read 0.
+            p50 >= 0.0 && max > 0.0 && p50 <= p95 && p95 <= p99 && p99 <= max,
+            "{demo} latency figures out of order"
+        );
+        if enforced {
+            assert!(p95 <= LATENCY_P95_MS, "{demo} p95 {p95} ms exceeds {LATENCY_P95_MS} ms");
+            assert!(p99 <= LATENCY_P99_MS, "{demo} p99 {p99} ms exceeds {LATENCY_P99_MS} ms");
+        }
+    }
+    let mut report = measured.clone();
+    report["limits_ms"] = json!({"p95": LATENCY_P95_MS, "p99": LATENCY_P99_MS});
+    report["enforced"] = json!(enforced);
+    report["status"] = json!(if enforced {
+        "enforced on the reference machine"
+    } else {
+        "information only: set VELME_LATENCY_REFERENCE=1 on the reference machine to enforce the limits"
+    });
+    report
+}
+
 pub(super) fn compare(expected: &Value, actual: &Value) {
     let expected = expected.as_array().expect("native cases");
     let actual = actual.as_array().expect("browser cases");
@@ -259,6 +312,42 @@ pub(super) fn report(sizes: &Value, measured: &Value) -> Value {
         "ceilings": {"fuel_per_event": STEP_FUEL, "next_state_bytes": STATE_BYTES, "list_items": LIST_ITEMS},
         "measured": measured,
     })
+}
+
+#[test]
+fn p7p4b_latency_fails_past_its_limits_only_when_enforced() {
+    let report = |p95: f64, p99: f64| {
+        let demo = json!({"warmup": 100, "events": 1000, "p50": 0.1, "p95": p95, "p99": p99, "max": 9.0});
+        json!({"demos": {"cart": demo.clone(), "form": demo}})
+    };
+    let reported = check_latency(&report(4.5, 8.5), false);
+    assert_eq!(reported["enforced"], false);
+    assert!(
+        reported["status"]
+            .as_str()
+            .expect("status")
+            .contains("information only")
+    );
+    assert_eq!(check_latency(&report(4.0, 8.0), true)["enforced"], true);
+    for bad in [report(4.001, 8.0), report(1.0, 8.001)] {
+        assert!(std::panic::catch_unwind(|| check_latency(&bad, true)).is_err());
+    }
+    // Nothing measured, a short run, a missing warm-up or figures out of order fail even where nothing is enforced.
+    let mut short = report(1.0, 2.0);
+    short["demos"]["form"]["events"] = json!(999);
+    let mut cold = report(1.0, 2.0);
+    cold["demos"]["cart"]["warmup"] = json!(0);
+    let mut empty = report(1.0, 2.0);
+    empty["demos"]["cart"]["max"] = json!(0.0);
+    empty["demos"]["cart"]["p95"] = json!(0.0);
+    empty["demos"]["cart"]["p99"] = json!(0.0);
+    // Finding 8: a zero median is a coarse clock, not a failure; only a run that measured nothing fails.
+    let mut coarse = report(1.0, 2.0);
+    coarse["demos"]["form"]["p50"] = json!(0.0);
+    check_latency(&coarse, false);
+    for bad in [short, cold, empty, report(2.0, 1.0), json!({"demos": {}})] {
+        assert!(std::panic::catch_unwind(|| check_latency(&bad, false)).is_err());
+    }
 }
 
 #[test]

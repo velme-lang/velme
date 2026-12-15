@@ -17,7 +17,10 @@ export type Fence = { epoch: string; revision: string; generation: string };
 export type StepReply =
   | { status: "ok"; nextState: string; intents: string }
   | { status: "refused"; code: string };
-export type DemoView = { id: string; initial: string; kinds: string[] };
+export type DemoSpec = {
+  id: string; file: string; initial: string; kinds: string[]; catalog: string[]; targets: string[];
+  source: string; lock: string; artifacts: [string, string][]; goal: string; input: string;
+};
 
 const protocol = "velme-web/1";
 const tableCap = 1024 * 1024;
@@ -76,7 +79,7 @@ export class StateHost {
   #instance = 0n;
   #event = 0n;
   #pending?: Pending;
-  #demos: DemoView[] = [];
+  #demos: DemoSpec[] = [];
 
   constructor(manifest: Record<string, any>, wasm: ArrayBuffer, pin: StatePin, asset: Asset, sha256: Digest) {
     this.#manifest = manifest;
@@ -91,17 +94,18 @@ export class StateHost {
   }
 
   /** The demos of the verified table: ids, canonical initial states and event kinds. */
-  get demos(): readonly DemoView[] {
+  get demos(): readonly DemoSpec[] {
     return this.#demos.map(demo => ({ ...demo, kinds: [...demo.kinds] }));
   }
 
-  /** Verify the table and Worker entry against the snapshot, then create the state Worker and check its handshake. */
-  async start() {
-    this.terminate();
-    const token = this.#start;
-    const current = () => {
-      if (token !== this.#start) throw Error("terminated");
-    };
+  /** Verify the table against the snapshot and read the demos from it, without creating a Worker. */
+  async load() {
+    const { specs } = await this.#verify(() => {});
+    this.#demos = specs;
+    return this.demos;
+  }
+
+  async #verify(current: () => void) {
     const pin = this.#pin;
     const hashes = this.#manifest.sha256 ?? {};
     const base = "releases/" + pin.id + "/";
@@ -117,9 +121,19 @@ export class StateHost {
     current();
     const parsed = JSON.parse(decoder.decode(table));
     if (parsed.format !== "velme-state-table/1" || parsed.release !== pin.id) throw Error("mixed state table");
-    const demos: DemoView[] = parsed.demos.map((demo: any) => ({
-      id: demo.id, initial: demo.initial, kinds: demo.events.map((event: any) => event.kind),
-    }));
+    return { table, specs: parsed.demos.map(spec) as DemoSpec[] };
+  }
+
+  /** Verify the table and Worker entry against the snapshot, then create the state Worker and check its handshake. */
+  async start() {
+    this.terminate();
+    const token = this.#start;
+    const current = () => {
+      if (token !== this.#start) throw Error("terminated");
+    };
+    const pin = this.#pin;
+    const { table, specs: demos } = await this.#verify(current);
+    const workerPath = "releases/" + pin.id + "/state-worker-" + pin.stateWorker + ".mjs";
     const worker = new Worker("/" + workerPath, { type: "module", name: "state" });
     this.#instance += 1n;
     let timer: number | undefined;
@@ -236,4 +250,335 @@ export class StateHost {
     this.#worker = undefined;
     pending?.reject(Error("terminated"));
   }
+}
+
+function spec(demo: any): DemoSpec {
+  const events: any[] = demo.events ?? [];
+  const catalog: string[] = events.find(event => Array.isArray(event.payloads))?.payloads ?? [];
+  const inputs: string[][] = demo.schema?.goals?.[events[0]?.goal]?.inputs ?? [];
+  const fields: string[][] = events[0]?.fields ?? [];
+  const sample = catalog[0] ?? "{" + fields.map(([name]) => JSON.stringify(name) + ":" + JSON.stringify(name)).join(",") + "}";
+  const second = inputs[1]?.[0];
+  return {
+    id: demo.id, file: demo.file ?? "", initial: demo.initial, kinds: events.map(event => event.kind), catalog,
+    targets: demo.intents?.targets ?? [], source: demo.source ?? "", lock: demo.lock ?? "",
+    artifacts: (demo.artifacts ?? []).map((artifact: any) => [artifact.id, artifact.text]),
+    goal: events[0]?.goal ?? "",
+    input: '{"state":' + demo.initial + (second ? "," + JSON.stringify(second) + ":" + sample : "") + "}",
+  };
+}
+
+// The live preview lane (RFC 0008 §7, D-306). It owns the committed state of the active demo as opaque canonical bytes,
+// sends one fenced step at a time, queues at most eight more events, and charges a slow or refused step to the demo
+// without ever applying its next state or intents. Admission and validation stay in the Worker.
+export type Intent = { kind: string; target: string };
+export type Hooks = { stage0(kind: string, fields: Record<string, string>): boolean; changed(): void };
+export type Port = Pick<StateHost, "start" | "step" | "terminate" | "running">;
+type Sel = { sku: string; generation: bigint; committed?: bigint };
+// `behind`: a step was running or waiting when the event was queued (R-WEB-03: such a select is refused).
+type Item = { kind: string; payload: string; gesture: boolean; selector?: string; behind?: boolean };
+type Run = {
+  spec: DemoSpec; epoch: string; revision: bigint; generation: bigint; state: string; queue: Item[]; running?: Item;
+  busy: boolean; failures: number; selectors: Map<string, Sel>; serial: number; status: string; batch: number;
+  intents: Intent[]; gesture: boolean;
+};
+export type LaneView = {
+  id: string; status: string; queued: number; stepping: boolean; disabled: boolean; batch: number;
+  intents: Intent[]; gesture: boolean; targets: string[];
+  lines: { sku: string; name: string; price: string; quantity: string; selected: boolean; selector: string }[];
+  total: string; catalog: { sku: string; name: string; price: string }[];
+  fields: { name: string; value: string }[]; errors: { name: string; message: string }[];
+};
+
+export const maxQueued = 8;
+export const maxFailures = 3;
+const maxSelectors = 64;
+const messages: Record<string, string> = {
+  timeout: "A step took too long and was stopped. The last good state is kept.",
+  worker_failed: "The preview worker stopped. The last good state is kept.",
+  unavailable: "The preview could not start.",
+  disabled: "The preview stopped after three failed steps in a row. Reload the page to use it again.",
+};
+const refusal = "A step was refused. The last good state is kept.";
+
+function text(value: string) {
+  if (!(value as any).isWellFormed()) throw Error("malformed_protocol");
+  return JSON.stringify(value);
+}
+
+export class DemoLane {
+  #port: Port;
+  #hooks: Hooks;
+  #watchdog: number;
+  #run?: Run;
+  #disabled = new Set<string>();
+  #starting?: Promise<void>;
+
+  constructor(port: Port, hooks: Hooks, watchdog = 100) {
+    this.#port = port;
+    this.#hooks = hooks;
+    this.#watchdog = watchdog;
+  }
+
+  get active() {
+    return this.#run?.spec.id;
+  }
+
+  /** Start a demo from its canonical initial state in `epoch`; the Worker starts now but a failure waits for an event. */
+  activate(demo: DemoSpec, epoch: string) {
+    if (this.#run?.running) this.#port.terminate();
+    const run: Run = {
+      spec: demo, epoch, revision: 0n, generation: 0n, state: demo.initial, queue: [], busy: false, failures: 0,
+      selectors: new Map(), serial: 0, status: "", batch: 0, intents: [], gesture: false,
+    };
+    this.#run = run;
+    this.#zero(run, "demo_activate", { demo: demo.id });
+    if (this.#disabled.has(demo.id)) this.#off(run);
+    else this.#ensure(run).catch(() => {});
+    this.#hooks.changed();
+  }
+
+  deactivate() {
+    this.#run = undefined;
+    this.#port.terminate();
+    this.#hooks.changed();
+  }
+
+  /** Back to the initial state: queued events are dropped and an in-flight reply is discarded when it arrives. */
+  restart() {
+    const run = this.#run;
+    if (!run) return;
+    run.revision += 1n;
+    run.generation = 0n;
+    run.state = run.spec.initial;
+    run.queue = [];
+    run.selectors.clear();
+    run.intents = [];
+    run.batch += 1;
+    run.status = "";
+    this.#zero(run, "demo_reset", { demo: run.spec.id });
+    if (this.#disabled.has(run.spec.id)) this.#off(run);
+    this.#hooks.changed();
+  }
+
+  /** Queue one event from the pane. At most eight wait behind the step in flight; the next is refused. */
+  send(kind: string, args: string[], gesture: boolean) {
+    const run = this.#run;
+    if (!run || !run.spec.kinds.includes(kind)) return;
+    if (this.#disabled.has(run.spec.id)) return this.#say(run, messages.disabled);
+    // P7p4b review finding 6: refuse before minting, so refused clicks never evict a committed selector.
+    if (run.queue.length >= maxQueued) return this.#say(run, "Too many actions are waiting. This one was refused.");
+    let item: Item;
+    try {
+      item = { ...this.#payload(run, kind, args), kind, gesture, behind: run.busy || run.queue.length > 0 };
+    } catch {
+      return this.#say(run, "That value cannot be sent.");
+    }
+    run.queue.push(item);
+    this.#say(run, "");
+    void this.#pump(run);
+  }
+
+  view(): LaneView | undefined {
+    const run = this.#run;
+    if (!run) return;
+    let state: any = {};
+    try {
+      state = JSON.parse(run.state);
+    } catch {}
+    const picked = typeof state.selected === "string" ? run.selectors.get(state.selected) : undefined;
+    const chosen = picked?.committed === run.generation ? picked : undefined;
+    const lines = (Array.isArray(state.lines) ? state.lines : []).map((line: any) => ({
+      sku: String(line.sku), name: String(line.name), price: Number(line.price).toFixed(2),
+      quantity: String(line.quantity), selected: !!chosen && chosen.sku === line.sku,
+      selector: chosen && chosen.sku === line.sku ? state.selected : "",
+    }));
+    const cents = (Array.isArray(state.lines) ? state.lines : [])
+      .reduce((sum: number, line: any) => sum + Math.round(Number(line.price) * 100) * Number(line.quantity), 0);
+    const catalog = run.spec.catalog.map(payload => {
+      const item = JSON.parse(payload);
+      return { sku: String(item.sku), name: String(item.name), price: Number(item.price).toFixed(2) };
+    });
+    return {
+      id: run.spec.id, status: run.status, queued: run.queue.length, stepping: !!run.running,
+      disabled: this.#disabled.has(run.spec.id), batch: run.batch, intents: run.intents, gesture: run.gesture,
+      targets: run.spec.targets, lines, total: (cents / 100).toFixed(2), catalog,
+      fields: Array.isArray(state.fields) ? state.fields.map((f: any) => ({ name: String(f.name), value: String(f.value) })) : [],
+      errors: Array.isArray(state.errors) ? state.errors.map((e: any) => ({ name: String(e.name), message: String(e.message) })) : [],
+    };
+  }
+
+  // Every Stage 0 event names the epoch its run started in, so a late event of an earlier epoch is discarded there.
+  #zero(run: Run, kind: string, fields: Record<string, string>) {
+    return this.#hooks.stage0(kind, { ...fields, epoch: run.epoch });
+  }
+
+  #say(run: Run, status: string) {
+    run.status = status;
+    this.#hooks.changed();
+  }
+
+  #off(run: Run) {
+    run.queue = [];
+    run.status = messages.disabled;
+    this.#zero(run, "demo_failed", {
+      demo: run.spec.id, rev: String(run.revision), from: String(run.generation), code: "disabled",
+    });
+  }
+
+  #payload(run: Run, kind: string, [first = "", second = ""]: string[]): { payload: string; selector?: string } {
+    switch (kind) {
+      case "add": {
+        const payload = run.spec.catalog.find(item => JSON.parse(item).sku === first);
+        if (!payload) throw Error("malformed_protocol");
+        return { payload };
+      }
+      case "remove": return { payload: '{"sku":' + text(first) + "}" };
+      case "select": {
+        // Selectors are host-minted opaque ids; the table is bounded and forging one only selects a valid row.
+        if (run.selectors.size >= maxSelectors) run.selectors.delete(run.selectors.keys().next().value!);
+        const selector = "s" + ++run.serial;
+        run.selectors.set(selector, { sku: first, generation: run.generation });
+        return { payload: '{"selected":' + text(selector) + "}", selector };
+      }
+      case "commit": return { payload: '{"name":' + text(first) + ',"value":' + text(second) + "}" };
+      case "reset": return { payload: "{}" };
+    }
+    throw Error("malformed_protocol");
+  }
+
+  // A selector still names a row only until the next commit, and only while that row is in the cart.
+  #live(run: Run, selector: string) {
+    const picked = run.selectors.get(selector);
+    let lines: any[] = [];
+    try {
+      lines = JSON.parse(run.state).lines;
+    } catch {}
+    return !!picked && picked.committed === undefined && picked.generation === run.generation &&
+      Array.isArray(lines) && lines.some(line => line.sku === picked.sku);
+  }
+
+  #ensure(run: Run) {
+    if (this.#port.running) return Promise.resolve();
+    this.#starting ??= this.#port.start().finally(() => {
+      this.#starting = undefined;
+    });
+    return this.#starting.then(() => {
+      if (this.#run !== run) throw Error("terminated");
+    });
+  }
+
+  async #pump(run: Run) {
+    if (run.busy) return;
+    run.busy = true;
+    try {
+      while (this.#run === run) {
+        const item = run.queue.shift();
+        if (!item) break;
+        this.#hooks.changed();
+        if (item.selector && (item.behind || !this.#live(run, item.selector))) {
+          this.#say(run, "That selection is out of date and was refused.");
+          continue;
+        }
+        await this.#step(run, item);
+      }
+    } finally {
+      run.busy = false;
+    }
+  }
+
+  #fail(run: Run, code: string, rev: bigint, from: bigint, drop: boolean) {
+    run.failures += 1;
+    if (drop) run.queue = [];
+    const last = run.failures >= maxFailures;
+    if (last) this.#disabled.add(run.spec.id);
+    this.#zero(run, "demo_failed", {
+      demo: run.spec.id, rev: String(rev), from: String(from), code: last ? "disabled" : code,
+    });
+    if (last) run.queue = [];
+    this.#say(run, last ? messages.disabled : messages[code] ?? refusal);
+  }
+
+  async #step(run: Run, item: Item) {
+    const rev = run.revision;
+    const from = run.generation;
+    const fresh = () => this.#run === run && run.revision === rev && run.generation === from;
+    const ids = { demo: run.spec.id, rev: String(rev), from: String(from) };
+    run.running = item;
+    this.#zero(run, "demo_step", ids);
+    this.#hooks.changed();
+    let outcome: StepReply | "timeout" | Error;
+    try {
+      await this.#ensure(run);
+      outcome = fresh() ? await this.#guarded(run, item) : new Error("terminated");
+    } catch (error) {
+      outcome = error instanceof Error ? error : Error("worker_failed");
+    }
+    run.running = undefined;
+    // Anything that changed under the step (reset, activation, a newer epoch) discards its reply: no commit, no intents.
+    if (!fresh()) {
+      this.#hooks.changed();
+      return;
+    }
+    if (outcome === "timeout") return this.#fail(run, "timeout", rev, from, true);
+    if (outcome instanceof Error) {
+      const known = codes.includes(outcome.message);
+      return this.#fail(run, known ? outcome.message : /handshake|startup|manifest|table/.test(outcome.message) ? "unavailable" : "worker_failed",
+        rev, from, true);
+    }
+    if (outcome.status === "refused") return this.#fail(run, outcome.code, rev, from, false);
+    if (!this.#zero(run, "demo_commit", ids)) return;
+    run.state = outcome.nextState;
+    run.generation = from + 1n;
+    run.failures = 0;
+    if (item.selector) {
+      const picked = run.selectors.get(item.selector);
+      if (picked) picked.committed = run.generation;
+    }
+    run.intents = this.#intents(outcome.intents);
+    run.gesture = item.gesture;
+    run.batch += 1;
+    this.#say(run, "");
+  }
+
+  #guarded(run: Run, item: Item) {
+    return new Promise<StepReply | "timeout">((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#port.terminate();
+        resolve("timeout");
+      }, this.#watchdog);
+      this.#port.step(run.spec.id, item.kind, run.state, item.payload,
+        { epoch: run.epoch, revision: String(run.revision), generation: String(run.generation) }).then(
+        reply => { clearTimeout(timer); resolve(reply); },
+        error => { clearTimeout(timer); reject(error); });
+    });
+  }
+
+  // The Worker already checked kinds and targets against the table; only targets that name a host element are kept.
+  #intents(bytes: string): Intent[] {
+    try {
+      const list = JSON.parse(bytes);
+      return Array.isArray(list) ? list.map((i: any) => ({ kind: String(i.kind), target: String(i.target) })).slice(0, 4) : [];
+    } catch {
+      return [];
+    }
+  }
+}
+
+/** Apply focus and scroll intents through the closed target map of the demo pane, never a query built from the target. */
+export function applyIntents(pane: HTMLElement, targets: readonly string[], intents: readonly Intent[], gesture: boolean) {
+  const elements = new Map<string, HTMLElement>();
+  pane.querySelectorAll<HTMLElement>("[data-target]").forEach(element => elements.set(element.dataset.target!, element));
+  const allowed = new Set(targets);
+  let focus: HTMLElement | undefined;
+  for (const { kind, target } of intents) {
+    const element = elements.get(target);
+    if (!element || !(allowed.has(target) || target.startsWith("cart.line:"))) continue;
+    if (kind === "scroll") element.scrollIntoView({ block: "nearest" });
+    else if (kind === "focus") focus = element;
+  }
+  // The last focus wins. It applies only for a gesture inside the pane while focus is still there (or nowhere because
+  // the control that had it was just replaced), so an edit in the editor is never interrupted (WCAG 3.2.1, 3.2.2).
+  const held = document.activeElement;
+  if (focus && gesture && (pane.contains(held) || held === document.body)) focus.focus();
 }

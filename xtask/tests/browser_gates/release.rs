@@ -24,6 +24,7 @@ const GALLERY_SOURCE: &str = "double_then_add_one.velme";
 const LABEL: &str = "full-runtime size, budget 1750000";
 /// The Stage 1 go/no-go report beside `size.json` (D-305).
 const STAGE1: &str = "stage1.json";
+const LATENCY: &str = "latency.json";
 /// G8 budget for the summed `gzip -n -9` bytes of WASM, glue, Worker and adapter (D-299).
 pub(super) const GZIP_BUDGET: usize = 1_750_000;
 
@@ -175,6 +176,7 @@ pub(super) struct Reports {
     manifest: Value,
     sizes: Value,
     stage1: Value,
+    latency: Value,
     site: site::Tree,
     publishable: bool,
 }
@@ -186,6 +188,12 @@ impl Reports {
         write(&stage.join(STAGE1), &self.stage1);
     }
 
+    /// Add the step latency report beside `size.json` (RFC 0008 §7).
+    pub(super) fn record_latency(&mut self, stage: &Path, latency: Value) {
+        self.latency = latency;
+        write(&stage.join(LATENCY), &self.latency);
+    }
+
     pub(super) fn finish(&self, stage: &Path, generation: &Path) {
         assert!(self.publishable, "refusing to publish fixture-evidenced release");
         evidence::assert_publishable_manifest(&self.manifest);
@@ -195,6 +203,7 @@ impl Reports {
             ("manifest.json", &self.manifest),
             ("size.json", &self.sizes),
             (STAGE1, &self.stage1),
+            (LATENCY, &self.latency),
         ];
         for (name, value) in reports {
             write(&generation.join(name), value);
@@ -208,6 +217,7 @@ impl Reports {
             ("manifest.json", &self.manifest),
             ("size.json", &self.sizes),
             (STAGE1, &self.stage1),
+            (LATENCY, &self.latency),
         ];
         for dir in [stage, generation] {
             let entries = fs::read_dir(dir).expect("release files");
@@ -332,12 +342,14 @@ pub(super) fn stage_release_with_evidence(
     let mut stage1 = state::report(&stage1, &Value::Null);
     stage1["total"] = json!(stage1_total);
     write(&release.join(STAGE1), &stage1);
+    write(&release.join(LATENCY), &Value::Null);
     (
         id,
         Reports {
             manifest: value,
             sizes: report,
             stage1,
+            latency: Value::Null,
             site,
             publishable,
         },

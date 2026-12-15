@@ -534,3 +534,39 @@ test("ac_web_04 finding_6 refused completion ends Build safely", async () => {
     assert.equal(app.state.dispatch(edit), true);
   }
 });
+
+test("p7p4b demo events keep generation and status in Stage 0 and fence on a demo-scoped revision", () => {
+  const live = session();
+  const { dispatch } = live;
+  let state;
+  live.subscribe(next => { state = next; });
+  dispatch({ kind: "open", shared: false, hint: false });
+  assert.equal(dispatch({ kind: "demo_step", demo: "cart", rev: "0", from: "0" }), false);
+  assert.equal(dispatch({ kind: "demo_activate", demo: "cart" }), true);
+  assert.deepEqual(state.demos.cart, { generation: "0", revision: "0", status: "idle" });
+  assert.equal(dispatch({ kind: "demo_step", demo: "cart", rev: "0", from: "0" }), true);
+  assert.equal(state.demos.cart.status, "stepping");
+  // The editor's revision changes with every keystroke and never discards a demo step.
+  dispatch({ kind: "edit", modified: true, undo: false });
+  assert.equal(dispatch({ kind: "demo_commit", demo: "cart", rev: "0", from: "0" }), true);
+  assert.deepEqual(state.demos.cart, { generation: "1", revision: "0", status: "idle" });
+  // A commit from an older generation or an older demo revision is stale.
+  assert.equal(dispatch({ kind: "demo_commit", demo: "cart", rev: "0", from: "0" }), false);
+  assert.equal(dispatch({ kind: "demo_reset", demo: "cart" }), true);
+  assert.deepEqual(state.demos.cart, { generation: "0", revision: "1", status: "idle" });
+  assert.equal(dispatch({ kind: "demo_commit", demo: "cart", rev: "0", from: "0" }), false);
+  dispatch({ kind: "demo_failed", demo: "cart", rev: "1", from: "0", code: "timeout" });
+  assert.equal(state.demos.cart.status, "failed");
+  dispatch({ kind: "demo_failed", demo: "cart", rev: "1", from: "0", code: "disabled" });
+  assert.equal(state.demos.cart.status, "disabled");
+  // Exact records: unknown demo ids, codes and extra fields are refused, and a new epoch forgets the demos.
+  for (const bad of [{ kind: "demo_activate", demo: "Cart" }, { kind: "demo_activate", demo: "cart", x: "1" },
+    { kind: "demo_failed", demo: "cart", rev: "1", from: "0", code: "free text" },
+    { kind: "demo_step", demo: "cart", rev: "01", from: "0" }]) assert.equal(dispatch(bad), false);
+  assert.equal(dispatch({ kind: "demo_activate", demo: "constructor" }), true);
+  assert.equal(dispatch({ kind: "demo_step", demo: "toString", rev: "0", from: "0" }), false);
+  dispatch({ kind: "reset" });
+  assert.deepEqual(state.demos, {});
+  // An event of an earlier epoch is discarded.
+  assert.equal(dispatch({ kind: "demo_activate", demo: "cart", epoch: "0" }), false);
+});

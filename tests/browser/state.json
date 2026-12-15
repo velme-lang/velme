@@ -139,6 +139,10 @@
         {
           "kind": "remove",
           "goal": "CartRemove"
+        },
+        {
+          "kind": "select",
+          "goal": "CartSelect"
         }
       ],
       "intents": {
@@ -225,9 +229,10 @@
     "examples/playground/.velme/artifacts/b3-04ea665fc643cc39a7b067442558a3521288dd25bf26e87d35186c45197f2f6a.json": "d3698ab7b82b41781b7be1358244963bcc835e69b4d4e71550241eb742ad1366",
     "examples/playground/.velme/artifacts/b3-0eef266f143febdd03f0432358927cf176d6f402918540b0c4050c1f3332d015.json": "2ee6c772754d6eb8a05ad7d26ddef46bffa4bf015b2cd3880a7c812cb38c5016",
     "examples/playground/.velme/artifacts/b3-36ef10aa022aa3516a38237c570ad536f0cf27695c1e62e20be2bc16615ad5b1.json": "259c2d6706ce118f29770368a9d9192f0c79ef8f83c9bde8b3f15aecf6544e9b",
+    "examples/playground/.velme/artifacts/b3-9140546115412824f4940900d9eb3c1ce42f84bbfccad3cc9b4019e38c96fb7e.json": "ae325af134faeeac0590ee235e852af775c13692b38d441069709846304cfa75",
     "examples/playground/.velme/artifacts/b3-de8dcfec5dc84c8e25d962cbc67e6727e11dded7cb651b6eb41e620e70995472.json": "4d649858c34b142004c0a8278a6f4ebe224d19bfe0311080e14890ea1a294c22",
-    "examples/playground/cart.velme": "7fdd04952e7aa4a4b4ea9992731f52d36ff7671f02b8ca2cb7054922df1a8dc2",
+    "examples/playground/cart.velme": "3823d6fb0512b0108a984c22d51c18c29e4b18cafd6b648658d7c5c75fda0796",
     "examples/playground/form.velme": "26547191c7c5d16a66b34b0aca329a2cf61d41e2db3948fac2b9ea1c42268406",
-    "examples/playground/velme.lock": "e7047e9556b84df0b1d6f15b6c63c0ac1bb6b6139b5c59f652ae99432147bade"
+    "examples/playground/velme.lock": "68f00f423cd92047cd00f28f126636f7d945e8b07fb3269562163d6b32318dd9"
   }
 }

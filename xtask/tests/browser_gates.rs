@@ -341,6 +341,13 @@ fn ac_web_03_paste_authoring() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+// The Stage 1 live preview (D-306): lane, watchdog, selectors, intents and Stage 0 bookkeeping in the shipped site, with
+// each check seen to fail on a variant of the shipped chunk that breaks its rule (P7p4b).
+#[test]
+fn ac_web_05_locked_preview_state() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 // The Stage 1 state Worker reproduces the native state adapter on 1,000 seeded events per demo, `velme run --locked
 // --json` agrees on 100 of them, and the go/no-go figures stay within RFC 0008 §7 and D-305 (P7p4a).
 #[test]

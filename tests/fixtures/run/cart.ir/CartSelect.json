@@ -1,0 +1,160 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "CartSelect",
+  "types": {
+    "CartState": {
+      "fields": [
+        [
+          "lines",
+          {
+            "of": {
+              "name": "Line",
+              "t": "Record"
+            },
+            "t": "List"
+          }
+        ],
+        [
+          "selected",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Intent": {
+      "fields": [
+        [
+          "kind",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "target",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Line": {
+      "fields": [
+        [
+          "sku",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "price",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "quantity",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "SelectEvent": {
+      "fields": [
+        [
+          "selected",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Step": {
+      "fields": [
+        [
+          "state",
+          {
+            "name": "CartState",
+            "t": "Record"
+          }
+        ],
+        [
+          "intents",
+          {
+            "of": {
+              "name": "Intent",
+              "t": "Record"
+            },
+            "t": "List"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "state",
+      {
+        "name": "CartState",
+        "t": "Record"
+      }
+    ],
+    [
+      "event",
+      {
+        "name": "SelectEvent",
+        "t": "Record"
+      }
+    ]
+  ],
+  "output": {
+    "name": "Step",
+    "t": "Record"
+  },
+  "body": {
+    "fields": {
+      "intents": {
+        "items": [],
+        "kind": "list",
+        "of": {
+          "name": "Intent",
+          "t": "Record"
+        }
+      },
+      "state": {
+        "fields": {
+          "lines": {
+            "field": "lines",
+            "kind": "field",
+            "of": {
+              "kind": "input",
+              "name": "state"
+            }
+          },
+          "selected": {
+            "field": "selected",
+            "kind": "field",
+            "of": {
+              "kind": "input",
+              "name": "event"
+            }
+          }
+        },
+        "kind": "record",
+        "type": "CartState"
+      }
+    },
+    "kind": "record",
+    "type": "Step"
+  }
+}

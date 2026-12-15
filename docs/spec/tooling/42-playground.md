@@ -43,6 +43,7 @@ state Worker entry plus binding separately as **Stage 1 incremental size**; abov
 | AC-WEB-02 | In Chromium select the locked `double_then_add_one` example from the verified gallery. Reject invalid manifests, more than 20 projects, projects over 4 MiB of assets and violations of §2 admission limits before activation. Check and run the example, show 9 and display its lock and trace through scoped host data. After editing, require one automatic Check after 700 ms and discard stale results. Round-trip a fragment link and require the untrusted project to remain idle until user action. Fail on console errors or CSP violations. |
 | AC-WEB-03 | In Chromium exercise manual paste authoring (R-WEB-11, R-WEB-12, R-WEB-13, D-304) on a two-goal dependency-ordered project. Require build disclosure before Copy, fresh-gesture Copy with selectable text-box fallback when clipboard access is refused, refused reply showing the screened reason with retry prompt and resume of the current goal, refusal of stale or duplicate submissions, explicit switch from direct to paste cancelling the direct build, cancellation and edit discarding any staged generation, a verified two-goal paste build publishing one generation with Lock added/changed marks and Revert, zero Fetch and zero provider-port traffic during paste, and zero console errors or CSP violations. |
 | AC-WEB-04 | Lint direct store writes. Require typed per-kind events with opaque Text IDs and canonical decimal strings. Refuse unknown or malformed events before reduction. Serialize edits and completions in arrival order, discard stale and duplicate events and start a fresh epoch on reset. Replay the redacted, versioned in-memory sequence to identical state after evicting oldest whole events into a checkpoint within 1,000 events and 256 KiB including the checkpoint (RFC 0008 §7). |
+| AC-WEB-05 | In Chromium open each pinned demo from the home list and require the state Worker to start only then and to end when the demo is left (R-WEB-03). Require a step to commit its next state and intents together, an editor edit to leave a step unharmed, a ninth waiting event to be refused with a visible status line while the build and execution lane is untouched, a step past 100 ms to end the Worker, drop that demo's queue, keep the committed state and apply no intents and the next event to restart from the committed state, three consecutive failures to disable the demo until the page reloads while a commit between failures keeps it enabled, a selector queued behind another step to be refused, a reply that arrives after Start over to be discarded, and intents never to take focus from the editor. Run every check again against a variant of the shipped Stage 1 chunk that breaks the rule it names and require it to fail. Require no axe violations in either demo and no console errors or CSP violations. |
 
 ## 2. Static release and Worker confinement
 
@@ -194,3 +195,31 @@ host-minted opaque selectors (`s<decimal>`) and returns only allowlisted local i
   200,000 fuel (`fuel`) and malformed frames (`malformed_protocol`), and commits next state and intents together
   or neither. Before publication the release revalidates the demos with `velme check --locked` and
   `velme test --locked` with synthesis disabled; a user's valid lock confers no state provenance.
+- **Stage 1 integration** (P7p4b). The home list offers each demo from the verified state table (no second copy of
+  its bytes ships). Opening one shows its pinned source in the editor and, in the Preview tab, a **live preview**: a
+  host-authored pane, outside the trusted frame (R-WEB-05), that shows Velme values only as text. The live preview is
+  not the dry run of D-294, which stays below it under its own heading and still sends nothing; the live preview
+  runs the pinned goals of the release, not the edited source, and says so while the source is modified. The state
+  Worker starts when a demo opens and ends when it is left, and starts again lazily on the next event after a
+  timeout. Each demo has its own lane (D-306): one step in flight, at most 8 waiting (the ninth is refused with a
+  status line) and no wait on the Check, Run or Build lane. Steps are fenced on the page epoch, a demo-scoped
+  revision (restarted by Start over, never moved by editor edits) and the demo's committed generation, so a stale
+  reply is discarded and an edit never discards a step. Stage 0 holds only each demo's generation, revision and
+  status (`demo_activate`, `demo_step`, `demo_commit`, `demo_failed{code}`, `demo_reset`); state bytes, intents and
+  the queue are host data, and the state is never parsed and re-serialised in JavaScript (display text is read from
+  it, payloads are built as Velme canonical text). A step over 100 ms ends the state Worker (the handshake is not
+  timed), drops that demo's queue, keeps the committed state, applies no intents and records a timeout in the
+  status line. **Disable rule:** a failed step (timeout, Worker fault or refusal) counts one; a commit sets the count
+  to 0; the third consecutive failure disables the demo until the page reloads, including after it is left and
+  reopened, so isolated timeouts on a slow device never disable it. Selectors are host-minted `s<decimal>` ids kept
+  per demo in a table of at most 64; one names a row only for the commit it selects, is refused when it is queued
+  behind another step, and `selected` renders as no selection once the rows move. Intents apply in order through a
+  closed map from the allowlisted targets (`cart.add:<sku>`, `cart.line:<selector>`, `cart.total`,
+  `form.field:<name>`, `form.errors`, `cart.lines`) to elements of the demo's own pane, never a query built from the
+  target text; the last focus wins, and focus moves only for a trusted gesture made inside the pane while focus is
+  still there (or on the page body because the control that held it was replaced), so it never leaves the editor
+  (WCAG 3.2.1, 3.2.2). The demo components count in the D-302 site budget; the state Worker entry and binding count
+  in the Stage 1 line. Latency over a fixed seeded sequence (100 warm-up and 1,000 measured events per demo) is
+  measured in a dedicated headless Chromium and written beside `size.json` with the CPU, OS and Chromium; nearest-rank
+  p95 above 4 ms or p99 above 8 ms fails only when `VELME_LATENCY_REFERENCE=1` names the reference machine (D-130),
+  and is reported everywhere else (AC-WEB-05).

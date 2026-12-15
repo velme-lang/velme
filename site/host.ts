@@ -3,6 +3,7 @@ import { get, readonly } from "svelte/store";
 import type { BuildResult, BuildSession, Controller, PastePromptView, PasteSession } from "./controller";
 import type { BuildLimits, DisclosureView } from "./provider";
 import { frame, parseExact, type Project } from "./project.ts";
+import type { DemoLane, DemoSpec } from "./stage1";
 import { operationOf, session, type Active, type Problem, type Report, type TraceGoal } from "./state.ts";
 
 export type Result = { report: Report; time: string; duration: number; revision: string };
@@ -73,6 +74,14 @@ function safeBuildError(error: unknown): string {
   return "Build failed";
 }
 
+const demoDir = "examples/playground/";
+
+/** The project a pinned demo opens as: its source, lock and artifacts come from the verified state table. */
+export function demoProject(demo: DemoSpec): Project {
+  return { id: demoDir + demo.file, lockPath: demoDir + "velme.lock", goal: demo.goal, input: demo.input,
+    source: demo.source, lock: demo.lock, artifacts: demo.artifacts };
+}
+
 export function host(
   controller: Controller,
   release: string,
@@ -80,7 +89,7 @@ export function host(
 ) {
   const state = session();
   const { dispatch } = state;
-  const { record, retain, results, buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts } = hostTables();
+  const { record, retain, results, buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, demoView } = hostTables();
   let project: Project | undefined;
   let previousLock: { lock: string; artifacts: [string, string][] } | undefined;
   let lockGeneration = 0n;
@@ -93,6 +102,53 @@ export function host(
   let transaction = Promise.resolve();
   let inspecting = false;
   let installing = false;
+
+  // The live preview (D-306): the lane lives with the page, and only this file writes its view.
+  let lane: DemoLane | undefined;
+  let pinned: DemoSpec | undefined;
+  let laneEpoch = "";
+  let loading: Promise<DemoSpec[]> | undefined;
+
+  function loadDemos() {
+    loading ??= controller.stateHost().then(shared => shared.load()).then(list => [...list], () => {
+      loading = undefined;
+      return [] as DemoSpec[];
+    });
+    return loading;
+  }
+
+  let wanted = 0;
+
+  async function startDemo(demo: DemoSpec) {
+    const token = ++wanted;
+    // The shared binding may be unavailable while the build Worker restarts: retry briefly, then report it.
+    let shared: Awaited<ReturnType<typeof controller.stateHost>> | undefined;
+    for (let attempt = 0; !shared; attempt++) {
+      try {
+        shared = await controller.stateHost();
+      } catch (error) {
+        if (attempt >= 20) throw error;
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      if (token !== wanted) return;
+    }
+    const { DemoLane } = await import("./stage1.ts");
+    // P7p4b review finding 5: leaving the demo (or opening another) while the awaits ran cancels this start.
+    if (token !== wanted) return;
+    lane ??= new DemoLane(shared, {
+      stage0: (kind, fields) => dispatch({ kind, ...fields } as Parameters<typeof dispatch>[0]),
+      changed: () => demoView.write(lane?.view()),
+    });
+    pinned = demo;
+    laneEpoch = get(state).epoch;
+    lane.activate(demo, laneEpoch);
+  }
+
+  function stopDemo() {
+    wanted += 1;
+    pinned = undefined;
+    lane?.deactivate();
+  }
 
   controller.onReplacement(() => {
     if (!installing) dispatch({ kind: "invalidate" });
@@ -372,6 +428,11 @@ export function host(
 
   // Only the reducer chooses the next operation. Effects follow identity and phase changes.
   state.subscribe(next => {
+    // A reset starts a new epoch: the demo starts again from its initial state.
+    if (pinned && lane && next.epoch !== laneEpoch) {
+      laneEpoch = next.epoch;
+      lane.activate(pinned, laneEpoch);
+    }
     retain([next.check, next.run, next.preview]);
     if (!next.pendingCheck) clearTimeout(timer);
     if (!next.hasPreviousLock && previousLock) {
@@ -498,6 +559,9 @@ export function host(
     state, results: { get: results.get.bind(results) },
     disclosure: readonly(disclosure), pastePrompt: readonly(pastePrompt), pasteError: readonly(pasteError),
     buildFeedback: readonly(buildFeedback), lockMarks: readonly(lockMarks), builtArtifacts: readonly(builtArtifacts),
+    demoView: readonly(demoView), loadDemos, startDemo, stopDemo,
+    actDemo: (kind: string, args: string[], gesture: boolean) => lane?.send(kind, args, gesture),
+    restartDemo: () => lane?.restart(),
     stop, edit, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
   };
 }

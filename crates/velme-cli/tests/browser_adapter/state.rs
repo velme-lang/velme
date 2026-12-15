@@ -138,9 +138,17 @@ fn cart(run: &mut Run<'_>, initial: &str, catalog: &[String], seed: &mut Seeded)
     assert_eq!(state, initial, "the cart grows to its cap and back");
     while run.entries.len() < EVENTS {
         let item = &catalog[seed.next(catalog.len())];
-        match seed.next(5) {
+        match seed.next(7) {
             0 | 1 => send(run, &mut state, "add", item.clone()),
             2 | 3 => send(run, &mut state, "remove", sku(item)),
+            // P7p4b review finding 3: CartSelect is stepped too, with a host-minted selector and with none.
+            4 => send(
+                run,
+                &mut state,
+                "select",
+                format!(r#"{{"selected":"s{}"}}"#, seed.next(40)),
+            ),
+            5 => send(run, &mut state, "select", r#"{"selected":""}"#.to_owned()),
             _ => send(run, &mut state, "remove", r#"{"sku":"not-in-the-cart"}"#.to_owned()),
         }
     }
@@ -191,6 +199,7 @@ fn cli_parity(entries: &[Value]) -> usize {
     let goals = [
         ("cart", "add", "cart.velme", "CartAdd", Some("event")),
         ("cart", "remove", "cart.velme", "CartRemove", Some("event")),
+        ("cart", "select", "cart.velme", "CartSelect", Some("event")),
         ("form", "commit", "form.velme", "FormCommit", Some("commit")),
         ("form", "reset", "form.velme", "FormReset", None),
     ];
