@@ -1,9 +1,24 @@
-import { get } from "svelte/store";
-import type { Controller } from "./controller";
+import { get, writable } from "svelte/store";
+import type { BuildResult, BuildSession, Controller } from "./controller";
+import type { BuildLimits, DisclosureView } from "./provider";
 import { frame, parseExact, type Project } from "./project";
-import { operationOf, session, type Active, type Report, type TraceGoal } from "./state";
+import { operationOf, session, type Active, type Problem, type Report, type TraceGoal } from "./state";
 
 type Result = { report: Report; time: string; duration: number; revision: number };
+export type BuildDisclosureState = {
+  disclosure: DisclosureView;
+  goals: string[];
+  requestText: string;
+  requestBytes: number;
+  cached: boolean;
+  generation: number;
+  requestId: number;
+};
+export type BuildFeedback = {
+  status: string;
+  diagnostics: Problem[];
+  error?: string;
+};
 
 export function diagnosticsOf(report?: Report) {
   return report ? [...report.diagnostics, ...report.results.flatMap(result => result.diagnostics)] : [];
@@ -24,12 +39,56 @@ export function successful(report: Report) {
   return report.status === "ok" && !diagnosticsOf(report).some(p => p.severity === "error");
 }
 
-export function host(controller: Controller, release: string) {
+function lockPins(lockText: string, file: string): Map<string, string> {
+  const pins = new Map<string, string>();
+  for (const block of lockText.split("[[goal]]").slice(1)) {
+    const f = /file\s*=\s*"([^"]+)"/.exec(block)?.[1];
+    const n = /name\s*=\s*"([^"]+)"/.exec(block)?.[1];
+    const a = /artifact\s*=\s*"([^"]+)"/.exec(block)?.[1];
+    if (f === file && n && a) pins.set(n, a);
+  }
+  return pins;
+}
+
+function diffLock(previous: string, next: string, projectId: string): Map<string, "added" | "changed"> {
+  const file = projectId.split("/").at(-1) ?? projectId;
+  const before = lockPins(previous, file);
+  const after = lockPins(next, file);
+  const marks = new Map<string, "added" | "changed">();
+  for (const [goal, artifact] of after) {
+    const old = before.get(goal);
+    if (!old) marks.set(goal, "added");
+    else if (old !== artifact) marks.set(goal, "changed");
+  }
+  return marks;
+}
+
+function safeBuildError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  if (text === "watchdog_stop" || /timeout/i.test(text)) return "Build stopped at the limit";
+  if (text === "browser_resource_limit" || /limit/i.test(text)) return "Build stopped at the limit";
+  if (text === "malformed_protocol") return "Build stopped: protocol refusal";
+  if (text === "cancelled") return "Build cancelled";
+  return "Build failed";
+}
+
+export function host(
+  controller: Controller,
+  release: string,
+  onLockChange?: (next: Project) => void,
+) {
   const state = session();
   const { dispatch } = state;
   const results = new Map<number, Result>();
+  const buildFeedback = writable<BuildFeedback | undefined>(undefined);
+  const disclosure = writable<BuildDisclosureState | undefined>(undefined);
+  const lockMarks = writable<ReadonlyMap<string, "added" | "changed">>(new Map());
+  const builtArtifacts = writable<ReadonlyMap<string, string>>(new Map());
   let project: Project | undefined;
+  let previousLock: { lock: string; artifacts: [string, string][] } | undefined;
   let active: Active | undefined;
+  let activeSession: { session: BuildSession; requestId: number; generation: number } | undefined;
+  let buildChoice: { tuple: string; limits?: Partial<BuildLimits> } | undefined;
   let timer = 0;
   let operation = Promise.resolve();
   let transaction = Promise.resolve();
@@ -39,6 +98,22 @@ export function host(controller: Controller, release: string) {
   controller.onReplacement(() => {
     if (!installing) dispatch({ kind: "invalidate" });
   });
+  controller.onKeyChange(() => {
+    dispatch({ kind: "key_changed" });
+  });
+
+  function sameJob(a?: Active, b?: Active) {
+    return a?.generation === b?.generation && a?.requestId === b?.requestId;
+  }
+
+  function clearPendingSession() {
+    if (activeSession) {
+      const s = activeSession.session;
+      activeSession = undefined;
+      s.cancel();
+    }
+    disclosure.set(undefined);
+  }
 
   async function execute(job: Active, draft: Project) {
     const { kind, requestId, revision, generation } = job;
@@ -52,11 +127,11 @@ export function host(controller: Controller, release: string) {
     let report = 0;
     try {
       await controller.ready();
-      if (job !== active) return;
+      if (!sameJob(job, active)) return;
       const raw = await controller.draft(frame(draft, release), key, scope => scope.goal === draft.goal &&
         scope.preview === (kind === "Preview") && ["fetch", "send", "read", "write"].every(name =>
           Array.isArray(scope[name]) && scope[name].length === 0));
-      if (job !== active || get(state).revision !== revision) return;
+      if (!sameJob(job, active) || get(state).revision !== revision) return;
       const value: Report = parseExact(raw);
       problems = !successful(value);
       if (problems) status = (kind === "Check" ? "Check" : label) + " · problems found";
@@ -71,33 +146,160 @@ export function host(controller: Controller, release: string) {
     }
   }
 
-  // Only the reducer chooses the next operation. Effects follow identity changes.
+  async function beginBuild(job: Active, draft: Project) {
+    const { requestId, revision, generation } = job;
+    const choice = buildChoice;
+    buildFeedback.set(undefined);
+    disclosure.set(undefined);
+    try {
+      await controller.ready();
+      if (!sameJob(job, active) || get(state).revision !== revision || !choice) return;
+      const started = await controller.beginBuild(
+        frame(draft, release),
+        { tuple: choice.tuple, revision: BigInt(revision).toString(), limits: choice.limits },
+        () => BigInt(get(state).revision).toString(),
+      );
+      if (!sameJob(job, active) || get(state).revision !== revision) {
+        if ("cancel" in started) started.cancel();
+        return;
+      }
+      if ("refused" in started) {
+        const refused = started.refused;
+        buildFeedback.set({ status: "Build refused", diagnostics: refused.diagnostics });
+        dispatch({ kind: "finish", generation, requestId, status: "Build · problems found",
+          report: requestId, problems: true, published: false });
+        return;
+      }
+      activeSession = { session: started, requestId, generation };
+      disclosure.set({
+        disclosure: started.disclosure,
+        goals: started.goals,
+        requestText: started.requestText,
+        requestBytes: started.requestBytes,
+        cached: started.cached,
+        generation,
+        requestId,
+      });
+      dispatch({ kind: "disclosed", generation, requestId, buildMs: started.disclosure.build_ms });
+    } catch (error) {
+      if (!sameJob(job, active)) return;
+      const status = safeBuildError(error);
+      buildFeedback.set({ status, diagnostics: [], error: status });
+      dispatch({ kind: "finish", generation, requestId, status, report: requestId, problems: true, published: false });
+    }
+  }
+
+  async function runApprovedBuild(job: Active, draft: Project) {
+    const { requestId, revision, generation } = job;
+    const held = activeSession;
+    if (!held || held.requestId !== requestId || held.generation !== generation) return;
+    const start = performance.now();
+    const clock = window.setInterval(() => dispatch({
+      kind: "tick", requestId, generation, elapsed: Math.floor((performance.now() - start) / 1000),
+    }), 1000);
+    let status = "Build finished";
+    let problems = false;
+    let published = false;
+    try {
+      const result: BuildResult = await held.session.approve();
+      if (!sameJob(job, active) || get(state).revision !== revision || get(state).generation !== generation) return;
+      activeSession = undefined;
+      disclosure.set(undefined);
+      if (result.status === "ok" && typeof result.lock === "string") {
+        previousLock = { lock: draft.lock, artifacts: draft.artifacts };
+        const updated: Project = { ...draft, lock: result.lock, artifacts: result.artifacts };
+        lockMarks.set(diffLock(draft.lock, result.lock, draft.id));
+        builtArtifacts.set(lockPins(result.lock, draft.id.split("/").at(-1) ?? draft.id));
+        install(updated, frame(updated, release));
+        onLockChange?.(updated);
+        published = true;
+        buildFeedback.set({ status: "Build finished", diagnostics: result.diagnostics });
+      } else {
+        problems = true;
+        status = "Build · problems found";
+        buildFeedback.set({ status, diagnostics: result.diagnostics });
+      }
+    } catch (error) {
+      if (!sameJob(job, active)) return;
+      activeSession = undefined;
+      disclosure.set(undefined);
+      problems = true;
+      status = safeBuildError(error);
+      buildFeedback.set({ status, diagnostics: [], error: status });
+    } finally {
+      clearInterval(clock);
+      dispatch({ kind: "finish", generation, requestId, status, problems, report: requestId, published });
+    }
+  }
+
+  // Only the reducer chooses the next operation. Effects follow identity and phase changes.
   state.subscribe(next => {
     for (const key of results.keys()) {
       if (![next.check, next.run, next.preview].includes(key)) results.delete(key);
     }
     if (!next.pendingCheck) clearTimeout(timer);
-    if (active === next.active) return;
+    if (!next.hasPreviousLock && previousLock) {
+      previousLock = undefined;
+      lockMarks.set(new Map());
+      builtArtifacts.set(new Map());
+    }
     const previous = active;
     active = next.active;
-    if (previous) controller.cancel();
+    if (sameJob(previous, active)) {
+      if (previous?.kind === "Build" && active?.kind === "Build" &&
+          previous.phase === "pending_approval" && active.phase === "in_flight" && project) {
+        const job = active;
+        const draft = project;
+        operation = operation.then(() => runApprovedBuild(job, draft));
+      }
+      return;
+    }
+    if (previous) {
+      if (previous.kind === "Build") clearPendingSession();
+      controller.cancel();
+    }
     if (active && project) {
       const job = active;
       const draft = project;
-      operation = operation.then(() => execute(job, draft));
+      if (job.kind === "Build") operation = operation.then(() => beginBuild(job, draft));
+      else operation = operation.then(() => execute(job, draft));
     }
   });
 
   function edit(next: Project, modified: boolean, undo: boolean) {
     project = next;
+    builtArtifacts.set(new Map());
     dispatch({ kind: "edit", modified, undo });
     const { revision, generation } = get(state);
     clearTimeout(timer);
     timer = window.setTimeout(() => dispatch({ kind: "due", revision, generation }), 700);
   }
 
+  function startBuild(tuple: string, limits?: Partial<BuildLimits>) {
+    buildChoice = { tuple, limits };
+    dispatch({ kind: "explicit", operation: "Build" });
+  }
+
+  function approveBuild() {
+    const current = get(state);
+    if (current.active?.kind !== "Build" || current.active.phase !== "pending_approval") return;
+    dispatch({ kind: "approve_build", generation: current.generation, requestId: current.active.requestId });
+  }
+
+  function revertLock() {
+    if (!project || !previousLock) return;
+    const restored: Project = { ...project, lock: previousLock.lock, artifacts: previousLock.artifacts };
+    previousLock = undefined;
+    lockMarks.set(new Map());
+    builtArtifacts.set(new Map());
+    buildFeedback.set(undefined);
+    install(restored, frame(restored, release));
+    onLockChange?.(restored);
+    dispatch({ kind: "revert_lock" });
+  }
+
   function stop() {
-    if (!active) return;
+    if (!active && get(state).queuedExplicit?.kind !== "Build") return;
     dispatch({ kind: "cancel" });
   }
 
@@ -146,5 +348,8 @@ export function host(controller: Controller, release: string) {
     } finally { installing = false; }
   }
 
-  return { state, results, stop, edit, abandon, replace, admit, install };
+  return {
+    state, results, disclosure, buildFeedback, lockMarks, builtArtifacts,
+    stop, edit, startBuild, approveBuild, revertLock, abandon, replace, admit, install,
+  };
 }

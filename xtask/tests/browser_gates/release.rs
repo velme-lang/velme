@@ -1,8 +1,10 @@
 //! Release assets and the locked input consumed by both parity runners.
 #![allow(clippy::expect_used, clippy::indexing_slicing)]
 
+#[path = "evidence.rs"]
+pub(super) mod evidence;
 #[path = "site.rs"]
-mod site;
+pub(super) mod site;
 
 use super::output;
 use serde_json::{Value, json};
@@ -154,10 +156,13 @@ pub(super) struct Reports {
     manifest: Value,
     sizes: Value,
     site: site::Tree,
+    publishable: bool,
 }
 
 impl Reports {
     pub(super) fn finish(&self, stage: &Path, generation: &Path) {
+        assert!(self.publishable, "refusing to publish fixture-evidenced release");
+        evidence::assert_publishable_manifest(&self.manifest);
         // The harness wrote its verified buffers. Check both trees against the
         // original manifest and the exact JSON bytes we staged.
         let reports = [("manifest.json", &self.manifest), ("size.json", &self.sizes)];
@@ -203,6 +208,31 @@ impl Reports {
 }
 
 pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path) -> (String, Reports) {
+    let evidence_path = std::env::var_os("VELME_PROVIDER_EVIDENCE").map(std::path::PathBuf::from);
+    let input = match &evidence_path {
+        Some(path) => evidence::EvidenceInput::Publish(path),
+        None => evidence::EvidenceInput::None,
+    };
+    stage_release_with_evidence(root, dir, release, &input)
+}
+
+/// Reject local absolute home paths embedded in released WASM, glue or Worker assets (C1).
+pub(super) fn check_no_local_paths(name: &str, bytes: &[u8]) {
+    for needle in [b"/Users/".as_slice(), b"/home/".as_slice()] {
+        assert!(
+            !bytes.windows(needle.len()).any(|w| w == needle),
+            "released {name} embeds local absolute path ({})",
+            String::from_utf8_lossy(needle)
+        );
+    }
+}
+
+pub(super) fn stage_release_with_evidence(
+    root: &Path,
+    dir: &Path,
+    release: &Path,
+    evidence_input: &evidence::EvidenceInput<'_>,
+) -> (String, Reports) {
     let path = dir.join(ASSETS[0]);
     let wasm = fs::read(&path).expect("bindgen WASM");
     super::parity::check_release_memory(&wasm);
@@ -212,12 +242,16 @@ pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path) -> (String,
     let mut value = manifest(root, dir);
     assert_eq!(value["release_id"], id);
     for name in ASSETS {
-        fs::copy(dir.join(name), release.join(name)).expect("release asset");
+        let asset_bytes = fs::read(dir.join(name)).expect("release asset");
+        check_no_local_paths(name, &asset_bytes);
+        fs::write(release.join(name), asset_bytes).expect("release asset");
     }
     write(&release.join("manifest.json"), &value);
     assert!(verify(root, release), "release mismatch");
 
-    let (site, other) = site::build(root, release, &mut value, &glue_source);
+    let (site, other, publishable, provider_tuples) =
+        site::build(root, release, &mut value, &glue_source, evidence_input);
+    assert_eq!(publishable, evidence_input.is_publishable());
     write(&release.join("manifest.json"), &value);
     let mut sizes = json!({});
     let mut total = 0;
@@ -236,7 +270,15 @@ pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path) -> (String,
     println!("total {total}");
     check_gzip_budget(total);
     check_site_budget(other);
-    let report = json!({"label":LABEL,"gzip_bytes":sizes,"total":total,"budget":GZIP_BUDGET,"site_gzip_bytes":other,"site_budget":SITE_BUDGET});
+    let report = json!({
+        "label": LABEL,
+        "gzip_bytes": sizes,
+        "total": total,
+        "budget": GZIP_BUDGET,
+        "site_gzip_bytes": other,
+        "site_budget": SITE_BUDGET,
+        "provider_tuples": provider_tuples,
+    });
     let path = release.join("size.json");
     write(&path, &report);
     assert_eq!(read(&path), report);
@@ -246,6 +288,7 @@ pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path) -> (String,
             manifest: value,
             sizes: report,
             site,
+            publishable,
         },
     )
 }
@@ -650,4 +693,224 @@ fn ac_web_01_p7b_g8_8_invalid_gallery_preserves_previous_manifest() {
 fn enclosing_repository_is_not_the_compiler_revision() {
     let root = super::workspace_root().expect("workspace");
     assert_eq!(compiler_revision(&root.join("xtask")), "unversioned");
+}
+
+/// Verify release evidence binding, dynamic page CSP vs zero-network Worker CSP,
+/// and hard refusal of fixture-marked evidence on the publication path (AC-SEC-21, R-SEC-22).
+pub(super) fn check_evidence_publication_guards(root: &Path) {
+    let scratch = tempfile::tempdir().expect("evidence guard scratch");
+    let dir = scratch.path();
+    fixture(dir, MEMORY, STACK);
+    let stage = dir.join("stage-none");
+    let (id, reports) = stage_release_with_evidence(root, dir, &stage, &evidence::EvidenceInput::None);
+    assert!(reports.publishable);
+    assert!(
+        reports.manifest["providers"]["tuples"]
+            .as_array()
+            .expect("tuples")
+            .is_empty(),
+        "no evidence must hide every tuple"
+    );
+    let headers_none = fs::read_to_string(stage.join("site/_headers")).expect("headers");
+    assert!(headers_none.contains("connect-src 'self';"));
+    assert!(!headers_none.contains("api.anthropic.com"));
+    assert!(!headers_none.contains("api.openai.com"));
+
+    let controller_name = reports.manifest["controller"].as_str().expect("controller");
+    let digests = evidence::ReleaseDigests {
+        release_id: &id,
+        glue: reports.manifest["sha256"][ASSETS[1]].as_str().expect("glue"),
+        worker: reports.manifest["sha256"][ASSETS[2]].as_str().expect("worker"),
+        controller: reports.manifest["sha256"][controller_name]
+            .as_str()
+            .expect("controller digest"),
+    };
+
+    // 1. Publication path refuses fixture-marked evidence file before staging or overwriting prior release.
+    let fixture_doc = evidence::fixture_document(digests, &["anthropic-messages-haiku-5-5"]);
+    let fixture_file = dir.join("fixture-evidence.json");
+    write(&fixture_file, &fixture_doc);
+    let published = dir.join("browser-release");
+    fs::create_dir(&published).expect("previous release");
+    fs::write(published.join("manifest.json"), b"previous").expect("previous manifest");
+    let before = contents(&published);
+    let failure = std::panic::catch_unwind(|| {
+        publish(dir, |_generation| {
+            let bad_stage = dir.join("stage-fixture-publish");
+            stage_release_with_evidence(root, dir, &bad_stage, &evidence::EvidenceInput::Publish(&fixture_file));
+        });
+    })
+    .expect_err("fixture evidence must fail publication");
+    let msg = failure
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| failure.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(msg.contains("fixture evidence cannot be published"), "{msg}");
+    assert_eq!(contents(&published), before, "previous release altered");
+
+    // 2. Reports staged with EvidenceInput::Fixture cannot be finished/published either.
+    fixture(dir, MEMORY, STACK);
+    let fixture_stage = dir.join("stage-fixture-only");
+    let (_, fixture_reports) = stage_release_with_evidence(
+        root,
+        dir,
+        &fixture_stage,
+        &evidence::EvidenceInput::Fixture(fixture_doc.clone()),
+    );
+    assert!(!fixture_reports.publishable);
+    let gen_dir = dir.join("gen-refused");
+    fs::create_dir(&gen_dir).expect("gen");
+    let finish_err = std::panic::catch_unwind(|| fixture_reports.finish(&fixture_stage, &gen_dir))
+        .expect_err("fixture Reports::finish must panic");
+    assert!(
+        finish_err
+            .downcast_ref::<&str>()
+            .is_some_and(|s| s.contains("refusing to publish fixture-evidenced release"))
+    );
+
+    // 3. Valid non-fixture evidence enables ONLY matching tuples and adds ONLY their origins to page connect-src;
+    //    Worker CSP always keeps connect-src 'none'.
+    fixture(dir, MEMORY, STACK);
+    let mut real_doc = fixture_doc;
+    real_doc["entries"][0]["fixture"] = json!(false);
+    let real_file = dir.join("real-evidence.json");
+    write(&real_file, &real_doc);
+    let real_stage = dir.join("stage-real");
+    let (_, real_reports) =
+        stage_release_with_evidence(root, dir, &real_stage, &evidence::EvidenceInput::Publish(&real_file));
+    assert!(real_reports.publishable);
+    let tuples = real_reports.manifest["providers"]["tuples"].as_array().expect("tuples");
+    assert_eq!(tuples.len(), 1);
+    assert_eq!(tuples[0]["id"], "anthropic-messages-haiku-5-5");
+    assert_eq!(tuples[0]["evidence"]["page_origin"], "http://127.0.0.1:0");
+    assert_eq!(tuples[0]["evidence"]["access_control_allow_origin"], "*");
+    // C2: size.json records every tuple's enabled/hidden status and reason.
+    let size_tuples = real_reports.sizes["provider_tuples"]
+        .as_array()
+        .expect("provider_tuples in size.json");
+    assert_eq!(size_tuples.len(), evidence::TUPLES.len());
+    assert_eq!(
+        size_tuples[0],
+        json!({"id": "anthropic-messages-haiku-5-5", "status": "enabled", "reason": "ok"})
+    );
+    for hidden in &size_tuples[1..] {
+        assert_eq!(hidden["status"], "hidden");
+        assert_eq!(hidden["reason"], "tuple");
+    }
+    let headers_haiku = fs::read_to_string(real_stage.join("site/_headers")).expect("headers");
+    assert!(headers_haiku.contains("connect-src 'self' https://api.anthropic.com;"));
+    assert!(!headers_haiku.contains("https://api.openai.com"));
+    assert!(headers_haiku.contains("script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'"));
+
+    // 4. Mismatched release_id / glue / worker / controller, bad page_origin / allow_origin,
+    //    or failed preflight/generation/cap hides the tuple with the specific reason; Publish fails on zero resolved.
+    for (mutate, expected_reason) in [
+        (
+            Box::new(|d: &mut Value| d["entries"][0]["assets"]["release_id"] = json!("0".repeat(64)))
+                as Box<dyn Fn(&mut Value)>,
+            "digest",
+        ),
+        (
+            Box::new(|d: &mut Value| d["entries"][0]["assets"]["glue"] = json!("0".repeat(64))),
+            "digest",
+        ),
+        (
+            Box::new(|d: &mut Value| d["entries"][0]["assets"]["worker"] = json!("0".repeat(64))),
+            "digest",
+        ),
+        (
+            Box::new(|d: &mut Value| d["entries"][0]["assets"]["controller"] = json!("0".repeat(64))),
+            "digest",
+        ),
+        (
+            Box::new(|d: &mut Value| d["entries"][0]["page_origin"] = json!("")),
+            "page_origin",
+        ),
+        (
+            Box::new(|d: &mut Value| d["entries"][0]["preflight"]["ok"] = json!(false)),
+            "preflight",
+        ),
+        (
+            Box::new(|d: &mut Value| {
+                d["entries"][0]["preflight"]["access_control_allow_origin"] = json!("https://other.invalid")
+            }),
+            "preflight",
+        ),
+        (
+            Box::new(|d: &mut Value| d["entries"][0]["generation"]["ok"] = json!(false)),
+            "generation",
+        ),
+        (
+            Box::new(|d: &mut Value| d["entries"][0]["generation"]["output_tokens_cap"] = json!(4097)),
+            "cap",
+        ),
+    ] {
+        let mut bad = real_doc.clone();
+        mutate(&mut bad);
+        let resolved = evidence::resolve(&evidence::EvidenceInput::Fixture(bad.clone()), digests);
+        assert!(
+            resolved.manifest_section["tuples"]
+                .as_array()
+                .expect("tuples")
+                .is_empty()
+        );
+        assert!(resolved.origins.is_empty());
+        assert_eq!(resolved.tuple_report[0].status, "hidden");
+        assert_eq!(resolved.tuple_report[0].reason, expected_reason);
+
+        // C2: in Publish mode, zero resolved tuples must fail rather than silently publishing none.
+        let bad_file = dir.join(format!("stale-{expected_reason}.json"));
+        write(&bad_file, &bad);
+        let err = std::panic::catch_unwind(|| evidence::resolve(&evidence::EvidenceInput::Publish(&bad_file), digests))
+            .expect_err("Publish with zero resolved tuples must fail");
+        let msg = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| err.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(msg.contains("resolved zero enabled tuples"), "{msg}");
+        assert!(msg.contains(expected_reason), "{msg}");
+    }
+
+    // 5. Minor: an entry missing the boolean `fixture` field fails closed with a distinct message.
+    let mut missing_fixture = real_doc;
+    missing_fixture["entries"][0]
+        .as_object_mut()
+        .expect("entry object")
+        .remove("fixture");
+    let missing_file = dir.join("missing-fixture.json");
+    write(&missing_file, &missing_fixture);
+    let err = std::panic::catch_unwind(|| evidence::resolve(&evidence::EvidenceInput::Publish(&missing_file), digests))
+        .expect_err("entry without fixture field must fail closed");
+    let msg = err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| err.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(msg.contains("missing boolean `fixture` field"), "{msg}");
+    assert!(!msg.contains("fixture evidence cannot be published"), "{msg}");
+}
+
+#[test]
+fn p7p2a_c1_no_local_paths_rejects_home_prefixes() {
+    check_no_local_paths("velme_web_bg.wasm", b"cargo/registry/src/ok.rs velme/crates/lib.rs");
+    for bad in [
+        b"prefix /Users/alice/.cargo/registry/foo.rs".as_slice(),
+        b"prefix /home/bob/velme/crates/lib.rs".as_slice(),
+    ] {
+        let err = std::panic::catch_unwind(|| check_no_local_paths("velme_web_bg.wasm", bad))
+            .expect_err("local path must fail gate");
+        let msg = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| err.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(msg.contains("embeds local absolute path"), "{msg}");
+    }
+}
+
+#[test]
+fn p7p2a_c2_publish_reports_tuples_and_minor_missing_fixture_fails_closed() {
+    check_evidence_publication_guards(&super::workspace_root().expect("workspace"));
 }

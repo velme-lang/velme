@@ -58,6 +58,43 @@ pub(super) fn artifact(command: &mut Command, name: &str) -> Value {
         .expect("built artifact")
 }
 
+fn cargo_home() -> Option<PathBuf> {
+    std::env::var_os("CARGO_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .filter(|v| !v.is_empty())
+                .map(|home| PathBuf::from(home).join(".cargo"))
+        })
+}
+
+fn wasm_rustflags(root: &Path, home: Option<&Path>) -> String {
+    let mut args = vec![
+        "-C".to_owned(),
+        format!("link-arg=-zstack-size={STACK_BYTES}"),
+        "-C".to_owned(),
+        format!("link-arg=--max-memory={MAX_MEMORY_BYTES}"),
+    ];
+    let mut push_remap = |path: &Path, target: &str| {
+        let raw = path.display().to_string();
+        args.push(format!("--remap-path-prefix={raw}={target}"));
+        if let Ok(canon) = fs::canonicalize(path) {
+            let canon_str = canon.display().to_string();
+            if canon_str != raw {
+                args.push(format!("--remap-path-prefix={canon_str}={target}"));
+            }
+        }
+    };
+    push_remap(root, "velme");
+    if let Some(cargo) = home {
+        push_remap(cargo, "cargo");
+    }
+    let encoded = serde_json::to_string(&args).expect("rustflags JSON");
+    format!("target.{BROWSER}.rustflags={encoded}")
+}
+
 fn build(root: &Path, dir: &Path, release: bool) -> PathBuf {
     // Cargo releases its build lock before bindgen opens the cdylib.
     let target = if release {
@@ -71,13 +108,21 @@ fn build(root: &Path, dir: &Path, release: bool) -> PathBuf {
     } else {
         command.arg("build");
     }
-    let flags = format!(
-        r#"target.{BROWSER}.rustflags=["-C","link-arg=-zstack-size={STACK_BYTES}","-C","link-arg=--max-memory={MAX_MEMORY_BYTES}"]"#
-    );
+    let home = cargo_home();
+    let flags = wasm_rustflags(root, home.as_deref());
     let wasm = artifact(
         command
             .args(["--locked", "--release", "--target", BROWSER, "-p", "velme-web"])
-            .args(["--config", &flags, "--target-dir"])
+            .args(["--config", &flags])
+            .args([
+                "--config",
+                r#"profile.release.opt-level="s""#,
+                "--config",
+                r#"profile.release.strip="symbols""#,
+                "--config",
+                "profile.release.codegen-units=1",
+                "--target-dir",
+            ])
             .arg(root.join(target)),
         "velme_web",
     );
@@ -102,7 +147,13 @@ fn build(root: &Path, dir: &Path, release: bool) -> PathBuf {
     );
     output(
         Command::new(tool)
-            .args(["--target", "web", "--out-dir"])
+            .args([
+                "--target",
+                "web",
+                "--remove-name-section",
+                "--remove-producers-section",
+                "--out-dir",
+            ])
             .arg(dir)
             .arg(binary),
     );
@@ -299,16 +350,18 @@ fn compare(dir: &Path, release: bool) {
 }
 
 pub(super) fn check(root: &Path, release: bool) {
-    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("browser scratch");
-    let dir = scratch.path();
     if release {
-        // AC-WEB-01 and AC-SEC-22 share one verified exchange even under parallel cargo test.
+        // AC-WEB-01, AC-WEB-02, AC-SEC-21 and AC-SEC-22 share one verified release run per test binary.
         static RELEASE: std::sync::Once = std::sync::Once::new();
         RELEASE.call_once(|| {
-            super::release::publish(&root.join("target"), |generation| run(root, dir, Some(generation)));
+            let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("browser scratch");
+            super::release::publish(&root.join("target"), |generation| {
+                run(root, scratch.path(), Some(generation));
+            });
         });
     } else {
-        run(root, dir, None);
+        let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("browser scratch");
+        run(root, scratch.path(), None);
     }
 }
 
@@ -357,8 +410,95 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
             Duration::from_secs(125),
         )
         .expect("locked gallery shell");
+        run_provider_gate(root, dir, &output.join("site"));
         reports.verify(&stage, output);
     }
+}
+
+/// Restage non-publishable fixture-evidenced copies of this exact generation and run AC-SEC-21.
+fn run_provider_gate(root: &Path, scratch: &Path, zero_evidence_site: &Path) {
+    use super::release::evidence::{EvidenceInput, ReleaseDigests, TUPLES, fixture_document};
+    use super::release::site;
+
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(zero_evidence_site.join("manifest.json")).expect("manifest"))
+            .expect("valid manifest");
+    let controller_name = manifest["controller"].as_str().expect("controller");
+    let digests = ReleaseDigests {
+        release_id: manifest["release_id"].as_str().expect("release_id"),
+        glue: manifest["sha256"]["velme_web.js"].as_str().expect("glue"),
+        worker: manifest["sha256"]["worker.mjs"].as_str().expect("worker"),
+        controller: manifest["sha256"][controller_name].as_str().expect("controller digest"),
+    };
+    let all_ids: Vec<&str> = TUPLES.iter().map(|t| t.id).collect();
+    let all_site = scratch.join("provider-all");
+    let (_, publishable) = site::restage_with_evidence(
+        zero_evidence_site,
+        &all_site,
+        &EvidenceInput::Fixture(fixture_document(digests, &all_ids)),
+    );
+    assert!(!publishable, "fixture evidence must never be publishable");
+
+    let subset_site = scratch.join("provider-haiku-only");
+    let (subset_manifest, publishable) = site::restage_with_evidence(
+        zero_evidence_site,
+        &subset_site,
+        &EvidenceInput::Fixture(fixture_document(digests, &["anthropic-messages-haiku-5-5"])),
+    );
+    assert!(!publishable);
+    assert_eq!(
+        subset_manifest["providers"]["tuples"].as_array().expect("tuples").len(),
+        1
+    );
+
+    let mut wrong_digests = digests;
+    let fake_digest = "0".repeat(64);
+    wrong_digests.controller = &fake_digest;
+    let mismatch_site = scratch.join("provider-mismatch");
+    let (mismatch_manifest, _) = site::restage_with_evidence(
+        zero_evidence_site,
+        &mismatch_site,
+        &EvidenceInput::Fixture(fixture_document(wrong_digests, &all_ids)),
+    );
+    assert!(
+        mismatch_manifest["providers"]["tuples"]
+            .as_array()
+            .expect("tuples")
+            .is_empty(),
+        "mismatched digest evidence must hide every tuple"
+    );
+
+    run_harness(
+        Command::new("node")
+            .current_dir(root)
+            .arg("tests/browser/provider.mjs")
+            .arg(zero_evidence_site)
+            .arg(&all_site)
+            .arg(&subset_site)
+            .arg(&mismatch_site),
+        Duration::from_secs(125),
+    )
+    .expect("AC-SEC-21 explicit provider build gate");
+}
+
+pub(super) fn collect_live_evidence(root: &Path, tuple_id: &str, out_path: &Path) {
+    use super::release::evidence::EvidenceInput;
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("collector scratch");
+    let dir = scratch.path();
+    let _ = build(root, dir, true);
+    let stage = dir.join("probe-stage");
+    let (_, _reports) =
+        super::release::stage_release_with_evidence(root, dir, &stage, &EvidenceInput::CandidateProbe(tuple_id));
+    run_harness(
+        Command::new("node")
+            .current_dir(root)
+            .arg("tests/browser/collect-evidence.mjs")
+            .arg(stage.join("site"))
+            .arg(tuple_id)
+            .arg(out_path),
+        Duration::from_secs(120),
+    )
+    .expect("live provider evidence collection");
 }
 
 pub(super) fn run_harness(cmd: &mut Command, limit: Duration) -> std::io::Result<()> {
@@ -416,6 +556,21 @@ fn run_bounded(cmd: &mut Command, limit: Duration) -> std::io::Result<ExitStatus
             }
         }
     }
+}
+
+#[test]
+fn p7p2a_c1_wasm_rustflags_remaps_workspace_and_cargo_home() {
+    let flags = wasm_rustflags(Path::new("/Users/dev/velme"), Some(Path::new("/Users/dev/.cargo")));
+    assert!(flags.contains("--remap-path-prefix=/Users/dev/velme=velme"), "{flags}");
+    assert!(flags.contains("--remap-path-prefix=/Users/dev/.cargo=cargo"), "{flags}");
+    assert!(
+        flags.contains(&format!("link-arg=-zstack-size={STACK_BYTES}")),
+        "{flags}"
+    );
+    assert!(
+        flags.contains(&format!("link-arg=--max-memory={MAX_MEMORY_BYTES}")),
+        "{flags}"
+    );
 }
 
 // Finding 4: a paused runner cannot service its own JavaScript timer.

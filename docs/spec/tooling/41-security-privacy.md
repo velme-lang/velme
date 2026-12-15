@@ -345,8 +345,9 @@ an id to derive the provider, model or codec.
 | `openai-responses-gpt-6.1-sol` | `gpt-6.1-sol` | `openai` | `responses` | `Bearer` |
 
 Hide each tuple until a real browser CORS preflight
-and capped generation succeed for that tuple and immutable release asset digests. Publish evidence and key and
-workspace prerequisites. Paste remains available without a direct provider.
+and capped generation succeed for that tuple and immutable release asset digests (D-303). Publish evidence and key and
+workspace prerequisites, refuse fixture-marked evidence on the publication path, and add only evidenced provider origins
+to the document CSP `connect-src` while Worker CSPs keep `connect-src 'none'`. Paste remains available without a direct provider.
 
 Derive identity locally from the tuple's provider and model and the codec's recipe version. Sharing a codec
 never merges provider identities. Preserve native retry order, classification and recipe. Clamp configured
@@ -396,6 +397,8 @@ The outcome object has a closed `kind` of `success`, `http`, `unavailable`, `tim
 `reply_too_large` or `malformed`. Only `http` has further fields, integer `status` (300–599) and optional
 nullable `retry_after_ms`. Credential echo and malformed active frames terminate once with `malformed_protocol`.
 A screened success carrying an invalid provider payload retains the codec's ordinary retry classification.
+The build Worker's start/disclose/approve/`build_done`/`build_error` control messages are release-internal
+(fenced by the D-300 handshake) and are not part of `velme-web/1`.
 
 ## 6. Security baseline before first public release
 

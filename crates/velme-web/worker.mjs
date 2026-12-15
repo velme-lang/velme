@@ -1,4 +1,4 @@
-import init, { inspect, protocol, glueBuild, glueSource } from "./velme_web.js";
+import init, { inspect, protocol, glueBuild, glueSource, ProviderPort } from "./velme_web.js";
 
 // Stamped independently of the glue and the transferred WASM (R-WEB-02).
 const build = "__VELME_RELEASE__";
@@ -29,6 +29,7 @@ globalThis.velmeHost = Object.freeze({
 });
 
 const maxFrame = 32 * 1024 * 1024;
+const u64Max = 18446744073709551615n;
 
 function decode(bytes) {
   if (bytes.length > maxFrame) throw Error("oversize reply");
@@ -52,10 +53,149 @@ function decode(bytes) {
 let pending;
 const malformed = "malformed_protocol";
 const stale = "stale_handle";
+const encoder = new TextEncoder();
 
 function discard() {
   pending?.inspection.free();
   pending = undefined;
+}
+
+function parseId(value) {
+  if (typeof value === "string" && /^(0|[1-9]\d{0,19})$/.test(value)) {
+    const n = BigInt(value);
+    if (n <= u64Max) return n;
+  }
+  if (Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  throw Error(malformed);
+}
+
+// Dedicated velme-web/1 provider port (R-SEC-22). Never attached to the execution Worker.
+let channel;
+let provider;
+let wakeTimer;
+
+function clearWake() {
+  if (wakeTimer !== undefined) {
+    clearTimeout(wakeTimer);
+    wakeTimer = undefined;
+  }
+}
+
+function scheduleWake() {
+  clearWake();
+  if (!provider) return;
+  const delay = provider.next_wake_ms();
+  if (delay >= 0) wakeTimer = setTimeout(() => pumpPort(undefined, new Uint8Array(0)), Math.max(0, Math.ceil(delay)));
+}
+
+function emitPort(meta) {
+  const parsed = JSON.parse(meta);
+  if (parsed.tag === "dispatch") {
+    const body = provider.take_body();
+    channel.postMessage({ meta, body }, [body.buffer]);
+  } else {
+    channel.postMessage({ meta });
+    if (parsed.tag === "terminal") self.postMessage({ op: "build_summaries", summaries: provider.summaries() });
+  }
+}
+
+function checkMemory() {
+  if (memory.buffer.byteLength > 128 * 1024 * 1024) throw Error("linear memory limit");
+}
+
+function pumpPort(meta, body) {
+  if (!provider || !channel) return;
+  clearWake();
+  try {
+    const wasIdle = provider.is_idle();
+    const out = provider.receive_port(meta, body);
+    try {
+      checkMemory();
+    } catch (error) {
+      provider.invalidate();
+      throw error;
+    }
+    if (out) emitPort(out);
+    const result = provider.take_result();
+    if (result) self.postMessage({ op: "build_done", result, summaries: provider.summaries() });
+    if (!wasIdle && provider.is_idle()) {
+      self.postMessage({ op: "port_idle", summaries: provider.summaries() });
+    }
+    scheduleWake();
+  } catch (error) {
+    const code = typeof error === "string" ? error : (error?.message ?? malformed);
+    self.postMessage({ op: "build_error", error: code, summaries: provider ? provider.summaries() : "[]" });
+    if (provider?.is_idle()) self.postMessage({ op: "port_idle", summaries: provider.summaries() });
+    scheduleWake();
+  }
+}
+
+function onPortMessage({ data }) {
+  if (!channel) return;
+  const validShape = data && typeof data === "object" && !Array.isArray(data) &&
+    Object.keys(data).every(k => k === "meta" || k === "body") &&
+    typeof data.meta === "string" && encoder.encode(data.meta).length <= 4096 &&
+    (data.body === undefined || (data.body instanceof Uint8Array && data.body.buffer instanceof ArrayBuffer && data.body.buffer.byteLength <= maxFrame));
+  if (!provider) {
+    if (!validShape || data.body !== undefined) {
+      self.postMessage({ op: "port_bound", error: malformed });
+      return;
+    }
+    try {
+      provider = new ProviderPort(build, data.meta);
+      checkMemory();
+      self.postMessage({ op: "port_bound", ok: true });
+    } catch (error) {
+      self.postMessage({ op: "port_bound", error: typeof error === "string" ? error : (error?.message ?? malformed) });
+    }
+    return;
+  }
+  if (!validShape) {
+    // Pass an empty string so an active build emits a single safe malformed_protocol terminal.
+    pumpPort("", new Uint8Array(0));
+    return;
+  }
+  pumpPort(data.meta, data.body ?? new Uint8Array(0));
+}
+
+function attachPort(data) {
+  if (!memory || role !== "build" || channel || !(data.port instanceof MessagePort) || Object.keys(data).length !== 2) {
+    throw Error(malformed);
+  }
+  channel = data.port;
+  channel.onmessage = onPortMessage;
+  channel.onmessageerror = () => pumpPort("", new Uint8Array(0));
+  return { op: "port_attached", ok: true };
+}
+
+function beginBuild(data) {
+  if (!memory || role !== "build" || !provider || !channel) throw Error(malformed);
+  if (Object.keys(data).some(k => !["op", "settings", "frame"].includes(k)) ||
+      typeof data.settings !== "string" || !(data.frame instanceof Uint8Array) ||
+      !(data.frame.buffer instanceof ArrayBuffer)) throw Error(malformed);
+  if (data.frame.buffer.byteLength > maxFrame) return { op: "build_error", error: "browser_resource_limit" };
+  const raw = provider.begin_build(build, data.settings, data.frame);
+  try {
+    const reply = JSON.parse(raw);
+    checkMemory();
+    if (reply.status === "disclosed" && reply.disclose) {
+      const disclosedBuild = JSON.parse(reply.disclose).build;
+      channel.postMessage({ meta: reply.disclose });
+      return {
+        op: "build_disclosed",
+        build: disclosedBuild,
+        goals: reply.goals,
+        requestText: reply.request_text,
+        requestBytes: reply.request_bytes,
+        cached: reply.cached,
+        summaries: provider.summaries(),
+      };
+    }
+    return { op: "build_done", result: reply.refused, summaries: provider.summaries() };
+  } catch (error) {
+    provider.invalidate();
+    throw error;
+  }
 }
 
 function dispatch(data, ids) {
@@ -63,15 +203,20 @@ function dispatch(data, ids) {
   const inspecting = data.op === "inspect" || data.op === "check";
   if (!inspecting && data.op !== "accept") throw Error(malformed);
   const payload = inspecting ? "frame" : "ticket";
-  if (Object.keys(data).some(key => key !== "op" && key !== payload && !Object.hasOwn(ids, key)) ||
-      Object.values(ids).some(value => !Number.isSafeInteger(value) || value < 0)) throw Error(malformed);
+  if (Object.keys(data).some(key => key !== "op" && key !== payload && !Object.hasOwn(ids, key))) throw Error(malformed);
+  const parsed = {
+    workerId: parseId(ids.workerId),
+    id: parseId(ids.id),
+    revision: parseId(ids.revision),
+    fileGeneration: parseId(ids.fileGeneration),
+  };
 
   if (inspecting) {
     const frame = data.frame;
     if (!(frame instanceof Uint8Array) || !(frame.buffer instanceof ArrayBuffer)) throw Error(malformed);
     if (frame.buffer.byteLength > maxFrame) return { report: "browser_resource_limit", changes: [] };
     const ticket = crypto.randomUUID();
-    const inspection = inspect(build, frame, BigInt(ids.revision), BigInt(ids.fileGeneration), frame.buffer.byteLength, role === "build");
+    const inspection = inspect(build, frame, parsed.revision, parsed.fileGeneration, frame.buffer.byteLength, role === "build");
     let scope;
     try {
       const projection = inspection.scope();
@@ -96,11 +241,23 @@ function dispatch(data, ids) {
 }
 
 export function handle(data) {
+  if (data?.op === "attach_port") {
+    try { return attachPort(data); } catch (error) { return { op: "port_attached", error: error.message ?? malformed }; }
+  }
+  if (data?.op === "build") {
+    try { return beginBuild(data); } catch (error) {
+      return { op: "build_error", error: typeof error === "string" ? error : (error?.message ?? malformed) };
+    }
+  }
+  if (data?.op === "summaries") {
+    if (!memory || role !== "build") return { op: "summaries", error: malformed };
+    return { op: "summaries", summaries: provider ? provider.summaries() : "[]" };
+  }
   const { workerId, id, revision, fileGeneration } = data ?? {};
   const ids = { workerId, id, revision, fileGeneration };
   try {
     const result = dispatch(data, ids);
-    if (memory.buffer.byteLength > 128 * 1024 * 1024) throw Error("linear memory limit");
+    checkMemory();
     return { ...ids, ...result };
   } catch (error) {
     if (error === "browser_resource_limit") return { ...ids, report: error, changes: [] };

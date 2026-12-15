@@ -1,8 +1,9 @@
 //! `cargo xtask <verify [--quick] | gate | layering | features | ac-audit [--strict] [--list] | render-prompt ...>`.
 
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use xtask::{ac_audit, cargo_program, features, gate, layering, verify, workspace_root};
 
 fn main() -> ExitCode {
@@ -138,8 +139,146 @@ fn run() -> Result<ExitCode> {
                 ExitCode::FAILURE
             })
         }
+        Some("collect-provider-evidence") => {
+            let mut tuple = None;
+            let mut out = None;
+            let mut iter = args.iter().skip(1);
+            while let Some(arg) = iter.next() {
+                match arg.as_str() {
+                    "--tuple" => tuple = iter.next().cloned(),
+                    "--out" => out = iter.next().cloned(),
+                    other => bail!("unknown argument `{other}`"),
+                }
+            }
+            let tuple = tuple.ok_or_else(|| anyhow::anyhow!("missing `--tuple <tuple-id>`"))?;
+            let out = out.ok_or_else(|| anyhow::anyhow!("missing `--out <evidence.json>`"))?;
+            let key = std::env::var("VELME_PROVIDER_KEY")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .or_else(|| {
+                    let fallback = if tuple.starts_with("anthropic-") {
+                        "ANTHROPIC_API_KEY"
+                    } else if tuple.starts_with("openai-") {
+                        "OPENAI_API_KEY"
+                    } else {
+                        return None;
+                    };
+                    std::env::var(fallback).ok().filter(|v| !v.is_empty())
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!("set VELME_PROVIDER_KEY (or ANTHROPIC_API_KEY / OPENAI_API_KEY) in the environment")
+                })?;
+            // C4: compile the test binary first without the provider key in the environment, then
+            // run the compiled binary directly with only VELME_PROVIDER_KEY.
+            let build_out = collect_evidence_build_command(&cargo_program()).output()?;
+            if !build_out.status.success() {
+                eprint!("{}", String::from_utf8_lossy(&build_out.stderr));
+                return Ok(ExitCode::FAILURE);
+            }
+            let stdout = String::from_utf8(build_out.stdout).context("cargo build JSON stdout")?;
+            let binary = browser_gates_executable(&stdout)?;
+            let status = collect_evidence_run_command(&binary, &tuple, &out, &key).status()?;
+            Ok(if status.success() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
         _ => bail!(
-            "usage: cargo xtask <verify [--quick] | gate | layering | features | ac-audit [--strict] [--list] | render-prompt <file> <Goal> [options]>"
+            "usage: cargo xtask <verify [--quick] | gate | layering | features | ac-audit [--strict] [--list] | render-prompt <file> <Goal> [options] | collect-provider-evidence --tuple <id> --out <file>>"
         ),
+    }
+}
+
+fn scrub_provider_keys(cmd: &mut Command) {
+    cmd.env_remove("VELME_PROVIDER_KEY")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("OPENAI_API_KEY");
+    for (key, _) in std::env::vars_os() {
+        let upper = key.to_string_lossy().to_ascii_uppercase();
+        if upper.ends_with("_API_KEY") || upper.starts_with("VELME_SECRET_") {
+            cmd.env_remove(key);
+        }
+    }
+}
+
+fn collect_evidence_build_command(cargo: &str) -> Command {
+    let mut cmd = Command::new(cargo);
+    scrub_provider_keys(&mut cmd);
+    cmd.args([
+        "test",
+        "--locked",
+        "--no-run",
+        "--message-format=json",
+        "-p",
+        "xtask",
+        "--test",
+        "browser_gates",
+    ]);
+    cmd
+}
+
+fn browser_gates_executable(cargo_json: &str) -> Result<PathBuf> {
+    cargo_json
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|m| {
+            m.get("reason").and_then(serde_json::Value::as_str) == Some("compiler-artifact")
+                && m.get("target")
+                    .and_then(|t| t.get("name"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("browser_gates")
+        })
+        .and_then(|m| {
+            m.get("executable")
+                .and_then(serde_json::Value::as_str)
+                .map(PathBuf::from)
+        })
+        .context("missing compiled browser_gates test executable in cargo --no-run output")
+}
+
+fn collect_evidence_run_command(binary: &Path, tuple: &str, out: &str, key: &str) -> Command {
+    let mut cmd = Command::new(binary);
+    scrub_provider_keys(&mut cmd);
+    cmd.args(["--ignored", "--exact", "collect_provider_evidence", "--nocapture"])
+        .env("VELME_COLLECT_TUPLE", tuple)
+        .env("VELME_EVIDENCE_OUT", out)
+        .env("VELME_PROVIDER_KEY", key);
+    cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn p7p2a_c4_collect_evidence_build_omits_key_and_run_targets_binary() {
+        let build = collect_evidence_build_command("cargo");
+        let build_args: Vec<&OsStr> = build.get_args().collect();
+        assert!(build_args.contains(&OsStr::new("--no-run")), "{build_args:?}");
+        assert!(
+            build_args.contains(&OsStr::new("--message-format=json")),
+            "{build_args:?}"
+        );
+        let build_envs: Vec<(&OsStr, Option<&OsStr>)> = build.get_envs().collect();
+        for forbidden in ["VELME_PROVIDER_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"] {
+            assert!(
+                build_envs.contains(&(OsStr::new(forbidden), None)),
+                "build command must explicitly remove {forbidden}"
+            );
+        }
+
+        let sample =
+            r#"{"reason":"compiler-artifact","target":{"name":"browser_gates"},"executable":"/tmp/browser_gates-123"}"#;
+        let binary = browser_gates_executable(sample).expect("parse test executable");
+        assert_eq!(binary, PathBuf::from("/tmp/browser_gates-123"));
+
+        let run = collect_evidence_run_command(&binary, "anthropic-messages-haiku-5-5", "/tmp/ev.json", "sk-test");
+        assert_eq!(run.get_program(), OsStr::new("/tmp/browser_gates-123"));
+        let run_envs: Vec<(&OsStr, Option<&OsStr>)> = run.get_envs().collect();
+        assert!(run_envs.contains(&(OsStr::new("VELME_PROVIDER_KEY"), Some(OsStr::new("sk-test")))));
+        assert!(run_envs.contains(&(OsStr::new("ANTHROPIC_API_KEY"), None)));
+        assert!(run_envs.contains(&(OsStr::new("OPENAI_API_KEY"), None)));
     }
 }

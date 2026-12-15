@@ -146,3 +146,128 @@ test("p7p1b_r5_2 edit during Run preflight lets it finish and runs the newest re
   assert.equal(stopped.queuedExplicit, undefined);
   assert.equal(stopped.status, "Run stopped by the user after 0 s");
 });
+
+test("p7p2a build disclosure, approval, publish bumps generation once, and revert clears previous lock", () => {
+  const disclosing = reduce(edited, explicit("Build"));
+  assert.equal(disclosing.active.kind, "Build");
+  assert.equal(disclosing.active.phase, "disclosing");
+  // Single flight: a duplicate explicit Build while active is a no-op.
+  assert.equal(reduce(disclosing, explicit("Build")), disclosing);
+  // Ticks do not advance elapsed before approval.
+  assert.equal(reduce(disclosing, {
+    kind: "tick", generation: disclosing.generation, requestId: disclosing.active.requestId, elapsed: 5,
+  }), disclosing);
+  const pending = reduce(disclosing, {
+    kind: "disclosed", generation: disclosing.generation, requestId: disclosing.active.requestId, buildMs: 90000,
+  });
+  assert.equal(pending.active.phase, "pending_approval");
+  assert.equal(pending.buildDeadline, 90);
+  const inFlight = reduce(pending, {
+    kind: "approve_build", generation: pending.generation, requestId: pending.active.requestId,
+  });
+  assert.equal(inFlight.active.phase, "in_flight");
+  const ticked = reduce(inFlight, {
+    kind: "tick", generation: inFlight.generation, requestId: inFlight.active.requestId, elapsed: 12,
+  });
+  assert.equal(ticked.elapsed, 12);
+  const published = reduce(ticked, {
+    kind: "finish", generation: ticked.generation, requestId: ticked.active.requestId,
+    report: ticked.active.requestId, status: "Build finished", problems: false, published: true,
+  });
+  assert.equal(published.generation, ticked.generation + 1);
+  assert.equal(published.active, undefined);
+  assert.equal(published.hasPreviousLock, true);
+  assert.equal(published.panel, "Lock");
+  // Stale completion from pre-publish generation is ignored.
+  assert.equal(reduce(published, {
+    kind: "finish", generation: ticked.generation, requestId: ticked.active.requestId,
+    report: 99, status: "stale", problems: false, published: true,
+  }), published);
+  const reverted = reduce(published, { kind: "revert_lock" });
+  assert.equal(reverted.generation, published.generation + 1);
+  assert.equal(reverted.hasPreviousLock, false);
+  assert.equal(reverted.status, "Reverted to previous lock");
+});
+
+test("p7p2a edit, cancel, failure or key change invalidates queued, pending and in-flight Build", () => {
+  // Queued behind a manual Check: edit clears queued Build (zero dispatch).
+  const manual = reduce(edited, explicit("Check"));
+  const queued = reduce(manual, explicit("Build"));
+  assert.equal(queued.queuedExplicit.kind, "Build");
+  const editedQueued = reduce(queued, edit);
+  assert.equal(editedQueued.queuedExplicit, undefined);
+  assert.equal(reduce(editedQueued, finish(manual)).active, undefined);
+
+  // Queued cancel clears queued Build.
+  const cancelledQueued = reduce(apply(edited, { kind: "reserve" }, explicit("Build")), { kind: "cancel" });
+  assert.equal(cancelledQueued.queuedExplicit, undefined);
+  assert.equal(reduce(cancelledQueued, { kind: "release" }).active, undefined);
+
+  // Pending disclosure cancelled on edit, cancel or key_changed.
+  const disclosing = reduce(edited, explicit("Build"));
+  const pending = reduce(disclosing, {
+    kind: "disclosed", generation: disclosing.generation, requestId: disclosing.active.requestId, buildMs: 90000,
+  });
+  assert.equal(reduce(pending, edit).active, undefined);
+  assert.equal(reduce(pending, { kind: "cancel" }).active, undefined);
+  assert.equal(reduce(pending, { kind: "key_changed" }).active, undefined);
+
+  // In-flight Build cancelled on edit, cancel, key_changed or failure without generation bump.
+  const inFlight = reduce(pending, {
+    kind: "approve_build", generation: pending.generation, requestId: pending.active.requestId,
+  });
+  for (const ev of [edit, { kind: "cancel" }, { kind: "key_changed" }]) {
+    const stopped = reduce(inFlight, ev);
+    assert.equal(stopped.active, undefined);
+    assert.equal(stopped.generation, inFlight.generation);
+    assert.equal(stopped.hasPreviousLock, false);
+  }
+  const failed = reduce(inFlight, {
+    kind: "finish", generation: inFlight.generation, requestId: inFlight.active.requestId,
+    report: inFlight.active.requestId, status: "Build failed", problems: true, published: false,
+  });
+  assert.equal(failed.active, undefined);
+  assert.equal(failed.generation, inFlight.generation);
+  assert.equal(failed.hasPreviousLock, false);
+});
+
+test("p7p2a_f4 queued explicit Run and Preview survive lock publication and run against the new generation", () => {
+  const disclosing = reduce(edited, explicit("Build"));
+  const pending = reduce(disclosing, {
+    kind: "disclosed", generation: disclosing.generation, requestId: disclosing.active.requestId, buildMs: 90000,
+  });
+  const inFlight = reduce(pending, {
+    kind: "approve_build", generation: pending.generation, requestId: pending.active.requestId,
+  });
+
+  // Queue Run while Build is in flight, then publish the new lock.
+  const queuedRun = reduce(inFlight, explicit("Run"));
+  assert.deepEqual(queuedRun.queuedExplicit, { kind: "Run", revision: inFlight.revision });
+  const afterRunPublish = reduce(queuedRun, {
+    kind: "finish", generation: inFlight.generation, requestId: inFlight.active.requestId,
+    report: inFlight.active.requestId, status: "Build finished", problems: false, published: true,
+  });
+  assert.equal(afterRunPublish.generation, inFlight.generation + 1);
+  assert.equal(afterRunPublish.hasPreviousLock, true);
+  assert.equal(afterRunPublish.queuedExplicit, undefined);
+  assert.equal(afterRunPublish.active.kind, "Check");
+  assert.equal(afterRunPublish.active.runAfter, true);
+  assert.equal(afterRunPublish.active.automatic, false);
+  assert.equal(afterRunPublish.active.generation, inFlight.generation + 1);
+  assert.equal(afterRunPublish.active.revision, inFlight.revision);
+  assert.equal(afterRunPublish.panel, "Run");
+  const running = reduce(afterRunPublish, finish(afterRunPublish));
+  assert.equal(running.active.kind, "Run");
+  assert.equal(running.active.generation, inFlight.generation + 1);
+
+  // Queue Preview while Build is in flight, then publish the new lock.
+  const queuedPreview = reduce(inFlight, explicit("Preview"));
+  const afterPreviewPublish = reduce(queuedPreview, {
+    kind: "finish", generation: inFlight.generation, requestId: inFlight.active.requestId,
+    report: inFlight.active.requestId, status: "Build finished", problems: false, published: true,
+  });
+  assert.equal(afterPreviewPublish.generation, inFlight.generation + 1);
+  assert.equal(afterPreviewPublish.hasPreviousLock, true);
+  assert.equal(afterPreviewPublish.active.kind, "Preview");
+  assert.equal(afterPreviewPublish.active.generation, inFlight.generation + 1);
+});

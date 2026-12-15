@@ -1161,7 +1161,7 @@ fn no_contact() {
     assert!(root.contains("pub struct Adapter") && root.contains("pub mod provider_exchange;"));
     assert!(sources.contains_key("provider_exchange.rs"));
     for (file, bytes) in sources {
-        if !file.ends_with(".rs") || file == "provider_exchange.rs" {
+        if !file.ends_with(".rs") || file == "provider_exchange.rs" || file.starts_with("provider_exchange/") {
             continue;
         }
         for line in std::str::from_utf8(&bytes).expect("Rust source").lines() {

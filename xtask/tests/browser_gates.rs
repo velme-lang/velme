@@ -25,7 +25,17 @@ fn output(command: &mut Command) -> String {
 
 fn cargo(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO"));
-    command.current_dir(root);
+    command
+        .current_dir(root)
+        .env_remove("VELME_PROVIDER_KEY")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("OPENAI_API_KEY");
+    for (key, _) in std::env::vars_os() {
+        let upper = key.to_string_lossy().to_ascii_uppercase();
+        if upper.ends_with("_API_KEY") || upper.starts_with("VELME_SECRET_") {
+            command.env_remove(key);
+        }
+    }
     command
 }
 
@@ -339,7 +349,88 @@ fn ac_sec_22_browser_release_confinement() {
 }
 
 #[test]
+fn ac_sec_21_explicit_provider_build() {
+    release::check_evidence_publication_guards(&workspace_root().expect("workspace"));
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
+#[test]
+#[ignore = "live provider evidence collection requires operator approval and API key"]
+fn collect_provider_evidence() {
+    let tuple = std::env::var("VELME_COLLECT_TUPLE").expect("VELME_COLLECT_TUPLE");
+    let out = std::env::var("VELME_EVIDENCE_OUT").expect("VELME_EVIDENCE_OUT");
+    parity::collect_live_evidence(&workspace_root().expect("workspace"), &tuple, Path::new(&out));
+}
+
+#[test]
 fn d_299_gzip_budget_is_enforced() {
     release::check_gzip_budget(release::GZIP_BUDGET);
     assert!(std::panic::catch_unwind(|| release::check_gzip_budget(release::GZIP_BUDGET + 1)).is_err());
+}
+
+#[test]
+fn p7p2a_c3_c4_collect_evidence_helpers() {
+    let root = workspace_root().expect("workspace");
+    let script = r#"
+import assert from "node:assert/strict";
+import { assertNoRoutesInstalled, browserLaunchEnv, derivePreflight } from "./tests/browser/collect-evidence.mjs";
+
+// C4: Chromium launch env drops provider keys and secrets while keeping standard vars.
+const clean = browserLaunchEnv({
+  PATH: "/usr/bin",
+  VELME_PROVIDER_KEY: "sk-1",
+  ANTHROPIC_API_KEY: "sk-2",
+  OPENAI_API_KEY: "sk-3",
+  OTHER_API_KEY: "sk-4",
+  VELME_SECRET_TOKEN: "sec-5",
+});
+assert.equal(clean.PATH, "/usr/bin");
+for (const k of ["VELME_PROVIDER_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OTHER_API_KEY", "VELME_SECRET_TOKEN"]) {
+  assert.equal(Object.hasOwn(clean, k), false, k);
+}
+
+// C3: preflight.ok derived from cross-origin POST and records access-control-allow-origin.
+assert.deepEqual(
+  derivePreflight({
+    resultOk: true,
+    pageOrigin: "http://127.0.0.1:41234",
+    targetOrigin: "https://api.anthropic.com",
+    postCount: 1,
+    postStatus: 200,
+    postAllowOrigin: "*",
+  }),
+  { ok: true, status: 200, origin: "https://api.anthropic.com", access_control_allow_origin: "*" },
+);
+assert.deepEqual(
+  derivePreflight({
+    resultOk: true,
+    pageOrigin: "http://127.0.0.1:41234",
+    targetOrigin: "https://api.openai.com",
+    postCount: 1,
+    postStatus: 200,
+    postAllowOrigin: "http://127.0.0.1:41234",
+  }),
+  { ok: true, status: 200, origin: "https://api.openai.com", access_control_allow_origin: "http://127.0.0.1:41234" },
+);
+for (const bad of [
+  { resultOk: false, pageOrigin: "http://127.0.0.1:1", targetOrigin: "https://api.openai.com", postCount: 1, postStatus: 200, postAllowOrigin: "*" },
+  { resultOk: true, pageOrigin: "http://127.0.0.1:1", targetOrigin: "https://api.openai.com", postCount: 0, postStatus: 200, postAllowOrigin: "*" },
+  { resultOk: true, pageOrigin: "http://127.0.0.1:1", targetOrigin: "https://api.openai.com", postCount: 1, postStatus: 403, postAllowOrigin: "*" },
+  { resultOk: true, pageOrigin: "http://127.0.0.1:1", targetOrigin: "https://api.openai.com", postCount: 1, postStatus: 200, postAllowOrigin: "" },
+  { resultOk: true, pageOrigin: "http://127.0.0.1:1", targetOrigin: "https://api.openai.com", postCount: 1, postStatus: 200, postAllowOrigin: "https://other.invalid" },
+  { resultOk: true, pageOrigin: "https://api.openai.com", targetOrigin: "https://api.openai.com", postCount: 1, postStatus: 200, postAllowOrigin: "*" },
+]) {
+  assert.throws(() => derivePreflight(bad));
+}
+
+// C3: route assertion passes with empty route tables and fails if either page or context has a route.
+assertNoRoutesInstalled({ _routes: [], context: () => ({ _routes: [] }) });
+assert.throws(() => assertNoRoutesInstalled({ _routes: [{}], context: () => ({ _routes: [] }) }));
+assert.throws(() => assertNoRoutesInstalled({ _routes: [], context: () => ({ _routes: [{}] }) }));
+"#;
+    output(
+        Command::new("node")
+            .current_dir(&root)
+            .args(["--input-type=module", "-e", script]),
+    );
 }

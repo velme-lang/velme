@@ -19,6 +19,8 @@ use velme_synth::{
 
 use crate::HostTag;
 
+#[cfg(target_arch = "wasm32")]
+mod synthesis;
 mod wire;
 
 type Headers = &'static [(&'static str, &'static str)];
@@ -29,6 +31,37 @@ const ANTHROPIC_HEADERS: Headers = &[
     ("content-type", "application/json"),
 ];
 const SUMMARY_LIMIT: usize = 32;
+
+#[cfg(any(target_arch = "wasm32", test))]
+/// Separate a parsed multi-file lock into entries for `file` (validated by `MemoryStore`)
+/// and untouched entries for sibling files in the same directory (R-ART-15, P7p2a review finding 2).
+pub(crate) fn split_lock_for_file(
+    lock: velme_runtime_core::lock::Lock,
+    file: &str,
+) -> (velme_runtime_core::lock::Lock, Vec<velme_runtime_core::lock::Entry>) {
+    let mut scoped = velme_runtime_core::lock::Lock::new(lock.language);
+    let mut other_files = Vec::new();
+    for entry in lock.entries.entries() {
+        if entry.file == file {
+            scoped.entries.insert(entry.clone());
+        } else {
+            other_files.push(entry.clone());
+        }
+    }
+    (scoped, other_files)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+/// Merge untouched sibling-file lock entries back into the published lock for `file` (P7p2a review finding 2).
+pub(crate) fn merge_preserved_lock(
+    mut lock: velme_runtime_core::lock::Lock,
+    other_files: &[velme_runtime_core::lock::Entry],
+) -> velme_runtime_core::lock::Lock {
+    for entry in other_files {
+        lock.entries.insert(entry.clone());
+    }
+    lock
+}
 
 /// Manifest ids, independent of release evidence. The page must hide unverified tuples.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,6 +368,17 @@ pub enum Code {
     Aborted(HostTag),
 }
 
+impl Code {
+    /// Safe wire label for volatile summaries (R-SYNTH-23).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::ProviderError => "provider_error",
+            Self::Aborted(tag) => tag.as_str(),
+        }
+    }
+}
+
 /// One completed or aborted call (R-SYNTH-23).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Summary {
@@ -460,7 +504,7 @@ pub struct ProviderExchange {
 }
 
 impl ProviderExchange {
-    fn new(worker: u64, clock: Arc<dyn Clock>) -> Self {
+    pub(crate) fn new(worker: u64, clock: Arc<dyn Clock>) -> Self {
         Self {
             worker,
             serial: 0,
@@ -469,6 +513,32 @@ impl ProviderExchange {
                 clock,
                 state: Mutex::default(),
             }),
+        }
+    }
+
+    /// Monotonically advance the next disclosure serial without ever rewinding or reusing one.
+    pub fn advance_serial_to(&mut self, serial: u64) -> Result<(), HostTag> {
+        if serial <= self.serial {
+            return Err(HostTag::MalformedProtocol);
+        }
+        self.serial = serial - 1;
+        Ok(())
+    }
+
+    /// Whether neither a disclosure nor an active build is live on this port.
+    pub fn is_idle(&self) -> bool {
+        self.disclosed.is_none() && self.shared.lock().build.is_none()
+    }
+
+    /// Clear a completed unpublishable build after ordinary synthesis/verification failure.
+    pub fn discard_unpublishable(&mut self, id: BuildId) {
+        let mut state = self.shared.lock();
+        if state
+            .build
+            .as_ref()
+            .is_some_and(|build| build.disclosure.build == id && build.call.is_none())
+        {
+            state.build = None;
         }
     }
 
@@ -686,6 +756,7 @@ impl Drop for ProviderExchange {
 }
 
 /// The ordinary synthesis driver supplies the request after lock/store misses and owns candidate retries.
+#[derive(Clone)]
 pub struct BrowserProvider {
     id: BuildId,
     target: Target,
@@ -872,5 +943,130 @@ impl SynthProvider for BrowserProvider {
         }
         guard.finished = true;
         called
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serial_advances_monotonically_and_rejects_rewind_or_overflow() {
+        let mut exchange = ProviderExchange::new(u64::MAX - 1, Arc::new(crate::ZeroClock));
+        assert!(exchange.is_idle());
+        assert_eq!(exchange.advance_serial_to(0), Err(HostTag::MalformedProtocol));
+        exchange.advance_serial_to(u64::MAX).expect("advance to max");
+        let scope = Scope {
+            tuple: Tuple::Haiku,
+            revision: u64::MAX - 2,
+            key_generation: u64::MAX - 3,
+            options: SynthOptions::default(),
+            ceiling: Limits::default(),
+        };
+        let shown = exchange.disclose(scope.clone()).expect("max serial disclosure");
+        assert_eq!(shown.build.worker, u64::MAX - 1);
+        assert_eq!(shown.build.serial, u64::MAX);
+        assert!(!exchange.is_idle());
+        assert_eq!(exchange.advance_serial_to(u64::MAX), Err(HostTag::MalformedProtocol));
+        exchange.invalidate();
+        assert!(exchange.is_idle());
+        assert_eq!(exchange.disclose(scope), Err(HostTag::BrowserResourceLimit));
+    }
+
+    #[test]
+    fn discard_unpublishable_releases_failed_build_slot() {
+        let mut exchange = ProviderExchange::new(1, Arc::new(crate::ZeroClock));
+        let scope = Scope {
+            tuple: Tuple::Astra,
+            revision: 1,
+            key_generation: 1,
+            options: SynthOptions::default(),
+            ceiling: Limits::default(),
+        };
+        let shown = exchange.disclose(scope.clone()).expect("disclose");
+        let _provider = exchange
+            .authorize(shown.clone(), LanguageVersion::DEFAULT)
+            .expect("authorize");
+        assert!(!exchange.is_idle());
+        exchange.discard_unpublishable(shown.build);
+        assert!(exchange.is_idle());
+        let next = exchange.disclose(scope).expect("next disclosure after failed build");
+        assert_eq!(next.build.serial, 2);
+        assert_eq!(Code::Ok.as_str(), "ok");
+        assert_eq!(Code::ProviderError.as_str(), "provider_error");
+        assert_eq!(
+            Code::Aborted(HostTag::BrowserResourceLimit).as_str(),
+            "browser_resource_limit"
+        );
+    }
+
+    #[test]
+    fn p7p2a_f2_two_file_lock_preserves_sibling_entries() {
+        use velme_ir::Fingerprint;
+        use velme_runtime_core::lock::{Entry, Lock};
+
+        let fp = |byte: u8| Fingerprint::of_bytes(&[byte]);
+        let mut original = Lock::new("0.3".to_owned());
+        let add_entry = Entry {
+            file: "add.velme".to_owned(),
+            name: "Add".to_owned(),
+            signature: fp(1),
+            contract_key: fp(2),
+            artifact: fp(3),
+        };
+        let double_old = Entry {
+            file: "double_then_add_one.velme".to_owned(),
+            name: "Double".to_owned(),
+            signature: fp(4),
+            contract_key: fp(5),
+            artifact: fp(6),
+        };
+        original.entries.insert(add_entry.clone());
+        original.entries.insert(double_old);
+
+        let (mut scoped, preserved) = split_lock_for_file(original, "double_then_add_one.velme");
+        assert_eq!(scoped.entries.entries().len(), 1);
+        assert_eq!(scoped.entries.entries()[0].file, "double_then_add_one.velme");
+        assert_eq!(preserved, vec![add_entry.clone()]);
+
+        let double_new = Entry {
+            file: "double_then_add_one.velme".to_owned(),
+            name: "Double".to_owned(),
+            signature: fp(4),
+            contract_key: fp(5),
+            artifact: fp(7),
+        };
+        scoped.entries.insert(double_new.clone());
+
+        let merged = merge_preserved_lock(scoped, &preserved);
+        assert_eq!(merged.entries.entries(), &[add_entry, double_new]);
+    }
+
+    #[test]
+    fn p7p2a_f3_invalidate_and_drain_terminal_restores_idle_slot() {
+        let mut exchange = ProviderExchange::new(1, Arc::new(crate::ZeroClock));
+        let scope = Scope {
+            tuple: Tuple::Haiku,
+            revision: 1,
+            key_generation: 1,
+            options: SynthOptions::default(),
+            ceiling: Limits::default(),
+        };
+        // Invalidate after disclose (before authorize) leaves exchange idle and ready for next build.
+        let shown = exchange.disclose(scope.clone()).expect("first disclose");
+        assert!(!exchange.is_idle());
+        exchange.invalidate();
+        let _ = exchange.take_terminal();
+        assert!(exchange.is_idle());
+        assert_eq!(shown.build.serial, 1);
+
+        // Invalidate after authorize produces a terminal that must be drained before next disclose.
+        let shown2 = exchange.disclose(scope.clone()).expect("second disclose");
+        let _provider = exchange.authorize(shown2, LanguageVersion::DEFAULT).expect("authorize");
+        exchange.invalidate();
+        assert!(exchange.take_terminal().is_some());
+        assert!(exchange.is_idle());
+        let shown3 = exchange.disclose(scope).expect("third disclose after invalidate");
+        assert_eq!(shown3.build.serial, 3);
     }
 }
