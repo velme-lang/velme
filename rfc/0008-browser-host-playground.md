@@ -200,7 +200,8 @@ files, makes no recording and dispatches zero requests (AC-RUN-66, D-269/277/285
 The trusted build Worker owns validation, recipes and the portable Rust request encoder and reply decoder.
 The existing Rust provider trait keeps its `Send` futures. A bounded owned request/reply exchange uses a dedicated
 message port to the page controller. The page owns the Fetch promise and key. The execution Worker owns neither
-a provider port nor key access. The build Worker reaches synthesis only through this port.
+a provider port nor key access. The build Worker reaches a direct provider only through this port; manual paste uses
+the build Worker's release-internal control messages with their own fenced ids (D-304).
 
 Before the authorizing Build gesture, show the provider destination and model, data disclosed (plan, types,
 checks and examples), potential charges and applicable limits. The gesture freezes that scope, source revision

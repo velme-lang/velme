@@ -1,4 +1,4 @@
-import init, { inspect, protocol, glueBuild, glueSource, ProviderPort } from "./velme_web.js";
+import init, { inspect, protocol, glueBuild, glueSource, BuildSession, ProviderPort } from "./velme_web.js";
 
 // Stamped independently of the glue and the transferred WASM (R-WEB-02).
 const build = "__VELME_RELEASE__";
@@ -69,9 +69,18 @@ function parseId(value) {
   throw Error(malformed);
 }
 
+function parseDecimalId(value) {
+  if (typeof value === "string" && /^(0|[1-9]\d{0,19})$/.test(value)) {
+    const n = BigInt(value);
+    if (n <= u64Max) return value;
+  }
+  throw Error(malformed);
+}
+
 // Dedicated velme-web/1 provider port (R-SEC-22). Never attached to the execution Worker.
 let channel;
 let provider;
+let pasteSession;
 let wakeTimer;
 
 function clearWake() {
@@ -169,7 +178,9 @@ function attachPort(data) {
 }
 
 function beginBuild(data) {
-  if (!memory || role !== "build" || !provider || !channel) throw Error(malformed);
+  if (!memory || role !== "build" || !provider || !channel || (pasteSession && !pasteSession.is_idle())) {
+    throw Error(malformed);
+  }
   if (Object.keys(data).some(k => !["op", "settings", "frame"].includes(k)) ||
       typeof data.settings !== "string" || !(data.frame instanceof Uint8Array) ||
       !(data.frame.buffer instanceof ArrayBuffer)) throw Error(malformed);
@@ -196,6 +207,52 @@ function beginBuild(data) {
     provider.invalidate();
     throw error;
   }
+}
+
+function beginPaste(data) {
+  if (!memory || role !== "build" || (provider && !provider.is_idle())) throw Error(malformed);
+  if (Object.keys(data).some(k => !["op", "opId", "settings", "frame"].includes(k)) ||
+      typeof data.settings !== "string" || !(data.frame instanceof Uint8Array) ||
+      !(data.frame.buffer instanceof ArrayBuffer)) throw Error(malformed);
+  const opId = parseDecimalId(data.opId);
+  if (data.frame.buffer.byteLength > maxFrame) return { op: "paste_error", opId, error: "browser_resource_limit" };
+  pasteSession ??= new BuildSession();
+  const raw = pasteSession.begin_paste(build, data.settings, data.frame);
+  try {
+    const reply = JSON.parse(raw);
+    checkMemory();
+    return { op: "paste_reply", opId, status: reply.status, prompt: reply.prompt ?? null, result: reply.result ?? null };
+  } catch (error) {
+    pasteSession.cancel_paste(undefined);
+    throw error;
+  }
+}
+
+function submitPaste(data) {
+  if (!memory || role !== "build" || !pasteSession) throw Error(malformed);
+  if (Object.keys(data).some(k => !["op", "opId", "submission", "reply"].includes(k)) ||
+      typeof data.submission !== "string" || !(data.reply instanceof Uint8Array) ||
+      !(data.reply.buffer instanceof ArrayBuffer)) throw Error(malformed);
+  const opId = parseDecimalId(data.opId);
+  if (data.reply.buffer.byteLength > maxFrame) return { op: "paste_error", opId, error: "browser_resource_limit" };
+  const raw = pasteSession.submit_paste(data.submission, data.reply);
+  try {
+    const reply = JSON.parse(raw);
+    checkMemory();
+    return { op: "paste_reply", opId, status: reply.status, prompt: reply.prompt ?? null, result: reply.result ?? null };
+  } catch (error) {
+    pasteSession.cancel_paste(undefined);
+    throw error;
+  }
+}
+
+function cancelPaste(data) {
+  if (!memory || role !== "build") throw Error(malformed);
+  if (Object.keys(data).some(k => !["op", "opId", "session"].includes(k))) throw Error(malformed);
+  const opId = parseDecimalId(data.opId);
+  const session = data.session === undefined ? undefined : parseDecimalId(data.session);
+  const cancelled = pasteSession ? pasteSession.cancel_paste(session) : false;
+  return { op: "paste_cancelled", opId, cancelled };
 }
 
 function dispatch(data, ids) {
@@ -247,6 +304,21 @@ export function handle(data) {
   if (data?.op === "build") {
     try { return beginBuild(data); } catch (error) {
       return { op: "build_error", error: typeof error === "string" ? error : (error?.message ?? malformed) };
+    }
+  }
+  if (data?.op === "paste_begin") {
+    try { return beginPaste(data); } catch (error) {
+      return { op: "paste_error", opId: data?.opId, error: typeof error === "string" ? error : (error?.message ?? malformed) };
+    }
+  }
+  if (data?.op === "paste_submit") {
+    try { return submitPaste(data); } catch (error) {
+      return { op: "paste_error", opId: data?.opId, error: typeof error === "string" ? error : (error?.message ?? malformed) };
+    }
+  }
+  if (data?.op === "paste_cancel") {
+    try { return cancelPaste(data); } catch (error) {
+      return { op: "paste_error", opId: data?.opId, error: typeof error === "string" ? error : (error?.message ?? malformed) };
     }
   }
   if (data?.op === "summaries") {

@@ -314,7 +314,9 @@ would contact no provider prints nothing (D-92).
 
 **R-SEC-22** In the browser only the trusted page controller owns the provider key and Fetch (RFC 0008 §4).
 The build Worker owns validation, recipe and portable codecs, and exchanges bounded, owned messages with the page
-over a dedicated port. The execution Worker has neither port nor credentials. Check, LoadLocked, Run and Preview
+over a dedicated port for direct providers; manual paste uses the build Worker's release-internal control messages
+with their own fenced ids and never opens the provider port or involves a key, tuple, HTTP budget or Fetch (D-304).
+The execution Worker has neither port nor credentials. Check, LoadLocked, Run and Preview
 make zero provider requests. Keep run inputs and values, fixtures, traces, virtual files and protected cached
 candidates out of initial prompts and retries.
 

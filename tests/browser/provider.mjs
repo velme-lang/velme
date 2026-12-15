@@ -332,7 +332,7 @@ try {
     await page.getByRole("button", { name: "Got it", exact: true }).click();
     await page.getByRole("button", { name: "Build", exact: true }).click();
     await page.getByText("No direct provider is enabled for this release.").waitFor();
-    assert.equal(await page.getByRole("button", { name: "Paste prompt (coming next)" }).isDisabled(), true);
+    assert.equal(await page.getByRole("button", { name: "Paste prompt", exact: true }).isEnabled(), true);
     await axe(page, "Build dialog without evidence");
     await capture(page, "01-build-no-evidence");
     await page.getByRole("button", { name: "Close", exact: true }).click();

@@ -1,0 +1,888 @@
+//! Port-free manual paste build exchange for the build Worker (D-304, R-WEB-13).
+//! Reuses `velme_synth::paste` for prompt rendering, candidate extraction, screened retry feedback
+//! and `paste/manual` provenance. Never opens `velme-web/1`, touches a key or invokes Fetch.
+
+use std::future::poll_fn;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Poll, Waker};
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use velme_ir::{Fingerprint, ValidIr};
+use velme_runtime_core::artifact::{Artifact, Manifest};
+use velme_runtime_core::lock::{Lock, LockError};
+use velme_runtime_core::store::{
+    ArtifactReader, BuildStore, LoadError, PublishError, StoreError, ValidationReservation,
+};
+use velme_synth::paste::{MAX_REPLY, Paste};
+use velme_synth::{
+    Called, Identity, ProviderError, SynthBackend, SynthLimits, SynthOptions, SynthProvider, SynthReply, SynthRequest,
+};
+
+use crate::HostTag;
+
+const DATA_DISCLOSURE: &str = "plan, types, checks and examples";
+const PASTE_NOTICE: &str =
+    "You control where you paste this prompt. Third-party assistants may charge you or retain what you paste.";
+
+/// Parse a canonical unsigned decimal 64-bit integer string (no leading zeros except `"0"`).
+pub fn parse_decimal_u64(s: &str) -> Result<u64, HostTag> {
+    s.parse::<u64>()
+        .ok()
+        .filter(|n| n.to_string() == s)
+        .ok_or(HostTag::MalformedProtocol)
+}
+
+/// Host-visible paste prompt emitted by the build Worker for one goal attempt (D-304, R-WEB-13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PastePrompt {
+    /// Worker-local paste session id (canonical decimal u64).
+    pub session: String,
+    /// Single-use exchange id for this prompt (canonical decimal u64).
+    pub exchange: String,
+    /// Source revision bound to this prompt (canonical decimal u64).
+    pub revision: String,
+    /// Lock generation bound to this prompt (canonical decimal u64).
+    pub lock_generation: String,
+    /// Current goal name.
+    pub goal: String,
+    /// Synthesis/recipe key for this goal.
+    pub key: String,
+    /// Zero-based attempt number (0 = initial, >= 1 = retry).
+    pub attempt: u32,
+    /// One-based index of this goal in the build scope.
+    pub goal_index: usize,
+    /// Total number of goals in scope for this paste build.
+    pub goal_total: usize,
+    /// Goals already verified in this pending multi-goal build.
+    pub verified_goals: Vec<String>,
+    /// All goals in dependency order needing build in this session.
+    pub goals_in_scope: Vec<String>,
+    /// Copyable prompt text (identical to native `velme build --provider paste`).
+    pub prompt_text: String,
+    /// Byte length of `prompt_text`.
+    pub prompt_bytes: usize,
+    /// Screened retry diagnostic codes/locations (empty on attempt 0).
+    pub feedback: String,
+    /// Classes of data disclosed in the prompt (R-WEB-11).
+    pub data: &'static str,
+    /// Third-party cost and retention notice (R-WEB-11, RFC 0008 §4).
+    pub notice: &'static str,
+    /// Maximum accepted reply size in bytes (128 KiB).
+    pub max_reply_bytes: usize,
+}
+
+/// Control submission for one pending paste exchange (D-304).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasteSubmission {
+    /// Worker-local paste session id (canonical decimal u64).
+    pub session: String,
+    /// Single-use exchange id echoed from `PastePrompt` (canonical decimal u64).
+    pub exchange: String,
+    /// Source revision echoed from `PastePrompt` (canonical decimal u64).
+    pub revision: String,
+    /// Lock generation echoed from `PastePrompt` (canonical decimal u64).
+    pub lock_generation: String,
+    /// Goal name echoed from `PastePrompt`.
+    pub goal: String,
+    /// Synthesis/recipe key echoed from `PastePrompt`.
+    pub key: String,
+    /// Zero-based attempt echoed from `PastePrompt`.
+    pub attempt: u32,
+}
+
+enum PastePhase {
+    Idle,
+    Awaiting {
+        prompt: Box<PastePrompt>,
+        waker: Option<Waker>,
+    },
+    Submitted(Vec<u8>),
+    Cancelled,
+}
+
+struct PasteState {
+    session: u64,
+    revision: u64,
+    lock_generation: u64,
+    exchange_seq: u64,
+    goals_in_scope: Vec<String>,
+    verified_goals: Vec<String>,
+    current_goal: Option<String>,
+    phase: PastePhase,
+}
+
+impl PasteState {
+    fn lock_or_recover(mutex: &Mutex<Self>) -> MutexGuard<'_, Self> {
+        mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Worker-owned state for one manual paste build session (D-304).
+#[derive(Clone)]
+pub struct PasteExchange {
+    state: Arc<Mutex<PasteState>>,
+}
+
+impl PasteExchange {
+    /// Create a fresh paste exchange bound to `(session, revision, lock_generation)` and its goals.
+    pub fn new(session: u64, revision: u64, lock_generation: u64, goals_in_scope: Vec<String>) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(PasteState {
+                session,
+                revision,
+                lock_generation,
+                exchange_seq: 0,
+                goals_in_scope,
+                verified_goals: Vec::new(),
+                current_goal: None,
+                phase: PastePhase::Idle,
+            })),
+        }
+    }
+
+    /// Session id for this paste build.
+    pub fn session_id(&self) -> u64 {
+        PasteState::lock_or_recover(&self.state).session
+    }
+
+    /// Return the currently pending prompt awaiting a manual reply, if any.
+    pub fn pending_prompt(&self) -> Option<PastePrompt> {
+        let state = PasteState::lock_or_recover(&self.state);
+        match &state.phase {
+            PastePhase::Awaiting { prompt, .. } => Some((**prompt).clone()),
+            _ => None,
+        }
+    }
+
+    /// Validate all bindings before candidate extraction and deliver one reply to the pending exchange.
+    /// Stale, mismatched or duplicate submissions are refused with `HostTag::StaleHandle` without
+    /// consuming or altering the active prompt.
+    pub fn submit(&self, submission: &PasteSubmission, reply: Vec<u8>) -> Result<(), HostTag> {
+        let sub_session = parse_decimal_u64(&submission.session)?;
+        let sub_exchange = parse_decimal_u64(&submission.exchange)?;
+        let sub_revision = parse_decimal_u64(&submission.revision)?;
+        let sub_lock_gen = parse_decimal_u64(&submission.lock_generation)?;
+
+        let mut state = PasteState::lock_or_recover(&self.state);
+        let matches = match &state.phase {
+            PastePhase::Awaiting { prompt, .. } => {
+                parse_decimal_u64(&prompt.session).ok() == Some(sub_session)
+                    && parse_decimal_u64(&prompt.exchange).ok() == Some(sub_exchange)
+                    && parse_decimal_u64(&prompt.revision).ok() == Some(sub_revision)
+                    && parse_decimal_u64(&prompt.lock_generation).ok() == Some(sub_lock_gen)
+                    && prompt.goal == submission.goal
+                    && prompt.key == submission.key
+                    && prompt.attempt == submission.attempt
+            }
+            _ => false,
+        };
+        if !matches {
+            return Err(HostTag::StaleHandle);
+        }
+        let prev = std::mem::replace(&mut state.phase, PastePhase::Submitted(reply));
+        drop(state);
+        if let PastePhase::Awaiting { waker: Some(waker), .. } = prev {
+            waker.wake();
+        }
+        Ok(())
+    }
+
+    /// Cancel this session, discarding any pending exchange.
+    pub fn cancel(&self) {
+        let mut state = PasteState::lock_or_recover(&self.state);
+        let prev = std::mem::replace(&mut state.phase, PastePhase::Cancelled);
+        drop(state);
+        if let PastePhase::Awaiting { waker: Some(waker), .. } = prev {
+            waker.wake();
+        }
+    }
+
+    /// Record a goal whose staged artifact passed verification (called from `BuildStore::stage`).
+    pub fn mark_verified(&self, goal: &str) {
+        let mut state = PasteState::lock_or_recover(&self.state);
+        if state.current_goal.as_deref() == Some(goal) && !state.verified_goals.iter().any(|g| g == goal) {
+            state.verified_goals.push(goal.to_owned());
+        }
+    }
+
+    /// Wrap a `BuildStore` so only goals that reach `stage` (i.e. verified `Status::Built`) are
+    /// recorded in `verified_goals` (P7p2b review finding 3).
+    pub fn wrap_store<S: BuildStore>(&self, inner: S) -> PasteBuildStore<S> {
+        PasteBuildStore {
+            inner,
+            exchange: self.clone(),
+        }
+    }
+
+    /// Create the async `SynthBackend` / `SynthProvider` bound to this exchange.
+    pub fn provider(&self, options: SynthOptions) -> BrowserPaste {
+        BrowserPaste {
+            paste: Paste::new(options, |_| None),
+            exchange: self.clone(),
+        }
+    }
+}
+
+/// `BuildStore` wrapper that records verified goals into `PasteExchange` only when staged.
+pub struct PasteBuildStore<S> {
+    inner: S,
+    exchange: PasteExchange,
+}
+
+impl<S: ArtifactReader> ArtifactReader for PasteBuildStore<S> {
+    fn reserve_validation(&self, id: Fingerprint) -> Result<Option<Box<dyn ValidationReservation + '_>>, LoadError> {
+        self.inner.reserve_validation(id)
+    }
+
+    fn get(&self, id: Fingerprint) -> Result<Artifact, LoadError> {
+        self.inner.get(id)
+    }
+
+    fn get_for_staleness(&self, id: Fingerprint) -> Result<Artifact, LoadError> {
+        self.inner.get_for_staleness(id)
+    }
+
+    fn manifest(&self, id: Fingerprint) -> Result<Manifest, LoadError> {
+        self.inner.manifest(id)
+    }
+}
+
+impl<S: BuildStore> BuildStore for PasteBuildStore<S> {
+    type Rejection = S::Rejection;
+
+    fn lock(&self) -> Result<Option<Lock>, LockError> {
+        self.inner.lock()
+    }
+
+    fn candidates(&self, key: Fingerprint) -> Vec<Fingerprint> {
+        self.inner.candidates(key)
+    }
+
+    fn touch(&self, id: Fingerprint) {
+        self.inner.touch(id);
+    }
+
+    fn stage(&mut self, manifest: &Manifest, ir: &ValidIr) -> Result<Fingerprint, StoreError> {
+        let id = self.inner.stage(manifest, ir)?;
+        self.exchange.mark_verified(&manifest.goal);
+        Ok(id)
+    }
+
+    fn publish(&mut self, lock: &Lock, changed: bool, successful: bool) -> Result<bool, PublishError<Self::Rejection>> {
+        self.inner.publish(lock, changed, successful)
+    }
+}
+
+/// Async paste provider bridging `velme_synth::paste::Paste` into the build Worker's `build::build`.
+#[derive(Clone)]
+pub struct BrowserPaste {
+    paste: Paste,
+    exchange: PasteExchange,
+}
+
+impl BrowserPaste {
+    /// Normalized synthesis options (`reply_format = Notation`) to pass into `BuildInput`.
+    pub fn options(&self) -> &SynthOptions {
+        self.paste.options()
+    }
+}
+
+#[async_trait]
+impl SynthBackend for BrowserPaste {
+    async fn identify(&self) -> Result<Identity, ProviderError> {
+        self.paste.identify().await
+    }
+
+    fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
+        if identity.provider != "paste"
+            || identity.model != "manual"
+            || identity.input_version != self.paste.input_version()
+        {
+            return Err(ProviderError::NotConfigured);
+        }
+        Ok(Box::new(self.clone()))
+    }
+}
+
+#[async_trait]
+impl SynthProvider for BrowserPaste {
+    fn id(&self) -> &str {
+        self.paste.id()
+    }
+
+    fn model(&self) -> &str {
+        self.paste.model()
+    }
+
+    fn input_version(&self) -> &str {
+        self.paste.input_version()
+    }
+
+    async fn complete(&self, request: &SynthRequest, limits: &SynthLimits) -> Result<SynthReply, ProviderError> {
+        self.call_with_size(request, limits).await.0.result
+    }
+
+    async fn call_with_size(&self, request: &SynthRequest, limits: &SynthLimits) -> (Called, Option<usize>) {
+        let prompt = match self.paste.render(request, limits) {
+            Ok(prompt) => prompt,
+            Err(err) => {
+                return (
+                    Called {
+                        result: Err(err),
+                        seen: None,
+                    },
+                    None,
+                );
+            }
+        };
+        let prompt_text = prompt.copy_text();
+        let prompt_bytes = prompt_text.len();
+        let feedback = prompt.feedback.to_string();
+
+        let registered = {
+            let mut state = PasteState::lock_or_recover(&self.exchange.state);
+            if matches!(state.phase, PastePhase::Cancelled) {
+                Err(ProviderError::Pending(String::new()))
+            } else if let Some(next_exchange) = state.exchange_seq.checked_add(1) {
+                state.exchange_seq = next_exchange;
+                state.current_goal = Some(prompt.goal.clone());
+                let goal_index = state
+                    .goals_in_scope
+                    .iter()
+                    .position(|g| g == &prompt.goal)
+                    .map_or(state.verified_goals.len() + 1, |idx| idx + 1);
+                let goal_total = state.goals_in_scope.len().max(goal_index);
+                let wire_prompt = PastePrompt {
+                    session: state.session.to_string(),
+                    exchange: next_exchange.to_string(),
+                    revision: state.revision.to_string(),
+                    lock_generation: state.lock_generation.to_string(),
+                    goal: prompt.goal,
+                    key: prompt.key,
+                    attempt: prompt.attempt,
+                    goal_index,
+                    goal_total,
+                    verified_goals: state.verified_goals.clone(),
+                    goals_in_scope: state.goals_in_scope.clone(),
+                    prompt_text,
+                    prompt_bytes,
+                    feedback,
+                    data: DATA_DISCLOSURE,
+                    notice: PASTE_NOTICE,
+                    max_reply_bytes: MAX_REPLY,
+                };
+                state.phase = PastePhase::Awaiting {
+                    prompt: Box::new(wire_prompt),
+                    waker: None,
+                };
+                Ok(())
+            } else {
+                Err(ProviderError::Internal("paste exchange id overflow".into()))
+            }
+        };
+        if let Err(err) = registered {
+            return (
+                Called {
+                    result: Err(err),
+                    seen: None,
+                },
+                None,
+            );
+        }
+
+        let bytes = poll_fn(|cx| {
+            let mut state = PasteState::lock_or_recover(&self.exchange.state);
+            match &mut state.phase {
+                PastePhase::Submitted(_) => {
+                    let PastePhase::Submitted(bytes) = std::mem::replace(&mut state.phase, PastePhase::Idle) else {
+                        return Poll::Ready(Err(ProviderError::Pending(String::new())));
+                    };
+                    Poll::Ready(Ok(bytes))
+                }
+                PastePhase::Awaiting { waker, .. } => {
+                    *waker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+                PastePhase::Cancelled | PastePhase::Idle => Poll::Ready(Err(ProviderError::Pending(String::new()))),
+            }
+        })
+        .await;
+
+        let Ok(bytes) = bytes else {
+            return (
+                Called {
+                    result: Err(ProviderError::Pending(String::new())),
+                    seen: None,
+                },
+                None,
+            );
+        };
+        let received = Some(bytes.len());
+        let result = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(velme_synth::paste::extract)
+            .ok_or(ProviderError::Malformed(None))
+            .map(|reply_json| SynthReply {
+                reply_json,
+                usage: Default::default(),
+                latency: Default::default(),
+                meta: Default::default(),
+            });
+        (Called { result, seen: None }, received)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Waker};
+    use std::time::Duration;
+    use velme_builtins::Value;
+    use velme_diagnostics::Diagnostic;
+    use velme_runtime_core::{
+        Registry,
+        build::{self, BuildInput, Invocation, LogGoal, Mode, Status, SynthesisTiming, VerificationHost},
+        lock::Lock,
+        memory::MemoryStore,
+        sched::Options,
+        store::ArtifactReader,
+        verification,
+        wave::SerialWaveExecutor,
+    };
+    use velme_sema::hir::{GoalId, Program};
+    use velme_synth::{CallRecord, CheckMeter, MonotonicClock, Sleeper, TestInput, VerificationEffects, WallClock};
+
+    const TWO_GOAL_SOURCE: &str = "\
+language: velme/0.3
+
+goal Double(x: Number) -> Number:
+    plan: \"Multiply x by 2.\"
+    check:
+        - result == x * 2
+
+goal AddOne(x: Number) -> Number:
+    plan: \"Add 1 to x.\"
+    check:
+        - result == x + 1
+
+goal Main(x: Number) -> Number:
+    call:
+        doubled = Double(x)
+        result = AddOne(doubled)
+    plan: \"Double x, then add one.\"
+    examples:
+        - Main(4) == 9
+";
+
+    #[derive(Debug)]
+    struct TestClock;
+    impl WallClock for TestClock {
+        fn unix_millis(&self) -> i64 {
+            1_700_000_000_000
+        }
+    }
+    impl MonotonicClock for TestClock {
+        fn monotonic(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+    #[async_trait]
+    impl Sleeper for TestClock {
+        async fn sleep(&self, _: Duration) {}
+    }
+
+    struct TestHost {
+        program: Arc<Program>,
+        source: String,
+        file: String,
+        options: Options,
+    }
+
+    impl VerificationHost for TestHost {
+        fn example_contradictions(&self, lock: &Lock, store: &dyn ArtifactReader) -> Vec<Diagnostic> {
+            verification::example_contradictions(
+                &Arc::new(SerialWaveExecutor),
+                &self.program,
+                &self.source,
+                &self.file,
+                Some(&lock.entries),
+                store,
+                &self.options,
+                None,
+            )
+        }
+        fn admit(&self, goal: GoalId, inputs: &[TestInput]) -> Result<(), Diagnostic> {
+            verification::admit(&self.program, &self.source, goal, inputs, &self.options)
+        }
+        fn invoke(
+            &self,
+            goal: GoalId,
+            registry: Registry,
+            inputs: Vec<Value>,
+            effects: &VerificationEffects,
+        ) -> Result<(Invocation, Option<CheckMeter>), Vec<Diagnostic>> {
+            verification::verify_run(
+                &Arc::new(SerialWaveExecutor),
+                &self.program,
+                goal,
+                &self.source,
+                &registry,
+                &self.options,
+                inputs,
+                effects,
+            )
+        }
+        fn log(&self, _: LogGoal<'_>, _: &[CallRecord]) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn make_host(source: &str) -> TestHost {
+        let project = crate::project::Project {
+            path: b"two_goals.velme",
+            source: source.as_bytes(),
+            lock: None,
+            config: None,
+            artifacts: &[],
+        };
+        let held = crate::project::Working {
+            outer: None,
+            retained: source.len(),
+        };
+        let prepared = crate::project::Admitted::new(project, None, held, source.len())
+            .expect("admit")
+            .prepare(true);
+        assert!(prepared.diagnostics.is_empty(), "sema: {:?}", prepared.diagnostics);
+        let program = prepared.program.expect("program");
+        let clock = Arc::new(crate::ZeroClock);
+        TestHost {
+            program: Arc::new(program),
+            source: source.to_owned(),
+            file: "two_goals.velme".to_owned(),
+            options: Options::new(clock.clone(), clock.clone(), clock),
+        }
+    }
+
+    fn poll_once<F: Future>(fut: &mut Pin<Box<F>>) -> Poll<F::Output> {
+        fut.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    fn submission_for(p: &PastePrompt) -> PasteSubmission {
+        PasteSubmission {
+            session: p.session.clone(),
+            exchange: p.exchange.clone(),
+            revision: p.revision.clone(),
+            lock_generation: p.lock_generation.clone(),
+            goal: p.goal.clone(),
+            key: p.key.clone(),
+            attempt: p.attempt,
+        }
+    }
+
+    #[test]
+    fn golden_browser_paste_matches_native_initial_and_retry_prompts() {
+        let host = make_host(TWO_GOAL_SOURCE);
+        let options = SynthOptions::default();
+
+        // 1. Capture native `velme build --provider paste` initial and retry prompt bytes for Double.
+        let native_prompts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured = native_prompts.clone();
+        let native_paste = Paste::new(options.clone(), move |prompt| {
+            let mut list = captured.lock().unwrap();
+            list.push(prompt.copy_text());
+            if list.len() == 1 {
+                // Wrong implementation triggers VL0502 verification failure and retry prompt.
+                Some(br#"{"body":"return x * 3"}"#.to_vec())
+            } else {
+                None
+            }
+        });
+        let native_store = MemoryStore::restore(1, None, std::iter::empty::<(_, &[u8])>()).unwrap();
+        let native_tx = native_store.begin(1).unwrap();
+        let native_input = BuildInput {
+            program: &host.program,
+            source: &host.source,
+            file: &host.file,
+            mode: Mode::Build,
+            backend: Some(&native_paste),
+            options: native_paste.options().clone(),
+        };
+        let clock = Arc::new(TestClock);
+        let timing = SynthesisTiming {
+            wall: clock.clone(),
+            monotonic: clock.clone(),
+            sleeper: clock.clone(),
+        };
+        let mut noop = || {};
+        let mut native_fut = Box::pin(build::build(&native_input, native_tx, &host, timing, &mut noop));
+        assert!(matches!(poll_once(&mut native_fut), Poll::Ready(Ok(_))));
+        let native_captured = native_prompts.lock().unwrap().clone();
+        assert_eq!(
+            native_captured.len(),
+            3,
+            "expected Double initial, Double retry, AddOne initial"
+        );
+
+        // 2. Run BrowserPaste on the exact same program, verify initial & retry prompt bytes match byte-for-byte,
+        //    exercise stale/duplicate submission refusal, and finish both goals into one published generation.
+        let store = MemoryStore::restore(1, None, std::iter::empty::<(_, &[u8])>()).unwrap();
+        let tx = store.begin(1).unwrap();
+        let exchange = PasteExchange::new(7, 1, 0, vec!["Double".into(), "AddOne".into()]);
+        let provider = exchange.provider(options);
+        let input = BuildInput {
+            program: &host.program,
+            source: &host.source,
+            file: &host.file,
+            mode: Mode::Build,
+            backend: Some(&provider),
+            options: provider.options().clone(),
+        };
+        let timing = SynthesisTiming {
+            wall: clock.clone(),
+            monotonic: clock.clone(),
+            sleeper: clock,
+        };
+        let mut noop = || {};
+        let mut fut = Box::pin(build::build(&input, exchange.wrap_store(tx), &host, timing, &mut noop));
+
+        assert!(poll_once(&mut fut).is_pending());
+        let p0 = exchange.pending_prompt().expect("initial prompt for Double");
+        assert_eq!(p0.goal, "Double");
+        assert_eq!(p0.attempt, 0);
+        assert_eq!(p0.goal_index, 1);
+        assert_eq!(p0.goal_total, 2);
+        assert!(p0.feedback.is_empty());
+        assert_eq!(p0.prompt_text.as_bytes(), native_captured[0].as_bytes());
+
+        // Mismatched bindings are refused before validation and keep p0 resumable.
+        let mut bad_rev = submission_for(&p0);
+        bad_rev.revision = "2".into();
+        assert_eq!(
+            exchange.submit(&bad_rev, b"ignored".to_vec()),
+            Err(HostTag::StaleHandle)
+        );
+        let mut bad_lock = submission_for(&p0);
+        bad_lock.lock_generation = "1".into();
+        assert_eq!(
+            exchange.submit(&bad_lock, b"ignored".to_vec()),
+            Err(HostTag::StaleHandle)
+        );
+        let mut bad_goal = submission_for(&p0);
+        bad_goal.goal = "AddOne".into();
+        assert_eq!(
+            exchange.submit(&bad_goal, b"ignored".to_vec()),
+            Err(HostTag::StaleHandle)
+        );
+        let mut bad_key = submission_for(&p0);
+        bad_key.key = "b3:0000".into();
+        assert_eq!(
+            exchange.submit(&bad_key, b"ignored".to_vec()),
+            Err(HostTag::StaleHandle)
+        );
+        let mut bad_attempt = submission_for(&p0);
+        bad_attempt.attempt = 1;
+        assert_eq!(
+            exchange.submit(&bad_attempt, b"ignored".to_vec()),
+            Err(HostTag::StaleHandle)
+        );
+
+        // Submit wrong body -> triggers retry prompt for Double with VL0502 feedback.
+        let sub0 = submission_for(&p0);
+        exchange
+            .submit(&sub0, br#"{"body":"return x * 3"}"#.to_vec())
+            .expect("accept attempt 0");
+        // Duplicate submission of attempt 0 before polling is refused.
+        assert_eq!(
+            exchange.submit(&sub0, br#"{"body":"return x * 2"}"#.to_vec()),
+            Err(HostTag::StaleHandle)
+        );
+
+        assert!(poll_once(&mut fut).is_pending());
+        let p1 = exchange.pending_prompt().expect("retry prompt for Double");
+        assert_eq!(p1.goal, "Double");
+        assert_eq!(p1.attempt, 1);
+        assert_eq!(p1.feedback, "VL0503");
+        assert!(
+            !p1.prompt_text.contains("x * 3"),
+            "protected candidate must stay out of retry prompt"
+        );
+        assert_eq!(p1.prompt_text.as_bytes(), native_captured[1].as_bytes());
+        // Duplicate/stale submission of attempt 0 after retry prompt is still refused.
+        assert_eq!(
+            exchange.submit(&sub0, br#"{"body":"return x * 2"}"#.to_vec()),
+            Err(HostTag::StaleHandle)
+        );
+
+        // Submit valid fenced reply for Double -> advances to AddOne (goal 2 of 2).
+        exchange
+            .submit(
+                &submission_for(&p1),
+                b"Here you go:\n```json\n{\"body\":\"return x * 2\"}\n```\n".to_vec(),
+            )
+            .expect("accept Double retry");
+        assert!(poll_once(&mut fut).is_pending());
+        let p2 = exchange.pending_prompt().expect("prompt for AddOne");
+        assert_eq!(p2.goal, "AddOne");
+        assert_eq!(p2.attempt, 0);
+        assert_eq!(p2.goal_index, 2);
+        assert_eq!(p2.goal_total, 2);
+        assert_eq!(p2.verified_goals, vec!["Double".to_owned()]);
+        assert_eq!(p2.prompt_text.as_bytes(), native_captured[2].as_bytes());
+        // Lock is not published yet while AddOne is pending.
+        assert!(store.lock().is_none());
+
+        // Submit valid bare reply for AddOne -> publishes one generation with all goals (Double, AddOne, Main).
+        exchange
+            .submit(&submission_for(&p2), br#"{"body":"return x + 1"}"#.to_vec())
+            .expect("accept AddOne");
+        let Poll::Ready(Ok((report, _))) = poll_once(&mut fut) else {
+            panic!("expected completed build");
+        };
+        assert!(report.goals.iter().all(|g| matches!(g.status, Status::Built(_))));
+        let lock = store.lock().expect("published lock");
+        assert_eq!(lock.entries.entries().len(), 3);
+        let artifacts = store.snapshot();
+        assert!(
+            artifacts
+                .iter()
+                .any(|(_, text)| text.contains("\"paste\"") && text.contains("\"manual\"")),
+            "published artifacts must record paste/manual provenance"
+        );
+    }
+
+    #[test]
+    fn paste_cancel_discards_staged_generation_and_publishes_nothing() {
+        let host = make_host(TWO_GOAL_SOURCE);
+        let store = MemoryStore::restore(1, None, std::iter::empty::<(_, &[u8])>()).unwrap();
+        let tx = store.begin(1).unwrap();
+        let exchange = PasteExchange::new(1, 1, 0, vec!["Double".into(), "AddOne".into()]);
+        let provider = exchange.provider(SynthOptions::default());
+        let input = BuildInput {
+            program: &host.program,
+            source: &host.source,
+            file: &host.file,
+            mode: Mode::Build,
+            backend: Some(&provider),
+            options: provider.options().clone(),
+        };
+        let clock = Arc::new(TestClock);
+        let timing = SynthesisTiming {
+            wall: clock.clone(),
+            monotonic: clock.clone(),
+            sleeper: clock,
+        };
+        let mut noop = || {};
+        let mut fut = Box::pin(build::build(&input, exchange.wrap_store(tx), &host, timing, &mut noop));
+
+        assert!(poll_once(&mut fut).is_pending());
+        let p0 = exchange.pending_prompt().expect("Double prompt");
+        exchange
+            .submit(&submission_for(&p0), br#"{"body":"return x * 2"}"#.to_vec())
+            .expect("verify Double");
+        assert!(poll_once(&mut fut).is_pending());
+        let p1 = exchange.pending_prompt().expect("AddOne prompt");
+        assert_eq!(p1.goal, "AddOne");
+
+        // Cancel during goal 2 of 2: staged Double entry is discarded and nothing is published.
+        exchange.cancel();
+        let Poll::Ready(Ok((report, _))) = poll_once(&mut fut) else {
+            panic!("expected cancelled build to finish");
+        };
+        assert!(report.goals.iter().any(|g| !matches!(g.status, Status::Built(_))));
+        assert!(
+            store.lock().is_none(),
+            "cancelled multi-goal paste must publish nothing"
+        );
+    }
+
+    /// Regression test for P7p2b review finding 3: when a goal exhausts its attempts and fails,
+    /// the next independent goal's prompt must NOT list the failed goal in `verified_goals`, and
+    /// nothing is published when the build finishes.
+    #[test]
+    fn ac_web_03_failed_goal_not_marked_verified_finding_3() {
+        let source = r#"language: velme/0.3
+
+goal First(x: Number) -> Number:
+    plan: "Multiply x by 2."
+    check:
+        - result == x * 2
+
+goal Second(x: Number) -> Number:
+    plan: "Add 1 to x."
+    check:
+        - result == x + 1
+"#;
+        let host = make_host(source);
+        let store = MemoryStore::restore(1, None, std::iter::empty::<(_, &[u8])>()).unwrap();
+        let tx = store.begin(1).expect("begin");
+        let exchange = PasteExchange::new(1, 1, 0, vec!["First".into(), "Second".into()]);
+        let backend = exchange.provider(SynthOptions::default());
+        let input = BuildInput {
+            program: &host.program,
+            source: &host.source,
+            file: &host.file,
+            mode: Mode::Build,
+            backend: Some(&backend),
+            options: backend.options().clone(),
+        };
+        let clock = Arc::new(TestClock);
+        let timing = SynthesisTiming {
+            wall: clock.clone(),
+            monotonic: clock.clone(),
+            sleeper: clock,
+        };
+        let mut noop = || {};
+        let mut fut = Box::pin(build::build(&input, exchange.wrap_store(tx), &host, timing, &mut noop));
+
+        // Exhaust First's attempts with refused replies until the build moves on to Second.
+        let mut first_attempts = 0u32;
+        let p_second = loop {
+            assert!(poll_once(&mut fut).is_pending());
+            let p = exchange.pending_prompt().expect("prompt");
+            if p.goal == "Second" {
+                break p;
+            }
+            assert_eq!(p.goal, "First");
+            assert_eq!(p.attempt, first_attempts);
+            assert!(p.verified_goals.is_empty());
+            first_attempts += 1;
+            assert!(first_attempts <= 10, "First did not exhaust attempts");
+            let wrong = format!(r#"{{"body":"return x * {}"}}"#, first_attempts + 10);
+            exchange
+                .submit(&submission_for(&p), wrong.into_bytes())
+                .expect("submit refused reply");
+        };
+        assert!(first_attempts >= 2, "expected at least one retry before failing First");
+        assert_eq!(p_second.goal, "Second");
+        assert!(
+            p_second.verified_goals.is_empty(),
+            "failed goal First must not appear in verified_goals: {:?}",
+            p_second.verified_goals
+        );
+
+        // Even after Second passes, the overall build fails and publishes nothing.
+        exchange
+            .submit(&submission_for(&p_second), br#"{"body":"return x + 1"}"#.to_vec())
+            .expect("submit valid Second");
+        let Poll::Ready(Ok((report, _))) = poll_once(&mut fut) else {
+            panic!("expected build to complete");
+        };
+        assert!(
+            report
+                .goals
+                .iter()
+                .any(|g| g.goal == "First" && !matches!(g.status, Status::Built(_)))
+        );
+        assert!(
+            report
+                .goals
+                .iter()
+                .any(|g| g.goal == "Second" && matches!(g.status, Status::Built(_)))
+        );
+        assert!(store.lock().is_none(), "build with failed goal must publish nothing");
+    }
+}

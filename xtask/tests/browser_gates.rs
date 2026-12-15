@@ -337,6 +337,11 @@ fn ac_web_02_locked_gallery_shell() {
 }
 
 #[test]
+fn ac_web_03_paste_authoring() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
+#[test]
 fn d_302_site_budget_is_inclusive() {
     release::check_site_budget(release::SITE_BUDGET);
     assert!(std::panic::catch_unwind(|| release::check_site_budget(release::SITE_BUDGET + 1)).is_err());

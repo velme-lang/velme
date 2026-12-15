@@ -1,5 +1,5 @@
 import { get, writable } from "svelte/store";
-import type { BuildResult, BuildSession, Controller } from "./controller";
+import type { BuildResult, BuildSession, Controller, PastePromptView, PasteSession } from "./controller";
 import type { BuildLimits, DisclosureView } from "./provider";
 import { frame, parseExact, type Project } from "./project";
 import { operationOf, session, type Active, type Problem, type Report, type TraceGoal } from "./state";
@@ -82,12 +82,16 @@ export function host(
   const results = new Map<number, Result>();
   const buildFeedback = writable<BuildFeedback | undefined>(undefined);
   const disclosure = writable<BuildDisclosureState | undefined>(undefined);
+  const pastePrompt = writable<PastePromptView | undefined>(undefined);
+  const pasteError = writable<string | undefined>(undefined);
   const lockMarks = writable<ReadonlyMap<string, "added" | "changed">>(new Map());
   const builtArtifacts = writable<ReadonlyMap<string, string>>(new Map());
   let project: Project | undefined;
   let previousLock: { lock: string; artifacts: [string, string][] } | undefined;
+  let lockGeneration = 0n;
   let active: Active | undefined;
   let activeSession: { session: BuildSession; requestId: number; generation: number } | undefined;
+  let activePaste: { session: PasteSession; requestId: number; generation: number } | undefined;
   let buildChoice: { tuple: string; limits?: Partial<BuildLimits> } | undefined;
   let timer = 0;
   let operation = Promise.resolve();
@@ -112,7 +116,31 @@ export function host(
       activeSession = undefined;
       s.cancel();
     }
+    if (activePaste) {
+      const p = activePaste.session;
+      activePaste = undefined;
+      p.cancel();
+    }
     disclosure.set(undefined);
+    pastePrompt.set(undefined);
+    pasteError.set(undefined);
+  }
+
+  function applyBuildResult(draft: Project, result: BuildResult): { status: string; problems: boolean; published: boolean } {
+    if (result.status === "ok" && typeof result.lock === "string") {
+      previousLock = { lock: draft.lock, artifacts: draft.artifacts };
+      const updated: Project = { ...draft, lock: result.lock, artifacts: result.artifacts };
+      lockGeneration += 1n;
+      lockMarks.set(diffLock(draft.lock, result.lock, draft.id));
+      builtArtifacts.set(lockPins(result.lock, draft.id.split("/").at(-1) ?? draft.id));
+      install(updated, frame(updated, release));
+      onLockChange?.(updated);
+      buildFeedback.set({ status: "Build finished", diagnostics: result.diagnostics });
+      return { status: "Build finished", problems: false, published: true };
+    }
+    const status = "Build · problems found";
+    buildFeedback.set({ status, diagnostics: result.diagnostics });
+    return { status, problems: true, published: false };
   }
 
   async function execute(job: Active, draft: Project) {
@@ -205,20 +233,7 @@ export function host(
       if (!sameJob(job, active) || get(state).revision !== revision || get(state).generation !== generation) return;
       activeSession = undefined;
       disclosure.set(undefined);
-      if (result.status === "ok" && typeof result.lock === "string") {
-        previousLock = { lock: draft.lock, artifacts: draft.artifacts };
-        const updated: Project = { ...draft, lock: result.lock, artifacts: result.artifacts };
-        lockMarks.set(diffLock(draft.lock, result.lock, draft.id));
-        builtArtifacts.set(lockPins(result.lock, draft.id.split("/").at(-1) ?? draft.id));
-        install(updated, frame(updated, release));
-        onLockChange?.(updated);
-        published = true;
-        buildFeedback.set({ status: "Build finished", diagnostics: result.diagnostics });
-      } else {
-        problems = true;
-        status = "Build · problems found";
-        buildFeedback.set({ status, diagnostics: result.diagnostics });
-      }
+      ({ status, problems, published } = applyBuildResult(draft, result));
     } catch (error) {
       if (!sameJob(job, active)) return;
       activeSession = undefined;
@@ -229,6 +244,108 @@ export function host(
     } finally {
       clearInterval(clock);
       dispatch({ kind: "finish", generation, requestId, status, problems, report: requestId, published });
+    }
+  }
+
+  async function beginPaste(job: Active, draft: Project) {
+    const { requestId, revision, generation } = job;
+    buildFeedback.set(undefined);
+    disclosure.set(undefined);
+    pastePrompt.set(undefined);
+    pasteError.set(undefined);
+    try {
+      await controller.ready();
+      if (!sameJob(job, active) || get(state).revision !== revision) return;
+      const started = await controller.beginPaste(frame(draft, release), {
+        revision: BigInt(revision).toString(),
+        lockGeneration: lockGeneration.toString(),
+      });
+      if (!sameJob(job, active) || get(state).revision !== revision) {
+        if ("cancel" in started) started.cancel();
+        return;
+      }
+      if ("refused" in started) {
+        buildFeedback.set({ status: "Build refused", diagnostics: started.refused.diagnostics });
+        dispatch({ kind: "finish", generation, requestId, status: "Build · problems found",
+          report: requestId, problems: true, published: false });
+        return;
+      }
+      if ("done" in started) {
+        const outcome = applyBuildResult(draft, started.done);
+        dispatch({ kind: "finish", generation, requestId, report: requestId, ...outcome });
+        return;
+      }
+      activePaste = { session: started, requestId, generation };
+      pastePrompt.set(started.prompt);
+      dispatch({
+        kind: "paste_prompt",
+        generation,
+        requestId,
+        goalIndex: started.prompt.goal_index,
+        goalTotal: started.prompt.goal_total,
+        attempt: started.prompt.attempt,
+      });
+    } catch (error) {
+      if (!sameJob(job, active)) return;
+      const status = safeBuildError(error);
+      buildFeedback.set({ status, diagnostics: [], error: status });
+      dispatch({ kind: "finish", generation, requestId, status, report: requestId, problems: true, published: false });
+    }
+  }
+
+  async function submitPasteReply(replyText: string) {
+    const current = get(state);
+    const job = current.active;
+    const held = activePaste;
+    const draft = project;
+    if (!job || !held || !draft || job.kind !== "Build" || job.mode !== "paste" ||
+        job.phase !== "paste_awaiting" || held.requestId !== job.requestId || held.generation !== job.generation) {
+      return;
+    }
+    const { requestId, revision, generation } = job;
+    const limit = get(pastePrompt)?.max_reply_bytes;
+    if (limit !== undefined && new TextEncoder().encode(replyText).byteLength > limit) {
+      pasteError.set(`Reply exceeds the ${limit} byte limit.`);
+      return;
+    }
+    pasteError.set(undefined);
+    dispatch({ kind: "paste_submit", generation, requestId });
+    try {
+      const step = await held.session.submit(replyText);
+      if (!sameJob(job, active) || get(state).revision !== revision || get(state).generation !== generation) return;
+      if (step.kind === "prompt") {
+        pastePrompt.set(step.prompt);
+        dispatch({
+          kind: "paste_prompt",
+          generation,
+          requestId,
+          goalIndex: step.prompt.goal_index,
+          goalTotal: step.prompt.goal_total,
+          attempt: step.prompt.attempt,
+        });
+      } else {
+        activePaste = undefined;
+        pastePrompt.set(undefined);
+        const outcome = applyBuildResult(draft, step.result);
+        dispatch({ kind: "finish", generation, requestId, report: requestId, ...outcome });
+      }
+    } catch (error) {
+      if (!sameJob(job, active)) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg === "stale_handle" || msg === "reply_too_large") {
+        pasteError.set(
+          msg === "reply_too_large"
+            ? `Reply exceeds the ${get(pastePrompt)?.max_reply_bytes ?? 0} byte limit.`
+            : "Submission no longer matches the current prompt.",
+        );
+        dispatch({ kind: "paste_stale", generation, requestId });
+        return;
+      }
+      activePaste = undefined;
+      pastePrompt.set(undefined);
+      const status = safeBuildError(error);
+      buildFeedback.set({ status, diagnostics: [], error: status });
+      dispatch({ kind: "finish", generation, requestId, status, report: requestId, problems: true, published: false });
     }
   }
 
@@ -261,8 +378,9 @@ export function host(
     if (active && project) {
       const job = active;
       const draft = project;
-      if (job.kind === "Build") operation = operation.then(() => beginBuild(job, draft));
-      else operation = operation.then(() => execute(job, draft));
+      if (job.kind === "Build") {
+        operation = operation.then(() => job.mode === "paste" ? beginPaste(job, draft) : beginBuild(job, draft));
+      } else operation = operation.then(() => execute(job, draft));
     }
   });
 
@@ -277,7 +395,15 @@ export function host(
 
   function startBuild(tuple: string, limits?: Partial<BuildLimits>) {
     buildChoice = { tuple, limits };
-    dispatch({ kind: "explicit", operation: "Build" });
+    dispatch({ kind: "explicit", operation: "Build", mode: "direct" });
+  }
+
+  function startPaste() {
+    dispatch({ kind: "explicit", operation: "Build", mode: "paste" });
+  }
+
+  function switchToPaste() {
+    dispatch({ kind: "switch_to_paste" });
   }
 
   function approveBuild() {
@@ -290,6 +416,7 @@ export function host(
     if (!project || !previousLock) return;
     const restored: Project = { ...project, lock: previousLock.lock, artifacts: previousLock.artifacts };
     previousLock = undefined;
+    lockGeneration += 1n;
     lockMarks.set(new Map());
     builtArtifacts.set(new Map());
     buildFeedback.set(undefined);
@@ -349,7 +476,7 @@ export function host(
   }
 
   return {
-    state, results, disclosure, buildFeedback, lockMarks, builtArtifacts,
-    stop, edit, startBuild, approveBuild, revertLock, abandon, replace, admit, install,
+    state, results, disclosure, pastePrompt, pasteError, buildFeedback, lockMarks, builtArtifacts,
+    stop, edit, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
   };
 }

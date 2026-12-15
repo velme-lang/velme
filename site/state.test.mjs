@@ -271,3 +271,72 @@ test("p7p2a_f4 queued explicit Run and Preview survive lock publication and run 
   assert.equal(afterPreviewPublish.active.kind, "Preview");
   assert.equal(afterPreviewPublish.active.generation, inFlight.generation + 1);
 });
+
+test("p7p2b paste lifecycle: prompt, retry, resume, key isolation, cancel/edit discard, switch from direct, and queued op survives publish", () => {
+  const prep = reduce(edited, { kind: "explicit", operation: "Build", mode: "paste" });
+  assert.equal(prep.active.kind, "Build");
+  assert.equal(prep.active.mode, "paste");
+  assert.equal(prep.active.phase, "paste_preparing");
+
+  // Key changes never affect paste builds.
+  assert.equal(reduce(prep, { kind: "key_changed" }), prep);
+
+  // Receive prompt for goal 1 of 2.
+  const awaiting1 = reduce(prep, {
+    kind: "paste_prompt", generation: prep.generation, requestId: prep.active.requestId,
+    goalIndex: 1, goalTotal: 2, attempt: 0,
+  });
+  assert.equal(awaiting1.active.phase, "paste_awaiting");
+  assert.equal(awaiting1.status, "Paste · goal 1 of 2");
+  assert.equal(reduce(awaiting1, { kind: "key_changed" }), awaiting1);
+
+  // Submit reply -> verifying -> stale refusal returns to awaiting.
+  const verifying1 = reduce(awaiting1, {
+    kind: "paste_submit", generation: awaiting1.generation, requestId: awaiting1.active.requestId,
+  });
+  assert.equal(verifying1.active.phase, "paste_verifying");
+  const afterStale = reduce(verifying1, {
+    kind: "paste_stale", generation: verifying1.generation, requestId: verifying1.active.requestId,
+  });
+  assert.equal(afterStale.active.phase, "paste_awaiting");
+
+  // Retry prompt on goal 1 of 2.
+  const retry1 = reduce(verifying1, {
+    kind: "paste_prompt", generation: verifying1.generation, requestId: verifying1.active.requestId,
+    goalIndex: 1, goalTotal: 2, attempt: 1,
+  });
+  assert.equal(retry1.active.phase, "paste_awaiting");
+  assert.equal(retry1.status, "Paste · retry goal 1 of 2");
+
+  // Edit or cancel discards staged paste generation without bumping generation or setting hasPreviousLock.
+  for (const ev of [edit, { kind: "cancel" }]) {
+    const discarded = reduce(retry1, ev);
+    assert.equal(discarded.active, undefined);
+    assert.equal(discarded.generation, retry1.generation);
+    assert.equal(discarded.hasPreviousLock, false);
+  }
+
+  // Queued explicit Run survives paste publication and runs on the new lock generation.
+  const queuedRun = reduce(verifying1, explicit("Run"));
+  assert.deepEqual(queuedRun.queuedExplicit, { kind: "Run", revision: verifying1.revision });
+  const published = reduce(queuedRun, {
+    kind: "finish", generation: verifying1.generation, requestId: verifying1.active.requestId,
+    report: verifying1.active.requestId, status: "Build finished", problems: false, published: true,
+  });
+  assert.equal(published.generation, verifying1.generation + 1);
+  assert.equal(published.hasPreviousLock, true);
+  assert.equal(published.active.kind, "Check");
+  assert.equal(published.active.runAfter, true);
+  assert.equal(published.active.generation, verifying1.generation + 1);
+
+  // Switch from direct build to paste cancels direct build and starts paste with a fresh requestId.
+  const direct = reduce(edited, explicit("Build"));
+  const directPending = reduce(direct, {
+    kind: "disclosed", generation: direct.generation, requestId: direct.active.requestId, buildMs: 90000,
+  });
+  const switched = reduce(directPending, { kind: "switch_to_paste" });
+  assert.equal(switched.active.kind, "Build");
+  assert.equal(switched.active.mode, "paste");
+  assert.equal(switched.active.phase, "paste_preparing");
+  assert.notEqual(switched.active.requestId, directPending.active.requestId);
+});

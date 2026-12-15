@@ -351,7 +351,7 @@ fn compare(dir: &Path, release: bool) {
 
 pub(super) fn check(root: &Path, release: bool) {
     if release {
-        // AC-WEB-01, AC-WEB-02, AC-SEC-21 and AC-SEC-22 share one verified release run per test binary.
+        // AC-WEB-01, AC-WEB-02, AC-WEB-03, AC-SEC-21 and AC-SEC-22 share one verified release run per test binary.
         static RELEASE: std::sync::Once = std::sync::Once::new();
         RELEASE.call_once(|| {
             let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("browser scratch");
@@ -479,6 +479,16 @@ fn run_provider_gate(root: &Path, scratch: &Path, zero_evidence_site: &Path) {
         Duration::from_secs(125),
     )
     .expect("AC-SEC-21 explicit provider build gate");
+
+    run_harness(
+        Command::new("node")
+            .current_dir(root)
+            .arg("tests/browser/paste.mjs")
+            .arg(zero_evidence_site)
+            .arg(&all_site),
+        Duration::from_secs(125),
+    )
+    .expect("AC-WEB-03 paste authoring gate");
 }
 
 pub(super) fn collect_live_evidence(root: &Path, tuple_id: &str, out_path: &Path) {

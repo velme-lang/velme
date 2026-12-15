@@ -17,12 +17,23 @@
   let keyDraft = "";
   let keyError = "";
   const {
-    state, results, disclosure, buildFeedback, lockMarks, builtArtifacts,
-    edit, stop, startBuild, approveBuild, revertLock, abandon, replace, admit, install,
+    state, results, disclosure, pastePrompt, pasteError, buildFeedback, lockMarks, builtArtifacts,
+    edit, stop, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
   } = host(controller, release, updated => {
     project = updated;
     if (menu === "Build" && dialog?.open) dialog.close();
   });
+  let pasteReply = "";
+  let pasteCopyStatus = "";
+  let pasteFallback = false;
+  let pasteFallbackBox: HTMLTextAreaElement | undefined;
+  let lastExchange = "";
+  $: if (($pastePrompt?.exchange ?? "") !== lastExchange) {
+    lastExchange = $pastePrompt?.exchange ?? "";
+    pasteReply = "";
+    pasteCopyStatus = "";
+    pasteFallback = false;
+  }
   const { dispatch } = state;
   const mobile = matchMedia("(max-width: 767px)");
   let phone = mobile.matches;
@@ -210,7 +221,7 @@
   function closeDialog() {
     keyDraft = "";
     keyError = "";
-    if (menu === "Build" && $state.active?.kind === "Build" && $state.active.phase !== "in_flight") {
+    if (menu === "Build" && $state.active?.kind === "Build" && $state.active.mode !== "paste" && $state.active.phase !== "in_flight") {
       stop();
     }
     if (dialog.open) dialog.close();
@@ -226,6 +237,30 @@
     hasKey = controller.hasKey;
     show("Build");
     if (selectedTuple && hasKey) startBuild(selectedTuple.id);
+  }
+  function beginPasteFromDialog() {
+    if (!project) return;
+    keyDraft = "";
+    keyError = "";
+    if (dialog.open) dialog.close();
+    if (phone && panel === "Code") select("Lock");
+    if ($state.active?.kind === "Build" && $state.active.mode !== "paste") switchToPaste();
+    else startPaste();
+  }
+  async function copyPastePrompt(e: MouseEvent) {
+    if (!e.isTrusted || !$pastePrompt) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw Error("Clipboard unavailable");
+      await navigator.clipboard.writeText($pastePrompt.prompt_text);
+      pasteCopyStatus = "Prompt copied";
+      pasteFallback = false;
+    } catch {
+      pasteFallback = true;
+      pasteCopyStatus = "Clipboard access refused — select and copy the prompt below.";
+      await tick();
+      pasteFallbackBox?.focus();
+      pasteFallbackBox?.select();
+    }
   }
   function selectTuple(id: string) {
     selectedTupleId = id;
@@ -426,6 +461,68 @@
         }}
         on:pointermove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) dispatch({ kind: "split", split: e.clientX / area.clientWidth * 100 }); }}>
       <div class="results">
+        {#if $state.active?.kind === "Build" && $state.active.mode === "paste"}
+          <section class="paste-panel" aria-label="Paste build">
+            <div class="trusted"><b>Velme</b>
+              <h2>Paste build</h2>
+              {#if !$pastePrompt}
+                <p>Preparing paste prompt…</p>
+                <button on:click={stop}>Cancel</button>
+              {:else}
+                <p class="paste-progress"><strong>Goal {$pastePrompt.goal_index} of {$pastePrompt.goal_total}</strong> · {$pastePrompt.goal}</p>
+                {#if $pastePrompt.verified_goals.length}
+                  <p>Verified: {$pastePrompt.verified_goals.join(", ")}</p>
+                {/if}
+                <dl class="disclosure">
+                  <dt>Provider</dt><dd>paste · manual</dd>
+                  <dt>Goals in scope</dt><dd>{$pastePrompt.goals_in_scope.join(", ")}</dd>
+                  <dt>Data sent</dt><dd>{$pastePrompt.data}</dd>
+                  <dt>Prompt size</dt><dd>{$pastePrompt.prompt_bytes} B</dd>
+                </dl>
+                <p>{$pastePrompt.notice}</p>
+                {#if $pastePrompt.attempt > 0 && $pastePrompt.feedback}
+                  <p class="error-text" role="alert">Previous reply refused: {$pastePrompt.feedback}</p>
+                {/if}
+                <ol class="paste-steps">
+                  <li>
+                    <strong>{$pastePrompt.attempt > 0 ? "Copy retry prompt" : "Copy prompt"}</strong>
+                    <div class="inline-actions">
+                      <button class="primary" on:click={copyPastePrompt}>{$pastePrompt.attempt > 0 ? "Copy retry prompt" : "Copy prompt"}</button>
+                    </div>
+                    {#if pasteCopyStatus}<p>{pasteCopyStatus}</p>{/if}
+                    {#if pasteFallback}
+                      <label>Selectable prompt
+                        <textarea class="paste-box" readonly rows="6" bind:this={pasteFallbackBox} value={$pastePrompt.prompt_text}></textarea>
+                      </label>
+                    {/if}
+                    <details class="request-view">
+                      <summary>Exact prompt text ({$pastePrompt.prompt_bytes} bytes)</summary>
+                      <pre role="region" aria-label="Exact prompt text" tabindex="0">{safe($pastePrompt.prompt_text)}</pre>
+                    </details>
+                  </li>
+                  <li>
+                    <strong>Paste into your assistant</strong>
+                    <p>Send the copied prompt to your assistant and copy its reply.</p>
+                  </li>
+                  <li>
+                    <strong>Paste the reply</strong>
+                    <label>Assistant reply
+                      <textarea class="paste-box" rows="6" bind:value={pasteReply} placeholder={'{"body":"..."}'}></textarea>
+                    </label>
+                    {#if $pasteError}<p class="error-text">{$pasteError}</p>{/if}
+                    <div class="inline-actions">
+                      <button class="primary" disabled={!pasteReply.trim() || $state.active?.phase === "paste_verifying"}
+                        on:click={() => submitPasteReply(pasteReply)}>
+                        {$state.active?.phase === "paste_verifying" ? "Verifying…" : "Verify reply"}
+                      </button>
+                      <button on:click={stop}>Cancel</button>
+                    </div>
+                  </li>
+                </ol>
+              {/if}
+            </div>
+          </section>
+        {:else}
         <div tabindex="-1" role="tablist" aria-label="Playground panels" on:keydown={tabKey}>
           {#each visible as tab}
             <button id={"tab-" + tab} role="tab" aria-selected={panel === tab}
@@ -496,6 +593,7 @@
             {/if}
           {/if}
         </div>
+        {/if}
       </div>
     </main>
   {/if}
@@ -517,11 +615,13 @@
     {:else if menu === "Build"}
       <div class="trusted"><b>Velme</b>
         <div class="chooser">
-          <button disabled>Paste prompt (coming next)</button>
+          <button class:primary={!selectedTuple || !hasKey} on:click={beginPasteFromDialog}>
+            {$state.active?.kind === "Build" && $state.active.mode !== "paste" ? "Switch to paste" : "Paste prompt"}
+          </button>
           {#if selectedTuple && hasKey}<span>Direct provider active</span>{/if}
         </div>
         {#if !selectedTuple}
-          <p>No direct provider is enabled for this release. Paste arrives next.</p>
+          <p>No direct provider is enabled for this release. Use Paste to build with your own assistant.</p>
         {:else}
           <label>Provider and model
             <select value={selectedTuple.id} on:change={e => selectTuple(e.currentTarget.value)}>
@@ -567,7 +667,10 @@
             </div>
           {:else if $state.active?.kind === "Build" && $state.active.phase === "in_flight"}
             <p>Building with {selectedTuple.provider} ({selectedTuple.model})… {$state.elapsed} s</p>
-            <button on:click={stop}>Cancel build</button>
+            <div class="inline-actions">
+              <button on:click={stop}>Cancel build</button>
+              <button on:click={beginPasteFromDialog}>Switch to paste</button>
+            </div>
           {:else if hasKey}
             {#if $buildFeedback}
               <p>{$buildFeedback.status}</p>
@@ -575,7 +678,10 @@
                 <p class="error-text">{p.code} · {safe(p.message)}</p>
               {/each}
             {/if}
-            <button class="primary" on:click={() => startBuild(selectedTuple.id)}>Prepare build</button>
+            <div class="inline-actions">
+              <button class="primary" on:click={() => startBuild(selectedTuple.id)}>Prepare build</button>
+              {#if $buildFeedback}<button on:click={beginPasteFromDialog}>Switch to paste</button>{/if}
+            </div>
           {:else}
             <p>Set a key to build directly with {selectedTuple.provider}.</p>
           {/if}

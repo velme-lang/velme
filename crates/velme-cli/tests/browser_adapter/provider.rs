@@ -937,9 +937,11 @@ fn bounds(request: &SynthRequest, limits: &SynthLimits, tuple: Tuple) {
     let tighter = authorize(&mut port, &scope);
     assert_ne!(provider.input_version(), tighter.input_version());
     assert_eq!(tighter.options().max_output_tokens, Some(1234));
+    // Recipe cap (P7p2b): identity uses min(configured, 4,096) = 2000; the lower user
+    // ceiling (1234) applies to the request only.
     if tuple == Tuple::Haiku {
         let mut config = AnthropicConfig::new(tuple.target().model);
-        config.options.max_output_tokens = Some(1234);
+        config.options.max_output_tokens = Some(2000);
         assert_eq!(tighter.input_version(), Anthropic::new(config).input_version());
     }
     let mut call = tighter.complete(request, limits);
