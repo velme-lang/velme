@@ -34,8 +34,11 @@ previous release aside and restore it if the final rename fails.
 Measure the built WASM, browser glue, Worker entry scripts and in-tree TypeScript adapter individually with
 `gzip -n -9`. Report each compressed byte count and their sum
 as **full-runtime size** with its budget. The sum must not exceed 1,750,000 B (D-299); a larger sum fails the gate
-before publication. The state Worker entry, state table and in-tree state binding count in that sum. Report the
-state Worker entry plus binding separately as **Stage 1 incremental size**; above 15,000 B it fails the gate (D-305). Raising the budget needs a new decision with its reason.
+before publication. The state Worker entry, state table and in-tree state binding count in that sum; the binding
+and demo pane ship inside the controller, so `typescript_adapter` counts them (D-309). Report the state Worker entry
+plus the binding and demo pane, built alone by `site/vite.measure.mjs` (never deployed), separately as **Stage 1
+incremental size**; above 15,000 B it fails the gate (D-305, D-309). Raising the budget needs a new decision with
+its reason.
 
 | ID | Acceptance criterion |
 |---|---|
@@ -43,7 +46,7 @@ state Worker entry plus binding separately as **Stage 1 incremental size**; abov
 | AC-WEB-02 | In Chromium select the locked `double_then_add_one` example from the verified gallery. Reject invalid manifests, more than 20 projects, projects over 4 MiB of assets and violations of §2 admission limits before activation. Check and run the example, show 9 and display its lock and trace through scoped host data. After editing, require one automatic Check after 700 ms and discard stale results. Round-trip a fragment link and require the untrusted project to remain idle until user action. Fail on console errors or CSP violations. |
 | AC-WEB-03 | In Chromium exercise manual paste authoring (R-WEB-11, R-WEB-12, R-WEB-13, D-304) on a two-goal dependency-ordered project. Require build disclosure before Copy, fresh-gesture Copy with selectable text-box fallback when clipboard access is refused, refused reply showing the screened reason with retry prompt and resume of the current goal, refusal of stale or duplicate submissions, explicit switch from direct to paste cancelling the direct build, cancellation and edit discarding any staged generation, a verified two-goal paste build publishing one generation with Lock added/changed marks and Revert, zero Fetch and zero provider-port traffic during paste, and zero console errors or CSP violations. |
 | AC-WEB-04 | Lint direct store writes. Require typed per-kind events with opaque Text IDs and canonical decimal strings. Refuse unknown or malformed events before reduction. Serialize edits and completions in arrival order, discard stale and duplicate events and start a fresh epoch on reset. Replay the redacted, versioned in-memory sequence to identical state after evicting oldest whole events into a checkpoint within 1,000 events and 256 KiB including the checkpoint (RFC 0008 §7). |
-| AC-WEB-05 | In Chromium open each pinned demo from the home list and require the state Worker to start only then and to end when the demo is left (R-WEB-03). Require a step to commit its next state and intents together, an editor edit to leave a step unharmed, a ninth waiting event to be refused with a visible status line while the build and execution lane is untouched, a step past 100 ms to end the Worker, drop that demo's queue, keep the committed state and apply no intents and the next event to restart from the committed state, three consecutive failures to disable the demo until the page reloads while a commit between failures keeps it enabled, a selector queued behind another step to be refused, a reply that arrives after Start over to be discarded, and intents never to take focus from the editor. Run every check again against a variant of the shipped Stage 1 chunk that breaks the rule it names and require it to fail. Require no axe violations in either demo and no console errors or CSP violations. |
+| AC-WEB-05 | In Chromium open each pinned demo from the home list and require the state Worker to start only then and to end when the demo is left (R-WEB-03). Require a step to commit its next state and intents together, an editor edit to leave a step unharmed, a ninth waiting event to be refused with a visible status line while the build and execution lane is untouched, a step past 100 ms to end the Worker, drop that demo's queue, keep the committed state and apply no intents and the next event to restart from the committed state, three consecutive failures to disable the demo until the page reloads while a commit between failures keeps it enabled and leaving and reopening it keeps the count (two failures, reopen, one failure disables it), a selector queued behind another step to be refused, a reply that arrives after Start over to be discarded, and intents never to take focus from the editor. Run every check again against a variant of the shipped Stage 1 code (inside the controller, served with a manifest and bootstrap that pin the variant) that breaks the rule it names and require it to fail. Require no axe violations in either demo and no console errors or CSP violations. |
 
 ## 2. Static release and Worker confinement
 
@@ -59,6 +62,13 @@ in the bootstrap and verify their digest before decoding. Check the controller d
 Only the verified snapshot supplies gallery, provider and state metadata. Never refetch those fields.
 The outer publication record binds the final bootstrap and site manifest digests. Neither digest belongs
 inside the site manifest. The WASM SHA-256 remains the runtime and Worker build id (R-WEB-01).
+The executable site assets are exactly the controller and the lazily loaded editor chunk; any other chunk fails the
+gate (D-309, Q-52).
+
+The controller is also `window.velme`, the browser gates' test surface over the production bytes (D-310). It grants
+nothing the UI does not: Build approval and a paste start spend a single-use grant that `grant()` mints only while
+the page has user activation, so the click that asks mints it and the queued work spends it later; without one
+they are refused with `user_activation` (shown as "Build cancelled").
 
 Verify the exact WASM bytes transferred to each Worker. Instantiate only those bytes. URL-loaded modules
 rely on protected immutable publication and the release and protocol handshake. Check the Worker and glue
@@ -208,18 +218,24 @@ host-minted opaque selectors (`s<decimal>`) and returns only allowlisted local i
   status (`demo_activate`, `demo_step`, `demo_commit`, `demo_failed{code}`, `demo_reset`); state bytes, intents and
   the queue are host data, and the state is never parsed and re-serialised in JavaScript (display text is read from
   it, payloads are built as Velme canonical text). A step over 100 ms ends the state Worker (the handshake is not
-  timed), drops that demo's queue, keeps the committed state, applies no intents and records a timeout in the
-  status line. **Disable rule:** a failed step (timeout, Worker fault or refusal) counts one; a commit sets the count
-  to 0; the third consecutive failure disables the demo until the page reloads, including after it is left and
-  reopened, so isolated timeouts on a slow device never disable it. Selectors are host-minted `s<decimal>` ids kept
+  timed, and each start runs one untimed warm-up step per demo before the Worker takes steps), drops that demo's
+  queue, keeps the committed state, applies no intents and records a timeout in the status line. The 100 ms bounds
+  the page-observed round trip from post to reply; at expiry the page yields once, so a reply already queued wins
+  (D-308). **Disable rule:** a failed step (timeout, Worker fault, refusal, or a commit Stage 0 does not apply,
+  as `malformed_protocol`) counts one for that demo for the page load, across leaving, reopening, Start over and
+  resets; only a commit of that demo sets the count to 0; the third consecutive failure disables the demo until the
+  page reloads, including after it is left and reopened, so isolated timeouts on a slow device never disable it
+  (D-308). Selectors are host-minted `s<decimal>` ids kept
   per demo in a table of at most 64; one names a row only for the commit it selects, is refused when it is queued
   behind another step, and `selected` renders as no selection once the rows move. Intents apply in order through a
   closed map from the allowlisted targets (`cart.add:<sku>`, `cart.line:<selector>`, `cart.total`,
   `form.field:<name>`, `form.errors`, `cart.lines`) to elements of the demo's own pane, never a query built from the
   target text; the last focus wins, and focus moves only for a trusted gesture made inside the pane while focus is
   still there (or on the page body because the control that held it was replaced), so it never leaves the editor
-  (WCAG 3.2.1, 3.2.2). The demo components count in the D-302 site budget; the state Worker entry and binding count
-  in the Stage 1 line. Latency over a fixed seeded sequence (100 warm-up and 1,000 measured events per demo) is
-  measured in a dedicated headless Chromium and written beside `size.json` with the CPU, OS and Chromium; nearest-rank
+  (WCAG 3.2.1, 3.2.2). The pane shows each number as the state's own Velme text, and the cart's total is a field its
+  goals keep, never computed by the page. The demo pane and binding ship inside the controller and count, with the
+  state Worker entry, in the Stage 1 line (D-309). Latency over a fixed seeded sequence (100 warm-up and 1,000 measured events per demo) is
+  measured in a dedicated headless Chromium and written beside `size.json` with the CPU model, OS family, architecture
+  and Chromium, plus the first step after each of ten fresh starts (reported, never enforced, D-308); nearest-rank
   p95 above 4 ms or p99 above 8 ms fails only when `VELME_LATENCY_REFERENCE=1` names the reference machine (D-130),
   and is reported everywhere else (AC-WEB-05).

@@ -455,7 +455,7 @@ import { get } from "svelte/store";
 const draft = { source: "", lock: "", input: "", artifacts: [], id: "test" };
 function page(overrides = {}) {
   const app = host({
-    onReplacement() {}, onKeyChange() {}, unload() {}, cancel() {}, ready() {}, ...overrides,
+    onReplacement() {}, onKeyChange() {}, unload() {}, cancel() {}, ready() {}, grant: () => ({ grant: true }), ...overrides,
   }, "test");
   app.install(draft);
   return app;
@@ -569,4 +569,59 @@ test("p7p4b demo events keep generation and status in Stage 0 and fence on a dem
   assert.deepEqual(state.demos, {});
   // An event of an earlier epoch is discarded.
   assert.equal(dispatch({ kind: "demo_activate", demo: "cart", epoch: "0" }), false);
+});
+
+test("arch F6: the click mints the grant and the queued paste start or approval spends it later", async () => {
+  globalThis.window ??= { setInterval, clearInterval, setTimeout, clearTimeout };
+  // The paste start runs on the grant its click minted, however long the job waited behind the operation chain.
+  const minted = [];
+  const spent = [];
+  const grant = () => { const g = Object.freeze({ grant: true, n: minted.length }); minted.push(g); return g; };
+  const app = page({ grant, beginPaste: (_frame, _options, g) => {
+    spent.push(g);
+    return { prompt: { goal_index: 0, goal_total: 1, attempt: 0 }, cancel() {}, submit() {} };
+  } });
+  app.startPaste();
+  assert.equal(minted.length, 1, "minted synchronously in the click");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(spent, [minted[0]]);
+  // Approval: the Approve click mints a grant and the queued approval hands exactly that one to the session.
+  const approved = [];
+  let stop;
+  const build = page({ grant, beginBuild: () => ({ disclosure: { build_ms: 1 }, goals: [], cancel() {},
+    approve: g => { approved.push(g); return new Promise((_, reject) => { stop = reject; }); } }) });
+  build.startBuild("test");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(get(build.state).active?.phase, "pending_approval");
+  build.approveBuild();
+  const clicked = minted.at(-1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(approved, [clicked]);
+  stop(Error("cancelled"));
+  // Without activation the click mints nothing, and nothing is passed on for the controller to refuse.
+  const refused = [];
+  const none = page({ grant: () => undefined, beginPaste: (_f, _o, g) => { refused.push(g); throw Error("user_activation"); } });
+  none.startPaste();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(refused, [undefined]);
+  assert.equal(get(none.state).status, "Build cancelled");
+});
+
+test("arch F8: the duplicate set keeps only the active request's completion ids and at most 1,000", () => {
+  const { dispatch, read, seenIds, counts } = live();
+  dispatch(explicit("Check"));
+  const first = read().active;
+  const id = first.requestId;
+  const tick = elapsed => ({ kind: "tick", epoch: first.epoch, revision: first.revision, generation: first.generation,
+    requestId: id, elapsed: String(elapsed), eventId: id + ":tick:" + elapsed });
+  for (let i = 0; i < 1100; i++) dispatch(tick(i));
+  assert.equal(seenIds(), 1000, "a long request's ticks stay within the 1,000-event window");
+  dispatch(tick(1099));
+  assert.equal(counts.discarded, 1, "a redelivered recent id is still a duplicate");
+  dispatch({ ...finish(read()), eventId: id + ":finish" });
+  assert.equal(read().active, undefined);
+  assert.equal(seenIds(), 0, "the finished request's ids are dropped");
+  // Its redelivered completions are still discarded, as stale.
+  dispatch(tick(5));
+  assert.equal(counts.discarded, 2);
 });

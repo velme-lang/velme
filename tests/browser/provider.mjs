@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
-import { checkHeaders, parse, probeWorker, serve } from "./pages.mjs";
+import { checkHeaders, grants, parse, probeWorker, serve } from "./pages.mjs";
 
 const watchdog = setTimeout(() => { console.error("provider gate deadline"); process.exit(1); }, 120_000);
 const [zeroDir, allDir, subsetDir, mismatchDir] = process.argv.slice(2);
@@ -938,12 +938,13 @@ try {
     await page.evaluate(k => window.velme.setKey(k), SENTINEL);
 
     const runDirectBuild = async (frameBytes, tuple, limits = {}, rev = "10") => {
+      await grants(page);
       return page.evaluate(async ({ frameBytes, tuple, limits, rev }) => {
         window.portTrace = [];
         try {
           const session = await window.velme.beginBuild(Uint8Array.from(frameBytes), { tuple, revision: rev, limits }, () => rev);
           if ("refused" in session) return { kind: "refused", refused: session.refused };
-          const res = await session.approve();
+          const res = await session.approve(window.__grants.shift());
           return { kind: "done", result: res, trace: window.portTrace, summaries: window.velme.summaries };
         } catch (e) {
           return { kind: "error", message: e.message, trace: window.portTrace, summaries: window.velme.summaries };
@@ -968,6 +969,29 @@ try {
       }, editedFrame);
       assert.equal(busyCheck.second, "busy");
       assert.equal(busyCheck.runErr, "busy");
+    }
+
+    // 6d. Arch F6 (D-310): approval spends a grant minted during a user gesture. A scripted call without one, a forged
+    // one or a spent one is refused with user_activation, and a refusal leaves the handle approvable.
+    {
+      await grants(page, 2);
+      const consent = await page.evaluate(async bytes => {
+        const s = await window.velme.beginBuild(Uint8Array.from(bytes), { tuple: "anthropic-messages-haiku-5-5", revision: "1" }, () => "1");
+        const outcome = promise => promise.then(() => "ok", e => e.message);
+        const bare = await outcome(s.approve());
+        const forged = await outcome(s.approve(Object.freeze({ grant: true })));
+        const [spentGrant, valid] = window.__grants.splice(0, 2);
+        const spending = await outcome(window.velme.beginPaste(new Uint8Array(1), { revision: "1", lockGeneration: "1" }, spentGrant));
+        const reused = await outcome(s.approve(spentGrant));
+        const approving = outcome(s.approve(valid));
+        s.cancel();
+        return { bare, forged, spending, reused, approved: await approving };
+      }, editedFrame);
+      assert.equal(consent.bare, "user_activation");
+      assert.equal(consent.forged, "user_activation");
+      assert.notEqual(consent.spending, "user_activation", "the grant was valid when first spent");
+      assert.equal(consent.reused, "user_activation", "a grant is single-use");
+      assert.equal(consent.approved, "cancelled", "the refusals left the handle approvable");
     }
 
     // 6c. Distinct stage (candidate) and attempt (HTTP) counts + transport retries + candidate retry.
@@ -1173,6 +1197,7 @@ try {
         buildFrameExpr(gallerySource.replace("Multiply x by 2.", "Override check."), galleryLock, "", '{"x":4}', galleryArtifacts),
       );
       const beforeHits = seenRequests.length;
+      await grants(page, 16);
       const overrideResults = await page.evaluate(async bytes => {
         const enc = new TextEncoder();
         const cases = [
@@ -1201,7 +1226,7 @@ try {
             if (parsed.tag === "dispatch") { captured = ev.data; return; }
             return realOnMessage(ev);
           };
-          const approval = s.approve().catch(e => e.message);
+          const approval = s.approve(window.__grants.shift()).catch(e => e.message);
           await new Promise(resolve => {
             const poll = () => captured ? resolve() : setTimeout(poll, 5);
             poll();
@@ -1227,6 +1252,7 @@ try {
       }
 
       // Also verify OpenAI store:true override is rejected before Fetch.
+      await grants(page);
       const openaiOverride = await page.evaluate(async bytes => {
         const enc = new TextEncoder();
         const s = await window.velme.beginBuild(Uint8Array.from(bytes), {
@@ -1240,7 +1266,7 @@ try {
           if (parsed.tag === "dispatch") { captured = ev.data; return; }
           return realOnMessage(ev);
         };
-        const approval = s.approve().catch(e => e.message);
+        const approval = s.approve(window.__grants.shift()).catch(e => e.message);
         await new Promise(resolve => { const p = () => captured ? resolve() : setTimeout(p, 5); p(); });
         port.onmessage = realOnMessage;
         const bodyObj = JSON.parse(new TextDecoder().decode(captured.body));
@@ -1352,6 +1378,7 @@ try {
           headers: { ...CORS_HEADERS, "content-type": "application/json" },
           body: codecSuccess("messages"),
         });
+        await grants(page, 2);
         const f1 = await page.evaluate(async ({ badPathFrame, refusedSourceFrame, recoveryFrame, recoveryFrame2 }) => {
           const workerBefore = window.workersByRole.build;
           const err1 = await window.velme.beginBuild(
@@ -1365,7 +1392,7 @@ try {
             { tuple: "anthropic-messages-haiku-5-5", revision: "51" },
             () => "51",
           );
-          const res1 = await s1.approve();
+          const res1 = await s1.approve(window.__grants.shift());
 
           // Cancel while "Preparing build..." on a project that Rust refuses (build_done, no disclose).
           const cancelledP = window.velme.beginBuild(
@@ -1380,7 +1407,7 @@ try {
             { tuple: "anthropic-messages-haiku-5-5", revision: "53" },
             () => "53",
           );
-          const res2 = await s2.approve();
+          const res2 = await s2.approve(window.__grants.shift());
           return {
             err1,
             sameWorkerAfterErr,

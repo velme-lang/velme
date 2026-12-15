@@ -240,3 +240,22 @@ export async function probeWorker(worker, site, blocked, classic = false) {
     assert(result.violations.includes("worker-src"));
   }
 }
+
+// D-310: Build approval and paste start spend a grant minted during a real user gesture. A gate that drives the
+// controller directly clicks a probe button whose handler mints `count` grants into `window.__grants`, as the page's
+// own Approve and Paste buttons do.
+export async function grants(page, count = 1) {
+  await page.evaluate(count => {
+    const button = document.body.appendChild(document.createElement("button"));
+    button.id = "grant-probe";
+    button.textContent = "grant probe";
+    button.style.cssText = "position:fixed;top:0;left:0;z-index:2147483647";
+    button.addEventListener("click", () => {
+      window.__grants = Array.from({ length: count }, () => window.velme.grant());
+      button.remove();
+    }, { once: true });
+  }, count);
+  await page.locator("#grant-probe").click();
+  const minted = await page.evaluate(() => window.__grants.filter(Boolean).length);
+  if (minted !== count) throw Error("the probe click minted " + minted + " of " + count + " grants");
+}

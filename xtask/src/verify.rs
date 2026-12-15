@@ -162,7 +162,8 @@ fn browser_size_table(root: &Path) -> Result<String> {
         .context("missing gzip sizes")?;
     let mut table = String::from("full-runtime size, budget 1750000 (gzip -n -9, bytes)");
     let mut total = 0_u64;
-    // The D-299 total includes the Stage 1 state Worker, state table and binding (D-305).
+    // The D-299 total includes the Stage 1 state Worker and state table (D-305); the binding is inside the
+    // controller, `typescript_adapter` (D-309).
     for name in [
         "velme_web_bg.wasm",
         "velme_web.js",
@@ -170,7 +171,6 @@ fn browser_size_table(root: &Path) -> Result<String> {
         "state-worker.mjs",
         "state-table.json",
         "typescript_adapter",
-        "state_binding",
     ] {
         let size = sizes
             .get(name)
@@ -199,7 +199,8 @@ fn browser_size_table_survives_test_capture() -> Result<()> {
     // P7p4a review finding 1: the release total counts the state Worker, state table and binding, so a report
     // without them, or a total that leaves them out, is refused.
     assert!(browser_size_table(root.path()).is_err());
-    let rows = r#""velme_web_bg.wasm":3,"velme_web.js":2,"worker.mjs":1,"state-worker.mjs":5,"state-table.json":6,"typescript_adapter":4,"state_binding":7"#;
+    // D-309: the state binding ships inside the controller, so `typescript_adapter` already counts it.
+    let rows = r#""velme_web_bg.wasm":3,"velme_web.js":2,"worker.mjs":1,"state-worker.mjs":5,"state-table.json":6,"typescript_adapter":4"#;
     std::fs::write(
         dir.join("size.json"),
         format!(r#"{{"gzip_bytes":{{{rows}}},"total":10}}"#),
@@ -207,12 +208,12 @@ fn browser_size_table_survives_test_capture() -> Result<()> {
     assert!(browser_size_table(root.path()).is_err());
     std::fs::write(
         dir.join("size.json"),
-        format!(r#"{{"gzip_bytes":{{{rows}}},"total":28}}"#),
+        format!(r#"{{"gzip_bytes":{{{rows}}},"total":21}}"#),
     )?;
     assert_eq!(
         browser_size_table(root.path())?,
         "full-runtime size, budget 1750000 (gzip -n -9, bytes)\nvelme_web_bg.wasm 3\nvelme_web.js 2\nworker.mjs 1\n\
-         state-worker.mjs 5\nstate-table.json 6\ntypescript_adapter 4\nstate_binding 7\ntotal 28"
+         state-worker.mjs 5\nstate-table.json 6\ntypescript_adapter 4\ntotal 21"
     );
     Ok(())
 }

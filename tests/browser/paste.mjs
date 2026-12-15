@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
-import { serve } from "./pages.mjs";
+import { grants, serve } from "./pages.mjs";
 
-const deadline = setTimeout(() => { console.error("paste gate deadline"); process.exit(1); }, 115000);
+const deadline = setTimeout(() => { console.error("paste gate deadline"); process.exit(1); }, 130000);
 const zeroSiteDir = process.argv[2];
 const allSiteDir = process.argv[3];
 assert.ok(zeroSiteDir && allSiteDir, "usage: node tests/browser/paste.mjs <zero-site> <all-site>");
@@ -309,10 +309,22 @@ try {
   await page.getByRole("status").filter({ hasText: /^Check (finished|· problems found|failed|stopped at the limit)/ }).waitFor();
 
   // 8. Controller-level stale & duplicate submission refusal, resume, plus Finding 1 & 2 regressions.
+  // Arch F6 (D-310): the grants are minted by a click, then spent only after the page's user activation has expired
+  // (Chromium keeps it about 5 s), as a paste queued behind a long Check would be; a call without one is refused.
+  // Playwright evaluates with a user gesture, so the expiry is awaited inside the same evaluate that spends them.
+  await grants(page, 4);
   const staleCheck = await page.evaluate(async () => {
     const frame = window.__lastPasteFrame;
     if (!frame) throw Error("missing captured paste frame");
-    const session = await window.velme.beginPaste(frame, { revision: "42", lockGeneration: "3" });
+    const started = performance.now();
+    while (navigator.userActivation.isActive && performance.now() - started < 15_000) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    if (navigator.userActivation.isActive) throw Error("user activation must expire before the grants are spent");
+    if (window.velme.grant() !== undefined) throw Error("no grant without user activation");
+    const unasked = await window.velme.beginPaste(frame, { revision: "42", lockGeneration: "3" }).then(() => "ok", e => e.message);
+    if (unasked !== "user_activation") throw Error("a paste start without a grant must be refused, got " + unasked);
+    const session = await window.velme.beginPaste(frame, { revision: "42", lockGeneration: "3" }, window.__grants.shift());
     if (!("submit" in session)) throw Error("expected PasteSession");
     const p = session.prompt;
     const bads = [
@@ -366,7 +378,7 @@ try {
     // clear the 30s deadline timer so a later timeout cannot wipe handlers or retire the Worker.
     window.__activeDeadlineTimers.clear();
     window.__trackTimers = true;
-    const s1 = await window.velme.beginPaste(frame, { revision: "42", lockGeneration: "3" });
+    const s1 = await window.velme.beginPaste(frame, { revision: "42", lockGeneration: "3" }, window.__grants.shift());
     if (!("submit" in s1)) throw Error("expected PasteSession for finding 1");
     const inflight = s1.submit('{"body":"return x * 2"}');
     s1.cancel();
@@ -384,7 +396,7 @@ try {
 
     // Regression test for P7p2b review finding 2 (part B): a non-stale_handle Worker submit error
     // must post paste_cancel so the Worker clears active_paste and a subsequent beginPaste succeeds.
-    const s2 = await window.velme.beginPaste(frame, { revision: "42", lockGeneration: "3" });
+    const s2 = await window.velme.beginPaste(frame, { revision: "42", lockGeneration: "3" }, window.__grants.shift());
     if (!("submit" in s2)) throw Error("expected PasteSession for finding 2");
     const cancelsBefore = window.__pasteOps.filter(o => o === "paste_cancel").length;
     window.__corruptNextPasteSubmit = true;
@@ -397,7 +409,7 @@ try {
     if (workerErr !== "malformed_protocol") throw Error("expected malformed_protocol, got " + workerErr);
     const cancelsAfter = window.__pasteOps.filter(o => o === "paste_cancel").length;
     if (cancelsAfter <= cancelsBefore) throw Error("finding 2: submit error did not post paste_cancel");
-    const s3 = await window.velme.beginPaste(frame, { revision: "42", lockGeneration: "3" });
+    const s3 = await window.velme.beginPaste(frame, { revision: "42", lockGeneration: "3" }, window.__grants.shift());
     if (!("submit" in s3)) throw Error("finding 2: subsequent beginPaste failed after submit error");
     s3.cancel();
 

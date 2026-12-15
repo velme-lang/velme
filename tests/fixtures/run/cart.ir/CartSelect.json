@@ -21,6 +21,12 @@
           {
             "t": "Text"
           }
+        ],
+        [
+          "total",
+          {
+            "t": "Number"
+          }
         ]
       ]
     },
@@ -147,6 +153,14 @@
             "of": {
               "kind": "input",
               "name": "event"
+            }
+          },
+          "total": {
+            "field": "total",
+            "kind": "field",
+            "of": {
+              "kind": "input",
+              "name": "state"
             }
           }
         },

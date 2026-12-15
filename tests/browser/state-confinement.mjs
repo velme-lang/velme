@@ -26,7 +26,7 @@ async function start(page) {
     window.host?.terminate();
     window.host = await window.velme.stateHost();
     const error = await window.host.start().then(() => "started", e => e.message);
-    const step = await window.host.step("cart", "add", '{"lines":[],"selected":""}',
+    const step = await window.host.step("cart", "add", '{"lines":[],"selected":"","total":0}',
       '{"name":"Green tea","price":4.5,"sku":"green-tea"}', { epoch: "1", revision: "1", generation: "0" })
       .then(r => r.status, e => e.message);
     return { error, step, created: window.stateWorkers };
@@ -110,9 +110,9 @@ export async function stateConfinement(browser, site) {
 
     const run = await page.evaluate(async tea => {
       const fence = generation => ({ epoch: "1", revision: "1", generation });
-      const empty = '{"lines":[],"selected":""}';
+      const empty = '{"lines":[],"selected":"","total":0}';
       const ok = await window.host.step("cart", "add", empty, tea, fence("0"));
-      const refused = await window.host.step("cart", "add", '{"selected":"","lines":[]}', tea, fence("1"));
+      const refused = await window.host.step("cart", "add", '{"selected":"","lines":[],"total":0}', tea, fence("1"));
       const busy = [window.host.step("cart", "add", empty, tea, fence("1")),
         window.host.step("cart", "add", empty, tea, fence("1"))];
       const second = await Promise.allSettled(busy);
@@ -132,7 +132,7 @@ export async function stateConfinement(browser, site) {
     assert.deepEqual(run.second, ["ok", "busy"]);
     assert.equal(run.terminated, "terminated");
     assert.equal(run.stopped, "unavailable");
-    assert.deepEqual(run.resumed, { status: "ok", nextState: '{"lines":[],"selected":""}',
+    assert.deepEqual(run.resumed, { status: "ok", nextState: '{"lines":[],"selected":"","total":0}',
       intents: '[{"kind":"focus","target":"cart.lines"}]' });
     assert.equal(run.created, 2);
 

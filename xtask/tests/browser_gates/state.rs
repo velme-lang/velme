@@ -67,6 +67,14 @@ fn lock_artifacts(lock: &str, file: &str) -> Vec<String> {
     ids
 }
 
+/// The demo-id grammar of `velme-state-table/1` (D-307), the one the page's Stage 0 reducer accepts.
+pub(super) fn demo_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    bytes.next().is_some_and(|first| first.is_ascii_lowercase())
+        && id.len() <= 32
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 pub(super) fn check_table(pin: &Value, bytes: &[u8], release: &str) {
     let table: Value = serde_json::from_slice(bytes).expect("state table JSON");
     assert_eq!(table["format"], "velme-state-table/1");
@@ -83,6 +91,11 @@ pub(super) fn check_table(pin: &Value, bytes: &[u8], release: &str) {
         );
     };
     for demo in table["demos"].as_array().expect("demos") {
+        let id = demo["id"].as_str().expect("demo id");
+        assert!(
+            demo_id(id),
+            "state table demo id {id:?} is not ^[a-z][a-z0-9-]{{0,31}}$ (D-307)"
+        );
         let file = demo["file"].as_str().expect("file");
         let lock = demo["lock"].as_str().expect("lock");
         add(
@@ -249,6 +262,19 @@ pub(crate) fn latency(root: &Path, site: &Path, scratch: &Path) -> Value {
 /// Every measured number is checked for sense; the limits fail the run only when `enforced`, else the report says
 /// they are information only.
 pub(super) fn check_latency(measured: &Value, enforced: bool) -> Value {
+    // Gate finding F9: the published report names the machine only by CPU model, OS family, arch and Chromium.
+    let mut keys: Vec<&str> = measured
+        .as_object()
+        .expect("latency report")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["arch", "chromium", "cpu", "demos", "label", "os"],
+        "latency report machine fields"
+    );
     for demo in ["cart", "form"] {
         let figures = &measured["demos"][demo];
         assert_eq!(figures["events"], 1000, "{demo} latency events");
@@ -259,6 +285,16 @@ pub(super) fn check_latency(measured: &Value, enforced: bool) -> Value {
             // Chromium coarsens `performance.now()` to 100 µs without cross-origin isolation, so a fast median can read 0.
             p50 >= 0.0 && max > 0.0 && p50 <= p95 && p95 <= p99 && p99 <= max,
             "{demo} latency figures out of order"
+        );
+        // D-308: the first step after each fresh start is reported, never enforced.
+        let first = &figures["first_after_start"];
+        assert_eq!(
+            first["enforced"], false,
+            "{demo} first step after start is information only"
+        );
+        assert!(
+            first["starts"].as_u64().is_some_and(|n| n > 0) && first["max"].as_f64().is_some_and(|ms| ms >= 0.0),
+            "{demo} first step after start figure"
         );
         if enforced {
             assert!(p95 <= LATENCY_P95_MS, "{demo} p95 {p95} ms exceeds {LATENCY_P95_MS} ms");
@@ -317,8 +353,10 @@ pub(super) fn report(sizes: &Value, measured: &Value) -> Value {
 #[test]
 fn p7p4b_latency_fails_past_its_limits_only_when_enforced() {
     let report = |p95: f64, p99: f64| {
-        let demo = json!({"warmup": 100, "events": 1000, "p50": 0.1, "p95": p95, "p99": p99, "max": 9.0});
-        json!({"demos": {"cart": demo.clone(), "form": demo}})
+        let demo = json!({"warmup": 100, "events": 1000, "p50": 0.1, "p95": p95, "p99": p99, "max": 9.0,
+            "first_after_start": {"starts": 10, "max": 0.5, "enforced": false}});
+        json!({"label": "latency", "chromium": "156", "cpu": "cpu", "os": "darwin", "arch": "arm64",
+            "demos": {"cart": demo.clone(), "form": demo}})
     };
     let reported = check_latency(&report(4.5, 8.5), false);
     assert_eq!(reported["enforced"], false);
@@ -345,7 +383,33 @@ fn p7p4b_latency_fails_past_its_limits_only_when_enforced() {
     let mut coarse = report(1.0, 2.0);
     coarse["demos"]["form"]["p50"] = json!(0.0);
     check_latency(&coarse, false);
-    for bad in [short, cold, empty, report(2.0, 1.0), json!({"demos": {}})] {
+    // Arch F1 (D-308): the first step after a start is reported as information only, never missing or enforced.
+    let mut unmeasured = report(1.0, 2.0);
+    unmeasured["demos"]["cart"]
+        .as_object_mut()
+        .expect("demo")
+        .remove("first_after_start");
+    let mut enforced = report(1.0, 2.0);
+    enforced["demos"]["form"]["first_after_start"]["enforced"] = json!(true);
+    let mut none = report(1.0, 2.0);
+    none["demos"]["form"]["first_after_start"]["starts"] = json!(0);
+    // Gate finding F9: a host-specific release or core count in the published report fails.
+    let mut leaky = report(1.0, 2.0);
+    leaky["cores"] = json!(12);
+    let mut slow = report(1.0, 2.0);
+    slow["demos"]["cart"]["first_after_start"]["max"] = json!(500.0);
+    check_latency(&slow, true);
+    for bad in [
+        short,
+        cold,
+        empty,
+        report(2.0, 1.0),
+        json!({"demos": {}}),
+        unmeasured,
+        leaky,
+        enforced,
+        none,
+    ] {
         assert!(std::panic::catch_unwind(|| check_latency(&bad, false)).is_err());
     }
 }
@@ -413,16 +477,18 @@ fn p7p4a_state_table_must_be_the_pinned_closure() {
             .map(|id| json!({"id": id, "text": text(&format!(".velme/artifacts/{}.json", id.replace(':', "-")))}))
             .collect()
     };
-    let table = |locks: [&str; 2], owners: [&str; 2]| {
+    let named = |ids: [&str; 2], locks: [&str; 2], owners: [&str; 2]| {
         let demos: Vec<Value> = ["cart.velme", "form.velme"]
             .iter()
+            .zip(ids)
             .zip(locks.iter().zip(owners))
-            .map(|(file, (lock, owner))| {
-                json!({"file": file, "source": text(file), "lock": lock, "artifacts": artifacts(owner)})
+            .map(|((file, id), (lock, owner))| {
+                json!({"id": id, "file": file, "source": text(file), "lock": lock, "artifacts": artifacts(owner)})
             })
             .collect();
         serde_json::to_vec(&json!({"format": "velme-state-table/1", "release": "r", "demos": demos})).expect("table")
     };
+    let table = |locks: [&str; 2], owners: [&str; 2]| named(["cart", "form"], locks, owners);
     let files = ["cart.velme", "form.velme"];
     check_table(&pin, &table([&pinned, &pinned], files), "r");
     assert!(std::panic::catch_unwind(|| check_table(&pin, &table([&pinned, &pinned], files), "other")).is_err());
@@ -435,4 +501,13 @@ fn p7p4a_state_table_must_be_the_pinned_closure() {
     assert!(std::panic::catch_unwind(|| check_table(&pin, &table([&pinned, &user], files), "r")).is_err());
     let swapped = ["form.velme", "cart.velme"];
     assert!(std::panic::catch_unwind(|| check_table(&pin, &table([&pinned, &pinned], swapped), "r")).is_err());
+    // Arch F7: a demo id outside the page's Stage 0 grammar fails the release, not the page (D-307).
+    for id in ["Cart2", "todo_list", "", "2cart", &format!("a{}", "b".repeat(32))] {
+        let bytes = named([id, "form"], [&pinned, &pinned], files);
+        assert!(
+            std::panic::catch_unwind(|| check_table(&pin, &bytes, "r")).is_err(),
+            "{id}"
+        );
+    }
+    check_table(&pin, &named(["cart", "form-2"], [&pinned, &pinned], files), "r");
 }

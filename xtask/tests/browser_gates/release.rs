@@ -312,11 +312,10 @@ pub(super) fn stage_release_with_evidence(
     sizes["typescript_adapter"] = json!(adapter);
     total += adapter;
     println!("typescript_adapter {adapter}");
-    // The in-tree state binding is the rest of the runtime's in-tree adapter (D-299, D-305).
+    // D-309: the in-tree state binding and demo pane ship inside the controller, so `typescript_adapter` already
+    // counts them toward D-299; measured alone, they are the binding row of the Stage 1 incremental figure (D-305).
     let binding = gzip("state_binding");
-    sizes["state_binding"] = json!(binding);
-    total += binding;
-    println!("state_binding {binding}");
+    println!("state_binding (inside typescript_adapter) {binding}");
     println!("other site assets {other}, budget {SITE_BUDGET}");
     println!("total {total}");
     let stage1 = json!({state::WORKER: sizes[state::WORKER], "state_binding": binding});

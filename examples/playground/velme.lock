@@ -5,23 +5,23 @@ language = "0.3"
 [[goal]]
 file          = "cart.velme"
 name          = "CartAdd"
-signature     = "b3:6b29a6a339fe8b7248015c265ac74b13645696060fce5a97ff80d62c65452d1d"
-contract_key  = "b3:75c5443bac2e48996936eeb65e71409f7b8723b6158b5727049dbeef7e35ba35"
-artifact      = "b3:36ef10aa022aa3516a38237c570ad536f0cf27695c1e62e20be2bc16615ad5b1"
+signature     = "b3:0467295659ea255923d2c665bb5635fdbaa332b423ac302ca3944e936e151e9a"
+contract_key  = "b3:5365e46eaa77df8f18cc79daaef845b898c64336e00876f7817b77ca5eac118a"
+artifact      = "b3:d388d73590cb8b2919512c6d608b04de888ce58109f510244d75f28c84543608"
 
 [[goal]]
 file          = "cart.velme"
 name          = "CartRemove"
-signature     = "b3:e4f0634a0ca66717bf8293cce05fdf7a722055ede1c82d3756ca896b600a9333"
-contract_key  = "b3:55175d29ee9b538045fa6419cce48809a79b392eb7d2e8a7c9531a796fb05085"
-artifact      = "b3:de8dcfec5dc84c8e25d962cbc67e6727e11dded7cb651b6eb41e620e70995472"
+signature     = "b3:439ef54bdcea3518ca3f830547b13dfe7e5bee13ea8545ed114a7c01e93627b8"
+contract_key  = "b3:089b82d5b2c66ed3a9f7c6c1ec8c68afe66d06259e6443060cb9b2f969b44d2a"
+artifact      = "b3:716491a0cc1dcde025dc528085e451360dc0da4243e62d0dd438904f59c55d1b"
 
 [[goal]]
 file          = "cart.velme"
 name          = "CartSelect"
-signature     = "b3:f39cf73facd8d63f438cf600a9f3162917726c5938b7be1ec9d83b82fb21cc7d"
-contract_key  = "b3:dd438408be2a3c8292a1b8f092a2f05ea489f58816d17265a7a31a3b9a40ff9e"
-artifact      = "b3:9140546115412824f4940900d9eb3c1ce42f84bbfccad3cc9b4019e38c96fb7e"
+signature     = "b3:6d0655dde5416597a40e6efe8082c9beba7aa741dba5a6d2a883cf87e2bf05a1"
+contract_key  = "b3:a088603b7022788ad3681efb4c41cd97581158ba854d48ffa9875a72a65513c0"
+artifact      = "b3:dc9788d3e28af6bcc6c30be04d763c6c563072e3489c1f6edf2889c59fec9ae7"
 
 [[goal]]
 file          = "form.velme"

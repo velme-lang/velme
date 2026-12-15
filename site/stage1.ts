@@ -20,6 +20,8 @@ export type StepReply =
 export type DemoSpec = {
   id: string; file: string; initial: string; kinds: string[]; catalog: string[]; targets: string[];
   source: string; lock: string; artifacts: [string, string][]; goal: string; input: string;
+  /** The event the start-up warm-up sends on the initial state (D-308): the first catalog event, else a sample. */
+  warmup?: [kind: string, payload: string];
 };
 
 const protocol = "velme-web/1";
@@ -136,21 +138,48 @@ export class StateHost {
     const workerPath = "releases/" + pin.id + "/state-worker-" + pin.stateWorker + ".mjs";
     const worker = new Worker("/" + workerPath, { type: "module", name: "state" });
     this.#instance += 1n;
-    let timer: number | undefined;
+    // One startup deadline covers the handshake and the warm-up; the step watchdog times neither (D-308).
+    const timer = window.setTimeout(() => {
+      if (this.#starting?.worker === worker) this.#starting.abort(Error("startup timeout"));
+    }, deadline);
+    const exchange = (post: () => void, accept: (data: any) => void) => new Promise<void>((resolve, reject) => {
+      current();
+      this.#starting = { worker, abort: reject };
+      worker.onerror = () => reject(Error("Worker startup"));
+      worker.onmessage = ({ data }) => {
+        try {
+          accept(data);
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
+      };
+      post();
+    });
     try {
-      await new Promise<void>((resolve, reject) => {
-        this.#starting = { worker, abort: reject };
-        timer = window.setTimeout(() => reject(Error("startup timeout")), deadline);
-        worker.onerror = () => reject(Error("Worker startup"));
-        worker.onmessage = ({ data }) => {
-          if (data.error || data.build !== pin.id || data.protocol !== protocol || data.role !== "state" ||
-              data.workerSource !== pin.stateWorkerSource || data.glueSource !== pin.glueSource ||
-              data.stateTable !== pin.stateTable) reject(Error(data.error ?? "mixed handshake"));
-          else resolve();
-        };
+      await exchange(() => {
         const bytes = this.#wasm.slice(0);
         worker.postMessage({ op: "init", bytes, table }, [bytes, table]);
+      }, data => {
+        if (data.error || data.build !== pin.id || data.protocol !== protocol || data.role !== "state" ||
+            data.workerSource !== pin.stateWorkerSource || data.glueSource !== pin.glueSource ||
+            data.stateTable !== pin.stateTable) throw Error(data.error ?? "mixed handshake");
       });
+      // D-308: one untimed warm-up step per demo on its initial state, so the first timed step after a (re)start
+      // never pays the cold scheduler path. Its reply (ok or refused) is discarded; a fault fails the start.
+      for (const demo of demos) {
+        if (!demo.warmup) continue;
+        const { expected, bytes } = this.#frame(demo.id, demo.warmup[0], demo.initial, demo.warmup[1],
+          { epoch: "0", revision: "0", generation: "0" });
+        await exchange(() => worker.postMessage({ op: "step", frame: bytes }, [bytes.buffer]), data => {
+          let header = "";
+          try {
+            if (data?.op === "step" && !data.error && data.reply instanceof Uint8Array) header = sections(data.reply)[0];
+          } catch {}
+          if (!header.startsWith(expected + ",")) throw Error("startup warm-up");
+        });
+      }
+      current();
     } catch (error) {
       worker.terminate();
       throw error;
@@ -174,22 +203,28 @@ export class StateHost {
   step(demo: string, kind: string, state: string, payload: string, fence: Fence): Promise<StepReply> {
     if (!this.#worker) return Promise.reject(Error("unavailable"));
     if (this.#pending) return Promise.reject(Error("busy"));
-    let ids, bytes: Uint8Array;
+    let framed: { expected: string; bytes: Uint8Array };
     try {
-      ids = {
-        release: this.#pin.id, instance: this.#instance.toString(), epoch: canonical(fence.epoch),
-        revision: canonical(fence.revision), event: (this.#event + 1n).toString(),
-        generation: canonical(fence.generation),
-      };
-      bytes = frame([JSON.stringify({ ...ids, demo, kind }), state, payload]);
+      framed = this.#frame(demo, kind, state, payload, fence);
     } catch (error) {
       return Promise.reject(error);
     }
-    this.#event += 1n;
     return new Promise<StepReply>((resolve, reject) => {
-      this.#pending = { expected: JSON.stringify(ids).slice(0, -1), resolve, reject };
-      this.#worker!.postMessage({ op: "step", frame: bytes }, [bytes.buffer]);
+      this.#pending = { expected: framed.expected, resolve, reject };
+      this.#worker!.postMessage({ op: "step", frame: framed.bytes }, [framed.bytes.buffer]);
     });
+  }
+
+  // One fenced step frame for this instance, and the fence prefix its reply header must echo.
+  #frame(demo: string, kind: string, state: string, payload: string, fence: Fence) {
+    const ids = {
+      release: this.#pin.id, instance: this.#instance.toString(), epoch: canonical(fence.epoch),
+      revision: canonical(fence.revision), event: (this.#event + 1n).toString(),
+      generation: canonical(fence.generation),
+    };
+    const bytes = frame([JSON.stringify({ ...ids, demo, kind }), state, payload]);
+    this.#event += 1n;
+    return { expected: JSON.stringify(ids).slice(0, -1), bytes };
   }
 
   #reply(data: any) {
@@ -237,9 +272,9 @@ export class StateHost {
   /** Terminate the state Worker: an in-flight step is discarded and commits nothing. */
   terminate() {
     this.#start += 1;
+    // A start in progress ends its own Worker (once) when this abort reaches it.
     const starting = this.#starting;
     this.#starting = undefined;
-    starting?.worker.terminate();
     starting?.abort(Error("terminated"));
     const pending = this.#pending;
     this.#pending = undefined;
@@ -259,12 +294,16 @@ function spec(demo: any): DemoSpec {
   const fields: string[][] = events[0]?.fields ?? [];
   const sample = catalog[0] ?? "{" + fields.map(([name]) => JSON.stringify(name) + ":" + JSON.stringify(name)).join(",") + "}";
   const second = inputs[1]?.[0];
+  const listed = events.find(event => Array.isArray(event.payloads) && event.payloads.length);
+  const warmup: [string, string] | undefined = listed ? [listed.kind, listed.payloads[0]]
+    : events[0] ? [events[0].kind, sample] : undefined;
   return {
     id: demo.id, file: demo.file ?? "", initial: demo.initial, kinds: events.map(event => event.kind), catalog,
     targets: demo.intents?.targets ?? [], source: demo.source ?? "", lock: demo.lock ?? "",
     artifacts: (demo.artifacts ?? []).map((artifact: any) => [artifact.id, artifact.text]),
     goal: events[0]?.goal ?? "",
     input: '{"state":' + demo.initial + (second ? "," + JSON.stringify(second) + ":" + sample : "") + "}",
+    warmup,
   };
 }
 
@@ -279,7 +318,7 @@ type Sel = { sku: string; generation: bigint; committed?: bigint };
 type Item = { kind: string; payload: string; gesture: boolean; selector?: string; behind?: boolean };
 type Run = {
   spec: DemoSpec; epoch: string; revision: bigint; generation: bigint; state: string; queue: Item[]; running?: Item;
-  busy: boolean; failures: number; selectors: Map<string, Sel>; serial: number; status: string; batch: number;
+  busy: boolean; selectors: Map<string, Sel>; serial: number; status: string; batch: number;
   intents: Intent[]; gesture: boolean;
 };
 export type LaneView = {
@@ -301,6 +340,25 @@ const messages: Record<string, string> = {
 };
 const refusal = "A step was refused. The last good state is kept.";
 
+// One MessageChannel round trip: every task already queued (a Worker reply among them) runs first.
+function yieldOnce() {
+  return new Promise<void>(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      resolve();
+    };
+    channel.port2.postMessage(undefined);
+  });
+}
+
+// Read canonical state or payload bytes for display: every number keeps its Velme text verbatim (R-WEB-03), so the
+// page never rounds, reformats or computes a value no goal produced.
+function parse(bytes: string): any {
+  return (JSON.parse as (text: string, reviver: (key: string, value: unknown, context: { source: string }) => unknown) => any)(
+    bytes, (_key, value, context) => typeof value === "number" ? context.source : value);
+}
+
 function text(value: string) {
   if (!(value as any).isWellFormed()) throw Error("malformed_protocol");
   return JSON.stringify(value);
@@ -312,6 +370,9 @@ export class DemoLane {
   #watchdog: number;
   #run?: Run;
   #disabled = new Set<string>();
+  // Consecutive failures per demo for the page load (D-308): activation, Start over and leaving keep the count; only
+  // a commit sets it to 0.
+  #failures = new Map<string, number>();
   #starting?: Promise<void>;
 
   constructor(port: Port, hooks: Hooks, watchdog = 100) {
@@ -328,7 +389,7 @@ export class DemoLane {
   activate(demo: DemoSpec, epoch: string) {
     if (this.#run?.running) this.#port.terminate();
     const run: Run = {
-      spec: demo, epoch, revision: 0n, generation: 0n, state: demo.initial, queue: [], busy: false, failures: 0,
+      spec: demo, epoch, revision: 0n, generation: 0n, state: demo.initial, queue: [], busy: false,
       selectors: new Map(), serial: 0, status: "", batch: 0, intents: [], gesture: false,
     };
     this.#run = run;
@@ -384,25 +445,23 @@ export class DemoLane {
     if (!run) return;
     let state: any = {};
     try {
-      state = JSON.parse(run.state);
+      state = parse(run.state);
     } catch {}
     const picked = typeof state.selected === "string" ? run.selectors.get(state.selected) : undefined;
     const chosen = picked?.committed === run.generation ? picked : undefined;
     const lines = (Array.isArray(state.lines) ? state.lines : []).map((line: any) => ({
-      sku: String(line.sku), name: String(line.name), price: Number(line.price).toFixed(2),
+      sku: String(line.sku), name: String(line.name), price: String(line.price),
       quantity: String(line.quantity), selected: !!chosen && chosen.sku === line.sku,
       selector: chosen && chosen.sku === line.sku ? state.selected : "",
     }));
-    const cents = (Array.isArray(state.lines) ? state.lines : [])
-      .reduce((sum: number, line: any) => sum + Math.round(Number(line.price) * 100) * Number(line.quantity), 0);
     const catalog = run.spec.catalog.map(payload => {
-      const item = JSON.parse(payload);
-      return { sku: String(item.sku), name: String(item.name), price: Number(item.price).toFixed(2) };
+      const item = parse(payload);
+      return { sku: String(item.sku), name: String(item.name), price: String(item.price) };
     });
     return {
       id: run.spec.id, status: run.status, queued: run.queue.length, stepping: !!run.running,
       disabled: this.#disabled.has(run.spec.id), batch: run.batch, intents: run.intents, gesture: run.gesture,
-      targets: run.spec.targets, lines, total: (cents / 100).toFixed(2), catalog,
+      targets: run.spec.targets, lines, total: state.total === undefined ? "" : String(state.total), catalog,
       fields: Array.isArray(state.fields) ? state.fields.map((f: any) => ({ name: String(f.name), value: String(f.value) })) : [],
       errors: Array.isArray(state.errors) ? state.errors.map((e: any) => ({ name: String(e.name), message: String(e.message) })) : [],
     };
@@ -488,9 +547,10 @@ export class DemoLane {
   }
 
   #fail(run: Run, code: string, rev: bigint, from: bigint, drop: boolean) {
-    run.failures += 1;
+    const failures = (this.#failures.get(run.spec.id) ?? 0) + 1;
+    this.#failures.set(run.spec.id, failures);
     if (drop) run.queue = [];
-    const last = run.failures >= maxFailures;
+    const last = failures >= maxFailures;
     if (last) this.#disabled.add(run.spec.id);
     this.#zero(run, "demo_failed", {
       demo: run.spec.id, rev: String(rev), from: String(from), code: last ? "disabled" : code,
@@ -527,10 +587,12 @@ export class DemoLane {
         rev, from, true);
     }
     if (outcome.status === "refused") return this.#fail(run, outcome.code, rev, from, false);
-    if (!this.#zero(run, "demo_commit", ids)) return;
+    // A commit Stage 0 refuses or discards (an id outside its grammar, a lane/Stage 0 desync) fails the step loudly
+    // instead of freezing the demo: nothing is committed and it counts toward the Disable rule.
+    if (!this.#zero(run, "demo_commit", ids)) return this.#fail(run, "malformed_protocol", rev, from, true);
     run.state = outcome.nextState;
     run.generation = from + 1n;
-    run.failures = 0;
+    this.#failures.delete(run.spec.id);
     if (item.selector) {
       const picked = run.selectors.get(item.selector);
       if (picked) picked.committed = run.generation;
@@ -541,16 +603,25 @@ export class DemoLane {
     this.#say(run, "");
   }
 
+  // The watchdog bounds the page-observed round trip from post to reply (D-308). At expiry it yields once, so a reply
+  // already queued behind page work (rendering, GC) wins, and only then terminates the Worker.
   #guarded(run: Run, item: Item) {
     return new Promise<StepReply | "timeout">((resolve, reject) => {
-      const timer = setTimeout(() => {
+      let settled = false;
+      const settle = (done: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        done();
+      };
+      const timer = setTimeout(() => void yieldOnce().then(() => settle(() => {
         this.#port.terminate();
         resolve("timeout");
-      }, this.#watchdog);
+      })), this.#watchdog);
       this.#port.step(run.spec.id, item.kind, run.state, item.payload,
         { epoch: run.epoch, revision: String(run.revision), generation: String(run.generation) }).then(
-        reply => { clearTimeout(timer); resolve(reply); },
-        error => { clearTimeout(timer); reject(error); });
+        reply => settle(() => resolve(reply)),
+        error => settle(() => reject(error)));
     });
   }
 

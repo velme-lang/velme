@@ -119,6 +119,67 @@ fn runtime_paths(base: &str, manifest: &Value) -> [String; 5] {
     ]
 }
 
+/// The controller among the site's executable chunks, which must be exactly one `controller-*` and one `editor-*`
+/// (D-309): a new lazily loaded chunk would run in the page without integrity, so it fails the gate.
+pub(super) fn executable_chunks(names: &[String]) -> Result<String, String> {
+    let scripts: Vec<&String> = names
+        .iter()
+        .filter(|name| name.ends_with(".js") || name.ends_with(".mjs"))
+        .collect();
+    let controllers: Vec<&&String> = scripts
+        .iter()
+        .filter(|name| name.starts_with("assets/controller-"))
+        .collect();
+    let editors = scripts.iter().filter(|name| name.starts_with("assets/editor-")).count();
+    match controllers[..] {
+        [controller] if editors == 1 && scripts.len() == 2 => Ok((*controller).clone()),
+        _ => Err(format!(
+            "site scripts must be exactly controller-* and editor-*, found {scripts:?}"
+        )),
+    }
+}
+
+/// D-305 Stage 1 incremental bytes of the in-tree binding and demo pane, which ship inside the controller (D-309):
+/// they are built alone (`site/vite.measure.mjs`, minified, Svelte left out) into a scratch directory that is never
+/// deployed, and summed with `gzip -n -9`.
+fn stage1_bytes(root: &Path, stage: &Path) -> usize {
+    let out = stage.with_file_name(format!(
+        "{}-stage1-measure",
+        stage.file_name().expect("stage name").to_string_lossy()
+    ));
+    let mut npx = Command::new("npx");
+    npx.current_dir(root.join("site"))
+        .args([
+            "vite",
+            "build",
+            "--config",
+            "vite.measure.mjs",
+            "--bypass-lock",
+            "--emptyOutDir",
+            "--outDir",
+        ])
+        .arg(&out);
+    for (key, _) in std::env::vars_os() {
+        let upper = key.to_string_lossy().to_ascii_uppercase();
+        if upper.ends_with("_API_KEY") || upper.starts_with("VELME_SECRET_") || upper == "VELME_PROVIDER_KEY" {
+            npx.env_remove(key);
+        }
+    }
+    super::output(&mut npx);
+    let built = files(&out);
+    let total = built
+        .keys()
+        .filter(|name| name.ends_with(".js"))
+        .map(|name| gzip(&out.join(name)))
+        .sum();
+    assert!(
+        built.contains_key("stage1.js") && built.contains_key("Demo.js"),
+        "Stage 1 measurement build"
+    );
+    fs::remove_dir_all(&out).expect("Stage 1 measurement removed");
+    total
+}
+
 pub(super) fn build(
     root: &Path,
     stage: &Path,
@@ -175,28 +236,23 @@ pub(super) fn build(
     let error = dir.join("404.html");
     fs::write(&error, "<!doctype html><title>Not found</title><p>Not found</p>").expect("inert error page");
     let mut other = gzip(&error);
-    let mut controller = None;
-    let mut binding = None;
     let mut names = Vec::new();
     for name in files(&dir).into_keys() {
         if name == "index.html" || name == "404.html" {
             continue;
         }
+        assert!(name.starts_with("assets/"));
         if name.starts_with("assets/controller-") && name.ends_with(".js") {
-            assert!(controller.replace(name.clone()).is_none());
             manifest["typescript_adapter"] = json!(gzip(&dir.join(&name)));
-        } else if name.starts_with("assets/stage1-") && name.ends_with(".js") {
-            // The in-tree state binding counts toward D-299 and D-305, not the site budget.
-            assert!(binding.replace(name.clone()).is_none());
-            manifest["state_binding"] = json!(gzip(&dir.join(&name)));
         } else {
-            assert!(name.starts_with("assets/"));
             other += gzip(&dir.join(&name));
         }
         names.push(name);
     }
-    let entry = controller.expect("one controller");
-    binding.expect("one state binding chunk");
+    // F2, D-309: the controller is the only SRI-checked entry, so every executable chunk is either the controller or
+    // the one lazily loaded editor chunk (Q-52); Stage 1 and the demo pane are bundled into the controller.
+    let entry = executable_chunks(&names).expect("executable chunks");
+    manifest["state_binding"] = json!(stage1_bytes(root, stage));
     let bootstrap = dir.join("index.html");
     let html = fs::read_to_string(&bootstrap).expect("bootstrap");
     let src = format!("src=\"/{entry}\"");
@@ -300,6 +356,26 @@ pub(crate) fn restage_with_evidence(
     assert!(html.contains(&old_pin), "source bootstrap missing manifest pin");
     fs::write(dest_site.join("index.html"), html.replace(&old_pin, &new_pin)).expect("repin bootstrap");
     (manifest, resolved.publishable)
+}
+
+#[test]
+fn arch_f2_every_executable_chunk_is_the_controller_or_the_editor() {
+    let names = |list: &[&str]| list.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    let shipped = names(&["assets/controller-a.js", "assets/editor-b.js", "assets/index-c.css"]);
+    assert_eq!(executable_chunks(&shipped), Ok("assets/controller-a.js".into()));
+    // The old lazily loaded chunks, any new one, a missing editor or a second controller all fail the gate.
+    for extra in [
+        "assets/stage1-d.js",
+        "assets/Demo-e.js",
+        "assets/anything-f.js",
+        "assets/w.mjs",
+    ] {
+        let mut more = shipped.clone();
+        more.push(extra.into());
+        assert!(executable_chunks(&more).is_err(), "{extra}");
+    }
+    assert!(executable_chunks(&names(&["assets/controller-a.js"])).is_err());
+    assert!(executable_chunks(&names(&["assets/controller-a.js", "assets/controller-b.js"])).is_err());
 }
 
 #[test]

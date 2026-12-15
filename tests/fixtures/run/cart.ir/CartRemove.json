@@ -21,6 +21,12 @@
           {
             "t": "Text"
           }
+        ],
+        [
+          "total",
+          {
+            "t": "Number"
+          }
         ]
       ]
     },
@@ -372,6 +378,42 @@
                         "t": "Text"
                       },
                       "value": ""
+                    },
+                    "total": {
+                      "args": [
+                        {
+                          "fn": {
+                            "body": {
+                              "kind": "binary",
+                              "left": {
+                                "field": "price",
+                                "kind": "field",
+                                "of": {
+                                  "kind": "local",
+                                  "name": "c"
+                                }
+                              },
+                              "op": "mul",
+                              "right": {
+                                "field": "quantity",
+                                "kind": "field",
+                                "of": {
+                                  "kind": "local",
+                                  "name": "c"
+                                }
+                              }
+                            },
+                            "param": "c"
+                          },
+                          "kind": "map",
+                          "list": {
+                            "kind": "local",
+                            "name": "lines"
+                          }
+                        }
+                      ],
+                      "kind": "builtin",
+                      "name": "sum"
                     }
                   },
                   "kind": "record",
@@ -511,6 +553,42 @@
                         "kind": "input",
                         "name": "state"
                       }
+                    },
+                    "total": {
+                      "args": [
+                        {
+                          "fn": {
+                            "body": {
+                              "kind": "binary",
+                              "left": {
+                                "field": "price",
+                                "kind": "field",
+                                "of": {
+                                  "kind": "local",
+                                  "name": "c"
+                                }
+                              },
+                              "op": "mul",
+                              "right": {
+                                "field": "quantity",
+                                "kind": "field",
+                                "of": {
+                                  "kind": "local",
+                                  "name": "c"
+                                }
+                              }
+                            },
+                            "param": "c"
+                          },
+                          "kind": "map",
+                          "list": {
+                            "kind": "local",
+                            "name": "lines"
+                          }
+                        }
+                      ],
+                      "kind": "builtin",
+                      "name": "sum"
                     }
                   },
                   "kind": "record",

@@ -70,6 +70,8 @@ Leaf execution comes before the DAG runtime (F-15, D-16).
 | Loops, `when`/`choose` conditional calls | 0.3 | RFC 0002 (D-180, D-181) |
 | Reading files, HTTPS GET and saving files inside goals | 0.3 | declared and granted effects, RFC 0002 (INV-4, D-173, D-174) |
 | Databases, other HTTP methods, processes, secrets inside goals | Future | Q-36, Q-37 |
+| Project site `velme.dev` (install, quickstart, guide, reference, examples) with the playground on its own origin `play.velme.dev` | Future | D-311; after the P7p gate, before the public P7p gate |
+| Playground with secrets and live `fetch`/`send` in the browser | Future | D-311, D-269; before the launch for non-coders |
 | User-defined effects | Future | 0.3 has five built-in capabilities (D-173) |
 | Automatic production hot swap | Future | Coach, `runtime/32` |
 | Multiple LLM agents, fine-tuning | Future | provider trait allows later |

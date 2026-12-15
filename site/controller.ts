@@ -1,4 +1,5 @@
 import { sharedBinding } from "./binding";
+import { StateHost } from "./stage1";
 import { mount } from "svelte";
 import App from "./App.svelte";
 import {
@@ -54,9 +55,12 @@ export type BuildSession = {
   requestText: string;
   requestBytes: number;
   cached: boolean;
-  approve(): Promise<BuildResult>;
+  /** Run the disclosed build on a grant the user's click minted (D-310); without one it is refused. */
+  approve(grant?: Grant): Promise<BuildResult>;
   cancel(): void;
 };
+/** A single-use proof that the user asked (D-310), minted by `Controller.grant()` only during user activation. */
+export type Grant = { readonly grant: true };
 
 export type PastePromptView = {
   session: string;
@@ -254,7 +258,7 @@ function buildKey(build: readonly [string, string]): string {
 export class Controller {
   #instances = new Map<Role, Instance>();
   #runtime?: Awaited<ReturnType<typeof runtime>>;
-  #state?: InstanceType<typeof import("./stage1").StateHost>;
+  #state?: StateHost;
   #sequence = 0;
   #workerSeq = 0n;
   #pasteOpSeq = 0n;
@@ -274,9 +278,25 @@ export class Controller {
   #buildReplyFence: Promise<void> = Promise.resolve();
   #abandonedBuild?: { resolve: () => void; revokedBuild?: string };
   #orphanBuilds = new Set<string>();
+  #grants = new WeakSet<Grant>();
 
   ready() {
     return this.#ready;
+  }
+
+  /**
+   * D-310: mint a single-use grant if the page has user activation now, else nothing. The click path calls this
+   * synchronously when the user asks, and the queued Build approval or paste start spends it however long it waited.
+   */
+  grant(): Grant | undefined {
+    if (navigator.userActivation?.isActive !== true) return undefined;
+    const grant: Grant = Object.freeze({ grant: true });
+    this.#grants.add(grant);
+    return grant;
+  }
+
+  #spend(grant: Grant | undefined) {
+    return grant !== undefined && this.#grants.delete(grant);
   }
 
   // Consumers share one verified deployment without gaining mutable access to its metadata.
@@ -288,10 +308,9 @@ export class Controller {
     return this.#runtime!.json;
   }
 
-  /** The Stage 1 binding over this verified release (D-305), loaded on first use. */
+  /** The Stage 1 binding over this verified release (D-305), made on first use (bundled in this chunk, D-309). */
   async stateHost() {
     const made = await sharedBinding(this.#state, this.#starting || !this.#runtime, async () => {
-      const { StateHost } = await import("./stage1");
       return new StateHost(JSON.parse(this.#runtime!.json), this.#runtime!.bytes, pin, asset, sha256);
     });
     return this.#state ??= made;
@@ -718,8 +737,11 @@ export class Controller {
       };
       cancelSession = cancelBuild;
 
-      const approve = () => {
+      const approve = (grant?: Grant) => {
         if (finished || approved || this.#active !== abortActive) return Promise.reject(Error("stale_handle"));
+        // D-310: consent needs the grant of a user gesture here, not only in the UI; a refusal leaves the handle
+        // approvable.
+        if (!this.#spend(grant)) return Promise.reject(Error("user_activation"));
         approved = true;
         return new Promise<BuildResult>((resolve, reject) => {
           rejectApproval = reject;
@@ -791,7 +813,10 @@ export class Controller {
   async beginPaste(
     frame: Uint8Array,
     options: { revision: string; lockGeneration: string },
+    grant?: Grant,
   ): Promise<PasteSession | { done: BuildResult } | { refused: BuildResult }> {
+    // D-310: a paste session starts only on the grant of a user gesture, whoever calls it.
+    if (!this.#spend(grant)) throw Error("user_activation");
     if (this.#active || this.#starting) throw Error("busy");
     if (this.#instances.size !== 2) throw Error("unavailable");
     if (parseDecimalU64(options.revision) === undefined || parseDecimalU64(options.lockGeneration) === undefined) {
@@ -1058,6 +1083,8 @@ export class Controller {
 }
 
 const controller = new Controller();
+// R-WEB-02, D-310: the browser gates' test surface over the production bytes. It grants nothing a page script could
+// not reach through the UI: Build approval and paste start still need a grant minted during a user gesture.
 Object.defineProperty(window, "velme", { value: controller });
 window.addEventListener("pagehide", () => controller.dispose());
 const status = document.querySelector("#status")!;
