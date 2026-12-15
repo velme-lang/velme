@@ -81,6 +81,49 @@ pub struct MemoryBuild {
 }
 
 impl MemoryStore {
+    /// Rehydrate an isolated build generation from the host's bounded snapshot.
+    pub fn restore<'a>(
+        revision: u64,
+        lock: Option<Lock>,
+        artifacts: impl Iterator<Item = (Fingerprint, &'a [u8])>,
+    ) -> Result<Self, LoadError> {
+        let store = Self::new(revision);
+        {
+            let mut state = store.state();
+            state.lock = lock;
+            for (id, bytes) in artifacts {
+                let text = crate::store::read_text(id, bytes.to_vec())?;
+                let manifest = crate::store::decode_manifest(id, &text)?;
+                state.artifacts.insert(id, Stored { manifest, text });
+            }
+        }
+        Ok(store)
+    }
+
+    /// Seed additional volatile store entries without failing on corrupt cache items.
+    pub fn seed_cache<'a>(&self, artifacts: impl Iterator<Item = (Fingerprint, &'a [u8])>) {
+        let mut state = self.state();
+        for (id, bytes) in artifacts {
+            if state.artifacts.contains_key(&id) {
+                continue;
+            }
+            if let Ok(text) = crate::store::read_text(id, bytes.to_vec())
+                && let Ok(manifest) = crate::store::decode_manifest(id, &text)
+            {
+                state.artifacts.insert(id, Stored { manifest, text });
+            }
+        }
+    }
+
+    /// Copy only committed artifacts. A failed build never exposes its staged entries.
+    pub fn snapshot(&self) -> Vec<(Fingerprint, String)> {
+        self.state()
+            .artifacts
+            .iter()
+            .map(|(id, entry)| (*id, entry.text.clone()))
+            .collect()
+    }
+
     /// An empty store at the given source revision.
     pub fn new(revision: u64) -> Self {
         Self(Arc::new(Mutex::new(State {

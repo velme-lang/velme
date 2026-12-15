@@ -6,12 +6,26 @@ import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 
-const pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; worker-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+const pagePolicyFor = (origins = []) => {
+  const connect = ["'self'", ...origins].join(" ");
+  return `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; worker-src 'self'; connect-src ${connect}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
+};
 const workerPolicy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'";
 const content = { html: "text/html", js: "text/javascript", mjs: "text/javascript", json: "application/json",
   wasm: "application/wasm", css: "text/css", txt: "text/plain" };
 
-export function parse(text, paths, worker) {
+function evidencedOrigins(manifest) {
+  const tuples = manifest?.providers?.tuples;
+  if (!Array.isArray(tuples)) return [];
+  const origins = new Set();
+  for (const tuple of tuples) {
+    if (typeof tuple?.url === "string") origins.add(new URL(tuple.url).origin);
+  }
+  return [...origins].sort();
+}
+
+export function parse(text, paths, worker, origins = []) {
+  const pagePolicy = pagePolicyFor(origins);
   assert(text.endsWith("\n"));
   const blocks = text.slice(0, -1).split(/\n(?=\/)/);
   assert(blocks.length <= 100, "Pages rule count");
@@ -65,7 +79,9 @@ export async function serve(dir) {
   const worker = base + "worker-" + manifest.sha256["worker.mjs"] + ".mjs";
   const glue = base + "velme_web-" + manifest.sha256["velme_web.js"] + ".js";
   const wasm = base + "velme_web_bg.wasm";
-  const rules = parse(raw, files.keys(), worker);
+  const origins = evidencedOrigins(manifest);
+  const pagePolicy = pagePolicyFor(origins);
+  const rules = parse(raw, files.keys(), worker, origins);
   for (const [path, bytes] of [...files, ["/_headers", raw]]) {
     if (path !== "/manifest.json" && path !== "/index.html") {
       assert.equal(createHash("sha256").update(bytes).digest("hex"), manifest.sha256[path.slice(1)], path);
@@ -94,14 +110,14 @@ export async function serve(dir) {
   });
   server.on("upgrade", (req, socket) => { hits.push(req.url); socket.destroy(); });
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
-  return { server, files, state, rules, raw, hits, worker, glue, wasm, manifest,
+  return { server, files, state, rules, raw, hits, worker, glue, wasm, manifest, pagePolicy, origins,
     origin: "http://127.0.0.1:" + server.address().port };
 }
 
 export async function checkHeaders(page, site) {
   const response = await page.goto(site.origin);
   assert.equal(response.status(), 200);
-  assert.equal(await response.headerValue("content-security-policy"), pagePolicy);
+  assert.equal(await response.headerValue("content-security-policy"), site.pagePolicy);
   for (const [path, headers] of site.rules) {
     const actual = await page.evaluate(async path => {
       const response = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(5000) });

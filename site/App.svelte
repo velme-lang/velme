@@ -11,7 +11,18 @@
   export let sha256: (bytes: ArrayBuffer) => Promise<string>;
   const manifest = controller.manifest;
   const release: string = manifest.release_id;
-  const { state, results, edit, stop, abandon, replace, admit, install } = host(controller, release);
+  const tuples = controller.enabledTuples;
+  let selectedTupleId = tuples[0]?.id ?? "";
+  let hasKey = controller.hasKey;
+  let keyDraft = "";
+  let keyError = "";
+  const {
+    state, results, disclosure, buildFeedback, lockMarks, builtArtifacts,
+    edit, stop, startBuild, approveBuild, revertLock, abandon, replace, admit, install,
+  } = host(controller, release, updated => {
+    project = updated;
+    if (menu === "Build" && dialog?.open) dialog.close();
+  });
   const { dispatch } = state;
   const mobile = matchMedia("(max-width: 767px)");
   let phone = mobile.matches;
@@ -46,6 +57,7 @@
   $: visible = phone ? tabs : tabs.slice(1);
   $: panel = !phone && $state.panel === "Code" ? "Check" : $state.panel;
   $: operation = operationOf($state.active);
+  $: selectedTuple = tuples.find(t => t.id === selectedTupleId) ?? tuples[0];
   $: checked = results.get($state.check);
   $: ran = results.get($state.run);
   $: preview = results.get($state.preview);
@@ -63,12 +75,27 @@
     .map(d => d.message.match(/`([A-Za-z_]\w*)`/)?.[1]).filter(Boolean))];
   $: goals = project ? Array.from(project.source.matchAll(/^goal\s+(\w+)/gm), m => m[1]) : [];
   $: changed = !!project && (project.source !== original.source || project.lock !== original.lock);
+  $: activeDeadline = $state.active?.kind === "Build" ? $state.buildDeadline : 30;
+  $: showTimer = !!$state.active && ($state.active.kind !== "Build" || $state.active.phase === "in_flight");
   $: if (project && holder) {
     holder.style.setProperty("--size", $state.size + "px");
     holder.style.setProperty("--font", $state.font);
   }
   let area: HTMLElement;
   $: area?.style.setProperty("--split", $state.split + "%");
+
+  function lockArtifact(goal: string) {
+    return artifacts.get(goal) ?? $builtArtifacts.get(goal);
+  }
+
+  function lockStatus(goal: string) {
+    if (stale.includes(goal)) return "needs build";
+    if (lockArtifact(goal)) {
+      const mark = $lockMarks.get(goal);
+      return mark ? "locked · " + mark : "locked";
+    }
+    return "not verified";
+  }
 
   async function attach() {
     editor?.destroy();
@@ -180,6 +207,49 @@
     menu = label;
     if (!dialog.open) dialog.showModal();
   }
+  function closeDialog() {
+    keyDraft = "";
+    keyError = "";
+    if (menu === "Build" && $state.active?.kind === "Build" && $state.active.phase !== "in_flight") {
+      stop();
+    }
+    if (dialog.open) dialog.close();
+  }
+  function openBuild() {
+    if (!project) return;
+    if (operation === "Build") {
+      stop();
+      return;
+    }
+    keyDraft = "";
+    keyError = "";
+    hasKey = controller.hasKey;
+    show("Build");
+    if (selectedTuple && hasKey) startBuild(selectedTuple.id);
+  }
+  function selectTuple(id: string) {
+    selectedTupleId = id;
+    if ($state.active?.kind === "Build") stop();
+    if (hasKey && project) startBuild(id);
+  }
+  function applyKey() {
+    const candidate = keyDraft;
+    keyDraft = "";
+    keyError = "";
+    try {
+      controller.setKey(candidate);
+      hasKey = controller.hasKey;
+      if (selectedTuple && project && menu === "Build") startBuild(selectedTuple.id);
+    } catch (error) {
+      keyError = error instanceof Error ? error.message : "Invalid API key.";
+    }
+  }
+  function clearKey() {
+    keyDraft = "";
+    keyError = "";
+    controller.forgetKey();
+    hasKey = controller.hasKey;
+  }
   function guard(action: () => void) {
     if (!$state.modified) return action();
     proceed = action;
@@ -194,10 +264,14 @@
   onMount(() => {
     try { cards = gallery(manifest, controller.manifestText); }
     catch { message = "Invalid gallery manifest."; return; }
+    const unsubKey = controller.onKeyChange(() => { hasKey = controller.hasKey; });
     if (location.hash) void follow(location.hash);
     const resize = () => phone = mobile.matches;
     mobile.addEventListener("change", resize);
-    return () => mobile.removeEventListener("change", resize);
+    return () => {
+      unsubKey();
+      mobile.removeEventListener("change", resize);
+    };
   });
 
   function reset(all: boolean, undo = false) {
@@ -255,6 +329,7 @@
 
   function action(op: Operation) {
     if (!project) return;
+    if (op === "Build") { openBuild(); return; }
     if (operationOf($state.active) === op) void stop();
     else dispatch({ kind: "explicit", operation: op });
   }
@@ -302,7 +377,7 @@
       <span class="title">{title(project.id)}{$state.modified ? " • modified" : ""}</span>
       <button class="desktop" on:click={() => action("Check")}>{operation === "Check" ? "Cancel" : "Check"}</button>
       <button class="primary" on:click={() => action("Run")}>{operation === "Run" ? "Cancel" : "Run"}</button>
-      <button class="desktop" disabled aria-label="Build arrives in a later release" title="Build arrives in a later release">Build</button>
+      <button class="desktop" on:click={openBuild}>{operation === "Build" ? "Cancel" : "Build"}</button>
       <button class="desktop" on:click={share}>Share</button>
       <button class="desktop" on:click={() => show("Reset")}>Reset</button>
       <button class="desktop" on:click={() => show("Settings")}>Settings</button>
@@ -375,8 +450,7 @@
             <div class="trusted"><b>Velme</b>
               {#if stale.length}
                 <h2>Needs build</h2><p>{stale.join(", ")} changed since the last build.</p>
-                <button disabled>Build {stale.length} {stale.length === 1 ? "goal" : "goals"}</button>
-                <p>Build arrives in a later release.</p>
+                <button on:click={openBuild}>Build {stale.length} {stale.length === 1 ? "goal" : "goals"}</button>
               {:else}<h2>{ran ? verified ? "Run finished" : "Run refused" : "Run this revision"}</h2>{/if}
               {#if ran}<p>Ran revision {ran.revision} at {ran.time} · {ran.duration} ms</p>{/if}
               {#each diagnostics as p}<button class="row" on:click={() => jump(p)}>{p.code} · {p.severity} · {p.file}:{p.span?.line}:{p.span?.column} {safe(p.message)}</button>{/each}
@@ -394,11 +468,19 @@
           {:else if panel === "Lock"}
             <div class="trusted"><b>Velme</b><h2>Project lock</h2>
               {#each goals as goal}
-                <details><summary>{goal} · {stale.includes(goal) ? "needs build" : artifacts.has(goal) ? "locked" : "not verified"}</summary>
-                  {#if artifacts.has(goal)}<pre>Verified artifact {artifacts.get(goal)}</pre>
+                <details><summary>{goal} · {lockStatus(goal)}</summary>
+                  {#if lockArtifact(goal)}<pre>Verified artifact {lockArtifact(goal)}</pre>
                   {:else}<p>Not verified</p>{/if}</details>
               {/each}
-              <p>Build arrives in a later release.</p>
+              {#if $state.hasPreviousLock}
+                <button on:click={revertLock}>Revert to previous lock</button>
+              {/if}
+              {#if $buildFeedback}
+                <p>{$buildFeedback.status}</p>
+                {#each $buildFeedback.diagnostics as p}
+                  <button class="row" on:click={() => jump(p)}>{p.code} · {p.severity} · {p.file}:{p.span?.line}:{p.span?.column} {safe(p.message)}</button>
+                {/each}
+              {/if}
             </div>
             {#if project.lock !== original.lock}<h2>Unverified lock text</h2><pre>{safe(project.lock)}</pre>{/if}
           {:else if panel === "Preview"}
@@ -419,18 +501,92 @@
   {/if}
   <footer>
     <span role="status">{$state.status}{loading ? " · Opening…" : ""}</span>
-    {#if $state.active}<span>{$state.elapsed} s {$state.elapsed >= 20 ? " · " + Math.max(0, 30 - $state.elapsed) + " s remaining" : ""}</span>{/if}
+    {#if showTimer}<span>{$state.elapsed} s {$state.elapsed >= activeDeadline - 10 ? " · " + Math.max(0, activeDeadline - $state.elapsed) + " s remaining" : ""}</span>{/if}
     {#if project}<span>Revision {$state.revision}</span>{/if}
     {#if $state.undo}<button on:click={() => reset(false, true)}>Undo reset</button>{/if}
     <span class="release" title={release}>Release {release.slice(0, 10)}</span>
   </footer>
-  <dialog bind:this={dialog} aria-labelledby="dialog-title">
+  <dialog bind:this={dialog} class:wide={menu === "Build"} aria-labelledby="dialog-title"
+    on:cancel|preventDefault={closeDialog}>
     <h2 id="dialog-title">{menu}</h2>
     {#if menu === "More"}
       <button on:click={() => { dialog.close(); action("Check"); }}>{operation === "Check" ? "Cancel" : "Check"}</button>
+      <button on:click={() => { dialog.close(); openBuild(); }}>{operation === "Build" ? "Cancel Build" : "Build"}</button>
       <button on:click={share}>Share</button><button on:click={() => show("Reset")}>Reset</button>
       <button on:click={() => show("Settings")}>Settings</button><button on:click={() => show("Shortcuts")}>Shortcuts</button>
-      <button disabled>Build arrives in a later release</button>
+    {:else if menu === "Build"}
+      <div class="trusted"><b>Velme</b>
+        <div class="chooser">
+          <button disabled>Paste prompt (coming next)</button>
+          {#if selectedTuple && hasKey}<span>Direct provider active</span>{/if}
+        </div>
+        {#if !selectedTuple}
+          <p>No direct provider is enabled for this release. Paste arrives next.</p>
+        {:else}
+          <label>Provider and model
+            <select value={selectedTuple.id} on:change={e => selectTuple(e.currentTarget.value)}>
+              {#each tuples as item}
+                <option value={item.id}>{item.provider} · {item.model}</option>
+              {/each}
+            </select>
+          </label>
+          <p>{selectedTuple.prerequisites}</p>
+          <p>Your key stays in this tab's memory and goes only to {selectedTuple.provider} ({selectedTuple.url}) on Build.</p>
+          <div class="key-row">
+            <label>API key
+              <input type="password" autocomplete="off" spellcheck="false" bind:value={keyDraft}
+                placeholder={hasKey ? "Enter new key to replace" : "Paste provider key"}
+                on:keydown={e => { if (e.key === "Enter" && keyDraft) applyKey(); }}>
+            </label>
+            <div class="inline-actions">
+              <button disabled={!keyDraft} on:click={applyKey}>{hasKey ? "Replace key" : "Use key"}</button>
+              <button disabled={!hasKey} on:click={clearKey}>Forget key</button>
+            </div>
+          </div>
+          {#if hasKey}<p>API key is set in this tab's memory.</p>{/if}
+          {#if keyError}<p class="error-text">{keyError}</p>{/if}
+
+          {#if $state.active?.kind === "Build" && $state.active.phase === "disclosing"}
+            <p>Preparing build disclosure…</p>
+            <button on:click={stop}>Cancel</button>
+          {:else if $state.active?.kind === "Build" && $state.active.phase === "pending_approval" && $disclosure}
+            <h3>Build disclosure</h3>
+            <dl class="disclosure">
+              <dt>Destination</dt><dd>{$disclosure.disclosure.target.provider} · {$disclosure.disclosure.target.url}</dd>
+              <dt>Model</dt><dd>{$disclosure.disclosure.target.model}</dd>
+              <dt>Goals in scope</dt><dd>{$disclosure.goals.length ? $disclosure.goals.join(", ") : "None (cached)"}</dd>
+              <dt>Data sent</dt><dd>{$disclosure.disclosure.data}</dd>
+              <dt>Output-token cap</dt><dd>{$disclosure.disclosure.output_tokens}</dd>
+              <dt>Request size</dt><dd>{$disclosure.requestBytes} B (limit {$disclosure.disclosure.request_bytes} B)</dd>
+              <dt>Limits</dt><dd>{$disclosure.disclosure.max_calls_per_build} calls · {$disclosure.disclosure.attempts} HTTP attempts · {Math.floor($disclosure.disclosure.build_ms / 1000)} s total · {Math.floor($disclosure.disclosure.attempt_ms / 1000)} s per attempt · reply cap {$disclosure.disclosure.reply_bytes} B</dd>
+            </dl>
+            <p>Charges are billed to your key by {$disclosure.disclosure.target.provider} with no estimate from the playground. {$disclosure.disclosure.charge_notice}</p>
+            <div class="inline-actions">
+              <button class="primary" on:click={approveBuild}>Approve and Build</button>
+              <button on:click={closeDialog}>Cancel</button>
+            </div>
+          {:else if $state.active?.kind === "Build" && $state.active.phase === "in_flight"}
+            <p>Building with {selectedTuple.provider} ({selectedTuple.model})… {$state.elapsed} s</p>
+            <button on:click={stop}>Cancel build</button>
+          {:else if hasKey}
+            {#if $buildFeedback}
+              <p>{$buildFeedback.status}</p>
+              {#each $buildFeedback.diagnostics as p}
+                <p class="error-text">{p.code} · {safe(p.message)}</p>
+              {/each}
+            {/if}
+            <button class="primary" on:click={() => startBuild(selectedTuple.id)}>Prepare build</button>
+          {:else}
+            <p>Set a key to build directly with {selectedTuple.provider}.</p>
+          {/if}
+        {/if}
+      </div>
+      {#if $state.active?.kind === "Build" && $state.active.phase === "pending_approval" && $disclosure}
+        <details class="request-view">
+          <summary>Exact request text ({$disclosure.requestBytes} bytes)</summary>
+          <pre role="region" aria-label="Exact request text" tabindex="0">{$disclosure.requestText ? safe($disclosure.requestText) : "(No provider request needed — all goals hit the lock or store.)"}</pre>
+        </details>
+      {/if}
     {:else if menu === "Reset"}
       <button on:click={() => reset(false)}>Reset this file</button>
       <button on:click={() => reset(true)}>Reset project to the gallery original</button>
@@ -460,6 +616,6 @@
       <p>Leaving discards your unsaved changes.</p>
       <button on:click={() => { dialog.close(); proceed?.(); }}>Discard changes</button>
     {/if}
-    <button class="primary" on:click={() => dialog.close()}>{menu === "Leave project?" ? "Stay" : "Close"}</button>
+    <button class="primary" on:click={closeDialog}>{menu === "Leave project?" ? "Stay" : "Close"}</button>
   </dialog>
 </div>

@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use velme_builtins::Value;
-use velme_check::{Invocation, calls};
+pub use velme_check::Invocation;
+use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_ir::{
     Fingerprint, Origin, Request, Synthesis, ValidIr, contract_key, signature, synthesis_key, to_canonical_string,

@@ -65,7 +65,8 @@ immutable assets and Worker responses. Enforce one effective CSP and cache polic
 
 The page uses `default-src 'none'`, same-origin scripts, styles, fonts,
 images and Workers, and `'none'` for object-src, base-uri, frame-ancestors and form-action. Restrict connect-src
-to the release origin until a provider tuple has evidence (R-SEC-22). Each Worker response enforces
+to the release origin until a provider tuple has release-bound evidence, adding only evidenced provider origins on the
+document response (R-SEC-22, D-303). Each Worker response enforces
 `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'`.
 Forbid inline, blob and data scripts and generic eval. Keep provider authority on the page. Escape controls
 and render untrusted values only as text, never as markup, links, styles or trusted labels.
@@ -139,7 +140,7 @@ expandable read-only view of the exact request text. The key field lives in this
 the key stays in this tab's memory and goes only to the named provider on Build; "Forget key" is beside it.
 Paste uses the same disclosure before the gesture that copies the prompt.
 
-**R-WEB-12** **Build result.** A verified build publishes to the lock as native Build does. The Lock panel marks
+**R-WEB-12** **Build result.** A verified build publishes a complete verified generation with native lock content (R-ART-15); any failed goal publishes nothing (RFC 0008 §1). The Lock panel marks
 entries added or changed against the previous lock, and "Revert to previous lock" restores that lock until the
 next build or project switch. The page keeps at most one previous lock in memory for this.
 

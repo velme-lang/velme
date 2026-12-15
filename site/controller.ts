@@ -1,5 +1,15 @@
 import { mount } from "svelte";
 import App from "./App.svelte";
+import {
+  DEFAULT_BUILD_LIMITS,
+  ProviderHost,
+  parseDecimalU64,
+  type BuildLimits,
+  type DisclosureView,
+  type SafeSummary,
+  type TupleEntry,
+} from "./provider";
+import type { Problem } from "./state";
 import "./shell.css";
 
 declare const __VELME__: { id: string; worker: string; glue: string; workerSource: string; glueSource: string };
@@ -15,8 +25,34 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 type Role = "build" | "execution";
 type Operation = "check" | "run" | "preview";
-type Instance = { worker: Worker; workerId: number };
+type Instance = { worker: Worker; workerId: number; workerIdStr: string };
 type Approval = (scope: Readonly<Record<string, unknown>>) => boolean | Promise<boolean>;
+
+export type BuildOptions = {
+  tuple: string;
+  revision: string;
+  serial?: string;
+  limits?: Partial<BuildLimits>;
+};
+
+export type BuildResult = {
+  status: "ok" | "failed";
+  lock: string | null;
+  artifacts: [string, string][];
+  goals: { goal: string; status: string; source: string | null }[];
+  diagnostics: Problem[];
+  summary: { calls: number; lock_hits: number; store_hits: number; synthesized: number };
+};
+
+export type BuildSession = {
+  disclosure: DisclosureView;
+  goals: string[];
+  requestText: string;
+  requestBytes: number;
+  cached: boolean;
+  approve(): Promise<BuildResult>;
+  cancel(): void;
+};
 
 async function asset(path: string, cap: number) {
   const response = await fetch("/" + path, {
@@ -156,10 +192,22 @@ function snapshot(frame: Uint8Array, preview: boolean, changes: [string, string]
   return bytes;
 }
 
+type BuildHook = {
+  onDisclose?: (disclosure: DisclosureView) => void;
+  onTerminal?: (code: string) => void;
+  onMalformed?: (reason: string) => void;
+  getRevision?: () => string;
+};
+
+function buildKey(build: readonly [string, string]): string {
+  return build[0] + ":" + build[1];
+}
+
 export class Controller {
   #instances = new Map<Role, Instance>();
   #runtime?: Awaited<ReturnType<typeof runtime>>;
   #sequence = 0;
+  #workerSeq = 0n;
   #revision = 0;
   #generation = 0;
   #frame?: Uint8Array;
@@ -167,6 +215,15 @@ export class Controller {
   #active?: () => void;
   #starting = false;
   #ready = Promise.resolve();
+  #provider = new ProviderHost();
+  #boundWorker?: Instance;
+  #buildHook: BuildHook = {};
+  #keyListeners = new Set<() => void>();
+  #portFence: Promise<void> = Promise.resolve();
+  #resolvePortIdle?: () => void;
+  #buildReplyFence: Promise<void> = Promise.resolve();
+  #abandonedBuild?: { resolve: () => void; revokedBuild?: string };
+  #orphanBuilds = new Set<string>();
 
   ready() {
     return this.#ready;
@@ -185,10 +242,109 @@ export class Controller {
     return { report: this.#report, frame: this.#frame?.slice(), generation: this.#generation };
   }
 
+  get enabledTuples(): readonly TupleEntry[] {
+    return this.#provider.enabledTuples;
+  }
+
+  get hasKey(): boolean {
+    return this.#provider.hasKey;
+  }
+
+  get keyGeneration(): string {
+    return this.#provider.keyGeneration;
+  }
+
+  get summaries(): readonly SafeSummary[] {
+    return this.#provider.summaries;
+  }
+
+  setKey(key: string) {
+    if (this.#provider.setKey(key)) this.#armPortFence();
+    for (const notify of this.#keyListeners) notify();
+  }
+
+  forgetKey() {
+    if (this.#provider.forgetKey()) this.#armPortFence();
+    for (const notify of this.#keyListeners) notify();
+  }
+
+  #armPortFence() {
+    if (!this.#boundWorker || this.#resolvePortIdle) return;
+    this.#portFence = new Promise<void>(resolve => {
+      const timer = window.setTimeout(() => {
+        if (this.#resolvePortIdle === done) this.#resolvePortIdle = undefined;
+        resolve();
+      }, 200);
+      const done = () => {
+        clearTimeout(timer);
+        if (this.#resolvePortIdle === done) this.#resolvePortIdle = undefined;
+        resolve();
+      };
+      this.#resolvePortIdle = done;
+    });
+  }
+
+  #armAbandonedBuildReply() {
+    if (!this.#boundWorker || this.#abandonedBuild) return;
+    this.#buildReplyFence = new Promise<void>(resolve => {
+      const entry: { resolve: () => void; revokedBuild?: string } = { resolve: () => {} };
+      const timer = window.setTimeout(() => entry.resolve(), deadline);
+      entry.resolve = () => {
+        clearTimeout(timer);
+        if (this.#abandonedBuild === entry) this.#abandonedBuild = undefined;
+        resolve();
+      };
+      this.#abandonedBuild = entry;
+    });
+  }
+
+  #retireBuildWorker(instance: Instance) {
+    if (this.#instances.get("build") !== instance) return;
+    this.#provider.invalidate();
+    instance.worker.terminate();
+    this.#instances.delete("build");
+    this.#boundWorker = undefined;
+    this.#orphanBuilds.clear();
+    this.#abandonedBuild?.resolve();
+    this.#buildReplyFence = Promise.resolve();
+    this.#resolvePortIdle?.();
+    this.#portFence = Promise.resolve();
+    this.#provider.detach();
+    this.#starting = true;
+    this.#ready = this.#start("build").finally(() => { this.#starting = false; });
+  }
+
+  #invalidateWithFence() {
+    if (this.#provider.invalidate()) this.#armPortFence();
+  }
+
+  onKeyChange(listener: () => void) {
+    this.#keyListeners.add(listener);
+    return () => this.#keyListeners.delete(listener);
+  }
+
+  dispose() {
+    this.#provider.dispose();
+    this.#boundWorker = undefined;
+    this.cancel();
+    for (const notify of this.#keyListeners) notify();
+  }
+
   async #start(role: Role) {
     const release = this.#runtime!;
     const worker = new Worker(release.url, { type: "module", name: role });
-    const instance = { worker, workerId: ++this.#sequence };
+    const workerId = ++this.#sequence;
+    this.#workerSeq += 1n;
+    const instance: Instance = { worker, workerId, workerIdStr: this.#workerSeq.toString() };
+    if (role === "build") {
+      this.#boundWorker = undefined;
+      this.#orphanBuilds.clear();
+      this.#abandonedBuild?.resolve();
+      this.#buildReplyFence = Promise.resolve();
+      this.#resolvePortIdle?.();
+      this.#portFence = Promise.resolve();
+      this.#provider.detach();
+    }
     this.#instances.set(role, instance);
     let timer: number | undefined;
     try {
@@ -218,12 +374,15 @@ export class Controller {
     if (this.#active || this.#starting) throw Error("busy");
     this.#starting = true;
     const stop = () => {
+      this.#boundWorker = undefined;
+      this.#provider.detach();
       for (const { worker } of this.#instances.values()) worker.terminate();
       this.#instances.clear();
     };
     stop();
     try {
       this.#runtime = await runtime();
+      this.#provider.configure(JSON.parse(this.#runtime.json));
       await this.#start("build");
       await this.#start("execution");
       this.#ready = Promise.resolve();
@@ -283,6 +442,286 @@ export class Controller {
     return await this.#request("run", undefined, candidate, true) === "admitted";
   }
 
+  async #ensureProviderPort(instance: Instance): Promise<void> {
+    if (this.#boundWorker === instance) return;
+    const { worker, workerIdStr } = instance;
+    const channel = new MessageChannel();
+    const waitMsg = (op: string) => new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(Error("timeout")), deadline);
+      const cleanup = () => {
+        clearTimeout(timer);
+        worker.onmessage = worker.onerror = worker.onmessageerror = null;
+      };
+      worker.onerror = worker.onmessageerror = () => { cleanup(); reject(Error("Worker failed")); };
+      worker.onmessage = ({ data }) => {
+        if (data?.op !== op) return;
+        cleanup();
+        if (data.error || !data.ok) reject(Error(data.error ?? "malformed_protocol"));
+        else resolve();
+      };
+    });
+    const attached = waitMsg("port_attached");
+    worker.postMessage({ op: "attach_port", port: channel.port2 }, [channel.port2]);
+    await attached;
+    this.#provider.attach(channel.port1, {
+      onDisclose: d => {
+        const key = buildKey(d.build);
+        if (this.#orphanBuilds.delete(key) || !this.#buildHook.onDisclose) {
+          if (this.#abandonedBuild) this.#abandonedBuild.revokedBuild = key;
+          this.#invalidateWithFence();
+          return;
+        }
+        this.#buildHook.onDisclose(d);
+      },
+      onTerminal: (_build, _abort, code) => this.#buildHook.onTerminal?.(code),
+      onMalformed: reason => this.#buildHook.onMalformed?.(reason),
+      getRevision: () => this.#buildHook.getRevision ? this.#buildHook.getRevision() : BigInt(this.#revision).toString(),
+    });
+    worker.addEventListener("message", ({ data }) => {
+      if (typeof data?.summaries === "string") this.#provider.updateSummaries(data.summaries);
+      if (data?.op === "port_idle") this.#resolvePortIdle?.();
+      if (this.#abandonedBuild &&
+          (data?.op === "build_disclosed" || data?.op === "build_done" || data?.op === "build_error")) {
+        const abandoned = this.#abandonedBuild;
+        abandoned.resolve();
+        if (data.op === "build_disclosed" && Array.isArray(data.build) && data.build.length === 2) {
+          const key = buildKey(data.build);
+          if (abandoned.revokedBuild !== key) {
+            this.#orphanBuilds.add(key);
+            this.#armPortFence();
+          }
+        }
+      }
+    });
+    const bound = waitMsg("port_bound");
+    this.#provider.sendBind(pin.id, workerIdStr);
+    await bound;
+    this.#boundWorker = instance;
+  }
+
+  async beginBuild(
+    frame: Uint8Array,
+    options: BuildOptions,
+    getRevision?: () => string,
+  ): Promise<BuildSession | { refused: BuildResult }> {
+    if (this.#active || this.#starting) throw Error("busy");
+    if (this.#instances.size !== 2) throw Error("unavailable");
+    if (!this.#provider.enabledTuples.some(t => t.id === options.tuple)) throw Error("unavailable");
+    if (parseDecimalU64(options.revision) === undefined) throw Error("malformed_protocol");
+    if (options.serial !== undefined && parseDecimalU64(options.serial) === undefined) throw Error("malformed_protocol");
+    unpack(frame);
+
+    const instance = this.#instances.get("build")!;
+    const { worker } = instance;
+    let settled = false;
+    let cancelledEarly = false;
+    let cancelSession: () => void = () => { cancelledEarly = true; };
+    const abortActive = () => cancelSession();
+    this.#active = abortActive;
+
+    const releaseSlot = () => {
+      if (this.#active === abortActive) this.#active = undefined;
+      this.#buildHook = {};
+    };
+
+    try {
+      await this.#ensureProviderPort(instance);
+      await this.#buildReplyFence;
+      await this.#portFence;
+      if (cancelledEarly || this.#active !== abortActive || this.#instances.get("build") !== instance) {
+        throw Error("cancelled");
+      }
+
+      const lim = options.limits ?? {};
+      const clamp = (v: number | undefined, def: number) =>
+        v === undefined ? def : Math.max(0, Math.min(def, Math.floor(v)));
+      const settings: Record<string, unknown> = {
+        revision: options.revision,
+        key_generation: this.#provider.keyGeneration,
+        tuple: options.tuple,
+        output_tokens: clamp(lim.output_tokens, DEFAULT_BUILD_LIMITS.output_tokens),
+        reply_bytes: clamp(lim.reply_bytes, DEFAULT_BUILD_LIMITS.reply_bytes),
+        request_bytes: clamp(lim.request_bytes, DEFAULT_BUILD_LIMITS.request_bytes),
+        attempts: clamp(lim.attempts, DEFAULT_BUILD_LIMITS.attempts),
+        attempt_ms: clamp(lim.attempt_ms, DEFAULT_BUILD_LIMITS.attempt_ms),
+        build_ms: clamp(lim.build_ms, DEFAULT_BUILD_LIMITS.build_ms),
+        max_calls_per_build: clamp(lim.max_calls_per_build, DEFAULT_BUILD_LIMITS.max_calls_per_build),
+      };
+      if (options.serial !== undefined) settings.serial = options.serial;
+
+      const copy = frame.slice();
+      type DisclosedMeta = {
+        build?: readonly [string, string];
+        goals: string[];
+        requestText: string;
+        requestBytes: number;
+        cached: boolean;
+      };
+      const disclosed = await new Promise<
+        { kind: "disclosed"; disclosure: DisclosureView; meta: DisclosedMeta } | { kind: "refused"; result: BuildResult }
+      >((resolve, reject) => {
+        let portDisclosure: DisclosureView | undefined;
+        let controlMeta: DisclosedMeta | undefined;
+        let controlSettled = false;
+        const timer = window.setTimeout(() => fail(Error("timeout"), true), deadline);
+        const done = () => {
+          settled = true;
+          clearTimeout(timer);
+          worker.onmessage = worker.onerror = worker.onmessageerror = null;
+        };
+        const fail = (error: Error, retireWorker = false) => {
+          if (settled) return;
+          done();
+          if (retireWorker) {
+            this.#retireBuildWorker(instance);
+            releaseSlot();
+            this.#ready.then(() => reject(error), reject);
+            return;
+          }
+          if (portDisclosure) {
+            this.#invalidateWithFence();
+            if (!controlSettled) {
+              this.#armAbandonedBuildReply();
+              if (this.#abandonedBuild) this.#abandonedBuild.revokedBuild = buildKey(portDisclosure.build);
+            }
+          } else if (controlMeta?.build) {
+            this.#orphanBuilds.add(buildKey(controlMeta.build));
+            this.#armPortFence();
+          } else if (!controlSettled) {
+            this.#armAbandonedBuildReply();
+          }
+          releaseSlot();
+          reject(error);
+        };
+        const maybeReady = () => {
+          if (settled || !portDisclosure || !controlMeta) return;
+          if (controlMeta.build && buildKey(portDisclosure.build) !== buildKey(controlMeta.build)) {
+            fail(Error("malformed_protocol"));
+            return;
+          }
+          done();
+          resolve({ kind: "disclosed", disclosure: portDisclosure, meta: controlMeta });
+        };
+        cancelSession = () => fail(Error("cancelled"));
+        this.#buildHook = {
+          getRevision: getRevision ?? (() => options.revision),
+          onDisclose: d => { portDisclosure = d; maybeReady(); },
+          onTerminal: code => fail(Error(code)),
+          onMalformed: reason => fail(Error(reason)),
+        };
+        worker.onerror = worker.onmessageerror = () => fail(Error("Worker failed"), true);
+        worker.onmessage = ({ data }) => {
+          if (typeof data?.summaries === "string") this.#provider.updateSummaries(data.summaries);
+          if (data?.op === "build_disclosed") {
+            controlSettled = true;
+            controlMeta = {
+              build: Array.isArray(data.build) && data.build.length === 2 ? data.build : undefined,
+              goals: Array.isArray(data.goals) ? data.goals : [],
+              requestText: typeof data.requestText === "string" ? data.requestText : "",
+              requestBytes: typeof data.requestBytes === "number" ? data.requestBytes : 0,
+              cached: !!data.cached,
+            };
+            maybeReady();
+          } else if (data?.op === "build_done") {
+            controlSettled = true;
+            done();
+            this.#provider.finishBuild();
+            releaseSlot();
+            resolve({ kind: "refused", result: JSON.parse(data.result) });
+          } else if (data?.op === "build_error") {
+            controlSettled = true;
+            const code = data.error ?? "malformed_protocol";
+            fail(Error(code), code === "linear memory limit");
+          }
+        };
+        worker.postMessage({ op: "build", settings: JSON.stringify(settings), frame: copy }, [copy.buffer]);
+      });
+
+      if (disclosed.kind === "refused") return { refused: disclosed.result };
+
+      const { disclosure, meta } = disclosed;
+      let approved = false;
+      let finished = false;
+      let rejectApproval: ((error: Error) => void) | undefined;
+
+      const cancelBuild = () => {
+        if (finished) return;
+        finished = true;
+        this.#invalidateWithFence();
+        worker.onmessage = worker.onerror = worker.onmessageerror = null;
+        releaseSlot();
+        rejectApproval?.(Error("cancelled"));
+      };
+      cancelSession = cancelBuild;
+
+      const approve = () => {
+        if (finished || approved || this.#active !== abortActive) return Promise.reject(Error("stale_handle"));
+        approved = true;
+        return new Promise<BuildResult>((resolve, reject) => {
+          rejectApproval = reject;
+          const fallbackTimer = window.setTimeout(() => {
+            if (finished) return;
+            finished = true;
+            this.#retireBuildWorker(instance);
+            releaseSlot();
+            this.#ready.then(() => reject(Error("watchdog_stop")), reject);
+          }, disclosure.build_ms + 5_000);
+
+          const settle = (err?: Error, value?: BuildResult) => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(fallbackTimer);
+            worker.onmessage = worker.onerror = worker.onmessageerror = null;
+            if (err) this.#invalidateWithFence();
+            else this.#provider.finishBuild();
+            releaseSlot();
+            if (err) reject(err);
+            else resolve(value!);
+          };
+
+          this.#buildHook = {
+            getRevision: getRevision ?? (() => options.revision),
+            onTerminal: code => {
+              // Allow synchronous build_summaries frame right behind terminal before detaching.
+              const finishTerminal = () => settle(Error(code));
+              window.setTimeout(finishTerminal, 15);
+            },
+            onMalformed: reason => settle(Error(reason)),
+          };
+          worker.onerror = worker.onmessageerror = () => settle(Error("Worker failed"));
+          worker.onmessage = ({ data }) => {
+            if (typeof data?.summaries === "string") this.#provider.updateSummaries(data.summaries);
+            if (data?.op === "build_done") {
+              settle(undefined, JSON.parse(data.result));
+            } else if (data?.op === "build_error") {
+              settle(Error(data.error ?? "malformed_protocol"));
+            }
+          };
+
+          try {
+            this.#provider.approve(disclosure);
+          } catch (error) {
+            settle(error instanceof Error ? error : Error("stale_handle"));
+          }
+        });
+      };
+
+      return {
+        disclosure,
+        goals: meta.goals,
+        requestText: meta.requestText,
+        requestBytes: meta.requestBytes,
+        cached: meta.cached,
+        approve,
+        cancel: cancelBuild,
+      };
+    } catch (error) {
+      this.#provider.invalidate();
+      releaseSlot();
+      throw error;
+    }
+  }
+
   async #request(operation: Operation, approve?: Approval, candidate?: Uint8Array, admission = false): Promise<string> {
     if (this.#active || this.#starting) throw Error("busy");
     const source = candidate ?? this.#frame;
@@ -310,6 +749,10 @@ export class Controller {
         finish();
         worker.terminate();
         this.#instances.delete(role);
+        if (role === "build") {
+          this.#boundWorker = undefined;
+          this.#provider.detach();
+        }
         this.#starting = true;
         this.#ready = this.#start(role).finally(() => { this.#starting = false; });
         this.#ready.then(() => error ? reject(error) : resolve(verdict), reject);
@@ -356,6 +799,7 @@ export class Controller {
 
 const controller = new Controller();
 Object.defineProperty(window, "velme", { value: controller });
+window.addEventListener("pagehide", () => controller.dispose());
 const status = document.querySelector("#status")!;
 controller.start().then(
   () => {

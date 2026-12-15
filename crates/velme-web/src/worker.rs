@@ -8,26 +8,26 @@ use HostTag::{BrowserResourceLimit, MalformedProtocol};
 use velme_ir::Fingerprint;
 use velme_runtime_core::clock::RunSnapshot;
 
-const MAX_HEADER: usize = 64 * 1024;
+pub(crate) const MAX_HEADER: usize = 64 * 1024;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Header<'a> {
-    protocol: &'a str,
-    build: &'a str,
-    path: &'a str,
+pub(crate) struct Header<'a> {
+    pub(crate) protocol: &'a str,
+    pub(crate) build: &'a str,
+    pub(crate) path: &'a str,
     #[serde(default)]
-    lock_path: Option<&'a str>,
-    goal: &'a str,
-    artifacts: Vec<Fingerprint>,
-    files: usize,
-    trace: bool,
-    preview: bool,
-    fetch: Vec<&'a str>,
-    send: Vec<&'a str>,
-    read: Vec<&'a str>,
-    write: Vec<&'a str>,
-    fixtures: Vec<(u16, usize)>,
+    pub(crate) lock_path: Option<&'a str>,
+    pub(crate) goal: &'a str,
+    pub(crate) artifacts: Vec<Fingerprint>,
+    pub(crate) files: usize,
+    pub(crate) trace: bool,
+    pub(crate) preview: bool,
+    pub(crate) fetch: Vec<&'a str>,
+    pub(crate) send: Vec<&'a str>,
+    pub(crate) read: Vec<&'a str>,
+    pub(crate) write: Vec<&'a str>,
+    pub(crate) fixtures: Vec<(u16, usize)>,
     #[cfg(feature = "parity")]
     #[serde(default)]
     probe: crate::parity::Probe,
@@ -35,7 +35,7 @@ struct Header<'a> {
 
 // Gallery identifiers include the directory containing velme.lock. Validate
 // the entire identifier before resolving the file relative to that lock.
-fn source_path<'a>(path: &'a str, lock: Option<&str>) -> Result<&'a str, HostTag> {
+pub(crate) fn source_path<'a>(path: &'a str, lock: Option<&str>) -> Result<&'a str, HostTag> {
     use velme_runtime_core::memory::{path_fits, valid_source_path};
 
     let Some(lock) = lock else {
@@ -51,7 +51,7 @@ fn source_path<'a>(path: &'a str, lock: Option<&str>) -> Result<&'a str, HostTag
     Ok(file)
 }
 
-fn section<'a>(frame: &mut &'a [u8]) -> Result<&'a [u8], HostTag> {
+pub(crate) fn section<'a>(frame: &mut &'a [u8]) -> Result<&'a [u8], HostTag> {
     let (size, rest) = frame.split_first_chunk::<4>().ok_or(MalformedProtocol)?;
     let (bytes, rest) = rest
         .split_at_checked(u32::from_le_bytes(*size) as usize)
@@ -60,7 +60,7 @@ fn section<'a>(frame: &mut &'a [u8]) -> Result<&'a [u8], HostTag> {
     Ok(bytes)
 }
 
-fn text<'a>(frame: &mut &'a [u8]) -> Result<&'a str, HostTag> {
+pub(crate) fn text<'a>(frame: &mut &'a [u8]) -> Result<&'a str, HostTag> {
     project::utf8(section(frame)?)
 }
 
@@ -343,7 +343,7 @@ fn inspect_frame(
 }
 
 #[cfg(target_arch = "wasm32")]
-mod wasm {
+pub(crate) mod wasm {
     use super::*;
     use velme_runtime_core::clock::RunSources;
     use wasm_bindgen::prelude::*;
@@ -358,13 +358,13 @@ mod wasm {
         #[wasm_bindgen(js_namespace = velmeHost)]
         fn monotonic() -> f64;
         #[wasm_bindgen(js_namespace = velmeHost)]
-        fn utc() -> f64;
+        pub(crate) fn utc() -> f64;
         #[wasm_bindgen(js_namespace = velmeHost)]
         fn entropy() -> f64;
     }
 
     #[derive(Debug)]
-    struct Host;
+    pub(crate) struct Host;
 
     impl Clock for Host {
         fn now(&self) -> std::time::Duration {
@@ -381,7 +381,7 @@ mod wasm {
         }
     }
 
-    fn tag(error: HostTag) -> String {
+    pub(crate) fn tag(error: HostTag) -> String {
         error.as_str().to_owned()
     }
 

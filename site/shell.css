@@ -63,10 +63,20 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px }
 footer { border-top: 1px solid var(--line); padding-block: 6px; flex-wrap: wrap }
 .release { margin-left: auto; font-family: monospace }
 dialog { color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 14px; width: min(440px,94vw); padding: 24px }
+dialog.wide { width: min(620px,94vw); max-height: 92dvh; padding: 18px 22px }
 dialog::backdrop { background: #12182766 }
 dialog button, dialog label { display: block; margin-top: 12px }
 dialog input { width: 100% }
 dialog select { margin-left: 8px }
+dialog.wide select { display: block; margin: 6px 0 0; width: 100% }
+.chooser, .inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px }
+.chooser button, .inline-actions button { display: inline-block; margin-top: 0 }
+.disclosure { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 10px 0; font-size: 14px }
+.disclosure dt { font-weight: 600 }
+.disclosure dd { margin: 0; overflow-wrap: anywhere }
+.request-view pre { max-height: 220px; overflow: auto; font-size: 13px }
+.error-text { color: var(--error) !important }
+h3 { font-size: 16px; margin: 12px 0 6px }
 .mobile { display: none }
 @media (max-width: 950px) { header { gap: 4px; padding: 6px } header button { padding: 7px } }
 @media (max-width: 767px) {
