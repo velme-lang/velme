@@ -349,6 +349,14 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
             Duration::from_secs(125),
         )
         .expect("production confinement");
+        run_harness(
+            Command::new("node")
+                .current_dir(root)
+                .arg("tests/browser/shell.mjs")
+                .arg(output.join("site")),
+            Duration::from_secs(125),
+        )
+        .expect("locked gallery shell");
         reports.verify(&stage, output);
     }
 }

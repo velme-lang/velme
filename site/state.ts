@@ -1,0 +1,146 @@
+import { writable } from "svelte/store";
+
+export const tabs = ["Code", "Check", "Run", "Trace", "Lock", "Preview"] as const;
+export type Tab = typeof tabs[number];
+export type Operation = "Check" | "Run" | "Preview";
+export type Problem = {
+  code: string; severity: string; message: string; file: string;
+  span?: { line: number; column: number; start: number; end: number };
+};
+export type TraceGoal = {
+  goal: string; artifact: string; inputs: { value: unknown }[];
+  calls: { goal: string; args: { value: unknown }[]; run?: TraceGoal }[];
+};
+export type Report = {
+  status: string; diagnostics: Problem[];
+  results: { result: unknown; diagnostics: Problem[]; outbound_preview?: unknown;
+    trace?: { goal: TraceGoal } }[];
+};
+type Intent = { kind: Operation; revision: number };
+export type Active = Intent & { generation: number; requestId: number; runAfter: boolean; automatic: boolean };
+export function operationOf(active?: Active): Operation | undefined {
+  return active ? (active.runAfter ? "Run" : active.kind) : undefined;
+}
+export const initial = {
+  generation: 0, revision: 0, sequence: 0, elapsed: 0, status: "Ready", panel: "Check" as Tab,
+  active: undefined as Active | undefined, queuedExplicit: undefined as Intent | undefined,
+  pendingCheck: undefined as { revision: number; ready: boolean } | undefined,
+  admitting: 0, lastChecked: -1,
+  check: 0, run: 0, preview: 0, modified: false, undo: false, hint: false,
+  shared: false, theme: "system", font: "monospace", size: 16, split: 55,
+};
+type State = typeof initial;
+type Identity = Pick<Active, "generation" | "requestId">;
+type Event =
+  | { kind: "open"; shared: boolean; hint: boolean }
+  | { kind: "edit"; modified: boolean; undo: boolean }
+  | { kind: "explicit"; operation: Operation }
+  | { kind: "due"; revision: number; generation: number }
+  | ({ kind: "finish"; status: string; report: number; problems: boolean } & Identity)
+  | { kind: "select"; panel: Tab }
+  | { kind: "settings"; theme: string; font: string; size: number }
+  | { kind: "split"; split: number }
+  | ({ kind: "tick"; elapsed: number } & Identity)
+  | { kind: "reserve" | "release" | "cancel" | "invalidate" | "dismiss" | "expire" | "gallery" };
+
+function start(state: State, kind: Operation, runAfter = false, automatic = false): State {
+  const requestId = state.sequence + 1;
+  const operation: Operation = runAfter ? "Run" : kind;
+  return { ...state, sequence: requestId, elapsed: 0, status: operation,
+    active: { kind, requestId, revision: state.revision, generation: state.generation, runAfter, automatic },
+    check: kind === "Check" ? 0 : state.check, run: runAfter || kind === "Run" ? 0 : state.run,
+    preview: kind === "Preview" ? 0 : state.preview, panel: operation === "Run" ? "Run" : state.panel,
+    pendingCheck: kind === "Check" ? undefined : state.pendingCheck };
+}
+
+function schedule(state: State): State {
+  if (state.active || state.admitting) return state;
+  if (state.queuedExplicit) {
+    const { kind } = state.queuedExplicit;
+    return start({ ...state, queuedExplicit: undefined }, kind === "Run" ? "Check" : kind, kind === "Run", false);
+  }
+  if (!state.pendingCheck?.ready) return state;
+  return state.lastChecked === state.pendingCheck.revision
+    ? { ...state, pendingCheck: undefined } : start(state, "Check", false, true);
+}
+
+export function reduce(state: State, event: Event): State {
+  const { active, generation, revision } = state;
+  switch (event.kind) {
+    case "invalidate":
+    case "gallery":
+    case "open": {
+      const next = { ...state, generation: generation + 1, active: undefined, queuedExplicit: undefined,
+        pendingCheck: undefined, lastChecked: -1, elapsed: 0, status: "Ready",
+        check: 0, run: 0, preview: 0 };
+      return event.kind === "invalidate" ? next : { ...next, revision: revision + 1, panel: "Code",
+        modified: false, undo: false, shared: event.kind === "open" && event.shared,
+        hint: event.kind === "open" && event.hint };
+    }
+    case "edit": {
+      const checking = active?.kind === "Check" ? active : undefined;
+      const nextRevision = revision + 1;
+      return { ...state, revision: nextRevision, active: checking,
+        queuedExplicit: checking?.runAfter ? { kind: "Run", revision: nextRevision } : undefined,
+        pendingCheck: { revision: nextRevision, ready: false }, elapsed: checking ? state.elapsed : 0,
+        status: checking ? operationOf(checking)! : "Edited", check: 0, run: 0, preview: 0,
+        modified: event.modified, hint: false, undo: event.undo };
+    }
+    case "due":
+      if (generation !== event.generation || state.pendingCheck?.revision !== event.revision) return state;
+      return schedule({ ...state, pendingCheck: { revision, ready: true } });
+    case "explicit": {
+      if (event.operation === "Check" && active?.kind === "Check" && active.runAfter) return state;
+      const interrupt = event.operation === "Run" && active?.kind === "Check" && active.automatic;
+      return schedule({ ...state, active: interrupt ? undefined : active,
+        queuedExplicit: { kind: event.operation, revision } });
+    }
+    case "reserve": return { ...state, admitting: state.admitting + 1 };
+    case "release": return schedule({ ...state, admitting: Math.max(0, state.admitting - 1) });
+    case "cancel":
+      if (!active) return state;
+      return schedule({ ...state, active: undefined,
+        queuedExplicit: active.runAfter && state.queuedExplicit?.kind === "Run" ? undefined : state.queuedExplicit,
+        status: operationOf(active) + " stopped by the user after " + state.elapsed + " s" });
+    case "finish": {
+      if (generation !== event.generation || active?.requestId !== event.requestId) return state;
+      if (active.revision !== revision) return schedule({ ...state, active: undefined, status: "Edited" });
+      const checking = active.kind === "Check";
+      const next = { ...state, active: undefined, status: event.status, [active.kind.toLowerCase()]: event.report,
+        lastChecked: checking && event.report ? revision : state.lastChecked,
+        panel: checking && event.problems ? "Check" as const : state.panel };
+      if (active.runAfter && event.report && !event.problems && !state.queuedExplicit) return start(next, "Run");
+      return schedule(next);
+    }
+    case "tick":
+      return generation === event.generation && active?.requestId === event.requestId
+        ? { ...state, elapsed: event.elapsed } : state;
+    case "select": return { ...state, panel: event.panel };
+    case "settings": return { ...state, theme: event.theme, font: event.font, size: event.size };
+    case "split": return { ...state, split: Math.max(30, Math.min(70, event.split)) };
+    case "dismiss": return { ...state, hint: false };
+    case "expire": return { ...state, undo: false };
+  }
+}
+
+// Subscribers may enqueue another event while the current notification is being delivered.
+export function session() {
+  let state = initial;
+  const { subscribe, set } = writable(state);
+  const queue: Event[] = [];
+  let draining = false;
+  function dispatch(event: Event) {
+    queue.push(event);
+    if (draining) return;
+    draining = true;
+    try {
+      while (queue.length) {
+        const next = reduce(state, queue.shift()!);
+        if (next !== state) set(state = next);
+      }
+    } finally {
+      draining = false;
+    }
+  }
+  return { subscribe, dispatch };
+}

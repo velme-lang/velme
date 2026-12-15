@@ -35,13 +35,14 @@ before publication. Raising the budget needs a new decision with its reason.
 | ID | Acceptance criterion |
 |---|---|
 | AC-WEB-01 | G8 rejects a missing or incorrect memory maximum or stack pointer before staging. Verify the generated manifest against the release assets and the nonempty locked gallery against the tree. Missing entries, files or digests and mismatches fail the gate. Check the Worker and its manifest digest against the production source and verify the parity driver is absent. In Chromium, send each of `utc`, `seed`, `timeout`, `stress`, `progress`, `expected` and `rejectAt` separately on Inspect and Accept to the staged entry and require `malformed_protocol`. Run the pinned entry in Chromium and natively. Exercise a gallery fixture whose run and trace pass at `Main(4)` but whose example at `Main(5)` fails. Require VL0502, refused publication and a byte-identical previous release. Require exact report bytes and equal projected traces (AC-RUN-67). Missing inputs, a missing runner, a timeout or a nonzero exit fail the gate. Print the complete size table and write it as JSON beside the manifest. A gzip total above 1,750,000 B fails before publication. Publish only the verified buffers and reports. Mutating any staged asset, manifest or size report after verification must fail publication and leave the previous release byte-identical. Reject changed assets or unexpected files in the private generation. Exercise rollback on a failed fallback rename. |
+| AC-WEB-02 | In Chromium select the locked `double_then_add_one` example from the verified gallery. Reject invalid manifests, more than 20 projects, projects over 4 MiB of assets and violations of §2 admission limits before activation. Check and run the example, show 9 and display its lock and trace through scoped host data. After editing, require one automatic Check after 700 ms and discard stale results. Round-trip a fragment link and require the untrusted project to remain idle until user action. Fail on console errors or CSP violations. |
 
 ## 2. Static release and Worker confinement
 
 **R-WEB-02** Serve the static site from the protected release origin. Revalidate the bootstrap and manifest.
 Use immutable content-hashed site assets and serve WASM, glue and the Worker under `/releases/<release_id>/`
 with immutable URLs bound to their contents (R-WEB-01). Include the compressed page controller in the runtime
-total as `typescript_adapter`. Report other site bytes separately for information only. Verify the entire site
+total as `typescript_adapter`. Gate the other site assets separately at 108,500 B summed gzip (D-302). Verify the entire site
 including Pages `_headers` before exchanging generations.
 
 The protected, revalidated bootstrap requires browser-enforced SHA-256 subresource integrity for the

@@ -152,6 +152,13 @@ async function withinDeadline(promise, message) {
   }
 }
 
+async function p7p1b_stale_report_on_reload(page, load, gallery) {
+  assert.ok(await page.evaluate(() => window.velme.committed.report));
+  await load(replace(gallery, 4, () => '{"x":5}'));
+  assert.equal(await page.evaluate(() => window.velme.committed.report), undefined);
+  await load(gallery);
+}
+
 async function operations(page, { gallery, expected, snapshot }) {
   const load = frame => page.evaluate(bytes => window.velme.load(Uint8Array.from(bytes)), [...frame]);
   const run = op => page.evaluate(op => window.velme.submit(op, scope => {
@@ -181,6 +188,7 @@ async function operations(page, { gallery, expected, snapshot }) {
     ["build", "init"], ["execution", "init"], ["build", "check"],
     ["execution", "inspect"], ["execution", "accept"], ["execution", "inspect"], ["execution", "accept"],
   ]);
+  await p7p1b_stale_report_on_reload(page, load, gallery);
   // load must reject the original wire header before a snapshot can normalize it.
   for (const change of [
     text => '{"build":"old",' + text.slice(1),
@@ -385,7 +393,8 @@ try {
         assert.equal(await response.headerValue(name), value, "Worker response " + name);
       }
     }
-    const allowed = ["/", "/" + site.manifest.controller, ...fetches];
+    const allowed = ["/", "/" + site.manifest.controller, ...fetches,
+      ...Object.keys(site.manifest.sha256).filter(name => name.endsWith(".css")).map(name => "/" + name)];
     for (let i = 0; i < count; i++) allowed.push(site.worker, site.glue);
     assert.deepEqual(outside, [], "cross-origin egress");
     assert.deepEqual([...site.hits].sort(), allowed.sort(), "unexpected Worker egress");

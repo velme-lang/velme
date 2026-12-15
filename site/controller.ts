@@ -1,3 +1,7 @@
+import { mount } from "svelte";
+import App from "./App.svelte";
+import "./shell.css";
+
 declare const __VELME__: { id: string; worker: string; glue: string; workerSource: string; glueSource: string };
 const pin = __VELME__;
 const entry = document.querySelector<HTMLScriptElement>('script[type="module"]')!;
@@ -29,6 +33,7 @@ async function asset(path: string, cap: number) {
       if (!value.length || value.length > cap - used) throw Error(limit);
       bytes.set(value, used);
       used += value.length;
+      if (path.endsWith(".wasm")) document.querySelector("#bytes")!.textContent = `Downloaded ${used} bytes`;
     }
     throw Error(limit);
   } finally {
@@ -48,7 +53,8 @@ async function runtime() {
   const raw = await asset("manifest.json", 1024 * 1024);
   if (await sha256(raw) !== manifestDigest || !integrity.startsWith("sha256-")) throw Error("mixed manifest");
   const controllerDigest = hex(Uint8Array.from(atob(integrity.slice(7)), c => c.charCodeAt(0)));
-  const manifest = JSON.parse(decoder.decode(raw));
+  const json = decoder.decode(raw);
+  const manifest = JSON.parse(json);
   const base = "releases/" + pin.id + "/";
   const wasm = base + "velme_web_bg.wasm";
   const worker = base + "worker-" + pin.worker + ".mjs";
@@ -61,7 +67,7 @@ async function runtime() {
       "/" + manifest.controller !== new URL(import.meta.url).pathname) throw Error("mixed manifest");
   const bytes = await asset(wasm, maxFrame);
   if (await sha256(bytes) !== pin.id) throw Error("mixed WASM");
-  return { url: "/" + worker, bytes, manifest };
+  return { url: "/" + worker, bytes, json };
 }
 
 // Match worker.rs Header before changing preview or files. JSON.parse alone collapses
@@ -88,7 +94,8 @@ function parseHeader(bytes: Uint8Array) {
   const strings = (values: unknown) => Array.isArray(values) && values.every(v => typeof v === "string");
   const pair = (v: unknown) => Array.isArray(v) && v.length === 2 &&
     v.every(Number.isSafeInteger) && v[0] <= 65535 && v[1] <= 0xffffffff;
-  if (seen.size !== 13 || header?.protocol !== protocol || header.build !== pin.id ||
+  if ((seen.has("lock_path") && typeof header?.lock_path !== "string") ||
+      seen.size !== (seen.has("lock_path") ? 14 : 13) || header?.protocol !== protocol || header.build !== pin.id ||
       typeof header.path !== "string" || typeof header.goal !== "string" ||
       typeof header.trace !== "boolean" || typeof header.preview !== "boolean" ||
       !Number.isSafeInteger(header.files) || header.files > 0xffffffff ||
@@ -128,7 +135,7 @@ function snapshot(frame: Uint8Array, preview: boolean, changes: [string, string]
   const { header, project, files, fixtures } = unpack(frame);
   for (const [name, text] of changes) files.set(name, text);
   if (files.size > 1000) throw Error(limit);
-  const first = encoder.encode(JSON.stringify({ ...header, preview, files: files.size }));
+  const first = encoder.encode(JSON.stringify({ ...header, preview, trace: !preview && header.trace, files: files.size }));
   if (first.length > 65536) throw Error(limit);
   const fields = Array.from(files).flat().map(text => encoder.encode(text));
   const size = fields.reduce((n, field) => n + 4 + field.length, 4 + first.length + project.length + fixtures.length);
@@ -149,7 +156,7 @@ function snapshot(frame: Uint8Array, preview: boolean, changes: [string, string]
   return bytes;
 }
 
-class Controller {
+export class Controller {
   #instances = new Map<Role, Instance>();
   #runtime?: Awaited<ReturnType<typeof runtime>>;
   #sequence = 0;
@@ -159,10 +166,19 @@ class Controller {
   #report?: string;
   #active?: () => void;
   #starting = false;
+  #ready = Promise.resolve();
+
+  ready() {
+    return this.#ready;
+  }
 
   // Consumers share one verified deployment without gaining mutable access to its metadata.
   get manifest() {
-    if (!this.#starting && this.#instances.size === 2) return structuredClone(this.#runtime!.manifest);
+    if (!this.#starting && this.#instances.size === 2) return JSON.parse(this.#runtime!.json);
+  }
+
+  get manifestText() {
+    return this.#runtime!.json;
   }
 
   get committed() {
@@ -210,6 +226,7 @@ class Controller {
       this.#runtime = await runtime();
       await this.#start("build");
       await this.#start("execution");
+      this.#ready = Promise.resolve();
     } catch (error) {
       stop();
       throw error;
@@ -218,13 +235,34 @@ class Controller {
     }
   }
 
+  #listeners = new Set<() => void>();
+
+  onReplacement(listener: () => void) {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  get version() {
+    return this.#revision + ":" + this.#generation;
+  }
+
   load(frame: Uint8Array) {
-    if (this.#starting || this.#instances.size !== 2) throw Error("unavailable");
     unpack(frame);
+    this.#replace(frame);
+  }
+
+  unload() {
+    this.#replace(undefined);
+  }
+
+  #replace(frame?: Uint8Array) {
+    if (this.#starting || this.#instances.size !== 2) throw Error("unavailable");
     this.cancel();
-    this.#frame = frame.slice();
+    this.#frame = frame?.slice();
+    this.#report = undefined;
     this.#revision++;
     this.#generation = 0;
+    for (const notify of this.#listeners) notify();
   }
 
   cancel() {
@@ -232,14 +270,29 @@ class Controller {
   }
 
   async submit(operation: Operation, approve?: Approval): Promise<string> {
+    return this.#request(operation, approve);
+  }
+
+  // Draft operations never publish a controller frame or report.
+  draft(frame: Uint8Array, operation: Operation, approve: Approval) {
+    return this.#request(operation, approve, frame);
+  }
+
+  async admit(candidate: Uint8Array) {
+    unpack(candidate);
+    return await this.#request("run", undefined, candidate, true) === "admitted";
+  }
+
+  async #request(operation: Operation, approve?: Approval, candidate?: Uint8Array, admission = false): Promise<string> {
     if (this.#active || this.#starting) throw Error("busy");
-    if (!this.#frame || this.#instances.size !== 2) throw Error("unavailable");
+    const source = candidate ?? this.#frame;
+    if (!source || this.#instances.size !== 2) throw Error("unavailable");
     if (!["check", "run", "preview"].includes(operation)) throw Error("malformed_protocol");
     const role = operation === "check" ? "build" : "execution";
     const instance = this.#instances.get(role)!;
     const { worker, workerId } = instance;
     const ids = { workerId, id: ++this.#sequence, revision: this.#revision, fileGeneration: this.#generation };
-    const frame = snapshot(this.#frame, operation === "preview", []);
+    const frame = admission ? source.slice() : snapshot(source, operation === "preview", []);
     return new Promise((resolve, reject) => {
       let accepting = false;
       const timer = setTimeout(() => interrupt(Error("timeout")), deadline);
@@ -250,14 +303,18 @@ class Controller {
         worker.onmessage = worker.onerror = worker.onmessageerror = null;
         this.#active = undefined;
       };
-      const interrupt = (error: Error) => {
+      // A successful Inspect retains an executable ticket in the Worker. Terminate
+      // that instance even on refusal, and fence the next request on its handshake.
+      const retire = (error?: Error, verdict = "") => {
         if (!current()) return;
         finish();
         worker.terminate();
         this.#instances.delete(role);
         this.#starting = true;
-        this.#start(role).finally(() => { this.#starting = false; }).then(() => reject(error), reject);
+        this.#ready = this.#start(role).finally(() => { this.#starting = false; });
+        this.#ready.then(() => error ? reject(error) : resolve(verdict), reject);
       };
+      const interrupt = (error: Error) => retire(error);
       const cancel = () => interrupt(Error("cancelled"));
       this.#active = cancel;
       worker.onerror = worker.onmessageerror = () => interrupt(Error("Worker failed"));
@@ -266,6 +323,7 @@ class Controller {
         try {
           if (data.error) throw Error(data.error);
           if (data.ticket && data.scope && !accepting && role === "execution") {
+            if (admission) return retire(undefined, "admitted");
             accepting = true;
             if (!approve || !await approve(data.scope)) return cancel();
             if (current()) worker.postMessage({ ...ids, op: "accept", ticket: data.ticket });
@@ -273,12 +331,14 @@ class Controller {
           }
           if (!data.report || typeof data.report !== "string" || !Array.isArray(data.changes)) throw Error("bad reply");
           if (data.report === limit) throw Error(limit);
+          if (admission) return retire(undefined, "refused");
           if (data.changes.length) {
-            if (!accepting || operation !== "run") throw Error("unexpected changes");
+            if (candidate || !accepting || operation !== "run") throw Error("unexpected changes");
             this.#frame = snapshot(this.#frame!, false, data.changes);
             this.#generation++;
+            for (const notify of this.#listeners) notify();
           }
-          this.#report = data.report;
+          if (!candidate) this.#report = data.report;
           finish();
           resolve(data.report);
         } catch (error) {
@@ -298,6 +358,10 @@ const controller = new Controller();
 Object.defineProperty(window, "velme", { value: controller });
 const status = document.querySelector("#status")!;
 controller.start().then(
-  () => { status.textContent = "Ready"; },
+  () => {
+    status.textContent = "Ready";
+    document.querySelector<HTMLElement>("#startup")!.hidden = true;
+    mount(App, { target: document.querySelector("#app")!, props: { controller, asset, sha256 } });
+  },
   () => { status.textContent = "Unable to start the playground."; },
 );

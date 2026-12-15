@@ -16,6 +16,8 @@ struct Header<'a> {
     protocol: &'a str,
     build: &'a str,
     path: &'a str,
+    #[serde(default)]
+    lock_path: Option<&'a str>,
     goal: &'a str,
     artifacts: Vec<Fingerprint>,
     files: usize,
@@ -29,6 +31,24 @@ struct Header<'a> {
     #[cfg(feature = "parity")]
     #[serde(default)]
     probe: crate::parity::Probe,
+}
+
+// Gallery identifiers include the directory containing velme.lock. Validate
+// the entire identifier before resolving the file relative to that lock.
+fn source_path<'a>(path: &'a str, lock: Option<&str>) -> Result<&'a str, HostTag> {
+    use velme_runtime_core::memory::{path_fits, valid_source_path};
+
+    let Some(lock) = lock else {
+        return Ok(path);
+    };
+    if !path_fits(path.as_bytes()) || !path_fits(lock.as_bytes()) {
+        return Err(BrowserResourceLimit);
+    }
+    let (dir, file) = path.rsplit_once('/').ok_or(MalformedProtocol)?;
+    if !valid_source_path(path) || lock.rsplit_once('/') != Some((dir, velme_runtime_core::lock::LOCK_FILE)) {
+        return Err(MalformedProtocol);
+    }
+    Ok(file)
 }
 
 fn section<'a>(frame: &mut &'a [u8]) -> Result<&'a [u8], HostTag> {
@@ -253,7 +273,7 @@ fn inspect_frame(
     // Import reconstructs the controller's committed generation, without a new edit.
     adapter.file_generation = generation;
     let project = Project {
-        path: h.path.as_bytes(),
+        path: source_path(h.path, h.lock_path)?.as_bytes(),
         source,
         lock: Some(lock),
         config: (!config.is_empty()).then_some(config),
@@ -494,6 +514,23 @@ mod tests {
     use super::*;
     use std::{fs, path::Path};
     use velme_runtime_core::lock::{LOCK_FILE, Lock};
+
+    #[test]
+    fn p7p1b_r3_2_validate_before_resolving_the_lock_relative_path() {
+        let path = "examples/math/main.v2.velme";
+        assert_eq!(source_path(path, None), Ok(path));
+        assert_eq!(source_path(path, Some("examples/math/velme.lock")), Ok("main.v2.velme"));
+        assert_eq!(source_path(path, Some("examples/velme.lock")), Err(MalformedProtocol));
+        for dir in ["..", "CON"] {
+            assert_eq!(
+                source_path(
+                    &format!("examples/{dir}/main.velme"),
+                    Some(&format!("examples/{dir}/velme.lock"))
+                ),
+                Err(MalformedProtocol)
+            );
+        }
+    }
 
     #[test]
     fn ac_sec_22_build_check_has_no_execution_ticket() {

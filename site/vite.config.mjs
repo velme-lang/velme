@@ -1,6 +1,8 @@
+import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { defineConfig } from "vite";
 
 export default defineConfig({
+  plugins: [svelte()],
   define: { __VELME__: process.env.VELME_RUNTIME ?? "null" },
   build: {
     modulePreload: false,
