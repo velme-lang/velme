@@ -321,6 +321,17 @@ fn ac_web_01_browser_host_gate() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+#[test]
+fn ac_web_02_locked_gallery_shell() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
+#[test]
+fn d_302_site_budget_is_inclusive() {
+    release::check_site_budget(release::SITE_BUDGET);
+    assert!(std::panic::catch_unwind(|| release::check_site_budget(release::SITE_BUDGET + 1)).is_err());
+}
+
 // D-299: the G8 gzip budget is inclusive and a larger total fails before publication.
 #[test]
 fn ac_sec_22_browser_release_confinement() {

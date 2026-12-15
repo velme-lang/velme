@@ -3,8 +3,10 @@
     "target": "ES2022",
     "module": "ESNext",
     "strict": true,
+    "moduleResolution": "bundler",
+    "verbatimModuleSyntax": true,
     "noEmit": true,
     "lib": ["ES2022", "DOM"]
   },
-  "include": ["controller.ts"]
+  "include": ["*.ts", "*.svelte"]
 }

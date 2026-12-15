@@ -108,6 +108,15 @@ pub(super) fn build(root: &Path, stage: &Path, manifest: &mut Value, glue_source
             .arg(&dir),
     );
 
+    // The verified gallery closure uses the same immutable namespace as the UI.
+    for project in manifest["gallery"].as_array().expect("gallery") {
+        for (path, hash) in project["sha256"].as_object().expect("gallery files") {
+            let hash = hash.as_str().expect("gallery digest");
+            let asset = dir.join(format!("assets/gallery-{hash}.txt"));
+            fs::copy(root.join(path), &asset).expect("gallery asset");
+            assert_eq!(digest(&asset), hash, "gallery changed while staging");
+        }
+    }
     let error = dir.join("404.html");
     fs::write(&error, "<!doctype html><title>Not found</title><p>Not found</p>").expect("inert error page");
     let mut other = gzip(&error);

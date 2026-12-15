@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 const pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; worker-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 const workerPolicy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'";
 const content = { html: "text/html", js: "text/javascript", mjs: "text/javascript", json: "application/json",
-  wasm: "application/wasm", css: "text/css" };
+  wasm: "application/wasm", css: "text/css", txt: "text/plain" };
 
 export function parse(text, paths, worker) {
   assert(text.endsWith("\n"));

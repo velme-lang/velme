@@ -23,6 +23,16 @@ pub(super) fn check_gzip_budget(total: usize) {
     );
 }
 
+// D-302: controller bytes already count toward D-299.
+pub(super) const SITE_BUDGET: usize = 108_500;
+
+pub(super) fn check_site_budget(total: usize) {
+    assert!(
+        total <= SITE_BUDGET,
+        "site gzip total {total} B exceeds the {SITE_BUDGET} B budget (D-302)"
+    );
+}
+
 fn hash(path: &Path, bytes: &[u8]) -> String {
     assert!(!bytes.is_empty(), "empty {}", path.display());
     format!("{:x}", Sha256::digest(bytes))
@@ -222,10 +232,11 @@ pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path) -> (String,
     sizes["typescript_adapter"] = json!(adapter);
     total += adapter;
     println!("typescript_adapter {adapter}");
-    println!("other site assets (info only) {other}");
+    println!("other site assets {other}, budget {SITE_BUDGET}");
     println!("total {total}");
     check_gzip_budget(total);
-    let report = json!({"label":LABEL,"gzip_bytes":sizes,"total":total,"budget":GZIP_BUDGET,"site_info_only":other});
+    check_site_budget(other);
+    let report = json!({"label":LABEL,"gzip_bytes":sizes,"total":total,"budget":GZIP_BUDGET,"site_gzip_bytes":other,"site_budget":SITE_BUDGET});
     let path = release.join("size.json");
     write(&path, &report);
     assert_eq!(read(&path), report);
