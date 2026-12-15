@@ -1215,6 +1215,7 @@ mod browser_adapter {
     #[path = "../../../../tests/browser/projection.rs"]
     mod projection;
     mod provider;
+    mod state;
 
     use super::*;
 

@@ -16,10 +16,7 @@ impl TryFrom<String> for Decimal {
     type Error = &'static str;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
-        match text.parse::<u64>() {
-            Ok(value) if value.to_string() == text => Ok(Self(value)),
-            _ => Err("invalid identifier"),
-        }
+        crate::fence::canonical_u64(&text).map(Self).ok_or("invalid identifier")
     }
 }
 

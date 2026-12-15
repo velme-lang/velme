@@ -1,0 +1,65 @@
+language: velme/0.3
+
+# A playground state demo (Stage 1): typing stays in the page, and committing a field sends the committed form and
+# the field's text here. The goal stores the trimmed value, revalidates that one field and returns at most one focus
+# intent. The six fields come from the release's state table.
+
+type Field:
+    name: Text
+    value: Text
+
+type FieldError:
+    name: Text
+    message: Text
+
+type FormState:
+    fields: List<Field>
+    errors: List<FieldError>
+
+type Commit:
+    name: Text
+    value: Text
+
+type Intent:
+    kind: Text
+    target: Text
+
+type Step:
+    state: FormState
+    intents: List<Intent>
+
+goal FormCommit(state: FormState, commit: Commit) -> Step:
+    plan: |
+        If no field is named commit.name, return the state unchanged with no intents.
+        Otherwise set that field's value to trim(commit.value), keeping the field order. Remove every error named
+        commit.name, then judge the trimmed value and append at most one FieldError(name: commit.name, message):
+        "name" empty gives "Enter a name"; "email" without "@" gives "Enter an email address";
+        "age" gives "Enter a whole age from 0 to 150" unless to_number of it is a whole number from 0 to 150;
+        "zip" gives "Enter a 5-digit ZIP code" unless it has exactly 5 characters and every character is a digit 0-9;
+        "notes" containing "http" gives "Leave links out of notes"; anything else is valid.
+        Return one intent Intent(kind: "focus", target: "form.errors") when an error was appended, else no intents.
+    check:
+        - result.state.fields.length == state.fields.length
+        - result.state.fields.name == state.fields.name
+        - result.intents.length <= 1
+        - every i in result.intents has i.kind == "focus" and i.target == "form.errors"
+    examples:
+        - FormCommit(FormState(fields: [Field(name: "name", value: ""), Field(name: "age", value: "")], errors: []), Commit(name: "age", value: " 42 ")) == Step(state: FormState(fields: [Field(name: "name", value: ""), Field(name: "age", value: "42")], errors: []), intents: [])
+        - FormCommit(FormState(fields: [Field(name: "age", value: "")], errors: []), Commit(name: "age", value: "4.5")) == Step(state: FormState(fields: [Field(name: "age", value: "4.5")], errors: [FieldError(name: "age", message: "Enter a whole age from 0 to 150")]), intents: [Intent(kind: "focus", target: "form.errors")])
+        - FormCommit(FormState(fields: [Field(name: "email", value: "x")], errors: [FieldError(name: "email", message: "Enter an email address")]), Commit(name: "email", value: "a@b.org")) == Step(state: FormState(fields: [Field(name: "email", value: "a@b.org")], errors: []), intents: [])
+        - FormCommit(FormState(fields: [Field(name: "zip", value: "")], errors: []), Commit(name: "zip", value: "12a45")) == Step(state: FormState(fields: [Field(name: "zip", value: "12a45")], errors: [FieldError(name: "zip", message: "Enter a 5-digit ZIP code")]), intents: [Intent(kind: "focus", target: "form.errors")])
+        - FormCommit(FormState(fields: [Field(name: "name", value: "Ann")], errors: []), Commit(name: "city", value: "Riga")) == Step(state: FormState(fields: [Field(name: "name", value: "Ann")], errors: []), intents: [])
+
+goal FormReset(state: FormState) -> Step:
+    plan: |
+        Set every field's value to "" keeping the names and order, clear the errors, and return one intent
+        Intent(kind: "focus", target: concat("form.field:", the first field's name)), or no intents when there are
+        no fields.
+    check:
+        - result.state.fields.name == state.fields.name
+        - every f in result.state.fields has f.value == ""
+        - result.state.errors is empty
+        - result.intents.length <= 1
+    examples:
+        - FormReset(FormState(fields: [Field(name: "name", value: "Ann"), Field(name: "age", value: "x")], errors: [FieldError(name: "age", message: "Enter a whole age from 0 to 150")])) == Step(state: FormState(fields: [Field(name: "name", value: ""), Field(name: "age", value: "")], errors: []), intents: [Intent(kind: "focus", target: "form.field:name")])
+        - FormReset(FormState(fields: [], errors: [])) == Step(state: FormState(fields: [], errors: []), intents: [])

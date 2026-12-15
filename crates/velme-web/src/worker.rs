@@ -51,14 +51,7 @@ pub(crate) fn source_path<'a>(path: &'a str, lock: Option<&str>) -> Result<&'a s
     Ok(file)
 }
 
-pub(crate) fn section<'a>(frame: &mut &'a [u8]) -> Result<&'a [u8], HostTag> {
-    let (size, rest) = frame.split_first_chunk::<4>().ok_or(MalformedProtocol)?;
-    let (bytes, rest) = rest
-        .split_at_checked(u32::from_le_bytes(*size) as usize)
-        .ok_or(MalformedProtocol)?;
-    *frame = rest;
-    Ok(bytes)
-}
+pub(crate) use crate::fence::section;
 
 pub(crate) fn text<'a>(frame: &mut &'a [u8]) -> Result<&'a str, HostTag> {
     project::utf8(section(frame)?)

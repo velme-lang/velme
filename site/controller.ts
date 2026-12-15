@@ -12,7 +12,10 @@ import {
 import type { Problem } from "./state";
 import "./shell.css";
 
-declare const __VELME__: { id: string; worker: string; glue: string; workerSource: string; glueSource: string };
+declare const __VELME__: {
+  id: string; worker: string; glue: string; workerSource: string; glueSource: string;
+  stateWorker: string; stateWorkerSource: string; stateTable: string;
+};
 const pin = __VELME__;
 const entry = document.querySelector<HTMLScriptElement>('script[type="module"]')!;
 const manifestDigest = entry.dataset.manifestSha256;
@@ -139,6 +142,10 @@ async function runtime() {
   if (manifest.release_id !== pin.id || hashes[wasm] !== pin.id || hashes["velme_web_bg.wasm"] !== pin.id ||
       hashes[worker] !== pin.worker || hashes["worker.mjs"] !== pin.worker ||
       hashes[glue] !== pin.glue || hashes["velme_web.js"] !== pin.glue ||
+      // The explicit Worker entry set (D-305): each role's entry is fixed by the release.
+      manifest.workers?.build !== "worker.mjs" || manifest.workers?.execution !== "worker.mjs" ||
+      manifest.workers?.state !== "state-worker.mjs" || Object.keys(manifest.workers).length !== 3 ||
+      hashes["state-worker.mjs"] !== pin.stateWorker || hashes["state-table.json"] !== pin.stateTable ||
       !controllerDigest || hashes[manifest.controller] !== controllerDigest ||
       "/" + manifest.controller !== new URL(import.meta.url).pathname) throw Error("mixed manifest");
   const bytes = await asset(wasm, maxFrame);
@@ -277,6 +284,13 @@ export class Controller {
 
   get manifestText() {
     return this.#runtime!.json;
+  }
+
+  /** The Stage 1 binding over this verified release (D-305), loaded on first use. */
+  async stateHost() {
+    if (this.#starting || !this.#runtime) throw Error("unavailable");
+    const { StateHost } = await import("./stage1");
+    return new StateHost(JSON.parse(this.#runtime.json), this.#runtime.bytes, pin, asset, sha256);
   }
 
   get committed() {

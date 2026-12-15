@@ -1,0 +1,65 @@
+language: velme/0.3
+
+# A playground state demo (Stage 1): the host sends the committed cart and one typed event, and the goal returns the
+# next cart with at most one focus or scroll intent. The catalog lives in the release's state table.
+
+type Line:
+    sku: Text
+    name: Text
+    price: Number
+    quantity: Number
+
+type CartState:
+    lines: List<Line>
+    selected: Text
+
+type AddEvent:
+    sku: Text
+    name: Text
+    price: Number
+
+type RemoveEvent:
+    sku: Text
+
+type Intent:
+    kind: Text
+    target: Text
+
+type Step:
+    state: CartState
+    intents: List<Intent>
+
+goal CartAdd(state: CartState, event: AddEvent) -> Step:
+    plan: |
+        If a line has the event's sku, add 1 to its quantity unless it is already 9, and return no intents.
+        Otherwise, if the cart has fewer than 20 lines, append Line(sku, name, price from the event, quantity: 1)
+        and return one intent Intent(kind: "scroll", target: "cart.lines").
+        Otherwise the cart is full: keep the lines and return one intent Intent(kind: "focus", target: "cart.total").
+        Keep every other line, the line order and selected unchanged.
+    check:
+        - result.state.selected == state.selected
+        - result.state.lines.length >= state.lines.length
+        - result.state.lines.length <= state.lines.length + 1
+        - result.intents.length <= 1
+        - every i in result.intents has i.kind == "focus" or i.kind == "scroll"
+    examples:
+        - CartAdd(CartState(lines: [], selected: ""), AddEvent(sku: "tea", name: "Green tea", price: 4.5)) == Step(state: CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 1)], selected: ""), intents: [Intent(kind: "scroll", target: "cart.lines")])
+        - CartAdd(CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 2)], selected: "s3"), AddEvent(sku: "tea", name: "Green tea", price: 4.5)) == Step(state: CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 3)], selected: "s3"), intents: [])
+        - CartAdd(CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 9)], selected: ""), AddEvent(sku: "tea", name: "Green tea", price: 4.5)) == Step(state: CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 9)], selected: ""), intents: [])
+
+goal CartRemove(state: CartState, event: RemoveEvent) -> Step:
+    plan: |
+        If a line has the event's sku and its quantity is more than 1, subtract 1 from its quantity, keep selected
+        and return no intents.
+        If that line's quantity is 1 or less, remove the line, set selected to "" because the rows moved, and return
+        one intent Intent(kind: "focus", target: "cart.lines").
+        If no line has the sku, return the state unchanged with no intents. Keep the order of the other lines.
+    check:
+        - result.state.lines.length <= state.lines.length
+        - result.state.lines.length + 1 >= state.lines.length
+        - result.intents.length <= 1
+        - every i in result.intents has i.kind == "focus"
+    examples:
+        - CartRemove(CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 2)], selected: "s1"), RemoveEvent(sku: "tea")) == Step(state: CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 1)], selected: "s1"), intents: [])
+        - CartRemove(CartState(lines: [Line(sku: "tea", name: "Green tea", price: 4.5, quantity: 1), Line(sku: "mug", name: "Mug", price: 12, quantity: 1)], selected: "s1"), RemoveEvent(sku: "tea")) == Step(state: CartState(lines: [Line(sku: "mug", name: "Mug", price: 12, quantity: 1)], selected: ""), intents: [Intent(kind: "focus", target: "cart.lines")])
+        - CartRemove(CartState(lines: [], selected: "s2"), RemoveEvent(sku: "tea")) == Step(state: CartState(lines: [], selected: "s2"), intents: [])
