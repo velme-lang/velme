@@ -144,6 +144,9 @@ is specified. `install.sh` supports macOS and Linux on x86_64 and arm64, and `in
 Windows. Before installing to `~/.velme/bin` by default, both require a matching archive digest in `SHA256SUMS`
 and, when `cosign` is present, a valid Sigstore attestation from the tagged release workflow (R-REL-13).
 
+**R-REL-17** The documentation site builds statically from `website/` (D-313) and makes no runtime requests
+to third parties. Both `cargo xtask verify` and CI build it and check internal links and anchors.
+
 ## 6. Distribution and docs
 
 | Channel | When | Source of truth |
@@ -230,3 +233,4 @@ then filings in the US, EU and target markets.
 | AC-REL-06 | The `language/spec/0.5/` mirror is byte-identical to `docs/spec/language`, while `0.4/` is frozen before the first language-0.5 change, `0.3/` is frozen at `v0.3.1-alpha.1` and `0.2/` at `v0.2.0-alpha.1` (R-REL-02, D-185). |
 | AC-REL-07 | Offline key regressions show that synthesis recipe corrections change `synthesis_key` without changing `contract_key`, preserving current locks (R-REL-07, D-208). |
 | AC-REL-08 | Offline `ac_rel_08_*` tests install a fixture release and reject a tampered archive without installing it. The CI `install` job installs the newest release and runs `velme --version` on Linux, macOS and Windows (R-REL-16). |
+| AC-REL-09 | Full verification runs the website tests and static build. The link checker accepts valid links and rejects both a missing file and a missing anchor (R-REL-17). |

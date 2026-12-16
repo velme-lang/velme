@@ -165,6 +165,8 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Build
 
+Build the static site with `cd website && npm ci && npm run build`. The output is in `website/build/`.
+
 ```sh
 cargo xtask verify            # the full quality gate
 cargo run -p velme-cli -- --version

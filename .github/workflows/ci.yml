@@ -65,11 +65,13 @@ jobs:
           tool: cargo-deny
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo install wasm-bindgen-cli --version 0.2.114 --locked
-      # Before running browser gates locally, run npm ci in both tests/browser and playground.
+      # Before full verification locally, run npm ci in tests/browser, playground and website.
       - run: npm ci
         working-directory: tests/browser
       - run: npm ci
         working-directory: playground
+      - run: npm ci
+        working-directory: website
       - run: npx --yes playwright@1.64.1 install chromium-headless-shell
         working-directory: tests/browser
       - run: cargo xtask verify

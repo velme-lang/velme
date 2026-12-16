@@ -5,3 +5,7 @@
 .idea/
 .vscode/
 examples/**/out/
+
+/website/build/
+/website/.svelte-kit/
+/website/node_modules/

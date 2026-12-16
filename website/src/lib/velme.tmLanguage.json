@@ -1,0 +1,31 @@
+{
+  "name": "velme",
+  "scopeName": "source.velme",
+  "patterns": [
+    {
+      "begin": "^([ ]*)(plan)[ \\t]*(:)[ \\t]*(\\|)",
+      "beginCaptures": {
+        "2": { "name": "keyword.control.velme" },
+        "3": { "name": "keyword.operator.velme" },
+        "4": { "name": "keyword.operator.velme" }
+      },
+      "end": "^(?!\\1 |\\s*$)",
+      "contentName": "string.unquoted.block.velme"
+    },
+    { "name": "comment.line.number-sign.velme", "match": "#.*$" },
+    {
+      "name": "string.quoted.double.velme",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        { "name": "constant.character.escape.velme", "match": "\\\\(?:[\"\\\\nt]|u\\{(?!0{0,2}[dD][89a-fA-F][0-9a-fA-F]{2}\\})(?:[0-9a-fA-F]{1,5}|(?:0[0-9a-fA-F]|10)[0-9a-fA-F]{4})\\})" }
+      ]
+    },
+    { "name": "keyword.control.velme", "match": "\\b(language|type|goal|call|plan|check|examples|budget|effects|for|when|choose|otherwise|where|and|or|not|if|then|every|some|in|has|is|empty|nothing|true|false|result)\\b" },
+    { "name": "keyword.other.reserved.velme", "match": "\\b(pure|import|module|fallback|retry|optional|assume|sample)\\b" },
+    { "name": "support.type.velme", "match": "\\b(Number|Text|Boolean|Nothing|List|Map|Date)\\b" },
+    { "name": "entity.name.type.velme", "match": "\\b[A-Z][a-zA-Z0-9_]*\\b" },
+    { "name": "constant.numeric.velme", "match": "\\b[0-9](?:_?[0-9])*(?:\\.[0-9](?:_?[0-9])*)?(?:ms|s|kb|mb)?\\b" },
+    { "name": "keyword.operator.velme", "match": "->|==|!=|<=|>=|[<>:=+*/?|-]" }
+  ]
+}

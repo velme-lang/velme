@@ -1,0 +1,57 @@
+<script>
+  import { page } from "$app/state";
+  import Search from "../lib/Search.svelte";
+  import "./site.css";
+
+  let { children } = $props();
+  const sections = [
+    { title: "Get started", pages: [
+      { title: "Install", href: "/install/" },
+      { title: "Quickstart", href: "/quickstart/" }
+    ] }
+  ];
+  const pages = [{ title: "Home", href: "/" }, ...sections.flatMap(section => section.pages)];
+  const index = $derived(pages.findIndex(item => item.href === page.url.pathname));
+</script>
+
+<svelte:head><title>{pages[index]?.title ?? "Docs"} · Velme</title></svelte:head>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <a class="brand" href="/">Velme</a>
+  <nav aria-label="Main">
+    <a href="/install/">Docs</a>
+    <a href="https://play.velme.dev">Playground</a>
+    <a href="https://github.com/velme-lang/velme">GitHub</a>
+  </nav>
+  {#key page.url.pathname}<Search />{/key}
+</header>
+
+{#snippet sidebar()}
+  <nav aria-label="Documentation">
+    {#each sections as section}
+      <strong>{section.title}</strong>
+      {#each section.pages as item}
+        <a href={item.href} aria-current={page.url.pathname === item.href ? "page" : undefined}>{item.title}</a>
+      {/each}
+    {/each}
+  </nav>
+{/snippet}
+
+<div class="frame" class:home={index === 0}>
+  {#if index !== 0}
+    <aside>{@render sidebar()}</aside>
+    {#key page.url.pathname}
+      <details><summary>Documentation</summary>{@render sidebar()}</details>
+    {/key}
+  {/if}
+  <main id="main">
+    <article data-pagefind-body>{@render children()}</article>
+    {#if index > 0}
+      <nav class="pager" aria-label="Page navigation">
+        <a href={pages[index-1].href}>← Previous · {pages[index-1].title}</a>
+        {#if pages[index+1]}<a href={pages[index+1].href}>Next · {pages[index+1].title} →</a>{/if}
+      </nav>
+    {/if}
+  </main>
+</div>
+<footer>Velme · Code MIT OR Apache-2.0 · Documentation CC BY 4.0</footer>
