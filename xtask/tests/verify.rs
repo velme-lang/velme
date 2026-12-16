@@ -20,7 +20,8 @@ fn ac_qa_01_verify_runs_every_gate_step() {
             "features",
             "ac-audit",
             "website-test",
-            "website-build"
+            "website-build",
+            "website-smoke"
         ]
     );
 }
@@ -179,6 +180,7 @@ fn ac_rel_09_full_verify_configures_website_tests_and_static_build() {
     for (name, args) in [
         ("website-test", &["test"][..]),
         ("website-build", &["run", "build"][..]),
+        ("website-smoke", &["run", "smoke"][..]),
     ] {
         let command = steps
             .iter()
@@ -226,4 +228,34 @@ fn missing_website_dependencies_do_not_skip_independent_steps() {
         verify::run_steps(root.path(), &[site, later]),
         ["website-test", "later"]
     );
+}
+
+#[test]
+fn website_smoke_checks_built_pages_in_ci_and_requires_its_own_playwright() {
+    let ci = include_str!("../../.github/workflows/ci.yml")
+        .split_once("  verify:")
+        .unwrap()
+        .1;
+    let before = ci.split_once("- run: cargo xtask verify\n").unwrap().0;
+    assert!(before.contains("working-directory: tests/browser"));
+    assert!(before.contains("install chromium-headless-shell"));
+    assert!(include_str!("../../.github/workflows/release.yml").contains("cargo xtask verify --skip-website-smoke"));
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("website/node_modules")).unwrap();
+    let mut smoke = verify::steps(false)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == "website-smoke")
+        .unwrap();
+    // A harmless command that succeeds if the missing dependency guard is removed.
+    smoke.program = xtask::cargo_program();
+    smoke.args = vec!["--version".into()];
+    let later = Step {
+        name: "later",
+        program: xtask::cargo_program(),
+        args: vec!["--version".into()],
+        envs: Vec::new(),
+        one_test: false,
+    };
+    assert_eq!(verify::run_steps(root.path(), &[smoke, later]), ["website-smoke"]);
 }

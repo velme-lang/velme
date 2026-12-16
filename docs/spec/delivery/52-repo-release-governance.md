@@ -147,6 +147,11 @@ and, when `cosign` is present, a valid Sigstore attestation from the tagged rele
 **R-REL-17** The documentation site builds statically from `website/` (D-313) and makes no runtime requests
 to third parties. Both `cargo xtask verify` and CI build it and check internal links and anchors.
 
+**R-REL-18** Each guide and quickstart Velme snippet is a complete program checked by `velme check`.
+The site generates the builtin and diagnostic references from the Rust tables at build time. The build fails
+if a diagnostic code has no glossary row (`reference/90` §2), a row has no code or either side repeats a code.
+"Open in playground" links use the playground's share-link format (R-WEB-14).
+
 ## 6. Distribution and docs
 
 | Channel | When | Source of truth |
@@ -234,3 +239,4 @@ then filings in the US, EU and target markets.
 | AC-REL-07 | Offline key regressions show that synthesis recipe corrections change `synthesis_key` without changing `contract_key`, preserving current locks (R-REL-07, D-208). |
 | AC-REL-08 | Offline `ac_rel_08_*` tests install a fixture release and reject a tampered archive without installing it. The CI `install` job installs the newest release and runs `velme --version` on Linux, macOS and Windows (R-REL-16). |
 | AC-REL-09 | Full verification runs the website tests and static build. The link checker accepts valid links and rejects both a missing file and a missing anchor (R-REL-17). |
+| AC-REL-10 | Full verification runs `guide.test.mjs` (CLI checks and playground round trips) and generates both references before building the site. `ac_rel_10_site_reference` checks the wiring, table coverage and build failure on a missing glossary row (R-REL-18). |

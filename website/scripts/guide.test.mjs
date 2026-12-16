@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { inflate, readProject } from "../../playground/project.ts";
+import { playground } from "../src/lib/playground.js";
+import { addLinks, programs, release, pinnedRelease, resolveRelease } from "./playground.mjs";
+
+const guide = readdirSync("src/routes/guide");
+const topics = ["goals", "checks", "input-domains", "effects", "secrets", "send", "locks"];
+const pages = ["quickstart", ...guide.map(topic => "guide/" + topic)];
+
+test("the guide covers every topic", () => {
+  assert.deepEqual(guide.sort(), topics.sort());
+});
+
+// Build once, including on a clean checkout and with a custom cargo target directory.
+function cli() {
+  const messages = execFileSync("cargo", ["build", "--offline", "-q", "-p", "velme-cli", "--message-format=json"], {
+    cwd: "..", encoding: "utf8", timeout: 180000, maxBuffer: 16 * 1024 * 1024
+  });
+  return messages.trim().split("\n").map(line => JSON.parse(line)).find(m => m.target?.name === "velme" && m.executable).executable;
+}
+
+const velme = cli();
+function run(...args) {
+  return execFileSync(velme, args, { cwd: "..", encoding: "utf8", timeout: 15000, stdio: "pipe", env: {
+    PATH: process.env.PATH, NO_COLOR: "1"
+  }}).trimEnd();
+}
+
+function checkArgs(command, name, file) {
+  assert.equal(command, "check " + name, "invalid check command: " + command);
+  return ["check", file];
+}
+
+for (const page of pages) {
+  test(`${page} checks offline, quotes real output and shares the exact source`, async t => {
+    const dir = mkdtempSync(join(tmpdir(), "velme-guide-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const path = `/src/routes/${page}/+page.md`;
+    const md = readFileSync("." + path, "utf8");
+    const snippets = programs(md);
+    assert(snippets.length > 0);
+    const outputs = [...md.matchAll(/^```sh\nvelme (.+)\n```\n\n```text\n([\s\S]*?)\n```/gm)];
+    assert.equal(outputs.length, [...md.matchAll(/^```text$/gm)].length, "unpaired CLI output");
+    const { code } = await addLinks(md, path);
+    const links = [...code.matchAll(/\[Open in playground\]\(([^)]+)\)/g)];
+    assert.equal(links.length, snippets.length);
+    for (const [i, { source }] of snippets.entries()) {
+      const file = join(dir, `program${i}.velme`);
+      writeFileSync(file, source);
+      const name = md.match(/(?:Save this(?: program)? as|Replace the contents of) `([\w./-]+\.velme)`/)?.[1];
+      const checks = [...md.matchAll(/^velme (check .+)$/gm)];
+      if (page !== "guide/locks") assert(checks.length && name, "missing displayed check or source filename");
+      const output = new Map();
+      if (!checks.length) run("check", file);
+      for (const [, command] of checks) output.set(command, run(...checkArgs(command, name, file)));
+      const url = new URL(links[i][1]);
+      assert.equal(url.origin, playground);
+      assert.equal(url.pathname + url.search, "/");
+      assert(url.hash.startsWith("#project="));
+      const shared = readProject(await inflate(url.hash.slice(9)));
+      assert.equal(shared.source, source);
+      assert.equal(shared.id, "untitled.velme");
+      assert.equal(shared.release, release);
+      assert.equal(shared.lock, `version = 1\nlanguage = "${source.split("/")[1].split("\n")[0]}"\n`);
+      if (page === "guide/locks") {
+        assert.equal(source, readFileSync("../examples/beginner/add.velme", "utf8"));
+        run("build", "examples/beginner/add.velme", "--locked", "--offline");
+      }
+      if (page === "guide/input-domains") {
+        writeFileSync(file, source.replace('Quote("air", 1)', 'Quote("air", 0)'));
+        assert.throws(() => run("check", file), /VL0204/);
+      }
+      for (const [, command, expected] of outputs) {
+        assert.match(command, /^(check |(?:run|test) examples\/beginner\/add\.velme)/);
+        const actual = command.startsWith("check ") ? output.get(command) : run(...command.split(" "));
+        assert.equal(expected, actual);
+      }
+    }
+  });
+}
+
+test("unsupported Markdown fences cannot bypass guide checks or sharing", async () => {
+  for (const fence of ["~~~velme", "````velme", "  ```velme", "``` velme", "```velme title"]) {
+    await assert.rejects(addLinks(fence + "\ninvalid\n" + fence.slice(0, 3), "/src/routes/guide/goals/+page.md"), /unsupported fence/);
+  }
+});
+
+test("Windows secret instructions require the environment variable", () => {
+  const page = readFileSync("src/routes/guide/secrets/+page.md", "utf8");
+  assert.match(page, /On Windows, .*VELME_SECRET_STATUS.*required/);
+  assert.match(page, /On Unix, .*secrets\.toml/);
+});
+
+test("a typo in the displayed check command cannot pass on another invocation's output", () => {
+  assert.throws(() => checkArgs("check labels.velme --typo", "labels.velme", "temp.velme"), /invalid check command/);
+  assert.throws(() => checkArgs("check typo.velme", "labels.velme", "temp.velme"), /invalid check command/);
+});
+
+test("playground links accept only a lowercase SHA-256 release override", () => {
+  const id = "af".repeat(32);
+  assert.equal(resolveRelease(id), id);
+  assert.equal(release, process.env.VELME_PLAYGROUND_RELEASE ?? pinnedRelease);
+  for (const bad of ["", id.toUpperCase(), id.slice(1), id + "0", "g".repeat(64)]) {
+    assert.throws(() => resolveRelease(bad), /VELME_PLAYGROUND_RELEASE/);
+  }
+});
+
+const wasm = "../target/browser-release/velme_web_bg.wasm";
+test("the site pin matches the WASM published by browser gates", {
+  skip: !existsSync(wasm) && "no staged browser release in this checkout"
+}, () => {
+  assert.equal(pinnedRelease, createHash("sha256").update(readFileSync(wasm)).digest("hex"));
+});

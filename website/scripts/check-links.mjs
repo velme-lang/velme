@@ -20,7 +20,7 @@ function decode(value) {
 }
 
 // Kit emits complete tags. Scan the opening tag before skipping raw text so script src survives.
-function scan(html) {
+function scan(html, path) {
   const ids = new Set();
   const links = [];
   const tags = /<!--[\s\S]*?-->|<([a-z][\w:-]*)(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
@@ -30,7 +30,10 @@ function scan(html) {
     const attrs = /\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
     for (const [, key, double, single, bare] of tag.matchAll(attrs)) {
       const value = decode(double ?? single ?? bare);
-      if (key.toLowerCase() === "id") ids.add(value);
+      if (key.toLowerCase() === "id") {
+        if (ids.has(value)) errors.push(`${path}: duplicate id ${value}`);
+        ids.add(value);
+      }
       if (/^(href|src)$/i.test(key)) links.push(value);
     }
     if (/^(script|style|textarea|title)$/i.test(name)) {
@@ -50,7 +53,7 @@ function walk(dir) {
     else {
       files.add(path);
       if (path.endsWith(".html")) {
-        const { ids, links } = scan(readFileSync(join(root, path), "utf8"));
+        const { ids, links } = scan(readFileSync(join(root, path), "utf8"), path);
         pages.set(path, { ids, links });
       }
     }

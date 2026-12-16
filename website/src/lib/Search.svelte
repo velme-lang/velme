@@ -1,4 +1,9 @@
 <script>
+  import { onMount } from "svelte";
+
+  let hydrated = $state(false);
+  onMount(() => { hydrated = true; });
+
   const path = "/pagefind/pagefind.js";
   let query = $state("");
   let hits = $state([]);
@@ -39,7 +44,7 @@
   onfocusout={event => {
     if (!event.currentTarget.contains(event.relatedTarget)) search("");
   }}>
-  <input type="search" aria-label="Search docs" placeholder="Search docs" value={query}
+  <input type="search" data-hydrated={hydrated || undefined} aria-label="Search docs" placeholder="Search docs" value={query}
     oninput={event => search(event.currentTarget.value)}
     bind:this={input} onkeydown={dismiss} />
   {#if query.trim()}

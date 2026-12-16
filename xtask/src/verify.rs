@@ -21,7 +21,7 @@ pub struct Step {
 
 impl Step {
     fn is_website(&self) -> bool {
-        matches!(self.name, "website-test" | "website-build")
+        matches!(self.name, "website-test" | "website-build" | "website-smoke")
     }
 
     /// Construct the command in its working directory without running it.
@@ -110,6 +110,7 @@ pub fn steps(quick: bool) -> Result<Vec<Step>> {
         for (name, args) in [
             ("website-test", &["test"][..]),
             ("website-build", &["run", "build"][..]),
+            ("website-smoke", &["run", "smoke"][..]),
         ] {
             steps.push(Step {
                 name,
@@ -153,6 +154,11 @@ pub fn run_steps(root: &Path, steps: &[Step]) -> Vec<&'static str> {
         let mut command = step.command(root);
         if step.is_website() && !root.join("website/node_modules").is_dir() {
             eprintln!("Website dependencies missing: run npm ci in website");
+            failed.push(step.name);
+            continue;
+        }
+        if step.name == "website-smoke" && !root.join("tests/browser/node_modules/playwright-core").is_dir() {
+            eprintln!("Playwright missing: run npm ci in tests/browser");
             failed.push(step.name);
             continue;
         }

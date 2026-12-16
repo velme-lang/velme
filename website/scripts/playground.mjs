@@ -1,0 +1,54 @@
+import { fragment, payload } from "../../playground/project.ts";
+import { playground } from "../src/lib/playground.js";
+
+// The playground identifies a release by the SHA-256 of velme_web_bg.wasm.
+// Pin the current browser build so a clean docs checkout needs no local WASM build.
+export const pinnedRelease = "913e492cbc2ffeb723713ebe18c6624c69d0783232fd2fa81d6a2f9cc1e5b644";
+
+// P8e passes the deployed playground release ID when building the site.
+export function resolveRelease(value = pinnedRelease) {
+  if (!/^[0-9a-f]{64}$/.test(value)) throw new Error("VELME_PLAYGROUND_RELEASE must be 64 lowercase hex digits");
+  return value;
+}
+export const release = resolveRelease(process.env.VELME_PLAYGROUND_RELEASE);
+
+export async function openLink(source) {
+  const language = /^language: velme\/(\d+\.\d+)$/m.exec(source)?.[1] ?? "0.3";
+  const project = { id: "untitled.velme", source, lock: `version = 1\nlanguage = "${language}"\n` };
+  return playground + "/" + await fragment(payload(project, release));
+}
+
+// Only accept the guide's plain, unindented fences. Reject other Markdown forms before mdsvex
+// can turn a skipped example into a code block without a checked program and a share link.
+export function programs(markdown) {
+  const snippets = [];
+  let opening;
+  for (const match of markdown.matchAll(/^.*(?:`{3,}|~{3,}).*$/gm)) {
+    const line = match[0];
+    if (!opening && /^```(velme|sh|text|toml)$/.test(line)) {
+      opening = match;
+    } else if (opening && line === "```") {
+      if (opening[0] === "```velme") {
+        const start = opening.index + opening[0].length;
+        snippets.push({ source: markdown.slice(start, match.index).replace(/^\r?\n/, ""), end: match.index + line.length });
+      }
+      opening = undefined;
+    } else {
+      throw new Error("unsupported fence in guide or quickstart: " + line);
+    }
+  }
+  if (opening) throw new Error("unclosed fence: " + opening[0]);
+  return snippets;
+}
+
+export async function addLinks(source, id) {
+  if (!/\/routes\/(quickstart|guide\/[^/]+)\/\+page\.md$/.test(id)) return;
+  let code = "";
+  let offset = 0;
+  for (const snippet of programs(source)) {
+    code += source.slice(offset, snippet.end);
+    offset = snippet.end;
+    code += `\n\n[Open in playground](${await openLink(snippet.source)})`;
+  }
+  return { code: code + source.slice(offset), map: null };
+}

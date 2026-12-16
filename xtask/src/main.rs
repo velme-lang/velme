@@ -1,4 +1,4 @@
-//! `cargo xtask <verify [--quick] | gate | layering | features | ac-audit [--strict] [--list] | render-prompt ...>`.
+//! `cargo xtask <verify [--quick] [--skip-website-smoke] | gate | layering | features | ac-audit [--strict] [--list] | site-reference <outdir> | render-prompt ...>`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -23,7 +23,11 @@ fn run() -> Result<ExitCode> {
     match args.first().map(String::as_str) {
         Some("verify") => {
             let quick = flag("--quick");
-            let failed = verify::run_steps(&root, &verify::steps(quick)?);
+            let mut steps = verify::steps(quick)?;
+            if flag("--skip-website-smoke") {
+                steps.retain(|step| step.name != "website-smoke");
+            }
+            let failed = verify::run_steps(&root, &steps);
             if failed.is_empty() {
                 println!("verify: all steps passed");
                 Ok(ExitCode::SUCCESS)
@@ -50,6 +54,13 @@ fn run() -> Result<ExitCode> {
                 println!("gate: FAILED: {}", failed.join(", "));
                 Ok(ExitCode::FAILURE)
             }
+        }
+        Some("site-reference") => {
+            let [_, out] = args.as_slice() else {
+                bail!("usage: cargo xtask site-reference <outdir>");
+            };
+            xtask::site_reference::generate(&root, Path::new(out))?;
+            Ok(ExitCode::SUCCESS)
         }
         Some("layering") => {
             let violations = layering::check_workspace(&root)?;
@@ -185,7 +196,7 @@ fn run() -> Result<ExitCode> {
             })
         }
         _ => bail!(
-            "usage: cargo xtask <verify [--quick] | gate | layering | features | ac-audit [--strict] [--list] | render-prompt <file> <Goal> [options] | collect-provider-evidence --tuple <id> --out <file>>"
+            "usage: cargo xtask <verify [--quick] [--skip-website-smoke] | gate | layering | features | ac-audit [--strict] [--list] | site-reference <outdir> | render-prompt <file> <Goal> [options] | collect-provider-evidence --tuple <id> --out <file>>"
         ),
     }
 }

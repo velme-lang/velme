@@ -1,5 +1,6 @@
 <script>
   import { page } from "$app/state";
+  import { playground } from "../lib/playground.js";
   import Search from "../lib/Search.svelte";
   import "./site.css";
 
@@ -8,6 +9,19 @@
     { title: "Get started", pages: [
       { title: "Install", href: "/install/" },
       { title: "Quickstart", href: "/quickstart/" }
+    ] },
+    { title: "Guide", pages: [
+      { title: "Goals", href: "/guide/goals/" },
+      { title: "Checks", href: "/guide/checks/" },
+      { title: "Input domains", href: "/guide/input-domains/" },
+      { title: "Effects", href: "/guide/effects/" },
+      { title: "Secrets", href: "/guide/secrets/" },
+      { title: "Send", href: "/guide/send/" },
+      { title: "Locks and offline builds", href: "/guide/locks/" }
+    ] },
+    { title: "Reference", pages: [
+      { title: "Builtins", href: "/reference/builtins/" },
+      { title: "Diagnostics", href: "/reference/diagnostics/" }
     ] }
   ];
   const pages = [{ title: "Home", href: "/" }, ...sections.flatMap(section => section.pages)];
@@ -20,7 +34,7 @@
   <a class="brand" href="/">Velme</a>
   <nav aria-label="Main">
     <a href="/install/">Docs</a>
-    <a href="https://play.velme.dev">Playground</a>
+    <a href={playground}>Playground</a>
     <a href="https://github.com/velme-lang/velme">GitHub</a>
   </nav>
   {#key page.url.pathname}<Search />{/key}

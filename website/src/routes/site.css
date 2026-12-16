@@ -64,3 +64,8 @@ footer { border-top: 1px solid var(--line); padding: 1.4rem 0 }
   .search { width: 100% }
   pre.shiki { padding: .85rem }
 }
+nav strong:not(:first-child) { margin-top: 1.2rem }
+.index { display: flex; gap: .3rem 1rem; flex-wrap: wrap }
+.signature, blockquote { margin: .6rem 0; padding: .6rem 1rem; background: var(--soft); border-radius: .4rem }
+.meta { color: var(--muted); font-size: .93rem }
+section h2, section h3 { margin-bottom: .6rem }
