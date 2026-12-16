@@ -151,8 +151,9 @@ to third parties. Both `cargo xtask verify` and CI build it and check internal l
 The site generates the builtin and diagnostic references from the Rust tables at build time. The build fails
 if a diagnostic code has no glossary row (`reference/90` §2), a row has no code or either side repeats a code.
 "Open in playground" links use the playground's share-link format (R-WEB-14).
-When a guide, quickstart or example snippet declares a newer language than `website/released.json`, the
-page names the required version as unreleased and links to the source installation instructions (D-317).
+A page may also name the release a feature needs in front matter (`requires`). When the highest version
+from that field or the snippet headers exceeds `website/released.json`, the guide, quickstart or example
+page names that version as unreleased and links to the source installation instructions (D-317).
 
 **R-REL-19** Each professional example page shows its committed source verbatim, checks it through the CLI,
 quotes the actual check and locked run output, and links to the matching playground gallery entry.

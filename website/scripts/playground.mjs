@@ -57,6 +57,9 @@ export async function addLinks(source, id, { pending = pendingExamples } = {}) {
   if (!route) return;
   const example = route[1] && `examples/professional/${route[1]}.velme`;
   let required = released.language.split("/")[1];
+  const fields = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source)?.[1];
+  const feature = fields && /^requires:[ \t]*["']?(\d+\.\d+)["']?[ \t]*\r?$/m.exec(fields)?.[1];
+  if (feature && newer(feature, required)) required = feature;
   let code = "";
   let offset = 0;
   for (const snippet of programs(source)) {

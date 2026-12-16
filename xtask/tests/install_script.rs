@@ -15,6 +15,33 @@ fn run(command: &mut Command) -> Output {
     output
 }
 
+// gate-p8 review 2: check the Windows installer on Unix without changing the host PATH.
+#[test]
+fn ac_rel_08_windows_path_notification_is_best_effort() {
+    let script = include_str!("../../install.ps1");
+    let (_, update) = script.split_once("New-ItemProperty -LiteralPath HKCU:").unwrap();
+    let (notify, recovery) = update.split_once("} catch {").unwrap();
+    let (_, guarded) = notify.split_once("try {").unwrap();
+    for part in [
+        "Add-Type -ErrorAction Stop",
+        "user32.dll",
+        "SendMessageTimeout(new IntPtr(HWND_BROADCAST), WM_SETTINGCHANGE",
+        r#""Environment", SMTO_ABORTIFHUNG, 5000, out result) == IntPtr.Zero"#,
+        "[VelmeEnvironment]::Broadcast()",
+    ] {
+        assert!(guarded.contains(part), "{part}");
+    }
+    let (warning, before_smoke) = recovery.split_once('}').unwrap();
+    assert_eq!(
+        warning.trim(),
+        r#"Write-Warning "Could not notify running programs of the PATH change; open a new terminal.""#
+    );
+    let (process, _) = before_smoke.split_once("& $exe --version").unwrap();
+    assert!(process.contains("$processEntries = $env:Path -split ';'"));
+    assert!(process.contains("if ($processEntries -notcontains $bin.TrimEnd"));
+    assert!(process.contains("$env:Path = (@($bin, $env:Path)"));
+}
+
 #[test]
 fn ac_rel_08_install_release() {
     let tmp = tempfile::Builder::new().prefix("release %20 ").tempdir().unwrap();

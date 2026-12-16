@@ -119,7 +119,7 @@ test("the site pin matches the WASM published by browser gates", {
   assert.equal(pinnedRelease, createHash("sha256").update(readFileSync(wasm)).digest("hex"));
 });
 
-test("ac_rel_10 gate-p8 arch 2: only pages teaching unreleased headers show the source install note", async () => {
+test("ac_rel_10 gate-p8 arch 2: only pages requiring an unreleased version show the source install note", async () => {
   const examples = readdirSync("src/routes/examples").map(name => "examples/" + name);
   const compare = new Intl.Collator("en", { numeric: true }).compare;
   for (const page of [...pages, ...examples]) {
@@ -127,11 +127,24 @@ test("ac_rel_10 gate-p8 arch 2: only pages teaching unreleased headers show the 
     const md = readFileSync("." + path, "utf8");
     const versions = [...md.matchAll(/^```velme\r?\nlanguage: (velme\/\d+\.\d+)$/gm)].map(m => m[1]);
     assert(versions.length, page);
+    // gate-p8 review 1: these features first ship in 0.5, independent of snippet headers.
+    if (["guide/secrets", "guide/send"].includes(page)) {
+      assert.match(md, /^---\nrequires: "0\.5"\n---/);
+      versions.push("velme/0.5");
+    }
     const newest = versions.sort(compare).at(-1);
     const { code } = await addLinks(md, path);
     const notes = code.replace(/<!--[\s\S]*?-->/g, "").match(/^.*not released yet.*$/gm) ?? [];
     const expected = `Needs Velme ${newest.slice(6)}, not released yet. [Install from source](/install/#build-from-source) meanwhile.`;
     assert.deepEqual(notes, compare(newest, released.language) > 0 ? [expected] : [], page);
+  }
+});
+
+test("ac_rel_10 gate-p8 review 1: released feature requirements need no note", async () => {
+  for (const version of ["0.3", released.language.slice(6)]) {
+    const md = `---\nrequires: "${version}"\n---\n\n# Released\n`;
+    const { code } = await addLinks(md, "/src/routes/guide/secrets/+page.md");
+    assert.equal(code, md);
   }
 });
 

@@ -110,7 +110,38 @@ param(
             $kind = if ($key.GetValueNames() -contains 'Path') { $key.GetValueKind('Path') } else { 'ExpandString' }
             $newPath = (@($userPath, $bin) | Where-Object { $_ }) -join ';'
             $null = New-ItemProperty -LiteralPath HKCU:\Environment -Name Path -Value $newPath -PropertyType $kind -Force
-            Write-Output "Added $bin to your user PATH. Open a new terminal to use it."
+            try {
+                if (-not ('VelmeEnvironment' -as [type])) {
+                    Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class VelmeEnvironment {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, UIntPtr wParam,
+        string lParam, uint flags, uint timeout, out UIntPtr result);
+
+    public static void Broadcast() {
+        const int HWND_BROADCAST = 0xffff, WM_SETTINGCHANGE = 0x001a, SMTO_ABORTIFHUNG = 0x0002;
+        UIntPtr result;
+        if (SendMessageTimeout(new IntPtr(HWND_BROADCAST), WM_SETTINGCHANGE, UIntPtr.Zero,
+            "Environment", SMTO_ABORTIFHUNG, 5000, out result) == IntPtr.Zero) {
+            throw new InvalidOperationException();
+        }
+    }
+}
+'@
+                }
+                [VelmeEnvironment]::Broadcast()
+            } catch {
+                Write-Warning "Could not notify running programs of the PATH change; open a new terminal."
+            }
+            Write-Output "Added $bin to your user PATH. Open a new terminal (restart Windows Terminal if velme is not found)."
+        }
+        $processEntries = $env:Path -split ';' | ForEach-Object {
+            [Environment]::ExpandEnvironmentVariables($_).TrimEnd([char[]]'\/')
+        }
+        if ($processEntries -notcontains $bin.TrimEnd([char[]]'\/')) {
+            $env:Path = (@($bin, $env:Path) | Where-Object { $_ }) -join ';'
         }
         & $exe --version
         if ($LASTEXITCODE) { throw 'velme --version failed' }

@@ -783,6 +783,12 @@ fn ac_rel_11_professional_example_pages_and_locked_gallery() {
 
 #[test]
 fn p7b_g8_r4_failing_gallery_example_blocks_publication() {
+    // gate-p8 review 4: AC-REL-11 also invokes this regression.
+    static FIXTURE: std::sync::Once = std::sync::Once::new();
+    FIXTURE.call_once(check_failing_gallery);
+}
+
+fn check_failing_gallery() {
     let root = super::workspace_root().expect("workspace");
     let target = tempfile::tempdir().expect("target");
     let old = target.path().join("browser-release");
