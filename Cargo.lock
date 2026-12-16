@@ -2862,6 +2862,7 @@ dependencies = [
  "tempfile",
  "velme-builtins",
  "velme-diagnostics",
+ "velme-syntax",
  "wasmparser 0.263.0",
 ]
 

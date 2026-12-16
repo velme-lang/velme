@@ -20,6 +20,7 @@ base64 = "0.23"
 sha2 = "0.10"
 serde_json = { workspace = true, features = ["raw_value", "arbitrary_precision"] }
 tempfile.workspace = true
+velme-syntax.workspace = true
 wasmparser.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_vendor = "apple"))'.dev-dependencies]

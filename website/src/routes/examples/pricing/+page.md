@@ -22,8 +22,6 @@ goal Pricing(subtotal: Money) -> Number:
         - Pricing(500) == 459
 ```
 
-[Open in playground](https://play.velme.dev/#gallery=examples%2Fprofessional%2Fpricing.velme)
-
 ## Check and run
 
 ```sh

@@ -22,8 +22,6 @@ goal Eligibility(months: Months, overdue: Balance, status: Status) -> Text:
         - Eligibility(6, 0, "active") == "Eligible"
 ```
 
-[Open in playground](https://play.velme.dev/#gallery=examples%2Fprofessional%2Feligibility.velme)
-
 ## Check and run
 
 ```sh

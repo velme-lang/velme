@@ -36,6 +36,9 @@ impl LanguageVersion {
     /// The target for migration from a legacy header (R-SYN-15).
     pub const LATEST: Self = Self::V04;
 
+    /// Versions accepted in source headers (R-SYN-15).
+    pub const SUPPORTED: [Self; 3] = [Self::V03, Self::V04, Self::V05];
+
     /// The supported header spellings for diagnostics (R-SYN-15).
     pub fn supported_headers() -> String {
         format!(
@@ -65,7 +68,7 @@ impl LanguageVersion {
         if language != "velme" {
             return None;
         }
-        [Self::V03, Self::V04, Self::V05]
+        Self::SUPPORTED
             .into_iter()
             .find(|candidate| candidate.as_str() == version)
     }

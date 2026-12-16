@@ -34,8 +34,6 @@ goal CsvReport(csv: Text) -> Report:
         - CsvReport("region,amount\nWest,12.5\n\"East, HQ\",8\nWest,3") == Report(totals: [Total(region: "West", amount: 15.5), Total(region: "East, HQ", amount: 8)], grand: 23.5, header_ok: true, rejected: 0)
 ```
 
-[Open in playground](https://play.velme.dev/#gallery=examples%2Fprofessional%2Fcsv_report.velme)
-
 ## Check and run
 
 ```sh

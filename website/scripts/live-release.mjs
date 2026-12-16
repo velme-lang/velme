@@ -2,10 +2,22 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { parseExact } from "../../playground/project.ts";
 import { playground } from "../src/lib/playground.js";
 import { pinnedRelease, resolveRelease } from "./playground.mjs";
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+
+// D-316: only the fields that determine the locked run matter, not the lesson or panels.
+function pendingExamples(gallery) {
+  const pins = parseExact(readFileSync(new URL("../../tests/browser/gallery.json", import.meta.url), "utf8"));
+  return pins.filter(pin => pin.source.startsWith("examples/professional/")).filter(pin => {
+    const cards = Array.isArray(gallery) ? gallery.filter(card => card?.source === pin.source) : [];
+    return cards.length !== 1 || ["lock", "sha256", "goal", "input"].some(key =>
+      !isDeepStrictEqual(cards[0][key], pin[key]));
+  }).map(pin => pin.source);
+}
 
 // Match the release gate's Vite head and injected attributes, anchored before any inert markup.
 function controllerScript(html) {
@@ -27,7 +39,7 @@ export async function liveRelease(request = fetch, publication, bootstrap) {
   });
   if (bootstrap === "true" && !publication && (!page || page.status === 404)) {
     console.warn("No playground yet (" + (page ? "404" : "DNS") + "), using committed pin " + pinnedRelease);
-    return pinnedRelease;
+    return { release: pinnedRelease, pending: [] };
   }
   assert.equal(page?.status, 200, "playground bootstrap unavailable");
   const html = Buffer.from(await page.arrayBuffer());
@@ -40,7 +52,7 @@ export async function liveRelease(request = fetch, publication, bootstrap) {
     assert.equal(sha256(html), publication.sha256["index.html"], "unexpected live bootstrap");
     assert.equal(sha256(bytes), publication.sha256["manifest.json"], "unexpected live manifest");
   }
-  const manifest = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
+  const manifest = parseExact(new TextDecoder("utf8", { fatal: true }).decode(bytes));
   const id = manifest.release_id;
   assert.equal(typeof id, "string");
   assert.equal(id, manifest.sha256["velme_web_bg.wasm"], "release is not the WASM digest");
@@ -48,10 +60,12 @@ export async function liveRelease(request = fetch, publication, bootstrap) {
   assert(typeof controller === "string" && controller && script.path === controller, "controller path mismatch");
   const integrity = Buffer.from(resolveRelease(manifest.sha256[controller] ?? ""), "hex").toString("base64");
   assert.equal(script.integrity, "sha256-" + integrity, "controller digest mismatch");
-  return resolveRelease(id);
+  return { release: resolveRelease(id), pending: pendingExamples(manifest.gallery) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const publication = process.argv[2] && JSON.parse(readFileSync(process.argv[2], "utf8"));
-  console.log("VELME_PLAYGROUND_RELEASE=" + await liveRelease(fetch, publication, process.env.VELME_PLAYGROUND_BOOTSTRAP));
+  const { release, pending } = await liveRelease(fetch, publication, process.env.VELME_PLAYGROUND_BOOTSTRAP);
+  console.log("VELME_PLAYGROUND_RELEASE=" + release);
+  console.log("VELME_PLAYGROUND_PENDING=" + JSON.stringify(pending));
 }

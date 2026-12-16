@@ -2,16 +2,22 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { inflate, readProject } from "../../playground/project.ts";
 import { playground } from "../src/lib/playground.js";
-import { programs, release } from "./playground.mjs";
+import { pendingExamples, pendingMessage, programs, release } from "./playground.mjs";
 import { createRequire } from "node:module";
 
 const { chromium } = createRequire(new URL("../../tests/browser/package.json", import.meta.url))("playwright-core");
 // npm run smoke owns its localhost preview. A supplied port targets an existing preview.
 const port = Number(process.argv[2] ?? 0);
 const out = process.argv[3];
-async function checkGalleryLink(page, source) {
+async function checkGalleryLink(page, source, pending = pendingExamples.includes(source)) {
   const links = page.getByRole("link", { name: "Open in playground", exact: true });
-  assert.equal(await links.count(), 1);
+  const message = page.getByText(pendingMessage, { exact: true });
+  assert.equal(await links.count(), pending ? 0 : 1);
+  assert.equal(await message.count(), pending ? 1 : 0);
+  if (pending) {
+    assert(await message.isVisible());
+    return;
+  }
   assert(await links.isVisible());
   const url = new URL(await links.getAttribute("href"), page.url());
   assert.equal(url.origin, playground);
@@ -23,7 +29,12 @@ async function checkGalleryLink(page, source) {
 async function linkInCommentCannotMaskWrongExample(page) {
   const link = name => `<a href="${playground}/#gallery=examples%2Fprofessional%2F${name}.velme">Open in playground</a>`;
   await page.setContent(`<!-- ${link("pricing")} -->${link("eligibility")}`);
-  await assert.rejects(checkGalleryLink(page, "examples/professional/pricing.velme"), /wrong gallery source/);
+  const source = "examples/professional/pricing.velme";
+  await assert.rejects(checkGalleryLink(page, source, false), /wrong gallery source/);
+  for (const html of ["<p>Neither</p>", `${link("pricing")}<p>${pendingMessage}</p>`]) {
+    await page.setContent(html);
+    for (const pending of [true, false]) await assert.rejects(checkGalleryLink(page, source, pending), assert.AssertionError);
+  }
 }
 
 const timer = setTimeout(() => process.exit(124), 120000);

@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { inflate, readProject } from "../../playground/project.ts";
 import { playground } from "../src/lib/playground.js";
-import { addLinks, programs, release, pinnedRelease, resolveRelease } from "./playground.mjs";
+import { addLinks, pendingExamples, pendingMessage, programs, release, pinnedRelease, resolveRelease } from "./playground.mjs";
+import released from "../released.json" with { type: "json" };
 
 const guide = readdirSync("src/routes/guide");
 const topics = ["goals", "checks", "input-domains", "effects", "secrets", "send", "locks"];
@@ -118,7 +119,23 @@ test("the site pin matches the WASM published by browser gates", {
   assert.equal(pinnedRelease, createHash("sha256").update(readFileSync(wasm)).digest("hex"));
 });
 
-test("professional pages reproduce the locked gallery programs and CLI output", () => {
+test("ac_rel_10 gate-p8 arch 2: only pages teaching unreleased headers show the source install note", async () => {
+  const examples = readdirSync("src/routes/examples").map(name => "examples/" + name);
+  const compare = new Intl.Collator("en", { numeric: true }).compare;
+  for (const page of [...pages, ...examples]) {
+    const path = `/src/routes/${page}/+page.md`;
+    const md = readFileSync("." + path, "utf8");
+    const versions = [...md.matchAll(/^```velme\r?\nlanguage: (velme\/\d+\.\d+)$/gm)].map(m => m[1]);
+    assert(versions.length, page);
+    const newest = versions.sort(compare).at(-1);
+    const { code } = await addLinks(md, path);
+    const notes = code.replace(/<!--[\s\S]*?-->/g, "").match(/^.*not released yet.*$/gm) ?? [];
+    const expected = `Needs Velme ${newest.slice(6)}, not released yet. [Install from source](/install/#build-from-source) meanwhile.`;
+    assert.deepEqual(notes, compare(newest, released.language) > 0 ? [expected] : [], page);
+  }
+});
+
+test("professional pages reproduce the locked gallery programs and CLI output", async () => {
   const cards = JSON.parse(readFileSync("../tests/browser/gallery.json", "utf8"))
     .filter(card => card.source.startsWith("examples/professional/"));
   assert.equal(cards.length, 3);
@@ -128,8 +145,12 @@ test("professional pages reproduce the locked gallery programs and CLI output", 
     const page = source.replace("professional/", "").replace(/\.velme$/, "");
     const md = readFileSync(`src/routes/${page}/+page.md`, "utf8");
     assert.deepEqual(programs(md).map(p => p.source), [readFileSync("../" + source, "utf8")]);
-    const links = md.replace(/<!--[\s\S]*?-->/g, "").match(/\[Open in playground\]\([^)]+\)/g);
-    assert.deepEqual(links, [`[Open in playground](${playground}/#gallery=${encodeURIComponent(source)})`]);
+    const { code } = await addLinks(md, `/src/routes/${page}/+page.md`);
+    const visible = code.replace(/<!--[\s\S]*?-->/g, "");
+    const pending = pendingExamples.includes(source);
+    const links = visible.match(/\[Open in playground\]\([^)]+\)/g) ?? [];
+    assert.deepEqual(links, pending ? [] : [`[Open in playground](${playground}/#gallery=${encodeURIComponent(source)})`]);
+    assert.equal(visible.split("\n").filter(line => line === pendingMessage).length, pending ? 1 : 0);
     const args = Object.entries(input).flatMap(([key, value]) => ["--arg", key + "=" + JSON.stringify(value)]);
     const commands = [["check", source], ["run", source, "--goal", goal, "--locked", ...args]];
     const outputs = [...md.matchAll(/^```sh\nvelme (.+)\n```\n\n```text\n([\s\S]*?)\n```/gm)];
