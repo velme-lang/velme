@@ -6,6 +6,7 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+- Added a searchable static site with installation instructions and a five-minute quickstart (R-REL-17).
 - Install verified release binaries with `install.sh` or `install.ps1` (R-REL-16). Invalidates locks: no.
 - The playground source moved from `site/` to `playground/`.
 - Projects can declare named fetch credential bindings in `[effects.fetch_auth]` (RFC 0006).

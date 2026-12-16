@@ -18,7 +18,9 @@ fn ac_qa_01_verify_runs_every_gate_step() {
             "deny",
             "layering",
             "features",
-            "ac-audit"
+            "ac-audit",
+            "website-test",
+            "website-build"
         ]
     );
 }
@@ -167,4 +169,61 @@ fn ac_qa_02_each_step_gets_a_fresh_empty_home_removed_afterwards() {
     assert_ne!(homes[0], homes[1]);
     assert!(homes.iter().all(|h| !std::path::Path::new(h).exists()), "{homes:?}");
     let _ = std::fs::remove_file(&record);
+}
+
+#[test]
+fn ac_rel_09_full_verify_configures_website_tests_and_static_build() {
+    let root = workspace_root().expect("root");
+    let steps = verify::steps(false).expect("steps");
+    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    for (name, args) in [
+        ("website-test", &["test"][..]),
+        ("website-build", &["run", "build"][..]),
+    ] {
+        let command = steps
+            .iter()
+            .find(|s| s.name == name)
+            .expect("website step")
+            .command(&root);
+        assert_eq!(command.get_program(), npm);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), args);
+        assert_eq!(command.get_current_dir(), Some(root.join("website").as_path()));
+    }
+    // Inspect the scripts only. Quick verification runs this Rust test without Node.
+    let package: serde_json::Value = serde_json::from_str(include_str!("../../website/package.json")).unwrap();
+    assert_eq!(package["scripts"]["test"], "node --test scripts/*.test.mjs");
+    assert_eq!(
+        package["scripts"]["build"],
+        "svelte-kit sync && svelte-check && vite build && pagefind --site build && node scripts/check-links.mjs"
+    );
+}
+
+#[test]
+fn release_installs_website_dependencies_before_full_verification() {
+    let workflow = include_str!("../../.github/workflows/release.yml");
+    let (before, _) = workflow
+        .split_once("- run: cargo xtask verify")
+        .expect("release verification");
+    assert!(before.contains("- run: npm ci\n        working-directory: website"));
+}
+
+#[test]
+fn missing_website_dependencies_do_not_skip_independent_steps() {
+    let root = tempfile::tempdir().unwrap();
+    let site = verify::steps(false)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == "website-test")
+        .unwrap();
+    let later = Step {
+        name: "later",
+        program: xtask::cargo_program(),
+        args: vec!["--no-such-flag".into()],
+        envs: Vec::new(),
+        one_test: false,
+    };
+    assert_eq!(
+        verify::run_steps(root.path(), &[site, later]),
+        ["website-test", "later"]
+    );
 }

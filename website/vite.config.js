@@ -1,0 +1,41 @@
+import { sveltekit } from "@sveltejs/kit/vite";
+import adapter from "@sveltejs/adapter-static";
+import { mdsvex } from "mdsvex";
+import { createHighlighter } from "shiki";
+import grammar from "./src/lib/velme.tmLanguage.json" with { type: "json" };
+
+const themes = { light: "github-light", dark: "github-dark" };
+const highlighter = await createHighlighter({
+  themes: Object.values(themes),
+  langs: [grammar, "shellscript", "powershell", "json"]
+});
+
+function highlight(code, { lang, inline }) {
+  if (inline) return null;
+  return highlighter.codeToHtml(code, { lang: lang === "sh" ? "shellscript" : lang || "text", themes, tabindex: false });
+}
+
+// Read mdsvex's rendered heading IDs before Svelte compiles the page.
+const contents = {
+  name: "velme-contents",
+  enforce: "pre",
+  transform(source, id) {
+    if (!id.endsWith("+page.md")) return;
+    const links = [];
+    for (const [, tag, anchor, title] of source.matchAll(/<(h[23]) id="([^"]+)">(.*?)<\/\1>/gs)) {
+      links.push(`<a class="${tag}" href="#${anchor}">${title.replace(/<[^>]+>/g, "")}</a>`);
+    }
+    if (!links.length) return;
+    const code = source + `<nav class="toc" aria-label="On this page" data-pagefind-ignore>
+      <strong>On this page</strong>${links.join("")}</nav>`;
+    return { code, map: null };
+  }
+};
+
+export default {
+  plugins: [
+    mdsvex({ extensions: [".md"], heading_ids: true, highlight }),
+    contents,
+    sveltekit({ extensions: [".svelte", ".md"], adapter: adapter() })
+  ]
+};

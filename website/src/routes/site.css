@@ -1,0 +1,66 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(white, #18191d);
+  --shade: light-dark(#f1f1ee, #26282e);
+  --line: light-dark(#d7d7d2, #474952);
+  --ink: light-dark(#1d1d1b, #f4f4ed);
+  --muted: light-dark(#575751, #c3c3bc);
+  --accent: light-dark(#204fc4, #a3c2ff);
+  --soft: light-dark(#eff4ff, #1d2942);
+}
+* { box-sizing: border-box }
+body { margin: auto; max-width: 1300px; padding: 0 4%; background: var(--paper); color: var(--ink); font: 16px/1.65 system-ui, sans-serif }
+a { color: var(--accent); text-underline-offset: .2em }
+a:hover { text-decoration-thickness: 2px }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+.skip { position: fixed; top: -6rem; background: var(--paper); padding: 1rem; z-index: 3 }
+.skip:focus { top: 0 }
+header, header nav, .pager { display: flex; align-items: center; gap: 1.4rem; flex-wrap: wrap }
+header { border-bottom: 1px solid var(--line); padding: 1rem 0 }
+header a, aside a, details a, .toc a { color: inherit; text-decoration: none }
+header a:hover, nav a:hover { color: var(--accent); text-decoration: underline }
+.brand { font-size: 1.55rem; font-weight: 780; letter-spacing: -.06em; margin-right: 1rem }
+.search { margin-left: auto; position: relative; z-index: 2 }
+input, .results { background: var(--paper); border: 1px solid var(--line); border-radius: .5rem; padding: .5rem .8rem; width: 100%; font: inherit }
+input { background: var(--shade) }
+.results { position: absolute; top: 110%; box-shadow: 0 8px 24px #0002 }
+.results a, aside a, details a, .toc a { display: block; padding: .4rem 0 }
+.frame { position: relative; display: grid; grid-template-columns: 16% minmax(0, 1fr) 18%; gap: 4%; margin: 3rem 0 }
+.frame.home { display: block; max-width: 850px; margin: 4rem auto }
+aside, .toc, header, details, footer { font-size: .93rem }
+aside, .toc, footer { color: var(--muted) }
+aside strong, .toc strong { display: block; margin-bottom: .6rem; color: var(--ink) }
+[aria-current] { color: var(--accent); font-weight: 650 }
+.toc { position: absolute; right: 0; top: 0; width: 18%; border-left: 1px solid var(--line); padding-left: 1rem }
+.toc .h3 { padding-left: 1rem }
+details { display: none }
+main { min-width: 0; overflow-wrap: anywhere }
+h1, h2, h3 { line-height: 1.15; letter-spacing: -.035em; scroll-margin: 1rem }
+h1 { margin: 0 0 1.3rem; font-size: clamp(2.25rem, 4vw, 3.25rem) }
+h2 { margin-top: 2.5rem; font-size: 1.65rem }
+h3 { margin-top: 2rem }
+.home h1 { font-size: clamp(2.8rem, 5.2vw, 4.3rem); letter-spacing: -.055em }
+.home p:first-of-type { font-size: 1.22rem; max-width: 63ch; color: var(--muted) }
+.home p:nth-of-type(2) { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; margin: 1.6rem 0 }
+.home p:nth-of-type(2) a:first-child { background: var(--accent); color: var(--paper); padding: .6rem 1.1rem; border-radius: .45rem; text-decoration: none; font-weight: 650 }
+code { font: .9em/1.65 ui-monospace, monospace }
+p code { background: var(--shade); padding: .12rem .24rem; border-radius: .25rem }
+pre.shiki { padding: 1.2rem; background: var(--soft) !important; border-radius: .6rem; white-space: pre-wrap; overflow-wrap: anywhere }
+@media (prefers-color-scheme: dark) {
+  .shiki, .shiki span { color: var(--shiki-dark) !important }
+}
+.pager { justify-content: space-between; margin-top: 3rem; border-top: 1px solid var(--line); padding-top: 1rem }
+footer { border-top: 1px solid var(--line); padding: 1.4rem 0 }
+@media (max-width: 900px) {
+  .frame, .frame.home { display: block; margin: 2rem auto }
+  aside { display: none }
+  details { display: block; margin-bottom: 1.5rem }
+  summary { cursor: pointer }
+  .toc { position: static; width: auto; margin-top: 2rem }
+}
+@media (max-width: 660px) {
+  header, header nav { gap: .85rem }
+  .brand { margin-right: auto }
+  .search { width: 100% }
+  pre.shiki { padding: .85rem }
+}

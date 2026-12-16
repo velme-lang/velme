@@ -19,6 +19,25 @@ pub struct Step {
     pub one_test: bool,
 }
 
+impl Step {
+    fn is_website(&self) -> bool {
+        matches!(self.name, "website-test" | "website-build")
+    }
+
+    /// Construct the command in its working directory without running it.
+    pub fn command(&self, root: &Path) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args(&self.args)
+            .envs(self.envs.iter().copied())
+            .current_dir(root);
+        if self.is_website() {
+            command.current_dir(root.join("website"));
+        }
+        command
+    }
+}
+
 /// The `velme-cli` feature that adds the `scripted` provider (`tooling/40` §5.2, D-94): on for the gate's tests, never for
 /// a release build.
 /// The CLI feature shared by verify and its nested test runs.
@@ -88,6 +107,18 @@ pub fn steps(quick: bool) -> Result<Vec<Step>> {
         steps.push(self_step("features", &["features"])?);
         // Every criterion needs a test (D-139).
         steps.push(self_step("ac-audit", &["ac-audit", "--strict"])?);
+        for (name, args) in [
+            ("website-test", &["test"][..]),
+            ("website-build", &["run", "build"][..]),
+        ] {
+            steps.push(Step {
+                name,
+                program: if cfg!(windows) { "npm.cmd" } else { "npm" }.into(),
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                envs: Vec::new(),
+                one_test: false,
+            });
+        }
     }
     Ok(steps)
 }
@@ -119,11 +150,12 @@ pub fn run_steps(root: &Path, steps: &[Step]) -> Vec<&'static str> {
     let mut failed = Vec::new();
     for step in steps {
         println!("==> {}", step.name);
-        let mut command = Command::new(&step.program);
-        command
-            .args(&step.args)
-            .envs(step.envs.iter().copied())
-            .current_dir(root);
+        let mut command = step.command(root);
+        if step.is_website() && !root.join("website/node_modules").is_dir() {
+            eprintln!("Website dependencies missing: run npm ci in website");
+            failed.push(step.name);
+            continue;
+        }
         let passed = in_fresh_home(&mut command, |command| {
             if step.one_test {
                 // Captured to count what ran, then shown as it would have been.
