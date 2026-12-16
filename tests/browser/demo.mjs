@@ -143,12 +143,14 @@ const scenarios = {
   // A step past 100 ms ends the Worker, keeps the committed state and restarts on the next event.
   async watchdog(page) {
     await add(page, "green-tea");
-    await waitLines(page, rows => rows.length === 1);
+    // Gate fix: wait for the committed row, not a row count. The empty cart's placeholder is also one row, so a count
+    // let the delay below catch this step while it still waited behind the cold start's warm-up.
+    await waitLines(page, rows => rows.length === 1 && rows[0].includes('Green tea × 1'));
     await delay(page, 150);
     await add(page, "black-tea");
     await waitStatus(page, "took too long");
     assert.deepEqual(await counts(page), [1, 1], "the Worker was terminated and not yet restarted");
-    assert.equal((await lines(page)).length, 1, "the committed state is kept");
+    assert.match((await lines(page)).join("\n"), /^Green tea × 1\b[^\n]*$/, "the committed state is kept");
     assert.notEqual(await focused(page), "cart.total");
     await delay(page, 0);
     await add(page, "black-tea");
@@ -342,7 +344,7 @@ try {
     ["steps", "intents never applied", s => s.replace(/&&(\w+)\.focus\(\)/, "&&$1.blur()")],
     ["focus", "intents steal focus from the editor", s => s.replace(/\(\w+\.contains\(\w+\)\|\|\w+===document\.body\)&&/, "")],
     ["overflow", "unbounded queue", s => s.replace(/(\w+\.queue\.length>=)8\b/, (_, head) => head + "800")],
-    ["watchdog", "no watchdog", s => s.replace(/(constructor\(\w+,\w+,\w+=)100\)/, (_, head) => head + "1e7)")],
+    ["watchdog", "no watchdog", s => s.replace(/(constructor\(\w+,\w+,\w+=)100\b/, (_, head) => head + "1e7")],
     ["disable", "never disabled", s => s.replace(/(let \w+=\w+>=)3;/, (_, head) => head + "3000;")],
     ["consecutive", "failures never reset by a commit", s => s.replace(/this\.#\w+\.delete\(\w+\.spec\.id\)/, "void 0")],
     // Arch F3: the count reset on every activation (the per-run count it replaced).
