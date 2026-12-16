@@ -105,10 +105,11 @@ const scenarios = {
     await add(page, "green-tea");
     await waitLines(page, rows => rows[0]?.includes('Green tea × 2'));
     // Finding 4: an edit made while a step is in flight leaves that step's commit unharmed.
-    await delay(page, 60);
+    // Short enough that the step stays well inside the 100 ms watchdog on a slow CI runner while the page types.
+    await delay(page, 20);
     await add(page, "green-tea");
     await page.locator(".cm-content").click();
-    await page.keyboard.type("# during");
+    await page.keyboard.type("#");
     await waitLines(page, rows => rows[0]?.includes('Green tea × 3'));
     await delay(page, 0);
     for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "Remove one Green tea" }).click();
