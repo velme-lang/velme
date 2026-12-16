@@ -140,7 +140,7 @@ pub(super) fn executable_chunks(names: &[String]) -> Result<String, String> {
 }
 
 /// D-305 Stage 1 incremental bytes of the in-tree binding and demo pane, which ship inside the controller (D-309):
-/// they are built alone (`site/vite.measure.mjs`, minified, Svelte left out) into a scratch directory that is never
+/// they are built alone (`playground/vite.measure.mjs`, minified, Svelte left out) into a scratch directory that is never
 /// deployed, and summed with `gzip -n -9`.
 fn stage1_bytes(root: &Path, stage: &Path) -> usize {
     let out = stage.with_file_name(format!(
@@ -148,7 +148,7 @@ fn stage1_bytes(root: &Path, stage: &Path) -> usize {
         stage.file_name().expect("stage name").to_string_lossy()
     ));
     let mut npx = crate::node_tool("npx");
-    npx.current_dir(root.join("site"))
+    npx.current_dir(root.join("playground"))
         .args([
             "vite",
             "build",
@@ -207,9 +207,9 @@ pub(super) fn build(
         "stateWorker":&state_worker, "stateWorkerSource":digest(&root.join("crates/velme-web/state-worker.mjs")),
         "stateTable":&state_table,
     });
-    // Vite 8 locks the whole project. Each gate owns a fresh stage and never writes site/dist.
+    // Vite 8 locks the whole project. Each gate owns a fresh stage and never writes playground/dist.
     let mut npm = crate::node_tool("npm");
-    npm.current_dir(root.join("site"))
+    npm.current_dir(root.join("playground"))
         .env("VELME_RUNTIME", pin.to_string())
         .env_remove("VELME_PROVIDER_KEY")
         .env_remove("ANTHROPIC_API_KEY")

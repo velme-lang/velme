@@ -397,7 +397,7 @@ fn stage_zero_passed(tap: &str) -> bool {
 fn ac_web_04_reducer_replay() {
     let result = node_tool("npm")
         .arg("test")
-        .current_dir(workspace_root().expect("workspace").join("site"))
+        .current_dir(workspace_root().expect("workspace").join("playground"))
         .output()
         .expect("run Stage 0 checks");
     let tap = String::from_utf8_lossy(&result.stdout);

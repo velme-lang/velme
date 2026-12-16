@@ -36,7 +36,7 @@ Measure the built WASM, browser glue, Worker entry scripts and in-tree TypeScrip
 as **full-runtime size** with its budget. The sum must not exceed 1,750,000 B (D-299); a larger sum fails the gate
 before publication. The state Worker entry, state table and in-tree state binding count in that sum; the binding
 and demo pane ship inside the controller, so `typescript_adapter` counts them (D-309). Report the state Worker entry
-plus the binding and demo pane, built alone by `site/vite.measure.mjs` (never deployed), separately as **Stage 1
+plus the binding and demo pane, built alone by `playground/vite.measure.mjs` (never deployed), separately as **Stage 1
 incremental size**; above 15,000 B it fails the gate (D-305, D-309). Raising the budget needs a new decision with
 its reason.
 
