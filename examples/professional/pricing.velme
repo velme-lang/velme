@@ -1,0 +1,15 @@
+language: velme/0.3
+
+type Money = Number where value >= 0
+
+goal Pricing(subtotal: Money) -> Number:
+    plan: "Discount by 15% from 500, 10% from 100, otherwise zero. Add 8% tax to the discounted price and round to cents."
+    check:
+        - result == round(result, 2)
+        - result >= 0
+    examples:
+        - Pricing(0) == 0
+        - Pricing(99.99) == 107.99
+        - Pricing(100) == 97.2
+        - Pricing(499.99) == 485.99
+        - Pricing(500) == 459

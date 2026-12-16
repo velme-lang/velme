@@ -3,6 +3,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 export const cap = 4 * 1024 * 1024;
 const digestPattern = /^[a-f0-9]{64}$/;
 export type Card = {
+  lesson: string; panels: string[];
   source: string; lock: string; goal: string; input: string; sha256: Record<string, string>;
 };
 export type Project = {
@@ -55,6 +56,10 @@ export function gallery(manifest: { gallery: Card[]; sha256: Record<string, stri
     const base = card.source.slice(0, card.source.lastIndexOf("/") + 1);
     requireValid(!seen.has(card.source) && card.lock === base + "velme.lock" &&
       typeof card.goal === "string" && card.input !== undefined);
+    requireValid(typeof card.lesson === "string" && card.lesson.trim() && !/[\r\n]/.test(card.lesson));
+    requireValid(Array.isArray(card.panels) && card.panels.length > 0 &&
+      new Set(card.panels).size === card.panels.length &&
+      card.panels.every(panel => ["Check", "Run", "Trace", "Lock", "Preview"].includes(panel)));
     seen.add(card.source);
     requireValid(card.sha256?.[card.source] && card.sha256[card.lock]);
     for (const [path, hash] of Object.entries(card.sha256)) {

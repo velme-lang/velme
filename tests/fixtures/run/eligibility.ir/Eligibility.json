@@ -1,0 +1,145 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "Eligibility",
+  "types": {},
+  "domains": {
+    "Balance": {
+      "base": {
+        "t": "Number"
+      },
+      "lower": {
+        "inclusive": true,
+        "value": 0
+      }
+    },
+    "Months": {
+      "base": {
+        "t": "Number"
+      },
+      "lower": {
+        "inclusive": true,
+        "value": 0
+      },
+      "whole": true
+    },
+    "Status": {
+      "base": {
+        "t": "Text"
+      },
+      "members": [
+        "active",
+        "paused"
+      ]
+    }
+  },
+  "inputs": [
+    [
+      "months",
+      {
+        "t": "Domain",
+        "name": "Months"
+      }
+    ],
+    [
+      "overdue",
+      {
+        "t": "Domain",
+        "name": "Balance"
+      }
+    ],
+    [
+      "status",
+      {
+        "t": "Domain",
+        "name": "Status"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Text"
+  },
+  "body": {
+    "kind": "if",
+    "cond": {
+      "kind": "binary",
+      "op": "eq",
+      "left": {
+        "kind": "input",
+        "name": "status"
+      },
+      "right": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "paused"
+      }
+    },
+    "then": {
+      "kind": "literal",
+      "type": {
+        "t": "Text"
+      },
+      "value": "Account paused"
+    },
+    "else": {
+      "kind": "if",
+      "cond": {
+        "kind": "binary",
+        "op": "lt",
+        "left": {
+          "kind": "input",
+          "name": "months"
+        },
+        "right": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 6
+        }
+      },
+      "then": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "Need six months of history"
+      },
+      "else": {
+        "kind": "if",
+        "cond": {
+          "kind": "binary",
+          "op": "gt",
+          "left": {
+            "kind": "input",
+            "name": "overdue"
+          },
+          "right": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 0
+          }
+        },
+        "then": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "Payment overdue"
+        },
+        "else": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "Eligible"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,124 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "Pricing",
+  "types": {},
+  "domains": {
+    "Money": {
+      "base": {
+        "t": "Number"
+      },
+      "lower": {
+        "inclusive": true,
+        "value": 0
+      }
+    }
+  },
+  "inputs": [
+    [
+      "subtotal",
+      {
+        "t": "Domain",
+        "name": "Money"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Number"
+  },
+  "body": {
+    "kind": "builtin",
+    "name": "round",
+    "args": [
+      {
+        "kind": "binary",
+        "op": "mul",
+        "left": {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "op": "ge",
+            "left": {
+              "kind": "input",
+              "name": "subtotal"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 500
+            }
+          },
+          "then": {
+            "kind": "binary",
+            "op": "mul",
+            "left": {
+              "kind": "input",
+              "name": "subtotal"
+            },
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0.85
+            }
+          },
+          "else": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "ge",
+              "left": {
+                "kind": "input",
+                "name": "subtotal"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 100
+              }
+            },
+            "then": {
+              "kind": "binary",
+              "op": "mul",
+              "left": {
+                "kind": "input",
+                "name": "subtotal"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0.9
+              }
+            },
+            "else": {
+              "kind": "input",
+              "name": "subtotal"
+            }
+          }
+        },
+        "right": {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 1.08
+        }
+      },
+      {
+        "kind": "literal",
+        "type": {
+          "t": "Number"
+        },
+        "value": 2
+      }
+    ]
+  }
+}

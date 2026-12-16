@@ -95,3 +95,19 @@ test("gate review: browser floor: refused approval frees the build slot (a new B
   await settle();
   assert.equal(begun, 2, "a new Build starts");
 });
+
+test("verified gallery lessons and panel lists reject missing or invalid metadata", async () => {
+  const { gallery } = await import("./project.ts");
+  const hash = "a".repeat(64);
+  const source = "examples/pricing.velme", lock = "examples/velme.lock";
+  const card = { source, lock, goal: "Pricing", input: {}, lesson: "Updated lesson", panels: ["Run"],
+    sha256: { [source]: hash, [lock]: hash } };
+  function read(overrides) {
+    const manifest = { gallery: [{ ...card, ...overrides }], sha256: { [`assets/gallery-${hash}.txt`]: hash } };
+    return gallery(manifest, JSON.stringify(manifest))[0];
+  }
+  assert.equal(read({}).lesson, "Updated lesson");
+  assert.deepEqual(read({}).panels, ["Run"]);
+  for (const lesson of [undefined, " ", "two\nlines", 1]) assert.throws(() => read({ lesson }));
+  for (const panels of [undefined, [], "Run", ["Run", "Run"], ["unknown"]]) assert.throws(() => read({ panels }));
+});

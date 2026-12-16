@@ -1,0 +1,501 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "CsvReport",
+  "types": {
+    "Report": {
+      "fields": [
+        [
+          "totals",
+          {
+            "t": "List",
+            "of": {
+              "t": "Record",
+              "name": "Total"
+            }
+          }
+        ],
+        [
+          "grand",
+          {
+            "t": "Number"
+          }
+        ],
+        [
+          "header_ok",
+          {
+            "t": "Boolean"
+          }
+        ],
+        [
+          "rejected",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "Total": {
+      "fields": [
+        [
+          "region",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "amount",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "csv",
+      {
+        "t": "Text"
+      }
+    ]
+  ],
+  "output": {
+    "t": "Record",
+    "name": "Report"
+  },
+  "body": {
+    "kind": "let",
+    "bind": [
+      [
+        "lines",
+        {
+          "kind": "builtin",
+          "name": "split",
+          "args": [
+            {
+              "kind": "input",
+              "name": "csv"
+            },
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "\n"
+            }
+          ]
+        }
+      ],
+      [
+        "header",
+        {
+          "kind": "binary",
+          "op": "eq",
+          "left": {
+            "kind": "builtin",
+            "name": "trim",
+            "args": [
+              {
+                "kind": "builtin",
+                "name": "at",
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "lines"
+                  },
+                  {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "right": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "region,amount"
+          }
+        }
+      ],
+      [
+        "data",
+        {
+          "kind": "if",
+          "cond": {
+            "kind": "local",
+            "name": "header"
+          },
+          "then": {
+            "kind": "builtin",
+            "name": "slice",
+            "args": [
+              {
+                "kind": "local",
+                "name": "lines"
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              }
+            ]
+          },
+          "else": {
+            "kind": "local",
+            "name": "lines"
+          }
+        }
+      ],
+      [
+        "rows",
+        {
+          "kind": "map",
+          "list": {
+            "kind": "filter",
+            "list": {
+              "kind": "local",
+              "name": "data"
+            },
+            "fn": {
+              "param": "line",
+              "body": {
+                "kind": "binary",
+                "op": "ne",
+                "left": {
+                  "kind": "builtin",
+                  "name": "trim",
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "line"
+                    }
+                  ]
+                },
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": ""
+                }
+              }
+            }
+          },
+          "fn": {
+            "param": "line",
+            "body": {
+              "kind": "builtin",
+              "name": "split_csv",
+              "args": [
+                {
+                  "kind": "local",
+                  "name": "line"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      [
+        "valid",
+        {
+          "kind": "filter",
+          "list": {
+            "kind": "local",
+            "name": "rows"
+          },
+          "fn": {
+            "param": "row",
+            "body": {
+              "kind": "binary",
+              "op": "and",
+              "left": {
+                "kind": "local",
+                "name": "header"
+              },
+              "right": {
+                "kind": "binary",
+                "op": "and",
+                "left": {
+                  "kind": "binary",
+                  "op": "eq",
+                  "left": {
+                    "kind": "builtin",
+                    "name": "length",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "row"
+                      }
+                    ]
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 2
+                  }
+                },
+                "right": {
+                  "kind": "binary",
+                  "op": "and",
+                  "left": {
+                    "kind": "binary",
+                    "op": "ne",
+                    "left": {
+                      "kind": "builtin",
+                      "name": "trim",
+                      "args": [
+                        {
+                          "kind": "builtin",
+                          "name": "at",
+                          "args": [
+                            {
+                              "kind": "local",
+                              "name": "row"
+                            },
+                            {
+                              "kind": "literal",
+                              "type": {
+                                "t": "Number"
+                              },
+                              "value": 0
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "right": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Text"
+                      },
+                      "value": ""
+                    }
+                  },
+                  "right": {
+                    "kind": "binary",
+                    "op": "ne",
+                    "left": {
+                      "kind": "builtin",
+                      "name": "parse_number",
+                      "args": [
+                        {
+                          "kind": "builtin",
+                          "name": "at",
+                          "args": [
+                            {
+                              "kind": "local",
+                              "name": "row"
+                            },
+                            {
+                              "kind": "literal",
+                              "type": {
+                                "t": "Number"
+                              },
+                              "value": 1
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "right": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Nothing"
+                      },
+                      "value": null
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      [
+        "totals",
+        {
+          "kind": "map",
+          "list": {
+            "kind": "builtin",
+            "name": "entries",
+            "args": [
+              {
+                "kind": "group_by",
+                "list": {
+                  "kind": "local",
+                  "name": "valid"
+                },
+                "fn": {
+                  "param": "row",
+                  "body": {
+                    "kind": "builtin",
+                    "name": "at",
+                    "args": [
+                      {
+                        "kind": "local",
+                        "name": "row"
+                      },
+                      {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Number"
+                        },
+                        "value": 0
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "fn": {
+            "param": "entry",
+            "body": {
+              "kind": "record",
+              "type": "Total",
+              "fields": {
+                "region": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "entry"
+                  },
+                  "field": "key"
+                },
+                "amount": {
+                  "kind": "builtin",
+                  "name": "sum",
+                  "args": [
+                    {
+                      "kind": "map",
+                      "list": {
+                        "kind": "field",
+                        "of": {
+                          "kind": "local",
+                          "name": "entry"
+                        },
+                        "field": "value"
+                      },
+                      "fn": {
+                        "param": "row",
+                        "body": {
+                          "kind": "unwrap_or",
+                          "of": {
+                            "kind": "builtin",
+                            "name": "parse_number",
+                            "args": [
+                              {
+                                "kind": "builtin",
+                                "name": "at",
+                                "args": [
+                                  {
+                                    "kind": "local",
+                                    "name": "row"
+                                  },
+                                  {
+                                    "kind": "literal",
+                                    "type": {
+                                      "t": "Number"
+                                    },
+                                    "value": 1
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          "default": {
+                            "kind": "literal",
+                            "type": {
+                              "t": "Number"
+                            },
+                            "value": 0
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "record",
+      "type": "Report",
+      "fields": {
+        "totals": {
+          "kind": "local",
+          "name": "totals"
+        },
+        "grand": {
+          "kind": "builtin",
+          "name": "sum",
+          "args": [
+            {
+              "kind": "map",
+              "list": {
+                "kind": "local",
+                "name": "totals"
+              },
+              "fn": {
+                "param": "total",
+                "body": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "local",
+                    "name": "total"
+                  },
+                  "field": "amount"
+                }
+              }
+            }
+          ]
+        },
+        "header_ok": {
+          "kind": "local",
+          "name": "header"
+        },
+        "rejected": {
+          "kind": "binary",
+          "op": "sub",
+          "left": {
+            "kind": "builtin",
+            "name": "length",
+            "args": [
+              {
+                "kind": "local",
+                "name": "rows"
+              }
+            ]
+          },
+          "right": {
+            "kind": "builtin",
+            "name": "length",
+            "args": [
+              {
+                "kind": "local",
+                "name": "valid"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

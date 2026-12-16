@@ -11,6 +11,9 @@ Small programs you can read without the spec, grouped by who they're for:
 | `games/` | `level_summary.velme` | six goals building a level summary |
 | `professional/` | `order_total.velme` | a pricing rule as subtotal, discount and shipping |
 | `professional/` | `loan_payment.velme` | monthly installment with input domains and pow |
+| `professional/` | `pricing.velme` | apply tiered discounts before tax and round to cents |
+| `professional/` | `eligibility.velme` | validate account inputs and explain credit decisions |
+| `professional/` | `csv_report.velme` | group CSV rows by region and sum sales |
 | `probe/` | `invoices/invoices.velme` | `list_files`, `for`, `choose` and `write`: one result file per invoice JSON, plus a summary |
 | `probe/` | `bom_rollup/bom_rollup.velme` | a recursive local function (`letfn`) rolling a flat parts list up by assembly |
 | `probe/` | `expenses/expenses.velme` | `read`, `for` and `split`: a bank CSV (with quoted fields) totalled per category |

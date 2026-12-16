@@ -328,6 +328,25 @@ fn every_committed_example_passes_velme_test_locked() {
     }
 }
 
+#[test]
+fn pricing_rejects_negative_subtotals() {
+    blessed();
+    let out = velme(
+        &repo(""),
+        &[
+            "run",
+            "examples/professional/pricing.velme",
+            "--locked",
+            "--goal",
+            "Pricing",
+            "--arg",
+            "subtotal=-100",
+        ],
+    );
+    assert_ne!(out.code, 0);
+    assert!(out.stderr.contains("outside `Money`"), "{}", out.stderr);
+}
+
 /// The README's quick start runs an example with no key and no build (D-142).
 #[test]
 fn the_readme_quick_start_runs_add_with_no_key() {

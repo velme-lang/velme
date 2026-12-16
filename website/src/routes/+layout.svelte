@@ -19,6 +19,11 @@
       { title: "Send", href: "/guide/send/" },
       { title: "Locks and offline builds", href: "/guide/locks/" }
     ] },
+    { title: "Examples", pages: [
+      { title: "Pricing", href: "/examples/pricing/" },
+      { title: "Eligibility", href: "/examples/eligibility/" },
+      { title: "CSV report", href: "/examples/csv_report/" }
+    ] },
     { title: "Reference", pages: [
       { title: "Builtins", href: "/reference/builtins/" },
       { title: "Diagnostics", href: "/reference/diagnostics/" }
