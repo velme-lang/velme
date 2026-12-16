@@ -147,7 +147,7 @@ fn stage1_bytes(root: &Path, stage: &Path) -> usize {
         "{}-stage1-measure",
         stage.file_name().expect("stage name").to_string_lossy()
     ));
-    let mut npx = Command::new("npx");
+    let mut npx = crate::node_tool("npx");
     npx.current_dir(root.join("site"))
         .args([
             "vite",
@@ -208,7 +208,7 @@ pub(super) fn build(
         "stateTable":&state_table,
     });
     // Vite 8 locks the whole project. Each gate owns a fresh stage and never writes site/dist.
-    let mut npm = Command::new("npm");
+    let mut npm = crate::node_tool("npm");
     npm.current_dir(root.join("site"))
         .env("VELME_RUNTIME", pin.to_string())
         .env_remove("VELME_PROVIDER_KEY")

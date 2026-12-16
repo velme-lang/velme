@@ -23,6 +23,15 @@ fn output(command: &mut Command) -> String {
     String::from_utf8(output.stdout).expect("UTF-8 command output")
 }
 
+/// `npm` and `npx` are batch shims on Windows (`npm.cmd`), which `Command` does not find by bare name.
+pub(crate) fn node_tool(name: &str) -> Command {
+    Command::new(if cfg!(windows) {
+        format!("{name}.cmd")
+    } else {
+        name.to_owned()
+    })
+}
+
 fn cargo(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO"));
     command
@@ -386,7 +395,7 @@ fn stage_zero_passed(tap: &str) -> bool {
 
 #[test]
 fn ac_web_04_reducer_replay() {
-    let result = Command::new("npm")
+    let result = node_tool("npm")
         .arg("test")
         .current_dir(workspace_root().expect("workspace").join("site"))
         .output()
