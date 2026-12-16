@@ -642,8 +642,11 @@ try {
         await page.evaluate(() => window.velme.dispose());
       }
 
-      await page.waitForTimeout(100);
+      // Gate fix: wait for the revoke and the abort themselves, not 100 ms each, which a slow runner could outlast.
+      await page.waitForFunction(() => window.portTrace.some(e => e.dir === "out" && JSON.parse(e.meta).tag === "revoke"));
       releaseRoute?.();
+      await page.waitForFunction(() => window.abortTrace.length > 0);
+      // Then a short window in which a retry or a publication would show.
       await page.waitForTimeout(100);
 
       const order = await page.evaluate(() => {
