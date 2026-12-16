@@ -65,7 +65,10 @@ controller and any additional executable entry points (D-300). Pin the exact dep
 in the bootstrap and verify their digest before decoding. Check the controller digest against the manifest.
 Expose all four pinned gallery entries from R-WEB-01. Validate and render each teaching line and panel list from the verified manifest.
 Only the verified snapshot supplies gallery, provider and state metadata. Never refetch those fields.
-The outer publication record binds the final bootstrap and site manifest digests. Neither digest belongs
+The outer publication record binds the final bootstrap and site manifest digests. When provider evidence
+is supplied, publish the original file as revalidated `/evidence.json` and bind its exact SHA-256 in the
+record. At publication require every entry to be at most 30 days old and dated no later than publication
+(R-REL-21, D-303). Neither the bootstrap nor the site manifest digest belongs
 inside the site manifest. The WASM SHA-256 remains the runtime and Worker build id (R-WEB-01).
 The executable site assets are exactly the controller and the lazily loaded editor chunk; any other chunk fails the
 gate (D-309, Q-52).
@@ -81,7 +84,7 @@ source identities independently of the WASM release id. Complete both handshakes
 or IR. Refuse a mismatch and retain committed data on startup failure. A separate script fetch cannot
 authenticate a Worker.
 
-Disable SPA fallback with an inert top-level `404.html`. Apply a revalidating catch-all policy including
+Disable SPA fallback with an inert top-level `404.html`. Apply nosniff and a revalidating catch-all policy including
 unknown paths, errors and canonical HTML destinations. Detach inherited headers before replacing them for
 immutable assets and Worker responses. Enforce one effective CSP and cache policy per response, at most
 100 Pages rules and 2,000 characters per rule before publication.

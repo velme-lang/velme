@@ -19,10 +19,28 @@ fn ac_qa_01_verify_runs_every_gate_step() {
             "layering",
             "features",
             "ac-audit",
+            "pages-test",
             "website-test",
             "website-build",
             "website-smoke"
         ]
+    );
+}
+
+#[test]
+fn full_verify_reaches_pages_deployment_controls() {
+    // P8e review 7. The two JS controls are reached through existing gate steps.
+    let steps = verify::steps(false).expect("full steps");
+    let pages = steps.iter().find(|s| s.name == "pages-test").expect("Pages mock");
+    assert_eq!(pages.program, "bash");
+    assert_eq!(pages.args, [".github/release/pages-test.sh"]);
+    assert!(include_str!("browser_gates.rs").contains(".args([\"tests/browser/live.test.mjs\"])"));
+    assert!(include_str!("../../website/package.json").contains("node --test scripts/*.test.mjs"));
+    assert!(
+        workspace_root()
+            .unwrap()
+            .join("website/scripts/deploy.test.mjs")
+            .is_file()
     );
 }
 
@@ -66,6 +84,36 @@ fn ac_qa_01_verify_reports_a_failing_step_and_still_runs_the_rest() {
     let steps = [step("bad", "--no-such-flag"), step("good", "--version")];
     let failed = verify::run_steps(&workspace_root().expect("root"), &steps);
     assert_eq!(failed, ["bad"]);
+}
+
+// P8e round 2 finding 10. Rewriting the record must not authorize changed public files.
+#[test]
+fn later_steps_cannot_replace_the_browser_publication_record() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("target/browser-release");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("manifest.json"), "{}").unwrap();
+    std::fs::write(dir.join("size.json"), r#"{"gzip_bytes":{"velme_web_bg.wasm":3,"velme_web.js":2,"worker.mjs":1,"state-worker.mjs":5,"state-table.json":6,"typescript_adapter":4},"total":21}"#).unwrap();
+    let step = |name, args: &[&str]| Step {
+        name,
+        program: "node".into(),
+        args: args.iter().map(|s| (*s).into()).collect(),
+        envs: Vec::new(),
+        one_test: false,
+    };
+    let gate = || step("gate", &["-e", "", "browser_gates"]);
+    assert!(verify::run_steps(root.path(), &[gate()]).is_empty());
+    let mutate = step(
+        "later",
+        &[
+            "-e",
+            "require('fs').writeFileSync('target/browser-release/manifest.json', 'changed')",
+        ],
+    );
+    assert_eq!(
+        verify::run_steps(root.path(), &[gate(), mutate]),
+        ["browser-publication"]
+    );
 }
 
 /// The gate runs its steps with no key and no provider setting in the environment, and no live tests (AC-QA-02, D-13); the
@@ -196,7 +244,7 @@ fn ac_rel_09_full_verify_configures_website_tests_and_static_build() {
     assert_eq!(package["scripts"]["test"], "node --test scripts/*.test.mjs");
     assert_eq!(
         package["scripts"]["build"],
-        "svelte-kit sync && svelte-check && vite build && pagefind --site build && node scripts/check-links.mjs"
+        "svelte-kit sync && svelte-check && vite build && pagefind --site build && node scripts/check-links.mjs && node scripts/headers.mjs"
     );
 }
 

@@ -149,11 +149,28 @@ fn verify(root: &Path, dir: &Path) -> bool {
 }
 
 pub(super) fn publish(target: &Path, gate: impl FnOnce(&Path)) {
+    publish_at(target, gate, || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_millis()
+            .try_into()
+            .expect("epoch ms")
+    });
+}
+
+fn publish_at(target: &Path, gate: impl FnOnce(&Path), now_ms: impl FnOnce() -> i64) {
     let private = tempfile::tempdir_in(target).expect("private release");
     let generation = private.path().join("generation");
     fs::create_dir(&generation).expect("release generation");
     gate(&generation);
     let published = target.join("browser-release");
+    let evidence = generation.join("site").join(evidence::FILE);
+    if evidence.try_exists().expect("published evidence path") {
+        let bytes = fs::read(evidence).expect("published evidence");
+        let manifest = fs::read(generation.join("manifest.json")).expect("publication record");
+        evidence::check_publication(&bytes, &serde_json::from_slice(&manifest).expect("manifest"), now_ms());
+    }
     if !published.exists() {
         fs::rename(generation, published).expect("publish verified release");
         return;
@@ -380,6 +397,7 @@ pub(super) fn stage_release_with_evidence(
         "stage1_gzip_bytes": stage1_total,
         "stage1_budget": state::STAGE1_BUDGET,
         "provider_tuples": provider_tuples,
+        "preflight_targets": evidence::preflight_targets(),
     });
     let path = release.join("size.json");
     write(&path, &report);
@@ -934,7 +952,7 @@ pub(super) fn check_evidence_publication_guards(root: &Path) {
     // 3. Valid non-fixture evidence enables ONLY matching tuples and adds ONLY their origins to page connect-src;
     //    Worker CSP always keeps connect-src 'none'.
     fixture(dir, MEMORY, STACK);
-    let mut real_doc = fixture_doc;
+    let mut real_doc = fixture_doc.clone();
     real_doc["entries"][0]["fixture"] = json!(false);
     let real_file = dir.join("real-evidence.json");
     write(&real_file, &real_doc);
@@ -942,6 +960,27 @@ pub(super) fn check_evidence_publication_guards(root: &Path) {
     let (_, real_reports) =
         stage_release_with_evidence(root, dir, &real_stage, &evidence::EvidenceInput::Publish(&real_file));
     assert!(real_reports.publishable);
+    let original = fs::read(&real_file).expect("original evidence");
+    assert_eq!(real_reports.site[evidence::FILE], original);
+    assert_eq!(real_reports.manifest["sha256"][evidence::FILE], digest(&real_file));
+    // P8e review 2. A real publication must not leak evidence into alternate fixtures.
+    for input in [
+        evidence::EvidenceInput::None,
+        evidence::EvidenceInput::Fixture(fixture_doc),
+    ] {
+        let alternate = tempfile::tempdir_in(dir).expect("alternate site");
+        let (manifest, _) = site::restage_with_evidence(&real_stage.join("site"), alternate.path(), &input);
+        assert!(!alternate.path().join(evidence::FILE).exists());
+        assert!(manifest["sha256"].get(evidence::FILE).is_none());
+        assert!(
+            !fs::read_to_string(alternate.path().join("_headers"))
+                .expect("rules")
+                .contains(evidence::FILE)
+        );
+        if matches!(input, evidence::EvidenceInput::None) {
+            assert_eq!(manifest["providers"]["tuples"], json!([]));
+        }
+    }
     let tuples = real_reports.manifest["providers"]["tuples"].as_array().expect("tuples");
     assert_eq!(tuples.len(), 1);
     assert_eq!(tuples[0]["id"], "anthropic-messages-haiku-5-5");

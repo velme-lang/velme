@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -141,3 +141,10 @@ jobs:
             cargo +"$NIGHTLY" fuzz run --target x86_64-unknown-linux-gnu "$target" -- \
               -max_total_time=60 -rss_limit_mb="$rss" "$@"
           done
+
+  deploy-site:
+    needs: verify
+    if: github.repository == 'velme-lang/velme' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/site.yml

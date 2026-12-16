@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs, path::Path};
 
+/// Revalidated evidence in the public tree, pinned by the publication record (R-REL-21).
+pub(super) const FILE: &str = "evidence.json";
 pub(super) const EVIDENCE_SCHEMA: &str = "velme-provider-evidence/1";
 const MAX_OUTPUT_TOKENS: u64 = 4096;
 
@@ -110,6 +112,7 @@ pub(super) struct TupleStatus {
 
 #[derive(Debug)]
 pub(super) struct ResolvedProviders {
+    pub bytes: Option<Vec<u8>>,
     pub manifest_section: Value,
     pub origins: Vec<String>,
     pub publishable: bool,
@@ -224,6 +227,7 @@ fn evaluate_evidence_entry(
 pub(super) fn resolve(input: &EvidenceInput<'_>, digests: ReleaseDigests<'_>) -> ResolvedProviders {
     match input {
         EvidenceInput::None => ResolvedProviders {
+            bytes: None,
             manifest_section: json!({ "tuples": [] }),
             origins: Vec::new(),
             publishable: true,
@@ -253,6 +257,7 @@ pub(super) fn resolve(input: &EvidenceInput<'_>, digests: ReleaseDigests<'_>) ->
                 "fixture": true,
             });
             ResolvedProviders {
+                bytes: None,
                 manifest_section: json!({ "tuples": [tuple_json(spec, probe)] }),
                 origins: vec![spec.origin.to_owned()],
                 publishable: false,
@@ -267,8 +272,11 @@ pub(super) fn resolve(input: &EvidenceInput<'_>, digests: ReleaseDigests<'_>) ->
             }
         }
         EvidenceInput::Publish(path) => {
-            let doc: Value = serde_json::from_slice(&fs::read(path).expect("read evidence")).expect("valid evidence");
-            resolve_doc(&doc, digests, true)
+            let bytes = fs::read(path).expect("read evidence");
+            let doc: Value = serde_json::from_slice(&bytes).expect("valid evidence");
+            let mut resolved = resolve_doc(&doc, digests, true);
+            resolved.bytes = Some(bytes);
+            resolved
         }
         EvidenceInput::Fixture(doc) => resolve_doc(doc, digests, false),
     }
@@ -340,6 +348,7 @@ fn resolve_doc(doc: &Value, digests: ReleaseDigests<'_>, publishing: bool) -> Re
         );
     }
     ResolvedProviders {
+        bytes: None,
         manifest_section: json!({ "tuples": enabled }),
         origins: origins.into_iter().collect(),
         publishable: publishing,
@@ -393,4 +402,106 @@ pub(super) fn assert_publishable_manifest(manifest: &Value) {
             assert_not_fixture_entry(&tuple["evidence"], "manifest provider evidence");
         }
     }
+}
+
+/// Record candidate URLs and header names for keyless OPTIONS even when all tuples are hidden (R-REL-21).
+pub(super) fn preflight_targets() -> Vec<Value> {
+    TUPLES
+        .iter()
+        .map(|spec| {
+            let mut headers: Vec<_> = spec.headers.iter().map(|(name, _)| *name).collect();
+            headers.push(if spec.credential == "api_key" {
+                "x-api-key"
+            } else {
+                assert_eq!(spec.credential, "bearer");
+                "authorization"
+            });
+            headers.sort_unstable();
+            json!({"url": spec.url, "headers": headers})
+        })
+        .collect()
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+// The collector writes UTC ISO timestamps with milliseconds. Also accept whole seconds.
+fn recorded_ms(text: &str) -> Option<i64> {
+    let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
+    let day = velme_builtins::Date::parse(date).ok()?.day_number();
+    let (time, ms) = time.split_once('.').unwrap_or((time, "000"));
+    let [hour, minute, second]: [&str; 3] = time.split(':').collect::<Vec<_>>().try_into().ok()?;
+    let number = |s: &str, width: usize, limit: i64| {
+        (s.len() == width && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<i64>().ok().filter(|n| *n < limit))?
+    };
+    Some(
+        i64::from(day) * DAY_MS
+            + number(hour, 2, 24)? * 3_600_000
+            + number(minute, 2, 60)? * 60_000
+            + number(second, 2, 60)? * 1000
+            + number(ms, 3, 1000)?,
+    )
+}
+
+/// Bind the exact staged bytes and check every published entry at the exchange gate (R-REL-21).
+pub(super) fn check_publication(bytes: &[u8], manifest: &Value, now_ms: i64) {
+    assert_eq!(
+        manifest["sha256"][FILE],
+        format!("{:x}", Sha256::digest(bytes)),
+        "published evidence digest"
+    );
+    let doc: Value = serde_json::from_slice(bytes).expect("valid evidence");
+    let entries = doc["entries"].as_array().expect("evidence entries");
+    assert!(!entries.is_empty(), "empty evidence");
+    for entry in entries {
+        let recorded = entry["recorded_at"]
+            .as_str()
+            .and_then(recorded_ms)
+            .expect("UTC evidence timestamp");
+        assert!(
+            (0..=30 * DAY_MS).contains(&(now_ms - recorded)),
+            "stale or future evidence"
+        );
+    }
+}
+
+#[test]
+fn evidence_expires_after_gate_before_exchange() {
+    // P8e review 6. The last browser check consumes the remaining millisecond.
+    let target = tempfile::tempdir().expect("publication root");
+    let published = target.path().join("browser-release");
+    std::fs::create_dir(&published).expect("previous publication");
+    let now = std::cell::Cell::new(30 * DAY_MS);
+    let gate = |generation: &std::path::Path| {
+        let bytes = br#"{"entries":[{"recorded_at":"1970-01-01T00:00:00Z"}]}"#;
+        let manifest = json!({"sha256":{(FILE):format!("{:x}", Sha256::digest(bytes))}});
+        std::fs::create_dir(generation.join("site")).expect("site");
+        std::fs::write(generation.join("site").join(FILE), bytes).expect("evidence");
+        super::write(&generation.join("manifest.json"), &manifest);
+        check_publication(bytes, &manifest, now.get());
+        now.set(now.get() + 1);
+    };
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        super::publish_at(target.path(), gate, || now.get());
+    }))
+    .expect_err("expired before exchange");
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"stale or future evidence"));
+    assert!(published.read_dir().expect("previous publication").next().is_none());
+}
+
+#[test]
+fn ac_rel_13_evidence_age_and_published_bytes() {
+    let bytes = br#"{ "entries": [{"recorded_at":"2026-12-15T01:02:03.004Z"}] }
+"#;
+    let manifest = json!({"sha256":{(FILE):format!("{:x}", Sha256::digest(bytes))}});
+    let recorded = recorded_ms("2026-12-15T01:02:03.004Z").unwrap();
+    assert_eq!(recorded_ms("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(recorded_ms("2026-02-29T24:00:00Z"), None);
+    for age in [29 * DAY_MS, 30 * DAY_MS] {
+        check_publication(bytes, &manifest, recorded + age);
+    }
+    for age in [-1, 30 * DAY_MS + 1, 31 * DAY_MS] {
+        assert!(std::panic::catch_unwind(|| check_publication(bytes, &manifest, recorded + age)).is_err());
+    }
+    assert!(std::panic::catch_unwind(|| check_publication(bytes.trim_ascii_end(), &manifest, recorded)).is_err());
 }

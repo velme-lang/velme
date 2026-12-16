@@ -33,6 +33,7 @@ export function parse(text, paths, worker, origins = []) {
   assert(blocks.length <= 100, "Pages rule count");
   const expected = new Set(paths);
   for (const name of ["/index.html", "/manifest.json", "/404.html"]) assert(expected.delete(name), name);
+  const evidence = expected.delete("/evidence.json");
   for (const path of workers) assert(expected.has(path), "missing Worker " + path);
   const rules = new Map();
   for (const [index, block] of blocks.entries()) {
@@ -45,7 +46,7 @@ export function parse(text, paths, worker, origins = []) {
     }
     const headers = { ...rules.get("/") };
     for (const line of lines) {
-      const match = /^  (! )?(Cache-Control|Content-Security-Policy)(?:: (.+))?$/.exec(line);
+      const match = /^  (! )?(Cache-Control|Content-Security-Policy|X-Content-Type-Options)(?:: (.+))?$/.exec(line);
       assert(match, line);
       const [, detach, name, value] = match;
       const key = name.toLowerCase();
@@ -59,14 +60,16 @@ export function parse(text, paths, worker, origins = []) {
     }
     assert.equal(headers["cache-control"], index === 0 ? "no-cache" : "public, max-age=31536000, immutable", "cache " + path);
     assert.equal(headers["content-security-policy"], workers.includes(path) ? workerPolicy : pagePolicy, "CSP " + path);
+    assert.equal(headers["x-content-type-options"], "nosniff", "nosniff " + path);
     rules.set(index === 0 ? "/" : path, headers);
   }
   assert.equal(expected.size, 0, "missing immutable asset rules");
+  if (evidence) rules.set("/evidence.json", rules.get("/"));
   rules.set("/manifest.json", rules.get("/"));
   return rules;
 }
 
-export async function serve(dir) {
+export async function readSite(dir) {
   const files = new Map();
   for (const name of await readdir(dir, { recursive: true, withFileTypes: true })) {
     if (name.isDirectory()) continue;
@@ -92,6 +95,12 @@ export async function serve(dir) {
       assert.equal(createHash("sha256").update(bytes).digest("hex"), manifest.sha256[path.slice(1)], path);
     }
   }
+  return { files, rules, raw, worker, stateWorker, stateTable, glue, wasm, manifest, pagePolicy, origins };
+}
+
+export async function serve(dir) {
+  const site = await readSite(dir);
+  const { files, rules } = site;
   const hits = [];
   const state = { unconfined: false, replace: new Map() };
   const server = createServer((req, res) => {
@@ -115,7 +124,7 @@ export async function serve(dir) {
   });
   server.on("upgrade", (req, socket) => { hits.push(req.url); socket.destroy(); });
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
-  return { server, files, state, rules, raw, hits, worker, stateWorker, stateTable, glue, wasm, manifest, pagePolicy, origins,
+  return { server, ...site, state, hits,
     origin: "http://127.0.0.1:" + server.address().port };
 }
 

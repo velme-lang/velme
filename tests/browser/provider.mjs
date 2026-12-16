@@ -10,7 +10,7 @@ import { checkHeaders, grants, parse, probeWorker, serve } from "./pages.mjs";
 const watchdog = setTimeout(() => { console.error("provider gate deadline"); process.exit(1); }, 120_000);
 const [zeroDir, allDir, subsetDir, mismatchDir] = process.argv.slice(2);
 assert(zeroDir && allDir && subsetDir && mismatchDir, "expected four site directories");
-assert.equal(basename(dirname(zeroDir)), "generation", "provider gate must run on private generation");
+assert.equal(basename(dirname(zeroDir)), "provider-zero", "provider gate requires a restaged baseline");
 
 const SENTINEL = "sk-velme-sentinel-9f8e7d6c5b4a";
 const SENTINEL_REPLACEMENT = "sk-velme-replacement-1a2b3c4d5e";
@@ -297,6 +297,11 @@ assert.notEqual(editedSource, gallerySource);
 
 try {
   // === SECTION 1: Evidence binding, tuple hiding & dynamic CSP controls ===
+  // P8e review 2. No alternate fixture inherits a published evidence file or digest.
+  for (const fixture of [zeroSite, allSite, subsetSite, mismatchSite]) {
+    assert(!fixture.files.has("/evidence.json"));
+    assert(!Object.hasOwn(fixture.manifest.sha256, "evidence.json"));
+  }
   assert.deepEqual(zeroSite.manifest.providers.tuples, []);
   assert.deepEqual(zeroSite.origins, []);
   assert.deepEqual(mismatchSite.manifest.providers.tuples, []);
