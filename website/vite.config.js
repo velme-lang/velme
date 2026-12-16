@@ -2,12 +2,13 @@ import { sveltekit } from "@sveltejs/kit/vite";
 import adapter from "@sveltejs/adapter-static";
 import { mdsvex } from "mdsvex";
 import { createHighlighter } from "shiki";
+import { addLinks } from "./scripts/playground.mjs";
 import grammar from "./src/lib/velme.tmLanguage.json" with { type: "json" };
 
 const themes = { light: "github-light", dark: "github-dark" };
 const highlighter = await createHighlighter({
   themes: Object.values(themes),
-  langs: [grammar, "shellscript", "powershell", "json"]
+  langs: [grammar, "shellscript", "powershell", "json", "toml"]
 });
 
 function highlight(code, { lang, inline }) {
@@ -34,6 +35,8 @@ const contents = {
 
 export default {
   plugins: [
+    // mdsvex also runs with order "pre". Insert links while fences still hold the original source.
+    { name: "velme-playground", enforce: "pre", transform: { order: "pre", handler: addLinks } },
     mdsvex({ extensions: [".md"], heading_ids: true, highlight }),
     contents,
     sveltekit({ extensions: [".svelte", ".md"], adapter: adapter() })

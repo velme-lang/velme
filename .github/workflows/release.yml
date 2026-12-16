@@ -71,7 +71,8 @@ jobs:
           tool: cargo-deny@0.20.2
       - run: npm ci
         working-directory: website
-      - run: cargo xtask verify
+      # CI exercises the rendered pages in Chromium. Release still runs the static site build.
+      - run: cargo xtask verify --skip-website-smoke
 
   # D-145: every target is built twice, each time on a fresh runner (`build: [1, 2]`), and `reproducible` compares them.
   # The second build checks out to another directory and uses another cargo home, so the comparison also shows that

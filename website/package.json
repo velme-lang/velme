@@ -3,6 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "reference": "cargo xtask site-reference generated",
+    "pretest": "npm run reference",
+    "prebuild": "npm run reference",
+    "predev": "npm run reference",
+    "dev": "vite dev",
     "smoke": "node scripts/smoke.mjs",
     "test": "node --test scripts/*.test.mjs",
     "build": "svelte-kit sync && svelte-check && vite build && pagefind --site build && node scripts/check-links.mjs"

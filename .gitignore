@@ -7,5 +7,6 @@
 examples/**/out/
 
 /website/build/
+/website/generated/
 /website/.svelte-kit/
 /website/node_modules/

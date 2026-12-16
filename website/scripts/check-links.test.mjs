@@ -18,6 +18,10 @@ function check(t, files) {
 }
 
 for (const [name, files, error] of [
+  ["duplicate capability id on a linked page", {
+    "index.html": '<a href="/builtins/#random">Random</a>',
+    "builtins/index.html": '<h3 id="random">Random</h3><h3 id="r&#97;ndom">Capability</h3>'
+  }, /builtins\/index.html: duplicate id random/],
   ["empty build", {}, /No HTML/],
   ["non-HTML output", { "only.js": "" }, /No HTML/],
   ["page without links", { "index.html": "<p>Empty</p>" }, /No HTML/],

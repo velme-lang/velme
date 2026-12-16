@@ -5,6 +5,7 @@ pub mod ac_audit;
 pub mod features;
 pub mod gate;
 pub mod layering;
+pub mod site_reference;
 pub mod verify;
 
 use std::path::PathBuf;

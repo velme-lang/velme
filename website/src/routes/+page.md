@@ -1,3 +1,7 @@
+<script>
+  import { playground } from "../lib/playground.js";
+</script>
+
 # Write a goal in plain words.
 
 Velme is a programming language for describing what a function should do.
@@ -19,4 +23,4 @@ goal SayHello(name: Text) -> Text:
 
 The model writes the code once at build time. Keep the lockfile and built artifacts together for repeatable, offline runs.
 
-[Try the playground](https://play.velme.dev) · [View on GitHub](https://github.com/velme-lang/velme)
+<a href={playground}>Try the playground</a> · [View on GitHub](https://github.com/velme-lang/velme)

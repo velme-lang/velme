@@ -1,33 +1,101 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { inflate, readProject } from "../../playground/project.ts";
+import { playground } from "../src/lib/playground.js";
+import { programs, release } from "./playground.mjs";
 import { createRequire } from "node:module";
 
 const { chromium } = createRequire(new URL("../../tests/browser/package.json", import.meta.url))("playwright-core");
-// npm run smoke -- <local preview port> [screenshot directory]
+// npm run smoke owns its localhost preview. A supplied port targets an existing preview.
+const port = Number(process.argv[2] ?? 0);
 const out = process.argv[3];
 const timer = setTimeout(() => process.exit(124), 120000);
 (async () => {
-  const browser = await chromium.launch();
+  // Keep the server in this process so a watchdog exit also releases its listening socket.
+  const server = port ? null : await (await import("vite")).preview({
+    configFile: false, build: { outDir: "build" }, appType: "mpa",
+    preview: { host: "127.0.0.1", port: 0 }
+  });
+  let browser;
   try {
-    const page = await browser.newPage({baseURL: "http://127.0.0.1:" + Number(process.argv[2])});
+    browser = await chromium.launch();
+    const baseURL = "http://127.0.0.1:" + (server?.httpServer.address().port ?? port);
+    const page = await browser.newPage({baseURL});
     const failures = [];
     page.on("console", m => { if (m.type() === "error") failures.push(m.text()); });
     page.on("pageerror", e => failures.push(e.message));
     page.on("requestfailed", r => failures.push(r.url()));
     page.on("response", r => { if (r.status() >= 400) failures.push(r.url()); });
     await page.route("**/*", route => new URL(route.request().url()).hostname === "127.0.0.1" ? route.continue() : route.abort());
+    const guide = ["goals", "checks", "input-domains", "effects", "secrets", "send", "locks"];
+    const paths = ["/", "/install/", "/quickstart/", ...guide.map(topic => "/guide/" + topic + "/"),
+      "/reference/builtins/", "/reference/diagnostics/"];
     for (const theme of ["light","dark"]) {
       await page.emulateMedia({colorScheme:theme});
-      for (const path of ["/","/install/","/quickstart/"]) {
-        await page.goto(path);
-        await page.locator("main h1").waitFor();
-        if (path !== "/install/") {
-          assert(await page.locator("pre span[style*=color]").filter({hasText:"goal"}).count());
+      for (const [i, path] of paths.entries()) {
+        const mobile = theme === "light" ? [false, true] : [false];
+        for (const narrow of mobile) {
+          await page.setViewportSize(narrow ? {width:390,height:844} : {width:1280,height:880});
+          await page.goto(path);
+          await page.locator("main h1").waitFor();
+          assert(await page.locator("article").innerText().then(t => t.length > 200), path);
+          assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), path);
+          if (i > 0) {
+            const sidebar = page.locator(narrow ? "details nav a" : "aside nav a");
+            assert.deepEqual(await sidebar.evaluateAll(links => links.map(a => a.pathname)), paths.slice(1));
+            const pager = page.locator(".pager a");
+            assert.deepEqual(await pager.evaluateAll(links => links.map(a => a.pathname)),
+              [paths[i-1], paths[i+1]].filter(Boolean));
+          }
+          if (path === "/quickstart/" || path.startsWith("/guide/")) {
+            const md = readFileSync("src/routes" + path + "+page.md", "utf8");
+            const snippets = programs(md);
+            assert(snippets.length);
+            const links = await page.getByRole("link", {name:"Open in playground"}).evaluateAll(ls => ls.map(a => a.href));
+            assert.equal(links.length, snippets.length, path);
+            for (const [n, link] of links.entries()) {
+              const url = new URL(link);
+              assert.equal(url.origin, playground);
+              assert(url.hash.startsWith("#project="));
+              const shared = readProject(await inflate(url.hash.slice(9)));
+              assert.equal(shared.release, release);
+              assert.equal(shared.source, snippets[n].source);
+            }
+          }
+          if (path.startsWith("/reference/")) {
+            const text = await page.locator("article").innerText();
+            assert.doesNotMatch(text, /\b(?:D-\d+|R-[A-Z]+-\d+)/);
+            if (path.endsWith("builtins/")) {
+              const {catalog, effects, modes} = JSON.parse(readFileSync("generated/builtins.json"));
+              assert.deepEqual(await page.locator(".signature > code").allTextContents(),
+                [...catalog.flatMap(item => item.signatures), ...effects.map(op => op.signature)].map(sig => sig.text));
+              // The pure random builtin and the capability granting fresh_seed have distinct targets.
+              assert.equal(await page.locator("#random").count(), 1);
+              assert.equal(await page.locator("#capability-random").count(), 1);
+              assert(text.includes("integer-valued, |n| ≤ 1000"));
+              const round = page.locator("section:has(#round) .signature");
+              assert.match(await round.first().innerText(), /ties away from zero/);
+              assert.doesNotMatch(await round.last().innerText(), /ties away from zero/);
+              for (const mode of modes) assert(text.includes('"' + mode + '"'));
+            } else {
+              const codes = JSON.parse(readFileSync("generated/diagnostics.json"));
+              assert.deepEqual(await page.locator("section h2").evaluateAll(rows => rows.map(h => h.id)), codes.map(d => d.code));
+              assert(text.includes("Expected {expected}, but got {found}."));
+            }
+          } else if (path !== "/install/") {
+            assert(await page.locator("pre span[style*=color]").filter({hasText:"goal"}).count());
+          }
+          if (out) {
+            const name = path.split("/").at(-2) || "home";
+            await page.screenshot({path:out+"/"+name+"-"+(narrow ? "mobile" : theme)+".png",fullPage:!path.startsWith("/reference/")});
+          }
         }
-        if (out) await page.screenshot({path:out+"/"+(path.split("/")[1] || "home")+"-"+theme+".png",fullPage:true});
       }
     }
     await page.setViewportSize({width:390,height:844});
-    if (out) await page.screenshot({path:out+"/quickstart-mobile.png",fullPage:true});
+    await page.goto("/quickstart/");
+    // The prerendered input is visible before Svelte attaches the search handler.
+    await page.locator('input[type="search"][data-hydrated]').waitFor();
     await page.getByRole("searchbox").fill("goal");
     await page.locator(".results a").first().waitFor();
 
@@ -47,9 +115,21 @@ const timer = setTimeout(() => process.exit(124), 120000);
     assert(await page.locator("summary").evaluate(el => el === document.activeElement));
     assert.equal(await links.count(), 0);
     if (out) await page.screenshot({ path: out + "/dismissed-mobile.png", fullPage: true });
+    await page.locator("summary").click();
+    await page.locator("details a").last().waitFor();
+    if (out) await page.screenshot({ path: out + "/navigation-mobile.png", fullPage: true });
     await page.goto("/install/");
     await page.getByRole("link",{name:/Next/}).click();
     await page.waitForURL("**/quickstart/");
+    const indexed = await page.evaluate(async () => {
+      const engine = await import("/pagefind/pagefind.js");
+      const { results } = await engine.search(null);
+      return Promise.all(results.map(async hit => (await hit.data()).url));
+    });
+    for (const path of paths) assert(indexed.includes(path), path + " missing from Pagefind");
     assert.deepEqual(failures, []);
-  } finally { await browser.close(); }
+  } finally {
+    try { await browser?.close(); }
+    finally { await server?.close(); }
+  }
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>clearTimeout(timer));
