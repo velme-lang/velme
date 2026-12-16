@@ -5,7 +5,48 @@
 
 use std::path::PathBuf;
 
+use velme_syntax::LanguageVersion;
 use xtask::{verify::test_command, workspace_root};
+
+// D-317: main may teach a newer header until the release commit bumps the site.
+fn release_matches(released: &str, supported: &[LanguageVersion], is_tag: bool) -> bool {
+    let Some((name, version)) = released.split_once('/') else {
+        return false;
+    };
+    let Some(current) = LanguageVersion::parse(name, version) else {
+        return false;
+    };
+    !is_tag
+        || supported.iter().max_by_key(|v| {
+            let (major, minor) = v.as_str().split_once('.').expect("major.minor");
+            (
+                major.parse::<u32>().expect("major"),
+                minor.parse::<u32>().expect("minor"),
+            )
+        }) == Some(&current)
+}
+
+#[test]
+fn ac_rel_10_tag_releases_the_newest_supported_language() {
+    let site: serde_json::Value =
+        serde_json::from_str(include_str!("../../website/released.json")).expect("website/released.json");
+    let released = site["language"].as_str().expect("released language");
+    let is_tag = std::env::var("GITHUB_REF_TYPE").as_deref() == Ok("tag");
+    assert!(
+        release_matches(released, &LanguageVersion::SUPPORTED, is_tag),
+        "bump website/released.json to the newest supported language"
+    );
+}
+
+#[test]
+fn ac_rel_10_stale_language_blocks_only_a_tag() {
+    let supported = [LanguageVersion::V05, LanguageVersion::V04];
+    let stale = format!("velme/{}", LanguageVersion::V04.as_str());
+    let current = format!("velme/{}", LanguageVersion::V05.as_str());
+    assert!(!release_matches(&stale, &supported, true));
+    assert!(release_matches(&stale, &supported, false));
+    assert!(release_matches(&current, &supported, true));
+}
 
 /// The guard on every real-release job: a push of a `v*` tag; a manual run is always a dry run (D-149).
 const PAGES_RELEASE: &str = "if: ${{ github.repository == 'velme-lang/velme' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}";

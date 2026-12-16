@@ -1,5 +1,6 @@
 import { fragment, payload } from "../../playground/project.ts";
 import { playground } from "../src/lib/playground.js";
+import released from "../released.json" with { type: "json" };
 
 // The playground identifies a release by the SHA-256 of velme_web_bg.wasm.
 // Pin the current browser build so a clean docs checkout needs no local WASM build.
@@ -11,9 +12,13 @@ export function resolveRelease(value = pinnedRelease) {
   return value;
 }
 export const release = resolveRelease(process.env.VELME_PLAYGROUND_RELEASE);
+export const pendingExamples = JSON.parse(process.env.VELME_PLAYGROUND_PENDING ?? "[]");
+export const pendingMessage = "This example arrives in the playground with the next release.";
+
+const languageHeader = /^language: velme\/(\d+\.\d+)$/m;
 
 export async function openLink(source) {
-  const language = /^language: velme\/(\d+\.\d+)$/m.exec(source)?.[1] ?? "0.3";
+  const language = languageHeader.exec(source)?.[1] ?? "0.3";
   const project = { id: "untitled.velme", source, lock: `version = 1\nlanguage = "${language}"\n` };
   return playground + "/" + await fragment(payload(project, release));
 }
@@ -41,14 +46,35 @@ export function programs(markdown) {
   return snippets;
 }
 
-export async function addLinks(source, id) {
-  if (!/\/routes\/(quickstart|guide\/[^/]+)\/\+page\.md$/.test(id)) return;
+function newer(version, base) {
+  const [major, minor] = version.split(".").map(Number);
+  const [a, b] = base.split(".").map(Number);
+  return major > a || (major === a && minor > b);
+}
+
+export async function addLinks(source, id, { pending = pendingExamples } = {}) {
+  const route = /\/routes\/(?:quickstart|guide\/[^/]+|examples\/([^/]+))\/\+page\.md$/.exec(id);
+  if (!route) return;
+  const example = route[1] && `examples/professional/${route[1]}.velme`;
+  let required = released.language.split("/")[1];
   let code = "";
   let offset = 0;
   for (const snippet of programs(source)) {
     code += source.slice(offset, snippet.end);
     offset = snippet.end;
-    code += `\n\n[Open in playground](${await openLink(snippet.source)})`;
+    const version = languageHeader.exec(snippet.source)?.[1];
+    if (version && newer(version, required)) required = version;
+    if (example && pending.includes(example)) {
+      code += "\n\n" + pendingMessage;
+    } else {
+      const href = example ? `${playground}/#gallery=${encodeURIComponent(example)}` : await openLink(snippet.source);
+      code += `\n\n[Open in playground](${href})`;
+    }
   }
-  return { code: code + source.slice(offset), map: null };
+  code += source.slice(offset);
+  if (`velme/${required}` !== released.language) {
+    const note = `Needs Velme ${required}, not released yet. [Install from source](/install/#build-from-source) meanwhile.`;
+    code = code.replace(/^# .+$/m, `$&\n\n${note}`);
+  }
+  return { code, map: null };
 }

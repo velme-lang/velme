@@ -151,10 +151,15 @@ to third parties. Both `cargo xtask verify` and CI build it and check internal l
 The site generates the builtin and diagnostic references from the Rust tables at build time. The build fails
 if a diagnostic code has no glossary row (`reference/90` §2), a row has no code or either side repeats a code.
 "Open in playground" links use the playground's share-link format (R-WEB-14).
+When a guide, quickstart or example snippet declares a newer language than `website/released.json`, the
+page names the required version as unreleased and links to the source installation instructions (D-317).
 
 **R-REL-19** Each professional example page shows its committed source verbatim, checks it through the CLI,
-quotes the actual check and locked run output, and links to the matching playground gallery entry. Before
-publication, verify every gallery pin and run its locked tests (R-WEB-02, D-313).
+quotes the actual check and locked run output, and links to the matching playground gallery entry.
+Compare each verified live card with the checkout pin for the source, lock, selected artifact digests, goal
+and input (D-316). For a missing or differing card, replace only that page's link with
+"This example arrives in the playground with the next release."
+Before publication, verify every gallery pin and run its locked tests (R-WEB-02, D-313).
 
 **R-REL-20** Only `velme-lang/velme` deploys. On a verified push to `main`, build the verified commit
 (`github.sha`) and deploy `website/build` to Cloudflare Pages `velme-site` (D-314). On every `v*.*.*` tag
@@ -281,6 +286,6 @@ then filings in the US, EU and target markets.
 | AC-REL-08 | Offline `ac_rel_08_*` tests install a fixture release and reject a tampered archive without installing it. The CI `install` job installs the newest release and runs `velme --version` on Linux, macOS and Windows (R-REL-16). |
 | AC-REL-09 | Full verification runs the website tests and static build. The link checker accepts valid links and rejects both a missing file and a missing anchor (R-REL-17). |
 | AC-REL-10 | Full verification runs `guide.test.mjs` (CLI checks and playground round trips) and generates both references before building the site. `ac_rel_10_site_reference` checks the wiring, table coverage and build failure on a missing glossary row (R-REL-18). |
-| AC-REL-11 | `ac_rel_11_professional_example_pages_and_locked_gallery` runs the following checks. `guide.test.mjs` compares the three example pages with their committed programs, CLI output and gallery links. `smoke.mjs` checks the visible destination on each rendered page. `ac_web_02_locked_gallery_shell` verifies all four pins and locked tests before publication. The failing gallery fixture blocks replacement of the previous release (R-REL-19). |
+| AC-REL-11 | A combined criterion, met only when both parts pass. `ac_rel_11_professional_example_pages_and_locked_gallery` runs `guide.test.mjs`, which compares the three example pages with their committed programs, CLI output and gallery links; `ac_web_02_locked_gallery_shell`, which verifies all four pins and locked tests before publication; and the failing gallery fixture, which blocks replacement of the previous release (R-REL-19). The rendered pages are checked separately by full verify's `website-smoke` step (`smoke.mjs`), which checks the visible destination on each rendered page; the named test alone does not cover them. |
 | AC-REL-12 | `ac_rel_12_pages_deploy_and_site_header_gate` checks trigger guards, checkout refs, job dependencies, artifact recheck and handoff, isolated builds and environment-only deployment credentials. Offline fixtures reject public file changes, inactive or spoofed controllers, fallback outside bootstrap, incorrect live bytes and headers, and missing preflight. The website build checks the built Pages rules and each bootstrap hash. Website tests reject blocked scripts and styles, duplicate policies and over-limit rules (R-REL-20–21). |
 | AC-REL-13 | `ac_rel_13_evidence_age_and_published_bytes` checks the exact file hash including trailing whitespace and an injected publication clock. Accept 29 and 30 days, reject 31 days, future dates and altered bytes (R-REL-21). |
