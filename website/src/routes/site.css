@@ -90,3 +90,5 @@ nav strong:not(:first-child) { margin-top: 1.2rem }
 .signature, blockquote { margin: .6rem 0; padding: .6rem 1rem; background: var(--soft); border-radius: .4rem }
 .meta { color: var(--muted); font-size: .93rem }
 section h2, section h3 { margin-bottom: .6rem }
+
+body > div:first-child { display: contents }

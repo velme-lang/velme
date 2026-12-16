@@ -429,13 +429,12 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
 }
 
 /// Restage non-publishable fixture-evidenced copies of this exact generation and run AC-SEC-21.
-fn run_provider_gate(root: &Path, scratch: &Path, zero_evidence_site: &Path) {
+fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) {
     use super::release::evidence::{EvidenceInput, ReleaseDigests, TUPLES, fixture_document};
     use super::release::site;
 
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(zero_evidence_site.join("manifest.json")).expect("manifest"))
-            .expect("valid manifest");
+    let manifest: Value = serde_json::from_slice(&fs::read(source_site.join("manifest.json")).expect("manifest"))
+        .expect("valid manifest");
     let controller_name = manifest["controller"].as_str().expect("controller");
     let digests = ReleaseDigests {
         release_id: manifest["release_id"].as_str().expect("release_id"),
@@ -444,9 +443,11 @@ fn run_provider_gate(root: &Path, scratch: &Path, zero_evidence_site: &Path) {
         controller: manifest["sha256"][controller_name].as_str().expect("controller digest"),
     };
     let all_ids: Vec<&str> = TUPLES.iter().map(|t| t.id).collect();
+    let zero_evidence_site = scratch.join("provider-zero/site");
+    site::restage_with_evidence(source_site, &zero_evidence_site, &EvidenceInput::None);
     let all_site = scratch.join("provider-all");
     let (_, publishable) = site::restage_with_evidence(
-        zero_evidence_site,
+        source_site,
         &all_site,
         &EvidenceInput::Fixture(fixture_document(digests, &all_ids)),
     );
@@ -454,7 +455,7 @@ fn run_provider_gate(root: &Path, scratch: &Path, zero_evidence_site: &Path) {
 
     let subset_site = scratch.join("provider-haiku-only");
     let (subset_manifest, publishable) = site::restage_with_evidence(
-        zero_evidence_site,
+        source_site,
         &subset_site,
         &EvidenceInput::Fixture(fixture_document(digests, &["anthropic-messages-haiku-5-5"])),
     );
@@ -469,7 +470,7 @@ fn run_provider_gate(root: &Path, scratch: &Path, zero_evidence_site: &Path) {
     wrong_digests.controller = &fake_digest;
     let mismatch_site = scratch.join("provider-mismatch");
     let (mismatch_manifest, _) = site::restage_with_evidence(
-        zero_evidence_site,
+        source_site,
         &mismatch_site,
         &EvidenceInput::Fixture(fixture_document(wrong_digests, &all_ids)),
     );
@@ -485,7 +486,7 @@ fn run_provider_gate(root: &Path, scratch: &Path, zero_evidence_site: &Path) {
         Command::new("node")
             .current_dir(root)
             .arg("tests/browser/provider.mjs")
-            .arg(zero_evidence_site)
+            .arg(&zero_evidence_site)
             .arg(&all_site)
             .arg(&subset_site)
             .arg(&mismatch_site),
@@ -497,7 +498,7 @@ fn run_provider_gate(root: &Path, scratch: &Path, zero_evidence_site: &Path) {
         Command::new("node")
             .current_dir(root)
             .arg("tests/browser/paste.mjs")
-            .arg(zero_evidence_site)
+            .arg(&zero_evidence_site)
             .arg(&all_site),
         Duration::from_secs(125),
     )

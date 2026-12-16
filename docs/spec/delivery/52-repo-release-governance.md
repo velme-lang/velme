@@ -156,6 +156,43 @@ if a diagnostic code has no glossary row (`reference/90` §2), a row has no code
 quotes the actual check and locked run output, and links to the matching playground gallery entry. Before
 publication, verify every gallery pin and run its locked tests (R-WEB-02, D-313).
 
+**R-REL-20** Only `velme-lang/velme` deploys. On a verified push to `main`, build the verified commit
+(`github.sha`) and deploy `website/build` to Cloudflare Pages `velme-site` (D-314). On every `v*.*.*` tag
+push, including prereleases, wait for GitHub Release and deploy the verified `target/browser-release/site/`
+subtree byte for byte to `velme-playground`. Preserve the gated publication record through verification and
+recheck the exact public file set and SHA-256 digests immediately before artifact upload. After playground
+deployment rebuild the site from current `main` with the new playground ID. Serialize both paths through
+their live checks. Pull requests and dry runs never deploy.
+
+Read `VELME_PLAYGROUND_RELEASE` from the live bootstrap on `play.velme.dev`. Require one active module
+controller with the canonical source, integrity and manifest pin. Verify the manifest digest and release
+identity, including agreement with the published generation on tags. Only an initial main build with
+`VELME_PLAYGROUND_BOOTSTRAP=true` may log a 404 or missing DNS record and use the committed pin.
+All other failures stop the build.
+
+Build without deployment credentials or an environment. Upload each build as an artifact. Deploy it on a
+fresh runner with read-only contents access and pinned actions. Install locked Wrangler with
+`npm ci --ignore-scripts` in `.github/release/deploy` before exposing credentials. Only the deploy step
+receives its environment's Cloudflare secrets and invokes the installed binary. Name the project explicitly
+and create it only if missing with production branch `main`.
+
+The owner configures GitHub and Pages before deployment.
+
+- Move `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from repository secrets into both GitHub environments.
+- Allow `main` and `v*.*.*` tags in `site`, and only `v*.*.*` tags in `playground`. Attach the custom domains in Pages.
+- Set the repository variable `VELME_PLAYGROUND_BOOTSTRAP` to `true` until the first playground tag deploy, then delete it.
+
+**R-REL-21** Revalidate site HTML and cache `/_app/immutable/*` for one year as immutable. Enforce one CSP
+per path within Pages limits (100 rules, 2,000 characters each). Default deny, allow only same-origin assets,
+Kit bootstrap hashes and Pagefind WASM, and deny objects, base changes, framing and forms. Set nosniff and
+no-referrer. After each deployment check every canonical document URL and every immutable file against
+the artifact bytes and header policies with bounded parallelism and a deadline. Probe the playground
+immediately after its deployment, independently of the site build. Include the manifest, both Workers,
+release assets and the exact 404 response for an unknown path. Require keyless provider preflights with
+the live playground origin. Publish optional evidence unchanged,
+bind its SHA-256 in the publication record and check its live bytes. At publication reject evidence older
+than 30 days, future evidence and invalid timestamps (R-WEB-02, D-303).
+
 ## 6. Distribution and docs
 
 | Channel | When | Source of truth |
@@ -245,3 +282,5 @@ then filings in the US, EU and target markets.
 | AC-REL-09 | Full verification runs the website tests and static build. The link checker accepts valid links and rejects both a missing file and a missing anchor (R-REL-17). |
 | AC-REL-10 | Full verification runs `guide.test.mjs` (CLI checks and playground round trips) and generates both references before building the site. `ac_rel_10_site_reference` checks the wiring, table coverage and build failure on a missing glossary row (R-REL-18). |
 | AC-REL-11 | `ac_rel_11_professional_example_pages_and_locked_gallery` runs the following checks. `guide.test.mjs` compares the three example pages with their committed programs, CLI output and gallery links. `smoke.mjs` checks the visible destination on each rendered page. `ac_web_02_locked_gallery_shell` verifies all four pins and locked tests before publication. The failing gallery fixture blocks replacement of the previous release (R-REL-19). |
+| AC-REL-12 | `ac_rel_12_pages_deploy_and_site_header_gate` checks trigger guards, checkout refs, job dependencies, artifact recheck and handoff, isolated builds and environment-only deployment credentials. Offline fixtures reject public file changes, inactive or spoofed controllers, fallback outside bootstrap, incorrect live bytes and headers, and missing preflight. The website build checks the built Pages rules and each bootstrap hash. Website tests reject blocked scripts and styles, duplicate policies and over-limit rules (R-REL-20–21). |
+| AC-REL-13 | `ac_rel_13_evidence_age_and_published_bytes` checks the exact file hash including trailing whitespace and an injected publication clock. Accept 29 and 30 days, reject 31 days, future dates and altered bytes (R-REL-21). |

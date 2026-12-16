@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use xtask::{verify::test_command, workspace_root};
 
 /// The guard on every real-release job: a push of a `v*` tag; a manual run is always a dry run (D-149).
+const PAGES_RELEASE: &str = "if: ${{ github.repository == 'velme-lang/velme' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}";
 const REAL_RELEASE: &str = "if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}";
 /// Its negation, on the dry run's signing job.
 const DRY_RUN: &str = "if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}";
@@ -157,7 +158,7 @@ fn ac_rel_04_only_a_tag_push_releases_publishes_or_reads_a_secret() {
         assert!(job(&jobs, id).contains(REAL_RELEASE), "`{id}` is not guarded");
     }
     for (id, block) in &jobs {
-        let guarded = block.contains(REAL_RELEASE);
+        let guarded = block.contains(REAL_RELEASE) || (id == "deploy-site" && block.contains(PAGES_RELEASE));
         let releases = block.contains("gh release")
             || block.contains("attest-build-provenance")
             || block.contains("secrets.")
@@ -238,7 +239,12 @@ fn ac_rel_04_builds_are_reproducible_on_fresh_runners() {
 /// Every action in the release and CodeQL workflows is pinned by a full commit SHA, as in `ci.yml`.
 #[test]
 fn ac_rel_04_release_actions_are_pinned_by_commit() {
-    for file in [".github/workflows/release.yml", ".github/workflows/codeql.yml"] {
+    for file in [
+        ".github/workflows/release.yml",
+        ".github/workflows/codeql.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/site.yml",
+    ] {
         let uses = read(file);
         let uses: Vec<&str> = uses
             .lines()
@@ -247,6 +253,10 @@ fn ac_rel_04_release_actions_are_pinned_by_commit() {
             .collect();
         assert!(!uses.is_empty(), "{file}");
         for action in uses {
+            // A local reusable workflow runs at the caller's commit. Check its own actions above.
+            if action == "./.github/workflows/site.yml" {
+                continue;
+            }
             let sha = action
                 .split_once('@')
                 .map(|(_, rest)| rest.split(' ').next().unwrap_or(""));
@@ -417,5 +427,166 @@ fn ac_rel_06_spec_0_3_stays_frozen_as_released() {
         output.status.success(),
         "language/spec/0.3 has changed since {tag}:\n{}",
         String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+// P8e review 11. Match inputs on the artifact step itself, never elsewhere in the job.
+fn pages_artifact(block: &str, action: &str, name: &str, path: &str) -> bool {
+    block.split("\n      - ").any(|step| {
+        step.starts_with(&format!("uses: actions/{action}-artifact@"))
+            && step.split_once("\n        with:\n").is_some_and(|(_, inputs)| {
+                let mut lines = inputs.lines();
+                lines.next() == Some(format!("          name: {name}").as_str())
+                    && lines.next() == Some(format!("          path: {path}").as_str())
+            })
+    })
+}
+
+fn pages_credentials(block: &str, target: &str) -> bool {
+    let expected = format!(
+        "name: Deploy velme-{target}\n        env:\n          CLOUDFLARE_API_TOKEN: ${{{{ secrets.CLOUDFLARE_API_TOKEN }}}}\n          CLOUDFLARE_ACCOUNT_ID: ${{{{ secrets.CLOUDFLARE_ACCOUNT_ID }}}}\n        run: bash .github/release/pages.sh velme-{target}"
+    );
+    // Round 2 findings 1–3. Only checkout and artifact download precede the locked install.
+    let steps: Vec<_> = block.split("\n      - ").collect();
+    let [job, checkout, download, install, deploy] = steps.as_slice() else {
+        return false;
+    };
+    [job, checkout, download]
+        .iter()
+        .all(|step| !step.contains("secrets") && !step.contains("CLOUDFLARE_") && !step.contains("run:"))
+        && checkout.starts_with("uses: actions/checkout@")
+        && download.starts_with("uses: actions/download-artifact@")
+        && *install == "run: npm ci --ignore-scripts\n        working-directory: .github/release/deploy"
+        && deploy.trim_end() == expected
+}
+
+#[test]
+fn pages_rejects_build_commands_in_either_deploy_job() {
+    let (_, jobs) = workflow(".github/workflows/site.yml");
+    for target in ["playground", "site"] {
+        let block = job(&jobs, target);
+        for command in [
+            "npm ci\n        working-directory: website",
+            "npm run build",
+            "cargo build",
+            "node website/scripts/live-release.mjs",
+        ] {
+            let changed = block.replace(
+                "      - name: Deploy",
+                &format!("      - run: {command}\n      - name: Deploy"),
+            );
+            assert!(!pages_credentials(&changed, target), "{command}");
+        }
+        assert!(!pages_credentials(&block.replace(" --ignore-scripts", ""), target));
+        assert!(!pages_credentials(
+            &block.replace(".github/release/deploy", "website"),
+            target
+        ));
+    }
+    let script = read(".github/release/pages.sh");
+    assert!(script.contains(".github/release/deploy/node_modules/.bin/wrangler pages"));
+    assert!(!script.contains("npx"));
+}
+
+#[test]
+fn pages_rejects_mismatched_artifacts_and_later_credentials() {
+    let (_, jobs) = workflow(".github/workflows/site.yml");
+    let play = job(&jobs, "playground");
+    let changed = play.replace("name: browser-release", "name: other");
+    assert!(!pages_artifact(
+        &changed,
+        "download",
+        "browser-release",
+        "target/browser-release"
+    ));
+    for key in ["env", "with"] {
+        let later = format!(
+            "{play}\n      - name: Later\n        {key}:\n          token: ${{{{ secrets.CLOUDFLARE_API_TOKEN }}}}"
+        );
+        assert!(!pages_credentials(&later, "playground"));
+    }
+}
+
+#[test]
+fn ac_rel_12_pages_deploy_and_site_header_gate() {
+    let (ci_header, ci) = workflow(".github/workflows/ci.yml");
+    let (_, release) = workflow(".github/workflows/release.yml");
+    let (header, site) = workflow(".github/workflows/site.yml");
+    let main = job(&ci, "deploy-site");
+    let redeploy = job(&release, "deploy-site");
+    // P8e reviews 3–4. Both entry points serialize the entire deployment, including live checks.
+    assert!(ci_header.contains("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}"));
+    assert!(header.contains("concurrency:\n  group: pages-deploy\n  cancel-in-progress: false\n  queue: max"));
+    assert!(main.contains("needs: verify\n    if: github.repository == 'velme-lang/velme' && github.event_name == 'push' && github.ref == 'refs/heads/main'"));
+    assert!(redeploy.contains("needs: github-release") && redeploy.contains(PAGES_RELEASE));
+    for caller in [main, redeploy] {
+        assert!(caller.contains("uses: ./.github/workflows/site.yml"));
+        assert!(!caller.contains("secrets") && !caller.contains("CLOUDFLARE_"));
+    }
+    let verify = job(&release, "verify");
+    let (_, upload) = verify.split_once("cargo xtask verify --skip-website-smoke").unwrap();
+    assert!(!header.contains("secrets") && !header.contains("CLOUDFLARE_"));
+    let play = job(&site, "playground");
+    let docs = job(&site, "build");
+    let deploy = job(&site, "site");
+    let live = job(&site, "live");
+    let probe = job(&site, "playground-live");
+    assert!(play.contains(PAGES_RELEASE));
+    // Round 2 findings 5–6, 8–9. Main skips playground, tags require its success.
+    let guard = "github.repository == 'velme-lang/velme' && github.event_name == 'push'";
+    assert!(docs.contains("needs: playground\n    if: >-\n      ${{ !cancelled() && github.repository == 'velme-lang/velme' && github.event_name == 'push' &&"));
+    assert!(docs.contains("((github.ref == 'refs/heads/main' && needs.playground.result == 'skipped') ||\n       (startsWith(github.ref, 'refs/tags/v') && needs.playground.result == 'success'))"));
+    for (block, parent) in [(deploy, "build"), (live, "site"), (probe, "playground")] {
+        assert!(block.contains(&format!(
+            "needs: {parent}\n    if: ${{{{ !cancelled() && needs.{parent}.result == 'success' && {guard} }}}}"
+        )));
+    }
+    for block in [docs, live, probe] {
+        assert!(!block.contains("environment:") && !block.contains("secrets") && !block.contains("CLOUDFLARE_"));
+    }
+    assert!(docs.contains("VELME_PLAYGROUND_BOOTSTRAP: ${{ vars.VELME_PLAYGROUND_BOOTSTRAP }}"));
+    let checkout = docs
+        .split("\n      - ")
+        .find(|s| s.starts_with("uses: actions/checkout@"))
+        .unwrap();
+    assert!(
+        checkout.contains("\n        with:\n          ref: ${{ github.ref_type == 'tag' && 'main' || github.sha }}\n")
+    );
+    let (before, after) = docs.split_once("npm run build").unwrap();
+    assert!(before.contains("scripts/live-release.mjs") && before.contains("run: npm ci"));
+    assert!(pages_artifact(after, "upload", "site", "website/build"));
+    // Round 2 finding 10. Nothing may write the generation between the check and upload.
+    assert!(
+        upload.starts_with("\n      - run: node tests/browser/publication.mjs\n      - uses: actions/upload-artifact@")
+    );
+    assert!(pages_artifact(
+        upload,
+        "upload",
+        "browser-release",
+        "target/browser-release"
+    ));
+    for consumer in [play, docs, probe] {
+        assert!(pages_artifact(
+            consumer,
+            "download",
+            "browser-release",
+            "target/browser-release"
+        ));
+    }
+    for consumer in [deploy, live] {
+        assert!(pages_artifact(consumer, "download", "site", "website/build"));
+    }
+    for (target, job) in [("playground", play), ("site", deploy)] {
+        assert!(job.contains(&format!("environment: {target}")));
+        assert!(pages_credentials(job, target));
+    }
+    assert!(live.contains("node tests/browser/live.mjs\n"));
+    assert!(probe.contains("node tests/browser/live.mjs --playground\n"));
+    let package: serde_json::Value = serde_json::from_str(&read("website/package.json")).unwrap();
+    assert!(
+        package["scripts"]["build"]
+            .as_str()
+            .unwrap()
+            .ends_with("&& node scripts/headers.mjs")
     );
 }

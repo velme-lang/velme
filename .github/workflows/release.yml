@@ -69,10 +69,26 @@ jobs:
       - uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
         with:
           tool: cargo-deny@0.20.2
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo install wasm-bindgen-cli --version 0.2.114 --locked
+      - run: npm ci
+        working-directory: tests/browser
+      - run: npm ci
+        working-directory: playground
+      - run: npx --yes playwright@1.64.1 install chromium-headless-shell
+        working-directory: tests/browser
       - run: npm ci
         working-directory: website
       # CI exercises the rendered pages in Chromium. Release still runs the static site build.
       - run: cargo xtask verify --skip-website-smoke
+      - run: node tests/browser/publication.mjs
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          name: browser-release
+          path: target/browser-release
+          include-hidden-files: true
+          if-no-files-found: error
 
   # D-145: every target is built twice, each time on a fresh runner (`build: [1, 2]`), and `reproducible` compares them.
   # The second build checks out to another directory and uses another cargo home, so the comparison also shows that
@@ -451,3 +467,10 @@ jobs:
             exit 0
           fi
           cargo publish --workspace --locked --no-verify "${excluded[@]}"
+
+  deploy-site:
+    needs: github-release
+    if: ${{ github.repository == 'velme-lang/velme' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/site.yml

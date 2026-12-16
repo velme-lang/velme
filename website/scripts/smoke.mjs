@@ -31,7 +31,9 @@ const timer = setTimeout(() => process.exit(124), 120000);
   // Keep the server in this process so a watchdog exit also releases its listening socket.
   const server = port ? null : await (await import("vite")).preview({
     configFile: false, build: { outDir: "build" }, appType: "mpa",
-    preview: { host: "127.0.0.1", port: 0 }
+    preview: { host: "127.0.0.1", port: 0, headers: {
+      "Content-Security-Policy": readFileSync("build/_headers", "utf8").match(/Content-Security-Policy: (.+)/)[1]
+    } }
   });
   let browser;
   try {
@@ -104,7 +106,9 @@ const timer = setTimeout(() => process.exit(124), 120000);
               assert(text.includes("Expected {expected}, but got {found}."));
             }
           } else if (path !== "/install/") {
-            assert(await page.locator("pre span[style*=color]").filter({hasText:"goal"}).count());
+            const keywords = page.locator("pre span[data-highlight]").filter({hasText:"goal"});
+            assert(await keywords.evaluateAll(nodes => nodes.some(node =>
+              getComputedStyle(node).color !== getComputedStyle(node.closest("pre")).color)), "uncoloured goal on " + path);
           }
           if (out) {
             const name = path.split("/").at(-2) || "home";

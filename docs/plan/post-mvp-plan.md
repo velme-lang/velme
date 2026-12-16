@@ -128,8 +128,13 @@ install from release binaries, and worked business examples, then the public P7p
   each push to `main`, the playground from the release gate's verified output on a release tag. Then the items held
   for the public gate: live `_headers` behaviour, published evidence bytes and their hash, the 30-day evidence age
   checked at publish, a keyless preflight from the real origin, and a latency reference run.
+- **P8f: provider evidence republish (after launch).** A manual workflow re-runs the release gate on an existing
+  release's verified artifacts with the committed evidence file (D-315), checks its digests and age, and redeploys
+  play.velme.dev and the site; the evidence is collected from the live origin. Needs the D-37 policy before any
+  provider is enabled publicly.
 
-**Order:** P8a → P8b → P8c1 → P8c2 → P8d → P8e.
+**Order:** P8a → P8b → P8c1 → P8c2 → P8d → P8e → P8f (after launch).
 **User verifies:** `velme.dev` and `play.velme.dev` live, a fresh install from the script on each OS, the three
 examples built and run. The public P7p gate also needs the D-37 consent and retention policy, a VoiceOver pass
 (R-WEB-15) and an answer to Q-52.
+After checking both live domains, retire the old `velme.dev` GitHub Pages repo by hand.

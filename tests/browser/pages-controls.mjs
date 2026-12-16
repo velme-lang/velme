@@ -6,7 +6,7 @@ const timer = setTimeout(() => { console.error("Pages deadline"); process.exit(1
 const site = await serve(process.argv[2]);
 try {
   const { raw } = site;
-  for (const variant of [raw + raw, raw.replace("/*", "/"), raw.replace("no-cache", "immutable"),
+  for (const variant of [raw + raw, raw.replace("nosniff", "invalid"), raw.replace("/*", "/"), raw.replace("no-cache", "immutable"),
     raw.replace("connect-src 'none'", "connect-src 'self'"), raw.replace("script-src 'self'", "script-src *"),
     raw.replace("  ! Cache-Control\n", ""), raw.replace("  ! Content-Security-Policy\n", "")]) {
     assert.throws(() => parse(variant, site.files.keys(), site.worker), assert.AssertionError);

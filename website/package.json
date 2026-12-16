@@ -10,7 +10,7 @@
     "dev": "vite dev",
     "smoke": "node scripts/smoke.mjs",
     "test": "node --test scripts/*.test.mjs",
-    "build": "svelte-kit sync && svelte-check && vite build && pagefind --site build && node scripts/check-links.mjs"
+    "build": "svelte-kit sync && svelte-check && vite build && pagefind --site build && node scripts/check-links.mjs && node scripts/headers.mjs"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "4.0.1",

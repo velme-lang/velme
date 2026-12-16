@@ -40,16 +40,45 @@ export function derivePreflight({ resultOk, pageOrigin, targetOrigin, postCount,
   assert.equal(resultOk, true, "live capped generation failed");
   assert(postCount >= 1, "no cross-origin provider POST observed");
   assert(postStatus >= 200 && postStatus < 300, "cross-origin provider POST did not succeed (status " + postStatus + ")");
-  assert(
-    postAllowOrigin === "*" || postAllowOrigin === pageOrigin,
-    "missing or non-matching access-control-allow-origin header (" + JSON.stringify(postAllowOrigin) + ")",
-  );
+  checkAllowOrigin(pageOrigin, postAllowOrigin);
   return {
     ok: true,
     status: postStatus,
     origin: targetOrigin,
     access_control_allow_origin: postAllowOrigin,
   };
+}
+
+function checkAllowOrigin(pageOrigin, postAllowOrigin) {
+  assert(
+    postAllowOrigin === "*" || postAllowOrigin === pageOrigin,
+    "missing or non-matching access-control-allow-origin header (" + JSON.stringify(postAllowOrigin) + ")",
+  );
+}
+
+// Check the public origin without a credential, a generation request or a billable POST.
+export async function keylessPreflight(origin, targets, request = fetch) {
+  assert(targets.length, "no preflight targets");
+  const seen = new Set();
+  for (const { url, headers } of targets) {
+    const key = [url, ...headers].join(",");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    assert(headers.length && new URL(url).protocol === "https:");
+    const response = await request(url, {
+      method: "OPTIONS", redirect: "error", signal: AbortSignal.timeout(10000),
+      headers: { Origin: origin, "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": headers.join(",") }
+    });
+    assert(response.ok, "preflight failed for " + url);
+    checkAllowOrigin(origin, response.headers.get("access-control-allow-origin"));
+    const values = name => (response.headers.get(name) ?? "").toLowerCase().split(/\s*,\s*/);
+    // POST is CORS-safelisted. The requested headers are what require preflight.
+    const allowed = values("access-control-allow-headers");
+    for (const name of headers) {
+      assert(allowed.includes(name) || (name !== "authorization" && allowed.includes("*")), "preflight denied " + name);
+    }
+  }
 }
 
 async function main() {

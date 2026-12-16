@@ -1,0 +1,11 @@
+{
+  "name": "velme-pages-deploy",
+  "private": true,
+  "description": "Locked Wrangler for the Cloudflare Pages deploy jobs (R-REL-20). Installed with npm ci --ignore-scripts before credentials are present.",
+  "devDependencies": {
+    "wrangler": "4.170.0"
+  },
+  "overrides": {
+    "ws": "8.23.2"
+  }
+}

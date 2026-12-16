@@ -85,7 +85,9 @@ fn headers(immutable: &[String], workers: &[&str], origins: &[String]) -> String
     const MAX_RULE_CHARS: usize = 2000;
     assert!(immutable.len() < MAX_RULES, "Pages rule count");
     let page = page_csp(origins);
-    let mut rules = format!("/*\n  Cache-Control: no-cache\n  Content-Security-Policy: {page}\n");
+    let mut rules = format!(
+        "/*\n  Cache-Control: no-cache\n  X-Content-Type-Options: nosniff\n  Content-Security-Policy: {page}\n"
+    );
     assert!(rules.len() <= MAX_RULE_CHARS, "Pages rule length");
     for name in immutable {
         assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b)));
@@ -284,6 +286,11 @@ pub(super) fn build(
         headers(&names, &[&runtime[2], &runtime[3]], &resolved.origins),
     )
     .expect("Pages rules");
+    // Like the manifest this has a fixed path, so leave it under the revalidating catch-all.
+    if let Some(bytes) = resolved.bytes {
+        fs::write(dir.join(evidence::FILE), bytes).expect("stage original evidence");
+        names.push(evidence::FILE.into());
+    }
     names.extend(["404.html".into(), "_headers".into()]);
     for name in names {
         manifest["sha256"][&name] = json!(digest(&dir.join(&name)));
@@ -315,8 +322,15 @@ pub(crate) fn restage_with_evidence(
         serde_json::from_slice(&fs::read(source_site.join("manifest.json")).expect("source manifest"))
             .expect("valid manifest");
     fs::create_dir_all(dest_site).expect("dest site");
+    manifest["sha256"]
+        .as_object_mut()
+        .expect("asset digests")
+        .remove(evidence::FILE);
     for (name, bytes) in files(source_site) {
-        if name == "_headers" || name == "manifest.json" || name == "index.html" {
+        if matches!(
+            name.as_str(),
+            "_headers" | "manifest.json" | "index.html" | evidence::FILE
+        ) {
             continue;
         }
         let path = dest_site.join(&name);

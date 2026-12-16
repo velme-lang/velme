@@ -107,6 +107,13 @@ pub fn steps(quick: bool) -> Result<Vec<Step>> {
         steps.push(self_step("features", &["features"])?);
         // Every criterion needs a test (D-139).
         steps.push(self_step("ac-audit", &["ac-audit", "--strict"])?);
+        steps.push(Step {
+            name: "pages-test",
+            program: "bash".into(),
+            args: vec![".github/release/pages-test.sh".into()],
+            envs: Vec::new(),
+            one_test: false,
+        });
         for (name, args) in [
             ("website-test", &["test"][..]),
             ("website-build", &["run", "build"][..]),
@@ -149,6 +156,8 @@ pub fn in_fresh_home<T>(command: &mut Command, run: impl FnOnce(&mut Command) ->
 /// fresh, empty home of its own, so no step sees what an earlier one left in it.
 pub fn run_steps(root: &Path, steps: &[Step]) -> Vec<&'static str> {
     let mut failed = Vec::new();
+    let record = root.join("target/browser-release/manifest.json");
+    let mut gated_record = None;
     for step in steps {
         println!("==> {}", step.name);
         let mut command = step.command(root);
@@ -175,6 +184,14 @@ pub fn run_steps(root: &Path, steps: &[Step]) -> Vec<&'static str> {
             }
         });
         if passed && step.args.iter().any(|arg| arg == "browser_gates") {
+            // Keep the original record outside the tree later steps can write (R-REL-20).
+            match std::fs::read(&record) {
+                Ok(bytes) => gated_record = Some(bytes),
+                Err(error) => {
+                    eprintln!("browser publication record: {error}");
+                    failed.push(step.name);
+                }
+            }
             match browser_size_table(root) {
                 Ok(table) => println!("{table}"),
                 Err(error) => {
@@ -186,6 +203,12 @@ pub fn run_steps(root: &Path, steps: &[Step]) -> Vec<&'static str> {
         if !passed {
             failed.push(step.name);
         }
+    }
+    if let Some(bytes) = gated_record
+        && std::fs::read(record).ok().as_ref() != Some(&bytes)
+    {
+        eprintln!("browser publication record changed after the release gate");
+        failed.push("browser-publication");
     }
     failed
 }

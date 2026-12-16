@@ -520,3 +520,12 @@ assert.throws(() => assertNoRoutesInstalled({ _routes: [], context: () => ({ _ro
             .args(["--input-type=module", "-e", script]),
     );
 }
+
+#[test]
+fn evidence_and_headers_live_gate_offline_controls() {
+    output(
+        Command::new("node")
+            .current_dir(workspace_root().expect("workspace"))
+            .args(["tests/browser/live.test.mjs"]),
+    );
+}
