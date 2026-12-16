@@ -73,4 +73,4 @@
     {/if}
   </main>
 </div>
-<footer>Velme · Code MIT OR Apache-2.0 · Documentation CC BY 4.0</footer>
+<footer>Velme · Code MIT OR Apache-2.0 · Documentation CC BY 4.0 · Velme™ and the Velme logo are trademarks and not licensed by these.</footer>

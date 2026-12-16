@@ -39,10 +39,27 @@ h1, h2, h3 { line-height: 1.15; letter-spacing: -.035em; scroll-margin: 1rem }
 h1 { margin: 0 0 1.3rem; font-size: clamp(2.25rem, 4vw, 3.25rem) }
 h2 { margin-top: 2.5rem; font-size: 1.65rem }
 h3 { margin-top: 2rem }
-.home h1 { font-size: clamp(2.8rem, 5.2vw, 4.3rem); letter-spacing: -.055em }
-.home p:first-of-type { font-size: 1.22rem; max-width: 63ch; color: var(--muted) }
-.home p:nth-of-type(2) { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; margin: 1.6rem 0 }
-.home p:nth-of-type(2) a:first-child { background: var(--accent); color: var(--paper); padding: .6rem 1.1rem; border-radius: .45rem; text-decoration: none; font-weight: 650 }
+.home h1 { font-size: clamp(2.2rem, 4.4vw, 3.3rem); letter-spacing: -.045em; text-wrap: balance }
+.home .toc { display: none }
+.hero { display: grid; grid-template-columns: 1fr auto; column-gap: 2rem; align-items: center }
+.hero > * { grid-column: 1 }
+.mascot { grid-column: 2; grid-row: 1 / span 4; position: relative; width: 200px; aspect-ratio: 778 / 694 }
+.mascot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transition: opacity .2s }
+.mascot .alt, .mascot:hover .main { opacity: 0 }
+.mascot:hover .alt { opacity: 1 }
+.eyebrow { font: 600 .75rem/1 ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); margin-bottom: 1rem }
+.lede { font-size: 1.22rem; max-width: 63ch; color: var(--muted) }
+.actions { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; margin: 1.6rem 0 }
+.actions a:first-child { background: var(--accent); color: var(--paper); padding: .6rem 1.1rem; border-radius: .45rem; text-decoration: none; font-weight: 650 }
+.flow { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.5rem }
+.flow li { border-top: 2px solid var(--accent); padding-top: .8rem }
+.flow img, .status img { display: block; height: 64px; width: auto }
+.flow h3 { margin: .5rem 0 .3rem }
+.flow p { margin: 0; color: var(--muted); font-size: .95rem }
+.status { display: flex; gap: 1.4rem; align-items: center; background: var(--soft); border-radius: .6rem; padding: 1rem 1.3rem }
+.status img { height: 72px; flex: none }
+.status p { margin: 0 }
+@media (prefers-reduced-motion: reduce) { .mascot img { transition: none } }
 code { font: .9em/1.65 ui-monospace, monospace }
 p code { background: var(--shade); padding: .12rem .24rem; border-radius: .25rem }
 pre.shiki { padding: 1.2rem; background: var(--soft) !important; border-radius: .6rem; white-space: pre-wrap; overflow-wrap: anywhere }
@@ -62,6 +79,10 @@ footer { border-top: 1px solid var(--line); padding: 1.4rem 0 }
   header, header nav { gap: .85rem }
   .brand { margin-right: auto }
   .search { width: 100% }
+  .hero { grid-template-columns: 1fr }
+  .mascot { grid-column: 1; grid-row: auto; width: 120px; margin-bottom: 1rem }
+  .flow { grid-template-columns: 1fr }
+  .status { flex-direction: column; align-items: flex-start }
   pre.shiki { padding: .85rem }
 }
 nav strong:not(:first-child) { margin-top: 1.2rem }
