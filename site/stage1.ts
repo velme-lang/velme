@@ -336,6 +336,7 @@ const messages: Record<string, string> = {
   timeout: "A step took too long and was stopped. The last good state is kept.",
   worker_failed: "The preview worker stopped. The last good state is kept.",
   unavailable: "The preview could not start.",
+  unsupported: "This browser is too old for the live preview; update it to use the demos.",
   disabled: "The preview stopped after three failed steps in a row. Reload the page to use it again.",
 };
 const refusal = "A step was refused. The last good state is kept.";
@@ -355,9 +356,29 @@ function yieldOnce() {
 // Read canonical state or payload bytes for display: every number keeps its Velme text verbatim (R-WEB-03), so the
 // page never rounds, reformats or computes a value no goal produced.
 function parse(bytes: string): any {
-  return (JSON.parse as (text: string, reviver: (key: string, value: unknown, context: { source: string }) => unknown) => any)(
-    bytes, (_key, value, context) => typeof value === "number" ? context.source : value);
+  return (JSON.parse as (text: string, reviver: (key: string, value: unknown, context?: { source?: string }) => unknown) => any)(
+    bytes, (_key, value, context) => typeof value === "number" ? context?.source ?? String(value) : value);
 }
+
+/**
+ * D-312: the live preview shows Velme numbers as their source text, which needs JSON.parse source-text access (Chrome
+ * and Edge 114+, Firefox 135+, Safari 18.4+). Detected once; without it no demo starts and no Worker is created.
+ */
+let sourceText: boolean | undefined;
+export function previewSupported(): boolean {
+  if (sourceText === undefined) {
+    try {
+      let seen = false;
+      (JSON.parse as (text: string, reviver: (key: string, value: unknown, context?: { source?: string }) => unknown) => unknown)(
+        "1", (_key, value, context) => (seen = context?.source === "1", value));
+      sourceText = seen;
+    } catch {
+      sourceText = false;
+    }
+  }
+  return sourceText;
+}
+export const previewUnsupported = messages.unsupported;
 
 function text(value: string) {
   if (!(value as any).isWellFormed()) throw Error("malformed_protocol");
@@ -375,7 +396,10 @@ export class DemoLane {
   #failures = new Map<string, number>();
   #starting?: Promise<void>;
 
-  constructor(port: Port, hooks: Hooks, watchdog = 100) {
+  #supported: boolean;
+
+  constructor(port: Port, hooks: Hooks, watchdog = 100, supported = previewSupported()) {
+    this.#supported = supported;
     this.#port = port;
     this.#hooks = hooks;
     this.#watchdog = watchdog;
@@ -394,7 +418,8 @@ export class DemoLane {
     };
     this.#run = run;
     this.#zero(run, "demo_activate", { demo: demo.id });
-    if (this.#disabled.has(demo.id)) this.#off(run);
+    if (!this.#supported) run.status = messages.unsupported;
+    else if (this.#disabled.has(demo.id)) this.#off(run);
     else this.#ensure(run).catch(() => {});
     this.#hooks.changed();
   }
@@ -418,7 +443,8 @@ export class DemoLane {
     run.batch += 1;
     run.status = "";
     this.#zero(run, "demo_reset", { demo: run.spec.id });
-    if (this.#disabled.has(run.spec.id)) this.#off(run);
+    if (!this.#supported) run.status = messages.unsupported;
+    else if (this.#disabled.has(run.spec.id)) this.#off(run);
     this.#hooks.changed();
   }
 
@@ -426,6 +452,7 @@ export class DemoLane {
   send(kind: string, args: string[], gesture: boolean) {
     const run = this.#run;
     if (!run || !run.spec.kinds.includes(kind)) return;
+    if (!this.#supported) return this.#say(run, messages.unsupported);
     if (this.#disabled.has(run.spec.id)) return this.#say(run, messages.disabled);
     // P7p4b review finding 6: refuse before minting, so refused clicks never evict a committed selector.
     if (run.queue.length >= maxQueued) return this.#say(run, "Too many actions are waiting. This one was refused.");

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import type { Controller } from "./controller";
-  import { host, demoProject, diagnosticsOf, successful, verifiedArtifacts } from "./host";
+  import { host, demoProject, previewSupported, previewUnsupported, diagnosticsOf, successful, verifiedArtifacts } from "./host";
   import type { DemoSpec } from "./stage1";
   // D-309: the demo pane and Stage 1 binding are bundled into the integrity-checked controller; only the editor loads
   // lazily (Q-52).
@@ -255,14 +255,14 @@
     show("Build");
     if (selectedTuple && hasKey) startBuild(selectedTuple.id);
   }
-  function beginPasteFromDialog() {
+  function beginPasteFromDialog(event?: Event) {
     if (!project) return;
     keyDraft = "";
     keyError = "";
     if (dialog.open) dialog.close();
     if (phone && panel === "Code") select("Lock");
-    if ($state.active?.kind === "Build" && $state.active.mode !== "paste") switchToPaste();
-    else startPaste();
+    if ($state.active?.kind === "Build" && $state.active.mode !== "paste") switchToPaste(event);
+    else startPaste(event);
   }
   async function copyPastePrompt(e: MouseEvent) {
     if (!e.isTrusted || !$pastePrompt) return;
@@ -455,6 +455,7 @@
           <span>Check · Run · Trace · Lock · Preview</span>
         </button>
       {/each}
+      {#if demos.length && !previewSupported()}<p class="notice">{previewUnsupported}</p>{/if}
       {#each demos as demo}
         <button class="demo-card" disabled={loading} on:click={() => open(demoProject(demo).id)}>
           <strong>{title(demo.file)}</strong>
@@ -646,7 +647,7 @@
     {:else if menu === "Build"}
       <div class="trusted"><b>Velme</b>
         <div class="chooser">
-          <button class:primary={!selectedTuple || !hasKey} on:click={beginPasteFromDialog}>
+          <button class:primary={!selectedTuple || !hasKey} on:click={e => beginPasteFromDialog(e)}>
             {$state.active?.kind === "Build" && $state.active.mode !== "paste" ? "Switch to paste" : "Paste prompt"}
           </button>
           {#if selectedTuple && hasKey}<span>Direct provider active</span>{/if}
@@ -700,7 +701,7 @@
             <p>Building with {selectedTuple.provider} ({selectedTuple.model})… {$state.elapsed} s</p>
             <div class="inline-actions">
               <button on:click={stop}>Cancel build</button>
-              <button on:click={beginPasteFromDialog}>Switch to paste</button>
+              <button on:click={e => beginPasteFromDialog(e)}>Switch to paste</button>
             </div>
           {:else if hasKey}
             {#if $buildFeedback}
@@ -711,7 +712,7 @@
             {/if}
             <div class="inline-actions">
               <button class="primary" on:click={() => startBuild(selectedTuple.id)}>Prepare build</button>
-              {#if $buildFeedback}<button on:click={beginPasteFromDialog}>Switch to paste</button>{/if}
+              {#if $buildFeedback}<button on:click={e => beginPasteFromDialog(e)}>Switch to paste</button>{/if}
             </div>
           {:else}
             <p>Set a key to build directly with {selectedTuple.provider}.</p>

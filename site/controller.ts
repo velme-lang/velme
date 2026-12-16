@@ -1,4 +1,5 @@
 import { sharedBinding } from "./binding";
+import { mayGrant } from "./grant";
 import { StateHost } from "./stage1";
 import { mount } from "svelte";
 import App from "./App.svelte";
@@ -287,9 +288,11 @@ export class Controller {
   /**
    * D-310: mint a single-use grant if the page has user activation now, else nothing. The click path calls this
    * synchronously when the user asks, and the queued Build approval or paste start spends it however long it waited.
+   * D-312: where `navigator.userActivation` does not exist, the trusted click or keyboard activation event the handler
+   * passes synchronously stands in for it; where the API exists it alone decides and the event is ignored.
    */
-  grant(): Grant | undefined {
-    if (navigator.userActivation?.isActive !== true) return undefined;
+  grant(event?: Event): Grant | undefined {
+    if (!mayGrant(navigator.userActivation, event)) return undefined;
     const grant: Grant = Object.freeze({ grant: true });
     this.#grants.add(grant);
     return grant;
@@ -739,8 +742,8 @@ export class Controller {
 
       const approve = (grant?: Grant) => {
         if (finished || approved || this.#active !== abortActive) return Promise.reject(Error("stale_handle"));
-        // D-310: consent needs the grant of a user gesture here, not only in the UI; a refusal leaves the handle
-        // approvable.
+        // D-310: consent needs the grant of a user gesture here, not only in the UI. A refusal rejects with
+        // user_activation and the host then ends the build as cancelled; no caller retries this handle.
         if (!this.#spend(grant)) return Promise.reject(Error("user_activation"));
         approved = true;
         return new Promise<BuildResult>((resolve, reject) => {

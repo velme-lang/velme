@@ -67,3 +67,31 @@ test("p7p4b review finding 5: stopDemo during startDemo's awaits leaves no pinne
   await second;
   assert.equal(p.starts, 1);
 });
+
+test("gate review: browser floor: refused approval frees the build slot (a new Build can start)", async () => {
+  globalThis.window ??= { setTimeout, clearTimeout, setInterval, clearInterval };
+  globalThis.window.setInterval ??= setInterval;
+  globalThis.window.clearInterval ??= clearInterval;
+  let begun = 0;
+  let cancelled = 0;
+  const session = () => ({
+    disclosure: { build_ms: 1000 }, goals: ["G"], requestText: "r", requestBytes: 1, cached: false,
+    approve: () => Promise.reject(Error("user_activation")),
+    cancel() { cancelled++; },
+  });
+  const controller = { ...fake(async () => ({})), ready: async () => {}, grant: () => undefined,
+    async beginBuild() { begun++; return session(); } };
+  const h = host(controller, "r");
+  h.edit({ id: "p/a.velme", source: "", lock: "", artifacts: [], goal: "G", input: "{}" }, false, false);
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+  h.startBuild("tuple");
+  await settle();
+  assert.equal(begun, 1);
+  h.approveBuild();
+  await settle();
+  assert.equal(cancelled, 1, "the refused handle is cancelled through its normal path");
+  assert.equal(get(h.state).active, undefined, "the build ended");
+  h.startBuild("tuple");
+  await settle();
+  assert.equal(begun, 2, "a new Build starts");
+});

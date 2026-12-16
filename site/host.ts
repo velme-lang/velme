@@ -3,8 +3,10 @@ import { get, readonly } from "svelte/store";
 import type { BuildResult, BuildSession, Controller, Grant, PastePromptView, PasteSession } from "./controller";
 import type { BuildLimits, DisclosureView } from "./provider";
 import { frame, parseExact, type Project } from "./project.ts";
-import { DemoLane, type DemoSpec } from "./stage1.ts";
+import { DemoLane, previewSupported, previewUnsupported, type DemoSpec } from "./stage1.ts";
 import { operationOf, session, type Active, type Problem, type Report, type TraceGoal } from "./state.ts";
+
+export { previewSupported, previewUnsupported };
 
 export type Result = { report: Report; time: string; duration: number; revision: string };
 export type BuildDisclosureState = {
@@ -311,6 +313,8 @@ export function host(
       disclosure.write(undefined);
       ({ status, problems, published } = applyBuildResult(draft, result));
     } catch (error) {
+      // D-310: a refused approval leaves the controller's handle and Worker slot held; free them as a user Cancel does.
+      if (error instanceof Error && error.message === "user_activation") held.session.cancel();
       if (!sameJob(job, active)) return;
       activeSession = undefined;
       disclosure.write(undefined);
@@ -485,20 +489,20 @@ export function host(
   }
 
   // D-310: the click that asks for a paste or an approval mints the grant now; the queued work spends it later.
-  function startPaste() {
-    pasteGrant = controller.grant();
+  function startPaste(event?: Event) {
+    pasteGrant = controller.grant(event);
     dispatch({ kind: "explicit", operation: "Build", mode: "paste" });
   }
 
-  function switchToPaste() {
-    pasteGrant = controller.grant();
+  function switchToPaste(event?: Event) {
+    pasteGrant = controller.grant(event);
     dispatch({ kind: "switch_to_paste" });
   }
 
-  function approveBuild() {
+  function approveBuild(event?: Event) {
     const current = get(state);
     if (current.active?.kind !== "Build" || current.active.phase !== "pending_approval") return;
-    approveGrant = controller.grant();
+    approveGrant = controller.grant(event);
     dispatch({ kind: "approve_build", epoch: current.epoch, revision: current.revision, generation: current.generation, requestId: current.active.requestId });
   }
 

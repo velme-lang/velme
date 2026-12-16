@@ -51,6 +51,9 @@ its reason.
 ## 2. Static release and Worker confinement
 
 **R-WEB-02** Serve the static site from the protected release origin. Revalidate the bootstrap and manifest.
+Browser floor (D-312): Chrome and Edge 114+, Firefox 135+, Safari 18.4+. The live preview needs `JSON.parse` source-text
+access and shows a plain "too old" status without it; Check, Run, Build and paste also work where
+`navigator.userActivation` is missing, through a trusted-click fallback for consent grants.
 Use immutable content-hashed site assets and serve WASM, glue and the Worker under `/releases/<release_id>/`
 with immutable URLs bound to their contents (R-WEB-01). Include the compressed page controller in the runtime
 total as `typescript_adapter`. Gate the other site assets separately at 108,500 B summed gzip (D-302). Verify the entire site

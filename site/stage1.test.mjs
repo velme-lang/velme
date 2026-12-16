@@ -747,3 +747,26 @@ test("arch F1: a warm-up fault fails the start, and a stop during the warm-up le
   assert.equal(state.running, false);
   nextWarm = undefined;
 });
+
+test("gate review: browser floor: parse without source-text access never throws and the lane refuses to start", async () => {
+  const { previewSupported } = await import("./stage1.ts");
+  assert.equal(previewSupported(), true, "Node 22 supports JSON.parse source text");
+  const p = port();
+  p.running = false;
+  const events = [];
+  const l = new DemoLane(p, { stage0: (kind, fields) => { events.push({ kind, ...fields }); return true; }, changed: () => {} }, 100, false);
+  l.activate({ ...cartSpec, catalog: ['{"sku":"mug","name":"Mug","price":12}'] }, "1");
+  await tick();
+  assert.equal(p.starts, 0, "no Worker is started");
+  assert.match(l.view().status, /too old for the live preview/);
+  l.send("add", ["mug"], true);
+  await tick();
+  assert.equal(p.sent.length, 0, "no step is sent");
+  assert.match(l.view().status, /too old for the live preview/);
+  l.restart();
+  assert.match(l.view().status, /too old/);
+  // The defensive parse: a reviver without context must not throw.
+  const saved = JSON.parse;
+  JSON.parse = (text, reviver) => saved(text, reviver && ((k, v) => reviver(k, v)));
+  try { assert.doesNotThrow(() => l.view()); } finally { JSON.parse = saved; }
+});
