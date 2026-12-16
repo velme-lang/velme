@@ -102,3 +102,34 @@ trials; a Velme build that fails counts as 0/200 for that trial. A program Velme
 gap goes in the report's list of missing features.
 **Order:** P1a → P1b → P1c → P1d → P1e.
 **User verifies:** the P1 report.
+
+### P8 — Launch kit (D-311, D-313)
+
+Everything the launch for professionals needs: the project site `velme.dev`, the playground on `play.velme.dev`,
+install from release binaries, and worked business examples, then the public P7p gate.
+
+- **P8a: rename.** `site/` becomes `playground/` (xtask gates, CI, release workflow, lint, docs). No behaviour change;
+  the release gate and the browser gates stay green.
+- **P8b: install from release binaries.** `install.sh` (macOS, Linux) and `install.ps1` (Windows) pick the target,
+  download it from the GitHub release, verify `SHA256SUMS` (and the sigstore bundle when `cosign` is present) and
+  install to `~/.velme/bin`. The README points at the latest release, binary install first, `cargo install` second.
+  CI runs the scripts against the latest release on Linux, macOS and Windows.
+- **P8c1: site scaffold.** `website/` as a static SvelteKit site (`adapter-static`) with mdsvex pages, Shiki
+  highlighting with a Velme grammar and a Pagefind search index: landing page, install, a five-minute quickstart
+  (first goal, check, run), sidebar, table of contents and previous/next links. Its build and a link check join
+  `cargo xtask verify` and CI.
+- **P8c2: guide and reference.** A hand-written guide (goals, checks, input domains, effects, secrets, `send`, locks
+  and offline builds); reference pages for builtins and diagnostic codes generated from the code tables at build
+  time, so they cannot drift; "Open in playground" links.
+- **P8d: business examples.** Pricing (tiered discount and tax), eligibility (rules over input domains) and a CSV report
+  (group and totals) in `examples/professional/`, each with checks, lock and replay fixtures, a site page and a
+  playground gallery entry (gallery pins re-blessed).
+- **P8e: deploy.** Two Cloudflare Pages projects deployed from GitHub Actions with `wrangler pages deploy`: the site on
+  each push to `main`, the playground from the release gate's verified output on a release tag. Then the items held
+  for the public gate: live `_headers` behaviour, published evidence bytes and their hash, the 30-day evidence age
+  checked at publish, a keyless preflight from the real origin, and a latency reference run.
+
+**Order:** P8a → P8b → P8c1 → P8c2 → P8d → P8e.
+**User verifies:** `velme.dev` and `play.velme.dev` live, a fresh install from the script on each OS, the three
+examples built and run. The public P7p gate also needs the D-37 consent and retention policy, a VoiceOver pass
+(R-WEB-15) and an answer to Q-52.
