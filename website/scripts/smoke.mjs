@@ -9,6 +9,23 @@ const { chromium } = createRequire(new URL("../../tests/browser/package.json", i
 // npm run smoke owns its localhost preview. A supplied port targets an existing preview.
 const port = Number(process.argv[2] ?? 0);
 const out = process.argv[3];
+async function checkGalleryLink(page, source) {
+  const links = page.getByRole("link", { name: "Open in playground", exact: true });
+  assert.equal(await links.count(), 1);
+  assert(await links.isVisible());
+  const url = new URL(await links.getAttribute("href"), page.url());
+  assert.equal(url.origin, playground);
+  assert.equal(url.pathname + url.search, "/");
+  assert(url.hash.startsWith("#gallery="));
+  assert.equal(decodeURIComponent(url.hash.slice("#gallery=".length)), source, "wrong gallery source");
+}
+
+async function linkInCommentCannotMaskWrongExample(page) {
+  const link = name => `<a href="${playground}/#gallery=examples%2Fprofessional%2F${name}.velme">Open in playground</a>`;
+  await page.setContent(`<!-- ${link("pricing")} -->${link("eligibility")}`);
+  await assert.rejects(checkGalleryLink(page, "examples/professional/pricing.velme"), /wrong gallery source/);
+}
+
 const timer = setTimeout(() => process.exit(124), 120000);
 (async () => {
   // Keep the server in this process so a watchdog exit also releases its listening socket.
@@ -29,6 +46,7 @@ const timer = setTimeout(() => process.exit(124), 120000);
     await page.route("**/*", route => new URL(route.request().url()).hostname === "127.0.0.1" ? route.continue() : route.abort());
     const guide = ["goals", "checks", "input-domains", "effects", "secrets", "send", "locks"];
     const paths = ["/", "/install/", "/quickstart/", ...guide.map(topic => "/guide/" + topic + "/"),
+      "/examples/pricing/", "/examples/eligibility/", "/examples/csv_report/",
       "/reference/builtins/", "/reference/diagnostics/"];
     for (const theme of ["light","dark"]) {
       await page.emulateMedia({colorScheme:theme});
@@ -46,6 +64,9 @@ const timer = setTimeout(() => process.exit(124), 120000);
             const pager = page.locator(".pager a");
             assert.deepEqual(await pager.evaluateAll(links => links.map(a => a.pathname)),
               [paths[i-1], paths[i+1]].filter(Boolean));
+          }
+          if (path.startsWith("/examples/")) {
+            await checkGalleryLink(page, `examples/professional/${path.split("/")[2]}.velme`);
           }
           if (path === "/quickstart/" || path.startsWith("/guide/")) {
             const md = readFileSync("src/routes" + path + "+page.md", "utf8");
@@ -127,6 +148,7 @@ const timer = setTimeout(() => process.exit(124), 120000);
       return Promise.all(results.map(async hit => (await hit.data()).url));
     });
     for (const path of paths) assert(indexed.includes(path), path + " missing from Pagefind");
+    await linkInCommentCannotMaskWrongExample(page);
     assert.deepEqual(failures, []);
   } finally {
     try { await browser?.close(); }

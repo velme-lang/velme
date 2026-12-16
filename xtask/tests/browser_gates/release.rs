@@ -20,7 +20,7 @@ const ASSETS: [&str; 5] = [
     state::WORKER,
     state::TABLE,
 ];
-const GALLERY_SOURCE: &str = "double_then_add_one.velme";
+const BEGINNER_SOURCE: &str = "double_then_add_one.velme";
 const LABEL: &str = "full-runtime size, budget 1750000";
 /// The Stage 1 go/no-go report beside `size.json` (D-305).
 const STAGE1: &str = "stage1.json";
@@ -73,19 +73,65 @@ fn compiler_revision(root: &Path) -> String {
     "unversioned".to_owned()
 }
 
+fn check_pin_paths(root: &Path, pin: &Value) {
+    let source = pin["source"].as_str().expect("source");
+    let (base, file) = source.rsplit_once('/').expect("gallery path");
+    let lock = format!("{base}/velme.lock");
+    let ids = state::lock_artifacts(&fs::read_to_string(root.join(&lock)).expect("gallery lock"), file);
+    assert!(!ids.is_empty(), "no locked artifacts for {source}");
+    let mut expected = vec![source.to_owned(), lock];
+    for id in ids {
+        expected.push(format!("{base}/.velme/artifacts/{}.json", id.replace(':', "-")));
+    }
+    expected.sort();
+    let mut actual: Vec<_> = pin["sha256"]
+        .as_object()
+        .expect("pin digests")
+        .keys()
+        .cloned()
+        .collect();
+    actual.sort();
+    assert_eq!(actual, expected, "gallery closure for {source}");
+}
+
+#[test]
+#[should_panic(expected = "gallery closure for examples/professional/pricing.velme")]
+fn gallery_rejects_extra_sibling_artifact_pin() {
+    let root = super::workspace_root().expect("workspace");
+    let gallery = read(&root.join("tests/browser/gallery.json"));
+    let mut pricing = gallery[1].clone();
+    let (path, hash) = gallery[2]["sha256"]
+        .as_object()
+        .expect("eligibility files")
+        .iter()
+        .find(|(path, _)| path.contains("/.velme/artifacts/"))
+        .expect("eligibility artifact");
+    assert_eq!(*hash, digest(&root.join(path)));
+    pricing["sha256"][path] = hash.clone();
+    check_pin_paths(&root, &pricing);
+}
+
 fn manifest(root: &Path, dir: &Path) -> Value {
     let gallery = read(&root.join("tests/browser/gallery.json"));
-    assert_eq!(gallery.as_array().expect("gallery").len(), 1);
-    let pin = &gallery[0];
-    assert_eq!(pin["source"], format!("examples/beginner/{GALLERY_SOURCE}"));
-    assert_eq!(pin["lock"], "examples/beginner/velme.lock");
-    assert_eq!(pin["goal"], "Main");
-    assert_eq!(pin["input"], json!({"x":4}));
-    let files = pin["sha256"].as_object().expect("pin digests");
-    assert_eq!(files.len(), 5);
-    for (path, hash) in files {
-        assert_eq!(*hash, digest(&root.join(path)), "{path}");
+    let expected = [
+        ("beginner", BEGINNER_SOURCE, "Main"),
+        ("professional", "pricing.velme", "Pricing"),
+        ("professional", "eligibility.velme", "Eligibility"),
+        ("professional", "csv_report.velme", "CsvReport"),
+    ];
+    let cards = gallery.as_array().expect("gallery");
+    assert_eq!(cards.len(), expected.len());
+    for (pin, (folder, source, goal)) in cards.iter().zip(expected) {
+        let base = format!("examples/{folder}");
+        assert_eq!(pin["source"], format!("{base}/{source}"));
+        assert_eq!(pin["lock"], format!("{base}/velme.lock"));
+        assert_eq!(pin["goal"], goal);
+        check_pin_paths(root, pin);
+        for (path, hash) in pin["sha256"].as_object().expect("pin digests") {
+            assert_eq!(*hash, digest(&root.join(path)), "{path}");
+        }
     }
+    assert_eq!(cards[0]["input"], json!({"x":4}));
     state::check_pin(root);
     let mut assets = json!({});
     for name in ASSETS {
@@ -356,9 +402,56 @@ pub(super) fn stage_release_with_evidence(
 }
 
 pub(super) fn check_gallery(stage: &Path, dir: &Path) {
-    let pin = &read(&stage.join("manifest.json"))["gallery"][0];
-    let project = tempfile::tempdir_in(dir).expect("locked gallery project");
-    let store = project.path().join(".velme/artifacts");
+    let manifest = read(&stage.join("manifest.json"));
+    let root = super::workspace_root().expect("workspace");
+    let cli = super::parity::artifact(
+        super::cargo(&root).args(["build", "--locked", "-p", "velme-cli", "--bin", "velme"]),
+        "velme",
+    );
+    for pin in manifest["gallery"].as_array().expect("gallery") {
+        let source = pin["source"].as_str().expect("source");
+        let (base, file) = source.rsplit_once('/').expect("gallery path");
+        let project = tempfile::tempdir_in(dir).expect("locked gallery project");
+        if file == BEGINNER_SOURCE {
+            // The parity runners also supply independent run and trace frames for this project.
+            check_frames(pin, dir, project.path());
+        } else {
+            for (path, hash) in pin["sha256"].as_object().expect("gallery closure") {
+                let hash = hash.as_str().expect("digest");
+                let asset = stage.join(format!("site/assets/gallery-{hash}.txt"));
+                let relative = path.strip_prefix(&format!("{base}/")).expect("project asset");
+                let dest = project.path().join(relative);
+                fs::create_dir_all(dest.parent().expect("parent")).expect("gallery store");
+                fs::copy(asset, &dest).expect("staged gallery asset");
+                assert_eq!(digest(&dest), hash);
+            }
+        }
+        let verify = |args: &[&str]| {
+            super::parity::run_harness(
+                Command::new(cli["executable"].as_str().expect("velme executable"))
+                    .current_dir(project.path())
+                    .args(args),
+                std::time::Duration::from_secs(180),
+            )
+            .expect("locked gallery example verification");
+        };
+        verify(&["test", file, "--locked"]);
+        let mut args = vec![
+            "run".to_owned(),
+            file.to_owned(),
+            "--locked".into(),
+            "--goal".into(),
+            pin["goal"].as_str().expect("goal").into(),
+        ];
+        for (name, value) in pin["input"].as_object().expect("gallery input") {
+            args.extend(["--arg".into(), format!("{name}={value}")]);
+        }
+        verify(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
+
+fn check_frames(pin: &Value, dir: &Path, project: &Path) {
+    let store = project.join(".velme/artifacts");
     fs::create_dir_all(&store).expect("gallery store");
     for name in ["gallery", "gallery-trace"] {
         let frame = fs::read(dir.join(format!("{name}.frame"))).expect("gallery frame");
@@ -393,26 +486,13 @@ pub(super) fn check_gallery(stage: &Path, dir: &Path) {
         }
         assert_eq!(files, pin["sha256"], "gallery closure");
         if name == "gallery" {
-            fs::write(project.path().join(GALLERY_SOURCE), source).expect("gallery source");
-            fs::write(project.path().join("velme.lock"), lock).expect("gallery lock");
+            fs::write(project.join(BEGINNER_SOURCE), source).expect("gallery source");
+            fs::write(project.join("velme.lock"), lock).expect("gallery lock");
             for (hash, data) in artifacts {
                 fs::write(store.join(format!("{hash}.json")), data).expect("gallery artifact");
             }
         }
     }
-    // RFC 0008 §2: test the pinned closure, including examples beyond the gallery invocation.
-    let root = super::workspace_root().expect("workspace");
-    let cli = super::parity::artifact(
-        super::cargo(&root).args(["build", "--locked", "-p", "velme-cli", "--bin", "velme"]),
-        "velme",
-    );
-    super::parity::run_harness(
-        Command::new(cli["executable"].as_str().expect("velme executable"))
-            .current_dir(project.path())
-            .args(["test", GALLERY_SOURCE, "--locked"]),
-        std::time::Duration::from_secs(180),
-    )
-    .expect("locked gallery example verification");
 }
 
 // A wasm32 memory with a 2048-page maximum and a mutable i32 stack pointer at 2 MiB.
@@ -670,6 +750,20 @@ fn tampered_glue_fails_before_browser_launch() {
 }
 
 #[test]
+fn ac_rel_11_professional_example_pages_and_locked_gallery() {
+    let root = super::workspace_root().expect("workspace");
+    super::parity::check(&root, true);
+    super::parity::run_harness(
+        Command::new("node")
+            .current_dir(root.join("website"))
+            .args(["--test", "scripts/guide.test.mjs"]),
+        std::time::Duration::from_secs(240),
+    )
+    .expect("checked professional example pages");
+    p7b_g8_r4_failing_gallery_example_blocks_publication();
+}
+
+#[test]
 fn p7b_g8_r4_failing_gallery_example_blocks_publication() {
     let root = super::workspace_root().expect("workspace");
     let target = tempfile::tempdir().expect("target");
@@ -689,7 +783,7 @@ fn p7b_g8_r4_failing_gallery_example_blocks_publication() {
 
     let mut gallery = read(&root.join("tests/browser/gallery.json"));
     let mut pins = json!({});
-    for name in [GALLERY_SOURCE, "velme.lock"] {
+    for name in [BEGINNER_SOURCE, "velme.lock"] {
         pins[format!("examples/beginner/{name}")] = json!(digest(&dir.join(name)));
     }
     for entry in fs::read_dir(dir.join(".velme/artifacts")).expect("closure") {
@@ -697,8 +791,14 @@ fn p7b_g8_r4_failing_gallery_example_blocks_publication() {
         let name = file.file_name().into_string().expect("artifact name");
         pins[format!("examples/beginner/.velme/artifacts/{name}")] = json!(digest(&file.path()));
     }
-    assert_eq!(pins.as_object().expect("pins").len(), 5);
-    gallery[0]["sha256"] = pins;
+
+    let beginner = gallery
+        .as_array_mut()
+        .expect("gallery")
+        .iter_mut()
+        .find(|pin| pin["source"] == format!("examples/beginner/{BEGINNER_SOURCE}"))
+        .expect("beginner pin");
+    beginner["sha256"] = pins;
     let failure = std::panic::catch_unwind(|| {
         publish(target.path(), |stage| {
             write(&stage.join("manifest.json"), &json!({"gallery":gallery}));

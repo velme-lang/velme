@@ -822,7 +822,23 @@ async function p7p1b_r5_2() {
   await done(page);
 }
 
+async function verifiedGalleryLessonAndPanels() {
+  const manifest = structuredClone(site.manifest);
+  const pricing = manifest.gallery.find(pin => pin.goal === "Pricing");
+  pricing.lesson = "A different verified lesson.";
+  pricing.panels = ["Run", "Lock"];
+  repin(JSON.stringify(manifest));
+  try {
+    const page = await visit();
+    const button = page.locator(".card", { hasText: "pricing.velme" });
+    await button.waitFor();
+    assert.deepEqual(await button.locator("span").allTextContents(), [pricing.lesson, "Run · Lock"]);
+    await done(page);
+  } finally { site.state.replace.clear(); }
+}
+
 async function main() {
+  await verifiedGalleryLessonAndPanels();
   const page = await visit();
   await card(page).waitFor();
   assert.equal(await page.locator(".card").count(), site.manifest.gallery.length);

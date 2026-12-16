@@ -152,6 +152,10 @@ The site generates the builtin and diagnostic references from the Rust tables at
 if a diagnostic code has no glossary row (`reference/90` §2), a row has no code or either side repeats a code.
 "Open in playground" links use the playground's share-link format (R-WEB-14).
 
+**R-REL-19** Each professional example page shows its committed source verbatim, checks it through the CLI,
+quotes the actual check and locked run output, and links to the matching playground gallery entry. Before
+publication, verify every gallery pin and run its locked tests (R-WEB-02, D-313).
+
 ## 6. Distribution and docs
 
 | Channel | When | Source of truth |
@@ -240,3 +244,4 @@ then filings in the US, EU and target markets.
 | AC-REL-08 | Offline `ac_rel_08_*` tests install a fixture release and reject a tampered archive without installing it. The CI `install` job installs the newest release and runs `velme --version` on Linux, macOS and Windows (R-REL-16). |
 | AC-REL-09 | Full verification runs the website tests and static build. The link checker accepts valid links and rejects both a missing file and a missing anchor (R-REL-17). |
 | AC-REL-10 | Full verification runs `guide.test.mjs` (CLI checks and playground round trips) and generates both references before building the site. `ac_rel_10_site_reference` checks the wiring, table coverage and build failure on a missing glossary row (R-REL-18). |
+| AC-REL-11 | `ac_rel_11_professional_example_pages_and_locked_gallery` runs the following checks. `guide.test.mjs` compares the three example pages with their committed programs, CLI output and gallery links. `smoke.mjs` checks the visible destination on each rendered page. `ac_web_02_locked_gallery_shell` verifies all four pins and locked tests before publication. The failing gallery fixture blocks replacement of the previous release (R-REL-19). |

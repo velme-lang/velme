@@ -450,9 +450,9 @@
       {#each cards as card}
         <button class="card" disabled={loading} on:click={() => open(card.source)}>
           <strong>{title(card.source)}</strong>
-          <span>Follow a number through two goal calls.</span>
+          <span>{card.lesson}</span>
           <code>{name(card.source)}</code>
-          <span>Check · Run · Trace · Lock · Preview</span>
+          <span>{card.panels.join(" · ")}</span>
         </button>
       {/each}
       {#if demos.length && !previewSupported()}<p class="notice">{previewUnsupported}</p>{/if}

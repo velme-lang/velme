@@ -45,7 +45,7 @@ pub(super) fn check_pin(root: &Path) -> Value {
 
 /// The generated table carries exactly the pinned bytes: no file the pin lacks, none it omits.
 /// The sorted artifact ids the lock lists for `file`.
-fn lock_artifacts(lock: &str, file: &str) -> Vec<String> {
+pub(super) fn lock_artifacts(lock: &str, file: &str) -> Vec<String> {
     let value = |line: &str, key: &str| {
         let (name, value) = line.split_once('=')?;
         (name.trim() == key).then(|| value.trim().trim_matches('"').to_owned())

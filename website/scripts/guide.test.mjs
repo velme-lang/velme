@@ -117,3 +117,26 @@ test("the site pin matches the WASM published by browser gates", {
 }, () => {
   assert.equal(pinnedRelease, createHash("sha256").update(readFileSync(wasm)).digest("hex"));
 });
+
+test("professional pages reproduce the locked gallery programs and CLI output", () => {
+  const cards = JSON.parse(readFileSync("../tests/browser/gallery.json", "utf8"))
+    .filter(card => card.source.startsWith("examples/professional/"));
+  assert.equal(cards.length, 3);
+  assert.deepEqual(readdirSync("src/routes/examples").sort(), cards.map(card =>
+    card.source.split("/").at(-1).replace(/\.velme$/, "")).sort());
+  for (const { source, goal, input } of cards) {
+    const page = source.replace("professional/", "").replace(/\.velme$/, "");
+    const md = readFileSync(`src/routes/${page}/+page.md`, "utf8");
+    assert.deepEqual(programs(md).map(p => p.source), [readFileSync("../" + source, "utf8")]);
+    const links = md.replace(/<!--[\s\S]*?-->/g, "").match(/\[Open in playground\]\([^)]+\)/g);
+    assert.deepEqual(links, [`[Open in playground](${playground}/#gallery=${encodeURIComponent(source)})`]);
+    const args = Object.entries(input).flatMap(([key, value]) => ["--arg", key + "=" + JSON.stringify(value)]);
+    const commands = [["check", source], ["run", source, "--goal", goal, "--locked", ...args]];
+    const outputs = [...md.matchAll(/^```sh\nvelme (.+)\n```\n\n```text\n([\s\S]*?)\n```/gm)];
+    assert.equal(outputs.length, commands.length);
+    for (const [i, command] of commands.entries()) {
+      assert.equal(outputs[i][1], command.map(arg => arg.includes('"') ? `'${arg}'` : arg).join(" "));
+      assert.equal(outputs[i][2], run(...command));
+    }
+  }
+});

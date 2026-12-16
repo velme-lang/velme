@@ -12,6 +12,75 @@
       "examples/beginner/.velme/artifacts/b3-9e9b94cd2e51ff7a89c4ae2b84e76813c87d44dd5f70e665209a7b9d521f5c69.json": "8233ecf529af11302cd0d822b39553ddf039367916210a8c3aa1fe169dd6f48f",
       "examples/beginner/.velme/artifacts/b3-e5a1b4a1bf06545c6cc98c2384c554a8bf1857dff4be8ffd4a7d3ee3c0a98a56.json": "c222a4b22b9659a73aaef526da77143cddc693053ec5a593f009ec076db4c12f",
       "examples/beginner/.velme/artifacts/b3-a5e9d71736841b57ca342a75304b2bdb47be952c14eb27211fe2c815184958de.json": "1d011fb2a89d117916bea36dd9969f8ed750f9ad5062476f74c8f474eb6df223"
-    }
+    },
+    "lesson": "Follow a number through two goal calls.",
+    "panels": [
+      "Check",
+      "Run",
+      "Trace",
+      "Lock"
+    ]
+  },
+  {
+    "source": "examples/professional/pricing.velme",
+    "lock": "examples/professional/velme.lock",
+    "goal": "Pricing",
+    "input": {
+      "subtotal": 275.5
+    },
+    "sha256": {
+      "examples/professional/pricing.velme": "972abe8af44f0867f839f271935072754db4cdc84963cdf7c0006f8ef034d1cb",
+      "examples/professional/velme.lock": "e1b02700881802652025085cff5a23d3fafcf60cc9fa2942d8a64ae21252663c",
+      "examples/professional/.velme/artifacts/b3-0e101acec6e0994afe2034cd336d0b1605323bc3703b3b12af66c7d448da4a6d.json": "9d6c1a02c2fb77b5ada2232a19eacbc6ab3a3702756d7bf5ed9685cf847a7c52"
+    },
+    "lesson": "Apply tiered discounts before tax and round to cents.",
+    "panels": [
+      "Check",
+      "Run",
+      "Trace",
+      "Lock"
+    ]
+  },
+  {
+    "source": "examples/professional/eligibility.velme",
+    "lock": "examples/professional/velme.lock",
+    "goal": "Eligibility",
+    "input": {
+      "months": 9,
+      "overdue": 18.75,
+      "status": "active"
+    },
+    "sha256": {
+      "examples/professional/eligibility.velme": "46a81ce3205dffd997187199e54c33d34911af62b8937a55b20a55d4a0cdf479",
+      "examples/professional/velme.lock": "e1b02700881802652025085cff5a23d3fafcf60cc9fa2942d8a64ae21252663c",
+      "examples/professional/.velme/artifacts/b3-d5356cc8e846ac5935871e806471e93afddc2fb5572d1cfcf92ebabd9e9cd50c.json": "dbb30cf3c6dd44ceaef9e12a0fc93691600145017b13625b70538dfe99727c58"
+    },
+    "lesson": "Use input domains to explain a credit decision.",
+    "panels": [
+      "Check",
+      "Run",
+      "Trace",
+      "Lock"
+    ]
+  },
+  {
+    "source": "examples/professional/csv_report.velme",
+    "lock": "examples/professional/velme.lock",
+    "goal": "CsvReport",
+    "input": {
+      "csv": "region,amount\nWest,210\nWest,typo\nEast,85\nWest,34"
+    },
+    "sha256": {
+      "examples/professional/csv_report.velme": "7172b4aa5cbe407b963917749c63b27522adc411029e8bcd4c11b7f0a64bb584",
+      "examples/professional/velme.lock": "e1b02700881802652025085cff5a23d3fafcf60cc9fa2942d8a64ae21252663c",
+      "examples/professional/.velme/artifacts/b3-1a228c668dec9268e3eb43dc5a52910abff14ce44d1681513f3a753270988363.json": "2c1f7db6d6ca4dd9eb9d68afcdcf5e0caac2fb5b1cc8089105aee0535af3d330"
+    },
+    "lesson": "Group valid CSV sales by region and count rejected rows.",
+    "panels": [
+      "Check",
+      "Run",
+      "Trace",
+      "Lock"
+    ]
   }
 ]
