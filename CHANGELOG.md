@@ -6,6 +6,7 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+- Install verified release binaries with `install.sh` or `install.ps1` (R-REL-16). Invalidates locks: no.
 - The playground source moved from `site/` to `playground/`.
 - Projects can declare named fetch credential bindings in `[effects.fetch_auth]` (RFC 0006).
   `velme allow` shows them and records them in the approval hash. Fetch runs in those projects require saved approval.

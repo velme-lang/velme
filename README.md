@@ -55,10 +55,10 @@ long to implement.
 Accepted means the implementation passed your checks and examples, including on generated inputs (up to 64 per goal).
 It's strong evidence, not a proof, so write checks that state what must always hold.
 
-**Status:** the latest alpha, [v0.3.1-alpha.1](https://github.com/velme-lang/velme/releases/tag/v0.3.1-alpha.1),
-shipped on 6 December 2026, with effects, call loops and local recursion from 0.3. `velme` checks, builds, tests, runs,
-traces and explains programs, on a reference interpreter or a sandboxed WASM backend. Nothing is on crates.io yet; the
-quick start below installs from this repository. Work now is on `velme/0.4`: maps, text and CSV builtins, and dates. To hear about new releases, watch this repo (Watch → Custom →
+**Status:** [v0.4.0-alpha.1](https://github.com/velme-lang/velme/releases/tag/v0.4.0-alpha.1)
+shipped on 11 December 2026 with maps, text and CSV builtins, and dates. `velme` checks, builds, tests, runs,
+traces and explains programs on a reference interpreter or a sandboxed WASM backend.
+To hear about new releases, watch this repo (Watch → Custom →
 Releases); progress notes are posted in [Discussions → Announcements](https://github.com/velme-lang/velme/discussions/categories/announcements).
 
 - Specification: [`docs/spec/SPEC.md`](docs/spec/SPEC.md)
@@ -67,11 +67,32 @@ Releases); progress notes are posted in [Discussions → Announcements](https://
 
 ## Run it locally
 
-You need a Rust toolchain ([rustup](https://rustup.rs), Rust 1.98 or later). Install the `velme` command from this
-repository, then clone it for the examples:
+Install the newest GitHub release, including pre-releases, into `~/.velme/bin`. The installers check
+`SHA256SUMS` and verify the release attestation when `cosign` is available.
+
+On macOS or Linux (glibc 2.35 or later), on x86-64 or ARM64, run
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/velme-lang/velme/main/install.sh | sh
+```
+
+On x64 Windows, run this in PowerShell
+
+```powershell
+irm https://raw.githubusercontent.com/velme-lang/velme/main/install.ps1 | iex
+```
+
+Follow any PATH instructions and open a new terminal. To pin a release, set `VELME_VERSION` before installing.
+
+To build from source with [Rust](https://rustup.rs) 1.98 or later, run
 
 ```sh
 cargo install --git https://github.com/velme-lang/velme velme-cli --locked
+```
+
+Then clone the repository for the examples.
+
+```sh
 git clone https://github.com/velme-lang/velme && cd velme
 ```
 
