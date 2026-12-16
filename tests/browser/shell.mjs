@@ -23,12 +23,21 @@ function observe() {
   addEventListener("securitypolicyviolation", e => window.violations.push([e.violatedDirective,e.sourceFile,e.lineNumber,e.columnNumber,e.target.outerHTML?.slice(0,180)]));
   const Worker = window.Worker;
   window.retired = new WeakSet();
+  // Count finished SHA-256 digests; the counter moves before the caller's continuation runs.
+  const digest = SubtleCrypto.prototype.digest;
+  SubtleCrypto.prototype.digest = function (...args) {
+    return digest.apply(this, args).then(value => { window.digests = (window.digests ?? 0) + 1; return value; });
+  };
   window.Worker = class extends Worker {
     terminate() {
       super.terminate();
       window.retired.add(this);
     }
     postMessage(data, transfers) {
+      if (data.op === "init" && window.holdInit) {
+        const deliver = this.onmessage;
+        this.onmessage = event => { window.releaseInit = () => deliver.call(this, event); };
+      }
       if (data.op === "init" && data.role === "build") {
         if (window.started) this.addEventListener("message", () => { window.restarted = true; }, { once: true });
         window.started = true;
@@ -86,6 +95,9 @@ const tab = (page, name) => page.getByRole("tab", { name, exact: true }).click()
 const card = page => page.locator(".card", { hasText: "double_then_add_one.velme" });
 const editor = page => page.locator(".cm-content");
 const ops = page => page.evaluate(() => window.events.map(e => e.op));
+// Pause the page clock, so the 700 ms debounce and every other page timer fire only on `runFor`: with a running fake
+// clock a slow runner's own delays fired the debounced Check at a point the test did not choose.
+const pause = page => page.clock.pauseAt(Date.now() + 1000);
 
 async function refused(mutate, reason) {
   const manifest = structuredClone(site.manifest);
@@ -258,10 +270,12 @@ async function p7p1b_r1_9() {
 
 async function p7p1b_r1_10() {
   const page = await workspace();
+  await pause(page);
   await tab(page, "Preview");
   await replaceSource(page, example + "\n# preview");
   await button(page, "Preview requests").click();
   await page.getByText(/prepared_count/).waitFor();
+  await page.clock.runFor(710);
   await tab(page, "Check");
   await page.getByText("No problems").waitFor();
   assert.equal((await ops(page)).at(-1), "check");
@@ -393,10 +407,11 @@ async function controls() {
   await button(page, "Close").click();
   await capture(page, "21-dark");
   await axe(page, "Dark");
+  await clean(page);
+  // The explicit Check follows the edit directly, inside the 700 ms debounce even on a slow runner.
   await editor(page).click();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.insertText("bad");
-  await clean(page);
   await page.keyboard.press("Control+Shift+Enter");
   await page.getByText(/VL0101/).waitFor();
   await page.locator(".problem").first().waitFor();
@@ -456,7 +471,7 @@ async function p7p1b_r2_3() {
 
 async function p7p1b_r2_4() {
   const page = await workspace();
-  await page.clock.install();
+  await pause(page);
   await replaceSource(page, example + "\n# pending");
   await replaceFrame(page);
   await page.clock.runFor(1000);
@@ -510,7 +525,7 @@ async function p7p1b_r2_5(kind) {
 
 async function p7p1b_r2_10(active) {
   const page = await workspace();
-  await page.clock.install();
+  await pause(page);
   await page.evaluate(() => { window.hold = true; window.holdPreview = true; });
   await tab(page, "Preview");
   await replaceSource(page, example + "\n# newest");
@@ -572,7 +587,7 @@ async function p7p1b_r3_2(dir) {
 
 async function p7p1b_r3_3() {
   const page = await workspace();
-  await page.clock.install();
+  await pause(page);
   await page.evaluate(() => { window.hold = true; });
   await replaceSource(page, example + "\n# prior");
   await page.clock.runFor(710);
@@ -642,7 +657,7 @@ async function p7p1b_r3_6() {
 
 async function p7p1b_r3_7() {
   const page = await workspace();
-  await page.clock.install();
+  await pause(page);
   await page.evaluate(() => { window.hold = true; });
   await replaceSource(page, example + "\n# held");
   await page.clock.runFor(710);
@@ -688,7 +703,7 @@ async function p7p1b_r3_10(page) {
 
 async function p7p1b_r4_1() {
   const page = await workspace();
-  await page.clock.install();
+  await pause(page);
   await page.evaluate(() => { window.hold = true; });
   await replaceSource(page, "bad");
   await page.clock.runFor(710);
@@ -732,8 +747,15 @@ async function p7p1b_r4_3() {
   await button(page, "Discard changes").click();
   await page.waitForFunction(() => window.previewHeld);
   await page.clock.runFor(750);
-  await page.evaluate(h => { window.holdPreview = false; location.hash = h; }, sharedHash("# B\n" + example, lock));
+  // Gate fix: following B cancels the held A, whose load releases the Worker slot once its restarted Worker answers;
+  // B reserves the slot only after fetching and hashing its assets. On a slow runner the release came first, and the
+  // old edit's due Check ran in the gap. Hold that answer until B has hashed every asset (it reserves in the same task),
+  // so the slot stays reserved from A's load to B's, as when the newer link is chosen promptly.
+  await page.evaluate(h => { window.holdInit = true; window.digests = 0; window.holdPreview = false; location.hash = h; },
+    sharedHash("# B\n" + example, lock));
   await button(page, "Discard changes").click();
+  await page.waitForFunction(n => window.digests >= n && window.releaseInit, Object.keys(base.sha256).length);
+  await page.evaluate(() => { window.holdInit = false; window.releaseInit(); });
   await page.locator(".cm-line").filter({ hasText: "# B" }).waitFor();
   assert.deepEqual(await ops(page), ["inspect", "inspect"]);
   await done(page);
@@ -783,7 +805,7 @@ async function p7p1b_r4_5() {
 
 async function p7p1b_r5_2() {
   const page = await workspace();
-  await page.clock.install();
+  await pause(page);
   await replaceSource(page, "bad");
   await page.evaluate(() => { window.hold = true; });
   await button(page, "Run").click();

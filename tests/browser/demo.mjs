@@ -12,11 +12,12 @@ const [dir] = process.argv.slice(2);
 const site = await serve(dir);
 const short = { timeout: 3000 };
 
-// Delay only the step message of the state Worker, and count its creations and terminations.
+// Delay only the step message of the state Worker, and count its creations, terminations and the replies to delayed steps.
 function instrument() {
   window.stateDelay = 0;
   window.stateWorkers = 0;
   window.stateTerminated = 0;
+  window.delayedReplies = 0;
   const Original = window.Worker;
   window.Worker = class extends Original {
     constructor(url, options) {
@@ -25,8 +26,13 @@ function instrument() {
       window.stateWorkers++;
       const post = this.postMessage.bind(this);
       const stop = this.terminate.bind(this);
+      // One step is in flight at a time (D-306), so the next step reply after a delayed post answers that step.
+      let delayed = false;
+      this.addEventListener("message", ({ data }) => {
+        if (data?.op === "step" && delayed) { delayed = false; window.delayedReplies++; }
+      });
       this.postMessage = (data, transfer) => data?.op === "step" && window.stateDelay > 0
-        ? void setTimeout(() => post(data, transfer), window.stateDelay) : post(data, transfer);
+        ? void setTimeout(() => { delayed = true; post(data, transfer); }, window.stateDelay) : post(data, transfer);
       this.terminate = () => { window.stateTerminated++; stop(); };
     }
   };
@@ -104,12 +110,12 @@ const scenarios = {
     await page.getByText("Your edits do not change it.").waitFor(short);
     await add(page, "green-tea");
     await waitLines(page, rows => rows[0]?.includes('Green tea × 2'));
-    // Finding 4: an edit made while a step is in flight leaves that step's commit unharmed.
-    // Short enough that the step stays well inside the 100 ms watchdog on a slow CI runner while the page types.
-    await delay(page, 20);
+    // Finding 4: an edit made while a step is in flight leaves that step's commit unharmed. This scenario runs with a
+    // relaxed watchdog (`relaxed` below), so the step can stay in flight long enough for a slow runner to type.
+    await delay(page, 500);
     await add(page, "green-tea");
     await page.locator(".cm-content").click();
-    await page.keyboard.type("#");
+    await page.keyboard.type("# during");
     await waitLines(page, rows => rows[0]?.includes('Green tea × 3'));
     await delay(page, 0);
     for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "Remove one Green tea" }).click();
@@ -117,15 +123,19 @@ const scenarios = {
     await page.waitForFunction(() => document.activeElement?.dataset?.target === "cart.lines", null, short);
     const skus = await page.locator('[data-target^="cart.add:"]').evaluateAll(els => els.map(e => e.dataset.target.slice(9)));
     assert(skus.length >= 21, "a full catalog");
-    for (const sku of skus.slice(0, 20)) await add(page, sku);
-    await waitLines(page, rows => rows.length === 20);
+    // One commit at a time: twenty quick clicks could outrun a slow runner's steps and overflow the queue of eight.
+    for (const [i, sku] of skus.slice(0, 20).entries()) {
+      await add(page, sku);
+      await waitLines(page, rows => rows.length === i + 1 && rows[0] !== "The cart is empty.");
+    }
     await add(page, skus[20]);
     await page.waitForFunction(() => document.activeElement?.dataset?.target === "cart.total", null, short);
     assert.equal((await lines(page)).length, 20);
   },
   // One in flight, eight waiting, the rest refused with a visible status line.
   async overflow(page) {
-    await delay(page, 60);
+    // Relaxed watchdog: nine steps of 400 ms keep the queue full while the Check below runs, even on a slow runner.
+    await delay(page, 400);
     const seen = await page.evaluate(async () => {
       const button = document.querySelector('[data-target="cart.add:mug"]');
       for (let i = 0; i < 11; i++) button.click();
@@ -224,9 +234,16 @@ const scenarios = {
   },
   // A reply that arrives after Start over is discarded: no state, no intents.
   async stale(page) {
-    await delay(page, 60);
+    // Gate fix: one committed step first, so the Worker is started and the next step is sent, not queued behind its
+    // start-up where Start over would drop it. Relaxed watchdog: the step stays in flight well past the Start over click,
+    // and the check waits for its reply instead of a fixed time a slow runner could outlast.
+    await add(page, "mug");
+    await waitLines(page, rows => rows[0]?.includes('Mug × 1'));
+    await delay(page, 500);
+    const replies = await page.evaluate(() => window.delayedReplies);
     await add(page, "mug");
     await page.getByRole("button", { name: "Start over" }).click();
+    await page.waitForFunction(n => window.delayedReplies > n, replies, short);
     await wait(page, 250);
     assert.deepEqual(await lines(page), ["The cart is empty."]);
     assert.notEqual(await focused(page), "cart.lines");
@@ -257,8 +274,9 @@ const scenarios = {
   async focus(page) {
     await add(page, "mug");
     await waitLines(page, rows => rows[0]?.includes('Mug × 1'));
-    // Well inside the 100 ms watchdog on a slow CI runner; the editor focus below needs only a few ms in flight.
-    await delay(page, 30);
+    // Relaxed watchdog: the step stays in flight until the editor has focus, even on a slow runner; a reply that came
+    // first would leave nothing to check, and the focus-stealing variant below would pass.
+    await delay(page, 500);
     await page.getByRole("button", { name: "Remove one Mug" }).click();
     await page.locator(".cm-content").focus();
     await waitLines(page, rows => rows[0] === 'The cart is empty.');
@@ -268,15 +286,26 @@ const scenarios = {
   },
 };
 
+// Scenarios that need a step in flight but must not time out run with the Stage 1 watchdog default raised from 100 ms to
+// 5 s, so a slow runner's own step time plus the injected delay cannot end them. The scenarios that test the watchdog
+// itself (and every other one) keep the production 100 ms bytes.
+const relaxed = new Set(["steps", "overflow", "selector", "stale", "focus"]);
+const relax = source => source.replace(/(constructor\(\w+,\w+,\w+=)100\b/, (_, head) => head + "5000");
+
 // Apply a variant to the shipped Stage 1 code, which D-309 bundles into the SRI-checked controller: the server also
 // serves a manifest and bootstrap that pin the variant, so the page loads it. This runs outside the rejection check:
 // a variant that no longer matches (or no longer changes the controller) is a broken gate, not a passing one.
-function install(variant, mutate) {
+// A relaxed scenario's variant is applied on top of the relaxed watchdog, and must still change that controller.
+function install(name, variant, mutate) {
+  site.state.replace.clear();
   const path = "/" + site.manifest.controller;
   const bytes = site.files.get(path);
-  const source = bytes.toString();
-  const broken = Buffer.from(mutate(source));
-  assert.notEqual(broken.toString(), source, "the variant must change the shipped controller: " + variant);
+  const shipped = bytes.toString();
+  const source = relaxed.has(name) ? relax(shipped) : shipped;
+  if (relaxed.has(name)) assert.notEqual(source, shipped, "the relaxed watchdog must change the shipped controller");
+  else if (!variant) return;
+  const broken = Buffer.from(variant ? mutate(source) : source);
+  if (variant) assert.notEqual(broken.toString(), source, "the variant must change the shipped controller: " + variant);
   const sri = data => "sha256-" + createHash("sha256").update(data).digest("base64");
   const hex = data => createHash("sha256").update(data).digest("hex");
   const manifest = structuredClone(site.manifest);
@@ -285,7 +314,7 @@ function install(variant, mutate) {
   const manifestBytes = Buffer.from(JSON.stringify(manifest));
   const index = site.files.get("/index.html").toString();
   const pinned = index.replaceAll(sri(bytes), sri(broken)).replaceAll(hex(site.files.get("/manifest.json")), hex(manifestBytes));
-  assert.notEqual(pinned, index, "the bootstrap pins the variant: " + variant);
+  assert.notEqual(pinned, index, "the bootstrap pins the variant: " + (variant ?? "relaxed watchdog"));
   site.state.replace.set(path, broken);
   site.state.replace.set("/manifest.json", manifestBytes);
   site.state.replace.set("/index.html", Buffer.from(pinned));
@@ -337,7 +366,7 @@ try {
     await context.close();
   }
   for (const name of Object.keys(scenarios)) {
-    site.state.replace.clear();
+    install(name);
     await run(name);
   }
 
@@ -366,7 +395,7 @@ try {
         .replace(/(!?)this\.#\w+\(\w+,`demo_commit`,\w+\)/, (_, no) => no ? "false" : "true")],
   ];
   for (const [name, variant, mutate] of variants) {
-    install(variant, mutate);
+    install(name, variant, mutate);
     await assert.rejects(run(name), error => error.phase === "scenario" && ["AssertionError", "TimeoutError"].includes(error.name),
       `the ${name} check must fail inside its scenario on: ${variant}`);
   }
