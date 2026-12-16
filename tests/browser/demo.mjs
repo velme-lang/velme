@@ -257,7 +257,8 @@ const scenarios = {
   async focus(page) {
     await add(page, "mug");
     await waitLines(page, rows => rows[0]?.includes('Mug × 1'));
-    await delay(page, 80);
+    // Well inside the 100 ms watchdog on a slow CI runner; the editor focus below needs only a few ms in flight.
+    await delay(page, 30);
     await page.getByRole("button", { name: "Remove one Mug" }).click();
     await page.locator(".cm-content").focus();
     await waitLines(page, rows => rows[0] === 'The cart is empty.');
