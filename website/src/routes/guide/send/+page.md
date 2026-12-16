@@ -1,3 +1,7 @@
+---
+requires: "0.5"
+---
+
 # Send
 
 Use `send` when a goal needs to change something outside the project.

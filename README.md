@@ -90,6 +90,10 @@ To build from source with [Rust](https://rustup.rs) 1.98 or later, run
 cargo install --git https://github.com/velme-lang/velme velme-cli --locked
 ```
 
+Run `velme --version`. If it still shows the released version, run `~/.cargo/bin/velme` directly
+or remove the binary install. On macOS and Linux, run `rm -rf ~/.velme` and remove its PATH line
+from your shell profile. On Windows, remove `%USERPROFILE%\.velme` and its user PATH entry.
+
 Then clone the repository for the examples.
 
 ```sh

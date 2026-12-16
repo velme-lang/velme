@@ -1,3 +1,7 @@
+---
+requires: "0.5"
+---
+
 # Secrets
 
 Keep the token for an authenticated GET outside your program. The goal supplies the URL.
