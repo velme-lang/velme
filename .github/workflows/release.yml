@@ -171,6 +171,21 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             flags+=("-Clink-arg=-Wl,-oso_prefix,$workspace/")
             echo "ZERO_AR_DATE=1" >> "$GITHUB_ENV"
+            # One named Xcode (its clang, ld64 and SDK) and an explicit deployment target, never the runner image's
+            # defaults (D-321): a missing Xcode fails the build instead of falling back to another.
+            xcode=/Applications/Xcode_16.4.app/Contents/Developer
+            if [ ! -d "$xcode" ]; then
+              echo "::error::$xcode is not on this runner image"
+              exit 1
+            fi
+            case "$TARGET" in
+              x86_64-apple-darwin) deployment_target=10.12 ;;
+              aarch64-apple-darwin) deployment_target=11.0 ;;
+            esac
+            {
+              echo "DEVELOPER_DIR=$xcode"
+              echo "MACOSX_DEPLOYMENT_TARGET=$deployment_target"
+            } >> "$GITHUB_ENV"
           fi
           {
             printf 'CARGO_ENCODED_RUSTFLAGS=%s\n' "$(IFS=$'\x1f'; echo "${flags[*]}")"
@@ -209,7 +224,11 @@ jobs:
               {
                 rustc -vV
                 case "$RUNNER_OS" in
-                  macOS) xcodebuild -version; cc --version | sed -n 1p; ld -v 2>&1 | sed -n 1p ;;
+                  macOS)
+                    echo "DEVELOPER_DIR=$DEVELOPER_DIR"
+                    echo "MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET"
+                    xcodebuild -version; echo "SDK $(xcrun --show-sdk-version)"
+                    cc --version | sed -n 1p; ld -v 2>&1 | sed -n 1p ;;
                   Windows)
                     "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest \
                       -property catalog_productDisplayVersion || true ;;
