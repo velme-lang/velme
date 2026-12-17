@@ -588,7 +588,12 @@ try {
     assert.equal(providerHits.length, hitsBeforeQueued, "cancel before approve sends zero HTTP");
 
     // 4c. Scope change (tuple switch) revokes old build id and issues fresh disclosure with higher serial.
+    // Wait for this Build's own disclosure on the port, not the dialog text: the dialog can still show 4b's cancelled
+    // disclosure, and on a slow runner the auto-Check from 4a's edit runs first, so the tuple switch would land before
+    // any disclosure exists and there would be nothing to revoke (macOS CI flake, 2026-12-17).
+    await page.evaluate(() => { window.portTrace = []; });
     await page.getByRole("button", { name: "Build", exact: true }).click();
+    await page.waitForFunction(() => window.portTrace.some(e => e.dir === "in" && JSON.parse(e.meta).tag === "disclose"));
     await page.getByText("Build disclosure").waitFor();
     await page.evaluate(() => { window.portTrace = []; });
     await page.getByLabel("Provider and model").selectOption("anthropic-messages-sonnet-5-5");
