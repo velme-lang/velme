@@ -36,6 +36,20 @@ goal SayHello(name: Text) -> Text:
         - SayHello("Lina") == "Hello, Lina!"
 ```
 
+## Why not ask an AI, or use a rules engine?
+
+**Asking an AI for the code** gives you code you didn't write, often with tests the same AI wrote. In Velme you review
+the goal instead: your checks and examples decide what is accepted, run by the runtime and never by an LLM. The
+accepted result is locked, so it runs the same way tomorrow, offline.
+
+**A rules engine or library** gives you a runtime, but you still write every rule in its format and maintain it. In
+Velme you describe each rule in plain language with the examples it must pass, and the AI writes the implementation.
+When a rule changes, you change its goal, and only that goal is built again.
+
+Velme fits bounded logic with clear right answers. A one-line rule is no shorter as a plan and examples than as code,
+and no check can decide a judgement call like "looks right".
+[The full comparison →](https://github.com/velme-lang/velme#why-not-just-ask-an-ai-to-write-the-code)
+
 ## How it works
 
 <ol class="flow">
