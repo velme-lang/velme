@@ -148,6 +148,8 @@ host is exactly `api.github.com`, checking the host again on every redirect (D-3
 
 **R-REL-17** The documentation site builds statically from `website/` (D-313) and makes no runtime requests
 to third parties. Both `cargo xtask verify` and CI build it and check internal links and anchors.
+At any depth, unmatched paths serve the prerendered top-level `404.html` with HTTP 404, root-absolute
+assets, working search and recovery links, excluded from navigation, Pagefind and search engines (D-320).
 
 **R-REL-18** Each guide and quickstart Velme snippet is a complete program checked by `velme check`.
 The site generates the builtin and diagnostic references from the Rust tables at build time. The build fails

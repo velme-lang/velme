@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { inflate, readProject } from "../../playground/project.ts";
 import { playground } from "../src/lib/playground.js";
 import { pendingExamples, pendingMessage, programs, release } from "./playground.mjs";
@@ -37,14 +37,43 @@ async function linkInCommentCannotMaskWrongExample(page) {
   }
 }
 
+// D-320 site 404
+const missing = "/no/such/page";
+const notFound = readFileSync("build/404.html", "utf8");
+assert(!existsSync("build/404/index.html"));
+assert.match(notFound, /<h1[^>]*>Page not found<\/h1>/);
+assert.match(notFound, /<meta name="robots" content="noindex"/);
+assert.match(notFound, /href="\/_app\//);
+for (const [, url] of notFound.matchAll(/(?:(?:src|href)=|import\()"([^"]+)"/g)) {
+  if (!url.startsWith("#")) assert.match(url, /^(?:\/(?!\/)|https:\/\/)/, url);
+}
+
+async function checkAssets(page) {
+  await page.locator('input[type="search"][data-hydrated]').waitFor();
+  assert(await page.evaluate(() => [...document.styleSheets].some(sheet => sheet.href)), page.url());
+}
+
 const timer = setTimeout(() => process.exit(124), 120000);
 (async () => {
   // Keep the server in this process so a watchdog exit also releases its listening socket.
+  const headers = {
+    "Content-Security-Policy": readFileSync("build/_headers", "utf8").match(/Content-Security-Policy: (.+)/)[1]
+  };
   const server = port ? null : await (await import("vite")).preview({
     configFile: false, build: { outDir: "build" }, appType: "mpa",
-    preview: { host: "127.0.0.1", port: 0, headers: {
-      "Content-Security-Policy": readFileSync("build/_headers", "utf8").match(/Content-Security-Policy: (.+)/)[1]
-    } }
+    preview: { host: "127.0.0.1", port: 0, headers },
+    plugins: [{
+      name: "pages-404",
+      configurePreviewServer(server) {
+        return () => server.middlewares.use((req, res, next) => {
+          // Vite has already rewritten matching document paths to their HTML files.
+          const path = new URL(req.url, "http://localhost").pathname;
+          if (path.endsWith(".html") && existsSync("build" + path)) return next();
+          res.writeHead(404, { ...headers, "Content-Type": "text/html; charset=utf-8" });
+          res.end(notFound);
+        });
+      }
+    }]
   });
   let browser;
   try {
@@ -52,10 +81,17 @@ const timer = setTimeout(() => process.exit(124), 120000);
     const baseURL = "http://127.0.0.1:" + (server?.httpServer.address().port ?? port);
     const page = await browser.newPage({baseURL});
     const failures = [];
-    page.on("console", m => { if (m.type() === "error") failures.push(m.text()); });
+    const missingURL = baseURL + missing;
+    page.on("console", m => {
+      // Chromium reports the expected document status as a resource error.
+      if (m.location().url === missingURL && m.text().startsWith("Failed to load resource: the server responded with a status of 404")) return;
+      if (m.type() === "error") failures.push(m.text());
+    });
+    await page.addInitScript(() => document.addEventListener("securitypolicyviolation",
+      e => console.error("CSP violation", e.blockedURI)));
     page.on("pageerror", e => failures.push(e.message));
     page.on("requestfailed", r => failures.push(r.url()));
-    page.on("response", r => { if (r.status() >= 400) failures.push(r.url()); });
+    page.on("response", r => { if (r.status() >= 400 && !(r.url() === missingURL && r.status() === 404 && r.request().isNavigationRequest())) failures.push(r.url()); });
     await page.route("**/*", route => new URL(route.request().url()).hostname === "127.0.0.1" ? route.continue() : route.abort());
     const guide = ["goals", "checks", "input-domains", "effects", "secrets", "send", "locks"];
     const paths = ["/", "/install/", "/quickstart/", ...guide.map(topic => "/guide/" + topic + "/"),
@@ -67,7 +103,9 @@ const timer = setTimeout(() => process.exit(124), 120000);
         const mobile = theme === "light" ? [false, true] : [false];
         for (const narrow of mobile) {
           await page.setViewportSize(narrow ? {width:390,height:844} : {width:1280,height:880});
-          await page.goto(path);
+          assert.equal((await page.goto(path)).status(), 200, path);
+          await checkAssets(page);
+          assert.equal(await page.locator('a[href^="/404"]').count(), 0, path);
           await page.locator("main h1").waitFor();
           assert(await page.locator("article").innerText().then(t => t.length > 200), path);
           assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), path);
@@ -129,7 +167,7 @@ const timer = setTimeout(() => process.exit(124), 120000);
       }
     }
     await page.setViewportSize({width:390,height:844});
-    await page.goto("/quickstart/");
+    await page.goto("/guide/goals/");
     // The prerendered input is visible before Svelte attaches the search handler.
     await page.locator('input[type="search"][data-hydrated]').waitFor();
     await page.getByRole("searchbox").fill("goal");
@@ -163,8 +201,28 @@ const timer = setTimeout(() => process.exit(124), 120000);
       return Promise.all(results.map(async hit => (await hit.data()).url));
     });
     for (const path of paths) assert(indexed.includes(path), path + " missing from Pagefind");
+    assert(!indexed.some(path => /^\/404(?:\.html|\/|$)/.test(path)), "404 indexed by Pagefind");
     await linkInCommentCannotMaskWrongExample(page);
+    for (const [name, width, height] of [["light", 1280, 880], ["mobile", 390, 844], ["dark", 1280, 880]]) {
+      await page.emulateMedia({colorScheme: name === "dark" ? "dark" : "light"});
+      await page.setViewportSize({width, height});
+      const response = await page.goto(missing);
+      assert.equal(response.status(), 404);
+      assert.equal(await response.text(), notFound);
+      await checkAssets(page);
+      await page.getByRole("heading", {name: "Page not found"}).waitFor();
+      await page.locator('.mascot img[src="/mascot/velme-confused.svg"]').evaluate(img => img.decode());
+      assert.equal(await page.locator(".pager").count(), 0);
+      const recovery = page.getByRole("navigation", {name: "Start here"});
+      assert.deepEqual(await recovery.locator("a").evaluateAll(links => links.map(a => [a.textContent, a.pathname])),
+        [["Home", "/"], ["Quickstart", "/quickstart/"], ["Guide", "/guide/goals/"], ["Install", "/install/"]]);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (out) await page.screenshot({path: out + "/404-" + name + ".png", fullPage: true});
+      await page.getByRole("link", {name: "Home", exact: true}).click();
+      await page.waitForURL(baseURL + "/");
+    }
     assert.deepEqual(failures, []);
+    console.log("D-320 site 404 passed");
   } finally {
     try { await browser?.close(); }
     finally { await server?.close(); }

@@ -46,11 +46,14 @@ export async function checkSite(dir = "website/build", request = fetch) {
     .map(file => (file.parentPath + "/" + file.name).slice(dir.length).replaceAll("\\", "/"))
     .filter(path => path.endsWith(".html") || path.startsWith("/_app/immutable/"));
   assert(paths.includes("/index.html"), "missing home");
+  assert(paths.includes("/404.html"), "missing 404 page");
   assert(paths.some(path => path.startsWith("/_app/immutable/")), "no immutable site asset");
   await checkAll(paths, async (path, url) => {
     const headers = siteHeaders(hashes, path.startsWith("/_app/immutable/"));
     await probe(docs + url, headers, sha256(await readFile(dir + path)), 200, request);
   });
+  await probe(docs + "/missing-public-gate", siteHeaders(hashes, false),
+    sha256(await readFile(dir + "/404.html")), 404, request);
 }
 
 export async function checkPlayground(dir = "target/browser-release", request = fetch) {
