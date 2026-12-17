@@ -133,7 +133,9 @@ test("P8e round 2 finding 8 checks every document and immutable chunk, D-320 sit
     docs.push(path);
     return new Response(path === corrupt ? "changed" : pages[path], {
       status: path === "/missing-public-gate" ? missingStatus : 200,
-      headers: siteHeaders(["'sha256-abc'"], path.startsWith("/_app/immutable/"))
+      headers: path === "/missing-public-gate"
+        ? {...siteHeaders(["'sha256-abc'"]), "cache-control": "no-store"}
+        : siteHeaders(["'sha256-abc'"], path.startsWith("/_app/immutable/"))
     });
   };
   await checkSite(dir, serveDocs());

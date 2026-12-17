@@ -52,7 +52,8 @@ export async function checkSite(dir = "website/build", request = fetch) {
     const headers = siteHeaders(hashes, path.startsWith("/_app/immutable/"));
     await probe(docs + url, headers, sha256(await readFile(dir + path)), 200, request);
   });
-  await probe(docs + "/missing-public-gate", siteHeaders(hashes, false),
+  // Pages answers its 404.html with cache-control: no-store, replacing the _headers value (seen live, D-320).
+  await probe(docs + "/missing-public-gate", {...siteHeaders(hashes, false), "cache-control": "no-store"},
     sha256(await readFile(dir + "/404.html")), 404, request);
 }
 
