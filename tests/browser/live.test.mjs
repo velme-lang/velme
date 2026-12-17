@@ -182,3 +182,30 @@ test("live checks retry while a fresh Pages deployment propagates, then give up"
   await assert.rejects(untilLive(async () => { calls++; throw new Error("still stale"); }, 4, 10, sleep), /still stale/);
   assert.equal(calls, 4);
 });
+
+test("an immutable site file may carry an earlier deployment's script hashes, nothing else may differ", async t => {
+  const { checkSite } = await import("./live.mjs");
+  const dir = await mkdtemp(join(tmpdir(), "velme-docs-"));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const asset = "_app/immutable/entry.js";
+  await mkdir(join(dir, "_app/immutable"), {recursive: true});
+  await writeFile(join(dir, asset), "entry");
+  await writeFile(join(dir, "index.html"), "home");
+  await writeFile(join(dir, "404.html"), "not found");
+  await writeFile(join(dir, "_headers"), "'sha256-new'");
+  const bodies = {"/": "home", "/404": "not found", "/missing-public-gate": "not found", ["/" + asset]: "entry"};
+  const serve = assetHeaders => async url => {
+    const path = new URL(url).pathname;
+    const missing = path === "/missing-public-gate";
+    const headers = path === "/" + asset ? assetHeaders
+      : missing ? {...siteHeaders(["'sha256-new'"]), "cache-control": "no-store"} : siteHeaders(["'sha256-new'"]);
+    return new Response(bodies[path], {status: missing ? 404 : 200, headers});
+  };
+  await checkSite(dir, serve(siteHeaders(["'sha256-old'"], true)));
+  const loose = siteHeaders(["'sha256-new'"], true);
+  loose["content-security-policy"] = loose["content-security-policy"].replace("default-src 'none'", "default-src *");
+  await assert.rejects(checkSite(dir, serve(loose)), /content-security-policy/);
+  const { "content-security-policy": _, ...none } = siteHeaders(["'sha256-new'"], true);
+  await assert.rejects(checkSite(dir, serve(none)), /content-security-policy/);
+  await assert.rejects(checkSite(dir, serve(siteHeaders(["'sha256-old'"]))), /cache-control/);
+});
