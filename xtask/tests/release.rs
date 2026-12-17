@@ -281,6 +281,21 @@ fn ac_rel_04_builds_are_reproducible_on_fresh_runners() {
     ] {
         assert!(build.contains(host), "{host}");
     }
+    // D-321: macOS builds use one named Xcode, failing if it is missing, and an explicit deployment target per target,
+    // and record both among the toolchain inputs.
+    for setting in [
+        "xcode=/Applications/Xcode_16.4.app/Contents/Developer",
+        "if [ ! -d \"$xcode\" ]; then",
+        "x86_64-apple-darwin) deployment_target=10.12 ;;",
+        "aarch64-apple-darwin) deployment_target=11.0 ;;",
+        "echo \"DEVELOPER_DIR=$xcode\"",
+        "echo \"MACOSX_DEPLOYMENT_TARGET=$deployment_target\"",
+        "echo \"DEVELOPER_DIR=$DEVELOPER_DIR\"",
+        "echo \"MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET\"",
+        "xcrun --show-sdk-version",
+    ] {
+        assert!(build.contains(setting), "{setting}");
+    }
     let script = read(".github/release/linux-build.sh");
     for setting in [
         "rustup_version=",
