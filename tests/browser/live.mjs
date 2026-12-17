@@ -10,11 +10,17 @@ import { siteHeaders } from "../../website/scripts/headers.mjs";
 const docs = "https://velme.dev";
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
+export function withoutHashes(policy) {
+  return policy.replace(/ 'sha256-[A-Za-z0-9+/=]+'/g, "");
+}
+
 export async function probe(url, headers, digest, status = 200, request = fetch) {
   const response = await request(url, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(15000) });
   assert.equal(response.status, status, url);
   for (const [name, value] of Object.entries(headers)) {
-    assert.equal(response.headers.get(name), value, name + " " + url);
+    const actual = response.headers.get(name);
+    if (typeof value === "function") assert(value(actual), name + " " + url + ": " + actual);
+    else assert.equal(actual, value, name + " " + url);
   }
   const bytes = Buffer.from(await response.arrayBuffer());
   assert(bytes.length, "empty " + url);
@@ -49,7 +55,14 @@ export async function checkSite(dir = "website/build", request = fetch) {
   assert(paths.includes("/404.html"), "missing 404 page");
   assert(paths.some(path => path.startsWith("/_app/immutable/")), "no immutable site asset");
   await checkAll(paths, async (path, url) => {
-    const headers = siteHeaders(hashes, path.startsWith("/_app/immutable/"));
+    const immutable = path.startsWith("/_app/immutable/");
+    const headers = siteHeaders(hashes, immutable);
+    // An immutable file keeps its name across deployments, so an edge may still hold it with an earlier
+    // deployment's script hashes. Those hashes govern documents only; every other directive must match.
+    if (immutable) {
+      const expected = withoutHashes(headers["content-security-policy"]);
+      headers["content-security-policy"] = actual => actual !== null && withoutHashes(actual) === expected;
+    }
     await probe(docs + url, headers, sha256(await readFile(dir + path)), 200, request);
   });
   // Pages answers its 404.html with cache-control: no-store, replacing the _headers value (seen live, D-320).
