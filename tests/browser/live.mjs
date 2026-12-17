@@ -78,7 +78,9 @@ export async function checkPlayground(dir = "target/browser-release", request = 
     const headers = site.rules.get(path) ?? site.rules.get("/");
     await probe(playground + url, headers, record.sha256[path.slice(1)], 200, request);
   });
-  await probe(playground + "/missing-public-gate", site.rules.get("/"), record.sha256["404.html"], 404, request);
+  // As on velme.dev, Pages answers 404.html with cache-control: no-store (seen live, D-320).
+  await probe(playground + "/missing-public-gate", {...site.rules.get("/"), "cache-control": "no-store"},
+    record.sha256["404.html"], 404, request);
   await keylessPreflight(playground, sizes.preflight_targets, request);
 }
 

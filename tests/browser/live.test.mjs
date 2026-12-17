@@ -94,8 +94,11 @@ test("both origins use the gated paths and policies, including evidence and the 
     const path = new URL(url).pathname;
     seen.push(path);
     const body = files[path === "/404" ? "404.html" : path.slice(1) || "index.html"];
-    return new Response(body ?? missing, {status: body ? 200 : 404, headers: site.rules.get(path) ?? site.rules.get("/")});
+    const headers = site.rules.get(path) ?? site.rules.get("/");
+    return new Response(body ?? missing, {status: body ? 200 : 404,
+      headers: body || missingCache === null ? headers : {...headers, "cache-control": missingCache}});
   };
+  let missingCache = "no-store";
   await checkPlayground(dir, serve(files["404.html"]));
   // P8e review 12. The integrated check must actually send one public-origin OPTIONS.
   assert.deepEqual(providerRequests, [["OPTIONS", "https://play.velme.dev"]]);
@@ -107,6 +110,9 @@ test("both origins use the gated paths and policies, including evidence and the 
 
   // P8e review 9. Matching headers alone cannot identify the deployed 404.
   await assert.rejects(checkPlayground(dir, serve("unrelated 404")), /unexpected bytes/);
+  // Pages serves 404.html with cache-control: no-store, not the _headers value (seen live on play.velme.dev, D-320).
+  missingCache = null;
+  await assert.rejects(checkPlayground(dir, serve(files["404.html"])), /cache-control.*missing-public-gate/);
 
 });
 
