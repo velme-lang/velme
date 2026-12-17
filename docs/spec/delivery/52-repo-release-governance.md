@@ -143,6 +143,8 @@ provider calls, invalidates `0.2` locks once, and gets `language/spec/0.3/`, cre
 is specified. `install.sh` supports macOS and Linux on x86_64 and arm64, and `install.ps1` supports x86_64
 Windows. Before installing to `~/.velme/bin` by default, both require a matching archive digest in `SHA256SUMS`
 and, when `cosign` is present, a valid Sigstore attestation from the tagged release workflow (R-REL-13).
+Both installers send `Authorization: Bearer <token>` only when `GITHUB_TOKEN` is nonempty and the HTTPS
+host is exactly `api.github.com`, checking the host again on every redirect (D-319).
 
 **R-REL-17** The documentation site builds statically from `website/` (D-313) and makes no runtime requests
 to third parties. Both `cargo xtask verify` and CI build it and check internal links and anchors.
@@ -176,6 +178,8 @@ identity, including agreement with the published generation on tags. Only an ini
 `VELME_PLAYGROUND_BOOTSTRAP=true` may log a 404 or missing DNS record and use the committed pin.
 All other failures stop the build.
 
+Both `ci.yml` and `release.yml` pass `secrets: inherit` because the called workflow sees the callers'
+environment secrets only when passed, and only the `site` and `playground` deploy jobs reference them (D-318).
 Build without deployment credentials or an environment. Upload each build as an artifact. Deploy it on a
 fresh runner with read-only contents access and pinned actions. Install locked Wrangler with
 `npm ci --ignore-scripts` in `.github/release/deploy` before exposing credentials. Only the deploy step

@@ -31,6 +31,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: runner.os != 'Windows'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           sh install.sh
           ~/.velme/bin/velme --version
@@ -38,6 +40,8 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Verify the release attestation
         if: matrix.os == 'ubuntu-24.04'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
           sh install.sh --dir "$RUNNER_TEMP/cosign" 2>&1 | tee out.txt
@@ -45,6 +49,8 @@ jobs:
             exit 1
           fi
       - if: runner.os == 'Windows'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           pwsh -File install.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -148,3 +154,4 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/site.yml
+    secrets: inherit
