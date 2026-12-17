@@ -8,10 +8,10 @@
     },
     "sha256": {
       "examples/beginner/double_then_add_one.velme": "6ebde340080e052b99d0d166c629fee1d8cedaf7866bd571536dc3c55dd473fb",
-      "examples/beginner/velme.lock": "09ce12b66f161d4970d5bf69e3438c647fb63220dbdadc87ba5a26f90c6ba305",
-      "examples/beginner/.velme/artifacts/b3-9e9b94cd2e51ff7a89c4ae2b84e76813c87d44dd5f70e665209a7b9d521f5c69.json": "8233ecf529af11302cd0d822b39553ddf039367916210a8c3aa1fe169dd6f48f",
-      "examples/beginner/.velme/artifacts/b3-e5a1b4a1bf06545c6cc98c2384c554a8bf1857dff4be8ffd4a7d3ee3c0a98a56.json": "c222a4b22b9659a73aaef526da77143cddc693053ec5a593f009ec076db4c12f",
-      "examples/beginner/.velme/artifacts/b3-a5e9d71736841b57ca342a75304b2bdb47be952c14eb27211fe2c815184958de.json": "1d011fb2a89d117916bea36dd9969f8ed750f9ad5062476f74c8f474eb6df223"
+      "examples/beginner/velme.lock": "7aa835139e689dc5e0460a4145e6ecee94cda97faf1ba4ea4c867b6a54f7a350",
+      "examples/beginner/.velme/artifacts/b3-cd92ee51a5fbeb0961aed7e92f68e119c56a8eb7c8dad1600b5f0652cd2b83e3.json": "74f0b5c27bdc9dacbcda8345ff9397e6515744ca65176d2c6b2c1d88d5011056",
+      "examples/beginner/.velme/artifacts/b3-8c2ca5148dc98fd1559975d6e81b4db89c3fd172a8ac510f0d48f7a297fd8919.json": "0a7a120066372a57594fb9a32633f07d747c8cea7a8787dba4522b628f5092b8",
+      "examples/beginner/.velme/artifacts/b3-8e01c3146b5ba7648df62b8b9f4481bdf5a6f8cf803181bb4d66025a9031147f.json": "c4ffe4a2308b6faa38ba96854250564fb9929507150abdfc344bf59744040cca"
     },
     "lesson": "Follow a number through two goal calls.",
     "panels": [
@@ -30,8 +30,8 @@
     },
     "sha256": {
       "examples/professional/pricing.velme": "972abe8af44f0867f839f271935072754db4cdc84963cdf7c0006f8ef034d1cb",
-      "examples/professional/velme.lock": "e1b02700881802652025085cff5a23d3fafcf60cc9fa2942d8a64ae21252663c",
-      "examples/professional/.velme/artifacts/b3-0e101acec6e0994afe2034cd336d0b1605323bc3703b3b12af66c7d448da4a6d.json": "9d6c1a02c2fb77b5ada2232a19eacbc6ab3a3702756d7bf5ed9685cf847a7c52"
+      "examples/professional/velme.lock": "674c3456303ada49c475cc79ff73e832882bd30dadb2550d5c7c043896794fc7",
+      "examples/professional/.velme/artifacts/b3-c78bcbe893cb231c465e776a53222e747928e1fb862551d31d879fad67c1ed94.json": "76f0b549b17610537ab11e05644744f3c005285600ff87d0d12efa3b0e1cced1"
     },
     "lesson": "Apply tiered discounts before tax and round to cents.",
     "panels": [
@@ -52,8 +52,8 @@
     },
     "sha256": {
       "examples/professional/eligibility.velme": "46a81ce3205dffd997187199e54c33d34911af62b8937a55b20a55d4a0cdf479",
-      "examples/professional/velme.lock": "e1b02700881802652025085cff5a23d3fafcf60cc9fa2942d8a64ae21252663c",
-      "examples/professional/.velme/artifacts/b3-d5356cc8e846ac5935871e806471e93afddc2fb5572d1cfcf92ebabd9e9cd50c.json": "dbb30cf3c6dd44ceaef9e12a0fc93691600145017b13625b70538dfe99727c58"
+      "examples/professional/velme.lock": "674c3456303ada49c475cc79ff73e832882bd30dadb2550d5c7c043896794fc7",
+      "examples/professional/.velme/artifacts/b3-3bda012f9d73e750b703b835859d97f102f6d91f04940661cac6830a4b747c4b.json": "aa38e9c0bee675162c8ea1819109a35fb52bb0a5dc35958540c98037144a51d6"
     },
     "lesson": "Use input domains to explain a credit decision.",
     "panels": [
@@ -72,8 +72,8 @@
     },
     "sha256": {
       "examples/professional/csv_report.velme": "7172b4aa5cbe407b963917749c63b27522adc411029e8bcd4c11b7f0a64bb584",
-      "examples/professional/velme.lock": "e1b02700881802652025085cff5a23d3fafcf60cc9fa2942d8a64ae21252663c",
-      "examples/professional/.velme/artifacts/b3-1a228c668dec9268e3eb43dc5a52910abff14ce44d1681513f3a753270988363.json": "2c1f7db6d6ca4dd9eb9d68afcdcf5e0caac2fb5b1cc8089105aee0535af3d330"
+      "examples/professional/velme.lock": "674c3456303ada49c475cc79ff73e832882bd30dadb2550d5c7c043896794fc7",
+      "examples/professional/.velme/artifacts/b3-909631a329c6ad67b31c7c0ba36d83ef0c253e446145c5ca9788daf4fa8b1e27.json": "d87aaab9fc72a2152823bd1e600e856f48b1af0e7afdb1b3e4e2508a3965a7f3"
     },
     "lesson": "Group valid CSV sales by region and count rejected rows.",
     "panels": [

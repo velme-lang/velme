@@ -7,18 +7,18 @@ file          = "cart.velme"
 name          = "CartAdd"
 signature     = "b3:0467295659ea255923d2c665bb5635fdbaa332b423ac302ca3944e936e151e9a"
 contract_key  = "b3:5365e46eaa77df8f18cc79daaef845b898c64336e00876f7817b77ca5eac118a"
-artifact      = "b3:bf94c33e27f6381e6de563deb2f41a554d901b22b5089cb3f67c882a2615934f"
+artifact      = "b3:04312862aeb1479939fad44b0ff0c05eafa77a80fed7d47f325b39e9e9cea22b"
 
 [[goal]]
 file          = "cart.velme"
 name          = "CartRemove"
 signature     = "b3:439ef54bdcea3518ca3f830547b13dfe7e5bee13ea8545ed114a7c01e93627b8"
 contract_key  = "b3:089b82d5b2c66ed3a9f7c6c1ec8c68afe66d06259e6443060cb9b2f969b44d2a"
-artifact      = "b3:927035f1defa2a98c656c27c441b8526abacc2bdc2eadda7c5b1d6ea2e1b3592"
+artifact      = "b3:2a1215b7bd3b9e0bec22665254c01152c4ff94d9989a634f98c828b877026069"
 
 [[goal]]
 file          = "cart.velme"
 name          = "CartSelect"
 signature     = "b3:6d0655dde5416597a40e6efe8082c9beba7aa741dba5a6d2a883cf87e2bf05a1"
 contract_key  = "b3:a088603b7022788ad3681efb4c41cd97581158ba854d48ffa9875a72a65513c0"
-artifact      = "b3:98d9e6404d000edc7d24eb953171e4079b5fb12c4aa0a19603d9c37630bde2dc"
+artifact      = "b3:ff7d4d6ea9f8e45488a088a4e1bc2acba847fd24631aa5c0eb65d6e3bdf4c358"

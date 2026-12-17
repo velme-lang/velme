@@ -227,13 +227,13 @@
     }
   ],
   "sha256": {
-    "examples/playground/.velme/artifacts/b3-04ea665fc643cc39a7b067442558a3521288dd25bf26e87d35186c45197f2f6a.json": "d3698ab7b82b41781b7be1358244963bcc835e69b4d4e71550241eb742ad1366",
-    "examples/playground/.velme/artifacts/b3-0eef266f143febdd03f0432358927cf176d6f402918540b0c4050c1f3332d015.json": "2ee6c772754d6eb8a05ad7d26ddef46bffa4bf015b2cd3880a7c812cb38c5016",
-    "examples/playground/.velme/artifacts/b3-716491a0cc1dcde025dc528085e451360dc0da4243e62d0dd438904f59c55d1b.json": "6b3e2c44557e45eac4ffd4c0bc68917840582ecd9ce81a5e2ac551bb0c6e83bb",
-    "examples/playground/.velme/artifacts/b3-d388d73590cb8b2919512c6d608b04de888ce58109f510244d75f28c84543608.json": "a7dd393044a8ebbd3483d2c5a583fd711cab335027477157459d869ada7c71b4",
-    "examples/playground/.velme/artifacts/b3-dc9788d3e28af6bcc6c30be04d763c6c563072e3489c1f6edf2889c59fec9ae7.json": "29ca58f043f408f6e36bbe69fdbed81fbdeb4740f3441caafaba7fb29f8aa335",
+    "examples/playground/.velme/artifacts/b3-aa53d3a8cc743ef040ee6784820029c075def3f9dc1911c61fb4a1245e3b97a3.json": "496cc8cb29d401d1c78e1ca8d50f5263afad9bf51c490264d50b6cd01ceb41a5",
+    "examples/playground/.velme/artifacts/b3-2f5cbb2043b324c2c79906af2aa18e8c5a0f483995c3e34c0cb12d5b8beab927.json": "b0bebf2c7b15899ed5ca3a776f118e0e5697012f95d05422b1aa2f2551a8c00e",
+    "examples/playground/.velme/artifacts/b3-9c6fcf16c776c1aa87515253faec091f262e6c80a6246d4665bd0c554186634d.json": "299183d39bf6bb2024d21ac0d0efa13f94e9fd2ee1ee4e1c255c3a732c0dbd4d",
+    "examples/playground/.velme/artifacts/b3-1d99212b71bb499af65617d5b0bb106c238c561c96e1bc9ab150f72438badc3c.json": "f1f88d54fe96c8d7c963ba7df421a00e60159e5924893f381f9114c0c5837168",
+    "examples/playground/.velme/artifacts/b3-a7066df8c57584e4b7be37f9df0aee6ca65a3ec3e01d82e0bcdf3252f6011e24.json": "792add60fc94f5949814adc76ed74ef2ca69d972148bd4fb85de8ccbfe334153",
     "examples/playground/cart.velme": "bda660464140f8b86deec2b1fe68cc2bfdf6c016bb2ed378eaadb208e1da6d45",
     "examples/playground/form.velme": "26547191c7c5d16a66b34b0aca329a2cf61d41e2db3948fac2b9ea1c42268406",
-    "examples/playground/velme.lock": "13e6d08d0b406f2d43b4898433266f8fd1038bfaffff2a71794662f193f790d5"
+    "examples/playground/velme.lock": "b4e9369d3f4ca689c28131a1df766904d599d73d33bcd7d9a6de6a9242e38ca4"
   }
 }

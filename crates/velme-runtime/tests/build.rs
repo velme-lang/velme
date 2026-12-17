@@ -1893,6 +1893,6 @@ goal Parent() -> Text:
     );
     assert_eq!(
         manifest.synthesis_key.to_string(),
-        "b3:97b641c05602c422eaf70d8e230edfdb225c3456347d5f0e4eef5360a0bb5b2f"
+        "b3:374f78ab8a252940eaf390522785f5c1faaaa476222e84c172adc291ac8bbfab"
     );
 }

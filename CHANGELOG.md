@@ -6,6 +6,26 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+## [0.5.0-alpha.1] - 2026-12-17
+
+The `velme/0.5` header adds outbound actions with `send` ([RFC 0007](rfc/0007-outbound-action.md)); builtins `0.5`
+apply only to `velme/0.5` files. IR stays `0.4`, notation grammar `5`, the synthesis recipe is unchanged.
+Invalidates locks: no.
+
+This release also brings authenticated fetch ([RFC 0006](rfc/0006-secrets-authenticated-fetch.md)), locked mutation
+testing, the browser playground ([RFC 0008](rfc/0008-browser-host-playground.md)), the velme.dev site and installers.
+
+### Added
+
+- `send` under `velme/0.5`: `post_json`, `notify`, `put_json`, `patch_json`, `delete` and `request` (returning
+  `HttpResponse`) to labels granted in `[effects.send]` (HTTPS origin, typed path template, method set, optional
+  credential binding). `velme allow` approves them; live runs ask for consent, dispatch through a screened
+  preview and print an outbound report; send goals compile to WASM. Runs with a send root record `velme-run/3`
+  and replay offline; `/1` and `/2` records stay readable.
+- `velme test --mutants`: locked mutation testing of each goal's own body against its locked suite, with branch
+  coverage of the original body in human and `--json` output (D-257–D-259).
+- The browser playground: builds with your own provider key or by pasting a reply, verified gallery examples,
+  dry-run Preview with granted fetch fixtures, and live preview demos, from one content-addressed static release.
 - Added a searchable static site with installation instructions and a five-minute quickstart (R-REL-17).
 - Install verified release binaries with `install.sh` or `install.ps1` (R-REL-16). Invalidates locks: no.
 - The playground source moved from `site/` to `playground/`.
@@ -17,7 +37,6 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
   the binding map before resolving credentials. Invalidates locks: no.
 - Fetch rejects oversized response headers with `VL0608` before following a redirect or retrying, including for
   intermediate responses (R-SEC-18). Invalidates locks: no.
-
 - Build verification and `velme test` now count root-check fuel toward `max_run_fuel`, matching `velme run`.
   Verification that crosses the cap stops with `VL0611` (D-260).
 - Unlocked builds can recover from `VL0611` with another candidate. After a child rebuild, a capped ancestor pin
