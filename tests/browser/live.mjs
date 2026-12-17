@@ -69,13 +69,28 @@ export async function checkPlayground(dir = "target/browser-release", request = 
   await keylessPreflight(playground, sizes.preflight_targets, request);
 }
 
+// A fresh Pages deployment takes a few seconds to reach every edge: the first probe after an upload
+// can still see the previous deployment's bytes or headers. Retry the whole check, bounded.
+export async function untilLive(check, attempts = 12, delay = 15000,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await check();
+    } catch (error) {
+      if (attempt >= attempts) throw error;
+      console.warn(`live check attempt ${attempt} of ${attempts} failed, retrying: ${error.message.split("\n")[0]}`);
+      await sleep(delay);
+    }
+  }
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const timer = setTimeout(() => { console.error("live gate deadline"); process.exit(124); }, 120000);
+  const timer = setTimeout(() => { console.error("live gate deadline"); process.exit(124); }, 240000);
   try {
-    if (process.argv[2] === "--playground") await checkPlayground();
+    if (process.argv[2] === "--playground") await untilLive(() => checkPlayground());
     else {
       assert.equal(process.argv.length, 2, "unknown live gate");
-      await checkSite();
+      await untilLive(() => checkSite());
     }
     console.log("Live Pages checks passed");
   } finally {
