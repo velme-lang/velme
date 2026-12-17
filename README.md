@@ -43,6 +43,10 @@ what the program does, and a deterministic compiler decides whether the AI got i
 | Running it again | new chat, possibly different code | same source, inputs and lockfile give the same result, offline (INV-3, INV-7); an unchanged goal is never re-synthesized (AC-RDM-08) |
 | When it fails | read the code to find out why | the failed example or check, with the values, names the goal that is wrong (AC-RDM-06) |
 
+A rules engine or library gives you a runtime, but you still write every rule in its format and maintain it. In Velme
+you describe each rule in plain language with the examples it must pass, and the AI writes the implementation. When a
+rule changes, you change its goal, and only that goal is built again.
+
 For learners this moves the effort to the parts of programming that stay a person's job: breaking a problem into
 goals, saying precisely what each one should do, and giving examples that prove it.
 
