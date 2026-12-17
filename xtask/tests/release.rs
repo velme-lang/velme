@@ -266,9 +266,37 @@ fn ac_rel_04_builds_are_reproducible_on_fresh_runners() {
         "echo \"SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)\"",
         "grep -qF -e \"$path\" -e \"${path//\\\\//}\"",
         "> dist/build-info.txt",
+        "> dist/build-inputs.txt",
     ] {
         assert!(build.contains(setting), "{setting}");
     }
+    // D-321: Linux builds run in a digest-pinned image, never on the runner's own toolchain, and the second build of
+    // each Linux target runs on a newer host, so a runner image update cannot change the binary.
+    assert!(build.contains("BUILD_IMAGE: buildpack-deps:jammy@sha256:"));
+    assert!(build.contains("\"$BUILD_IMAGE\" .github/release/linux-build.sh"));
+    assert!(build.contains("- if: runner.os != 'Linux'\n        run: cargo build --release --locked"));
+    for host in [
+        "{ target: x86_64-unknown-linux-gnu, build: 2, os: ubuntu-24.04 }",
+        "{ target: aarch64-unknown-linux-gnu, build: 2, os: ubuntu-24.04-arm }",
+    ] {
+        assert!(build.contains(host), "{host}");
+    }
+    let script = read(".github/release/linux-build.sh");
+    for setting in [
+        "rustup_version=",
+        "echo \"$rustup_sha256  $init\" | sha256sum -c -",
+        "--default-toolchain none",
+        "rustup toolchain install",
+        "cargo build --release --locked --target \"$TARGET\" -p velme-cli",
+        // D-149: the glibc floor is checked on the binary, not inferred from the image.
+        "objdump -T \"$bin\"",
+        "the floor is 2.35",
+        "> target/build-inputs.txt",
+    ] {
+        assert!(script.contains(setting), "{setting}");
+    }
+    let reproducible = job(&jobs, "reproducible");
+    assert!(reproducible.contains("cmp -s \"$(dirname \"$first\")/build-inputs.txt\""));
     // Git Bash rewrites a leading `/` (D-145): no flag uses the slash form.
     assert!(!build.contains("/Brepro") && !build.contains("=/velme"));
     // ThinLTO between codegen units named symbols by a hash that differed between the two directories (R-REL-13).
