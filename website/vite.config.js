@@ -55,7 +55,9 @@ export default {
     { name: "velme-playground", enforce: "pre", transform: { order: "pre", handler: addLinks } },
     mdsvex({ extensions: [".md"], heading_ids: true, highlight }),
     contents,
-    sveltekit({ extensions: [".svelte", ".md"], adapter: adapter(), csp: {
+    sveltekit({ extensions: [".svelte", ".md"], adapter: adapter(),
+      // Pages serves the same 404.html at any depth (D-320).
+      paths: { relative: false }, csp: {
       mode: "hash",
       directives: { "script-src": ["self", "wasm-unsafe-eval"] }
     } })

@@ -33,7 +33,7 @@
   const index = $derived(pages.findIndex(item => item.href === page.url.pathname));
 </script>
 
-<svelte:head><title>{pages[index]?.title ?? "Docs"} · Velme</title></svelte:head>
+<svelte:head><title>{pages[index]?.title ?? "Page not found"} · Velme</title></svelte:head>
 <a class="skip" href="#main">Skip to content</a>
 <header>
   <a class="brand" href="/">Velme</a>
@@ -64,7 +64,7 @@
     {/key}
   {/if}
   <main id="main">
-    <article data-pagefind-body>{@render children()}</article>
+    <article data-pagefind-body={index >= 0 ? "" : undefined} data-pagefind-ignore={index < 0 ? "" : undefined}>{@render children()}</article>
     {#if index > 0}
       <nav class="pager" aria-label="Page navigation">
         <a href={pages[index-1].href}>← Previous · {pages[index-1].title}</a>

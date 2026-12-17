@@ -22,6 +22,10 @@ for (const [name, files, error] of [
     "index.html": '<a href="/builtins/#random">Random</a>',
     "builtins/index.html": '<h3 id="random">Random</h3><h3 id="r&#97;ndom">Capability</h3>'
   }, /builtins\/index.html: duplicate id random/],
+  ["D-320 site 404 broken recovery link", {
+    "index.html": '<a href="/">Home</a>',
+    "404.html": '<a href="/missing/">Guide</a>'
+  }, /404\.html: missing file for \/missing\//],
   ["empty build", {}, /No HTML/],
   ["non-HTML output", { "only.js": "" }, /No HTML/],
   ["page without links", { "index.html": "<p>Empty</p>" }, /No HTML/],

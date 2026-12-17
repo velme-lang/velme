@@ -110,7 +110,7 @@ test("both origins use the gated paths and policies, including evidence and the 
 
 });
 
-test("P8e round 2 finding 8 checks every document and immutable chunk", async t => {
+test("P8e round 2 finding 8 checks every document and immutable chunk, D-320 site 404", async t => {
   const dir = await mkdtemp(join(tmpdir(), "velme-docs-"));
   t.after(() => rm(dir, {recursive: true, force: true}));
   const asset = "_app/immutable/entry.js";
@@ -124,18 +124,22 @@ test("P8e round 2 finding 8 checks every document and immutable chunk", async t 
   await writeFile(join(dir, "guide/index.html"), pages["/guide/"]);
   await writeFile(join(dir, "about.html"), pages["/about"]);
   await writeFile(join(dir, "_app/immutable/chunk.js"), "chunk");
+  pages["/404"] = pages["/missing-public-gate"] = "not found";
+  await writeFile(join(dir, "404.html"), pages["/404"]);
   const docs = [];
-  const serveDocs = corrupt => async url => {
+  const serveDocs = (corrupt, missingStatus = 404) => async url => {
     const path = new URL(url).pathname;
     assert.equal(new URL(url).origin, "https://velme.dev");
     docs.push(path);
     return new Response(path === corrupt ? "changed" : pages[path], {
+      status: path === "/missing-public-gate" ? missingStatus : 200,
       headers: siteHeaders(["'sha256-abc'"], path.startsWith("/_app/immutable/"))
     });
   };
   await checkSite(dir, serveDocs());
   assert.deepEqual(docs.sort(), Object.keys(pages).sort());
-  for (const path of ["/guide/", "/_app/immutable/chunk.js"]) {
+  await assert.rejects(checkSite(dir, serveDocs(null, 200)), /missing-public-gate/);
+  for (const path of ["/missing-public-gate", "/guide/", "/_app/immutable/chunk.js"]) {
     await assert.rejects(checkSite(dir, serveDocs(path)), /unexpected bytes/);
   }
 });
