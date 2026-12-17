@@ -91,6 +91,7 @@ jobs:
           if-no-files-found: error
 
   # D-145: every target is built twice, each time on a fresh runner (`build: [1, 2]`), and `reproducible` compares them.
+  # D-321: Linux builds run in a digest-pinned image, the second on a newer host, so no runner image reaches the binary.
   # The second build checks out to another directory and uses another cargo home, so the comparison also shows that
   # neither path reaches the binary. The builds start alongside `verify` rather than after it: everything that ships waits
   # for both, and they need nothing from it.
@@ -115,6 +116,9 @@ jobs:
           - { target: x86_64-pc-windows-msvc, os: windows-2025, exe: .exe }
           - { build: 1, dir: velme }
           - { build: 2, dir: elsewhere/velme-second }
+          # The pinned image must give the same binary on another host (D-321).
+          - { target: x86_64-unknown-linux-gnu, build: 2, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, build: 2, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -124,6 +128,8 @@ jobs:
         working-directory: ${{ matrix.dir }}
     env:
       BUILD: ${{ matrix.build }}
+      # buildpack-deps:jammy (Ubuntu 22.04: gcc 11.4, binutils 2.38, glibc 2.35), multi-arch index (D-321).
+      BUILD_IMAGE: buildpack-deps:jammy@sha256:67c7b3dd885d3024fadb2cc0429d5bad5073205465a7694143de6c6f560fd61e
       TARGET: ${{ matrix.target }}
       EXE: ${{ matrix.exe }}
     steps:
@@ -140,6 +146,10 @@ jobs:
           if [ "$BUILD" = 2 ]; then
             cargo_home="$RUNNER_TEMP/cargo-home-second"
             if [ "$RUNNER_OS" = Windows ]; then cargo_home=$(cygpath -w "$cargo_home"); fi
+            echo "CARGO_HOME=$cargo_home" >> "$GITHUB_ENV"
+          elif [ "$RUNNER_OS" = Linux ]; then
+            # The pinned image starts with no cargo home; the host's is never mounted.
+            cargo_home="$RUNNER_TEMP/cargo-home"
             echo "CARGO_HOME=$cargo_home" >> "$GITHUB_ENV"
           else
             cargo_home="${CARGO_HOME:-$HOME/.cargo}"
@@ -170,7 +180,18 @@ jobs:
             echo "CARGO_HOME_PATH=$cargo_home"
           } >> "$GITHUB_ENV"
       # The default features: `test-provider` is never in a release build (D-94).
-      - run: cargo build --release --locked --target "$TARGET" -p velme-cli
+      - if: runner.os != 'Linux'
+        run: cargo build --release --locked --target "$TARGET" -p velme-cli
+      # The workspace, cargo home and temp directory keep their host paths inside the container, so the remapping above
+      # holds unchanged.
+      - if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$CARGO_HOME"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:$PWD" -w "$PWD" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            -e HOME="$RUNNER_TEMP" -e RUNNER_TEMP -e CARGO_HOME -e RUSTUP_HOME="$RUNNER_TEMP/rustup" \
+            -e TARGET -e BUILD_IMAGE -e CARGO_ENCODED_RUSTFLAGS -e CFLAGS -e SOURCE_DATE_EPOCH \
+            "$BUILD_IMAGE" .github/release/linux-build.sh
       - name: stage
         run: |
           mkdir dist
@@ -181,19 +202,25 @@ jobs:
               exit 1
             fi
           done
+          # The toolchain inputs, which both builds of a target must share; the host image is only reported.
+          case "$RUNNER_OS" in
+            Linux) cp target/build-inputs.txt dist/build-inputs.txt ;;
+            *)
+              {
+                rustc -vV
+                case "$RUNNER_OS" in
+                  macOS) xcodebuild -version; cc --version | sed -n 1p; ld -v 2>&1 | sed -n 1p ;;
+                  Windows)
+                    "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest \
+                      -property catalog_productDisplayVersion || true ;;
+                esac
+              } > dist/build-inputs.txt ;;
+          esac
           {
-            echo "image: ${ImageOS:-} ${ImageVersion:-}"
-            rustc -vV
-            case "$RUNNER_OS" in
-              Linux) cc --version | sed -n 1p; ld --version | sed -n 1p; ldd --version | sed -n 1p ;;
-              macOS) xcodebuild -version; cc --version | sed -n 1p; ld -v 2>&1 | sed -n 1p ;;
-              Windows)
-                "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest \
-                  -property catalog_productDisplayVersion || true ;;
-            esac
+            echo "host image: ${ImageOS:-} ${ImageVersion:-}"
             sha256sum "dist/velme$EXE"
           } > dist/build-info.txt
-          cat dist/build-info.txt
+          cat dist/build-inputs.txt dist/build-info.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: build-${{ matrix.build }}-${{ matrix.target }}
@@ -261,7 +288,13 @@ jobs:
             b=$(sha256sum < "$second" | cut -d' ' -f1)
             echo "$a $b $first"
             if [ "$a" != "$b" ]; then
-              echo "::error::the two builds of $first differ"
+              # Equal inputs mean the build itself is not deterministic; unequal ones, that a toolchain input is not pinned.
+              if cmp -s "$(dirname "$first")/build-inputs.txt" "$(dirname "$second")/build-inputs.txt"; then
+                echo "::error::the two builds of $first differ with the same toolchain inputs: the build is not deterministic"
+              else
+                echo "::error::the two builds of $first differ and so do their toolchain inputs: an input is not pinned"
+                diff "$(dirname "$first")/build-inputs.txt" "$(dirname "$second")/build-inputs.txt" || true
+              fi
               diff "$(dirname "$first")/build-info.txt" "$(dirname "$second")/build-info.txt" || true
               status=1
             fi

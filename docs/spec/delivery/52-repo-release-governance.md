@@ -73,8 +73,9 @@ no force-push. `CODEOWNERS` covers `docs/spec/`, `crates/velme-ir/`, `crates/vel
 `main`, releases; a manual run is always a dry run. A release is one archive per target,
 `velme-<version>-<target>.tar.gz` (Linux, macOS) or `.zip` (Windows), holding `velme[.exe]`, `LICENSE-MIT`,
 `LICENSE-APACHE`, `README.md` and a generated `THIRD-PARTY-LICENSES.txt`, built with fixed file order, times and owners;
-`SHA256SUMS` (`sha256sum` format) lists the archives. The Linux binaries are built on Ubuntu 22.04 and need glibc 2.35 or
-later. A real release signs with GitHub artifact attestations over the archives, and only its job is granted
+`SHA256SUMS` (`sha256sum` format) lists the archives. The Linux binaries are built in a digest-pinned Ubuntu 22.04
+image with a SHA-256-pinned `rustup-init` (D-321), need glibc 2.35 or later, and a check on each binary's newest `GLIBC_`
+symbol enforces that floor. A real release signs with GitHub artifact attestations over the archives, and only its job is granted
 `id-token: write`; the Sigstore bundle is attached as `velme-<version>.sigstore.json`, and a user verifies an archive with
 `gh attestation verify <file> --repo velme-lang/velme --signer-workflow velme-lang/velme/.github/workflows/release.yml
 --source-ref refs/tags/v<version>`. A dry run signs with a throwaway key and writes nothing to a public transparency
@@ -84,7 +85,7 @@ home, and build paths remapped so neither the workspace nor the cargo home appea
 map, a check that the binary contains neither path enforces it. Also `-Brepro` on Windows, on macOS `-oso_prefix` and
 `ZERO_AR_DATE=1` (ld64 hashes the debug map's object paths and mtimes into `LC_UUID`), `SOURCE_DATE_EPOCH` set and
 `--locked`, and the release profile uses fat LTO (ThinLTO's symbol suffixes between codegen units differed between the
-two directories; one codegen unit per crate also fixed that, but halved the run speed); the two builds' binaries must have the same checksum. The dry run builds the version given as its input
+two directories; one codegen unit per crate also fixed that, but halved the run speed); the two builds' binaries must have the same checksum. The second Linux build runs the same image on a newer host. Each build records its toolchain inputs, so a mismatch reports either an input that is not pinned or a build that is not deterministic (D-321). The dry run builds the version given as its input
 (`0.1.0` for M8); the first real release is `0.1.0-alpha.1`, tagged by the owner after the M8 gate (D-146).
 `.github/dependabot.yml` covers cargo and GitHub Actions (D-147).
 
@@ -286,7 +287,7 @@ then filings in the US, EU and target markets.
 | AC-REL-01 | The workspace builds with exactly the D-15 crates, including `velme-runtime-core` and private `velme-web`, and `xtask`. `cargo xtask layering` rejects missing members and requires `publish = false` for `velme-web`. `rust-toolchain.toml` pins the toolchain. |
 | AC-REL-02 | `xtask layering` fails when a test crate edge violating INV-9 is added (e.g. `velme-syntax → velme-runtime`). |
 | AC-REL-03 | Core crates (all but `velme-cli`) build with `--no-default-features` and no provider SDK in their dependency tree. `velme-runtime-core` also builds independently with `--no-default-features` on native and `wasm32-unknown-unknown`, without the native dependencies listed in R-CMP-21. |
-| AC-REL-04 | A release dry run produces archives for the five targets, checksums and signatures, and two builds of the same commit give binaries with identical checksums (R-REL-13); `ac_rel_04_*` checks that `release.yml` has these steps and the dry-run guard (D-143, D-149). |
+| AC-REL-04 | A release dry run produces archives for the five targets, checksums and signatures, and two builds of the same commit give binaries with identical checksums (R-REL-13); `ac_rel_04_*` checks that `release.yml` has these steps and the dry-run guard, and that Linux builds use the pinned image, pinned `rustup-init` and the glibc check (D-143, D-149, D-321). |
 | AC-REL-05 | Every artifact manifest records language, compiler, IR, builtins, prompt and model versions. |
 | AC-REL-06 | The `language/spec/0.5/` mirror is byte-identical to `docs/spec/language`, while `0.4/` is frozen before the first language-0.5 change, `0.3/` is frozen at `v0.3.1-alpha.1` and `0.2/` at `v0.2.0-alpha.1` (R-REL-02, D-185). |
 | AC-REL-07 | Offline key regressions show that synthesis recipe corrections change `synthesis_key` without changing `contract_key`, preserving current locks (R-REL-07, D-208). |
