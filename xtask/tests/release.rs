@@ -548,6 +548,24 @@ fn pages_rejects_mismatched_artifacts_and_later_credentials() {
     }
 }
 
+// p8 install 403, D-319
+#[test]
+fn ac_rel_08_only_install_steps_receive_the_github_token() {
+    let (_, ci) = workflow(".github/workflows/ci.yml");
+    let install = job(&ci, "install");
+    assert!(install.contains("permissions:\n      contents: read"));
+    let mut installers = 0;
+    for step in install.split("\n      - ") {
+        if step.contains("sh install.sh") || step.contains("-File install.ps1") {
+            assert!(step.contains("env:\n          GITHUB_TOKEN: ${{ github.token }}"));
+            installers += 1;
+        } else {
+            assert!(!step.contains("GITHUB_TOKEN"));
+        }
+    }
+    assert_eq!(installers, 3);
+}
+
 #[test]
 fn ac_rel_12_pages_deploy_and_site_header_gate() {
     let (ci_header, ci) = workflow(".github/workflows/ci.yml");
@@ -562,7 +580,10 @@ fn ac_rel_12_pages_deploy_and_site_header_gate() {
     assert!(redeploy.contains("needs: github-release") && redeploy.contains(PAGES_RELEASE));
     for caller in [main, redeploy] {
         assert!(caller.contains("uses: ./.github/workflows/site.yml"));
-        assert!(!caller.contains("secrets") && !caller.contains("CLOUDFLARE_"));
+        // p8 deploy: empty token, D-318
+        assert!(caller.lines().any(|line| line == "    secrets: inherit"));
+        assert_eq!(caller.matches("secrets").count(), 1);
+        assert!(!caller.contains("CLOUDFLARE_"));
     }
     let verify = job(&release, "verify");
     let (_, upload) = verify.split_once("cargo xtask verify --skip-website-smoke").unwrap();

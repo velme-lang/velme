@@ -42,6 +42,106 @@ fn ac_rel_08_windows_path_notification_is_best_effort() {
     assert!(process.contains("$env:Path = (@($bin, $env:Path)"));
 }
 
+// p8 install 403, D-319. PowerShell isn't required on Unix.
+#[test]
+fn ac_rel_08_windows_token_is_scoped_to_each_api_request() {
+    let script = include_str!("../../install.ps1");
+    assert!(script.contains("$handler.AllowAutoRedirect = $false"));
+    let lower = script.to_ascii_lowercase();
+    for line in lower.lines().filter(|line| line.contains("defaultrequestheaders")) {
+        assert!(line.trim().starts_with("$client.defaultrequestheaders.useragent."));
+    }
+    assert_eq!(lower.matches("authorization").count(), 1);
+    let (_, hops) = script.split_once("for ($hop = 0; $hop -lt 4; $hop++) {").unwrap();
+    let (request, _) = hops
+        .split_once("$Url = [uri]::new($Url, $response.Headers.Location)")
+        .unwrap();
+    assert!(request.contains("$request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $Url)"));
+    assert!(request.contains(
+        r#"if ($Url.Host -eq 'api.github.com' -and $env:GITHUB_TOKEN) {
+                    $request.Headers.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $env:GITHUB_TOKEN)
+                }
+                $response = $client.SendAsync($request)"#
+    ));
+}
+
+// p8 install 403, D-319. Exercise every download with only the chosen client on PATH.
+fn check_github_requests(root: &Path, bin: &Path, archive: &str) {
+    let requests = root.join("requests");
+    let api = "https://api.github.com/repos/velme-lang/velme/releases?per_page=1";
+    let base = "https://github.com/velme-lang/velme/releases/download/v9.9.9";
+    let mock = r#"
+fetch() {
+    header=
+    while [ "$#" -gt 1 ]; do
+        case "$1" in
+            -o|-O) dest=$2; shift ;;
+            -H) [ "$client" = curl ] && [ "$2" = @- ] || exit 1
+                IFS= read -r header; shift ;;
+            --header) [ "$client" = wget ] || exit 1
+                header=$2; shift ;;
+        esac
+        shift
+    done
+    printf '%s|%s\n' "$1" "$header" >> "$log"
+    case "$1" in
+        https://api.github.com/repos/*) next=https://objects.githubusercontent.com/lookup ;;
+        https://objects.githubusercontent.com/*) next=https://api.github.com/retry ;;
+        https://api.github.com/retry) next=https://release-assets.githubusercontent.com/result ;;
+        https://release-assets.githubusercontent.com/result) echo '{"tag_name":"v9.9.9"}' > "$dest"; return ;;
+        https://github.com/*) cp "$release/${1##*/}" "$dest"; return ;;
+        *) exit 1 ;;
+    esac
+    if [ "$client" = curl ]; then
+        echo "$next"
+    else
+        echo "Location: $next" >&2
+        return 1
+    fi
+}
+if [ "$client" = curl ]; then curl() { fetch "$@"; }
+else wget() { fetch "$@"; }
+fi
+cosign() { :; }
+. "$script"
+"#;
+    let release = root.join("v9.9.9");
+    fs::write(release.join("velme-9.9.9.sigstore.json"), "fixture").unwrap();
+    for client in ["curl", "wget"] {
+        for token in [Some("fixture-token"), Some(""), None] {
+            fs::write(&requests, "").unwrap();
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", mock])
+                .env_clear()
+                .env("PATH", bin)
+                .env("TMPDIR", root)
+                .env("VELME_INSTALL", root.join("install"))
+                .env("client", client)
+                .env("log", &requests)
+                .env("script", SCRIPT)
+                .env("release", &release);
+            if let Some(value) = token {
+                command.env("GITHUB_TOKEN", value);
+            }
+            run(&mut command);
+            let auth = match token {
+                None | Some("") => "",
+                _ => "Authorization: Bearer fixture-token",
+            };
+            assert_eq!(
+                fs::read_to_string(&requests).unwrap(),
+                format!(
+                    "{api}|{auth}\nhttps://objects.githubusercontent.com/lookup|\n\
+                     https://api.github.com/retry|{auth}\nhttps://release-assets.githubusercontent.com/result|\n\
+                     {base}/{archive}|\n{base}/SHA256SUMS|\n{base}/velme-9.9.9.sigstore.json|\n"
+                ),
+                "{client} {token:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn ac_rel_08_install_release() {
     let tmp = tempfile::Builder::new().prefix("release %20 ").tempdir().unwrap();
@@ -77,11 +177,18 @@ fn ac_rel_08_install_release() {
     // Keep a developer's real cosign (and its network access) out of this fixture.
     let bin = root.join("tools");
     fs::create_dir(&bin).unwrap();
+    let link_tool = |tool: &str| {
+        if let Some(path) = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(tool))
+            .find(|path| path.is_file())
+        {
+            std::os::unix::fs::symlink(path, bin.join(tool)).unwrap();
+        }
+    };
     for tool in [
         "awk",
         "grep",
         "sed",
-        "curl",
         "tar",
         "gzip",
         "mkdir",
@@ -94,13 +201,10 @@ fn ac_rel_08_install_release() {
         "sha256sum",
         "shasum",
     ] {
-        if let Some(path) = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .map(|dir| dir.join(tool))
-            .find(|path| path.is_file())
-        {
-            std::os::unix::fs::symlink(path, bin.join(tool)).unwrap();
-        }
+        link_tool(tool);
     }
+    check_github_requests(root, &bin, &archive);
+    link_tool("curl");
     let mut url = String::from("file://");
     for &byte in root.as_os_str().as_encoded_bytes() {
         if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
@@ -167,7 +271,6 @@ printf '%s' "$PATH""#
     assert_eq!(fs::read_to_string(dest.join("bin/velme")).unwrap(), stub);
     assert_eq!(fs::read_dir(dest.join("bin")).unwrap().count(), 1);
 
-    fs::write(release.join("velme-9.9.9.sigstore.json"), "fixture").unwrap();
     let cosign = bin.join("cosign");
     fs::write(&cosign, "#!/bin/sh\necho rejected >&2\nexit 1\n").unwrap();
     run(Command::new("chmod").arg("755").arg(cosign));

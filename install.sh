@@ -6,20 +6,33 @@ fail() { echo "velme: $*" >&2; exit 1; }
 
 download() {
     url=$1
+    dest=$2
     for hop in 1 2 3 4; do
+        token=
         case "$url" in
             file://*) [ "$hop" = 1 ] || fail "unsafe redirect"
-                curl -q -fsSL --proto '=file' --max-time 120 -o "$2" "$url"
+                curl -q -fsSL --proto '=file' --max-time 120 -o "$dest" "$url"
                 return ;;
-            https://github.com/*|https://api.github.com/*|https://objects.githubusercontent.com/*|https://release-assets.githubusercontent.com/*) ;;
+            https://api.github.com/*) token=${GITHUB_TOKEN:-} ;;
+            https://github.com/*|https://objects.githubusercontent.com/*|https://release-assets.githubusercontent.com/*) ;;
             *) fail "unsupported download host (check the GitHub release redirect)" ;;
         esac
         # Check the destination before following each redirect.
         if command -v curl >/dev/null; then
-            url=$(curl -q -fsS --proto '=https' --tlsv1.2 --max-time 120 -o "$2" -w '%{redirect_url}' "$url")
+            set -- -q -fsS --proto '=https' --tlsv1.2 --max-time 120 -o "$dest" -w '%{redirect_url}'
+            if [ -n "$token" ]; then
+                url=$(printf 'Authorization: Bearer %s\n' "$token" | curl "$@" -H @- "$url")
+            else
+                url=$(curl "$@" "$url")
+            fi
             [ -n "$url" ] || return 0
         elif command -v wget >/dev/null; then
-            if wget --timeout=30 --tries=2 --max-redirect=0 -S -O "$2" "$url" 2>"$tmp/headers"; then
+            set -- --timeout=30 --tries=2 --max-redirect=0 -S -O "$dest"
+            # wget exposes --header in argv. Only CI is expected to set GITHUB_TOKEN.
+            if [ -n "$token" ]; then
+                set -- "$@" --header "Authorization: Bearer $token"
+            fi
+            if wget "$@" "$url" 2>"$tmp/headers"; then
                 return 0
             fi
             url=$(awk 'tolower($1)=="location:" {print $2; exit}' "$tmp/headers")

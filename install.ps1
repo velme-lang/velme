@@ -28,7 +28,15 @@ param(
                 $Url.Host -notin @('github.com', 'api.github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com')) {
                 throw 'Unsupported download host'
             }
-            $response = $client.GetAsync($Url).GetAwaiter().GetResult()
+            $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $Url)
+            try {
+                if ($Url.Host -eq 'api.github.com' -and $env:GITHUB_TOKEN) {
+                    $request.Headers.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $env:GITHUB_TOKEN)
+                }
+                $response = $client.SendAsync($request).GetAwaiter().GetResult()
+            } finally {
+                $request.Dispose()
+            }
             try {
                 if ([int]$response.StatusCode -in 301,302,303,307,308) {
                     $Url = [uri]::new($Url, $response.Headers.Location)
