@@ -5,7 +5,7 @@ import released from "../released.json" with { type: "json" };
 // The playground identifies a release by the SHA-256 of velme_web_bg.wasm.
 // Pin the current browser build so a clean docs checkout needs no local WASM build.
 // The WASM bytes differ by build host, so this is the Linux x86_64 build, the platform release.yml publishes from.
-export const pinnedRelease = "75a0567ba5b29150b3332802c7a739a3d3a1a3911084ecdca56f04410f431ac0";
+export const pinnedRelease = "bc939ab90c68a880e8d9d1dce86a03f0ff2b4251f2deca3ec6cc92c14f797a78";
 
 // P8e passes the deployed playground release ID when building the site.
 export function resolveRelease(value = pinnedRelease) {
