@@ -7,67 +7,67 @@ file          = "renewals.velme"
 name          = "Assess"
 signature     = "b3:ddfc749bcbf14a58e60fb13c7feacba75021c495810c7ad96189b2bf0face933"
 contract_key  = "b3:8ff4d28f249127b0ceedc16dd91b0840c9a1af60f0eae1e10fa765cfe4436d91"
-artifact      = "b3:f0ec2dd73268add348920139c8d3a69c854ebc693fac879e1ce1f8cb979d3c9c"
+artifact      = "b3:abf6d95efa526f4de14e7a1606fa26ccecadbf996e4597d429e694c344269e2f"
 
 [[goal]]
 file          = "renewals.velme"
 name          = "ClockDay"
 signature     = "b3:2f65d6d2f1f07bdb81c94daa109f4d20b28f76d53253e6b57e3cffea643e9dbc"
 contract_key  = "b3:2f5818db0e09bbf8b9f3f3836c2e5479253c2985c7963f1d85dddf21de80cbb8"
-artifact      = "b3:e4464abff9b11e72bb29b07c26034f7db3b010f18f46e3888defb23d3159e998"
+artifact      = "b3:02e3bb2f79b7f074fbd6e57b9fa81be930444d15686201676022f0e8b8f85d2a"
 
 [[goal]]
 file          = "renewals.velme"
 name          = "DateToDay"
 signature     = "b3:f1971b9f8893f58fb2f2317f18c4269977362361a07f0f0baff2223b0e94e3aa"
 contract_key  = "b3:0a4b3a685c87fd1540fbcf791aeb2d16898c115e74af4959a8ea35285d087856"
-artifact      = "b3:7f3e5cbbee7e20e72e50af1f47d786c3518f008278a928630eb24c15f273bbb5"
+artifact      = "b3:49c6fb67c6aac4a7e3e017416cb1758b34dba4275f5e3475a1452c0cc2f425ed"
 
 [[goal]]
 file          = "renewals.velme"
 name          = "DaysOf"
 signature     = "b3:1b2cf29fadf0c1ac1c1fd67eb5234d9499edb6524fe2209a77ed15dcd003a231"
 contract_key  = "b3:230d0c5bbdabace58a90775c687ea4139f2c9c9d3ffcac54224e1ea08f2ae389"
-artifact      = "b3:37550265b82ae067c8769bd7d0fc0c275e247a8160bbb36e3188faa37c718655"
+artifact      = "b3:dbabe4f54bb3100d4c58201936c544999230b80e3b3bf6ee7ad62ade350910d8"
 
 [[goal]]
 file          = "renewals.velme"
 name          = "DueSoon"
 signature     = "b3:1272f79ccd65ad107022d025fab8fad87b14023a6b4fae69a6744db6cb0a46fc"
 contract_key  = "b3:6bb21d27c7969e04638d44973258825ccb5c2c798a8bab19c4dffa339a7be48a"
-artifact      = "b3:66abd7706890d0ed0e3bf762f7d8de008475dcc7b994b825e905096017db03f3"
+artifact      = "b3:d86e0a03b62ebe500bcf3f1bc77a0618748eab27ef766b15537ec9ed946b5b3c"
 
 [[goal]]
 file          = "renewals.velme"
 name          = "ParseDate"
 signature     = "b3:a7e04a150fff6b1c9b0c62be2a91a2c115a94d1f80afb1b872e7de88cf79b425"
 contract_key  = "b3:7d4545cc39529663ec52fb2a8e8f153827d8db077d53c7643eb6d0e847c79dfe"
-artifact      = "b3:8d6f78f41654af141e1c9e0ecfa7bad4f0bc3372519f47b3d9cce25121f7c759"
+artifact      = "b3:0da21bc197c2100dfe6f79a6b7a579eca7a5e02504ef7ca73920173cb888f394"
 
 [[goal]]
 file          = "renewals.velme"
 name          = "ParseSubscription"
 signature     = "b3:c80065c50ae1e97eaa0837328cf7daa4044096eabb77740132b4be363c4c9bee"
 contract_key  = "b3:c113bed7523dbc687e43098845d07afb9cd9373ff7ffa7e443cdd4693a99c6cc"
-artifact      = "b3:2ed3fb1c9ec15e06314c398d2b6c713e1cc15fde22adc8e96ffec26fba22a183"
+artifact      = "b3:7ad634b26a6d718db8103e7cc466768225370f5d06e110b334934103a520be86"
 
 [[goal]]
 file          = "renewals.velme"
 name          = "ReadLines"
 signature     = "b3:c8ec496febfeda292191a26128de18599db6b77ed4f085c664586ce48293eed7"
 contract_key  = "b3:2d6b2f081cbd4441a80769e9d9a8e5d82a2f8373e9322613df8017b1f74597b8"
-artifact      = "b3:8741fcb72231e43b878821d4c28ae2ef277eca3009a93e97ead8fc3a92137d2b"
+artifact      = "b3:c8651a3a8f9b741355d83a3a4d8ca17c889dcb0372d2fa8405cb1572c10960cb"
 
 [[goal]]
 file          = "renewals.velme"
 name          = "Reminders"
 signature     = "b3:8cd396e9def278dfaef49e0a89ed8d51112a5c35be4822d05b8faa4bee6c96d9"
 contract_key  = "b3:78383d67dee8f11dd307dc1944518e5eb144970b762a4d2261e88e8228b3c4a3"
-artifact      = "b3:48a900d9ec9a648dbb85859d12871967604e712e2a53f3d5c897ee4f23d5e5a9"
+artifact      = "b3:d8b44d72416abd50cd064a3b97c500dc51f7fc3a02b7b01debd7c247ce544890"
 
 [[goal]]
 file          = "renewals.velme"
 name          = "RenderReminders"
 signature     = "b3:37893b16c9b704672cbf70cdc7693ad7865b4ead032e0d74a66c4475529835de"
 contract_key  = "b3:011e81229330898e9431cd7f6d9a518b2e4482a28f1a3c56296cb30c3a94b6e4"
-artifact      = "b3:1ef712ca17ad047ca37f108aad4fdaa4d21ed4a1d12806de9decdfa5d1daafff"
+artifact      = "b3:9636bed3e81591d832b7378ac68a536cba3ee45e077faa1bdc1aff7a8bba66ae"

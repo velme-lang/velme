@@ -7,39 +7,39 @@ file          = "expenses.velme"
 name          = "BiggestSpend"
 signature     = "b3:3ad59f7aa7ab4403eee7efdd916e84cfb0a2d0b3972509da556ccd5d6f2d4e56"
 contract_key  = "b3:2e52ac7fa3a4c565b5a5b82c9ad2485de97950f8129001e8d0d65974b404e4d6"
-artifact      = "b3:69a28e3665aa8be08b82db5dc98b0d844c032459ef2dd5ebe27660715e4aaa8c"
+artifact      = "b3:cda091768f83149038253c72aa45ab031013eb8e8474009ee1b10c4009fd1be2"
 
 [[goal]]
 file          = "expenses.velme"
 name          = "CategoryTotals"
 signature     = "b3:226222658e7bc7b2c30c25d7e5d4dabc5578672a9bf749c0fe8917bbedc59864"
 contract_key  = "b3:cfca23adc91bab13a72f971062a552a0ecf7af0db2020871d9d1ee84f078586e"
-artifact      = "b3:110c43e95ceab71489c8ff0d8b831b178c9685d7c0a0d76d431755fa2cd92d6e"
+artifact      = "b3:61eb3cc0c70a0390096963f8b17e0ad2de4fe529e79c032fcca4f2b29dda884b"
 
 [[goal]]
 file          = "expenses.velme"
 name          = "Expenses"
 signature     = "b3:4736a9e2eb3303cf3445b65a0116f695423f39589b55e2e8293b7eceb7669a39"
 contract_key  = "b3:a1b7d7d32fd9833a34bc04e73b4f71134b36a4bfe77013ffb67efd0614cce08c"
-artifact      = "b3:f95beb9c08acc77322b317081c5acaedf1fb4ffa97fb57fec6361f841d00a4ac"
+artifact      = "b3:d9a4df85443db1acae59d3a6f08a669771eb400a4f569130ea0f7c99d546a0c7"
 
 [[goal]]
 file          = "expenses.velme"
 name          = "ParseRow"
 signature     = "b3:e92638a79b243a88dbbc3f136e9351f9d5eb580564500cc122581f8ce6213849"
 contract_key  = "b3:adaca1e4f7a41acd28851b1518eeda961ce45ca4022cc854746dc3e66a3cd256"
-artifact      = "b3:2d32a7a76d595e1e632d7fdf0cac1517fef9785ee662b12f34961c12791f1388"
+artifact      = "b3:a8f4ae90625ccbdfa810527217906c2e465ada6798ef86d7d36d7af174f83ae2"
 
 [[goal]]
 file          = "expenses.velme"
 name          = "ReadLines"
 signature     = "b3:c8ec496febfeda292191a26128de18599db6b77ed4f085c664586ce48293eed7"
 contract_key  = "b3:80ee25eda0f4e3fcd5d440c6b3ab782c71802589e63881d5471acda66fa59db7"
-artifact      = "b3:b73ce51da5566fc7142d6a4841d95710fa21f6464d29d747c301488e2266cc2b"
+artifact      = "b3:a02dca99c1363256436849eadbe2b47068f721e69858178ea5db34bff7b64221"
 
 [[goal]]
 file          = "expenses.velme"
 name          = "RenderSummary"
 signature     = "b3:8af0a3c9dba1cddab848aa49ddde0b03f2de1be8ab5c68e059d1a6b156c69ea6"
 contract_key  = "b3:7cdb07d5b22b7aa25c74cf1f37bcccf37c560b7c9c833e5079b423883d15eca2"
-artifact      = "b3:44656e2945cec262ce8f66159105c6a519e9eedfb9fca4f6b4543c9b4c0bf16e"
+artifact      = "b3:0ed25b0539c26e9b2ce952a6b243c04bb0aac3bd6dc5ae37163e719fa702778c"

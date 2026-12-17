@@ -7,53 +7,53 @@ file          = "invoices.velme"
 name          = "Accept"
 signature     = "b3:dc1b20f542fb9b0ec506f0943a68cbc0adf5593490d1dd260bac197c85442f8b"
 contract_key  = "b3:a7f9c50fccc9b605f6811fc0c8ed2724988b5e5b83f98d2aaad43dabc35e0167"
-artifact      = "b3:c861f1e3026c9912d8b7e295ba5a4dc5196c92a3bd887623f8e5314447007bdd"
+artifact      = "b3:feff593ea3be5d6f520f449394ed62c033669323e1a9192cf1a3051a299c5f02"
 
 [[goal]]
 file          = "invoices.velme"
 name          = "InvoiceBatch"
 signature     = "b3:c0f8b294e13cba1ec53196e52c798692b6b902d30eb3279dfbcf2b9d06a3761d"
 contract_key  = "b3:e048a55c8a108437631ef5dc9e29a0f1f9c9394a5464baeae70d990858092920"
-artifact      = "b3:8ad4acccadf97359a1619385e86f649992fddfeea671a6349e7c3c88ecdf8934"
+artifact      = "b3:20dd118c6e89dec66270b47de223fb77f6d9330a33a8658d814beefd9853044a"
 
 [[goal]]
 file          = "invoices.velme"
 name          = "InvoiceFile"
 signature     = "b3:f1b52fd647bd3b5c71263e9dd7db8dde8c0dc47dd7d8991d8eb7cb3660b579a0"
 contract_key  = "b3:2c3d62b18d8e6fdcff12a3b591695b94d298e430f9f27cc226d051d186b744c8"
-artifact      = "b3:8515856f84f9152f4825827cff42d191d2a7a4e4067247262f472e95fb7f5e74"
+artifact      = "b3:4d70653566919062de002d4d5cea5113b2e7f9c6691db5b20757b64548a41f45"
 
 [[goal]]
 file          = "invoices.velme"
 name          = "InvoicePaths"
 signature     = "b3:3528b90968b60e5f479ed25e43d03a9d9e8fa101176e243e4ef03b14e491c242"
 contract_key  = "b3:046da8d9ba71888b4d3f7cbca747e6dbf49c94c368e99a684c19d1b29015d254"
-artifact      = "b3:8a199a00c37233b14b46c7edf4d942b98ee827983c4633001b4c20f2fa806c7e"
+artifact      = "b3:7cc028e79164a32c6e80113f2e742e178a6034aebae6b49206968dd5892ab23e"
 
 [[goal]]
 file          = "invoices.velme"
 name          = "ReadInvoice"
 signature     = "b3:111b5df96563f63b80ee4ef9004586f2af6f1b8d04a1aa8fec69d2ac11b229bc"
 contract_key  = "b3:98946fead72ef3879e4933515d9f06327ac9cdf4f5253b1263686ba19e8ac3f8"
-artifact      = "b3:0601ee45dd8614eff0b7f5ed4a3e241d96f3b02558d41642a6901ac783e5d1ab"
+artifact      = "b3:d1122b67dbbcbc5e18824d0bb2dd0cc7bbc37659fc396b9e79c1534d88d5301b"
 
 [[goal]]
 file          = "invoices.velme"
 name          = "Reject"
 signature     = "b3:fe832b7c2b71bcb0bf1e839df311648023591a03ea194090183ee263412bf2af"
 contract_key  = "b3:8696e1b847405a3b8852aac4720a0cee386856a331ed3a3efdddfceabe710239"
-artifact      = "b3:514bf2315f0ed0d7ee000707775fc35bed52ef413b1859999a15491b7018a25e"
+artifact      = "b3:8e80792bb27c653b0c27671530fd6c927ba81c1f12338ebb97d3be22fb4d5f6e"
 
 [[goal]]
 file          = "invoices.velme"
 name          = "ReviewInvoice"
 signature     = "b3:c31419155ddd2403b6df5543a525e81ed8dc61f0c197e58549d70ecb260d386f"
 contract_key  = "b3:b8b9d48ed5c0f195817a732c9965cd605f86bce7f37ee3fc5358fbf29e810354"
-artifact      = "b3:7f310d021c50d871a301ef07778a898918f0ab4867a466e0a0e9389a5f1d5194"
+artifact      = "b3:90eadd6c96aee8960db3d9c9979fc72d4e75ab4adbd1154ebc91aa759349d4a4"
 
 [[goal]]
 file          = "invoices.velme"
 name          = "Summarize"
 signature     = "b3:18f4ca1046097f7d9ead8305ce91febde3455691990d30263c35e520b5c0fe02"
 contract_key  = "b3:faef2a96844efcc6c45f6c31ebd070268a11784ecd2615aa0e29f688f786d1f0"
-artifact      = "b3:02f822c5d5a0cb644b5cc1fb3494498b73c8efb3458efbe9a8b9d3abda2c0c3c"
+artifact      = "b3:382eca3cd0a30c1e979ba651b1cd85163c89d8b8dd22a17a3d3fc15da579ea40"

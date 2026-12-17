@@ -7,53 +7,53 @@ file          = "csv_report.velme"
 name          = "CsvReport"
 signature     = "b3:d7c39c3ace83c7c70f8365ca287ea8aba4fc358e7199711f465a1bdcdf550690"
 contract_key  = "b3:a53a8444a95ab67a876b78a452d988bbda87828e5aa1f037de01064f579f5769"
-artifact      = "b3:1a228c668dec9268e3eb43dc5a52910abff14ce44d1681513f3a753270988363"
+artifact      = "b3:909631a329c6ad67b31c7c0ba36d83ef0c253e446145c5ca9788daf4fa8b1e27"
 
 [[goal]]
 file          = "eligibility.velme"
 name          = "Eligibility"
 signature     = "b3:e78b1515fa9b61b2517797b8c29b4e0413fab469e362a7e6db11c9b2bea52dd8"
 contract_key  = "b3:b235d06b5d79480385841b790c55c192ddc9e47434b5b37b3d4c61a508f1b6fe"
-artifact      = "b3:d5356cc8e846ac5935871e806471e93afddc2fb5572d1cfcf92ebabd9e9cd50c"
+artifact      = "b3:3bda012f9d73e750b703b835859d97f102f6d91f04940661cac6830a4b747c4b"
 
 [[goal]]
 file          = "loan_payment.velme"
 name          = "LoanPayment"
 signature     = "b3:e80eb53054bf1369e65428c4ac3de29d4ac1b3f363c9a263f60e96a19be96c83"
 contract_key  = "b3:6084beaa42eb4594279418512a6c60489243d438f5dfdaa5f301fecd8a664a08"
-artifact      = "b3:b32df5c868a5c2d707279f2e2cdc747280fd7b39b32b3607aa0c12aeec0018c9"
+artifact      = "b3:7fb74b8577d68734196a7263613a36e040e382d0fb9649f91d77138429cc28f0"
 
 [[goal]]
 file          = "order_total.velme"
 name          = "Discount"
 signature     = "b3:f7abf7965783745727214c7d3a328badce0414ed0d91ef5a16bcd8b201a492a3"
 contract_key  = "b3:ecceb465f11c0f660649a2afd0b6272437eeea7bfad56833a0314ebc1a6a9c57"
-artifact      = "b3:5764f7c3ba4761baaa1ff3596d3e1c61dbabf32162f86510812592aa00b18cd9"
+artifact      = "b3:9e3efa5f918827e1070835167bb4d1968c1aa5e19d7c2db6f8fb8167b09b1413"
 
 [[goal]]
 file          = "order_total.velme"
 name          = "OrderTotal"
 signature     = "b3:2bdeddddbeb0792616c91de5bc153f97f9b3bcced8f369b57daa5f7107203338"
 contract_key  = "b3:e0c2e2ad1358cbf88215d42ff36967b8f51e55b8f9832c63a004f33a1824d8fd"
-artifact      = "b3:f9ceac5934576521e07980c7fe976bbbaa02fc27dce85e311a7d0eff85ba0bc8"
+artifact      = "b3:03964d65f2464e5a1642b108616994d391638d8c90a779b3be212852ca8c719c"
 
 [[goal]]
 file          = "order_total.velme"
 name          = "Shipping"
 signature     = "b3:ae9a52f8e12167731cc0d87b8681d96041cb97901f9219e2410d390a3ef37a83"
 contract_key  = "b3:6ab8c813909e46e2ccdbccbd05176683dd7a6d1716f752ca7c06b03f85af247b"
-artifact      = "b3:04b79396ba04d6acf971a246e051e1f7b5da3ddcd5f9081c757ca82a13cbac76"
+artifact      = "b3:d8932c20528ae844fd9c7f23dbe4fc70e7725906c35d27a7ef94509ca7ef3024"
 
 [[goal]]
 file          = "order_total.velme"
 name          = "Subtotal"
 signature     = "b3:1dae5e57fdd5c157b42c8edade705d4e1c769755511f9111a41a6814e08ba356"
 contract_key  = "b3:e76aeadd8713db65188d9c4a7bab12bf535cc5a2b2b5721b7d7d4386377d5587"
-artifact      = "b3:dc69017569d630e8fcae4666d4bc8d171be9a640860e808da6c13f3ae4d63dd0"
+artifact      = "b3:965216dde99b27f381bb0eff4ee4b2805aa25b5b71a21efcf86a1da4d1fa9109"
 
 [[goal]]
 file          = "pricing.velme"
 name          = "Pricing"
 signature     = "b3:9ff50c8b3af5ab8deed9d5856a5cb9eefcd5d2e2366e087e32ec6b6b7978f1dc"
 contract_key  = "b3:65ec4260d85ea6c4ba94ed8d071c5f4c800d274814860655ec0100a0493e3ad7"
-artifact      = "b3:0e101acec6e0994afe2034cd336d0b1605323bc3703b3b12af66c7d448da4a6d"
+artifact      = "b3:c78bcbe893cb231c465e776a53222e747928e1fb862551d31d879fad67c1ed94"

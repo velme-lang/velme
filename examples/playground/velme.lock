@@ -7,32 +7,32 @@ file          = "cart.velme"
 name          = "CartAdd"
 signature     = "b3:0467295659ea255923d2c665bb5635fdbaa332b423ac302ca3944e936e151e9a"
 contract_key  = "b3:5365e46eaa77df8f18cc79daaef845b898c64336e00876f7817b77ca5eac118a"
-artifact      = "b3:d388d73590cb8b2919512c6d608b04de888ce58109f510244d75f28c84543608"
+artifact      = "b3:1d99212b71bb499af65617d5b0bb106c238c561c96e1bc9ab150f72438badc3c"
 
 [[goal]]
 file          = "cart.velme"
 name          = "CartRemove"
 signature     = "b3:439ef54bdcea3518ca3f830547b13dfe7e5bee13ea8545ed114a7c01e93627b8"
 contract_key  = "b3:089b82d5b2c66ed3a9f7c6c1ec8c68afe66d06259e6443060cb9b2f969b44d2a"
-artifact      = "b3:716491a0cc1dcde025dc528085e451360dc0da4243e62d0dd438904f59c55d1b"
+artifact      = "b3:9c6fcf16c776c1aa87515253faec091f262e6c80a6246d4665bd0c554186634d"
 
 [[goal]]
 file          = "cart.velme"
 name          = "CartSelect"
 signature     = "b3:6d0655dde5416597a40e6efe8082c9beba7aa741dba5a6d2a883cf87e2bf05a1"
 contract_key  = "b3:a088603b7022788ad3681efb4c41cd97581158ba854d48ffa9875a72a65513c0"
-artifact      = "b3:dc9788d3e28af6bcc6c30be04d763c6c563072e3489c1f6edf2889c59fec9ae7"
+artifact      = "b3:a7066df8c57584e4b7be37f9df0aee6ca65a3ec3e01d82e0bcdf3252f6011e24"
 
 [[goal]]
 file          = "form.velme"
 name          = "FormCommit"
 signature     = "b3:0727ba942f7ebaf5f06098ff79449ff28e67d93c33997edf6b0c8736bcb386d4"
 contract_key  = "b3:f1fda9450f214d4211a442364950332cc2409a50a72d42248fea645c3fecd645"
-artifact      = "b3:0eef266f143febdd03f0432358927cf176d6f402918540b0c4050c1f3332d015"
+artifact      = "b3:2f5cbb2043b324c2c79906af2aa18e8c5a0f483995c3e34c0cb12d5b8beab927"
 
 [[goal]]
 file          = "form.velme"
 name          = "FormReset"
 signature     = "b3:e22e755b8efe622c0e236bc53db0f1a32b697d4baf4578769cd721c4a7d6b377"
 contract_key  = "b3:3dcf8e31750699ff17a33c6c9f1325b2bd5aa596f3307587c777df0011dc04c6"
-artifact      = "b3:04ea665fc643cc39a7b067442558a3521288dd25bf26e87d35186c45197f2f6a"
+artifact      = "b3:aa53d3a8cc743ef040ee6784820029c075def3f9dc1911c61fb4a1245e3b97a3"

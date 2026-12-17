@@ -7,39 +7,39 @@ file          = "add.velme"
 name          = "Add"
 signature     = "b3:678ccec2a045f67022d91f8236b3d8f802baa08611aa6ea6caed4c95f35e97e7"
 contract_key  = "b3:d277ab2207ade2c8f54b6110bedd97914105e57aad5abb7b250123bbf2ea2521"
-artifact      = "b3:d2756cf23c4d100bfa30bc2d75a5887d415b1caae24d32b732dd5684efa49bbd"
+artifact      = "b3:582a04c6e5a22a37e9d5e4927cdcbaff05218b3b8adc909f449ca5718b2d7f8f"
 
 [[goal]]
 file          = "double_then_add_one.velme"
 name          = "AddOne"
 signature     = "b3:888c4a6a609473d2d3f073a1fd90f7bc40115c694ea79f0a36dad08a8a919893"
 contract_key  = "b3:ce71ee56607bab85bfaa43f03cde1ab8afbb2fb3c2212633afa0786797596fef"
-artifact      = "b3:9e9b94cd2e51ff7a89c4ae2b84e76813c87d44dd5f70e665209a7b9d521f5c69"
+artifact      = "b3:cd92ee51a5fbeb0961aed7e92f68e119c56a8eb7c8dad1600b5f0652cd2b83e3"
 
 [[goal]]
 file          = "double_then_add_one.velme"
 name          = "Double"
 signature     = "b3:a332dbb7cb1dc93349879b4110c117ab31464865a035805932fcf7226847d9f3"
 contract_key  = "b3:5aa3c29591590a5d89a0098e29c8ea38b4fda4d7b7cbdcc9d989b9562aa2b5b1"
-artifact      = "b3:e5a1b4a1bf06545c6cc98c2384c554a8bf1857dff4be8ffd4a7d3ee3c0a98a56"
+artifact      = "b3:8c2ca5148dc98fd1559975d6e81b4db89c3fd172a8ac510f0d48f7a297fd8919"
 
 [[goal]]
 file          = "double_then_add_one.velme"
 name          = "Main"
 signature     = "b3:8e5521ed45c05724e315850b21fe5060192047626329f20661bf62fe8aaf2d7a"
 contract_key  = "b3:94020de518ee130772a51b81a6a218214a56c72bb994c889fc9493f45039e051"
-artifact      = "b3:a5e9d71736841b57ca342a75304b2bdb47be952c14eb27211fe2c815184958de"
+artifact      = "b3:8e01c3146b5ba7648df62b8b9f4481bdf5a6f8cf803181bb4d66025a9031147f"
 
 [[goal]]
 file          = "find_badge.velme"
 name          = "FindBadge"
 signature     = "b3:095ab220df1f4cf220e8f8a11fa39ab94dce8b9af2db8ae422cdb43d87ebce8f"
 contract_key  = "b3:a4d96782625fade5fd9571ba18f96da062cc03c6442c4d83e5419c4d2a9d00a7"
-artifact      = "b3:e246b57d52870a9cd70222a432c319551f680b447db72d635589d0534b0080c2"
+artifact      = "b3:23f87c0d309b9dffa128d6ad64760cb25be07fbd870c0fc2622414423fe4a1e7"
 
 [[goal]]
 file          = "hello.velme"
 name          = "SayHello"
 signature     = "b3:efb1d46025f7ee82bccf202c4590556a40bf872fe73d10430c791b9b376fc60e"
 contract_key  = "b3:7a3c51836f72dab5a30f0ce49be2f511512c4fb925cf4095bb6af9e622f1a277"
-artifact      = "b3:ccff82dbac68e7fc1d25d92953007e485af78d5c5d69055cf3da085c62882b1f"
+artifact      = "b3:af7d49ea4c50083fb709376ad02aab270593733ab2900b61067d0c3580d287af"

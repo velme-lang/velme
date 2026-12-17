@@ -107,10 +107,10 @@ by commit SHA.
 
 | Version | Example | Bumped when |
 |---|---|---|
-| Language | `velme/0.4` | syntax or semantics change (RFC) |
-| Compiler/CLI | `0.4.0-alpha.1` (semver) | any release |
+| Language | `velme/0.5` | syntax or semantics change (RFC) |
+| Compiler/CLI | `0.5.0-alpha.1` (semver) | any release |
 | IR | `ir/0.4` | IR schema changes (`compiler/21`) |
-| Builtins | `builtins/0.4` | builtin or effect operation added/changed (`language/14`) |
+| Builtins | `builtins/0.5` | builtin or effect operation added/changed (`language/14`) |
 | Notation grammar | `5` | reply notation grammar changes (`compiler/22`) |
 | Prompt | `prompt/3` | prompt template changes (`compiler/22`) |
 
