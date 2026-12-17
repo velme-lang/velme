@@ -168,3 +168,17 @@ test("P8e round 2 finding 10 rejects added, modified or missing publication file
   await rm(join(site, "assets/editor.js"));
   await assert.rejects(checkPublication(dir), /missing public files assets\/editor.js/);
 });
+
+test("live checks retry while a fresh Pages deployment propagates, then give up", async () => {
+  const { untilLive } = await import("./live.mjs");
+  const sleeps = [];
+  const sleep = async ms => { sleeps.push(ms); };
+  let calls = 0;
+  const stale = async () => { if (++calls < 3) throw new Error("content-security-policy https://velme.dev/"); return "ok"; };
+  assert.equal(await untilLive(stale, 5, 10, sleep), "ok");
+  assert.equal(calls, 3);
+  assert.deepEqual(sleeps, [10, 10]);
+  calls = 0;
+  await assert.rejects(untilLive(async () => { calls++; throw new Error("still stale"); }, 4, 10, sleep), /still stale/);
+  assert.equal(calls, 4);
+});
