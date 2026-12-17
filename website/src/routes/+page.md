@@ -3,9 +3,9 @@
 </script>
 
 <svelte:head>
-  <meta name="description" content="Velme is an intent-driven programming language: you write typed goals and checks, an LLM proposes the code, and a deterministic compiler decides whether to accept it.">
+  <meta name="description" content="Velme is an intent-driven programming language: AI writes the implementation, deterministic rules decide what's accepted. You declare typed goals, describe what each should do in plain language, and state the checks and examples the result must pass.">
   <meta property="og:title" content="Velme">
-  <meta property="og:description" content="Write the goal. The AI proposes the code. A deterministic compiler decides.">
+  <meta property="og:description" content="AI writes the implementation. Deterministic rules decide what's accepted.">
   <meta property="og:url" content="https://velme.dev/">
 </svelte:head>
 
@@ -16,10 +16,10 @@
 </div>
 <span class="eyebrow">Latvian <i>vēlme</i>, “wish”</span>
 
-# Write the goal. The AI proposes the code. A deterministic compiler decides.
+# AI writes the implementation. Deterministic rules decide what's accepted.
 
-<p class="lede">Velme is an intent-driven programming language, kids first and professional by design. You keep the part
-that needs a person: what the program should do, and how to tell whether it does.</p>
+<p class="lede">Velme is an intent-driven programming language for logic that has to be right: business rules, pricing
+and money, data transformations and game rules. It's also simple enough to learn programming with.</p>
 
 <p class="actions"><a href="/install/">Install Velme</a> <a href="/quickstart/">Five-minute quickstart →</a></p>
 </div>
