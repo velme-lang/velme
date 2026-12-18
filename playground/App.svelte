@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import type { Controller } from "./controller";
-  import { host, demoProject, previewSupported, previewUnsupported, diagnosticsOf, successful, verifiedArtifacts } from "./host";
+  import { host, demoLinks, demoProject, previewSupported, previewUnsupported, diagnosticsOf, successful, verifiedArtifacts } from "./host";
   import type { DemoSpec } from "./stage1";
   // D-309: the demo pane and Stage 1 binding are bundled into the integrity-checked controller; only the editor loads
   // lazily (Q-52).
@@ -13,6 +13,7 @@
   export let controller: Controller;
   export let asset: (path: string, cap: number) => Promise<ArrayBuffer>;
   export let sha256: (bytes: ArrayBuffer) => Promise<string>;
+  declare const __RELEASE_TAG__: string;
   const manifest = controller.manifest;
   const release: string = manifest.release_id;
   const tuples = controller.enabledTuples;
@@ -640,7 +641,7 @@
             {#if project.lock !== original.lock}<h2>Unverified lock text</h2><pre>{safe(project.lock)}</pre>{/if}
           {:else if panel === "Preview"}
             {#if demoActive}
-              <DemoPane view={$demoView} modified={$state.modified} act={actDemo} restart={restartDemo} />
+              <DemoPane links={demoLinks(demoActive, __RELEASE_TAG__)} view={$demoView} modified={$state.modified} act={actDemo} restart={restartDemo} />
             {/if}
             <div class="trusted"><b>Velme</b><h2>Nothing was sent</h2>
               <button on:click={() => action("Preview")}>{operation === "Preview" ? "Cancel" : "Preview requests"}</button>

@@ -253,3 +253,6 @@ host-minted opaque selectors (`s<decimal>`) and returns only allowlisted local i
   and Chromium, plus the first step after each of ten fresh starts (reported, never enforced, D-308); nearest-rank
   p95 above 4 ms or p99 above 8 ms fails only when `VELME_LATENCY_REFERENCE=1` names the reference machine (D-130),
   and is reported everywhere else (AC-WEB-05).
+
+  Each live preview links to its source, tests and lock at the release tag (D-333). Each later record whose
+  state Velme manages adds its own links.

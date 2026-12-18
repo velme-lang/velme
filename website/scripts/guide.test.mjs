@@ -177,3 +177,16 @@ test("professional pages reproduce the locked gallery programs and CLI output", 
     }
   }
 });
+
+test("ac_rel_09 playground source lists every pinned demo with its tests and lock", () => {
+  const md = readFileSync("src/routes/playground-source/+page.md", "utf8");
+  const { dir, demos } = JSON.parse(readFileSync("../tests/browser/state.json", "utf8"));
+  assert.ok(demos.length);
+  assert.ok(md.includes("](https://play.velme.dev/)"));
+  const base = "https://github.com/velme-lang/velme/blob/" + released.tag + "/";
+  const links = [...md.matchAll(/\]\((https:\/\/github\.com\/[^)]+)\)/g)].map(m => m[1]);
+  const paths = demos.flatMap(d => [dir + "/" + d.file, dir + "/velme.lock"]);
+  assert.deepEqual(links, paths.map(path => base + path));
+  for (const path of paths) assert.ok(existsSync("../" + path), path);
+  assert.doesNotMatch(md, /^```velme/m);
+});

@@ -79,6 +79,12 @@ function safeBuildError(error: unknown): string {
 
 const demoDir = "examples/playground/";
 
+export function demoLinks(demo: DemoSpec, tag?: string) {
+  const base = "https://github.com/velme-lang/velme/blob/" + (tag || "main") + "/";
+  const project = demoProject(demo);
+  return { source: base + project.id, lock: base + project.lockPath };
+}
+
 /** The project a pinned demo opens as: its source, lock and artifacts come from the verified state table. */
 export function demoProject(demo: DemoSpec): Project {
   return { id: demoDir + demo.file, lockPath: demoDir + "velme.lock", goal: demo.goal, input: demo.input,

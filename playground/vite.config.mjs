@@ -3,7 +3,7 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [svelte()],
-  define: { __VELME__: process.env.VELME_RUNTIME ?? "null" },
+  define: { __RELEASE_TAG__: JSON.stringify(process.env.VELME_RELEASE_TAG ?? ""), __VELME__: process.env.VELME_RUNTIME ?? "null" },
   build: {
     modulePreload: false,
     assetsInlineLimit: 0,

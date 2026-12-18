@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import { applyIntents, type LaneView } from "./stage1";
 
+  export let links: { source: string; lock: string };
   export let view: LaneView | undefined;
   export let modified = false;
   export let act: (kind: string, args: string[], gesture: boolean) => void;
@@ -22,6 +23,8 @@
 
 <section class="demo" bind:this={pane} aria-label="Live preview">
   <h2>Live preview</h2>
+  <p>Runs on Velme: <a href={links.source} rel="noopener">source and tests</a> ·
+    <a href={links.lock} rel="noopener">lock</a></p>
   <p>This runs the release version of the locked goals, not your edits.
     {#if modified}Your edits do not change it.{/if}</p>
   {#if view}

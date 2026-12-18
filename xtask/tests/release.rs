@@ -26,12 +26,30 @@ fn release_matches(released: &str, supported: &[LanguageVersion], is_tag: bool) 
         }) == Some(&current)
 }
 
+fn released_tag_matches(site: &serde_json::Value, tag: &str) -> bool {
+    site["tag"].as_str() == Some(tag)
+}
+
+#[test]
+fn ac_rel_10_p9a_finding_2_mismatched_site_tag_blocks_release() {
+    let site = serde_json::json!({"tag": "v0.5.0-alpha.1"});
+    assert!(released_tag_matches(&site, "v0.5.0-alpha.1"));
+    assert!(!released_tag_matches(&site, "v0.5.0-alpha.2"));
+}
+
 #[test]
 fn ac_rel_10_tag_releases_the_newest_supported_language() {
     let site: serde_json::Value =
         serde_json::from_str(include_str!("../../website/released.json")).expect("website/released.json");
     let released = site["language"].as_str().expect("released language");
     let is_tag = std::env::var("GITHUB_REF_TYPE").as_deref() == Ok("tag");
+    if is_tag {
+        let tag = std::env::var("GITHUB_REF_NAME").expect("release tag");
+        assert!(
+            released_tag_matches(&site, &tag),
+            "set website/released.json tag to {tag}"
+        );
+    }
     assert!(
         release_matches(released, &LanguageVersion::SUPPORTED, is_tag),
         "bump website/released.json to the newest supported language"
@@ -827,7 +845,13 @@ fn ac_rel_12_pages_deploy_and_site_header_gate() {
         assert!(!caller.contains("CLOUDFLARE_"));
     }
     let verify = job(&release, "verify");
-    let (_, upload) = verify.split_once("cargo xtask verify --skip-website-smoke").unwrap();
+    let (_, upload) = verify
+        .split_once(concat!(
+            "cargo xtask verify --skip-website-smoke\n",
+            "        env:\n",
+            "          VELME_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}"
+        ))
+        .expect("only a release push sets the playground tag");
     assert!(!header.contains("secrets") && !header.contains("CLOUDFLARE_"));
     let play = job(&site, "playground");
     let docs = job(&site, "build");

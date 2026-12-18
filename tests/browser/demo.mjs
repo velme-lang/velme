@@ -66,6 +66,15 @@ async function open(page, file = "cart.velme") {
   await card(page, file).click();
   await page.locator(".demo-status").waitFor(short);
 }
+async function checkDemoLinks(page, file) {
+  const ref = process.env.VELME_RELEASE_TAG || "main";
+  const base = `https://github.com/velme-lang/velme/blob/${ref}/examples/playground/`;
+  const preview = page.getByRole("region", { name: "Live preview", exact: true });
+  for (const [name, path] of [["source and tests", file], ["lock", "velme.lock"]]) {
+    const link = preview.getByRole("link", { name, exact: true });
+    assert.equal(await link.getAttribute("href", short), base + path);
+  }
+}
 const lines = page => page.locator('.demo ul[data-target="cart.lines"] li').allInnerTexts();
 const status = page => page.locator(".demo-status").innerText();
 const delay = (page, ms) => page.evaluate(ms => { window.stateDelay = ms; }, ms);
@@ -375,9 +384,11 @@ try {
     assert.equal(await card(page, "form.velme").count(), 1);
     await open(page);
     assert.equal(await page.getByRole("tab", { name: "Preview", exact: true }).getAttribute("aria-selected"), "true");
+    await checkDemoLinks(page, "cart.velme");
     await axe(page, "cart demo");
     await page.getByRole("button", { name: "Gallery", exact: true }).click();
     await open(page, "form.velme");
+    await checkDemoLinks(page, "form.velme");
     await page.locator('[data-target="form.field:age"]').fill("abc");
     await page.locator('[data-target="form.field:age"]').press("Enter");
     await page.getByText("age: Enter a whole age from 0 to 150").waitFor(short);

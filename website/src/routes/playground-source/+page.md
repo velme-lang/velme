@@ -1,0 +1,17 @@
+# The playground runs on Velme
+
+In the [playground](https://play.velme.dev/), the cart and form previews run pure Velme goals in a separate Worker. The release lock pins the code they run. Editing the source in the editor leaves the live preview unchanged.
+
+The goals return data and can ask the page to move focus or scroll. The page decides which requests to allow and shows check results, lock status and build approvals itself.
+
+## Shopping cart
+
+Add or remove an item and the cart updates its quantities and total.
+
+[Source and tests](https://github.com/velme-lang/velme/blob/v0.5.0-alpha.1/examples/playground/cart.velme) · [Lock](https://github.com/velme-lang/velme/blob/v0.5.0-alpha.1/examples/playground/velme.lock)
+
+## Form
+
+When you commit a field, the form trims the text and checks that field for errors.
+
+[Source and tests](https://github.com/velme-lang/velme/blob/v0.5.0-alpha.1/examples/playground/form.velme) · [Lock](https://github.com/velme-lang/velme/blob/v0.5.0-alpha.1/examples/playground/velme.lock)
