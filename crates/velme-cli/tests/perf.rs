@@ -43,12 +43,13 @@ fn ac_qa_07_run_locked_of_find_badge_is_under_50_ms_on_interp_and_auto() {
     let dir = find_badge(&scratch("find_badge"));
     let exe = Path::new(env!("CARGO_BIN_EXE_velme"));
     for backend in ["interp", "auto"] {
-        // The first run fills the module cache `auto` reads from (R-SBX-20); `interp` leaves it empty.
+        // The first run fills the module cache `auto` reads from (R-SBX-20); `interp` leaves it empty, and so does
+        // `auto` off Unix, which has no disk cache (D-120 (8)).
         velme(exe, &dir, &find_badge_run(backend));
         let filled = fs::read_dir(user_cache(&dir).join("velme").join("wasm")).is_ok_and(|mut d| d.next().is_some());
         assert_eq!(
             filled,
-            backend == "auto",
+            backend == "auto" && cfg!(unix),
             "{backend}: the module cache is filled after a run"
         );
         let took = best_of(10, || velme(exe, &dir, &find_badge_run(backend)));
