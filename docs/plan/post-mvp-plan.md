@@ -138,3 +138,63 @@ install from release binaries, and worked business examples, then the public P7p
 examples built and run. The public P7p gate also needs the D-37 consent and retention policy, a VoiceOver pass
 (R-WEB-15) and an answer to Q-52.
 After checking both live domains, retire the old `velme.dev` GitHub Pages repo by hand.
+
+### P9 — Embedding core and visible Velme (D-323, D-328)
+
+The shared base for Velme-owned view state, the TypeScript embedding and forms from a goal's signature: one
+reusable way to load a locked pure goal, run it and type its values in TypeScript. Starts by showing professionals
+the Velme that already runs the playground.
+
+- **P9a: show the source.** Each part of the playground run by Velme (today the cart and form demos) links to its
+  `.velme` source, lock and tests in the public repo, and a velme.dev page "The playground runs on Velme" lists them.
+  Every later migrated record adds its own link in its slice.
+- **P9b: embedding RFC (D-323).** One contract for running a locked pure goal from Node, the browser and native code:
+  lock verification (INV-8), exact values, purity, INV-5 limits, failures, generated schemas, and the TypeScript and
+  Svelte API surfaces (D-328).
+- **P9c: reusable core.** Extract locked pure-goal admission and execution from `velme-web`'s state adapter into the
+  shared core; the Stage 1 demos move onto it unchanged. Same inputs give the same canonical results and failures
+  natively and in the browser; effectful or mismatched closures are refused.
+- **P9d: generated types.** TypeScript record, goal-input and event-payload types, codecs and a schema identity
+  generated from the locked program; a changed lock, field, domain or payload fails stale bindings before they run.
+- **P9e: optional values and domains** at the embedding boundary, with the same membership rules as native runs.
+
+**Order:** P9a → P9b → P9c → P9d → P9e.
+**User verifies:** the playground's demo links and the velme.dev page; one locked goal run from Node and from the
+browser with identical output.
+
+### P10 — First Velme-owned playground state (D-326, D-327, D-329, D-330)
+
+The playground's settings record (`theme`, `font`, `size`) owned by a locked Velme goal through the Svelte adapter.
+
+- **P10a: reducer split.** Settings leave the TypeScript reducer as a view record; host lifecycle, provenance and
+  report state stay in the host. Stage 0 replay and ordering tests unchanged.
+- **P10b: shell-lane spec.** Event ordering, per-record fences, recovery, replay, the shell gate (D-330), and the
+  RFC 0008 §7 corrections (Stage 2 scope per D-326, volatile settings per D-329, `filter` removed from the initial
+  event list, Q-44 wording per D-323).
+- **P10c: shell Worker (D-327).** A separately pinned Worker instance with its own handshake identity and lifetime;
+  a demo timeout, a running build or a forged shell table can't affect another lane or reach the provider.
+- **P10d: Svelte adapter (D-328).** An in-tree readable-store adapter committing through the Stage 0 dispatcher;
+  reentrant dispatch, refused validation, cancellation and disposal publish exactly the permitted snapshots.
+- **P10e: shadow harness.** The TypeScript reducer and the Velme goal run side by side on recorded and generated event
+  sequences; any difference in state, intents, refusals or replay fails, and seeded mutants are caught.
+- **P10f: settings goal in shadow mode.** A pinned `Settings` record and goal with no intents, agreeing with the
+  TypeScript reducer and native locked runs on all 36 combinations, resets and malformed input.
+- **P10g: intent-policy fuzzing.** Disallowed intents, trusted styling and consent targets are refused before
+  publication, previous state kept.
+- **P10h: cutover.** Settings owned by Velme through the adapter: rapid changes, reset, Worker restart and failure
+  work, nothing persists, Check/Run/Build unaffected; the settings panel links to its Velme source (P9a).
+
+**Order:** P10a → P10b → P10c → P10d → P10e → P10f → P10g → P10h.
+**User verifies:** change settings in the playground with the shadow report clean; force a goal failure and see the
+previous settings kept; the source link opens the settings program.
+
+### P11 — More Velme-owned view state (D-293 stages 3–5)
+
+- **P11a: split pane,** with live drag feedback kept local.
+- **P11b: panel navigation,** after separating user tab selection from host-required panel changes (R-WEB-04).
+- **P11c: diagnostic selection,** with host-minted selectors invalidated on edit, report replacement and reset.
+- **P11d: trace and lock selection** where the UI needs it.
+- **P11e: read-only lifecycle mirror;** no output of it can start, cancel, approve or publish work.
+- **P11f: `@velme/svelte`** extracted and published once a second application uses it.
+
+**Order:** P11a → P11b → P11c → P11d → P11e; P11f when a second consumer exists.
