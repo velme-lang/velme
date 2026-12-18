@@ -113,12 +113,13 @@ jobs:
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
           - { target: x86_64-apple-darwin, os: macos-15-intel }
           - { target: aarch64-apple-darwin, os: macos-15 }
-          - { target: x86_64-pc-windows-msvc, os: windows-2025, exe: .exe }
+          - { target: x86_64-pc-windows-msvc, os: ubuntu-22.04, exe: .exe }
           - { build: 1, dir: velme }
           - { build: 2, dir: elsewhere/velme-second }
           # The pinned image must give the same binary on another host (D-321).
           - { target: x86_64-unknown-linux-gnu, build: 2, os: ubuntu-24.04 }
           - { target: aarch64-unknown-linux-gnu, build: 2, os: ubuntu-24.04-arm }
+          - { target: x86_64-pc-windows-msvc, build: 2, os: ubuntu-24.04 }
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -137,15 +138,12 @@ jobs:
         with:
           path: ${{ matrix.dir }}
           persist-credentials: false
-      # Neither the workspace nor the cargo home may end up in the binary, from Rust or from C dependencies; on Windows
-      # the linker writes no timestamp (`-Brepro`) and names the PDB without its directory. cl.exe has no prefix map,
-      # so for Windows C code the path check below is what holds. Flags use the dash form and the remapped paths have
-      # no leading slash, so Git Bash rewrites none of them.
+      # Neither the workspace nor the cargo home may end up in the binary, from Rust or from C dependencies.
+      # The Windows cross-build sets clang-cl and lld-link flags inside the container (D-321).
       - name: reproducible build settings
         run: |
           if [ "$BUILD" = 2 ]; then
             cargo_home="$RUNNER_TEMP/cargo-home-second"
-            if [ "$RUNNER_OS" = Windows ]; then cargo_home=$(cygpath -w "$cargo_home"); fi
             echo "CARGO_HOME=$cargo_home" >> "$GITHUB_ENV"
           elif [ "$RUNNER_OS" = Linux ]; then
             # The pinned image starts with no cargo home; the host's is never mounted.
@@ -155,17 +153,8 @@ jobs:
             cargo_home="${CARGO_HOME:-$HOME/.cargo}"
           fi
           workspace="$PWD"
-          if [ "$RUNNER_OS" = Windows ]; then
-            workspace=$(cygpath -w "$workspace")
-            cargo_home=$(cygpath -w "$cargo_home")
-          fi
           flags=("--remap-path-prefix=$workspace=velme" "--remap-path-prefix=$cargo_home=cargo")
-          if [ "$RUNNER_OS" = Windows ]; then
-            flags+=(-Clink-arg=-Brepro "-Clink-arg=-PDBALTPATH:%_PDB%")
-            cflags="-Brepro"
-          else
-            cflags="-ffile-prefix-map=$workspace=velme -ffile-prefix-map=$cargo_home=cargo"
-          fi
+          cflags="-ffile-prefix-map=$workspace=velme -ffile-prefix-map=$cargo_home=cargo"
           # ld64 hashes the debug map (each object file's path and mtime) into LC_UUID before the strip removes it, so
           # it drops the workspace from those paths and writes a zero mtime.
           if [ "$RUNNER_OS" = macOS ]; then
@@ -220,19 +209,13 @@ jobs:
           # The toolchain inputs, which both builds of a target must share; the host image is only reported.
           case "$RUNNER_OS" in
             Linux) cp target/build-inputs.txt dist/build-inputs.txt ;;
-            *)
+            macOS)
               {
                 rustc -vV
-                case "$RUNNER_OS" in
-                  macOS)
-                    echo "DEVELOPER_DIR=$DEVELOPER_DIR"
-                    echo "MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET"
-                    xcodebuild -version; echo "SDK $(xcrun --show-sdk-version)"
-                    cc --version | sed -n 1p; ld -v 2>&1 | sed -n 1p ;;
-                  Windows)
-                    "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest \
-                      -property catalog_productDisplayVersion || true ;;
-                esac
+                echo "DEVELOPER_DIR=$DEVELOPER_DIR"
+                echo "MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET"
+                xcodebuild -version; echo "SDK $(xcrun --show-sdk-version)"
+                cc --version | sed -n 1p; ld -v 2>&1 | sed -n 1p
               } > dist/build-inputs.txt ;;
           esac
           {

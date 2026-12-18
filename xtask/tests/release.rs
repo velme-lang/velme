@@ -258,8 +258,6 @@ fn ac_rel_04_builds_are_reproducible_on_fresh_runners() {
         "\"--remap-path-prefix=$workspace=velme\" \"--remap-path-prefix=$cargo_home=cargo\"",
         "CARGO_ENCODED_RUSTFLAGS=",
         "cflags=\"-ffile-prefix-map=$workspace=velme -ffile-prefix-map=$cargo_home=cargo\"",
-        "-Clink-arg=-Brepro",
-        "cflags=\"-Brepro\"",
         // ld64 hashes the debug map's object paths and mtimes into LC_UUID before the strip (R-REL-13).
         "flags+=(\"-Clink-arg=-Wl,-oso_prefix,$workspace/\")",
         "echo \"ZERO_AR_DATE=1\" >> \"$GITHUB_ENV\"",
@@ -312,12 +310,203 @@ fn ac_rel_04_builds_are_reproducible_on_fresh_runners() {
     }
     let reproducible = job(&jobs, "reproducible");
     assert!(reproducible.contains("cmp -s \"$(dirname \"$first\")/build-inputs.txt\""));
-    // Git Bash rewrites a leading `/` (D-145): no flag uses the slash form.
-    assert!(!build.contains("/Brepro") && !build.contains("=/velme"));
     // ThinLTO between codegen units named symbols by a hash that differed between the two directories (R-REL-13).
     assert!(read("Cargo.toml").contains("[profile.release]\nlto = \"fat\"\n"));
     // `CARGO_ENCODED_RUSTFLAGS` replaces any `rustflags` set in config, so one there would build locally but not here.
     assert!(!read(".cargo/config.toml").contains("rustflags"));
+}
+
+#[test]
+fn ac_rel_04_windows_builds_in_the_pinned_image_and_runs_on_windows() {
+    let (_, jobs) = workflow(".github/workflows/release.yml");
+    let build = job(&jobs, "build");
+    for setting in [
+        "{ target: x86_64-pc-windows-msvc, os: ubuntu-22.04, exe: .exe }",
+        "{ target: x86_64-pc-windows-msvc, build: 2, os: ubuntu-24.04 }",
+        "BUILD_IMAGE: buildpack-deps:jammy@sha256:67c7b3dd885d3024fadb2cc0429d5bad5073205465a7694143de6c6f560fd61e",
+        "    runs-on: ${{ matrix.os }}\n",
+        "Linux) cp target/build-inputs.txt dist/build-inputs.txt",
+    ] {
+        assert!(build.contains(setting), "{setting}");
+    }
+    let docker = build
+        .split("\n      - ")
+        .find(|step| step.contains(r#""$BUILD_IMAGE" .github/release/linux-build.sh"#))
+        .expect("container build step");
+    assert!(docker.starts_with("if: runner.os == 'Linux'\n        run: |\n"));
+    assert!(docker.contains("docker run --rm"));
+    for native in ["windows-2025", "vswhere", "cygpath", "Brepro"] {
+        assert!(!build.contains(native), "{native}");
+    }
+    let linux = read(".github/release/linux-build.sh");
+    assert!(linux.contains("x86_64-pc-windows-msvc) source .github/release/windows-build.sh"));
+    assert!(linux.contains(r#"rustup target add "$TARGET""#));
+    let tests = job(&jobs, "release-tests");
+    for setting in [
+        "    runs-on: ${{ matrix.os }}\n",
+        "{ target: x86_64-pc-windows-msvc, os: windows-2025, exe: .exe }",
+        "name: build-1-${{ matrix.target }}",
+        "BIN: dist/velme${{ matrix.exe }}",
+        r#""$BIN" --version"#,
+        r#""$BIN" test --locked "$program""#,
+    ] {
+        assert!(tests.contains(setting), "{setting}");
+    }
+}
+
+#[test]
+fn ac_rel_04_windows_pins_the_channel_sdk_and_crt() {
+    use sha2::{Digest, Sha256};
+
+    let script = read(".github/release/windows-build.sh");
+    for setting in [
+        "manifest=.github/release/xwin-manifest.json",
+        r#"xwin --accept-license --manifest "$manifest" --arch x86_64"#,
+        "--sdk-version 10.0.26100 --crt-version 14.44.17.14",
+        r#"splat --output "$splat""#,
+        r#"sha256sum "$manifest""#,
+    ] {
+        assert!(script.contains(setting), "{setting}");
+    }
+    assert!(
+        read(".gitattributes")
+            .lines()
+            .any(|line| line == ".github/release/xwin-manifest.json -text")
+    );
+    let channel = read(".github/release/xwin-manifest.json");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(channel.as_bytes())),
+        "14ccdd4929aa08b2a381f35cb19b2fd65242db2fa2a7dd387c595b817a7ed99b"
+    );
+    let manifest: serde_json::Value = serde_json::from_str(&channel).unwrap();
+    assert_eq!(manifest["info"]["productDisplayVersion"], "17.14.47");
+}
+
+#[test]
+fn ac_rel_04_windows_checks_the_host_archives_before_extraction() {
+    let script = read(".github/release/windows-build.sh");
+    for setting in [
+        "xwin_version=0.10.0",
+        "llvm_version=23.1.7",
+        "xwin-$xwin_version-$arch-unknown-linux-musl.tar.gz",
+        r#"llvm="LLVM-$llvm_version-Linux-$llvm_arch""#,
+        "llvmorg-$llvm_version/$llvm.tar.xz",
+        r#"echo "$digest  $archive" | sha256sum -c -"#,
+    ] {
+        assert!(script.contains(setting), "{setting}");
+    }
+    for (host, llvm, xwin_sha, llvm_sha) in [
+        (
+            "x86_64",
+            "X64",
+            "d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88",
+            "18d3b71c62d87d2593e10fb8043b2c7484f3467fd2628c0055ff4629bfe48d78",
+        ),
+        (
+            "aarch64",
+            "ARM64",
+            "6d56d28537a86f37aa3d041318898f25ee3100c6b6ec332ad873c28faf37be23",
+            "66cef051e42dd9b131130495079886549a51c6c03766636a7ec3d505c04ff153",
+        ),
+    ] {
+        let (_, arm) = script.split_once(&format!("{host})")).unwrap();
+        let (arm, _) = arm.split_once(";;").unwrap();
+        assert!(arm.contains(&format!("llvm_arch={llvm}")));
+        assert!(arm.contains(&format!("xwin_sha256={xwin_sha}")));
+        assert!(arm.contains(&format!("llvm_sha256={llvm_sha}")));
+    }
+    for tool in ["xwin", "llvm"] {
+        let extract = format!("fetch \"${tool}_url\" \"${tool}_sha256\"\ntar -xf \"$archive\"");
+        assert!(script.contains(&extract), "{extract}");
+    }
+}
+
+// Run the real setup in a scratch directory without network access or an SDK. The child sees only exports.
+fn windows_setup(check: &str) -> std::process::Output {
+    let dir = tempfile::tempdir().expect("Windows setup scratch directory");
+    let script = read(".github/release/windows-build.sh");
+    let setup = r#"
+set -eu
+export RUNNER_TEMP="$PWD" CARGO_HOME="$PWD/cargo" XWIN_INPUTS_DIR="$PWD/inputs"
+export TARGET=x86_64-pc-windows-msvc
+export CARGO_ENCODED_RUSTFLAGS=$'--remap-path-prefix=/src=velme\x1f--remap-path-prefix=/home=cargo'
+unset BLAKE3_CI
+mkdir inputs
+echo corrupt > inputs/xwin-0.10.0-x86_64-unknown-linux-musl.tar.gz
+echo corrupt > inputs/LLVM-23.1.7-Linux-X64.tar.xz
+uname() { echo x86_64; }
+curl() { exit 90; }
+xwin() { :; }
+"#;
+    std::process::Command::new("bash")
+        .current_dir(dir.path())
+        .arg("-c")
+        .arg(format!(
+            "{setup}\n{check}\n{script}\nprintenv BLAKE3_CI\nprintenv CARGO_ENCODED_RUSTFLAGS"
+        ))
+        .output()
+        .expect("run Windows setup in Bash")
+}
+
+#[test]
+fn ac_rel_04_windows_rejects_a_corrupt_local_archive_before_extraction() {
+    let output = windows_setup(
+        r#"
+tar() { echo extracted; exit 91; }
+if ! command -v sha256sum >/dev/null; then
+  sha256sum() { shasum -a 256 "$@"; }
+fi
+"#,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("FAILED"), "{stdout}");
+    assert!(!stdout.contains("extracted"));
+    assert!(!stdout.contains("/inputs/"), "must verify the private copy");
+}
+
+#[test]
+fn ac_rel_04_windows_exports_the_remaps_linker_flags_and_blake3_guard() {
+    let output = windows_setup(
+        r#"
+sha256sum() { read -r digest verified; echo "$verified" > verified-path; }
+tar() {
+  test "$2" = "$(cat verified-path)"
+  test "$(dirname "$2")" = "$tools"
+}
+"#,
+    );
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let child = String::from_utf8(output.stdout).unwrap();
+    let mut values = child.lines();
+    assert_eq!(values.next(), Some("1"));
+    let flags: Vec<_> = values.next().unwrap().split('\x1f').collect();
+    for flag in [
+        "--remap-path-prefix=/src=velme",
+        "--remap-path-prefix=/home=cargo",
+        "-Ctarget-feature=+crt-static",
+        "-Clink-arg=-Brepro",
+        "-Cstrip=symbols",
+        "-Clink-arg=/DEBUG:NONE",
+    ] {
+        assert!(flags.contains(&flag), "{flag}");
+    }
+}
+
+#[test]
+fn ac_rel_04_windows_uses_llvm_and_prefers_blake3_intrinsics() {
+    assert!(read("Cargo.toml").contains(r#"blake3 = { version = "1", features = ["prefer_intrinsics"] }"#));
+    let script = read(".github/release/windows-build.sh");
+    for setting in [
+        "CC_x86_64_pc_windows_msvc=clang-cl",
+        "CXX_x86_64_pc_windows_msvc=clang-cl",
+        "AR_x86_64_pc_windows_msvc=llvm-lib",
+        "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link",
+        "xwin --version",
+        "clang-cl --version",
+    ] {
+        assert!(script.contains(setting), "{setting}");
+    }
 }
 
 /// Every action in the release and CodeQL workflows is pinned by a full commit SHA, as in `ci.yml`.
