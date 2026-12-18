@@ -422,6 +422,8 @@ fn ac_rel_04_windows_checks_the_host_archives_before_extraction() {
 }
 
 // Run the real setup in a scratch directory without network access or an SDK. The child sees only exports.
+// Not on Windows hosts: the script runs only in the Linux build image, and `bash` there may be the WSL stub.
+#[cfg(not(windows))]
 fn windows_setup(check: &str) -> std::process::Output {
     let dir = tempfile::tempdir().expect("Windows setup scratch directory");
     let script = read(".github/release/windows-build.sh");
@@ -449,6 +451,7 @@ xwin() { :; }
 }
 
 #[test]
+#[cfg(not(windows))]
 fn ac_rel_04_windows_rejects_a_corrupt_local_archive_before_extraction() {
     let output = windows_setup(
         r#"
@@ -466,6 +469,7 @@ fi
 }
 
 #[test]
+#[cfg(not(windows))]
 fn ac_rel_04_windows_exports_the_remaps_linker_flags_and_blake3_guard() {
     let output = windows_setup(
         r#"
@@ -495,7 +499,12 @@ tar() {
 
 #[test]
 fn ac_rel_04_windows_uses_llvm_and_prefers_blake3_intrinsics() {
-    assert!(read("Cargo.toml").contains(r#"blake3 = { version = "1", features = ["prefer_intrinsics"] }"#));
+    // Native builds only: the feature would change the WASM bytes the site's playground pin matches.
+    assert!(read("Cargo.toml").contains("\nblake3 = \"1\"\n"));
+    assert!(read("crates/velme-cli/Cargo.toml").contains(concat!(
+        "[target.'cfg(not(target_family = \"wasm\"))'.dependencies]\n",
+        "blake3 = { workspace = true, features = [\"prefer_intrinsics\"] }\n"
+    )));
     let script = read(".github/release/windows-build.sh");
     for setting in [
         "CC_x86_64_pc_windows_msvc=clang-cl",

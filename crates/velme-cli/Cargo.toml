@@ -42,6 +42,11 @@ velme-synth = { workspace = true, features = ["provider-anthropic", "provider-ol
 rustix = { workspace = true, features = ["event", "net", "termios"] }
 libc.workspace = true
 
+# BLAKE3 intrinsics for native builds only (D-321): a feature change also changes the WASM bytes, which the
+# site's playground pin must keep matching until the next release.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+blake3 = { workspace = true, features = ["prefer_intrinsics"] }
+
 [dev-dependencies]
 criterion.workspace = true
 insta.workspace = true
@@ -56,3 +61,4 @@ harness = false
 
 [lints]
 workspace = true
+
