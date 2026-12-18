@@ -23,6 +23,8 @@ pub(crate) struct Header<'a> {
     pub(crate) files: usize,
     pub(crate) trace: bool,
     pub(crate) preview: bool,
+    #[serde(default)]
+    pub(crate) load_only: bool,
     pub(crate) fetch: Vec<&'a str>,
     pub(crate) send: Vec<&'a str>,
     pub(crate) read: Vec<&'a str>,
@@ -294,6 +296,10 @@ fn inspect_frame(
         Outcome::Report(bytes) => return reply(bytes, &adapter, &adapter.files).map(Inspection::Report),
         _ => return Err(MalformedProtocol),
     };
+    // D-332: import verifies the locked program without preparing an invocation.
+    if h.load_only {
+        return reply(b"admitted".to_vec(), &adapter, &adapter.files).map(Inspection::Report);
+    }
     for (url, status, headers, body) in &responses {
         fixtures.push(FetchFixture {
             url,

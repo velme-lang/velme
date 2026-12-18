@@ -625,3 +625,213 @@ test("arch F8: the duplicate set keeps only the active request's completion ids 
   dispatch(tick(5));
   assert.equal(counts.discarded, 2);
 });
+
+test("ac_web_02 input edits preserve Check and invalidate pending and completed runs", () => {
+  const input = { kind: "input", modified: true };
+  const pending = apply(initial, open, explicit("Run"));
+  const checked = apply(pending, input, finish(pending));
+  assert(checked.check && checked.modified && !checked.active && !checked.pendingCheck);
+  const running = reduce(pending, finish(pending));
+  const ran = reduce(running, finish(running));
+  assert(ran.run);
+  for (const state of [running, ran]) {
+    const next = reduce(state, input);
+    assert.equal(next.check, ran.check);
+    assert.equal(next.revision, ran.revision);
+    assert(!next.run && !next.active && !next.pendingCheck);
+  }
+});
+
+test("ac_web_02 link and zip preserve raw input and default legacy projects", async () => {
+  const { payload, readProject, fragment, inflate, stored, unzip } = await import("./project.ts");
+  const legacy = { release: "a".repeat(64), id: "example", source: "", lock: "" };
+  for (const input of ['{"x": 9007199254740993}', "{", "", undefined]) {
+    const bytes = payload({ ...legacy, input }, legacy.release);
+    const expected = { ...legacy, input, artifacts: undefined };
+    assert.deepEqual(await unzip(stored([["project.json", bytes]])), expected);
+    assert.deepEqual(readProject(await inflate((await fragment(bytes)).slice(9))), expected);
+  }
+  assert.throws(() => readProject(payload({ ...legacy, input: null }, legacy.release)));
+});
+
+test("ac_web_02 D-332 stored project round trip and hostile archives", async () => {
+  const { zip, unzip, stored, cap } = await import("./project.ts");
+  const release = "a".repeat(64);
+  const project = { id: "dir/x.velme", source: "source", lock: "lock", input: " {", artifacts: [["b3:" + release, "data"]] };
+  const archive = zip(project, release);
+  assert.deepEqual(await unzip(archive), { ...project, release });
+  const files = ["x.velme", "velme.lock", "input.json", "playground.json"].map(name =>
+    ["x/" + name, Buffer.from(JSON.stringify({ release, id: project.id }))]);
+  for (const path of ["../x", "x/../evil", "/x", "x\\evil", "y/input.json", "x/input.json", "x/other",
+    "x/.velme/artifacts/b3-abc.json", "x/.velme/artifacts/b3-" + "z".repeat(64) + ".json"]) {
+    await assert.rejects(() => unzip(stored([...files, [path, Buffer.alloc(0)]])), path);
+  }
+  for (const offset of [14, 18, 22, archive.length - 12, archive.length - 6]) {
+    const bad = archive.slice();
+    bad[offset] ^= 1;
+    await assert.rejects(() => unzip(bad));
+  }
+  await assert.rejects(() => unzip(new Uint8Array(cap + 1)));
+  assert.throws(() => stored(Array(1025).fill(files[0])));
+});
+
+test("ac_web_02 findings 5 and 6 input expires undo and invalidates active and completed Preview", () => {
+  const preview = apply(initial, open, explicit("Preview"));
+  const done = finish(preview);
+  for (const state of [preview, reduce(preview, done)]) {
+    const next = reduce({ ...state, undo: true }, { kind: "input", modified: true });
+    assert(!next.undo && !next.active && !next.preview);
+    assert(!reduce(next, done).preview);
+  }
+});
+
+test("ac_web_02 findings 3 and 4 Check omits input, blank means {}, oversized Run reports VL0902", async () => {
+  globalThis.window ??= { setInterval, clearInterval, setTimeout, clearTimeout };
+  for (const input of ["", " \n", "é".repeat(8388609), " ".repeat(16777217)]) {
+    const calls = [];
+    const app = page({ draft(bytes, op) {
+      const frame = Buffer.from(bytes);
+      let pos = 0;
+      for (let i = 0; i < 4; ++i) pos += frame.readUInt32LE(pos) + 4;
+      calls.push([op, frame.toString("utf8", pos + 4, pos + 4 + frame.readUInt32LE(pos))]);
+      return '{"status":"ok","results":[],"diagnostics":[]}';
+    } });
+    app.editInput({ ...draft, input }, true);
+    app.state.dispatch(explicit("Run"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls.shift(), ["check", ""]);
+    if (input.length < 10) assert.deepEqual(calls, [["run", "{}"]]);
+    else {
+      const problem = app.results.get(get(app.state).run).report.diagnostics[0];
+      assert.equal(problem.code, "VL0902");
+      assert.equal(problem.message, "The input is too big.");
+    }
+  }
+});
+
+test("ac_web_02 round 2 findings 2, 4, 5 blank export, independent caps and dotted stems", async () => {
+  const { zip, unzip, payload, cap } = await import("./project.ts");
+  const release = "a".repeat(64);
+  const project = { ...draft, id: "math.v2.velme", input: " \n", lock: '"'.repeat(cap / 2) };
+  assert(payload(project, release).length > cap);
+  const archive = zip(project, release);
+  assert(Buffer.from(archive).includes("math.v2/math.v2.velme"));
+  assert.equal((await unzip(archive)).input, "{}");
+});
+
+test("ac_web_02 round 2 finding 8 input preserves active Check status with an old run", () => {
+  const pending = apply(initial, open, explicit("Run"));
+  const running = reduce(pending, finish(pending));
+  const check = apply(running, finish(running), explicit("Check"));
+  assert(check.run && check.active.kind === "Check");
+  assert.equal(reduce(check, { kind: "input", modified: true }).status, check.status);
+});
+
+test("ac_web_02 round 2 finding 6 Finder deflate, descriptor, bounds and header agreement", async () => {
+  const { stored, unzip } = await import("./project.ts");
+  const { deflateRawSync, crc32 } = await import("node:zlib");
+  const meta = JSON.stringify({ release: "a".repeat(64), id: "math.v2.velme" });
+  const text = Buffer.from(" ".repeat(100000));
+  const compressed = deflateRawSync(text);
+  const descriptor = Buffer.alloc(16);
+  [0x08074b50, crc32(text), compressed.length, text.length].forEach((v, i) => descriptor.writeUInt32LE(v, i * 4));
+  const path = "New folder/input.json";
+  const zip = Buffer.from(stored([[path, Buffer.concat([compressed, descriptor])],
+    ...["New folder/", "New folder/math.v2.velme", "New folder/velme.lock", "__MACOSX/New folder/._file", "New folder/.DS_Store"]
+      .map(name => [name, Buffer.alloc(0)]), ["New folder/playground.json", Buffer.from(meta)]]));
+  const central = zip.readUInt32LE(zip.length - 6);
+  zip.writeUInt16LE(8, 6);
+  zip.writeUInt16LE(8, 8);
+  zip.writeUInt32LE(1234, 10);
+  zip.fill(0, 14, 26);
+  zip.writeUInt16LE(8, central + 8);
+  zip.writeUInt16LE(8, central + 10);
+  descriptor.copy(zip, central + 16, 4);
+  assert.equal((await unzip(zip)).input, text.toString());
+  for (const at of [6, 8, 14, 18, 22, 30, 30 + path.length + compressed.length + 4, central + 16]) {
+    const bad = Buffer.from(zip);
+    bad[at] ^= 1;
+    await assert.rejects(unzip(bad));
+  }
+  const bomb = Buffer.from(zip);
+  bomb.writeUInt32LE(1, central + 24);
+  bomb.writeUInt32LE(1, 30 + path.length + compressed.length + 12);
+  await assert.rejects(unzip(bomb));
+  for (const flags of [1, 64]) {
+    const encrypted = Buffer.from(zip);
+    for (const at of [6, central + 8]) encrypted.writeUInt16LE(8 | flags, at);
+    await assert.rejects(unzip(encrypted));
+  }
+  const zip64 = Buffer.from(zip);
+  zip64.writeUInt32LE(0xffffffff, central + 24);
+  await assert.rejects(unzip(zip64));
+});
+
+test("ac_web_02 round 2 finding 6 overlapping local records, even in ignored metadata", async () => {
+  const { stored, unzip } = await import("./project.ts");
+  const hidden = "__MACOSX/x/._inner";
+  const inner = Buffer.from(stored([[hidden, Buffer.alloc(0)]])).subarray(0, 30 + hidden.length);
+  const meta = Buffer.from(JSON.stringify({ release: "a".repeat(64), id: "x.velme", source: "", lock: "" }));
+  const outer = "__MACOSX/x/._outer";
+  const zip = Buffer.from(stored([[outer, inner], [hidden, Buffer.alloc(0)], ["x/playground.json", meta],
+    ["x/x.velme", Buffer.alloc(0)], ["x/input.json", Buffer.alloc(0)], ["x/velme.lock", Buffer.alloc(0)]]));
+  assert.equal((await unzip(zip)).id, "x.velme");
+  const central = zip.readUInt32LE(zip.length - 6);
+  zip.writeUInt32LE(30 + outer.length, central + 46 + outer.length + 42);
+  await assert.rejects(unzip(zip));
+});
+
+test("ac_web_02 round 3 finding 8 cancelled Run-after-Check reports Check", () => {
+  const pending = apply(initial, open, explicit("Run"));
+  const edited = reduce(pending, { kind: "input", modified: true });
+  assert.equal(edited.status, "Check");
+  assert.equal(reduce(edited, finish(edited)).status, "Check finished");
+});
+
+test("ac_web_02 round 3 finding 6 oversized whitespace cannot become empty on export", async () => {
+  const { zip } = await import("./project.ts");
+  assert.throws(() => zip({ id: "x.velme", input: " ".repeat(16777217) }, "a".repeat(64)), /The input is too big/);
+});
+
+test("ac_web_02 round 3 findings 4 and 10 metadata respects root and UTF-8", async () => {
+  const { stored, unzip } = await import("./project.ts");
+  const files = [["x/playground.json", Buffer.from(JSON.stringify({ release: "a".repeat(64), id: "x.velme" }))],
+    ...["x/x.velme", "x/input.json", "x/velme.lock", ".DS_Store", "__MACOSX/x/._x.velme"].map(n => [n, Buffer.alloc(0)])];
+  await unzip(stored(files));
+  for (const path of ["other/.DS_Store", "__MACOSX/extra.velme", "__MACOSX/other/._x"]) {
+    await assert.rejects(unzip(stored([...files, [path, Buffer.alloc(0)]])));
+  }
+  const bad = Buffer.from(stored(files));
+  bad[bad.readUInt32LE(bad.length - 6) + 46] = 255;
+  await assert.rejects(unzip(bad), /ZIP entry names must be UTF-8/);
+});
+
+test("ac_web_02 round 3 finding 9 full legacy payload plus ZIP headers", async () => {
+  const { stored, unzip, cap } = await import("./project.ts");
+  const { crc32 } = await import("node:zlib");
+  const body = Buffer.alloc(cap, 32);
+  body.write(JSON.stringify({ release: "a".repeat(64), id: "x.velme", source: "", lock: "" }));
+  const shell = Buffer.from(stored([["project.json", Buffer.alloc(0)]]));
+  const at = shell.readUInt32LE(shell.length - 6);
+  for (const start of [14, at + 16]) {
+    shell.writeUInt32LE(crc32(body), start);
+    shell.writeUInt32LE(cap, start + 4);
+    shell.writeUInt32LE(cap, start + 8);
+  }
+  shell.writeUInt32LE(at + cap, shell.length - 6);
+  assert.equal((await unzip(Buffer.concat([shell.subarray(0, at), body, shell.subarray(at)]))).id, "x.velme");
+});
+
+test("ac_web_02 round 3 finding 11 unsigned descriptor with signature CRC", async () => {
+  const { stored, unzip } = await import("./project.ts");
+  const bytes = Buffer.from("ac0a7ad5504b07080400000004000000", "hex");
+  const data = Buffer.from(stored([[".DS_Store", bytes], ["project.json", Buffer.from(JSON.stringify({
+    release: "a".repeat(64), id: "x.velme", source: "", lock: "",
+  }))]]));
+  const central = data.readUInt32LE(data.length - 6);
+  data.writeUInt16LE(8, 6);
+  data.fill(0, 14, 26);
+  data.writeUInt16LE(8, central + 8);
+  bytes.copy(data, central + 16, 4);
+  assert.equal((await unzip(data)).id, "x.velme");
+});

@@ -142,7 +142,7 @@ revision are never shown as current. A finished check shows its revision, wall-c
 "No problems" when it found none. Each diagnostic shows its code, severity, message and location; selecting it
 moves the editor there. Run output is capped; past the cap a row states how many lines were hidden. The Run panel
 holds the run input, a JSON object edited as text and prefilled from the gallery pin (`{}` for a new project);
-Run uses the text current when it is pressed, decoded as `velme run` decodes it, and a malformed or mistyped
+Run uses the text current when it is pressed (an empty field means `{}`), decoded as `velme run` decodes it, and a malformed or mistyped
 input refuses the run with its diagnostic and no result (D-331). Editing the input never starts a check.
 
 **R-WEB-08** **Cancel and limits.** While an operation runs, its button becomes Cancel. Every operation ends
@@ -184,7 +184,9 @@ back to a selectable text box when clipboard access is refused. A refused reply 
 base64url) with the release id into the URL fragment only; an unmodified gallery project encodes only its
 gallery id. The run input is project data and travels with the files (D-331); never put a key, provider reply,
 run result or trace in a link. Above 8 KiB the dialog warns that
-chat apps may truncate the link and offers "Download project (.zip)"; Import accepts that file. An opened link
+chat apps may truncate the link and offers "Download project (.zip)"; Import accepts that file. The download is a
+folder `velme run --locked` runs unchanged: source, `velme.lock`, the held `.velme/artifacts/`, `input.json` and
+`playground.json`; Import also accepts the earlier single `project.json`, and checks every entry path (D-332). An opened link
 or import is an untrusted project under §2 admission limits: its lock is verified as any loaded lock, and
 nothing checks automatically, runs or builds until the user acts. A link from another release opens with a
 notice naming both releases. The disclosure states that a link carries the program into browser history and
