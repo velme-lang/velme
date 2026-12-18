@@ -7,7 +7,8 @@ import { createHash } from "node:crypto";
 import { chromium } from "playwright-core";
 import { serve } from "./pages.mjs";
 
-const watchdog = setTimeout(() => { console.error("demo gate deadline"); process.exit(1); }, 170_000);
+const deadline = Date.now() + 170_000;
+const watchdog = setTimeout(() => { console.error("demo gate deadline"); process.exit(1); }, deadline - Date.now());
 const [dir] = process.argv.slice(2);
 const site = await serve(dir);
 const short = { timeout: 3000 };
@@ -49,7 +50,14 @@ async function visit(context) {
   await page.addInitScript({ path: "tests/browser/node_modules/axe-core/axe.min.js" });
   await page.route("**/*", route => new URL(route.request().url()).origin === site.origin ? route.continue() : route.abort());
   await page.goto(site.origin);
-  await page.waitForFunction(() => document.querySelector("#status")?.textContent === "Ready");
+  try {
+    await page.waitForFunction(() => document.querySelector("#status")?.textContent === "Ready");
+  } catch (error) {
+    // Say what the page showed instead, so a slow runner and a page that never starts can be told apart.
+    const shown = await page.locator("#status").textContent({ timeout: 1000 }).catch(() => "(no #status)");
+    error.message += `\n#status: ${JSON.stringify(shown)}; console errors so far: ${JSON.stringify(problems)}`;
+    throw error;
+  }
   return page;
 }
 
@@ -323,6 +331,21 @@ function install(name, variant, mutate) {
 // An error from the scenario itself is tagged, so a variant that only breaks setup (the chunk fails to load, the demo
 // never opens) cannot count as the check failing.
 async function run(name, file = "cart.velme") {
+  // Each attempt clears the installed variant on exit, so the retry puts the same bytes back first.
+  const installed = new Map(site.state.replace);
+  try {
+    return await attempt(name, file);
+  } catch (error) {
+    // Setup is not what any check tests, so a page that didn't reach Ready on a loaded runner gets one fresh context,
+    // while there is time left for it. A scenario failure is never retried.
+    if (error.phase !== "setup" || error.name !== "TimeoutError" || deadline - Date.now() < 60_000) throw error;
+    console.error(`${name}: setup timed out, retrying once\n${error.message}`);
+    for (const [path, bytes] of installed) site.state.replace.set(path, bytes);
+    return attempt(name, file);
+  }
+}
+
+async function attempt(name, file) {
   const context = await browser.newContext();
   let phase = "setup";
   try {
