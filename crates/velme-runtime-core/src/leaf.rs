@@ -7,7 +7,7 @@ use velme_builtins::limits::MAX_OUTPUT_BYTES;
 use velme_check::{GoalChecks, Invocation, Membership};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_interp::{Budget, Interrupt, Limits, Spent};
-use velme_ir::{ValidIr, encode_value};
+use velme_ir::ValidIr;
 use velme_sema::hir::{Goal, GoalId, GoalKind, Program};
 
 /// The limits of one invocation of `goal`: its effective `max_fuel` and `max_memory` (R-RUN-16).
@@ -183,7 +183,7 @@ pub(crate) fn run_body(
 /// The `VL0606` of `goal`'s answer `value` if it is more than `max_output_bytes` of JSON (`runtime/30` §7), enforced
 /// last, after the membership walk and the checks (§4 step 9).
 fn oversized(program: &Program, goal: GoalId, value: &Value) -> Option<Diagnostic> {
-    if encode_value(value).is_ok() {
+    if crate::trace::value_size(value).is_some() {
         return None;
     }
     let Some(target) = program.goals.get(goal.0) else {

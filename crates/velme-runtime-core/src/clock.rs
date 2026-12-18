@@ -147,6 +147,10 @@ impl Watchdog {
             .saturating_sub(current)
     }
 
+    pub(crate) fn stop(&self) {
+        self.expired.store(true, Ordering::SeqCst);
+    }
+
     /// Whether the run has been going longer than `max_wall_clock`.
     pub fn timed_out(&self) -> bool {
         if self.expired.load(Ordering::SeqCst) {

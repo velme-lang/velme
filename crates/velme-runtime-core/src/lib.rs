@@ -7,6 +7,7 @@ pub mod build;
 pub mod clock;
 pub mod config;
 pub mod effects;
+pub mod embed;
 pub mod events;
 pub mod fetch;
 pub mod files;
