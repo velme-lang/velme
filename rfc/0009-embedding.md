@@ -1,11 +1,11 @@
 # RFC 0009: Embedding locked pure goals
 
-- **Status:** draft. Architect pre-read (3 P1, 7 P2, 2 P3) and re-check (3 P2, 2 P3) folded in.
+- **Status:** accepted 2026-12-18 by the owner (D-334–D-342). Architect pre-read (3 P1, 7 P2, 2 P3) and re-check (3 P2, 2 P3) folded in.
 - **Spec ids touched:**
   - `SPEC.md` INV-1–10, P-1/2. `language/10` R-SYN-06. `language/11` R-TYP-08/15/19/23/28/36, AC-TYP-11/12/14–16/28/34.
   - `runtime/30` R-RUN-09/10/12/14/16/17/20/24/26–28/31/39.
     `runtime/32` R-ART-03/10/14–16/23/24/26, AC-ART-11/12.
-  - `tooling/42` R-WEB-01–03/05–09/15, AC-WEB-04/05. Proposed AC-EMB-01–15 below.
+  - `tooling/42` R-WEB-01–03/05–09/15, AC-WEB-04/05. AC-EMB-01–15 (`runtime/33`).
   - `reference/92` D-21/23/36/85/222/299/300/302/305/307/309/312/323/326–330, Q-15/44/49/50. Proposed D-334–342.
 - **Invalidates locks:** no. No change to IR, builtins, language, artifact format, verification recipe or keys.
   Regenerating bindings is separate from rebuilding a lock (D-85, R-ART-03/23/24).
@@ -548,7 +548,7 @@ Worker or blocking the page for shell events. Neither choice is reopened here.
 
 ## Acceptance criteria sketch for P9c/P9d/P9e
 
-Proposed only. These ids would enter the spec after owner review.
+Recorded in `docs/spec/runtime/33-embedding.md` §2.
 
 | Id | Slice | Observable test |
 |---|---|---|
@@ -570,7 +570,7 @@ Proposed only. These ids would enter the spec after owner review.
 
 ## Decisions for the owner
 
-All entries are proposals. D-323 and D-326–328 remain the accepted direction.
+Accepted 2026-12-18 as worded below and recorded in `reference/92`. D-323 and D-326–328 remain the accepted direction.
 
 - **D-334** — Share admission, provider-free domain analysis, execution and schema projection in
   `velme-runtime-core`. Keep Stage 1's textual projection and protocol in the adapter.
