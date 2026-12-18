@@ -50,7 +50,8 @@ function observe() {
       }
       if (data.op !== "init") window.events.push({ op: data.op, at: performance.now() });
       if (data.op === "inspect" && window.holdPreview) {
-        this.onmessage = () => { window.previewHeld = true; };
+        const deliver = this.onmessage;
+        this.onmessage = event => { window.previewHeld = true; window.releasePreview = () => deliver(event); };
       }
       if (data.op === "check" && window.hold) {
         const deliver = this.onmessage;
@@ -254,6 +255,115 @@ async function p7p1b_r1_8() {
   assert.match(await page.locator("#panel").innerText(), /Main/);
   await capture(page, "30-empty-goal");
   await done(page);
+}
+
+async function ac_web_02_input() {
+  const page = await workspace();
+  await tab(page, "Run");
+  const input = page.getByLabel("Input (JSON)");
+  assert.deepEqual(JSON.parse(await input.inputValue()), { x: 4 });
+  await input.fill('{"x": 5}');
+  await input.press("Control+Enter");
+  assert.equal(await page.locator("#output").innerText(), "Main(5) = 11");
+  await capture(page, "input-success");
+  await button(page, "Share").click();
+  const link = new URL(await page.getByLabel("Project link").inputValue());
+  assert.match(link.hash, /^#project=/);
+  await button(page, "Close").click();
+  await input.fill('{"x": "a"}');
+  assert.equal(await page.locator("#output").count(), 0);
+  await button(page, "Run").click();
+  await page.getByText("Run refused").waitFor();
+  // Finding 7: check the input diagnostic independently of the location.
+  const refusal = await page.locator("#panel .row").first().innerText();
+  assert.match(refusal, /VL0902/);
+  assert(refusal.includes("Input `x` should be Number, but got text."));
+  assert.equal(await page.locator("#output").count(), 0);
+  await capture(page, "input-refused");
+  // Finding 2: admission must not decode the draft input.
+  await button(page, "Share").click();
+  const download = page.waitForEvent("download");
+  await button(page, "Download project (.zip)").click();
+  // Round 2 findings 1 and 7: the gallery pin no longer fits the downloaded signature.
+  const manifest = structuredClone(site.manifest);
+  manifest.gallery[0].input = { y: 5 };
+  repin(JSON.stringify(manifest));
+  // AC-WEB-02 round 3 finding 7: a slow archive cannot replace a later selection.
+  const race = await visit();
+  await race.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = function () {
+      File.prototype.arrayBuffer = read;
+      return new Promise(resolve => { window.finishRead = async () => resolve(await read.call(this)); });
+    };
+  });
+  const path = await (await download).path();
+  await race.locator("input[type=file]").setInputFiles(path);
+  await race.waitForFunction(() => window.finishRead);
+  await button(race, "Start empty").click();
+  await editor(race).waitFor();
+  await button(race, "Got it").click();
+  await button(race, "Share").click();
+  await race.evaluate(() => window.finishRead());
+  assert(await race.locator("dialog").isVisible());
+  await capture(race, "input-late");
+  // AC-WEB-02 round 3 finding 1: an untitled import still needs locked admission.
+  const { stored } = await import("../../playground/project.ts");
+  const bad = { release: site.manifest.release_id, id: "untitled.velme", source: example, lock: "[" };
+  await race.locator("dialog input[type=file]").setInputFiles({ name: "bad.zip", mimeType: "application/zip",
+    buffer: Buffer.from(stored([["project.json", Buffer.from(JSON.stringify(bad))]])) });
+  await race.getByText(/Cannot open this project/).waitFor();
+  await capture(race, "input-lock");
+  await done(race);
+
+  const imported = await visit();
+  await button(imported, "Start empty").click();
+  await editor(imported).waitFor();
+  await button(imported, "Got it").click();
+  await button(imported, "Share").click();
+  await imported.locator("dialog input[type=file]").setInputFiles(path);
+  await imported.locator(".cm-line").filter({ hasText: "goal Double" }).first().waitFor();
+  site.state.replace.clear();
+  await button(imported, "Run").click();
+  await imported.getByText("Run refused").waitFor();
+  assert.equal(await imported.getByLabel("Input (JSON)").inputValue(), '{"x": "a"}');
+  assert.equal(await imported.locator("#panel .row").first().innerText(), refusal);
+  assert.equal(await imported.locator("#output").count(), 0);
+  await done(imported);
+  await button(page, "Close").click();
+  await button(page, "Reset").click();
+  await button(page, "Reset project to the gallery original").click();
+  await tab(page, "Run");
+  assert.deepEqual(JSON.parse(await input.inputValue()), { x: 4 });
+  // Finding 6: editing input expires reset undo.
+  await input.fill('{"x": 6}');
+  assert.equal(await button(page, "Undo reset").count(), 0);
+  // Round 2 finding 4: escaped link payload overflows while the stored input fits.
+  await input.evaluate(node => {
+    node.value = '"'.repeat(2100000);
+    node.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await button(page, "Share").click();
+  await page.getByText("Project link exceeds 4 MiB.").waitFor();
+  await button(page, "Download project (.zip)").waitFor();
+  await capture(page, "input-zip-only");
+  await done(page);
+  // Finding 1: edit just the input while a replacement is being admitted.
+  const pending = await workspace();
+  await tab(pending, "Run");
+  await pending.evaluate(h => { window.holdPreview = true; location.hash = h; }, link.hash);
+  await pending.waitForFunction(() => window.previewHeld);
+  await pending.getByLabel("Input (JSON)").fill('{"x": 7}');
+  await pending.evaluate(() => window.releasePreview());
+  await button(pending, "Stay").click();
+  assert.equal(await pending.getByLabel("Input (JSON)").inputValue(), '{"x": 7}');
+  await done(pending);
+  const copy = await workspace(link.hash);
+  await tab(copy, "Run");
+  assert.equal(await copy.getByLabel("Input (JSON)").inputValue(), '{"x": 5}');
+  await copy.setViewportSize({ width: 390, height: 844 });
+  await capture(copy, "input-phone");
+  await done(copy);
 }
 
 async function p7p1b_r1_9() {
@@ -1007,6 +1117,7 @@ try {
   await main();
   await p7p1b_r4_1();
   for (const width of [1440, 390]) await p7p1b_r4_2(width);
+  await ac_web_02_input();
   await p7p1b_r4_3();
   await p7p1b_r4_4();
   await p7p1b_r4_5();

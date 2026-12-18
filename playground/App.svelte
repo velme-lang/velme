@@ -7,7 +7,7 @@
   // lazily (Q-52).
   import DemoPane from "./Demo.svelte";
   import { operationOf, tabs, type Tab, type Problem, type Operation } from "./state";
-  import { activate, cap, frame, fragment, gallery, inflate, payload, readProject, unzip, zip,
+  import { activate, archiveCap, inputError, nameError, cap, frame, fragment, gallery, inflate, payload, readProject, unzip, zip,
     type Card, type Project } from "./project";
 
   export let controller: Controller;
@@ -23,7 +23,7 @@
   const {
     state, results, disclosure, pastePrompt, pasteError, buildFeedback, lockMarks, builtArtifacts,
     demoView, loadDemos, startDemo, stopDemo, actDemo, restartDemo,
-    edit, stop, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
+    editInput, edit, stop, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
   } = host(controller, release, updated => {
     project = updated;
     if (menu === "Build" && dialog?.open) dialog.close();
@@ -92,7 +92,10 @@
   $: stale = [...new Set([...problems, ...diagnostics, ...previewProblems].filter(d => /^VL07/.test(d.code))
     .map(d => d.message.match(/`([A-Za-z_]\w*)`/)?.[1]).filter(Boolean))];
   $: goals = project ? Array.from(project.source.matchAll(/^goal\s+(\w+)/gm), m => m[1]) : [];
-  $: changed = !!project && (project.source !== original.source || project.lock !== original.lock);
+  function modified(current: Project, base: Project) {
+    return current.source !== base.source || current.lock !== base.lock || current.input !== base.input;
+  }
+  $: changed = !!project && modified(project, original);
   $: activeDeadline = $state.active?.kind === "Build" ? $state.buildDeadline : 30;
   $: showTimer = !!$state.active && ($state.active.kind !== "Build" || $state.active.phase === "in_flight");
   $: if (project && holder) {
@@ -128,12 +131,12 @@
       project = { ...project, source };
       cursor = -1;
       previous = undefined;
-      edit(project, source !== original.source || project.lock !== original.lock, false);
+      edit(project, modified(project, original), false);
     });
     editor.focus();
   }
 
-  async function open(id: string, shared?: ReturnType<typeof readProject> | true, origin = $state.revision, hash = "", token = ++activation) {
+  async function open(id: string, shared?: ReturnType<typeof readProject> | true, origin = project, hash = "", token = ++activation) {
     const { epoch, generation } = $state;
     abandon();
     loading = true;
@@ -144,22 +147,23 @@
       if (!card && !demo && id !== empty.id) throw Error("Unknown project");
       const base = card ? await activate(card, asset, sha256) : demo ? demoProject(demo) : empty;
       const incoming = shared && shared !== true ? shared : undefined;
-      const next = incoming ? { ...base, source: incoming.source, lock: incoming.lock } : { ...base };
-      const bytes = frame(next, release);
+      const next = incoming ? { ...base, source: incoming.source, lock: incoming.lock, artifacts: incoming.artifacts ?? base.artifacts,
+        input: incoming.input ?? base.input } : { ...base };
+      const bytes = frame({ ...next, input: incoming ? "" : base.input }, release);
       function superseded() {
         if (token !== activation || epoch !== $state.epoch || generation !== $state.generation) return true;
-        if (origin === $state.revision || !$state.modified) return false;
-        guard(() => void open(id, shared, $state.revision, hash));
+        if (origin === project || !$state.modified) return false;
+        guard(() => void open(id, shared, project, hash));
         return true;
       }
       if (superseded()) return;
       await replace(async () => {
         if (superseded()) return;
-        const admitted = (card || demo) && await admit(bytes);
+        const admitted = (card || demo || incoming) && await admit(bytes, !!incoming);
         if (superseded()) return;
         // A fresh link may be an unfinished source draft. It can be edited and
         // diagnosed, but cannot replace an existing project or publish a frame.
-        if ((card || demo) && !admitted && (!incoming || project)) throw Error("project refused");
+        if ((card || demo || incoming) && !admitted && (!incoming || project)) throw Error("project refused");
         stopDemo();
         demoActive = undefined;
         install(next, admitted ? bytes : undefined);
@@ -187,7 +191,7 @@
 
   async function follow(hash: string) {
     const token = ++activation;
-    const origin = $state.revision;
+    const origin = project;
     const { epoch, generation } = $state;
     abandon();
     loading = false;
@@ -196,8 +200,8 @@
       else if (hash.startsWith("#project=")) {
         const incoming = readProject(await inflate(hash.slice(9)));
         if (token !== activation || epoch !== $state.epoch || generation !== $state.generation) return;
-        if (origin !== $state.revision && $state.modified) {
-          guard(() => void open(incoming.id, incoming, $state.revision, hash));
+        if (origin !== project && $state.modified) {
+          guard(() => void open(incoming.id, incoming, project, hash));
           return;
         }
         await open(incoming.id, incoming, origin, hash, token);
@@ -208,12 +212,12 @@
     }
   }
 
-  async function home(origin = $state.revision, token = ++activation) {
+  async function home(origin = project, token = ++activation) {
     const { epoch, generation } = $state;
     abandon();
     await replace(async () => {
       if (token !== activation || epoch !== $state.epoch || generation !== $state.generation) return;
-      if (origin !== $state.revision && $state.modified) {
+      if (origin !== project && $state.modified) {
         guard(() => void home());
         return;
       }
@@ -340,7 +344,7 @@
       previous = undefined;
       dispatch({ kind: "expire", epoch });
     }, 10000);
-    edit(project, project.source !== original.source || project.lock !== original.lock, !undo);
+    edit(project, modified(project, original), !undo);
     void attach();
   }
 
@@ -351,35 +355,49 @@
       message = "Reduce the source to 256 KiB before sharing.";
       return;
     }
+    const sharedProject = project;
     const bytes = payload(project, release);
-    if (bytes.length > cap) {
+    try { archive = zip(project, release); }
+    catch (error) {
+      archive = undefined;
+      if (error instanceof Error && error.message === inputError) {
+        message = inputError;
+        return;
+      }
+    }
+    const suffix = !changed && project.id !== empty.id ? "#gallery=" + encodeURIComponent(project.id)
+      : bytes.length <= cap ? await fragment(bytes) : "";
+    if (epoch !== $state.epoch || revision !== $state.revision || sharedProject !== project) return;
+    if (!suffix && !archive) {
       message = "Reduce the project to 4 MiB before sharing or downloading.";
       return;
     }
     message = "";
-    const suffix = !changed && project.id !== empty.id ? "#gallery=" + encodeURIComponent(project.id)
-      : await fragment(bytes);
-    if (epoch !== $state.epoch || revision !== $state.revision) return;
-    archive = bytes;
-    link = location.origin + location.pathname + suffix;
+    link = suffix ? location.origin + location.pathname + suffix : "";
     show("Share");
   }
   function download() {
     if (!archive) return;
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([zip(archive)], { type: "application/zip" }));
+    a.href = URL.createObjectURL(new Blob([archive], { type: "application/zip" }));
     a.download = "velme-project.zip";
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
   async function importFile(file?: File) {
     if (!file) return;
+    const token = activation;
     try {
-      if (file.size > cap + 128) throw Error("Size");
-      const incoming = readProject(unzip(new Uint8Array(await file.arrayBuffer())));
+      if (file.size > archiveCap) throw Error("Size");
+      const incoming = await unzip(new Uint8Array(await file.arrayBuffer()));
+      if (token !== activation) return;
       dialog.close();
-      guard(() => void open(incoming.id, incoming));
-    } catch { dialog.close(); message = "Invalid project archive."; }
+      guard(() => { if (token === activation) void open(incoming.id, incoming); });
+    } catch (error) {
+      if (token !== activation) return;
+      dialog.close();
+      message = error instanceof Error && error.message === nameError ? nameError : "Invalid project archive.";
+    }
   }
 
   function action(op: Operation) {
@@ -393,6 +411,13 @@
     if (phone) select("Code");
     await tick();
     editor?.jump(problem);
+  }
+  function setInput(input: string) {
+    if (!project) return;
+    previous = undefined;
+    clearTimeout(undoTimer);
+    project = { ...project, input };
+    editInput(project, modified(project, original));
   }
   function keys(e: KeyboardEvent) {
     if (!project || dialog.open) return;
@@ -573,6 +598,10 @@
               {:else}<p>{$state.active?.kind === "Check" ? "Checking…" : "Check this revision to see problems."}</p>{/if}
             </div>
           {:else if panel === "Run"}
+            <label>Input (JSON)
+              <textarea class="run-input" rows="3" spellcheck="false" value={project.input}
+                on:input={e => setInput(e.currentTarget.value)}></textarea>
+            </label>
             <div class="trusted"><b>Velme</b>
               {#if stale.length}
                 <h2>Needs build</h2><p>{stale.join(", ")} changed since the last build.</p>
@@ -740,6 +769,7 @@
       <p>F8 goes to the next problem. Shift + F8 goes back.</p>
       <p>Escape cancels in results. Escape then Tab leaves the editor.</p>
     {:else if menu === "Share"}
+      {#if link}
       <p>The link puts your program in browser history and anywhere you paste it.</p>
       <label>Project link <input readonly value={link}></label>
       {#if link.length > 8192}<p>Above 8 KiB, chat apps may truncate this link.</p>{/if}
@@ -748,7 +778,9 @@
         try { await navigator.clipboard.writeText(link); button.textContent = "Copied"; }
         catch { button.textContent = "Select the link and copy it manually"; }
       }}>Copy link</button>
-      <button on:click={download}>Download project (.zip)</button>
+      {:else}<p>Project link exceeds 4 MiB.</p>{/if}
+      {#if archive}<button on:click={download}>Download project (.zip)</button>
+      {:else}<p>Project archive exceeds 4 MiB.</p>{/if}
       <label>Import .zip <input type="file" accept=".zip" on:change={e => importFile(e.currentTarget.files?.[0])}></label>
     {:else if menu === "Leave project?"}
       <p>Leaving discards your unsaved changes.</p>

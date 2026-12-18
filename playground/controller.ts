@@ -220,11 +220,11 @@ function unpack(frame: Uint8Array) {
   return { header, project, files, fixtures: frame.subarray(offset) };
 }
 
-function snapshot(frame: Uint8Array, preview: boolean, changes: [string, string][]) {
+function snapshot(frame: Uint8Array, preview: boolean, changes: [string, string][], load_only?: boolean) {
   const { header, project, files, fixtures } = unpack(frame);
   for (const [name, text] of changes) files.set(name, text);
   if (files.size > 1000) throw Error(limit);
-  const first = encoder.encode(JSON.stringify({ ...header, preview, trace: !preview && header.trace, files: files.size }));
+  const first = encoder.encode(JSON.stringify({ ...header, load_only, preview, trace: !preview && header.trace, files: files.size }));
   if (first.length > 65536) throw Error(limit);
   const fields = Array.from(files).flat().map(text => encoder.encode(text));
   const size = fields.reduce((n, field) => n + 4 + field.length, 4 + first.length + project.length + fixtures.length);
@@ -523,9 +523,9 @@ export class Controller {
     return this.#request(operation, approve, frame);
   }
 
-  async admit(candidate: Uint8Array) {
+  async admit(candidate: Uint8Array, imported = false) {
     unpack(candidate);
-    return await this.#request("run", undefined, candidate, true) === "admitted";
+    return await this.#request("run", undefined, candidate, imported ? "import" : "gallery") === "admitted";
   }
 
   async #ensureProviderPort(instance: Instance): Promise<void> {
@@ -1010,7 +1010,7 @@ export class Controller {
     }
   }
 
-  async #request(operation: Operation, approve?: Approval, candidate?: Uint8Array, admission = false): Promise<string> {
+  async #request(operation: Operation, approve?: Approval, candidate?: Uint8Array, admission?: "import" | "gallery"): Promise<string> {
     if (this.#active || this.#starting) throw Error("busy");
     const source = candidate ?? this.#frame;
     if (!source || this.#instances.size !== 2) throw Error("unavailable");
@@ -1019,7 +1019,8 @@ export class Controller {
     const instance = this.#instances.get(role)!;
     const { worker, workerId } = instance;
     const ids = { workerId, id: ++this.#sequence, revision: this.#revision, fileGeneration: this.#generation };
-    const frame = admission ? source.slice() : snapshot(source, operation === "preview", []);
+    const frame = admission === "gallery" ? source.slice() :
+      snapshot(source, operation === "preview", [], admission === "import" || undefined);
     return new Promise((resolve, reject) => {
       let accepting = false;
       const timer = setTimeout(() => interrupt(Error("timeout")), deadline);
@@ -1062,7 +1063,7 @@ export class Controller {
           }
           if (!data.report || typeof data.report !== "string" || !Array.isArray(data.changes)) throw Error("bad reply");
           if (data.report === limit) throw Error(limit);
-          if (admission) return retire(undefined, "refused");
+          if (admission) return retire(undefined, admission === "import" && data.report === "admitted" ? "admitted" : "refused");
           if (data.changes.length) {
             if (candidate || !accepting || operation !== "run") throw Error("unexpected changes");
             this.#frame = snapshot(this.#frame!, false, data.changes);

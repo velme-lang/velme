@@ -86,6 +86,7 @@ const revision = { epoch: decimal, generation: identifier, revision: identifier 
 const identity = { ...revision, requestId: identifier };
 const schemas = {
   open: { shared: boolean, hint: boolean },
+  input: { modified: boolean },
   edit: { modified: boolean, undo: boolean },
   explicit: { operation, mode: oneOf("direct", "paste") },
   switch_to_paste: {},
@@ -215,6 +216,16 @@ export function reduce(state: State, event: Event): State {
         modified: false, undo: false, shared: event.kind === "open" && event.shared,
         hint: event.kind === "open" && event.hint,
       };
+    }
+    case "input": {
+      // Keep the check, but drop any run requested for the previous input.
+      const running = active?.kind === "Run" || active?.kind === "Preview";
+      return schedule({
+        ...state, run: "", preview: "", undo: false, modified: event.modified,
+        active: running ? undefined : active?.runAfter ? { ...active, runAfter: false } : active,
+        queuedExplicit: state.queuedExplicit?.kind === "Run" || state.queuedExplicit?.kind === "Preview" ? undefined : state.queuedExplicit,
+        status: active?.runAfter ? active.kind : running || (!active && (state.run || state.preview)) ? "Edited" : state.status,
+      });
     }
     case "edit": {
       const checking = active?.kind === "Check" ? active : undefined;

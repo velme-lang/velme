@@ -1,6 +1,11 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 export const cap = 4 * 1024 * 1024;
+// Legacy project.json has two headers, two copies of its name and an end record.
+export const archiveCap = cap + 30 + 46 + 2 * "project.json".length + 22;
+export const inputError = "The input is too big.";
+export const nameError = "ZIP entry names must be UTF-8";
+export const oversized = (input: string) => encoder.encode(input).length > 16 * 1024 * 1024;
 const digestPattern = /^[a-f0-9]{64}$/;
 export type Card = {
   lesson: string; panels: string[];
@@ -115,15 +120,15 @@ export function frame(project: Project, build: string, trace = true) {
 
 // Only source and lock are editable project data. Resolve immutable artifacts from the pinned gallery.
 export function payload(project: Project, release: string) {
-  return encoder.encode(JSON.stringify({ release, id: project.id, source: project.source, lock: project.lock }));
+  return encoder.encode(JSON.stringify({ release, id: project.id, source: project.source, lock: project.lock, input: project.input }));
 }
 
 export function readProject(bytes: Uint8Array) {
   requireValid(bytes.length <= cap);
-  const { release, id, source, lock } = JSON.parse(decoder.decode(bytes));
+  const { release, id, source, lock, input } = JSON.parse(decoder.decode(bytes));
   requireValid(typeof release === "string" && digestPattern.test(release) && typeof id === "string" &&
-    typeof source === "string" && typeof lock === "string");
-  return { release, id, source, lock };
+    typeof source === "string" && typeof lock === "string" && (input === undefined || typeof input === "string"));
+  return { release, id, source, lock, input, artifacts: undefined as Project["artifacts"] | undefined };
 }
 
 export async function fragment(data: Uint8Array<ArrayBuffer>) {
@@ -137,14 +142,18 @@ export async function fragment(data: Uint8Array<ArrayBuffer>) {
 export async function inflate(value: string) {
   requireValid(value.length <= cap * 2 && /^[\w-]+$/.test(value));
   const bytes = Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
+  return decompress(bytes, cap);
+}
+
+async function decompress(bytes: Uint8Array<ArrayBuffer>, limit: number) {
   const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
-  const out = new Uint8Array(cap);
+  const out = new Uint8Array(limit);
   let used = 0;
   try {
-    for (let i = 0; i <= cap; ++i) {
+    for (let i = 0; i <= limit; ++i) {
       const { value, done } = await reader.read();
       if (done) return out.subarray(0, used);
-      requireValid(value.length && used + value.length <= cap);
+      requireValid(value.length && used + value.length <= limit);
       out.set(value, used);
       used += value.length;
     }
@@ -154,50 +163,173 @@ export async function inflate(value: string) {
   }
 }
 
-// A single stored entry. Re-encoding checks both directories, CRC and lengths without extracting paths.
-const filename = encoder.encode("project.json");
-export function zip(bytes: Uint8Array) {
-  requireValid(bytes.length <= cap);
+function stem(id: string) {
+  const name = id.split("/").at(-1)!;
+  requireValid(name.endsWith(".velme") && safePath(name.slice(0, -6)));
+  return name.slice(0, -6);
+}
+
+export function zip(project: Project, release: string) {
+  const { id, source, input, lock, artifacts } = project;
+  if (oversized(input)) throw Error(inputError);
+  const root = stem(id);
+  const files = new Map([
+    [root + ".velme", source], ["velme.lock", lock], ["input.json", input.trim() ? input : "{}"],
+    ["playground.json", JSON.stringify({ release, id })],
+  ]);
+  for (const [key, bytes] of artifacts) {
+    requireValid(/^b3:[a-f0-9]{64}$/.test(key));
+    files.set(".velme/artifacts/b3-" + key.slice(3) + ".json", bytes);
+  }
+  requireValid(files.size === 4 + artifacts.length);
+  return stored(Array.from(files, ([name, text]) => [root + "/" + name, encoder.encode(text)]));
+}
+
+function checksum(bytes: Uint8Array) {
   let crc = -1;
   for (const byte of bytes) {
     crc ^= byte;
     for (let i = 0; i < 8; ++i) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
   }
-  const offset = 30 + filename.length + bytes.length;
-  const size = 46 + filename.length;
+  return ~crc >>> 0;
+}
+
+const maxEntries = 1024;
+export function stored(files: [string, Uint8Array][]) {
+  requireValid(files.length <= maxEntries);
+  let offset = 0, size = 0;
+  const entries = files.map(([name, bytes]) => {
+    const filename = encoder.encode(name);
+    requireValid(filename.length <= 65535);
+    const start = offset;
+    offset += 30 + filename.length + bytes.length;
+    size += 46 + filename.length;
+    return { filename, bytes, start, crc: checksum(bytes) };
+  });
+  requireValid(offset + size + 22 <= cap);
   const data = new Uint8Array(offset + size + 22);
   const view = new DataView(data.buffer);
   let pos = 0;
   function short(n: number) { view.setUint16(pos, n, true); pos += 2; }
   function long(n: number) { view.setUint32(pos, n, true); pos += 4; }
-  function entry() {
-    [20, 0, 0, 0, 33].forEach(short);
-    [~crc, bytes.length, bytes.length].forEach(long);
-    short(filename.length);
-    short(0);
+  for (const central of [false, true]) {
+    for (const { filename, bytes, start, crc } of entries) {
+      long(central ? 0x02014b50 : 0x04034b50);
+      if (central) short(20);
+      [20, 0, 0, 0, 33].forEach(short);
+      [crc, bytes.length, bytes.length].forEach(long);
+      short(filename.length);
+      short(0);
+      if (central) { pos += 10; long(start); }
+      data.set(filename, pos);
+      pos += filename.length;
+      if (!central) { data.set(bytes, pos); pos += bytes.length; }
+    }
   }
-  long(0x04034b50);
-  entry();
-  data.set(filename, pos);
-  data.set(bytes, pos + filename.length);
-  pos = offset;
-  long(0x02014b50);
-  short(20);
-  entry();
-  pos = offset + 46;
-  data.set(filename, pos);
-  pos += filename.length;
   long(0x06054b50);
-  [0, 0, 1, 1].forEach(short);
+  [0, 0, files.length, files.length].forEach(short);
   long(size);
   long(offset);
   short(0);
   return data;
 }
 
-export function unzip(data: Uint8Array) {
-  const bytes = data.subarray(30 + filename.length, data.length - 46 - filename.length - 22);
-  const expected = zip(bytes);
-  requireValid(data.length === expected.length && data.every((byte, i) => byte === expected[i]));
-  return bytes;
+function safePath(path: string) {
+  return !/[\\:\0]/.test(path) && path.split("/").every(part => part && part !== "." && part !== "..");
+}
+
+// D-332. Walk the central directory, checking each local record before inflating it.
+export async function unzip(data: Uint8Array<ArrayBuffer>) {
+  requireValid(data.length <= archiveCap);
+  function entryName(bytes: Uint8Array) {
+    try { return decoder.decode(bytes); }
+    catch { throw Error(nameError); }
+  }
+  const view = new DataView(data.buffer, data.byteOffset, data.length);
+  const u16 = (at: number) => view.getUint16(at, true);
+  const u32 = (at: number) => view.getUint32(at, true);
+  function extras(at: number, length: number) {
+    const end = at + length;
+    while (at < end) {
+      requireValid(at + 4 <= end && u16(at) !== 1);
+      at += 4 + u16(at + 2);
+    }
+    requireValid(at === end);
+  }
+  let end = data.length - 22;
+  while (end >= 0 && data.length - end <= 65557 &&
+    (u32(end) !== 0x06054b50 || end + 22 + u16(end + 20) !== data.length)) --end;
+  const count = u16(end + 10), directory = u32(end + 16);
+  requireValid(end >= 0 && data.length - end <= 65557 && !u32(end + 4) && count === u16(end + 8) &&
+    count <= maxEntries && directory + u32(end + 12) === end);
+  const files = new Map<string, Uint8Array>();
+  const names = new Set<string>();
+  const ranges: [number, number][] = [];
+  let pos = directory, total = 0, root = "";
+  for (let i = 0; i < count; ++i) {
+    const flags = u16(pos + 8), method = u16(pos + 10), crc = u32(pos + 16);
+    const packed = u32(pos + 20), size = u32(pos + 24), length = u16(pos + 28), local = u32(pos + 42);
+    total += size;
+    requireValid(u32(pos) === 0x02014b50 && !u16(pos + 34) && !(flags & ~0x80e) &&
+      (method === 0 || method === 8) && total <= cap && u32(local) === 0x04034b50 &&
+      u16(local + 6) === flags && u16(local + 8) === method && u16(local + 26) === length);
+    const path = entryName(data.subarray(pos + 46, pos + 46 + length));
+    const dir = path.endsWith("/");
+    const name = dir ? path.slice(0, -1) : path;
+    requireValid(safePath(name) && !names.has(name) &&
+      entryName(data.subarray(local + 30, local + 30 + length)) === path);
+    names.add(name);
+    extras(pos + 46 + length, u16(pos + 30));
+    extras(local + 30 + length, u16(local + 28));
+    const start = local + 30 + length + u16(local + 28);
+    let stop = start + packed;
+    const values = [crc, packed, size];
+    requireValid(values.every((n, j) => {
+      const field = u32(local + 14 + j * 4);
+      return field === n || ((flags & 8) && field === 0);
+    }));
+    if (flags & 8) {
+      if (u32(stop) === 0x08074b50 && !values.every((n, j) => u32(stop + j * 4) === n)) stop += 4;
+      requireValid(values.every((n, j) => u32(stop + j * 4) === n));
+      stop += 12;
+    }
+    requireValid(stop <= directory && ranges.every(([a, b]) => stop <= a || local >= b));
+    ranges.push([local, stop]);
+    pos += 46 + length + u16(pos + 30) + u16(pos + 32);
+    const raw = data.subarray(start, start + packed);
+    const bytes = method ? await decompress(raw, size) : raw;
+    requireValid(bytes.length === size && checksum(bytes) === crc && (!dir || !size));
+    if (!dir && name === ".DS_Store") continue;
+    if (name === "__MACOSX" && dir) continue;
+    if (path.startsWith("__MACOSX/")) {
+      const [, mirror, ...parts] = name.split("/");
+      root ||= mirror;
+      requireValid(mirror === root && (dir || /^\._.+/.test(parts.at(-1) ?? "")));
+      continue;
+    }
+    root ||= name.split("/")[0];
+    requireValid(name.split("/")[0] === root);
+    if (!dir && name.endsWith("/.DS_Store")) continue;
+    if (dir) requireValid([root, root + "/.velme", root + "/.velme/artifacts"].includes(name));
+    else files.set(path, bytes);
+  }
+  requireValid(pos === end);
+  if (files.size === 1 && files.has("project.json")) return readProject(files.get("project.json")!);
+  requireValid(data.length <= cap);
+  function take(name: string) {
+    const path = root + "/" + name;
+    const bytes = files.get(path);
+    requireValid(bytes && files.delete(path));
+    return decoder.decode(bytes);
+  }
+  const { release, id } = JSON.parse(take("playground.json"));
+  requireValid(typeof release === "string" && digestPattern.test(release) && typeof id === "string");
+  const source = take(stem(id) + ".velme"), lock = take("velme.lock"), input = take("input.json");
+  const artifacts: Project["artifacts"] = [];
+  for (const [path, bytes] of files) {
+    const match = /^\.velme\/artifacts\/b3-([a-f0-9]{64})\.json$/.exec(path.slice(root.length + 1));
+    requireValid(path.startsWith(root + "/") && match && bytes.length <= 17 * 65536);
+    artifacts.push(["b3:" + match![1], decoder.decode(bytes)]);
+  }
+  return { release, id, source, lock, input, artifacts };
 }

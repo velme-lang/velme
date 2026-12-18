@@ -2,9 +2,9 @@ import { hostTables } from "./host-tables.ts";
 import { get, readonly } from "svelte/store";
 import type { BuildResult, BuildSession, Controller, Grant, PastePromptView, PasteSession } from "./controller";
 import type { BuildLimits, DisclosureView } from "./provider";
-import { frame, parseExact, type Project } from "./project.ts";
+import { frame, inputError, oversized, parseExact, type Project } from "./project.ts";
 import { DemoLane, previewSupported, previewUnsupported, type DemoSpec } from "./stage1.ts";
-import { operationOf, session, type Active, type Problem, type Report, type TraceGoal } from "./state.ts";
+import { session, type Active, type Problem, type Report, type TraceGoal } from "./state.ts";
 
 export { previewSupported, previewUnsupported };
 
@@ -178,7 +178,7 @@ export function host(
     if (!applied && state.counts.refused !== before && sameJob(job, active)) {
       const { epoch, revision, generation, requestId } = job;
       dispatch({ kind: "finish", epoch, revision, generation, requestId, eventId: requestId + ":finish",
-        status: operationOf(job) + " failed", problems: true, report: "" });
+        status: job.kind + " failed", problems: true, report: "" });
     }
     return applied;
   }
@@ -202,11 +202,11 @@ export function host(
   function applyBuildResult(draft: Project, result: BuildResult): { status: string; problems: boolean; published: boolean } {
     if (result.status === "ok" && typeof result.lock === "string") {
       previousLock = { lock: draft.lock, artifacts: draft.artifacts };
-      const updated: Project = { ...draft, lock: result.lock, artifacts: result.artifacts };
+      const updated: Project = { ...draft, input: project?.input ?? draft.input, lock: result.lock, artifacts: result.artifacts };
       lockGeneration += 1n;
       lockMarks.write(diffLock(draft.lock, result.lock, draft.id));
       builtArtifacts.write(lockPins(result.lock, draft.id.split("/").at(-1) ?? draft.id));
-      install(updated, frame(updated, release));
+      install(updated, frame({ ...updated, input: "" }, release));
       onLockChange?.(updated);
       buildFeedback.write({ status: "Build finished", diagnostics: result.diagnostics });
       return { status: "Build finished", problems: false, published: true };
@@ -218,7 +218,7 @@ export function host(
 
   async function execute(job: Active, draft: Project) {
     const { kind, requestId, revision, generation } = job;
-    const label = operationOf(job)!;
+    const label = kind;
     const key = kind === "Run" ? "run" : kind === "Check" ? "check" : "preview";
     const start = performance.now();
     const clock = window.setInterval(() => complete(job, { kind: "tick", epoch: job.epoch, revision, requestId, generation,
@@ -229,11 +229,20 @@ export function host(
     try {
       await controller.ready();
       if (!sameJob(job, active)) return;
-      const raw = await controller.draft(frame(draft, release), key, scope => scope.goal === draft.goal &&
-        scope.preview === (kind === "Preview") && ["fetch", "send", "read", "write"].every(name =>
-          Array.isArray(scope[name]) && scope[name].length === 0));
-      if (!sameJob(job, active) || get(state).revision !== revision) return;
-      const value: Report = parseExact(raw);
+      const rawInput = kind === "Check" ? "" : draft.input;
+      let value: Report;
+      if (oversized(rawInput)) {
+        value = { status: "error", results: [], diagnostics: [
+          { code: "VL0902", severity: "error", file: draft.id, message: inputError },
+        ] };
+      } else {
+        const input = kind === "Check" || rawInput.trim() ? rawInput : "{}";
+        const raw = await controller.draft(frame({ ...draft, input }, release), key, scope => scope.goal === draft.goal &&
+          scope.preview === (kind === "Preview") && ["fetch", "send", "read", "write"].every(name =>
+            Array.isArray(scope[name]) && scope[name].length === 0));
+        if (!sameJob(job, active) || get(state).revision !== revision) return;
+        value = parseExact(raw);
+      }
       problems = !successful(value);
       if (problems) status = (kind === "Check" ? "Check" : label) + " · problems found";
       record(requestId, { report: value, time: new Date().toLocaleTimeString(),
@@ -259,7 +268,7 @@ export function host(
       await controller.ready();
       if (!sameJob(job, active) || get(state).revision !== revision || !choice) return;
       const started = await controller.beginBuild(
-        frame(draft, release),
+        frame({ ...draft, input: "" }, release),
         { tuple: choice.tuple, revision: BigInt(revision).toString(), limits: choice.limits },
         () => BigInt(get(state).revision).toString(),
       );
@@ -338,7 +347,7 @@ export function host(
       if (!sameJob(job, active) || get(state).revision !== revision) return;
       const grant = pasteGrant;
       pasteGrant = undefined;
-      const started = await controller.beginPaste(frame(draft, release), {
+      const started = await controller.beginPaste(frame({ ...draft, input: "" }, release), {
         revision: BigInt(revision).toString(),
         lockGeneration: lockGeneration.toString(),
       }, grant);
@@ -514,7 +523,7 @@ export function host(
     lockMarks.write(new Map());
     builtArtifacts.write(new Map());
     buildFeedback.write(undefined);
-    install(restored, frame(restored, release));
+    install(restored, frame({ ...restored, input: "" }, release));
     onLockChange?.(restored);
     dispatch({ kind: "revert_lock" });
   }
@@ -554,9 +563,9 @@ export function host(
     return task;
   }
 
-  async function admit(bytes: Uint8Array) {
+  async function admit(bytes: Uint8Array, imported: boolean) {
     inspecting = true;
-    try { return await controller.admit(bytes); }
+    try { return await controller.admit(bytes, imported); }
     finally { inspecting = false; }
   }
 
@@ -576,6 +585,10 @@ export function host(
     demoView: readonly(demoView), loadDemos, startDemo, stopDemo,
     actDemo: (kind: string, args: string[], gesture: boolean) => lane?.send(kind, args, gesture),
     restartDemo: () => lane?.restart(),
+    editInput(next: Project, modified: boolean) {
+      project = next;
+      dispatch({ kind: "input", modified });
+    },
     stop, edit, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
   };
 }
