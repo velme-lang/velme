@@ -6,6 +6,10 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+### Security
+
+- Dependency update: wasmtime 51.0.2 (RUSTSEC-2026-0691 to -0693).
+
 ## [0.5.0-alpha.1] - 2026-12-17
 
 The `velme/0.5` header adds outbound actions with `send` ([RFC 0007](rfc/0007-outbound-action.md)); builtins `0.5`
