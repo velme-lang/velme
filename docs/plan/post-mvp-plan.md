@@ -145,6 +145,9 @@ The shared base for Velme-owned view state, the TypeScript embedding and forms f
 reusable way to load a locked pure goal, run it and type its values in TypeScript. Starts by showing professionals
 the Velme that already runs the playground.
 
+- **P9i: run input (D-331).** The Run panel gets an editable JSON input, prefilled from the gallery pin, that Run
+  passes to the project goal through the existing worker decoder; a bad input refuses the run with its
+  diagnostic. The input travels in share links and the .zip, and a gallery reset restores the pin.
 - **P9a: show the source.** Each part of the playground run by Velme (today the cart and form demos) links to its
   `.velme` source, lock and tests in the public repo, and a velme.dev page "The playground runs on Velme" lists them.
   Every later migrated record adds its own link in its slice.
@@ -158,8 +161,8 @@ the Velme that already runs the playground.
   generated from the locked program; a changed lock, field, domain or payload fails stale bindings before they run.
 - **P9e: optional values and domains** at the embedding boundary, with the same membership rules as native runs.
 
-**Order:** P9a → P9b → P9c → P9d → P9e.
-**User verifies:** the playground's demo links and the velme.dev page; one locked goal run from Node and from the
+**Order:** P9i → P9a → P9b → P9c → P9d → P9e.
+**User verifies:** `double_then_add_one` run with `{"x": 5}` gives 11; the playground's demo links and the velme.dev page; one locked goal run from Node and from the
 browser with identical output.
 
 ### P10 — First Velme-owned playground state (D-326, D-327, D-329, D-330)
