@@ -197,6 +197,7 @@ docs/spec/
     30-execution-vibevm.md        interpreter, DAG scheduler, failures, determinism, trace, budgets
     31-wasm-sandbox.md            WASM backend, Wasmtime limits, host functions, Component Model path
     32-artifacts-cache.md         fingerprints, manifest, lockfile, cache layout, Coach (Future)
+    33-embedding.md               locked pure goals from Node, the browser and native hosts (RFC 0009)
   tooling/
     40-cli.md                     commands, I/O formats, explain, trace, exit codes
     41-security-privacy.md        capabilities, threat model, secrets, learner privacy
