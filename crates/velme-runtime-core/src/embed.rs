@@ -1,0 +1,571 @@
+//! Atomic locked admission and synchronous pure calls (RFC 0009 §§1–5).
+mod admission;
+mod limits;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use velme_builtins::Value;
+use velme_builtins::execution::HostBudget;
+use velme_builtins::limits::MAX_WALL_CLOCK_MS;
+use velme_diagnostics::{Code, Diagnostic};
+use velme_ir::Fingerprint;
+use velme_sema::hir::{GoalId, Program};
+
+use crate::clock::{Clock, Watchdog};
+use crate::input::{MAX_INPUT_BYTES, decode_reporting};
+use crate::registry::Registry;
+use crate::sched::{Embedded, GoalRun, Options};
+use crate::trace::Trace;
+use limits::{Bounds, SLOT, reserve, resource};
+
+/// Borrowed program bytes, read only during load (D-335).
+#[derive(Clone, Copy)]
+pub struct Snapshot<'a> {
+    /// Normalized project-relative source file.
+    pub path: &'a str,
+    /// UTF-8 source.
+    pub source: &'a [u8],
+    /// Optional project defaults.
+    pub config: Option<&'a [u8]>,
+    /// Complete velme.lock.
+    pub lock: &'a [u8],
+    /// Exact artifact bytes indexed by their declared address.
+    pub artifacts: &'a [(Fingerprint, &'a [u8])],
+}
+
+/// A trusted dispatch mapping, with source type names (RFC 0009 §2).
+#[derive(Clone, Copy)]
+pub struct Event<'a> {
+    /// Unique application key.
+    pub kind: &'a str,
+    /// Selected goal name.
+    pub goal: &'a str,
+    /// First parameter and returned state type.
+    pub state: &'a str,
+    /// Second parameter, absent on payload-free events.
+    pub payload: Option<&'a str>,
+}
+
+/// Failure selection shared by all hosts (D-338).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Kind {
+    /// Invalid program, policy, input or operation.
+    Refused,
+    /// Language or physical ceiling.
+    Limit,
+    /// Failure during admitted evaluation.
+    RuntimeError,
+    /// Descriptor mismatch.
+    StaleBinding,
+}
+
+/// Failures outside the language diagnostics (D-338).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum HostReason {
+    /// Invalid framing, encoding or selection.
+    MalformedFrame,
+    /// Selected signature outside the supported boundary.
+    UnsupportedType,
+    /// Another operation is active.
+    Busy,
+    /// The host stopped an active operation.
+    Cancelled,
+    /// The handle has been retired.
+    Disposed,
+    /// A physical envelope bound was reached.
+    ResourceLimit,
+    /// A host deadline elapsed.
+    Deadline,
+}
+
+/// Native trace retained by the caller, never by the handle (D-338).
+#[derive(Debug)]
+pub struct Execution {
+    run: Box<GoalRun>,
+    path: String,
+}
+
+impl Execution {
+    /// The native trace including the stopped projection (R-RUN-31).
+    pub fn trace(&self) -> Trace<'_> {
+        self.run.trace(&self.path)
+    }
+
+    /// Root fuel and value memory spent (R-RUN-16).
+    pub fn spent(&self) -> (u64, u64) {
+        (self.run.fuel, self.run.memory)
+    }
+}
+
+/// A completed call and its canonical UTF-8 result (D-336).
+#[derive(Debug)]
+pub struct Completed {
+    /// Canonical value, in declaration order.
+    pub value: String,
+    /// The completed invocation's trace.
+    pub execution: Execution,
+}
+
+/// One failure with its native diagnostics in order, or a host reason (D-338).
+#[derive(Debug)]
+pub struct Failure {
+    /// Stable category.
+    pub kind: Kind,
+    /// Present only for host failures.
+    pub reason: Option<HostReason>,
+    /// Primary followed by all secondary diagnostics.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Present when execution failed in the language runtime.
+    pub execution: Option<Execution>,
+}
+
+impl Failure {
+    fn host(reason: HostReason) -> Self {
+        let kind = match reason {
+            HostReason::ResourceLimit | HostReason::Deadline => Kind::Limit,
+            HostReason::MalformedFrame
+            | HostReason::UnsupportedType
+            | HostReason::Busy
+            | HostReason::Cancelled
+            | HostReason::Disposed => Kind::Refused,
+        };
+        Self {
+            kind,
+            reason: Some(reason),
+            diagnostics: Vec::new(),
+            execution: None,
+        }
+    }
+
+    fn invalid(message: impl Into<String>) -> Self {
+        Self::from(Diagnostic::new(Code::InvalidInput, Default::default(), message))
+    }
+
+    fn language(diagnostics: Vec<Diagnostic>) -> Self {
+        let Some(primary) = diagnostics.first() else {
+            return Self::from(Diagnostic::internal_error());
+        };
+        let kind = match primary.code {
+            Code::BudgetExceeded
+            | Code::MemoryLimitExceeded
+            | Code::CallLimitExceeded
+            | Code::SizeLimitExceeded
+            | Code::NestingTooDeep
+            | Code::RunLimitExceeded
+            | Code::Timeout => Kind::Limit,
+            Code::CheckFailed | Code::OutputOutsideDomain | Code::ArithmeticError | Code::InternalError => {
+                Kind::RuntimeError
+            }
+            _ => Kind::Refused,
+        };
+        Self {
+            kind,
+            diagnostics,
+            reason: None,
+            execution: None,
+        }
+    }
+}
+
+impl From<Diagnostic> for Failure {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Self::language(vec![diagnostic])
+    }
+}
+
+fn malformed() -> Failure {
+    Failure::host(HostReason::MalformedFrame)
+}
+
+struct Admitted {
+    program: Program,
+    path: String,
+    source: String,
+    registry: Registry,
+    roots: Vec<GoalId>,
+    events: std::collections::BTreeMap<String, usize>,
+    held: u64,
+}
+
+enum Active {
+    Starting,
+    Running(Arc<Watchdog>),
+}
+
+// The host clock can unwind during startup or execution. Keep the slot
+// occupied until the last state check, and release it on every exit.
+struct ActiveCall<'a>(Option<&'a Handle>);
+
+impl ActiveCall<'_> {
+    fn finish(mut self, state: &mut State) {
+        state.active = None;
+        self.0 = None;
+    }
+}
+
+impl Drop for ActiveCall<'_> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0 {
+            handle.state().active = None;
+        }
+    }
+}
+
+struct State {
+    admitted: Option<Arc<Admitted>>,
+    active: Option<Active>,
+    cancelled: bool,
+}
+
+/// One immutable selected program with at most one call in flight (D-335, D-337).
+pub struct Handle {
+    state: Mutex<State>,
+    bounds: Bounds,
+    clock: Arc<dyn Clock>,
+}
+
+#[derive(Debug)]
+struct Monotonic(Instant);
+impl Clock for Monotonic {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+#[derive(Debug)]
+struct PureClock;
+impl velme_synth::WallClock for PureClock {
+    fn unix_millis(&self) -> i64 {
+        0
+    }
+}
+impl Clock for PureClock {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// Load selected roots in order (D-335). Limits are decimal counts in bytes, frames, fuel or milliseconds.
+/// Load accepts snapshot_bytes, message_bytes, live_bytes, frames, load_ms and all call ceilings.
+pub fn load(
+    snapshot: Snapshot<'_>,
+    roots: &[&str],
+    events: &[Event<'_>],
+    limits: &[(&str, &str)],
+) -> Result<Handle, Failure> {
+    load_with_clock(snapshot, roots, events, limits, Arc::new(Monotonic(Instant::now())))
+}
+
+/// Load with a host monotonic watchdog clock (R-RUN-24).
+pub fn load_with_clock(
+    snapshot: Snapshot<'_>,
+    roots: &[&str],
+    events: &[Event<'_>],
+    limits: &[(&str, &str)],
+    clock: Arc<dyn Clock>,
+) -> Result<Handle, Failure> {
+    let start = clock.now();
+    let bounds = Bounds::SYSTEM.lower(limits, true)?;
+    let check = || {
+        if clock.now().saturating_sub(start) > Duration::from_millis(bounds.load_ms) {
+            Err(Failure::host(HostReason::Deadline))
+        } else {
+            Ok(())
+        }
+    };
+    let admitted = admission::admit(snapshot, roots, events, bounds, &check);
+    check()?;
+    Ok(Handle {
+        state: Mutex::new(State {
+            admitted: Some(Arc::new(admitted?)),
+            active: None,
+            cancelled: false,
+        }),
+        bounds,
+        clock,
+    })
+}
+
+impl State {
+    fn retired(&self) -> Failure {
+        Failure::host(if self.cancelled {
+            HostReason::Cancelled
+        } else {
+            HostReason::Disposed
+        })
+    }
+}
+
+impl Handle {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Resolve only application-approved events to selected slots (D-335).
+    pub fn event_slot(&self, kind: &str) -> Result<usize, Failure> {
+        let state = self.state();
+        let admitted = state
+            .admitted
+            .as_ref()
+            .ok_or_else(|| Failure::host(HostReason::Disposed))?;
+        admitted.events.get(kind).copied().ok_or_else(malformed)
+    }
+
+    /// Interrupt an in-flight call and retire its instance (D-337).
+    pub fn cancel(&self) {
+        let mut state = self.state();
+        if state.active.is_some() && state.admitted.is_some() {
+            if let Some(Active::Running(active)) = &state.active {
+                active.stop();
+            }
+            state.cancelled = true;
+            state.admitted = None;
+        }
+    }
+
+    /// Release this program and invalidate outstanding replies, idempotently (D-337).
+    pub fn dispose(&self) {
+        let mut state = self.state();
+        if let Some(Active::Running(active)) = &state.active {
+            active.stop();
+        }
+        state.admitted = None;
+    }
+
+    /// Invoke a selected slot with a canonical input object (D-336). Call ceilings are
+    /// max_fuel, max_memory, max_run_fuel, max_run_output_bytes and run_ms.
+    pub fn call(&self, slot: usize, frame: &[u8], limits: &[(&str, &str)]) -> Result<Completed, Failure> {
+        let (program, id, bounds) = {
+            let mut state = self.state();
+            let admitted = state
+                .admitted
+                .as_ref()
+                .ok_or_else(|| Failure::host(HostReason::Disposed))?;
+            if state.active.is_some() {
+                return Err(Failure::host(HostReason::Busy));
+            }
+            let id = *admitted.roots.get(slot).ok_or_else(malformed)?;
+            let bounds = self.bounds.lower(limits, false)?;
+            let program = Arc::clone(admitted);
+            state.active = Some(Active::Starting);
+            (program, id, bounds)
+        };
+        let active = ActiveCall(Some(self));
+        // Clock callbacks may re-enter this handle, including cancelling this call.
+        let mut options = Options::new(self.clock.clone(), Arc::new(PureClock), Arc::new(PureClock));
+        options.limits = (bounds.fuel, bounds.output);
+        options.max_wall_clock = Duration::from_millis(bounds.run_ms);
+        let watchdog = Arc::new(Watchdog::start(&options));
+        {
+            let mut state = self.state();
+            if state.admitted.is_none() {
+                return Err(state.retired());
+            }
+            state.active = Some(Active::Running(Arc::clone(&watchdog)));
+        }
+        let result = program.execute(id, frame, bounds, options, &watchdog);
+        let expired = watchdog.timed_out();
+        let mut state = self.state();
+        active.finish(&mut state);
+        if state.admitted.is_none() {
+            return Err(state.retired());
+        }
+        if expired {
+            state.admitted = None;
+            let code = result
+                .as_ref()
+                .err()
+                .and_then(|failure| failure.diagnostics.first())
+                .map(|d| d.code);
+            if code != Some(Code::RunLimitExceeded) {
+                if bounds.run_ms < MAX_WALL_CLOCK_MS {
+                    return Err(Failure::host(HostReason::Deadline));
+                }
+                if code != Some(Code::Timeout) {
+                    let target = program.program.goals.get(id.0).ok_or_else(Diagnostic::internal_error)?;
+                    let failure =
+                        velme_builtins::execution::Failure::from(velme_builtins::execution::Error::Interrupted);
+                    return Err(failure.diagnostic(&target.name, target.span).into());
+                }
+            }
+        }
+        result
+    }
+}
+
+impl Admitted {
+    fn execute(
+        &self,
+        id: GoalId,
+        frame: &[u8],
+        bounds: Bounds,
+        mut options: Options,
+        watchdog: &Arc<Watchdog>,
+    ) -> Result<Completed, Failure> {
+        let len = frame.len() as u64;
+        if len > MAX_INPUT_BYTES {
+            return Err(crate::input::too_large().into());
+        }
+        if len > bounds.message {
+            return Err(resource());
+        }
+        let host = Arc::new(bounds.budget(self.held)?);
+        let text = std::str::from_utf8(frame).map_err(|_| malformed())?;
+        let target = self.program.goals.get(id.0).ok_or_else(Diagnostic::internal_error)?;
+        // Hold decoded input and source names while scanning. The scanner reserves
+        // escaped decimal paths separately, before formatting the diagnostic.
+        let scratch = 1024 + self.source.len() as u64 * 4;
+        reserve(
+            &host,
+            len.checked_mul(3)
+                .and_then(|n| n.checked_add(scratch))
+                .ok_or_else(resource)?,
+        )?;
+        let mut remaining = bounds.message;
+        let count = match limits::measure(text, bounds.frames as usize, Some((target, &host))) {
+            Ok(count) => count,
+            Err(error) => {
+                for diag in &error.diagnostics {
+                    limits::charge_diagnostic(&host, &mut remaining, diag)?;
+                }
+                return Err(error);
+            }
+        };
+        reserve(&host, count * SLOT)?;
+        let mut diagnostics = Vec::new();
+        let inputs = decode_reporting(&self.program, id, Some(text), &[], |diag| {
+            limits::charge_diagnostic(&host, &mut remaining, &diag)?;
+            diagnostics.push(diag);
+            Ok::<_, Failure>(())
+        })?;
+        if !diagnostics.is_empty() {
+            return Err(Failure::language(diagnostics));
+        }
+        host.release(scratch);
+        let fields = target
+            .params
+            .iter()
+            .map(|p| p.name.clone())
+            .zip(inputs.iter().cloned())
+            .collect();
+        let object = Value::record("", fields);
+        let encoded = serde_json::to_vec(&crate::trace::OrderedValue(&object)).map_err(|_| malformed())?;
+        if encoded != frame {
+            return Err(Diagnostic::new(
+                Code::InvalidInput,
+                target.span,
+                "Give the inputs as canonical JSON in parameter order.",
+            )
+            .into());
+        }
+        drop(encoded);
+        drop(object);
+        host.release(len);
+        // The scheduler owns its program and registry during the run.
+        reserve(&host, self.held)?;
+        options.host_budget = Some(Arc::clone(&host));
+        let call = Embedded {
+            watchdog: Arc::clone(watchdog),
+            limits: bounds.invocation,
+        };
+        let run = call.run(&self.program, id, &self.source, &self.registry, inputs, options);
+        host.release(self.held);
+        if host.exhausted() && run.stopped_by.is_none() {
+            return Err(resource());
+        }
+        let execution = Execution {
+            run: Box::new(run),
+            path: self.path.clone(),
+        };
+        match &execution.run.outcome {
+            Ok(value) => {
+                let value = encode_result(value, bounds, &host)?;
+                Ok(Completed { value, execution })
+            }
+            Err(failed) => {
+                let mut failure = Failure::language(failed.diagnostics());
+                failure.execution = Some(execution);
+                Err(failure)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static MATERIALIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn materialize(value: &Value, bytes: u64) -> Result<String, Failure> {
+    #[cfg(test)]
+    MATERIALIZATIONS.set(MATERIALIZATIONS.get() + 1);
+    let mut json = Vec::with_capacity(bytes as usize);
+    serde_json::to_writer(&mut json, &crate::trace::OrderedValue(value)).map_err(|_| Diagnostic::internal_error())?;
+    String::from_utf8(json).map_err(|_| Diagnostic::internal_error().into())
+}
+
+fn encode_result(value: &Value, bounds: Bounds, host: &HostBudget) -> Result<String, Failure> {
+    let bytes = crate::trace::value_size(value).ok_or_else(Diagnostic::internal_error)?;
+    if bytes > bounds.message || !within_depth(value, bounds.frames) {
+        return Err(resource());
+    }
+    reserve(host, bytes)?;
+    materialize(value, bytes)
+}
+
+fn within_depth(value: &Value, frames: u64) -> bool {
+    match value {
+        Value::List(items) => frames > 0 && items.iter().all(|item| within_depth(item, frames - 1)),
+        Value::Record(record) => frames > 0 && record.fields.iter().all(|(_, item)| within_depth(item, frames - 1)),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use velme_builtins::limits::MIB;
+
+    #[test]
+    fn p9c1_r2_1_decimal_path_precedes_diagnostic_charge() {
+        let p =
+            velme_test_support::program("language: velme/0.3\ngoal Echo(x: Number) -> Number:\n    plan: \"Echo.\"\n");
+        let frame = format!(
+            r#"{{"{}":99999999999999999999999999999999}}"#,
+            "/".repeat(4 * MIB as usize)
+        );
+        let mut bounds = Bounds::SYSTEM;
+        bounds.live = 18 * MIB;
+        let host = bounds.budget(0).unwrap();
+        reserve(&host, 1024 + frame.len() as u64 * 3).unwrap();
+        // Inspect the scanner's failure before the caller charges the retained note.
+        let error = limits::measure(&frame, bounds.frames as usize, Some((&p.goals[0], &host))).unwrap_err();
+        assert_eq!(error.reason, Some(HostReason::ResourceLimit));
+        let host = bounds.budget(0).unwrap();
+        let frame = r#"{"a~/b":99999999999999999999999999999999}"#;
+        let error = limits::measure(frame, bounds.frames as usize, Some((&p.goals[0], &host))).unwrap_err();
+        assert_eq!(error.diagnostics[0].notes, ["at `/a~0~1b`"]);
+    }
+
+    #[test]
+    fn p9c1_r2_4_preflight_before_materializing_range() {
+        let range = Value::list((0_i64..10000).map(|n| Value::Number(n.into())).collect());
+        MATERIALIZATIONS.set(0);
+        for (message, live) in [(8192, 48891), (48890, 48891), (48891, 48890), (48891, 48891)] {
+            let bounds = Bounds {
+                message,
+                ..Bounds::SYSTEM
+            };
+            let host = HostBudget::new(live, bounds.frames as usize);
+            let result = encode_result(&range, bounds, &host);
+            if message < 48891 || live < 48891 {
+                assert_eq!(result.unwrap_err().reason, Some(HostReason::ResourceLimit));
+                assert_eq!(MATERIALIZATIONS.get(), 0);
+            } else {
+                assert_eq!(result.unwrap().len(), 48891);
+                assert_eq!(MATERIALIZATIONS.get(), 1);
+            }
+        }
+    }
+}

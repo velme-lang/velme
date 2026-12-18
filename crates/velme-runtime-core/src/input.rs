@@ -17,6 +17,11 @@ use velme_sema::hir::{GoalId, Program};
 /// The largest input document read (`tooling/40` R-CLI-07, T-9).
 pub const MAX_INPUT_BYTES: u64 = 16 * MIB;
 
+pub(crate) fn too_large() -> Diagnostic {
+    invalid(Span::default(), "The input is too big.".to_owned())
+        .with_note(format!("at most {MAX_INPUT_BYTES} bytes are allowed"))
+}
+
 /// An input document from `reader`, which is named `name` if it can't be read (`tooling/40` §3.1). No more than
 /// [`MAX_INPUT_BYTES`] and one byte are read: a longer document is `VL0902` before the rest is read (R-CLI-07, T-9).
 /// Its problems have no place in the source.
@@ -27,8 +32,7 @@ pub fn read_input(reader: impl Read, name: &str) -> Result<String, Diagnostic> {
         .read_to_end(&mut bytes)
         .map_err(|e| SourceFile::unreadable(name, &e))?;
     if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_INPUT_BYTES) {
-        return Err(invalid(Span::default(), "The input is too big.".to_owned())
-            .with_note(format!("at most {MAX_INPUT_BYTES} bytes are allowed")));
+        return Err(too_large());
     }
     String::from_utf8(bytes).map_err(|_| {
         invalid(Span::default(), "The input isn't valid JSON.".to_owned()).with_note("it isn't UTF-8 text")
@@ -37,10 +41,27 @@ pub fn read_input(reader: impl Read, name: &str) -> Result<String, Diagnostic> {
 
 /// The goal called `name` (`tooling/40` R-CLI-06): `VL0903` with the nearest spelling otherwise.
 pub fn find_goal(program: &Program, name: &str) -> Result<GoalId, Diagnostic> {
+    find_goal_while(program, name, || true)
+}
+
+// Stop between candidates. Length differences over two can never be a suggestion.
+pub(crate) fn find_goal_while(
+    program: &Program,
+    name: &str,
+    proceed: impl FnMut() -> bool,
+) -> Result<GoalId, Diagnostic> {
     if let Some(i) = program.goals.iter().position(|g| g.name == name) {
         return Ok(GoalId(i));
     }
-    let message = match closest(name, program.goals.iter().map(|g| g.name.as_str())) {
+    let length = name.chars().count();
+    let mut proceed = proceed;
+    let candidates = program
+        .goals
+        .iter()
+        .take_while(|_| proceed())
+        .map(|g| g.name.as_str())
+        .filter(|s| length.abs_diff(s.chars().count()) <= 2);
+    let message = match closest(name, candidates) {
         Some(suggestion) => format!("There's no goal called `{name}`. Did you mean `{suggestion}`?"),
         None => format!("There's no goal called `{name}`."),
     };
@@ -57,16 +78,31 @@ pub fn decode_inputs(
     input: Option<&str>,
     args: &[(String, String)],
 ) -> Result<Vec<Value>, Vec<Diagnostic>> {
-    let target = program
-        .goals
-        .get(goal.0)
-        .ok_or_else(|| vec![Diagnostic::internal_error()])?;
+    let mut diags = Vec::new();
+    let Ok(inputs) = decode_reporting(program, goal, input, args, |diag| {
+        diags.push(diag);
+        Ok::<_, std::convert::Infallible>(())
+    });
+    if diags.is_empty() { Ok(inputs) } else { Err(diags) }
+}
+
+// A bounded host can stop as soon as one more diagnostic would exceed its reply budget.
+pub(crate) fn decode_reporting<E>(
+    program: &Program,
+    goal: GoalId,
+    input: Option<&str>,
+    args: &[(String, String)],
+    mut report: impl FnMut(Diagnostic) -> Result<(), E>,
+) -> Result<Vec<Value>, E> {
+    let Some(target) = program.goals.get(goal.0) else {
+        report(Diagnostic::internal_error())?;
+        return Ok(Vec::new());
+    };
     // Where a problem with the input as a whole points: the goal's name and inputs, not its whole body.
     let header = Span::new(
         target.span.start,
         target.params.last().map_or(target.span.start, |p| p.span.end),
     );
-    let mut diags = Vec::new();
     let mut given: BTreeMap<String, Json> = BTreeMap::new();
     // One diagnostic per root cause: a value that couldn't be read isn't also missing (CC-ERR-04).
     let mut unread: Vec<&str> = Vec::new();
@@ -79,14 +115,14 @@ pub fn decode_inputs(
                 given.extend(object);
                 input_unread = false;
             }
-            Ok(other) => diags.push(invalid(
+            Ok(other) => report(invalid(
                 header,
                 format!(
                     "The input should be a record with one field per input, but got {}.",
                     json_kind(&other)
                 ),
-            )),
-            Err(reason) => diags.push(invalid(header, "The input isn't valid JSON.".to_owned()).with_note(reason)),
+            ))?,
+            Err(reason) => report(invalid(header, "The input isn't valid JSON.".to_owned()).with_note(reason))?,
         }
     }
     for (name, text) in args {
@@ -101,7 +137,7 @@ pub fn decode_inputs(
                     .iter()
                     .find(|p| &p.name == name)
                     .map_or(header, |p| p.span);
-                diags.push(invalid(span, format!("Input `{name}` isn't valid JSON.")).with_note(reason));
+                report(invalid(span, format!("Input `{name}` isn't valid JSON.")).with_note(reason))?;
             }
         }
     }
@@ -112,13 +148,13 @@ pub fn decode_inputs(
             if input_unread || unread.contains(&param.name.as_str()) {
                 continue;
             }
-            diags.push(
+            report(
                 invalid(
                     param.span,
                     format!("Input `{}` should be {ty}, but got no value.", param.name),
                 )
                 .with_help(format!("give it with `--arg {}=<json>`", param.name)),
-            );
+            )?;
             continue;
         };
         match decode_value(&json, &param.ty, program) {
@@ -151,19 +187,19 @@ pub fn decode_inputs(
                 if let DecodeProblem::UnknownField { help: Some(help), .. } = &error.problem {
                     diag = diag.with_help(help.clone());
                 }
-                diags.push(diag);
+                report(diag)?;
             }
         }
     }
     for name in given.keys() {
         let diag = invalid(header, format!("`{}` has no input called `{name}`.", target.name));
         let help = did_you_mean(name, target.params.iter().map(|p| p.name.as_str()));
-        diags.push(match help {
+        report(match help {
             Some(help) => diag.with_help(help),
             None => diag,
-        });
+        })?;
     }
-    if diags.is_empty() { Ok(inputs) } else { Err(diags) }
+    Ok(inputs)
 }
 
 /// What JSON failing the mapping with `problem` holds, as the `found` of `reference/90`'s VL0902 message.

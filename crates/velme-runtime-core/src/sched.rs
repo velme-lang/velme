@@ -1031,7 +1031,37 @@ pub fn run_rebuild_answer<E: WaveExecutor>(
     answer.filter(|_| !budget.deadline_elapsed())
 }
 
+pub(crate) struct Embedded {
+    pub(crate) watchdog: Arc<Watchdog>,
+    pub(crate) limits: velme_interp::Limits,
+}
+
+impl Embedded {
+    pub(crate) fn run(
+        self,
+        program: &Program,
+        goal: GoalId,
+        source: &str,
+        registry: &Registry,
+        inputs: Vec<Value>,
+        options: Options,
+    ) -> GoalRun {
+        run_goal_with(
+            &Arc::new(crate::wave::SerialWaveExecutor),
+            program,
+            goal,
+            source,
+            registry,
+            inputs,
+            options,
+            RunPurpose::Embedded(self),
+        )
+        .0
+    }
+}
+
 enum RunPurpose {
+    Embedded(Embedded),
     Checked,
     Unchecked,
     Metered,
@@ -1109,6 +1139,7 @@ fn run_goal_with<E: WaveExecutor>(
         return (GoalRun::unstarted(name, kind), 0, None);
     };
     let watchdog = match &purpose {
+        RunPurpose::Embedded(call) => Arc::clone(&call.watchdog),
         RunPurpose::Verification(case) => Arc::clone(&case.watchdog),
         RunPurpose::ExampleBindings(_, Some(watchdog)) => Arc::clone(watchdog),
         _ => Arc::new(Watchdog::start(&options)),
@@ -1120,6 +1151,15 @@ fn run_goal_with<E: WaveExecutor>(
         RunPurpose::Unchecked | RunPurpose::Metered | RunPurpose::Rebuild(_) | RunPurpose::Verification(_)
     )
     .then_some(goal);
+    // D-337: narrow only the scheduler's private execution copy, after locked admission.
+    // Membership, arguments, bodies and checks all read the same per-goal allowance.
+    let mut execution = program.clone();
+    if let RunPurpose::Embedded(call) = &purpose {
+        for target in &mut execution.goals {
+            target.budget.max_fuel = target.budget.max_fuel.min(call.limits.fuel);
+            target.budget.max_memory = target.budget.max_memory.min(call.limits.memory);
+        }
+    }
     let (rebuild_budget, verification, example_bindings) = match purpose {
         RunPurpose::Rebuild(budget) => (Some(budget), None, None),
         RunPurpose::Verification(case) => (None, Some(case), None),
@@ -1149,7 +1189,7 @@ fn run_goal_with<E: WaveExecutor>(
     };
 
     let shared = Arc::new(Shared {
-        program: program.clone(),
+        program: execution,
         source: source.to_owned(),
         registry: registry.clone(),
         origin: options.timing_clock.now(),
@@ -1600,6 +1640,8 @@ impl<E: WaveExecutor> Metered<E> {
         // Only a fetch stops the watchdog's clock while it waits, bounded by `fetch_max_wait` (R-RUN-24, R-RUN-32).
         let _waiting = (shared.verification.is_none() && matches!(operation, "fetch" | "fetch_text"))
             .then(|| shared.watchdog.waiting());
+        #[cfg(test)]
+        tests::OPERATIONS.with(|n| n.set(n.get() + 1));
         let mut answer = shared.effects.perform_with_stop(path, ordinal, operation, args, &|| {
             shared
                 .meter
@@ -1867,12 +1909,7 @@ async fn invocation_task<E: WaveExecutor>(
     }
     shared.executor.before_invocation(&target.name, &inputs).await;
     let run = invoke(Arc::clone(&shared), goal, inputs, entry, subtrees, path).await;
-    let output_bytes = run
-        .outcome
-        .as_ref()
-        .ok()
-        .and_then(|value| velme_ir::encode_value(value).ok())
-        .map(|json| json.len() as u64);
+    let output_bytes = run.outcome.as_ref().ok().and_then(crate::trace::value_size);
     let mut meter = shared.meter.lock().unwrap_or_else(|e| e.into_inner());
     if entry && meter.defer_root_output {
         meter.finish(&run, None);
@@ -2761,6 +2798,62 @@ mod tests {
     use velme_builtins::Number;
     use velme_check::calls;
     use velme_test_support::{goal_id, program};
+
+    thread_local! {
+        pub(super) static OPERATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn p9c1_r1_8_effectful_admission_performs_no_operations() {
+        use crate::embed::{self, Snapshot};
+        use crate::lock::{Entry, Lock};
+        use crate::locked::LockedGoal;
+        use velme_test_support::{fixture_manifest, valid_ir};
+
+        let source = "language: velme/0.3\ngoal Now() -> Number:\n    effects clock\n    plan: \"Read the clock.\"\n";
+        let p = program(source);
+        let goal = GoalId(0);
+        let mut doc = velme_check::wired_goal(&p, goal).unwrap();
+        doc.body = serde_json::from_str(r#"{"kind":"effect","op":"now_ms","args":[]}"#).unwrap();
+        let ir = valid_ir(&p, &serde_json::to_string(&doc).unwrap());
+        // Test support links the non-test build of core; cross that boundary as data.
+        let manifest = serde_json::from_value(serde_json::to_value(fixture_manifest(&p, &ir)).unwrap()).unwrap();
+        let (artifact, text) = crate::store::encode(&manifest, &ir).unwrap();
+        let mut lock = Lock::new(p.language_version.clone());
+        let path = "test.velme";
+        lock.entries.insert(Entry {
+            file: path.into(),
+            name: "Now".into(),
+            signature: manifest.signature,
+            contract_key: manifest.contract_key,
+            artifact,
+        });
+        let lock = lock.to_text();
+        let snapshot = Snapshot {
+            path,
+            source: source.as_bytes(),
+            config: None,
+            lock: lock.as_bytes(),
+            artifacts: &[(artifact, text.as_bytes())],
+        };
+        OPERATIONS.set(0);
+        let failure = embed::load(snapshot, &["Now"], &[], &[]).err().unwrap();
+        assert_eq!(failure.diagnostics[0].code, Code::EffectNotAllowed);
+        assert_eq!(OPERATIONS.get(), 0);
+
+        // Positive control: the same body really dispatches through this counter.
+        let registry = Registry::of([(goal, LockedGoal { artifact, manifest, ir })].into());
+        run_goal(
+            &Arc::new(SerialWaveExecutor),
+            &p,
+            goal,
+            source,
+            &registry,
+            vec![],
+            test_options(),
+        );
+        assert_eq!(OPERATIONS.get(), 1);
+    }
 
     fn test_options() -> Options {
         Options::new(

@@ -302,6 +302,14 @@ impl<'a> ValueBudget<'a> {
     }
 }
 
+// Measure the same declaration-order JSON used at the boundary without
+// materializing a potentially oversized answer.
+pub(crate) fn value_size(value: &Value) -> Option<u64> {
+    let mut size = ValueSize(0);
+    serde_json::to_writer(&mut size, &OrderedValue(value)).ok()?;
+    Some(size.0)
+}
+
 struct ValueSize(u64);
 
 impl io::Write for ValueSize {

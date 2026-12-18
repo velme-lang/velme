@@ -1,0 +1,991 @@
+//! Locked pure-goal admission and execution (RFC 0009 §§2–5).
+#![allow(clippy::expect_used)] // The fixture helpers are test code too.
+
+use serde_json::{Value, json};
+use velme_diagnostics::Code;
+use velme_ir::{Fingerprint, to_canonical_string};
+use velme_runtime_core::embed::{self, Event, Failure, Handle, HostReason, Kind, Snapshot};
+use velme_runtime_core::lock::{Entry, Lock};
+use velme_runtime_core::store;
+use velme_sema::hir::GoalId;
+use velme_test_support::ir_json::{input, literal};
+use velme_test_support::{fixture_manifest, program, valid_ir};
+
+const FILE: &str = "test.velme";
+const SOURCE: &str = r#"language: velme/0.3
+goal Echo(x: Number) -> Number:
+    plan: "Echo."
+goal A(x: Number) -> Number:
+    call:
+        result = Echo(x)
+    plan: "First."
+goal B(x: Number) -> Number:
+    call:
+        result = Echo(x)
+    plan: "Second."
+"#;
+
+struct Fixture {
+    source: String,
+    lock: Lock,
+    artifacts: Vec<(Fingerprint, Vec<u8>)>,
+}
+
+impl Fixture {
+    fn build(source: &str, bodies: &[(&str, Value)]) -> Self {
+        let program = program(source);
+        let mut lock = Lock::new(program.language_version.clone());
+        let mut artifacts = Vec::new();
+        for (i, goal) in program.goals.iter().enumerate() {
+            let mut ir = velme_check::wired_goal(&program, GoalId(i)).expect("valid fixture");
+            if let Some((_, body)) = bodies.iter().find(|(name, _)| *name == goal.name) {
+                ir.body = serde_json::from_value(body.clone()).expect("valid fixture");
+            }
+            let ir = valid_ir(&program, &serde_json::to_string(&ir).expect("valid fixture"));
+            let manifest = fixture_manifest(&program, &ir);
+            let (artifact, bytes) = store::encode(&manifest, &ir).expect("valid fixture");
+            lock.entries.insert(Entry {
+                file: FILE.into(),
+                name: goal.name.clone(),
+                signature: manifest.signature,
+                contract_key: manifest.contract_key,
+                artifact,
+            });
+            artifacts.push((artifact, bytes.into_bytes()));
+        }
+        Self {
+            source: source.into(),
+            lock,
+            artifacts,
+        }
+    }
+
+    fn echo() -> Self {
+        Self::build(SOURCE, &[("Echo", input("x"))])
+    }
+
+    fn snapshot<T>(&self, apply: impl FnOnce(Snapshot<'_>) -> T) -> T {
+        let artifacts = self
+            .artifacts
+            .iter()
+            .map(|(id, bytes)| (*id, bytes.as_slice()))
+            .collect::<Vec<_>>();
+        apply(Snapshot {
+            path: FILE,
+            source: self.source.as_bytes(),
+            config: None,
+            lock: self.lock.to_text().as_bytes(),
+            artifacts: &artifacts,
+        })
+    }
+
+    fn load(&self, roots: &[&str], limits: &[(&str, &str)]) -> Result<Handle, Failure> {
+        self.snapshot(|s| embed::load(s, roots, &[], limits))
+    }
+
+    fn reject(&self, roots: &[&str]) -> Failure {
+        self.load(roots, &[]).err().expect("load must be atomic")
+    }
+
+    fn entry(&self, name: &str) -> Entry {
+        self.lock.entries.entry(FILE, name).expect("valid fixture").clone()
+    }
+
+    fn change(&mut self, name: &str, edit: impl FnOnce(&mut Value)) {
+        let mut entry = self.entry(name);
+        let (id, bytes) = self
+            .artifacts
+            .iter_mut()
+            .find(|(id, _)| *id == entry.artifact)
+            .expect("valid fixture");
+        let mut doc = serde_json::from_slice(bytes).expect("valid fixture");
+        edit(&mut doc);
+        *bytes = to_canonical_string(&doc).expect("valid fixture").into_bytes();
+        *id = Fingerprint::of_bytes(bytes);
+        entry.artifact = *id;
+        self.lock.entries.insert(entry);
+    }
+}
+
+fn codes(error: &Failure) -> Vec<Code> {
+    error.diagnostics.iter().map(|d| d.code).collect()
+}
+
+fn host(error: Failure, reason: HostReason) {
+    assert_eq!(error.reason, Some(reason), "{error:?}");
+    assert!(error.diagnostics.is_empty() && error.execution.is_none());
+}
+
+#[test]
+fn ac_emb_01_atomic_pure_closure() {
+    let source = r#"language: velme/0.3
+goal Echo(x: Number) -> Number:
+    plan: "Echo."
+goal Time(x: Number) -> Number:
+    effects clock
+    plan: "Even an unused clock is an effect."
+goal Child(x: Number) -> Number:
+    effects clock
+    call:
+        result = Time(x)
+    plan: "Forward."
+goal Skipped(x: Number) -> Number:
+    effects clock
+    call:
+        when x < 0:
+            result = Time(x)
+        otherwise:
+            result = Echo(x)
+    plan: "Conditional."
+goal Empty(xs: List<Number>) -> List<Number>:
+    effects clock
+    call:
+        result = for x in xs: Time(x)
+    plan: "Loop."
+"#;
+    let mut f = Fixture::build(
+        source,
+        &[
+            ("Echo", input("x")),
+            ("Time", json!({"kind":"effect","op":"now_ms","args":[]})),
+        ],
+    );
+    for name in ["Time", "Child", "Skipped", "Empty"] {
+        let failure = f.reject(&["Echo", name]);
+        assert_eq!(failure.kind, Kind::Refused);
+        assert_eq!(codes(&failure), [Code::EffectNotAllowed], "{failure:?}");
+        let d = &failure.diagnostics[0];
+        assert!(d.message.contains("clock") && d.span.end > d.span.start);
+        let help = d.help.as_ref().unwrap();
+        assert!(help.contains("pure") && !help.contains("grant") && !help.contains("allow"));
+        assert!(failure.execution.is_none());
+    }
+    let missing = f.entry("Time").artifact;
+    f.artifacts.retain(|(id, _)| *id != missing);
+    for name in ["Skipped", "Empty"] {
+        assert_eq!(codes(&f.reject(&[name])), [Code::ArtifactUnavailable]);
+    }
+    let h = f.load(&["Echo"], &[]).unwrap();
+    assert_eq!(h.call(0, br#"{"x":123}"#, &[]).unwrap().value, "123");
+}
+
+#[test]
+fn ac_emb_02_order_and_snapshot_isolation() {
+    let mut f = Fixture::echo();
+    let h = f.load(&["A", "B"], &[]).unwrap();
+    f.snapshot(|mut s| {
+        s.lock = &[255];
+        // p9c1_r1_6: encoding precedes selection, TOML syntax follows it.
+        host(
+            embed::load(s, &["Gone"], &[], &[]).err().unwrap(),
+            HostReason::MalformedFrame,
+        );
+        s.lock = b"invalid";
+        let fail = |roots: &[&str]| embed::load(s, roots, &[], &[]).err().unwrap();
+        let unknown = fail(&["A", "Gone", "Later"]);
+        assert_eq!(codes(&unknown), [Code::GoalNotFound]);
+        assert!(unknown.diagnostics[0].message.contains("Gone"));
+        assert_eq!(codes(&fail(&["A"])), [Code::FileError]);
+    });
+    let missing = f.entry("A").artifact;
+    f.artifacts.retain(|(id, _)| *id != missing);
+    let mut stale = f.entry("B");
+    stale.contract_key = missing;
+    f.lock.entries.insert(stale);
+    f.lock.entries.remove(FILE, "Echo");
+    let error = f.reject(&["A", "B"]);
+    assert_eq!(
+        codes(&error),
+        [Code::ArtifactUnavailable, Code::LockStale, Code::LockStale]
+    );
+    for (d, name) in error.diagnostics.iter().zip(["A", "Echo", "B"]) {
+        assert!(d.message.contains(name), "{d:?}");
+        assert!(d.message.contains("velme build") && !d.notes.is_empty());
+    }
+    assert_eq!(
+        codes(&f.reject(&["B", "A"])),
+        [Code::LockStale, Code::LockStale, Code::ArtifactUnavailable]
+    );
+    f.source.clear();
+    f.artifacts.clear();
+    for slot in 0..2 {
+        assert_eq!(
+            h.call(slot, br#"{"x":9007199254740993.5}"#, &[]).unwrap().value,
+            "9007199254740993.5"
+        );
+    }
+    host(h.call(2, b"{}", &[]).unwrap_err(), HostReason::MalformedFrame);
+}
+
+#[test]
+fn ac_emb_02_exact_bytes_and_revalidation() {
+    let mut f = Fixture::echo();
+    f.artifacts[0].1.push(b' ');
+    assert_eq!(codes(&f.reject(&["A"])), [Code::ArtifactCorrupt]);
+    let mut f = Fixture::echo();
+    // Even matching the lock to the altered bytes must not admit noncanonical JSON.
+    let mut entry = f.entry("Echo");
+    let (id, bytes) = f.artifacts.iter_mut().find(|(id, _)| *id == entry.artifact).unwrap();
+    bytes.push(b' ');
+    *id = Fingerprint::of_bytes(bytes);
+    entry.artifact = *id;
+    f.lock.entries.insert(entry);
+    assert_eq!(codes(&f.reject(&["A"])), [Code::ArtifactCorrupt]);
+    let mut f = Fixture::echo();
+    let mut child = f.entry("Echo");
+    child.artifact = f.entry("B").artifact;
+    f.lock.entries.insert(child);
+    assert_eq!(codes(&f.reject(&["A"])), [Code::LockStale]);
+    for (key, value) in [
+        ("format", json!("wrong")),
+        ("goal", json!("B")),
+        ("effects", json!(["clock"])),
+        ("contract_key", json!(f.entry("B").contract_key)),
+        ("signature", json!(Fingerprint::of_bytes(b"wrong"))),
+        ("ir_version", json!("99.0")),
+        ("builtins_version", json!("99.0")),
+        ("kind", json!("unknown")),
+    ] {
+        let mut f = Fixture::echo();
+        f.change("Echo", |d| d["manifest"][key] = value);
+        assert_eq!(codes(&f.reject(&["A"])), [Code::LockStale], "{key}");
+    }
+    let mut f = Fixture::echo();
+    f.change("Echo", |doc| doc["ir"]["body"] = input("unknown"));
+    assert_eq!(codes(&f.reject(&["A"])), [Code::LockStale]);
+}
+
+#[test]
+fn ac_emb_02_run_does_not_recheck_examples_or_classify_manifest_kind() {
+    let source = SOURCE.replace(
+        "    plan: \"Echo.\"",
+        "    plan: \"Echo.\"\n    examples:\n        - Echo(1) == 1",
+    );
+    let mut f = Fixture::build(&source, &[("Echo", literal(2))]);
+    f.change("Echo", |doc| {
+        let m = &mut doc["manifest"];
+        m["kind"] = json!("composite");
+        m["compiler_version"] = json!("0.55.1");
+        m["model_version"] = json!("other");
+    });
+    let h = f.load(&["A"], &[]).unwrap();
+    assert_eq!(h.call(0, br#"{"x":1}"#, &[]).unwrap().value, "2");
+}
+
+#[test]
+fn closed_policy_and_unsupported_types() {
+    let source = r#"language: velme/0.4
+type Intent:
+    kind: Text
+    target: Text
+type Step:
+    state: Number
+    intents: List<Intent>
+goal Echo(n: Number, x: Step) -> Step:
+    plan: "Echo."
+goal Update(n: Number, payload: Step) -> Step:
+    call:
+        result = Echo(n, payload)
+    plan: "Next."
+goal Maybe(xs: List<Number?>) -> List<Number?>:
+    plan: "Optional."
+"#;
+    let f = Fixture::build(source, &[("Echo", input("x")), ("Maybe", input("xs"))]);
+    let event = Event {
+        kind: "advance",
+        goal: "Update",
+        state: "Number",
+        payload: Some("Step"),
+    };
+    f.snapshot(|s| {
+        let load = |events: &[Event<'_>]| embed::load(s, &["Update"], events, &[]);
+        // p9c1_r1_9: Echo is compatible and reachable, but not selected by Update's policy.
+        let child = Event { goal: "Echo", ..event };
+        let direct = embed::load(s, &["Echo"], &[child], &[]).unwrap();
+        assert_eq!(direct.event_slot("advance").unwrap(), 0);
+        let h = load(&[event]).unwrap();
+        assert_eq!(h.event_slot("advance").unwrap(), 0);
+        host(h.event_slot("other").unwrap_err(), HostReason::MalformedFrame);
+        for events in [
+            vec![event, event],
+            vec![child],
+            vec![Event { payload: None, ..event }],
+            vec![Event { state: "Text", ..event }],
+        ] {
+            host(load(&events).err().unwrap(), HostReason::MalformedFrame);
+        }
+    });
+    host(f.reject(&["Maybe"]), HostReason::UnsupportedType);
+    let domain = Fixture::build(
+        "language: velme/0.3\ntype Age = Number where value >= 18\ngoal Adult(x: Age) -> Age:\n    plan: \"Echo.\"\n",
+        &[("Adult", input("x"))],
+    );
+    host(domain.reject(&["Adult"]), HostReason::UnsupportedType);
+    host(f.reject(&[]), HostReason::MalformedFrame);
+    host(f.reject(&["Update", "Update"]), HostReason::MalformedFrame);
+}
+
+#[test]
+fn internal_domain_literal_precedes_lock() {
+    let source = r#"language: velme/0.3
+type Age = Number where value >= 18
+goal Adult(age: Age) -> Age:
+    plan: "Echo."
+    examples:
+        - Adult(12) == 20
+goal Main() -> Number:
+    plan: "One."
+"#;
+    Fixture::echo().snapshot(|s| {
+        let s = Snapshot {
+            source: source.as_bytes(),
+            lock: b"invalid",
+            ..s
+        };
+        let error = embed::load(s, &["Main"], &[], &[]).err().unwrap();
+        assert_eq!(codes(&error), [Code::TypeMismatch], "{error:?}");
+    });
+}
+
+#[test]
+fn canonical_frame_shape_and_exact_values() {
+    let source = r#"language: velme/0.4
+type Entry:
+    z: Number
+    a: List<Date>
+goal Echo(z: Entry, a: Boolean) -> Entry:
+    plan: "Echo."
+"#;
+    let f = Fixture::build(source, &[("Echo", input("z"))]);
+    let h = f.load(&["Echo"], &[]).unwrap();
+    let good = r#"{"z":{"z":2.5,"a":["2024-02-29"]},"a":true}"#;
+    assert_eq!(
+        h.call(0, good.as_bytes(), &[]).unwrap().value,
+        r#"{"z":2.5,"a":["2024-02-29"]}"#
+    );
+    for bad in [
+        good.replace("2.5", "2.50"),
+        good.replace("2.5", "1e0"),
+        good.replace("2.5", "-0"),
+        good.replace("2.5", &"9".repeat(32)),
+        good.replace("2.5", "79228162514264337593543950336"),
+        good.replace("2024", "2023"),
+        good.replace("true", "1"),
+        good.replace("true", "true,\"a\":true"),
+        good.replace("true", "true,\"x\":0"),
+        good.replace("2.5", "\"2.5\""),
+        "{}".into(),
+        r#"{"a":true,"z":{"z":2.5,"a":[]}}"#.into(),
+    ] {
+        let error = h.call(0, bad.as_bytes(), &[]).unwrap_err();
+        assert_eq!(error.diagnostics[0].code, Code::InvalidInput, "{bad}");
+    }
+    host(h.call(0, &[255], &[]).unwrap_err(), HostReason::MalformedFrame);
+}
+
+// AC-EMB-04 (native part; P9c2 adds worker timeout/cancel/late reply)
+#[test]
+fn lowered_instance_and_call_limits_are_closed() {
+    let f = Fixture::echo();
+    for pair in [
+        ("max_fuel", "0"),
+        ("max_fuel", "10000001"),
+        ("run_ms", "1s"),
+        ("frames", "129"),
+        ("max_memory", "1.5"),
+        ("calls", "1"),
+        ("snapshot_bytes", "-1"),
+        ("live_bytes", "134217729"),
+    ] {
+        let failure = f.load(&["A"], &[pair]).err().unwrap();
+        assert_eq!(codes(&failure), [Code::InvalidInput]);
+    }
+    let h = f
+        .load(&["A"], &[("max_fuel", "100"), ("max_run_output_bytes", "20")])
+        .unwrap();
+    for pair in [
+        ("max_fuel", "101"),
+        ("max_run_output_bytes", "21"),
+        ("frames", "1"),
+        ("max_run_fuel", "oops"),
+    ] {
+        let failure = h.call(0, b"{}", &[pair]).unwrap_err();
+        assert_eq!(codes(&failure), [Code::InvalidInput]);
+    }
+    for _ in 0..3 {
+        assert_eq!(
+            h.call(0, br#"{"x":123}"#, &[("max_run_output_bytes", "6")])
+                .unwrap()
+                .value,
+            "123"
+        );
+        let error = h
+            .call(0, br#"{"x":123}"#, &[("max_run_output_bytes", "5")])
+            .unwrap_err();
+        assert_eq!(codes(&error), [Code::RunLimitExceeded]);
+        assert!(error.diagnostics[0].notes.is_empty());
+        let trace = error.execution.unwrap().trace().to_json();
+        assert_eq!(trace["stopped"], true);
+        assert_eq!(trace["stopped_by"], "max_run_output_bytes");
+        for field in ["calls", "checks"] {
+            assert_eq!(trace["goal"][field], json!([]));
+        }
+        assert_eq!(
+            h.call(0, br#"{"x":123}"#, &[("max_run_output_bytes", "7")])
+                .unwrap()
+                .value,
+            "123"
+        );
+    }
+    h.dispose();
+    h.dispose();
+    host(h.call(99, b"", &[]).unwrap_err(), HostReason::Disposed);
+}
+
+#[test]
+fn snapshot_and_section_bounds() {
+    use velme_runtime_core::memory::{ARTIFACT_HEADER_BYTES, PROJECT_HEADER_BYTES};
+    let f = Fixture::echo();
+    f.snapshot(|s| {
+        let bytes = PROJECT_HEADER_BYTES
+            + FILE.len()
+            + s.source.len()
+            + s.lock.len()
+            + s.artifacts
+                .iter()
+                .map(|(_, a)| ARTIFACT_HEADER_BYTES + a.len())
+                .sum::<usize>();
+        for size in [bytes - 1, bytes, bytes + 1] {
+            let loaded = embed::load(s, &["Echo"], &[], &[("snapshot_bytes", &size.to_string())]);
+            assert_eq!(loaded.is_ok(), size >= bytes);
+        }
+        for path in ["../test.velme", "/test.velme", "dir//test.velme", "./test.velme"] {
+            host(
+                embed::load(Snapshot { path, ..s }, &["Echo"], &[], &[]).err().unwrap(),
+                HostReason::MalformedFrame,
+            );
+        }
+        fn load(s: Snapshot<'_>) -> Failure {
+            embed::load(s, &["Echo"], &[], &[]).err().unwrap()
+        }
+        host(load(Snapshot { source: &[255], ..s }), HostReason::MalformedFrame);
+        host(
+            load(Snapshot {
+                lock: &vec![0; 16 * 1024 * 1024 + 1],
+                ..s
+            }),
+            HostReason::ResourceLimit,
+        );
+        host(
+            load(Snapshot {
+                source: &vec![0; 256 * 1024 + 1],
+                ..s
+            }),
+            HostReason::ResourceLimit,
+        );
+        host(
+            load(Snapshot {
+                config: Some(&vec![0; 64 * 1024 + 1]),
+                ..s
+            }),
+            HostReason::ResourceLimit,
+        );
+        host(
+            load(Snapshot {
+                artifacts: &[s.artifacts[0]; 2],
+                ..s
+            }),
+            HostReason::MalformedFrame,
+        );
+        let big = vec![0; store::MAX_ARTIFACT_BYTES as usize + 1];
+        host(
+            load(Snapshot {
+                artifacts: &[(s.artifacts[0].0, &big)],
+                ..s
+            }),
+            HostReason::ResourceLimit,
+        );
+        let error = load(Snapshot {
+            config: Some(b"[budget]\ncpu = \"1ms\""),
+            ..s
+        });
+        assert_eq!(codes(&error), [Code::LockStale]);
+    });
+    for pair in [("live_bytes", "1024"), ("frames", "1"), ("message_bytes", "32")] {
+        host(f.load(&["A"], &[pair]).err().unwrap(), HostReason::ResourceLimit);
+    }
+}
+
+#[test]
+fn static_and_metered_calls() {
+    let f = Fixture::echo();
+    f.snapshot(|s| {
+        for limit in ["calls=1","depth=1"] {
+            let source = format!("{SOURCE}goal Top(x: Number) -> Number:\n    budget {limit}\n    call:\n        result = A(x)\n    plan: \"Top.\"\n");
+            let s = Snapshot {source:source.as_bytes(), ..s};
+            let error = embed::load(s,&["A"],&[],&[]).err().unwrap();
+            assert_eq!(error.diagnostics[0].code,Code::CallLimitExceeded,"{error:?}");
+        }
+    });
+    let source = r#"language: velme/0.3
+goal Echo(x: Number) -> Number:
+    budget cpu=1ms
+    plan: "Echo."
+goal Many(xs: List<Number>) -> List<Number>:
+    budget calls=3
+    call:
+        ys = for x in xs: Echo(x)
+    plan: "Collect."
+"#;
+    let f = Fixture::build(
+        source,
+        &[("Echo", input("x")), ("Many", velme_test_support::ir_json::local("ys"))],
+    );
+    let h = f.load(&["Many"], &[("max_fuel", "500000")]).unwrap();
+    assert_eq!(
+        h.call(0, br#"{"xs":[1,2]}"#, &[("max_fuel", "200000")]).unwrap().value,
+        "[1,2]"
+    );
+    let error = h.call(0, br#"{"xs":[1,2,3]}"#, &[]).unwrap_err();
+    assert_eq!(codes(&error), [Code::RunLimitExceeded]);
+    assert_eq!(error.kind, Kind::Limit);
+    let error = h.call(0, br#"{"xs":[1,2]}"#, &[("max_run_fuel", "1")]).unwrap_err();
+    assert_eq!(codes(&error), [Code::RunLimitExceeded]);
+    let error = h.call(0, br#"{"xs":[1,2]}"#, &[("max_fuel", "1")]).unwrap_err();
+    assert_eq!(codes(&error), [Code::BudgetExceeded]);
+    assert!(error.execution.unwrap().trace().stopped_by().is_none());
+}
+
+#[test]
+fn independent_load_and_run_deadlines() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+    use std::time::Duration;
+    #[derive(Debug, Default)]
+    struct Ticks(AtomicU64, AtomicU64);
+    impl velme_runtime_core::clock::Clock for Ticks {
+        fn now(&self) -> Duration {
+            Duration::from_millis(self.0.fetch_add(self.1.load(Ordering::SeqCst), Ordering::SeqCst))
+        }
+    }
+    Fixture::echo().snapshot(|s| {
+        let load = |limits: &[(&str, &str)]| {
+            embed::load_with_clock(
+                s,
+                &["A"],
+                &[],
+                limits,
+                Arc::new(Ticks(AtomicU64::new(0), AtomicU64::new(2))),
+            )
+        };
+        let clock = Arc::new(Ticks::default());
+        let h = embed::load_with_clock(s, &["A"], &[], &[], clock.clone()).unwrap();
+        clock.1.store(300_001, Ordering::SeqCst);
+        assert_eq!(codes(&h.call(0, br#"{"x":2}"#, &[]).unwrap_err()), [Code::Timeout]);
+        host(h.call(0, b"", &[]).unwrap_err(), HostReason::Disposed);
+        host(load(&[("load_ms", "1")]).err().unwrap(), HostReason::Deadline);
+        let h = load(&[]).unwrap();
+        host(
+            h.call(0, br#"{"x":2}"#, &[("run_ms", "1")]).unwrap_err(),
+            HostReason::Deadline,
+        );
+        host(h.call(0, br#"{"x":2}"#, &[]).unwrap_err(), HostReason::Disposed);
+    });
+}
+
+#[test]
+fn concurrent_call_cancel_and_dispose_drop_outstanding_reply() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+    #[derive(Debug)]
+    struct Pause {
+        remaining: AtomicUsize,
+        entered: mpsc::Sender<()>,
+        resume: Mutex<mpsc::Receiver<()>>,
+    }
+    impl velme_runtime_core::clock::Clock for Pause {
+        fn now(&self) -> Duration {
+            if self
+                .remaining
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                == Ok(1)
+            {
+                self.entered.send(()).expect("test waiting for call");
+                self.resume
+                    .lock()
+                    .expect("receiver")
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("resume");
+            }
+            Duration::ZERO
+        }
+    }
+    for cancel in [true, false] {
+        let (entered, rx) = mpsc::channel();
+        let (tx, resume) = mpsc::channel();
+        let clock = Arc::new(Pause {
+            remaining: AtomicUsize::new(0),
+            entered,
+            resume: Mutex::new(resume),
+        });
+        let h = Fixture::echo()
+            .snapshot(|s| embed::load_with_clock(s, &["A"], &[], &[], clock.clone()))
+            .unwrap();
+        clock.remaining.store(2, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| h.call(0, br#"{"x":1}"#, &[]));
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            host(h.call(0, b"{}", &[]).unwrap_err(), HostReason::Busy);
+            if cancel {
+                h.cancel();
+            } else {
+                h.dispose();
+            }
+            tx.send(()).unwrap();
+            let expected = if cancel {
+                HostReason::Cancelled
+            } else {
+                HostReason::Disposed
+            };
+            host(worker.join().unwrap().unwrap_err(), expected);
+            host(h.call(0, b"{}", &[]).unwrap_err(), HostReason::Disposed);
+        });
+    }
+}
+
+#[test]
+fn invocation_fuel_memory_and_run_fuel_boundaries() {
+    use velme_test_support::ir_json::builtin;
+    let f = Fixture::build(SOURCE, &[("Echo", builtin("sum", &[builtin("range", &[input("x")])]))]);
+    let h = f.load(&["Echo"], &[]).unwrap();
+    let frame = br#"{"x":4}"#;
+    let (fuel, memory) = h.call(0, frame, &[]).unwrap().execution.spent();
+    assert!(fuel > 1 && memory > 1, "{fuel} {memory}");
+    for (name, used, code) in [
+        ("max_fuel", fuel, Code::BudgetExceeded),
+        ("max_memory", memory, Code::MemoryLimitExceeded),
+        ("max_run_fuel", fuel, Code::RunLimitExceeded),
+    ] {
+        let call = |n: u64| h.call(0, frame, &[(name, &n.to_string())]);
+        assert_eq!(codes(&call(used - 1).unwrap_err()), [code]);
+        for n in [used, used + 1, used] {
+            assert_eq!(call(n).unwrap().value, "6");
+        }
+    }
+}
+
+#[test]
+fn child_keeps_its_tighter_source_budget() {
+    use velme_test_support::ir_json::{binary, builtin, local};
+    let range = builtin("range", &[input("x")]);
+    let inner = json!({"kind":"reduce","list":range,"init":local("outer"),
+        "fn":{"acc":"sum","param":"k","body":binary("add",local("sum"),literal(1))}});
+    let count = json!({"kind":"reduce","list":range,"init":literal(0),
+        "fn":{"acc":"outer","param":"i","body":inner}});
+    let source = SOURCE.replacen("    plan:", "    budget cpu=1ms\n    plan:", 1);
+    let f = Fixture::build(&source, &[("Echo", count)]);
+    let h = f.load(&["A"], &[("max_fuel", "500000")]).unwrap();
+    let error = h.call(0, br#"{"x":200}"#, &[("max_fuel", "400000")]).unwrap_err();
+    assert_eq!(codes(&error), [Code::BudgetExceeded]);
+    let d = &error.diagnostics[0];
+    assert!(
+        d.message.contains("Echo") && d.notes.iter().any(|n| n.contains("100000")),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn child_failure_and_competing_run_cap() {
+    use velme_test_support::ir_json::binary;
+    let source = r#"language: velme/0.3
+goal Divide(x: Number) -> Number:
+    plan: "Divide."
+goal Pair(x: Number) -> Number:
+    call:
+        first = Divide(x)
+        result = Divide(x)
+    plan: "Two failures."
+"#;
+    let f = Fixture::build(source, &[("Divide", binary("div", literal(1), input("x")))]);
+    let h = f.load(&["Pair"], &[]).unwrap();
+    let error = h.call(0, br#"{"x":0}"#, &[]).unwrap_err();
+    assert_eq!(error.kind, Kind::RuntimeError);
+    assert_eq!(codes(&error), [Code::ArithmeticError]);
+    assert!(!error.diagnostics[0].notes.is_empty());
+    let error = h.call(0, br#"{"x":0}"#, &[("max_run_fuel", "1")]).unwrap_err();
+    assert_eq!(codes(&error), [Code::RunLimitExceeded]);
+    assert!(error.diagnostics[0].notes.is_empty());
+}
+
+#[test]
+fn input_collection_and_message_boundaries() {
+    let source = "language: velme/0.4\ngoal Echo(x: List<Number>) -> List<Number>:\n    plan: \"Echo.\"\n";
+    let f = Fixture::build(source, &[("Echo", input("x"))]);
+    let h = f.load(&["Echo"], &[]).unwrap();
+    for n in [9999, 10000, 10001] {
+        let frame = format!(r#"{{"x":[{}0]}}"#, "0,".repeat(n - 1));
+        let result = h.call(0, frame.as_bytes(), &[]);
+        if n <= 10000 {
+            assert_eq!(result.unwrap().value.len(), 2 * n + 1);
+        } else {
+            assert_eq!(codes(&result.unwrap_err()), [Code::SizeLimitExceeded]);
+        }
+    }
+    let f = Fixture::build(&source.replace("List<Number>", "Text"), &[("Echo", input("x"))]);
+    let h = f.load(&["Echo"], &[("message_bytes", "8192")]).unwrap();
+    for len in [8191, 8192, 8193] {
+        let frame = format!(r#"{{"x":"{}"}}"#, "[".repeat(len - 8));
+        let result = h.call(0, frame.as_bytes(), &[]);
+        if len <= 8192 {
+            assert_eq!(result.unwrap().value.len(), len - 6);
+        } else {
+            host(result.unwrap_err(), HostReason::ResourceLimit);
+        }
+    }
+}
+
+#[test]
+fn frame_depth_is_checked_before_decoding() {
+    let h = Fixture::echo().load(&["Echo"], &[("frames", "12")]).unwrap();
+    for depth in [11, 12, 13] {
+        let frame = format!(r#"{{"x":{}0{}}}"#, "[".repeat(depth - 1), "]".repeat(depth - 1));
+        let failure = h.call(0, frame.as_bytes(), &[]).unwrap_err();
+        if depth <= 12 {
+            assert_eq!(codes(&failure), [Code::InvalidInput]);
+        } else {
+            host(failure, HostReason::ResourceLimit);
+        }
+    }
+    assert_eq!(h.call(0, br#"{"x":2}"#, &[]).unwrap().value, "2");
+}
+
+#[test]
+fn p9c1_r1_3_watchdog_start_outside_handle_lock() {
+    use std::sync::{Arc, OnceLock, Weak, mpsc};
+    use std::time::Duration;
+
+    #[derive(Debug)]
+    struct Reentrant {
+        handle: OnceLock<Weak<Handle>>,
+        cancel: bool,
+    }
+    impl velme_runtime_core::clock::Clock for Reentrant {
+        fn now(&self) -> Duration {
+            if let Some(handle) = self.handle.get().and_then(Weak::upgrade) {
+                host(handle.call(0, b"{}", &[]).unwrap_err(), HostReason::Busy);
+                if self.cancel {
+                    handle.cancel();
+                } else {
+                    handle.dispose();
+                }
+            }
+            Duration::ZERO
+        }
+    }
+    for cancel in [false, true] {
+        let clock = Arc::new(Reentrant {
+            handle: OnceLock::new(),
+            cancel,
+        });
+        let handle = Arc::new(
+            Fixture::echo()
+                .snapshot(|s| embed::load_with_clock(s, &["A"], &[], &[], clock.clone()))
+                .unwrap(),
+        );
+        assert!(clock.handle.set(Arc::downgrade(&handle)).is_ok());
+        let (tx, rx) = mpsc::channel();
+        let caller = Arc::clone(&handle);
+        let thread = std::thread::spawn(move || tx.send(caller.call(0, b"{}", &[]).unwrap_err()).unwrap());
+        host(
+            rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            if cancel {
+                HostReason::Cancelled
+            } else {
+                HostReason::Disposed
+            },
+        );
+        thread.join().unwrap();
+        host(handle.call(0, b"{}", &[]).unwrap_err(), HostReason::Disposed);
+    }
+}
+
+#[test]
+fn p9c1_r1_4_language_input_limit_precedes_host_limit() {
+    let f = Fixture::echo();
+    let bytes = vec![255; velme_runtime_core::input::MAX_INPUT_BYTES as usize + 1];
+    for h in [
+        f.load(&["A"], &[]).unwrap(),
+        f.load(&["A"], &[("message_bytes", "8192")]).unwrap(),
+    ] {
+        let error = h.call(0, &bytes, &[]).unwrap_err();
+        assert_eq!(codes(&error), [Code::InvalidInput]);
+        assert!(error.diagnostics[0].message.contains("too big"));
+    }
+}
+
+#[test]
+fn p9c1_r1_2_bounded_selection_and_suggestion_deadline() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+    use std::time::Duration;
+    #[derive(Debug, Default)]
+    struct Ticks(AtomicU64);
+    impl velme_runtime_core::clock::Clock for Ticks {
+        fn now(&self) -> Duration {
+            Duration::from_millis(self.0.fetch_add(1, Ordering::SeqCst))
+        }
+    }
+    let f = Fixture::echo();
+    host(f.reject(&[&"x".repeat(1025)]), HostReason::ResourceLimit);
+    assert_eq!(codes(&f.reject(&[&"x".repeat(1024)])), [Code::GoalNotFound]);
+    assert!(f.reject(&["Ech"]).diagnostics[0].message.contains("Echo"));
+    let mut source = String::from("language: velme/0.3\n");
+    for i in 0..100 {
+        source.push_str(&format!("goal Item{i}(n: Number) -> Number:\n    plan: \"Echo.\"\n"));
+    }
+    f.snapshot(|s| {
+        let s = Snapshot {
+            source: source.as_bytes(),
+            artifacts: &[],
+            ..s
+        };
+        let load = |name| {
+            embed::load_with_clock(s, &[name], &[], &[("load_ms", "20")], Arc::new(Ticks::default()))
+                .err()
+                .unwrap()
+        };
+        assert_eq!(codes(&load("Item99")), [Code::LockStale]);
+        host(load("ItemXX"), HostReason::Deadline);
+    });
+}
+
+#[test]
+fn p9c1_r1_5_preflight_result_storage_and_size() {
+    use velme_test_support::ir_json::builtin;
+    let source = "language: velme/0.4\ngoal Items(n: Number) -> List<Number>:\n    plan: \"Range.\"\n";
+    let f = Fixture::build(source, &[("Items", builtin("range", &[input("n")]))]);
+    let h = f.load(&["Items"], &[("message_bytes", "8192")]).unwrap();
+    host(
+        h.call(0, br#"{"n":10000}"#, &[]).unwrap_err(),
+        HostReason::ResourceLimit,
+    );
+    assert_eq!(h.call(0, br#"{"n":3}"#, &[]).unwrap().value, "[0,1,2]");
+    let frame = br#"{"n":10000}"#;
+    for size in [48890, 48891, 48892] {
+        let h = f.load(&["Items"], &[("message_bytes", &size.to_string())]).unwrap();
+        let result = h.call(0, frame, &[]);
+        if size < 48891 {
+            host(result.unwrap_err(), HostReason::ResourceLimit);
+        } else {
+            assert_eq!(result.unwrap().value.len(), 48891);
+        }
+    }
+}
+
+#[test]
+fn p9c1_r1_1_diagnostic_fanout_respects_both_budgets() {
+    let f = Fixture::echo();
+    let mut object = json!({"x":1});
+    for i in 0..600 {
+        object[format!("k{i}")] = json!(0);
+    }
+    let frame = object.to_string();
+    assert!(frame.len() < 8192);
+    let unbounded = f.load(&["Echo"], &[]).unwrap();
+    assert_eq!(
+        unbounded.call(0, frame.as_bytes(), &[]).unwrap_err().diagnostics.len(),
+        600
+    );
+    for bound in [("message_bytes", "8192"), ("live_bytes", "4400000")] {
+        let h = f.load(&["Echo"], &[bound]).unwrap();
+        let error = h.call(0, frame.as_bytes(), &[]).unwrap_err();
+        assert!(error.execution.is_none());
+        host(error, HostReason::ResourceLimit);
+        let small = h.call(0, br#"{"x":1,"a":0,"b":1}"#, &[]).unwrap_err();
+        assert_eq!(codes(&small), [Code::InvalidInput, Code::InvalidInput]);
+        assert!(small.diagnostics[0].message.contains("`a`"));
+        assert_eq!(h.call(0, br#"{"x":1}"#, &[]).unwrap().value, "1");
+    }
+}
+
+#[test]
+fn p9c1_r1_7_decimal_path_in_nested_record_and_list() {
+    let source = "language: velme/0.4\ntype Entry:\n    tag: Text\n    values: List<Number>\ngoal Echo(row: Entry) -> Entry:\n    plan: \"Echo.\"\n";
+    let f = Fixture::build(source, &[("Echo", input("row"))]);
+    let h = f.load(&["Echo"], &[]).unwrap();
+    let frame = br#"{"row":{"tag":"a,\"]","values":[0,1,99999999999999999999999999999999]}}"#;
+    let error = h.call(0, frame, &[]).unwrap_err();
+    assert_eq!(codes(&error), [Code::InvalidInput]);
+    assert_eq!(error.diagnostics[0].notes, ["at `/row/values/2`"]);
+}
+
+#[test]
+fn p9c1_r2_2_selection_polls_deadline_and_stops_at_message_limit() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+    use std::time::Duration;
+
+    #[derive(Debug, Default)]
+    struct Ticks(AtomicU64);
+    impl velme_runtime_core::clock::Clock for Ticks {
+        fn now(&self) -> Duration {
+            Duration::from_millis(self.0.fetch_add(1, Ordering::SeqCst))
+        }
+    }
+    Fixture::echo().snapshot(|s| {
+        let s = Snapshot { artifacts: &[], ..s };
+        let clock = Arc::new(Ticks::default());
+        let roots = vec!["A"; 100_000];
+        let load = |ms| {
+            embed::load_with_clock(
+                s,
+                &roots,
+                &[],
+                &[("message_bytes", "8192"), ("load_ms", ms)],
+                clock.clone(),
+            )
+            .err()
+            .unwrap()
+        };
+        host(load("1"), HostReason::Deadline);
+        assert!(clock.0.swap(0, Ordering::SeqCst) <= 4);
+        host(load("10000"), HostReason::ResourceLimit);
+        assert!((3..8192).contains(&clock.0.load(Ordering::SeqCst)));
+    });
+}
+
+#[test]
+fn p9c1_r2_3_clock_unwind_releases_call() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+
+    #[derive(Debug, Default)]
+    struct PanicsOnce(AtomicBool);
+    impl velme_runtime_core::clock::Clock for PanicsOnce {
+        fn now(&self) -> Duration {
+            assert!(!self.0.swap(false, Ordering::SeqCst), "host clock panic");
+            Duration::ZERO
+        }
+    }
+    Fixture::echo().snapshot(|s| {
+        let clock = Arc::new(PanicsOnce::default());
+        let h = embed::load_with_clock(s, &["Echo"], &[], &[], clock.clone()).unwrap();
+        clock.0.store(true, Ordering::SeqCst);
+        let call = || h.call(0, br#"{"x":2}"#, &[]);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).is_err());
+        assert_eq!(call().unwrap().value, "2");
+    });
+}
