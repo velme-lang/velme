@@ -75,17 +75,20 @@ no force-push. `CODEOWNERS` covers `docs/spec/`, `crates/velme-ir/`, `crates/vel
 `LICENSE-APACHE`, `README.md` and a generated `THIRD-PARTY-LICENSES.txt`, built with fixed file order, times and owners;
 `SHA256SUMS` (`sha256sum` format) lists the archives. The Linux binaries are built in a digest-pinned Ubuntu 22.04
 image with a SHA-256-pinned `rustup-init` (D-321), need glibc 2.35 or later, and a check on each binary's newest `GLIBC_`
-symbol enforces that floor. The macOS binaries are built with Xcode 16.4, named by its path so that a runner image without it fails the build, and an explicit deployment target: macOS 10.12 on x86_64 and 11.0 on arm64, which they therefore need (D-321). A real release signs with GitHub artifact attestations over the archives, and only its job is granted
+symbol enforces that floor. The Windows binary is cross-built in the same image with SHA-256-pinned xwin and
+LLVM (clang-cl and lld-link), a committed Visual Studio channel manifest and explicit SDK and CRT versions (D-321).
+It links the CRT statically and needs no separately installed VC++ runtime (D-325).
+The macOS binaries are built with Xcode 16.4, named by its path so that a runner image without it fails the build, and an explicit deployment target: macOS 10.12 on x86_64 and 11.0 on arm64, which they therefore need (D-321). A real release signs with GitHub artifact attestations over the archives, and only its job is granted
 `id-token: write`; the Sigstore bundle is attached as `velme-<version>.sigstore.json`, and a user verifies an archive with
 `gh attestation verify <file> --repo velme-lang/velme --signer-workflow velme-lang/velme/.github/workflows/release.yml
 --source-ref refs/tags/v<version>`. A dry run signs with a throwaway key and writes nothing to a public transparency
 log. Each target is built on two fresh runners with no build cache, the second in another directory with another cargo
 home, and build paths remapped so neither the workspace nor the cargo home appears in the binary: Rust code by
-`--remap-path-prefix`, C code by `-ffile-prefix-map` on Linux and macOS, while on Windows, where `cl.exe` has no prefix
-map, a check that the binary contains neither path enforces it. Also `-Brepro` on Windows, on macOS `-oso_prefix` and
+`--remap-path-prefix`, C code by `-ffile-prefix-map` (through `/clang:` on Windows). A check on each binary enforces
+that neither path remains. On Windows the linker uses `-Brepro` and writes no PDB (`/DEBUG:NONE`; a PDB records the build directory), on macOS `-oso_prefix` and
 `ZERO_AR_DATE=1` (ld64 hashes the debug map's object paths and mtimes into `LC_UUID`), `SOURCE_DATE_EPOCH` set and
 `--locked`, and the release profile uses fat LTO (ThinLTO's symbol suffixes between codegen units differed between the
-two directories; one codegen unit per crate also fixed that, but halved the run speed); the two builds' binaries must have the same checksum. The second Linux build runs the same image on a newer host. Each build records its toolchain inputs, so a mismatch reports either an input that is not pinned or a build that is not deterministic (D-321). The dry run builds the version given as its input
+two directories; one codegen unit per crate also fixed that, but halved the run speed); the two builds' binaries must have the same checksum. For both Linux and Windows targets, the second build runs the same image on a newer host. Each build records its toolchain inputs, so a mismatch reports either an input that is not pinned or a build that is not deterministic (D-321). The dry run builds the version given as its input
 (`0.1.0` for M8); the first real release is `0.1.0-alpha.1`, tagged by the owner after the M8 gate (D-146).
 `.github/dependabot.yml` covers cargo and GitHub Actions (D-147).
 
@@ -287,7 +290,7 @@ then filings in the US, EU and target markets.
 | AC-REL-01 | The workspace builds with exactly the D-15 crates, including `velme-runtime-core` and private `velme-web`, and `xtask`. `cargo xtask layering` rejects missing members and requires `publish = false` for `velme-web`. `rust-toolchain.toml` pins the toolchain. |
 | AC-REL-02 | `xtask layering` fails when a test crate edge violating INV-9 is added (e.g. `velme-syntax → velme-runtime`). |
 | AC-REL-03 | Core crates (all but `velme-cli`) build with `--no-default-features` and no provider SDK in their dependency tree. `velme-runtime-core` also builds independently with `--no-default-features` on native and `wasm32-unknown-unknown`, without the native dependencies listed in R-CMP-21. |
-| AC-REL-04 | A release dry run produces archives for the five targets, checksums and signatures, and two builds of the same commit give binaries with identical checksums (R-REL-13); `ac_rel_04_*` checks that `release.yml` has these steps and the dry-run guard, that Linux builds use the pinned image, pinned `rustup-init` and the glibc check, and that macOS builds name their Xcode and deployment target (D-143, D-149, D-321). |
+| AC-REL-04 | A release dry run produces archives for the five targets, checksums and signatures, and two builds of the same commit give binaries with identical checksums (R-REL-13); `ac_rel_04_*` checks that `release.yml` has these steps and the dry-run guard, that Linux builds use the pinned image, pinned `rustup-init` and the glibc check, that macOS builds name their Xcode and deployment target, and that Windows builds use the same pinned image, the committed channel manifest, explicit SDK and CRT versions, SHA-256-pinned xwin and LLVM, static CRT linkage and BLAKE3 intrinsics with `BLAKE3_CI=1`, with release tests running on Windows (D-143, D-149, D-321, D-325). |
 | AC-REL-05 | Every artifact manifest records language, compiler, IR, builtins, prompt and model versions. |
 | AC-REL-06 | The `language/spec/0.5/` mirror is byte-identical to `docs/spec/language`, while `0.4/` is frozen before the first language-0.5 change, `0.3/` is frozen at `v0.3.1-alpha.1` and `0.2/` at `v0.2.0-alpha.1` (R-REL-02, D-185). |
 | AC-REL-07 | Offline key regressions show that synthesis recipe corrections change `synthesis_key` without changing `contract_key`, preserving current locks (R-REL-07, D-208). |

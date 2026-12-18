@@ -5,3 +5,6 @@
 tests/golden/lexer/reject_lone_cr.velme -text
 fuzz/corpus/** -text
 crates/velme-synth/tests/notation/accept/crlf.notation -text
+
+# Keep Microsoft's channel manifest byte-identical to its pinned SHA-256 (D-321).
+.github/release/xwin-manifest.json -text
