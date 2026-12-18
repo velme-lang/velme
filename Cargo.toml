@@ -36,7 +36,7 @@ arbitrary = "1"
 async-trait = "0.1"
 ariadne = { version = "0.6", default-features = false }
 # Every fingerprint and artifact address is BLAKE3 over canonical JSON (D-21, `runtime/32` §2).
-blake3 = { version = "1", features = ["prefer_intrinsics"] }
+blake3 = "1"
 # Effect paths reached by directory handle, never following a link, on every platform (`tooling/41` R-SEC-14,
 # `runtime/30` R-RUN-34, D-201).
 cap-fs-ext = "4"
