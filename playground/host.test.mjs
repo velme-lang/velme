@@ -111,3 +111,18 @@ test("verified gallery lessons and panel lists reject missing or invalid metadat
   for (const lesson of [undefined, " ", "two\nlines", 1]) assert.throws(() => read({ lesson }));
   for (const panels of [undefined, [], "Run", ["Run", "Run"], ["unknown"]]) assert.throws(() => read({ panels }));
 });
+
+test("ac_web_05 each live preview links its pinned source, tests and lock", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { demoLinks } = await import("./host.ts");
+  const { dir, demos } = JSON.parse(readFileSync("../tests/browser/state.json", "utf8"));
+  assert.ok(demos.length);
+  for (const demo of demos) {
+    for (const [tag, ref] of [[undefined, "main"], ["v0.5.0-alpha.1", "v0.5.0-alpha.1"]]) {
+      const base = "https://github.com/velme-lang/velme/blob/" + ref + "/" + dir + "/";
+      assert.deepEqual(demoLinks(demo, tag), { source: base + demo.file, lock: base + "velme.lock" });
+    }
+    assert.match(readFileSync("../" + dir + "/" + demo.file, "utf8"), /^    examples:$/m);
+    assert.ok(readFileSync("../" + dir + "/velme.lock", "utf8").includes('"' + demo.file + '"'));
+  }
+});

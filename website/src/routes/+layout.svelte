@@ -20,6 +20,7 @@
       { title: "Locks and offline builds", href: "/guide/locks/" }
     ] },
     { title: "Examples", pages: [
+      { title: "The playground runs on Velme", href: "/playground-source/" },
       { title: "Pricing", href: "/examples/pricing/" },
       { title: "Eligibility", href: "/examples/eligibility/" },
       { title: "CSV report", href: "/examples/csv_report/" }

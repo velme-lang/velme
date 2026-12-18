@@ -152,6 +152,7 @@ host is exactly `api.github.com`, checking the host again on every redirect (D-3
 
 **R-REL-17** The documentation site builds statically from `website/` (D-313) and makes no runtime requests
 to third parties. Both `cargo xtask verify` and CI build it and check internal links and anchors.
+“The playground runs on Velme” links to the playground and each demo’s source, tests and lock at the published release tag (D-333).
 At any depth, unmatched paths serve the prerendered top-level `404.html` with HTTP 404, root-absolute
 assets, working search and recovery links, excluded from navigation, Pagefind and search engines (D-320).
 

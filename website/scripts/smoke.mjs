@@ -95,7 +95,7 @@ const timer = setTimeout(() => process.exit(124), 120000);
     await page.route("**/*", route => new URL(route.request().url()).hostname === "127.0.0.1" ? route.continue() : route.abort());
     const guide = ["goals", "checks", "input-domains", "effects", "secrets", "send", "locks"];
     const paths = ["/", "/install/", "/quickstart/", ...guide.map(topic => "/guide/" + topic + "/"),
-      "/examples/pricing/", "/examples/eligibility/", "/examples/csv_report/",
+      "/playground-source/", "/examples/pricing/", "/examples/eligibility/", "/examples/csv_report/",
       "/reference/builtins/", "/reference/diagnostics/"];
     for (const theme of ["light","dark"]) {
       await page.emulateMedia({colorScheme:theme});
@@ -154,7 +154,7 @@ const timer = setTimeout(() => process.exit(124), 120000);
               assert.deepEqual(await page.locator("section h2").evaluateAll(rows => rows.map(h => h.id)), codes.map(d => d.code));
               assert(text.includes("Expected {expected}, but got {found}."));
             }
-          } else if (path !== "/install/") {
+          } else if (path !== "/install/" && path !== "/playground-source/") {
             const keywords = page.locator("pre span[data-highlight]").filter({hasText:"goal"});
             assert(await keywords.evaluateAll(nodes => nodes.some(node =>
               getComputedStyle(node).color !== getComputedStyle(node.closest("pre")).color)), "uncoloured goal on " + path);
