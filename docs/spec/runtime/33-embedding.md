@@ -12,7 +12,7 @@ A host binding loads a `velme.lock` with its source and artifacts, verifies the 
 `velme run` does (INV-8) and runs selected pure goals in-process through `velme-runtime-core`, under the INV-5
 ceilings, which a host may only lower. Effectful goals are refused, so a binding adds no authority (INV-4). The
 normative design is [RFC 0009](../../../rfc/0009-embedding.md) §Design 1–9, with decisions D-323, D-328 and
-D-334–D-342 (`reference/92`).
+D-334–D-342 and D-345–D-347 (`reference/92`).
 
 ## 2. Acceptance criteria
 

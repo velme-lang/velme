@@ -210,3 +210,14 @@ fn ac_cli_05_a_failing_check_in_json_has_the_same_message_as_human_mode() {
     );
     assert!(human.contains("[VL0501]"));
 }
+
+#[test]
+fn a2_binding_files_are_nonempty_unique_and_owned() {
+    use serde_json::json;
+    let schema: Value = serde_json::from_str(include_str!("../../../docs/schemas/velme-cli-1.schema.json")).unwrap();
+    let files = &schema["properties"]["bindings"]["properties"]["files"];
+    assert!(violations(files, &json!(["bindings.mjs", "bindings.d.mts"])).is_empty());
+    for invalid in [json!([]), json!(["bindings.mjs", "bindings.mjs"]), json!(["other"])] {
+        assert!(!violations(files, &invalid).is_empty());
+    }
+}

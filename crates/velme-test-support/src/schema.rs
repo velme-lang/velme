@@ -182,6 +182,24 @@ fn check(root: &Value, schema: &Value, instance: &Value, path: &str, out: &mut V
                     ));
                 }
             }
+            "minItems" => {
+                if let (Some(items), Some(min)) = (instance.as_array(), rule.as_u64())
+                    && (items.len() as u64) < min
+                {
+                    out.push(format!("{path}: should have at least {min} items"));
+                }
+            }
+            "uniqueItems" => {
+                if rule.as_bool() == Some(true)
+                    && let Some(items) = instance.as_array()
+                    && items
+                        .iter()
+                        .enumerate()
+                        .any(|(i, item)| items.iter().take(i).any(|other| other == item))
+                {
+                    out.push(format!("{path}: duplicate items"));
+                }
+            }
             "items" => {
                 for (i, item) in instance.as_array().into_iter().flatten().enumerate() {
                     check(root, rule, item, &format!("{path}[{i}]"), out);

@@ -30,6 +30,7 @@ pub enum Backend {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
     Check,
+    Bindings,
     Build,
     Run,
     Test,
@@ -46,6 +47,7 @@ impl Cmd {
     fn name(self) -> &'static str {
         match self {
             Cmd::Check => "check",
+            Cmd::Bindings => "bindings",
             Cmd::Build => "build",
             Cmd::Run => "run",
             Cmd::Test => "test",
@@ -74,6 +76,8 @@ pub use velme_runtime_core::clock::MAX_SEED;
 /// A command line that parsed.
 #[derive(Debug, Clone)]
 pub struct Cli {
+    pub policy: Option<String>,
+    pub out: Option<String>,
     pub cmd: Cmd,
     /// The source file; empty for the commands that take none.
     pub file: String,
@@ -184,6 +188,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
     }
     let cmd = match word {
         "check" => Cmd::Check,
+        "bindings" => Cmd::Bindings,
         "build" => Cmd::Build,
         "run" => Cmd::Run,
         "test" => Cmd::Test,
@@ -204,6 +209,8 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         other => return Err(bad(None, misuse(other, "Velme has no such command"))),
     };
     let mut cli = Cli {
+        policy: None,
+        out: None,
         cmd,
         file: String::new(),
         json,
@@ -258,7 +265,26 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
             if ok { Ok(()) } else { Err(fail(file, misuse(flag, why))) }
         };
         let run_only = format!("`velme {}` doesn't take it", cmd.name());
+        if cmd == Cmd::Bindings
+            && arg.starts_with('-')
+            && !matches!(
+                arg,
+                "--policy" | "--out" | "--color" | "-q" | "--quiet" | "-v" | "--verbose"
+            )
+        {
+            return Err(fail(&file, misuse(arg, &run_only)));
+        }
         match arg {
+            "--policy" | "--out" => {
+                only(arg, cmd == Cmd::Bindings, &run_only, &file)?;
+                let slot = if arg == "--policy" {
+                    &mut cli.policy
+                } else {
+                    &mut cli.out
+                };
+                once(arg, slot.is_some(), &file)?;
+                *slot = Some(value(arg, &file)?);
+            }
             "--color" => {
                 let v = value(arg, &file)?;
                 cli.color = match v.as_str() {
@@ -456,7 +482,11 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
             None if cmd == Cmd::Allow => String::new(),
             None => return Err(bad(None, expected("FILE", "a source file", "nothing"))),
         };
-        if cmd != Cmd::Check
+        if cmd == Cmd::Bindings && (cli.policy.is_none() || cli.out.is_none()) {
+            return Err(bad(Some(&file), misuse("bindings", "it needs --policy and --out")));
+        }
+        if cmd != Cmd::Bindings
+            && cmd != Cmd::Check
             && cmd != Cmd::Build
             && cmd != Cmd::Test
             && cmd != Cmd::Allow

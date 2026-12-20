@@ -7,6 +7,7 @@ use velme_ir::Fingerprint;
 use velme_sema::SourceFile;
 use velme_sema::hir::{Budget, Goal, GoalId, Program, Type};
 
+use super::BindingDetail;
 use super::limits::{Bounds, MAX_CONFIG, MAX_SOURCE, SLOT, reserve, resource, slots};
 use super::{Admitted, Event, Failure, HostReason, Snapshot, malformed};
 use crate::artifact::{Artifact, Manifest};
@@ -31,6 +32,7 @@ pub(super) fn admit(
     events: &[Event<'_>],
     bounds: Bounds,
     check: Check<'_>,
+    binding: Option<&mut super::bindings::Request<'_>>,
 ) -> Result<Admitted, Failure> {
     let Snapshot {
         path,
@@ -130,7 +132,15 @@ pub(super) fn admit(
     let program = program.ok_or_else(Diagnostic::internal_error)?;
     let roots = roots
         .iter()
-        .map(|name| resolve(&program, name, check))
+        .map(|name| {
+            resolve(&program, name, check).map_err(|e| {
+                if binding.is_some() {
+                    e.with_detail(BindingDetail::Roots(vec![name.to_string()]))
+                } else {
+                    e
+                }
+            })
+        })
         .collect::<Result<Vec<_>, _>>()?;
     check()?;
     let lock = Lock::parse(lock).map_err(|error| error.diagnostic())?;
@@ -147,6 +157,7 @@ pub(super) fn admit(
     let mut goals = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut failures = Vec::new();
+    let mut owners = Vec::new();
     for &root in &roots {
         check()?;
         for (id, target) in reachable_goals(&program, root) {
@@ -159,7 +170,17 @@ pub(super) fn admit(
                 Ok(loaded) => {
                     goals.insert(id, loaded);
                 }
-                Err(error) => failures.push(error.diagnostic(&target.name, target.span)),
+                Err(error) => {
+                    owners.push(
+                        program
+                            .goals
+                            .get(root.0)
+                            .ok_or_else(Diagnostic::internal_error)?
+                            .name
+                            .clone(),
+                    );
+                    failures.push(error.diagnostic(&target.name, target.span));
+                }
             }
             if host.exhausted() {
                 return Err(resource());
@@ -167,12 +188,18 @@ pub(super) fn admit(
         }
     }
     if !failures.is_empty() {
-        return Err(Failure::language(failures));
+        let e = Failure::language(failures);
+        return Err(if binding.is_some() {
+            e.with_detail(BindingDetail::Roots(owners))
+        } else {
+            e
+        });
     }
     for &root in &roots {
         check()?;
         if let Some(effect) = transitive_effects(&program, root).first() {
             let goal = program.goals.get(root.0).ok_or_else(Diagnostic::internal_error)?;
+            owners.push(goal.name.clone());
             failures.push(
                 Diagnostic::new(
                     Code::EffectNotAllowed,
@@ -184,10 +211,40 @@ pub(super) fn admit(
         }
     }
     if !failures.is_empty() {
-        return Err(Failure::language(failures));
+        let e = Failure::language(failures);
+        return Err(if binding.is_some() {
+            e.with_detail(BindingDetail::Roots(owners))
+        } else {
+            e
+        });
     }
-    let events = policy_slots(&program, &roots, events, check)?;
-    check_types(&program, &roots)?;
+    let detailed = binding.is_some();
+    let slots = policy_slots(&program, &roots, events, check, detailed)?;
+    if let Some(request) = binding {
+        let available = host.remaining();
+        // Charge each signature node before building the IR JSON graph. A list or
+        // optional occupies a map in both the source and cloned graph plus a
+        // projected pair and its copies. Budget four 1 KiB blocks per node.
+        let mut scratch = source.len() as u64 * 96 + policy * 4 + seen.len() as u64 * 1024;
+        let signatures = roots
+            .iter()
+            .filter_map(|id| program.goals.get(id.0))
+            .flat_map(|g| g.params.iter().map(|p| &p.ty).chain([&g.output]));
+        let fields = program.types.iter().flat_map(|r| r.fields.iter().map(|f| &f.ty));
+        for mut ty in signatures.chain(fields) {
+            scratch += 4096;
+            while let Type::List(inner) | Type::Optional(inner) = ty {
+                scratch += 4096;
+                ty = inner;
+            }
+        }
+        reserve(&host, scratch)?;
+        let result = request.verify(snapshot, &program, &roots, events, &lock, &seen, bounds, &host);
+        host.release(available - host.remaining());
+        result?;
+    }
+    let events = slots;
+    check_types(&program, &roots, detailed)?;
     Ok(Admitted {
         path: path.to_owned(),
         source,
@@ -215,33 +272,54 @@ fn policy_slots(
     roots: &[GoalId],
     events: &[Event<'_>],
     check: Check<'_>,
+    detailed: bool,
 ) -> Result<BTreeMap<String, usize>, Failure> {
     let mut slots = BTreeMap::new();
     for event in events {
-        let id = resolve(program, event.goal, check)?;
-        let slot = roots.iter().position(|root| *root == id).ok_or_else(malformed)?;
+        let reject = |reason| {
+            if detailed {
+                malformed().with_detail(BindingDetail::Event(event.goal.into(), event.kind.into(), reason))
+            } else {
+                malformed()
+            }
+        };
+        let id = resolve(program, event.goal, check).map_err(|e| {
+            if detailed && e.reason.is_none() {
+                reject("unknown goal")
+            } else {
+                e
+            }
+        })?;
+        let slot = roots
+            .iter()
+            .position(|root| *root == id)
+            .ok_or_else(|| reject("target not selected"))?;
         let goal = program.goals.get(id.0).ok_or_else(Diagnostic::internal_error)?;
-        if slots.insert(event.kind.to_owned(), slot).is_some() || !compatible(program, goal, event) {
-            return Err(malformed());
+        if slots.insert(event.kind.to_owned(), slot).is_some() {
+            return Err(reject("duplicate kind"));
+        }
+        let Some(first) = goal.params.first() else {
+            return Err(reject("missing state parameter"));
+        };
+        if !matches!(first.ty, Type::Record(_)) || program.type_name(&first.ty) != event.state {
+            return Err(reject("state is not a matching record"));
+        }
+        if goal.params.len() > 2 || goal.params.get(1).map(|p| program.type_name(&p.ty)).as_deref() != event.payload {
+            return Err(reject("payload mismatch"));
+        }
+        if !step_shape(program, goal, &first.ty) {
+            return Err(reject("invalid Step shape"));
         }
     }
     Ok(slots)
 }
 
-fn compatible(program: &Program, goal: &Goal, event: &Event<'_>) -> bool {
-    let (first, payload) = match goal.params.as_slice() {
-        [first] => (first, None),
-        [first, second] => (first, Some(program.type_name(&second.ty))),
-        _ => return false,
-    };
-    if program.type_name(&first.ty) != event.state || payload.as_deref() != event.payload {
-        return false;
-    }
+fn step_shape(program: &Program, goal: &Goal, first: &Type) -> bool {
     let Type::Record(step) = goal.output else { return false };
     let Some([state, intents]) = program.types.get(step.0).map(|r| r.fields.as_slice()) else {
         return false;
     };
-    if state.name != "state" || state.ty != first.ty || intents.name != "intents" {
+    if state.name != "state" || &state.ty != first || intents.name != "intents" {
         return false;
     }
     let Type::List(item) = &intents.ty else { return false };
@@ -252,25 +330,47 @@ fn compatible(program: &Program, goal: &Goal, event: &Event<'_>) -> bool {
         if kind.name == "kind" && kind.ty == Type::Text && target.name == "target" && target.ty == Type::Text)
 }
 
-fn check_types(program: &Program, roots: &[GoalId]) -> Result<(), Failure> {
+pub(super) fn check_types(program: &Program, roots: &[GoalId], detailed: bool) -> Result<(), Failure> {
     let mut pending = Vec::new();
     let mut seen = BTreeSet::new();
     for root in roots {
         let goal = program.goals.get(root.0).ok_or_else(Diagnostic::internal_error)?;
-        pending.push(&goal.output);
-        pending.extend(goal.params.iter().map(|p| &p.ty));
-    }
-    while let Some(ty) = pending.pop() {
-        match ty {
-            Type::Number | Type::Text | Type::Date | Type::Boolean => {}
-            Type::List(item) => pending.push(item),
-            Type::Record(id) => {
-                if seen.insert(id) {
-                    let record = program.types.get(id.0).ok_or_else(Diagnostic::internal_error)?;
-                    pending.extend(record.fields.iter().map(|f| &f.ty));
+        pending.push((&goal.output, format!("{}.output", goal.name)));
+        pending.extend(
+            goal.params
+                .iter()
+                .rev()
+                .map(|p| (&p.ty, format!("{}.{}", goal.name, p.name))),
+        );
+        while let Some((ty, path)) = pending.pop() {
+            match ty {
+                Type::Number | Type::Text | Type::Date | Type::Boolean => {}
+                Type::List(item) => pending.push((item, format!("{path}[]"))),
+                Type::Record(id) => {
+                    if seen.insert(id) {
+                        let record = program.types.get(id.0).ok_or_else(Diagnostic::internal_error)?;
+                        pending.extend(
+                            record
+                                .fields
+                                .iter()
+                                .rev()
+                                .map(|f| (&f.ty, format!("{path}.{}", f.name))),
+                        );
+                    }
+                }
+                _ => {
+                    let mut failure = Failure::host(HostReason::UnsupportedType);
+                    if detailed {
+                        failure = failure.with_detail(BindingDetail::Unsupported(
+                            goal.name.clone(),
+                            path,
+                            program.type_name(ty),
+                            goal.span,
+                        ));
+                    }
+                    return Err(failure);
                 }
             }
-            _ => return Err(Failure::host(HostReason::UnsupportedType)),
         }
     }
     Ok(())
