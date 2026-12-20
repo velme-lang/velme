@@ -158,13 +158,17 @@ the Velme that already runs the playground.
 - **P9c: reusable core.** Extract locked pure-goal admission and execution from `velme-web`'s state adapter into the
   shared core; the Stage 1 demos move onto it unchanged. Same inputs give the same canonical results and failures
   natively and in the browser; effectful or mismatched closures are refused.
-- **P9d: generated types.** TypeScript record, goal-input and event-payload types, codecs and a schema identity
-  generated from the locked program; a changed lock, field, domain or payload fails stale bindings before they run.
-  Each result also carries the D-344 trust block (moved from P12d), in the `--json` envelope and in embedded call
-  results.
+- **P9d: generated types** (D-339, D-340, D-344..D-347), in three slices:
+  - **P9d1: generator and identity (D-345).** Policy file, core descriptor with the golden vectors, load-time
+    expectation checks (`refused` vs `stale_binding` ordering), and `velme bindings`. A changed lock, field, domain
+    or payload fails stale bindings before they run.
+  - **P9d2: generated TypeScript (D-346).** `bindings.mjs`/`.d.mts`, `loadLocked`, checked constructors and exact
+    codecs, event types; Node and browser parity; the carried `countSubtree` depth fix.
+  - **P9d3: trust block (D-344, D-347).** `goalResult.trust` in `velme-cli/1` and in embedded load and call results
+    (moved from P12d).
 - **P9e: optional values and domains** at the embedding boundary, with the same membership rules as native runs.
 
-**Order:** P9i → P9a → P9b → P9c → P9d → P9e.
+**Order:** P9i → P9a → P9b → P9c → P9d1 → P9d2 → P9d3 → P9e.
 **User verifies:** `double_then_add_one` run with `{"x": 5}` gives 11; the playground's demo links and the velme.dev page; one locked goal run from Node and from the
 browser with identical output.
 
