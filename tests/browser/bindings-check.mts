@@ -24,10 +24,11 @@ b.e_5f5f70726f746f5f5f({ kind: "__proto__" });
 b.e_7265736574({ kind: "reset", payload: step.value });
 declare const snapshot: Snapshot;
 const result = await createRuntime(new Uint8Array(), "").loadLocked(snapshot, b.bindings, { roots: ["Reset"] }, {});
+result.trust.map(t => t.examples_rerun);
 if (result.ok) {
   const input: b.i_5265736574 = { state: entry.value };
   const reply = await result.value.goals.g_5265736574(input);
-  reply.trust?.compiler_version;
+  reply.trust.compiler_version;
   // @ts-expect-error no dispatch by name
   result.value.call("Reset", input);
   // @ts-expect-error immutable

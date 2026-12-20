@@ -59,9 +59,9 @@ pub(crate) fn test(
                     if let Some(result) = outcome.results.iter_mut().find(|r| r.goal == *name) {
                         result.diagnostics.push(failure.diagnostic);
                     } else {
-                        outcome
-                            .results
-                            .push(GoalResult::new(name, Err(vec![failure.diagnostic])));
+                        let mut result = GoalResult::new(name, Err(vec![failure.diagnostic]));
+                        result.trust = failure.trust;
+                        outcome.results.push(result);
                     }
                 } else {
                     outcome.diagnostics.push(failure.diagnostic);
@@ -79,6 +79,7 @@ pub(crate) fn test(
             append_report(&mut outcome.shown, &goal.name, &report);
         }
         let mut result = GoalResult::new(&goal.name, Ok(None));
+        result.trust = report.trust.clone();
         result.mutation_report = Some(report);
         outcome.results.push(result);
     }
@@ -285,6 +286,7 @@ mod tests {
             verdict,
         };
         let report = MutationReport {
+            trust: Default::default(),
             goal: GoalId(0),
             artifact_hash: Fingerprint::of_bytes(b"locked artifact"),
             language_version: "0.3".to_owned(),

@@ -290,6 +290,8 @@ fn r_sec_19_query_encoding_and_redirect_credentials_stop_at_first_origin_change(
         (&b_host, "bearer", "other-token"),
         (&b_bound, "header:x-key", "fixture-key"),
     ]);
+    let log = velme_runtime_core::trust::Observations::default();
+    grants = grants.with_evidence(Some(log.clone()));
     grants.config.options.insert("fetch_proxy".into(), json!("env"));
     let a_worker = capture(
         initial,
@@ -318,6 +320,11 @@ fn r_sec_19_query_encoding_and_redirect_credentials_stop_at_first_origin_change(
         &format!("http://{a_host}?Token=A+%2f&keep='&bad-value=%zz#client-fragment"),
     );
     assert_eq!(first.result.expect("redirect chain"), Value::text("ok"));
+    let mut evidence = velme_runtime_core::trust::Trust::default();
+    log.finish(&mut evidence);
+    let mut expected = [&a_host, &b_host, &b_bound].map(|host| format!("fetch:{host}:live"));
+    expected.sort();
+    assert_eq!(evidence.grants.expect("all redirect hops"), expected);
     assert!(!first.proxied, "loopback HTTP bypasses proxy");
     assert_eq!(
         get(&handler, &format!("http://{b_bound}/separate"))

@@ -87,7 +87,7 @@ function cancellation(options) {
 }
 
 // Capture synchronously. The stack holds one cursor per level, never a list of pending children.
-function capture(input, max, frames, { metadata = false, fields, records, deadline, available, schema } = {}) {
+function capture(input, max, frames, { metadata = false, fields, records, deadline, available, schema, selection } = {}) {
   const exhausted = metadata ? resource : inputLimit;
   const ceiling = metadata ? max : maxInput;
   let firstLimit;
@@ -230,7 +230,7 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
         }
         const child = frame.array ? frame.fields : records?.[frame.fields?.[frame.index]?.[1]];
         frame.index++;
-        if (!schema || firstLimit) stack.push({ value: data(value, key), fields: child });
+        if (!schema || firstLimit) stack.push({ value: data(value, key), fields: child, key });
         else {
           const path = childPath(frame.path, key, frame.array);
           const field = Object.getOwnPropertyDescriptor(value, key);
@@ -259,6 +259,7 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
       frame.array = Array.isArray(value);
       if (frame.array) {
         frame.length = arrayLength(value);
+        if (selection && stack.length === 2 && frame.key === "roots") selection.count = frame.length;
         if (frame.length > left) throw exhausted;
         if ((slots + frame.length) * 96 > available) {
           if (metadata) throw resource;
@@ -370,7 +371,7 @@ function reduced(value, outer) {
   return value && /^[0-9]+$/.test(value) && +value > 0 && +value <= outer ? +value : outer;
 }
 
-function pack(snapshot, policy, reductions, max, available, deadline, expected) {
+function pack(snapshot, policy, reductions, max, available, deadline, expected, roots) {
   const sections = [];
   const snapshotMax = ceiling(reductions, "snapshot_bytes", maxMessage);
   let snapshotBytes = 20; // Four lengths and artifact count.
@@ -412,7 +413,10 @@ function pack(snapshot, policy, reductions, max, available, deadline, expected) 
     add(id, 67, 36 - byteLength.call(id));
     add(data(pair, 1), MiB + MiB / 16);
   }
-  const selection = capture(policy, max - length, 128, { metadata: true, deadline, available });
+  const admitted = {};
+  const selection = capture(policy, max - length, 128, { metadata: true, deadline, available, selection: admitted });
+  roots.count = admitted.count || 1;
+  if (roots.count > 1) meta.root_count = String(roots.count);
   sections.unshift(selection);
   length += selection.length + 4;
   const room = available - 2 * length - scratch;
@@ -443,7 +447,21 @@ async function start() {
 }
 
 // One transport per admitted program. Only this module owns the message port.
-export function loadLocked(wasm, build, snapshot, policy, options = {}, expected = null) {
+// Loads always carry an ordered array. Calls carry a single observation.
+function embedded(result, loading, convert, count = 1) {
+  const unavailable = () => ({ examples_rerun: null, compiler_version: null, validation_cached: null,
+    effective_limits: null, effects: null, grants: null });
+  const trust = result.trust ?? (loading ? Array.from({ length: count }, unavailable) : unavailable());
+  if (!result.ok || !convert) return { ...result, trust };
+  return { ...checked(() => convert(result.value)), trust };
+}
+
+export async function loadLocked(...args) {
+  return embedded(await startLoad(...args), true);
+}
+
+function startLoad(wasm, build, snapshot, policy, options = {}, expected = null) {
+  const roots = { count: 1 };
   const started = performance.now();
   let frame, binary, reductions, max, frames, deadline, signal, trace, layout;
   try {
@@ -460,12 +478,13 @@ export function loadLocked(wasm, build, snapshot, policy, options = {}, expected
     const size = byteLength.call(wasm);
     if (size > maxMessage) throw resource;
     const admitted = fixedView(wasm, size);
-    frame = pack(snapshot, policy, reductions, max, available, deadline, expected);
+    frame = pack(snapshot, policy, reductions, max, available, deadline, expected, roots);
     checkDeadline(deadline);
     binary = new Uint8Array(admitted);
     checkDeadline(deadline);
   } catch (error) {
-    return Promise.resolve(failure(["deadline", "cancelled", resource].includes(error) ? error : malformed));
+    const reason = ["deadline", "cancelled", resource].includes(error) ? error : malformed;
+    return Promise.resolve(embedded(failure(reason), true, undefined, roots.count));
   }
   const identity = { protocol, build, instance: crypto.randomUUID(), binding: crypto.randomUUID() };
   let worker, pending, retired = false, sequence = 0;
@@ -516,7 +535,7 @@ export function loadLocked(wasm, build, snapshot, policy, options = {}, expected
       if (result.failure?.reason === "deadline") return retire("deadline");
       if (reply.operation === "load" && result.ok) {
         layout = result.value;
-        return settle({ ok: true, value: program });
+        return settle({ ok: true, value: program, trust: result.trust });
       }
       if (reply.operation === "load") {
         settle(pending.trace ? { ...result, wire } : result);
@@ -528,7 +547,7 @@ export function loadLocked(wasm, build, snapshot, policy, options = {}, expected
         const budget = { available, deadline: pending.deadline, frames };
         const converted = checked(() => pending.output(result.value, budget));
         if (!converted.ok && converted.failure.reason === "deadline") return retire("deadline");
-        return settle(converted);
+        return settle({ ...converted, trust: result.trust });
       }
       const outcome = result.ok ? { ok: true, value: exact(result.value), bytes: encoder.encode(result.value) }
         : { ok: false, failure: result.failure };
@@ -536,7 +555,7 @@ export function loadLocked(wasm, build, snapshot, policy, options = {}, expected
         outcome.failure.trace = exact(wire, { trace: true }).trace;
       }
       if (pending.trace) outcome.wire = wire;
-      settle(outcome);
+      settle({ ...outcome, trust: result.trust });
     } catch { fault(); }
   }
   function request(operation, signal, deadline, trace, submit) {
@@ -562,46 +581,47 @@ export function loadLocked(wasm, build, snapshot, policy, options = {}, expected
       }
     });
   }
-  const program = Object.freeze({
-    call(slot, input, options = {}, schema) {
-      const started = performance.now();
-      let pairs, signal, trace;
+  function invoke(slot, input, options = {}, schema) {
+    const started = performance.now();
+    let pairs, signal, trace;
+    try {
+      pairs = limits(options, max, layout.available, started);
+      signal = cancellation(options);
+      trace = optional(options, "trace") === true;
+    } catch (error) { return Promise.resolve(failure(["cancelled", resource, "deadline"].includes(error) ? error : malformed)); }
+    const deadline = started + ceiling(pairs, "run_ms", runTime);
+    return request("call", signal, deadline, trace, () => {
+      if (!Number.isSafeInteger(slot) || slot < 0 || slot > 0xffffffff) throw malformed;
+      const available = layout.available;
+      if (schema) pending.output = schema.output;
+      const limits = capture(pairs, Math.min(max, Math.floor(available / 4)), 128,
+        { metadata: true, deadline, available });
+      const room = available - limits.length * 4;
+      if (schema) schema.message = max - limits.length;
+      const cap = Math.min(maxInput, max - limits.length, Math.floor(room / 3));
+      let bytes, mode = 0;
       try {
-        pairs = limits(options, max, layout.available, started);
-        signal = cancellation(options);
-        trace = optional(options, "trace") === true;
-      } catch (error) { return Promise.resolve(failure(["cancelled", resource, "deadline"].includes(error) ? error : malformed)); }
-      const deadline = started + ceiling(pairs, "run_ms", runTime);
-      return request("call", signal, deadline, trace, () => {
-        if (!Number.isSafeInteger(slot) || slot < 0 || slot > 0xffffffff) throw malformed;
-        const available = layout.available;
-        if (schema) pending.output = schema.output;
-        const limits = capture(pairs, Math.min(max, Math.floor(available / 4)), 128,
-          { metadata: true, deadline, available });
-        const room = available - limits.length * 4;
-        if (schema) schema.message = max - limits.length;
-        const cap = Math.min(maxInput, max - limits.length, Math.floor(room / 3));
-        let bytes, mode = 0;
-        try {
-          if (!schema && input instanceof Uint8Array) {
-            if (!(arrayBuffer.call(input) instanceof ArrayBuffer)) throw malformed;
-            if (byteLength.call(input) > maxInput) throw inputLimit;
-            if (byteLength.call(input) > cap) throw resource;
-            bytes = new Uint8Array(input);
-          } else {
-            bytes = capture(input, cap, frames,
-              { schema, fields: layout.params[slot], records: layout.records, deadline, available: room });
-          }
-        } catch (error) {
-          if (error !== inputLimit && error !== listLimit) throw error;
-          // Let core select the native diagnostic before copying an oversized input.
-          mode = error === listLimit ? 2 : 3;
-          bytes = new Uint8Array();
+        if (!schema && input instanceof Uint8Array) {
+          if (!(arrayBuffer.call(input) instanceof ArrayBuffer)) throw malformed;
+          if (byteLength.call(input) > maxInput) throw inputLimit;
+          if (byteLength.call(input) > cap) throw resource;
+          bytes = new Uint8Array(input);
+        } else {
+          bytes = capture(input, cap, frames,
+            { schema, fields: layout.params[slot], records: layout.records, deadline, available: room });
         }
-        checkDeadline(deadline);
-        send({ slot, input: bytes, mode, limits, trace }, [bytes.buffer, limits.buffer]);
-      });
-    },
+      } catch (error) {
+        if (error !== inputLimit && error !== listLimit) throw error;
+        // Let core select the native diagnostic before copying an oversized input.
+        mode = error === listLimit ? 2 : 3;
+        bytes = new Uint8Array();
+      }
+      checkDeadline(deadline);
+      send({ slot, input: bytes, mode, limits, trace }, [bytes.buffer, limits.buffer]);
+    });
+  }
+  const program = Object.freeze({
+    async call(...args) { return embedded(await invoke(...args), false); },
     dispose() { retire("disposed"); },
   });
   return request("hello", signal, deadline, trace, () => {
@@ -618,7 +638,7 @@ export function loadLocked(wasm, build, snapshot, policy, options = {}, expected
       send({ binary }, [binary.buffer]);
       binary = undefined;
     }).catch(fault);
-  });
+  }).then(result => embedded(result, true, undefined, roots.count));
 }
 
 // Generated modules share validation code, but each owns its record identities.
@@ -716,6 +736,7 @@ function calendar(text) {
 
 // D-345: count UTF-8 framing, tuple slots and expansion space without parsing JSON.
 function descriptorSlots(body, slots) {
+  Object.preventExtensions(slots);
   const count = arrayLength(slots);
   if (body.length + 4 > maxMessage) throw resource;
   let room = 128 * MiB - 16;
@@ -749,6 +770,7 @@ function descriptorSlots(body, slots) {
   const copy = [];
   for (let i = 0; i < count; i++) {
     const pair = data(slots, i);
+    Object.preventExtensions(pair);
     if (arrayLength(pair) !== 2) throw malformed;
     admitKeys(pair);
     const slot = data(pair, 0);
@@ -768,17 +790,19 @@ export function defineBindings(bindings) {
   if (previous) return previous.api;
   let format, body, digest, expected;
   try {
+    Object.preventExtensions(bindings);
+    if (Reflect.ownKeys(bindings).length * 96 > 128 * MiB) throw resource;
     body = data(bindings, "body");
     if (typeof body !== "string") throw malformed;
     format = data(bindings, "format");
     digest = data(bindings, "digest");
     if (typeof format !== "string" || typeof digest !== "string") throw malformed;
     if (format.length + digest.length > maxMessage) throw resource;
-    if (Reflect.ownKeys(bindings).length * 96 > 128 * MiB) throw resource;
     expected = { body, digest, slots: descriptorSlots(body, data(bindings, "slots")) };
     Object.freeze(bindings);
   } catch (error) {
     // Keep malformed expectations deferred until core has admitted the lock.
+    if (bindings === null || typeof bindings !== "object") return emptyApi;
     modules.set(bindings, { api: emptyApi, limited: error === resource, expected: { body: null } });
     return emptyApi;
   }
@@ -878,26 +902,21 @@ export function defineBindings(bindings) {
   return Object.freeze(api);
 }
 
-function embedded(result, convert) {
-  if (!result.ok) return { ok: false, failure: result.failure };
-  const typed = checked(() => convert(result.value));
-  return typed.ok && result.bytes ? { ...typed, bytes: result.bytes } : typed;
-}
-
 export function createRuntime(wasm, build) {
   return Object.freeze({ async loadLocked(snapshot, bindings, policy, options = {}) {
     const module = modules.get(bindings);
+    const wrap = result => embedded(result, true, module?.wrap);
     try {
-      if (!module || ![undefined, "worker"].includes(optional(options, "transport"))) return embedded(failure(malformed));
-    } catch { return embedded(failure(malformed)); }
-    if (module.limited) return failure(resource);
-    const result = await loadLocked(wasm, build, snapshot, policy, options, module.expected);
-    // A future outer format can still carry an unchanged v1 frame.
+      if (!module || ![undefined, "worker"].includes(optional(options, "transport"))) return wrap(failure(malformed));
+    } catch { return wrap(failure(malformed)); }
+    if (module.limited) return wrap(failure(resource));
+    const result = await startLoad(wasm, build, snapshot, policy, options, module.expected);
     if (result.ok && module.format !== "velme-bindings/1") {
       result.value.dispose();
       const digest = module.expected.digest;
-      return embedded({ ok: false, failure: { kind: "stale_binding", identities: { expected: digest, actual: digest } } });
+      return wrap({ ok: false, trust: result.trust,
+        failure: { kind: "stale_binding", identities: { expected: digest, actual: digest } } });
     }
-    return embedded(result, module.wrap);
+    return wrap(result);
   } });
 }

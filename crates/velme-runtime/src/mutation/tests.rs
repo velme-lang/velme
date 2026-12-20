@@ -932,6 +932,7 @@ fn mutation_report_json_shape() {
         .parse()
         .expect("fingerprint");
     let report = |goal, examples, generated_inputs, candidates, counts, branch_coverage| MutationReport {
+        trust: Default::default(),
         goal: GoalId(goal),
         artifact_hash,
         language_version: "0.3".to_owned(),

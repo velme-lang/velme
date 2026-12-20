@@ -31,6 +31,10 @@ fn ac_emb_06_a3_a6_a7_repeatable_framing_root_diagnostics_and_policy_errors() {
             .unwrap();
         let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(exit), "{doc}");
+        for goal in doc["results"].as_array().unwrap() {
+            assert_eq!(goal["trust"].as_object().unwrap().len(), 6);
+            assert!(goal["trust"]["examples_rerun"].is_null());
+        }
         doc
     };
     for out in ["a", "b", "a"] {

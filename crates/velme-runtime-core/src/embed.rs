@@ -114,6 +114,8 @@ impl Execution {
 /// A completed call and its canonical UTF-8 result (D-336).
 #[derive(Debug)]
 pub struct Completed {
+    /// Evidence captured for this invocation.
+    pub trust: crate::trust::Trust,
     /// Canonical value, in declaration order.
     pub value: String,
     /// The completed invocation's trace.
@@ -142,9 +144,30 @@ pub enum BindingDetail {
     Roots(Vec<String>),
 }
 
+/// Failure evidence. A refused load may have an untrusted root count,
+/// so stream its unavailable observations without allocating a vector.
+#[derive(Debug)]
+pub enum FailureTrust {
+    /// Number of requested roots, in policy order.
+    Load(usize),
+    /// Evidence captured before starting or retiring the invocation.
+    Call(Box<crate::trust::Trust>),
+}
+
+impl serde::Serialize for FailureTrust {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Load(n) => serializer.collect_seq((0..*n).map(|_| crate::trust::Trust::default())),
+            Self::Call(trust) => trust.serialize(serializer),
+        }
+    }
+}
+
 /// One failure with its native diagnostics in order, or a host reason (D-338).
 #[derive(Debug)]
 pub struct Failure {
+    /// Evidence for the failed operation.
+    pub trust: FailureTrust,
     /// Stable category.
     pub kind: Kind,
     /// Present only for host failures.
@@ -181,6 +204,7 @@ impl Failure {
             execution: None,
             identities: None,
             detail: None,
+            trust: FailureTrust::Call(Box::default()),
         }
     }
 
@@ -212,6 +236,7 @@ impl Failure {
             execution: None,
             identities: None,
             detail: None,
+            trust: FailureTrust::Call(Box::default()),
         }
     }
 }
@@ -268,6 +293,8 @@ struct State {
 
 /// One immutable selected program with at most one call in flight (D-335, D-337).
 pub struct Handle {
+    /// Successful admission evidence in selection order.
+    pub trust: Vec<crate::trust::Trust>,
     state: Mutex<State>,
     bounds: Bounds,
     clock: Arc<dyn Clock>,
@@ -329,25 +356,34 @@ fn load_inner(
     clock: Arc<dyn Clock>,
     request: Option<&mut bindings::Request<'_>>,
 ) -> Result<Handle, Failure> {
-    let start = clock.now();
-    let bounds = Bounds::SYSTEM.lower(limits, true)?;
-    let check = || {
-        if clock.now().saturating_sub(start) > Duration::from_millis(bounds.load_ms) {
-            Err(Failure::host(HostReason::Deadline))
-        } else {
-            Ok(())
-        }
+    let admit = || {
+        let start = clock.now();
+        let bounds = Bounds::SYSTEM.lower(limits, true)?;
+        let check = || {
+            if clock.now().saturating_sub(start) > Duration::from_millis(bounds.load_ms) {
+                Err(Failure::host(HostReason::Deadline))
+            } else {
+                Ok(())
+            }
+        };
+        let admitted = admission::admit(snapshot, roots, events, bounds, &check, request);
+        check()?;
+        let admitted = admitted?;
+        let trust = admitted.roots.iter().map(|&id| admitted.evidence(id, bounds)).collect();
+        Ok(Handle {
+            trust,
+            state: Mutex::new(State {
+                admitted: Some(Arc::new(admitted)),
+                active: None,
+                cancelled: false,
+            }),
+            bounds,
+            clock,
+        })
     };
-    let admitted = admission::admit(snapshot, roots, events, bounds, &check, request);
-    check()?;
-    Ok(Handle {
-        state: Mutex::new(State {
-            admitted: Some(Arc::new(admitted?)),
-            active: None,
-            cancelled: false,
-        }),
-        bounds,
-        clock,
+    admit().map_err(|mut failure: Failure| {
+        failure.trust = FailureTrust::Load(roots.len().max(1));
+        failure
     })
 }
 
@@ -481,50 +517,92 @@ impl Handle {
             state.active = Some(Active::Starting);
             (program, id, bounds)
         };
-        let active = ActiveCall(Some(self));
-        // Clock callbacks may re-enter this handle, including cancelling this call.
-        let mut options = Options::new(self.clock.clone(), Arc::new(PureClock), Arc::new(PureClock));
-        options.limits = (bounds.fuel, bounds.output);
-        options.max_wall_clock = Duration::from_millis(bounds.run_ms);
-        let watchdog = Arc::new(Watchdog::start(&options));
-        {
+        let trust = program.evidence(id, bounds);
+        let invoke = || {
+            let active = ActiveCall(Some(self));
+            // Clock callbacks may re-enter this handle, including cancelling this call.
+            let mut options = Options::new(self.clock.clone(), Arc::new(PureClock), Arc::new(PureClock));
+            options.limits = (bounds.fuel, bounds.output);
+            options.max_wall_clock = Duration::from_millis(bounds.run_ms);
+            let watchdog = Arc::new(Watchdog::start(&options));
+            {
+                let mut state = self.state();
+                if state.admitted.is_none() {
+                    return Err(state.retired());
+                }
+                state.active = Some(Active::Running(Arc::clone(&watchdog)));
+            }
+            let result = program.execute(id, input, bounds, options, &watchdog);
+            let expired = watchdog.timed_out();
             let mut state = self.state();
+            active.finish(&mut state);
             if state.admitted.is_none() {
                 return Err(state.retired());
             }
-            state.active = Some(Active::Running(Arc::clone(&watchdog)));
-        }
-        let result = program.execute(id, input, bounds, options, &watchdog);
-        let expired = watchdog.timed_out();
-        let mut state = self.state();
-        active.finish(&mut state);
-        if state.admitted.is_none() {
-            return Err(state.retired());
-        }
-        if expired {
-            state.admitted = None;
-            let code = result
-                .as_ref()
-                .err()
-                .and_then(|failure| failure.diagnostics.first())
-                .map(|d| d.code);
-            if code != Some(Code::RunLimitExceeded) {
-                if bounds.run_ms < MAX_WALL_CLOCK_MS {
-                    return Err(Failure::host(HostReason::Deadline));
-                }
-                if code != Some(Code::Timeout) {
-                    let target = program.program.goals.get(id.0).ok_or_else(Diagnostic::internal_error)?;
-                    let failure =
-                        velme_builtins::execution::Failure::from(velme_builtins::execution::Error::Interrupted);
-                    return Err(failure.diagnostic(&target.name, target.span).into());
+            if expired {
+                state.admitted = None;
+                let code = result
+                    .as_ref()
+                    .err()
+                    .and_then(|failure| failure.diagnostics.first())
+                    .map(|d| d.code);
+                if code != Some(Code::RunLimitExceeded) {
+                    if bounds.run_ms < MAX_WALL_CLOCK_MS {
+                        return Err(Failure::host(HostReason::Deadline));
+                    }
+                    if code != Some(Code::Timeout) {
+                        let target = program.program.goals.get(id.0).ok_or_else(Diagnostic::internal_error)?;
+                        let failure =
+                            velme_builtins::execution::Failure::from(velme_builtins::execution::Error::Interrupted);
+                        return Err(failure.diagnostic(&target.name, target.span).into());
+                    }
                 }
             }
+            result
+        };
+        match invoke() {
+            Ok((value, execution)) => Ok(Completed {
+                trust,
+                value,
+                execution,
+            }),
+            Err(mut failure) => {
+                // Host retirement discards the outstanding reply, as it does in a Worker (D-350).
+                if !matches!(
+                    failure.reason,
+                    Some(HostReason::Cancelled | HostReason::Disposed | HostReason::Deadline)
+                ) {
+                    failure.trust = FailureTrust::Call(Box::new(trust));
+                }
+                Err(failure)
+            }
         }
-        result
     }
 }
 
 impl Admitted {
+    fn evidence(&self, id: GoalId, b: Bounds) -> crate::trust::Trust {
+        let (Some(goal), Some(locked)) = (self.program.goals.get(id.0), self.registry.get(id)) else {
+            return Default::default();
+        };
+        let mut trust =
+            crate::trust::Trust::locked(goal, &locked.manifest.compiler_version, (b.fuel, b.output), b.run_ms);
+        let Some(caps) = trust.effective_limits.as_mut() else {
+            return trust;
+        };
+        caps.entry("max_fuel").and_modify(|v| *v = (*v).min(b.invocation.fuel));
+        caps.entry("max_memory")
+            .and_modify(|v| *v = (*v).min(b.invocation.memory));
+        caps.extend([
+            ("snapshot_bytes", b.snapshot),
+            ("message_bytes", b.message),
+            ("live_bytes", b.live),
+            ("frames", b.frames),
+            ("load_ms", b.load_ms),
+        ]);
+        trust
+    }
+
     fn execute(
         &self,
         id: GoalId,
@@ -532,7 +610,7 @@ impl Admitted {
         bounds: Bounds,
         mut options: Options,
         watchdog: &Arc<Watchdog>,
-    ) -> Result<Completed, Failure> {
+    ) -> Result<(String, Execution), Failure> {
         let frame = match input {
             CallInput::Canonical(bytes) => bytes,
             CallInput::OversizedInput => return Err(crate::input::too_large().into()),
@@ -620,7 +698,7 @@ impl Admitted {
         match &execution.run.outcome {
             Ok(value) => {
                 let value = encode_result(value, bounds, &host)?;
-                Ok(Completed { value, execution })
+                Ok((value, execution))
             }
             Err(failed) => {
                 let mut failure = Failure::language(failed.diagnostics());

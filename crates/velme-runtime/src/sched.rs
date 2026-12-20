@@ -32,6 +32,10 @@ pub(crate) const EVAL_STACK: usize = 64 * 1024 * 1024;
 /// How a run is scheduled and watched.
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// Optional operation-local evidence (D-347).
+    pub evidence: Option<velme_runtime_core::trust::Observations>,
+    /// Whether send preparation uses recorded authority.
+    pub replaying: bool,
     /// The most goal bodies evaluated at once (`--jobs`, R-RUN-07); at least 1. It changes when things run, never what
     /// they produce.
     pub jobs: usize,
@@ -93,6 +97,8 @@ impl Default for Options {
             max_wall_clock: Duration::from_millis(MAX_WALL_CLOCK_MS),
             wall_clock: Arc::new(SystemWallClock),
             backend: Backend::Interp,
+            evidence: None,
+            replaying: false,
             effects: Arc::new(velme_runtime_core::effects::DenyEffectHandler),
             #[cfg(feature = "fetch")]
             fetch_credentials: None,
@@ -220,12 +226,19 @@ impl Options {
         })
     }
 
+    /// Resolve the same ceilings passed to the portable scheduler.
+    pub fn locked_trust(&self, goal: &velme_sema::hir::Goal, version: &str) -> velme_runtime_core::trust::Trust {
+        velme_runtime_core::trust::Trust::for_run(goal, version, &self.portable())
+    }
+
     pub(crate) fn portable(&self) -> core::Options {
         let mut options = core::Options::new(
             Arc::clone(&self.clock),
             Arc::new(SystemClock::default()),
             Arc::clone(&self.wall_clock),
         );
+        options.evidence = self.evidence.clone();
+        options.replaying = self.replaying;
         options.jobs = self.jobs;
         options.max_wall_clock = self.max_wall_clock;
         options.leaf = Arc::new(self.backend.clone());
@@ -242,6 +255,7 @@ impl Options {
         options.live_send = self.live_send.clone();
         options.writes = self.writes.clone().map(|grants| {
             Arc::new(NativeFiles {
+                replaying: self.replaying,
                 grants,
                 #[cfg(feature = "fetch")]
                 credentials: self.fetch_credentials.clone(),
@@ -267,6 +281,7 @@ impl Options {
 
 #[derive(Debug)]
 struct NativeFiles {
+    replaying: bool,
     grants: Arc<Grants>,
     #[cfg(feature = "fetch")]
     credentials: Option<crate::FetchCredentials>,
@@ -278,6 +293,13 @@ impl RunFiles for NativeFiles {
             .check(Capability::Write, path)
             .map(|checked| checked.text)
             .map_err(|refusal| out_of_scope("save", path, Capability::Write, refusal).diagnostic(goal, span))
+    }
+
+    fn staged(&self, files: &[StagedFile]) {
+        let mode = if self.replaying { "replayed" } else { "live" };
+        for (path, _) in files {
+            self.grants.staged(path, mode);
+        }
     }
 
     fn publish(
@@ -1044,9 +1066,15 @@ mod run_limit_tests {
                     ..Options::default()
                 }
                 .with_effects(Arc::new(Grants::new(config.clone(), dir.path().to_path_buf())), 0, 0);
+                // P9d3 R1 F2. The watchdog can fire without latching a named cap.
+                let log = velme_runtime_core::trust::Observations::default();
+                options.evidence = Some(log.clone());
                 options.effect_limits.write_max_files = write_max_files;
                 let run = run_goal(&program, goal, source, &registry, Vec::new(), options);
                 assert_eq!(run.result().expect_err("aborted run")[0].code, code);
+                let mut trust = velme_runtime_core::trust::Trust::default();
+                log.finish(&mut trust);
+                assert!(trust.effects.is_none() && trust.grants.is_none());
                 assert!(fuel.load(Ordering::Relaxed) > 0, "clock expired at the only fuel debit");
                 if code == Code::Timeout {
                     assert_eq!(run.checks.len(), 1);

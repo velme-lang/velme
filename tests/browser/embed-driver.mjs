@@ -39,7 +39,7 @@ export async function exercise(wasm, build, fixture) {
   function load(test, options = {}) {
     const snapshot = capture(test);
     const result = loadLocked(wasm, build, snapshot, { roots: test.roots },
-      { trace: true, limits: Object.fromEntries(fixture.limits), ...options });
+      { trace: true, limits: Object.fromEntries(test.loadLimits ?? fixture.limits), ...options });
     snapshot.source.fill(0);
     return result;
   }
@@ -61,6 +61,13 @@ export async function exercise(wasm, build, fixture) {
   const roots = utf8('{"roots":[' + '"",'.repeat(8388608) + '""],"events":[]}');
   check(JSON.parse(decode(probe.load(pack([utf8('{"config":false,"limits":[]}'), roots])))).failure?.reason === "resource_limit", "policy allocation");
   probe.free();
+  const unavailable = { examples_rerun: null, compiler_version: null, validation_cached: null,
+    effective_limits: null, effects: null, grants: null };
+  function p9d3_r2_f8_unavailable(result, reason, roots) {
+    const expected = roots === undefined ? unavailable : roots.map(() => unavailable);
+    check(result.failure?.reason === reason && JSON.stringify(result.trust) === JSON.stringify(expected),
+      reason + " evidence");
+  }
   for (const test of fixture.cases) {
     if (test.name === "watchdog") {
       // P9c2 R1: inject the core clock jump separately from terminating a Worker.
@@ -68,17 +75,30 @@ export async function exercise(wasm, build, fixture) {
       const data = capture(test);
       const policy = utf8(JSON.stringify({ config: false, limits: test.loadLimits }));
       const frame = pack([policy, utf8(JSON.stringify({ roots: test.roots, events: [] })), data.path, data.source, data.lock, ...data.artifacts.flat()]);
-      check(JSON.parse(decode(pure.load(frame))).ok, "watchdog admission");
+      const admission = JSON.parse(decode(pure.load(frame)));
+      check(admission.ok, "watchdog admission");
+      results[test.name + "-load"] = JSON.stringify(admission.trust);
       results[test.name] = decode(pure.call(0, utf8(test.input), utf8(JSON.stringify(test.limits)), true, 4));
       check(JSON.parse(results[test.name]).failure?.diagnostics[0].code === "VL0603", "injected watchdog");
       pure.free();
       continue;
     }
     const loaded = await load(test);
+    // AC-EMB-16. Check the public envelope in addition to comparing the native wire.
+    check(Array.isArray(loaded.trust) && loaded.trust.length > 0, "load evidence");
+    if (test.name === "p9d3_r2_f3_invalid_limits") {
+      check(!loaded.ok && loaded.trust.length === test.roots.length, "invalid limits preserve root count");
+    }
     if (!loaded.ok) {
       check(loaded.wire, test.name + " load: " + JSON.stringify(loaded));
+      check(JSON.stringify(loaded.trust) === JSON.stringify(JSON.parse(loaded.wire).trust), "refused roots");
       results[test.name] = loaded.wire;
       continue;
+    }
+    // P9d3 R1 F12. Compare each ordered load with native before calling.
+    results[test.name + "-load"] = JSON.stringify(loaded.trust);
+    if (test.name === "ordered") {
+      check(loaded.trust[0].compiler_version !== loaded.trust[1].compiler_version, "distinct versions");
     }
     const program = loaded.value;
     try {
@@ -86,9 +106,12 @@ export async function exercise(wasm, build, fixture) {
       const task = program.call(0, bytes, { trace: true, limits: Object.fromEntries(test.limits) });
       bytes.fill(0);
       const busy = await program.call(0, bytes);
-      check(busy.failure?.reason === "busy", "busy");
+      check(busy.trust.compiler_version === null && busy.failure?.reason === "busy", "busy");
       const result = await task;
       check(result.wire, test.name + " call: " + JSON.stringify(result));
+      const native = JSON.parse(result.wire);
+      check(JSON.stringify(native.trust) === JSON.stringify(result.trust), "call evidence");
+      check(result.trust.examples_rerun === false && result.trust.validation_cached === false, "direct validation");
       results[test.name] = result.wire;
       if (test.name === "maps") await inputPrecedence(program, load, test, utf8);
       if (test.name === "cap") {
@@ -159,7 +182,7 @@ export async function exercise(wasm, build, fixture) {
   }
   const echo = fixture.cases.find((c) => c.name === "exact");
   await generatedLimits(wasm, build, capture({}, fixture.grid));
-  await generated(wasm, build, capture(echo), echo, fixture.rawFrames);
+  await generated(wasm, build, capture(echo), echo, fixture.rawFrames, results["ordered-load"], fixture.limits);
   // Match ac_emb_03_escaped_policy_names against the same pinned Stage 1 bytes.
   const cart = fixture.cart;
   const snapshot = { path: utf8(cart.file), source: utf8(cart.source), lock: utf8(cart.lock),
@@ -180,10 +203,11 @@ export async function exercise(wasm, build, fixture) {
     const task = program.call(0, utf8('{"xs":[' + "2,".repeat(9999) + "2]}"), options);
     if (reason === "cancelled") abort.abort();
     if (reason === "disposed") program.dispose();
-    check((await task).failure?.reason === reason, reason);
-    check((await program.call(0, {})).failure?.reason === "disposed", "retired");
+    const failure = await task;
+    p9d3_r2_f8_unavailable(failure, reason);
+    p9d3_r2_f8_unavailable(await program.call(0, {}), "disposed");
   }
-  check((await load(item, { limits: { load_ms: 1 } })).failure?.reason === "deadline", "load timeout");
+  p9d3_r2_f8_unavailable(await load(item, { limits: { load_ms: 1 } }), "deadline", item.roots);
   await lateReplies(load, item, utf8(item.input));
   const wrongBuild = build.replace(/^./, (first) => first === "0" ? "1" : "0");
   const bad = await loadLocked(wasm, wrongBuild, {
@@ -372,10 +396,50 @@ async function reducedCeilings(wasm, build, capture, echo, load, utf8) {
 }
 
 // AC-EMB-07. Exercise the public package in both hosts with a real signed-off lock.
-async function generated(wasm, build, snapshot, test, rawFrames) {
+async function generated(wasm, build, snapshot, test, rawFrames, ordered, limits) {
   const roots = ["Echo", "Divide"];
   const runtime = createRuntime(wasm, build);
   const b = echoModule;
+  // P9d3 R1 F10. Before selection use one observation, then use the admitted policy.
+  for (const [early, selected] of [[true, ["Echo"]], [true, roots], [false, ["Echo"]], [false, roots]]) {
+    const abort = new AbortController();
+    if (early) abort.abort();
+    const task = runtime.loadLocked(snapshot, b.bindings, { roots: selected }, { signal: abort.signal });
+    if (!early) abort.abort();
+    const reply = await task;
+    check(reply.failure?.reason === "cancelled" && reply.trust.length === (early ? 1 : selected.length),
+      "cancelled root selection");
+  }
+  // P9d3 R1 F11. The last key exceeds the work budget even if added during freezing.
+  function lateKey(target) {
+    return new Proxy(target, {
+      preventExtensions(value) {
+        value.extra = true;
+        return Reflect.preventExtensions(value);
+      },
+    });
+  }
+  for (const pair of [false, true]) {
+    const cost = 128 * 1024 * 1024 - 16 - (pair ? 96 + 340 : 148);
+    const body = ",".repeat(Math.floor(cost / 100)) + " ".repeat((cost % 100) / 4);
+    for (const late of [false, true]) {
+      const target = pair ? [0, "Echo"] : [];
+      const value = late ? lateKey(target) : Object.assign(target, { extra: true });
+      const bindings = { ...b.bindings, body, slots: pair ? [value] : value };
+      defineBindings(bindings);
+      const reply = await runtime.loadLocked(snapshot, bindings, { roots });
+      check(reply.failure?.reason === "resource_limit", "descriptor own keys");
+    }
+  }
+  let premature = false;
+  const proxy = new Proxy(lateKey({ ...b.bindings }), {
+    ownKeys(value) {
+      if (Object.isExtensible(value)) premature = true;
+      return Reflect.ownKeys(value);
+    },
+  });
+  defineBindings(proxy);
+  check(!premature && Object.isFrozen(proxy) && proxy.extra, "binding own keys");
   // P9d2 arch F1 / D-348
   check(!("defineBindings" in runtimeEntry), "registration leaked from main entry");
   const api = defineBindings(b.bindings);
@@ -402,7 +466,7 @@ async function generated(wasm, build, snapshot, test, rawFrames) {
   check((await runtime.loadLocked(snapshot, wrapped, { roots })).failure?.reason === "malformed_frame",
     "wrapped descriptor classification");
   const other = await import("./echo/bindings.mjs?other");
-  const load = () => runtime.loadLocked(snapshot, b.bindings, { roots }, { transport: "worker" });
+  const load = () => runtime.loadLocked(snapshot, b.bindings, { roots }, { transport: "worker", limits: Object.fromEntries(limits) });
   const input = new TextEncoder().encode(test.input);
   const decoded = b.decode_i_4563686f(input);
   check(decoded.ok && new TextDecoder().decode(b.encode_i_4563686f(decoded.value).value) === test.input, "exact input");
@@ -441,11 +505,15 @@ async function generated(wasm, build, snapshot, test, rawFrames) {
   }
   for (let i = 0; i < 2; i++) {
     const result = await load();
+    check(JSON.stringify(result.trust) === ordered, "ordered roots");
     check(result.ok, "generated load " + JSON.stringify(result.failure));
     const program = result.value;
     try {
       check(!("call" in program) && !("constructor" in program.goals) && program.digest === b.bindings.digest, "closed");
       const reply = await program.goals.g_4563686f(decoded.value);
+      check(reply.trust.compiler_version === result.trust[roots.indexOf("Echo")].compiler_version, "generated trust");
+      check(!("trust" in decoded) && !("trust" in b.i_4563686f(decoded.value)) &&
+        !("trust" in b.encode_g_4563686f(reply.value)), "standalone values");
       check(reply.ok && b.encode_g_4563686f(reply.value).ok && reply.value.items[0].amount.text === item.amount.text, "Echo");
     } finally {
       program.dispose();
@@ -456,6 +524,7 @@ async function generated(wasm, build, snapshot, test, rawFrames) {
   const stale = await runtime.loadLocked(snapshot, b.bindings, { roots: [...roots].reverse() });
   // P9d2 arch B3
   const { kind, identities, diagnostics, code, reason } = stale.failure;
+  check(stale.trust.length === roots.length, "failed load evidence");
   check(!stale.ok && kind === "stale_binding" && identities.expected === b.bindings.digest &&
     identities.actual !== identities.expected && identities.actual === reversedBindings.digest &&
     !diagnostics && !code && !reason && !("value" in stale), "stale " + JSON.stringify(stale));

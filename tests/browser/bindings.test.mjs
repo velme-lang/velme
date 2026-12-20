@@ -106,7 +106,9 @@ try {
   const result = await loaded.value.goals.g_54(input);
   loaded.value.dispose();
   assert.equal(sent, false);
-  assert.deepEqual(result, api.i_54(input));
+  assert.ok(result.trust);
+  assert.deepEqual(result.failure, api.i_54(input).failure);
+  assert.ok(!("trust" in api.i_54(input)));
   assert.equal(result.failure.reason, "invalid_input");
   assert.equal(result.failure.diagnostics[0].code, "VL0902");
   assert.equal(result.failure.diagnostics[0].path, "$.s");

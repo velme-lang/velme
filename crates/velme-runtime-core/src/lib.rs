@@ -25,6 +25,7 @@ pub mod sched;
 pub mod send;
 pub mod store;
 pub mod trace;
+pub mod trust;
 pub mod verification;
 pub mod wave;
 

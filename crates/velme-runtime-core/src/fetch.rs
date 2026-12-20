@@ -150,10 +150,20 @@ pub fn safe_fetch_target(value: &str) -> String {
 
 /// Whether the authority is selectable under any fetch grant, before scheme and host policy.
 pub fn granted_authority(grants: &[String], uri: &Uri, host: &str) -> bool {
+    matching_authorities(grants, uri, host).next().is_some()
+}
+
+/// All configured entries admitting this authority, including overlapping grants (D-349).
+pub fn matching_authorities<'a>(
+    grants: &'a [String],
+    uri: &Uri,
+    host: &str,
+) -> impl Iterator<Item = &'a String> + use<'a> {
     let host_lower = host.to_ascii_lowercase();
+    let port = uri.port_u16();
     grants
         .iter()
-        .any(|grant| matches_grant(grant, &host_lower, uri.port_u16()))
+        .filter(move |grant| matches_grant(grant, &host_lower, port))
 }
 
 /// Why the fetch grant refuses `uri` (R-SEC-14), or `None` when it admits it.

@@ -10,7 +10,27 @@ expression: redact(&pretty)
     {
       "diagnostics": [],
       "goal": "Double",
-      "status": "ok"
+      "status": "ok",
+      "trust": {
+        "compiler_version": "0.5.0-alpha.1",
+        "effective_limits": {
+          "fetch_max_ops": 10000,
+          "fetch_max_wait": 3600000,
+          "max_fuel": 10000000,
+          "max_goal_calls": 10000,
+          "max_memory": 67108864,
+          "max_run_fuel": 5000000000,
+          "max_run_output_bytes": 268435456,
+          "read_max_ops": 10000,
+          "run_ms": 300000,
+          "write_max_bytes": 1073741824,
+          "write_max_files": 100000
+        },
+        "effects": [],
+        "examples_rerun": true,
+        "grants": [],
+        "validation_cached": false
+      }
     },
     {
       "diagnostics": [
@@ -31,7 +51,27 @@ expression: redact(&pretty)
         }
       ],
       "goal": "Both",
-      "status": "failed"
+      "status": "failed",
+      "trust": {
+        "compiler_version": null,
+        "effective_limits": {
+          "fetch_max_ops": 10000,
+          "fetch_max_wait": 3600000,
+          "max_fuel": 10000000,
+          "max_goal_calls": 10000,
+          "max_memory": 67108864,
+          "max_run_fuel": 5000000000,
+          "max_run_output_bytes": 268435456,
+          "read_max_ops": 10000,
+          "run_ms": 300000,
+          "write_max_bytes": 1073741824,
+          "write_max_files": 100000
+        },
+        "effects": [],
+        "examples_rerun": true,
+        "grants": [],
+        "validation_cached": false
+      }
     }
   ],
   "status": "failed",

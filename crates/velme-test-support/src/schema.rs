@@ -245,8 +245,31 @@ fn check(root: &Value, schema: &Value, instance: &Value, path: &str, out: &mut V
     }
 }
 
-/// Checks the report pointer pattern and the fixed-width patterns used by the schemas.
+/// Checks the patterns used by the published schemas.
 fn matches(pattern: &str, text: &str) -> bool {
+    const EFFECT: &str = "^[a-z][a-z0-9_]*:(live|replayed|stubbed)$";
+    const GRANT: &str = r"^[a-z][a-z0-9_]*:[\s\S]+:(live|replayed|stubbed)$";
+    if matches!(pattern, EFFECT | GRANT) {
+        let Some((prefix, mode)) = text.rsplit_once(':') else {
+            return false;
+        };
+        let name = if pattern == GRANT {
+            let Some((name, entry)) = prefix.split_once(':') else {
+                return false;
+            };
+            if entry.is_empty() {
+                return false;
+            }
+            name
+        } else {
+            prefix
+        };
+        return matches!(mode, "live" | "replayed" | "stubbed")
+            && name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    }
     if pattern == "^/" {
         return text.starts_with('/');
     }

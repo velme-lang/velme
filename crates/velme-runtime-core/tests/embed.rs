@@ -170,6 +170,42 @@ goal Empty(xs: List<Number>) -> List<Number>:
 }
 
 #[test]
+fn p9d3_r2_f3_invalid_limits_preserve_root_count() {
+    let f = Fixture::echo();
+    let failure = f.load(&["B", "A"], &[("max_fuel", "0")]).err().expect("zero fuel");
+    assert_eq!(codes(&failure), [Code::InvalidInput]);
+    assert_eq!(
+        json!(failure.trust),
+        json!(vec![velme_runtime_core::trust::Trust::default(); 2])
+    );
+}
+
+#[test]
+fn p9d3_r1_f9_f13_ordered_evidence_survives_failure() {
+    let mut f = Fixture::echo();
+    f.change("A", |doc| doc["manifest"]["compiler_version"] = json!("0.55.1"));
+    let h = f.load(&["B", "A"], &[("max_fuel", "100")]).unwrap();
+    let refused = f.reject(&["A", "Missing"]);
+    assert_eq!(
+        serde_json::to_value(&refused.trust).unwrap(),
+        json!(vec![velme_runtime_core::trust::Trust::default(); 2])
+    );
+    let first = &h.trust[0];
+    assert_eq!(h.call(0, br#"{"x":1}"#, &[]).unwrap().trust, *first);
+    assert_eq!(first.examples_rerun, Some(false));
+    assert_eq!(first.validation_cached, Some(false));
+    assert_ne!(first.compiler_version.as_deref(), Some("0.55.1"));
+    let limits = [("max_fuel", "1")];
+    let failure = h.call(1, br#"{"x":1}"#, &limits).unwrap_err();
+    let embed::FailureTrust::Call(second) = failure.trust else {
+        panic!("expected call evidence")
+    };
+    assert_eq!(second.compiler_version.as_deref(), Some("0.55.1"));
+    assert_eq!(second.effective_limits.unwrap()["max_fuel"], 1);
+    assert_eq!(first.effective_limits.as_ref().unwrap()["max_fuel"], 100);
+}
+
+#[test]
 fn ac_emb_02_order_and_snapshot_isolation() {
     let mut f = Fixture::echo();
     let h = f.load(&["A", "B"], &[]).unwrap();
@@ -584,7 +620,7 @@ goal Many(xs: List<Number>) -> List<Number>:
 }
 
 #[test]
-fn independent_load_and_run_deadlines() {
+fn p9d3_r3_independent_load_and_run_deadlines() {
     use std::sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -610,20 +646,24 @@ fn independent_load_and_run_deadlines() {
         let clock = Arc::new(Ticks::default());
         let h = embed::load_with_clock(s, &["A"], &[], &[], clock.clone()).unwrap();
         clock.1.store(300_001, Ordering::SeqCst);
-        assert_eq!(codes(&h.call(0, br#"{"x":2}"#, &[]).unwrap_err()), [Code::Timeout]);
+        let timed_out = h.call(0, br#"{"x":2}"#, &[]).unwrap_err();
+        assert_eq!(codes(&timed_out), [Code::Timeout]);
+        assert_eq!(json!(timed_out.trust), json!(h.trust[0]));
         host(h.call(0, b"", &[]).unwrap_err(), HostReason::Disposed);
         host(load(&[("load_ms", "1")]).err().unwrap(), HostReason::Deadline);
         let h = load(&[]).unwrap();
-        host(
-            h.call(0, br#"{"x":2}"#, &[("run_ms", "1")]).unwrap_err(),
-            HostReason::Deadline,
+        let deadline = h.call(0, br#"{"x":2}"#, &[("run_ms", "1")]).unwrap_err();
+        assert_eq!(
+            json!(deadline.trust),
+            json!(velme_runtime_core::trust::Trust::default())
         );
+        host(deadline, HostReason::Deadline);
         host(h.call(0, br#"{"x":2}"#, &[]).unwrap_err(), HostReason::Disposed);
     });
 }
 
 #[test]
-fn concurrent_call_cancel_and_dispose_drop_outstanding_reply() {
+fn p9d3_r3_concurrent_call_cancel_and_dispose_drop_outstanding_reply() {
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -680,7 +720,9 @@ fn concurrent_call_cancel_and_dispose_drop_outstanding_reply() {
             } else {
                 HostReason::Disposed
             };
-            host(worker.join().unwrap().unwrap_err(), expected);
+            let retired = worker.join().unwrap().unwrap_err();
+            assert_eq!(json!(retired.trust), json!(velme_runtime_core::trust::Trust::default()));
+            host(retired, expected);
             host(h.call(0, b"{}", &[]).unwrap_err(), HostReason::Disposed);
         });
     }

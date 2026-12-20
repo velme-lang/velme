@@ -329,15 +329,22 @@ impl Roots {
         self.names.iter().map(String::as_str)
     }
 
+    fn admits(root: &str, path: &str, directory: bool) -> bool {
+        (directory && path == root) || path.strip_prefix(root).is_some_and(|suffix| suffix.starts_with('/'))
+    }
+
+    pub(super) fn admits_read(entry: &str, canonical: &str) -> bool {
+        checked_path(entry, true).is_ok_and(|root| Self::admits(&root, canonical, true))
+    }
+
     pub(super) fn authorize(&self, action: &str, path: &str) -> Result<String, Error> {
         let refuse = |reason| Error::out_of_scope(action, path, reason, None);
         let canonical = checked_path(path, action == "list").map_err(refuse)?;
-        if self.names.iter().any(|root| {
-            (action != "write" && canonical == *root)
-                || canonical
-                    .strip_prefix(root)
-                    .is_some_and(|suffix| suffix.starts_with('/'))
-        }) {
+        if self
+            .names
+            .iter()
+            .any(|root| Self::admits(root, &canonical, action != "write"))
+        {
             Ok(canonical)
         } else {
             Err(refuse("the path is outside the granted virtual roots"))

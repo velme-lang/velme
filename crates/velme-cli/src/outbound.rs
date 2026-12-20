@@ -2031,6 +2031,9 @@ send_max_wait = "{wait}ms""#
                 assert_eq!(replayed, status, "{name}: {shown}");
                 let replay: serde_json::Value = serde_json::from_str(&shown).expect("JSON replay");
                 velme_test_support::schema::assert_cli_envelope(&replay);
+                if name == "erase.json" {
+                    assert_eq!(replay["results"][0]["trust"]["grants"], json!(["send:events:replayed"]));
+                }
                 let history = &replay["results"][0]["historical_send"];
                 assert_eq!(history["approval"], record["historical_send"]["approval"]);
                 assert!(replay["results"][0].get("outbound").is_none());
@@ -3000,6 +3003,21 @@ alerts = { origin = "https://hooks.example.net", path = "/hooks/{secret_path}", 
         let config = ProjectConfig::parse(&config_text(4, 2, "", ""), "velme.toml").expect("configuration");
         save_approval(root, &config, &[]);
 
+        let (code, json) = command(root, &config, "Main", &["--dry-run", "--json"], |_, _, _| {
+            panic!("preview cannot dial")
+        });
+        assert_eq!(code, 0);
+        let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let trust = &doc["results"][0]["trust"];
+        assert_eq!(trust["effective_limits"]["send_max_ops"], 4);
+        // P9d3 R1 F4/F5: preview has a send ceiling but never dispatches.
+        assert!(
+            trust["grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| !v.as_str().unwrap().starts_with("send:"))
+        );
         let (code, staged_preview) = command(root, &config, "Main", &["--dry-run"], |_, _, _| {
             panic!("preview cannot dial")
         });

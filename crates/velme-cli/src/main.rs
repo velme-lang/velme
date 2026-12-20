@@ -316,6 +316,7 @@ struct Outcome {
 
 /// What a command found for one goal (R-CLI-15).
 struct GoalResult {
+    trust: velme_runtime_core::trust::Trust,
     goal: String,
     status: &'static str,
     diagnostics: Vec<Diagnostic>,
@@ -344,6 +345,7 @@ impl GoalResult {
             Err(diagnostics) => ("failed", diagnostics, None),
         };
         GoalResult {
+            trust: Default::default(),
             goal: goal.to_owned(),
             status,
             diagnostics,
@@ -605,9 +607,9 @@ fn build_untimed(cli: &Cli, analyzed: &Analyzed, file: (&Program, &str, &Project
         if goal.omitted_inputs != 0 {
             outcome.notices.push(omission_notice(&goal.goal, goal.omitted_inputs));
         }
-        outcome
-            .results
-            .push(GoalResult::with_status(&goal.goal, status, diagnostics));
+        let mut result = GoalResult::with_status(&goal.goal, status, diagnostics);
+        result.trust = goal.trust.clone();
+        outcome.results.push(result);
     }
     outcome.diagnostics.extend(report.diagnostics.iter().cloned());
     let summary = report.summary;
@@ -756,11 +758,20 @@ fn run_with_outbound(
         return finish(&analyzed, built, cli);
     }
     let mut options = options;
+    let log = velme_runtime_core::trust::Observations::default();
+    options.evidence = cli.json.then(|| log.clone());
+    let mut trust = velme_runtime_core::trust::Trust {
+        examples_rerun: Some(false),
+        ..Default::default()
+    };
     // A plain run shows no trace and writes no record, so it holds no events (INV-5).
     options.keep_events = traced || cli.record.is_some();
     options.record_events = cli.record.is_some();
     // Input and lock problems are both reported, so the exit code follows R-CLI-16's precedence.
-    let registry = registry(project, program, id);
+    let registry = registry(project, program, id, |version| {
+        trust.compiler_version = Some(version.to_owned());
+        trust.validation_cached = Some(false);
+    });
     let execution_id = registry
         .as_ref()
         .ok()
@@ -890,6 +901,9 @@ fn run_with_outbound(
                     options.commit_writes = false;
                 }
             }
+            if let (Some(locked), Some(target)) = (registry.get(id), program.goals.get(id.0)) {
+                trust = options.locked_trust(target, &locked.manifest.compiler_version);
+            }
             let mut executed = timed("run", || run_goal(program, id, text, &registry, inputs, options));
             let checked = replay.as_ref().map(|handler| handler.finish(&mut executed)).transpose();
             let result = match checked {
@@ -991,6 +1005,15 @@ fn run_with_outbound(
         _ => String::new(),
     };
     let mut goal_result = GoalResult::new(&redact(goal), result);
+    log.finish(&mut trust);
+    // D-350: a mask would disclose the binding name and corrupt the identifier.
+    trust.compiler_version = trust.compiler_version.filter(|version| redact(version) == *version);
+    for field in [&mut trust.effects, &mut trust.grants] {
+        if field.as_ref().is_some_and(|ids| ids.iter().any(|id| redact(id) != *id)) {
+            *field = None;
+        }
+    }
+    goal_result.trust = trust;
     if let Some(executed) = &executed {
         if let Some(handler) = &preview {
             let report = handler.report(executed);
@@ -1247,8 +1270,25 @@ fn test(cli: &Cli) -> u8 {
     let mut outcome = Outcome::with(Vec::new());
     for id in ids {
         let Some(g) = program.goals.get(id.0) else { continue };
-        let tested = registry(project, program, id)
-            .and_then(|registry| timed("test", || test_goal(program, id, text, &registry, &options)));
+        let mut options = options.clone();
+        let log = velme_runtime_core::trust::Observations::default();
+        options.evidence = cli.json.then(|| log.clone());
+        let mut trust = velme_runtime_core::trust::Trust::default();
+        let tested = registry(project, program, id, |version| {
+            trust.compiler_version = Some(version.to_owned());
+            trust.validation_cached = Some(false);
+            trust.examples_rerun = (!g.examples.is_empty()).then_some(false);
+        })
+        .and_then(|registry| {
+            if let Some(locked) = registry.get(id) {
+                options.effect_limits = velme_runtime_core::effects::EffectLimits::ceilings();
+                trust = options.locked_trust(g, &locked.manifest.compiler_version);
+                trust.examples_rerun = (!g.examples.is_empty()).then_some(true);
+            }
+            let result = timed("test", || test_goal(program, id, text, &registry, &options));
+            log.finish(&mut trust);
+            result
+        });
         let line = match &tested {
             Ok(t) => {
                 let counts = counted(t.examples, t.generated_inputs);
@@ -1265,7 +1305,9 @@ fn test(cli: &Cli) -> u8 {
             Err(_) => "✗".to_owned(),
         };
         outcome.progress.push_str(&format!("{}  {line}\n", g.name));
-        outcome.results.push(GoalResult::new(&g.name, tested.map(|_| None)));
+        let mut result = GoalResult::new(&g.name, tested.map(|_| None));
+        result.trust = trust;
+        outcome.results.push(result);
     }
     if let Some(built) = built {
         outcome.merge_built(built);
@@ -1360,6 +1402,7 @@ fn setup_live_options(
     credentials: Option<FetchCredentials>,
 ) -> Options {
     let grants = velme_runtime::Grants::new(settings.project.effects.clone(), root.to_owned())
+        .with_evidence(options.evidence.clone())
         .with_host_files(Arc::clone(host_files));
     let proxy = velme_runtime::ProxyEnvironment {
         https_proxy: std::env::var("HTTPS_PROXY")
@@ -1916,10 +1959,17 @@ fn locked_goal(project: &Project, program: &Program, id: GoalId) -> Result<Locke
 }
 
 /// The locked artifacts of goal `id` and of every goal it calls (R-ART-10, R-ART-16): never synthesized here.
-fn registry(project: &Project, program: &Program, id: GoalId) -> Result<Registry, Vec<Diagnostic>> {
+fn registry(
+    project: &Project,
+    program: &Program,
+    id: GoalId,
+    observed: impl FnOnce(&str),
+) -> Result<Registry, Vec<Diagnostic>> {
     timed("load", || {
         let lock = read_lock(project, program)?;
-        Registry::load(program, id, &project.file, &lock, &Store::new(&project.root))
+        Registry::load_observed(program, id, &project.file, &lock, &Store::new(&project.root), |root| {
+            observed(&root.manifest.compiler_version)
+        })
     })
 }
 
@@ -2077,6 +2127,7 @@ fn json_outcome(
         .results
         .iter()
         .map(|r| JsonResult {
+            trust: Some(&r.trust),
             goal: r.goal.clone(),
             status: r.status,
             diagnostics: r

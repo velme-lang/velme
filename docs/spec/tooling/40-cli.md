@@ -215,6 +215,50 @@ envelope as it stands, and because it is a public contract it gets an architect 
 `--json` snapshot test in `velme-cli`, each validated against the schema (AC-CLI-12), so the schema and the real output
 cannot drift apart (D-108).
 
+**R-CLI-40** Operation evidence (D-344, D-347, D-349, D-350). Emit `trust` on every command's `results[]` entries,
+including failures, never on child summaries or file diagnostics. It remains optional in the `velme-cli/1`
+schema for older producers. The six fields are nullable. Null means unavailable and an empty array means
+known absence.
+
+- `examples_rerun` is false on locked run and trace. Test and build report whether verification ran,
+  failures included, or null without applicable examples.
+- `compiler_version` is the locking manifest string. `validation_cached` is true only for an actual
+  hash-keyed IR validation hit, false for direct validation. Unobserved manifest and validation data are null.
+- `effective_limits` is an extensible map of integer ceilings after source and host reductions, including
+  on failed executions. A missing key means the ceiling is inapplicable or unavailable. It implies neither
+  zero nor an unlimited budget. Consumers may encounter additional keys. This is a subset of R-RUN-31.
+  Never infer evidence from the order concurrent limits fired.
+  - For the requested invocation, `max_fuel` is in fuel units, `max_memory` in bytes and `max_goal_calls`
+    counts calls. For the enclosing run, `max_run_fuel` is in fuel units, `max_run_output_bytes` in bytes
+    and `run_ms` in milliseconds.
+  - For runs with effect limits, `read_max_ops` and `fetch_max_ops` count operations, `write_max_files`
+    counts distinct files and `write_max_bytes` bounds staged bytes. `fetch_max_wait` bounds total wait
+    in milliseconds, even when configured in bare seconds (R-CLI-30). `send_max_ops` counts operations
+    when a send handler or preview supplies a ceiling.
+  - Embedded loads and calls also report the instance ceilings `snapshot_bytes`, `message_bytes` and
+    `live_bytes` in bytes, `frames` as a frame count and `load_ms` in milliseconds (runtime/33).
+- `effects` contains `operation:mode` strings and `grants` contains `capability:configured entry:mode` strings.
+  Operation and capability names start with a lowercase ASCII letter followed by lowercase ASCII letters,
+  digits or underscores. Mode is `live`, `replayed` or `stubbed`. Split grants at the first and last colon,
+  preserving the entire nonempty middle substring. In `fetch:example.org:8443:live` the entry is
+  `example.org:8443`. Include all matching configured entries across the subtree, including overlapping
+  reads, send destination labels and every admitted live fetch hop. Boolean grants use `true`.
+  On replay of a fetch, report all matches when the recorded `fetch_redirects` is `"none"`. Otherwise
+  grants are null because records omit redirect history, even when `--live` repeats the fetch.
+  Offline replay and tests exercise no live grants.
+- If a stop can change observed membership with scheduling, both sets are null. This includes a watchdog
+  stop, a divergent live replay that halts siblings and a recorded stop applied after evaluation.
+  Keep evidence established by deterministic failures. Commands without execution observations may report
+  null fields.
+- Never include credentials, bindings or argument values. Apply the envelope's credential matching
+  (R-CLI-17) to the compiler version and every identifier. If masking would expose a binding name or
+  break the encoding, publish null for the entire affected field (D-350). After redaction, deduplicate
+  each remaining array by exact string equality and sort in ascending UTF-8 byte order.
+
+The locked browser Run and Trace reports also carry this evidence for AC-RUN-67. Their virtual file reads
+use the accepted roots. When a browser goal can exercise other virtual authorities the adapter has no
+complete observation of membership and reports null sets. Stage 1 frames remain unchanged.
+
 **R-CLI-35** When a build replaces a lock entry whose signature is unchanged, it lists the verification inputs whose
 answers changed between the old and new entries. The list is a notice on stderr, or a plain string in `notices[]`
 under `--json` (R-CLI-15, Q-30). All comparisons in the build share an allowance of 500 ms and 1,000,000 fuel.
@@ -794,3 +838,4 @@ writes a recording (R-RUN-43).
 | AC-CLI-50 | Send approval displays mixed data sources, hashes the canonical grant and opt-ins with legacy bytes preserved, refuses forged approval and origins above the user ceiling, and enforces URL pins, rotation and revocation (R-CLI-31, D-271, D-284). |
 | AC-CLI-51 | Preview shows approved GETs and reads and the screened expanded destinations and bodies of prepared sends, including DELETE. Offline fetch is refused before evaluation. Preview shows the first prepared immediate request and prior requests, then reports `VL0805` and an incomplete preview. There is no send dispatch or file publication (R-CLI-37). |
 | AC-CLI-52 | Live send consent shows the same full safe request as preview, warns before an immediate write and reports local files for a staged batch. A fresh terminal answer or an approved unattended allowance admits the request, and refusal stays unsent. Human and JSON reports preserve prepared encounter order, distinguish send attempt and publication outcomes, and keep saved files under quiet mode and on dispatch failure. Reports agree across job counts (R-CLI-27, R-CLI-37). |
+| AC-CLI-53 | Every JSON command emits R-CLI-40 evidence per result, including failed verification and reduced-limit failures. Distinguish locked execution, actual verification and unavailable evidence. Check replay modes, all matching grants and secret exclusion. A dry-run preview exercises no send effect or send grant. |

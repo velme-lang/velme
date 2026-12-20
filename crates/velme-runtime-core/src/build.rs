@@ -160,6 +160,8 @@ pub enum Status {
 /// One goal of the build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoalOutcome {
+    /// Evidence collected for this build attempt.
+    pub trust: crate::trust::Trust,
     /// The goal's name.
     pub goal: String,
     /// How it ended.
@@ -276,6 +278,9 @@ struct Build<'a, E> {
     host: &'a dyn VerificationHost,
     lock: Lock,
     session: Session,
+    /// Observations for the current goal survive failed verification and publication.
+    loaded_compiler: Option<String>,
+    validated: bool,
     /// The goals with an artifact, loaded or built.
     built: BTreeMap<GoalId, LockedGoal>,
     /// The goals with none, and the code each ended with (R-SYNTH-42).
@@ -310,6 +315,8 @@ impl<'a, E> Build<'a, E> {
             sleeper: timing.sleeper,
             backend_with_sleeper: None,
             built: BTreeMap::new(),
+            loaded_compiler: None,
+            validated: false,
             failed: BTreeMap::new(),
             touched: BTreeSet::new(),
             rejected: BTreeSet::new(),
@@ -336,7 +343,20 @@ impl<'a, E> Build<'a, E> {
         let before = self.lock.clone();
         let mut goals = Vec::new();
         for id in post_order(self.input.program) {
-            let outcome = self.goal(id, first_contact).await;
+            let mut outcome = self.goal(id, first_contact).await;
+            // Verification can reject a valid artifact before it enters the registry.
+            let loaded = self.loaded_compiler.take();
+            if let Some(version) = self
+                .built
+                .get(&id)
+                .map(|g| g.manifest.compiler_version.clone())
+                .or(loaded)
+            {
+                outcome.trust.compiler_version = Some(version);
+            }
+            if std::mem::take(&mut self.validated) || outcome.trust.compiler_version.is_some() {
+                outcome.trust.validation_cached = Some(false);
+            }
             if let Some(code) = outcome.diagnostics.first().map(|d| d.code)
                 && !matches!(outcome.status, Status::Built(_))
             {
@@ -414,6 +434,7 @@ impl<'a, E> Build<'a, E> {
             // The manifest doesn't record the artifacts of its children, so every locked goal is checked again against
             // the current ones on every build, on the interpreter and with no provider (R-ART-22). One that no longer
             // passes is stale and goes through ordinary synthesis.
+            self.loaded_compiler = Some(locked.manifest.compiler_version.clone());
             let candidate = locked.ir.clone();
             let verdict = match self.verify(id, &candidate) {
                 Ok(verdict) => verdict,
@@ -500,6 +521,7 @@ impl<'a, E> Build<'a, E> {
             Ok(locked) => locked,
             Err(error) => return outcome(name, Status::Failed, vec![error.diagnostic(name, span)]),
         };
+        self.loaded_compiler = Some(locked.manifest.compiler_version.clone());
         if let Some(blocked) = self.blocked(id, name, span) {
             return blocked;
         }
@@ -575,6 +597,7 @@ impl<'a, E> Build<'a, E> {
     /// budget while they are made or walked is the goal's failure, not a verdict: a lock hit in this state is that stop,
     /// not a stale entry going on to a billed synthesis (R-SYNTH-63, D-167).
     fn verify(&mut self, id: GoalId, candidate: &ValidIr) -> Result<Verdict, Diagnostic> {
+        self.validated = true;
         let inputs = self.goal_inputs(id)?;
         let (program, source) = (self.input.program, self.input.source);
         let runner = Runner { build: self, goal: id };
@@ -927,6 +950,7 @@ fn target_calls(program: &Program, id: GoalId) -> impl Iterator<Item = GoalId> +
 
 fn outcome(goal: &str, status: Status, diagnostics: Vec<Diagnostic>) -> GoalOutcome {
     GoalOutcome {
+        trust: Default::default(),
         goal: goal.to_owned(),
         status,
         diagnostics,
@@ -938,6 +962,7 @@ fn outcome(goal: &str, status: Status, diagnostics: Vec<Diagnostic>) -> GoalOutc
 
 fn done(goal: &str, status: Status, notes: Vec<String>) -> GoalOutcome {
     GoalOutcome {
+        trust: Default::default(),
         goal: goal.to_owned(),
         status,
         diagnostics: Vec::new(),

@@ -259,6 +259,7 @@ impl EffectHandler for RealEffectHandler {
         let _ = stopped;
         #[cfg_attr(not(feature = "fetch"), allow(unused_mut))]
         let mut retries = 0;
+        self.grants.observe(operation, args, "live");
         let proxied = std::sync::atomic::AtomicBool::new(false);
         let accessed = Cell::new(false);
         let result = (|| -> Result<Value, Failure> {

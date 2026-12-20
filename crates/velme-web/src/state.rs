@@ -1024,6 +1024,7 @@ mod tests {
         }
         for reason in [embed::HostReason::Deadline, embed::HostReason::ResourceLimit] {
             let failure = Failure {
+                trust: embed::FailureTrust::Call(Box::default()),
                 identities: None,
                 detail: None,
                 kind: Kind::Limit,

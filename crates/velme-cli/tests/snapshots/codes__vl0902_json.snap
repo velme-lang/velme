@@ -25,7 +25,15 @@ expression: redact(&pretty)
         }
       ],
       "goal": "Add",
-      "status": "failed"
+      "status": "failed",
+      "trust": {
+        "compiler_version": "0.5.0-alpha.1",
+        "effective_limits": null,
+        "effects": [],
+        "examples_rerun": false,
+        "grants": [],
+        "validation_cached": false
+      }
     }
   ],
   "status": "failed"
