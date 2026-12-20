@@ -10,6 +10,8 @@ mod parity;
 mod preview;
 mod project;
 pub mod provider_exchange;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod pure;
 mod reports;
 pub mod state;
 mod virtual_files;

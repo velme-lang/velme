@@ -1,0 +1,173 @@
+{
+  "artifacts": [
+    [
+      "b3:962913a0ea6d47c9ed0056268f5a59c56b85f805939db551b323e8a57b5e3006",
+      "{\"ir\":{\"body\":{\"kind\":\"input\",\"name\":\"order\"},\"builtins_version\":\"0.4\",\"domains\":{},\"effects\":[],\"goal\":\"Echo\",\"inputs\":[[\"order\",{\"name\":\"Order\",\"t\":\"Record\"}]],\"ir_version\":\"0.4\",\"output\":{\"name\":\"Order\",\"t\":\"Record\"},\"types\":{\"Item\":{\"fields\":[[\"amount\",{\"t\":\"Number\"}],[\"day\",{\"t\":\"Date\"}]]},\"Order\":{\"fields\":[[\"items\",{\"of\":{\"name\":\"Item\",\"t\":\"Record\"},\"t\":\"List\"}]]}}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:5ca4e523bebef9039e8f9b8993f62edcf6d6f95046602e39c520288456775e96\",\"format\":\"velme-artifact/1\",\"goal\":\"Echo\",\"ir_version\":\"0.4\",\"kind\":\"leaf\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:80d6f26629c16cbdfc4e65c616123e48fe9aac73207609698d88314f27cc6e13\",\"synthesis_key\":\"b3:b44c5405fbad9a77470348184a5e668a3f79423d7312803b30480fcddada76a1\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:04a4e6eccb26abf97bf5da8adcd63237edea5ea71401b45c88c9e119ad82744f",
+      "{\"ir\":{\"body\":{\"kind\":\"binary\",\"left\":{\"kind\":\"literal\",\"type\":{\"t\":\"Number\"},\"value\":1},\"op\":\"div\",\"right\":{\"kind\":\"input\",\"name\":\"x\"}},\"builtins_version\":\"0.4\",\"domains\":{},\"effects\":[],\"goal\":\"Divide\",\"inputs\":[[\"x\",{\"t\":\"Number\"}]],\"ir_version\":\"0.4\",\"output\":{\"t\":\"Number\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:f13382ed9327653f07c9b131bd630e65563a48ee77fef329e2fba0d111ed784e\",\"format\":\"velme-artifact/1\",\"goal\":\"Divide\",\"ir_version\":\"0.4\",\"kind\":\"leaf\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:921e7fba9ce03e84da9f98f06654d3b651c121b27c8acac2bcc423938a76df31\",\"synthesis_key\":\"b3:b828efa045fd16ece1eb90f89aec1bdc5e0c6c024b4cc714fe31b108991e9985\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:cbd62a5d0f892b3da61bcce243da06c48971ef20d593b1905b17ab59db062fcd",
+      "{\"ir\":{\"body\":{\"kind\":\"local\",\"name\":\"result\"},\"builtins_version\":\"0.4\",\"calls\":[{\"args\":[{\"kind\":\"input\",\"name\":\"x\"}],\"binding\":\"first\",\"goal\":\"Divide\",\"goal_signature\":\"b3:921e7fba9ce03e84da9f98f06654d3b651c121b27c8acac2bcc423938a76df31\",\"kind\":\"call\"},{\"args\":[{\"kind\":\"input\",\"name\":\"x\"}],\"binding\":\"result\",\"goal\":\"Divide\",\"goal_signature\":\"b3:921e7fba9ce03e84da9f98f06654d3b651c121b27c8acac2bcc423938a76df31\",\"kind\":\"call\"}],\"domains\":{},\"effects\":[],\"goal\":\"Pair\",\"inputs\":[[\"x\",{\"t\":\"Number\"}]],\"ir_version\":\"0.4\",\"output\":{\"t\":\"Number\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[{\"binding\":\"first\",\"goal\":\"Divide\",\"signature\":\"b3:921e7fba9ce03e84da9f98f06654d3b651c121b27c8acac2bcc423938a76df31\"},{\"binding\":\"result\",\"goal\":\"Divide\",\"signature\":\"b3:921e7fba9ce03e84da9f98f06654d3b651c121b27c8acac2bcc423938a76df31\"}],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:1ad406abe6a8fbcd2f024d6de45ac1022dd4fa774227c91d01a38f434a730fe0\",\"format\":\"velme-artifact/1\",\"goal\":\"Pair\",\"ir_version\":\"0.4\",\"kind\":\"wired\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:ab0fe5438bee9113554d8c200a359aacb12443320afaad64409b44c3e0507308\",\"synthesis_key\":\"b3:c7bd12cfe2c21e6f054dfdc6828422df1d93f940666b158c4cd8f918e6c154fe\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:414fb45d9fb517f6c0f632989f24e31092531709d12625e94b55da5cbc6565ec",
+      "{\"ir\":{\"body\":{\"kind\":\"input\",\"name\":\"x\"},\"builtins_version\":\"0.4\",\"domains\":{},\"effects\":[],\"goal\":\"Same\",\"inputs\":[[\"x\",{\"t\":\"Number\"}]],\"ir_version\":\"0.4\",\"output\":{\"t\":\"Number\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:34e71f5e8e69036fc67f2126b4053fc804ae13d61b9412af20e56c7ad5a4758f\",\"format\":\"velme-artifact/1\",\"goal\":\"Same\",\"ir_version\":\"0.4\",\"kind\":\"leaf\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:8b340aee1b62aca22e5d1d5e186869a0248602407f792779fe566f53a165d9fe\",\"synthesis_key\":\"b3:9732cc14790719fee3cd21f505e1b05e247e292814c6d6dff03aab30bf0bced9\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:7f2fd6c02996cadaa0068cae74fb855b8b3ae61c5d3e239657ec38cfe6e71447",
+      "{\"ir\":{\"body\":{\"kind\":\"local\",\"name\":\"result\"},\"builtins_version\":\"0.4\",\"calls\":[{\"arms\":[{\"calls\":[{\"args\":[{\"kind\":\"input\",\"name\":\"x\"}],\"binding\":\"result\",\"goal\":\"Divide\",\"goal_signature\":\"b3:921e7fba9ce03e84da9f98f06654d3b651c121b27c8acac2bcc423938a76df31\",\"kind\":\"call\"}],\"cond\":{\"kind\":\"binary\",\"left\":{\"kind\":\"input\",\"name\":\"x\"},\"op\":\"lt\",\"right\":{\"kind\":\"literal\",\"type\":{\"t\":\"Number\"},\"value\":0}}}],\"form\":\"when\",\"kind\":\"gate\",\"otherwise\":[{\"args\":[{\"kind\":\"input\",\"name\":\"x\"}],\"binding\":\"result\",\"goal\":\"Same\",\"goal_signature\":\"b3:8b340aee1b62aca22e5d1d5e186869a0248602407f792779fe566f53a165d9fe\",\"kind\":\"call\"}]}],\"domains\":{},\"effects\":[],\"goal\":\"Skipped\",\"inputs\":[[\"x\",{\"t\":\"Number\"}]],\"ir_version\":\"0.4\",\"output\":{\"t\":\"Number\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[{\"binding\":\"result\",\"goal\":\"Divide\",\"signature\":\"b3:921e7fba9ce03e84da9f98f06654d3b651c121b27c8acac2bcc423938a76df31\"},{\"binding\":\"result\",\"goal\":\"Same\",\"signature\":\"b3:8b340aee1b62aca22e5d1d5e186869a0248602407f792779fe566f53a165d9fe\"}],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:07efc4441a87adf479ea404a32ca82e05ca968f8ce78d45733aab2dde4022ddd\",\"format\":\"velme-artifact/1\",\"goal\":\"Skipped\",\"ir_version\":\"0.4\",\"kind\":\"wired\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:03c84c8234d10888bfb4d074db8ac7fb27e47e7c75cd0e8238731e5af48d9e96\",\"synthesis_key\":\"b3:c2e31d7680bf28cb58ac1afeda8e1184293500b47dc89fecacc895a4ea1a382f\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:69aa1578f80f3a179ffe044febdaa3df6c09da3a4f65be692795bcf00aedb5b2",
+      "{\"ir\":{\"body\":{\"args\":[],\"kind\":\"effect\",\"op\":\"now_ms\"},\"builtins_version\":\"0.4\",\"domains\":{},\"effects\":[\"clock\"],\"goal\":\"Time\",\"inputs\":[[\"x\",{\"t\":\"Number\"}]],\"ir_version\":\"0.4\",\"output\":{\"t\":\"Number\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:aa2fb5aa70c997c70b1268a88a09edad17492e62045b9ed655b8506887d67903\",\"effects\":[\"clock\"],\"format\":\"velme-artifact/1\",\"goal\":\"Time\",\"ir_version\":\"0.4\",\"kind\":\"leaf\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:b4e5110e33e91aa2606d8924aa87a6ff60a69ba0e35df1f78066cb131ca9e57a\",\"synthesis_key\":\"b3:36f940e237b351c0796cb8409504b1aca94bce9c527bd9ec105d45c75d284a4c\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:1f9ba1309afc83a1cad9db24c67bc439639c6c700b04964d0d79986af6e1ca24",
+      "{\"ir\":{\"body\":{\"args\":[{\"fn\":{\"key\":{\"kind\":\"binary\",\"left\":{\"kind\":\"literal\",\"type\":{\"t\":\"Number\"},\"value\":1},\"op\":\"div\",\"right\":{\"kind\":\"local\",\"name\":\"x\"}},\"param\":\"x\",\"value\":{\"kind\":\"binary\",\"left\":{\"kind\":\"literal\",\"type\":{\"t\":\"Number\"},\"value\":1},\"op\":\"div\",\"right\":{\"kind\":\"binary\",\"left\":{\"kind\":\"local\",\"name\":\"x\"},\"op\":\"sub\",\"right\":{\"kind\":\"literal\",\"type\":{\"t\":\"Number\"},\"value\":1}}}},\"kind\":\"to_map\",\"list\":{\"kind\":\"input\",\"name\":\"xs\"}}],\"kind\":\"builtin\",\"name\":\"values\"},\"builtins_version\":\"0.4\",\"domains\":{},\"effects\":[],\"goal\":\"Values\",\"inputs\":[[\"xs\",{\"of\":{\"t\":\"Number\"},\"t\":\"List\"}]],\"ir_version\":\"0.4\",\"output\":{\"of\":{\"t\":\"Number\"},\"t\":\"List\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:8088b4d926b43c709b39bac55071ceef35869feadd077e7ee8960d4e08c9cd54\",\"format\":\"velme-artifact/1\",\"goal\":\"Values\",\"ir_version\":\"0.4\",\"kind\":\"leaf\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:d845688898dbae3dfd975d08a9803aa9965b23c15e22518ff2230176bbca8bc3\",\"synthesis_key\":\"b3:41082b4fdc7ec87c3550a040d189ebeaffcdbe54419f2deacfeefc5ed2adb808\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ]
+  ],
+  "lock": "# Generated by `velme build`. Commit this file. Do not edit by hand.\nversion  = 1\nlanguage = \"0.4\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Divide\"\nsignature     = \"b3:921e7fba9ce03e84da9f98f06654d3b651c121b27c8acac2bcc423938a76df31\"\ncontract_key  = \"b3:f13382ed9327653f07c9b131bd630e65563a48ee77fef329e2fba0d111ed784e\"\nartifact      = \"b3:04a4e6eccb26abf97bf5da8adcd63237edea5ea71401b45c88c9e119ad82744f\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Echo\"\nsignature     = \"b3:80d6f26629c16cbdfc4e65c616123e48fe9aac73207609698d88314f27cc6e13\"\ncontract_key  = \"b3:5ca4e523bebef9039e8f9b8993f62edcf6d6f95046602e39c520288456775e96\"\nartifact      = \"b3:962913a0ea6d47c9ed0056268f5a59c56b85f805939db551b323e8a57b5e3006\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Pair\"\nsignature     = \"b3:ab0fe5438bee9113554d8c200a359aacb12443320afaad64409b44c3e0507308\"\ncontract_key  = \"b3:1ad406abe6a8fbcd2f024d6de45ac1022dd4fa774227c91d01a38f434a730fe0\"\nartifact      = \"b3:cbd62a5d0f892b3da61bcce243da06c48971ef20d593b1905b17ab59db062fcd\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Same\"\nsignature     = \"b3:8b340aee1b62aca22e5d1d5e186869a0248602407f792779fe566f53a165d9fe\"\ncontract_key  = \"b3:34e71f5e8e69036fc67f2126b4053fc804ae13d61b9412af20e56c7ad5a4758f\"\nartifact      = \"b3:414fb45d9fb517f6c0f632989f24e31092531709d12625e94b55da5cbc6565ec\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Skipped\"\nsignature     = \"b3:03c84c8234d10888bfb4d074db8ac7fb27e47e7c75cd0e8238731e5af48d9e96\"\ncontract_key  = \"b3:07efc4441a87adf479ea404a32ca82e05ca968f8ce78d45733aab2dde4022ddd\"\nartifact      = \"b3:7f2fd6c02996cadaa0068cae74fb855b8b3ae61c5d3e239657ec38cfe6e71447\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Time\"\nsignature     = \"b3:b4e5110e33e91aa2606d8924aa87a6ff60a69ba0e35df1f78066cb131ca9e57a\"\ncontract_key  = \"b3:aa2fb5aa70c997c70b1268a88a09edad17492e62045b9ed655b8506887d67903\"\nartifact      = \"b3:69aa1578f80f3a179ffe044febdaa3df6c09da3a4f65be692795bcf00aedb5b2\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Values\"\nsignature     = \"b3:d845688898dbae3dfd975d08a9803aa9965b23c15e22518ff2230176bbca8bc3\"\ncontract_key  = \"b3:8088b4d926b43c709b39bac55071ceef35869feadd077e7ee8960d4e08c9cd54\"\nartifact      = \"b3:1f9ba1309afc83a1cad9db24c67bc439639c6c700b04964d0d79986af6e1ca24\"\n",
+  "path": "test.velme",
+  "source": "language: velme/0.4\ntype Item:\n    amount: Number\n    day: Date\ntype Order:\n    items: List<Item>\ngoal Echo(order: Order) -> Order:\n    plan: \"Echo.\"\ngoal Divide(x: Number) -> Number:\n    plan: \"Divide.\"\ngoal Pair(x: Number) -> Number:\n    call:\n        first = Divide(x)\n        result = Divide(x)\n    plan: \"Two failures.\"\ngoal Same(x: Number) -> Number:\n    plan: \"Forward.\"\ngoal Skipped(x: Number) -> Number:\n    call:\n        when x < 0:\n            result = Divide(x)\n        otherwise:\n            result = Same(x)\n    plan: \"Conditional.\"\ngoal Time(x: Number) -> Number:\n    effects clock\n    plan: \"Clock.\"\ngoal Values(xs: List<Number>) -> List<Number>:\n    plan: \"Map reciprocals.\"\n",
+  "limits": [
+    [
+      "max_run_fuel",
+      "200000"
+    ],
+    [
+      "run_ms",
+      "10000"
+    ]
+  ],
+  "cases": [
+    {
+      "name": "watchdog",
+      "roots": ["Pair"],
+      "input": "{\"x\":1}",
+      "loadLimits": [],
+      "limits": [],
+      "omit": null
+    },
+    {
+      "name": "exact",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"order\":{\"items\":[{\"amount\":9007199254740993.5,\"day\":\"2024-02-29\"}]}}",
+      "limits": [],
+      "omit": null
+    },
+    {
+      "name": "maps",
+      "roots": [
+        "Values"
+      ],
+      "input": "{\"xs\":[2,4,2]}",
+      "limits": [],
+      "omit": null
+    },
+    {
+      "name": "map-order",
+      "roots": [
+        "Values"
+      ],
+      "input": "{\"xs\":[1,0]}",
+      "limits": [],
+      "omit": null
+    },
+    {
+      "name": "skipped",
+      "roots": [
+        "Skipped"
+      ],
+      "input": "{\"x\":2}",
+      "limits": [],
+      "omit": 1
+    },
+    {
+      "name": "effects",
+      "roots": [
+        "Time"
+      ],
+      "input": "{\"x\":1}",
+      "limits": [],
+      "omit": null
+    },
+    {
+      "name": "siblings",
+      "roots": [
+        "Pair"
+      ],
+      "input": "{\"x\":0}",
+      "limits": [],
+      "omit": null
+    },
+    {
+      "name": "cap",
+      "roots": [
+        "Pair"
+      ],
+      "input": "{\"x\":0}",
+      "limits": [
+        [
+          "max_run_fuel",
+          "1"
+        ],
+        [
+          "max_run_output_bytes",
+          "1"
+        ]
+      ],
+      "omit": null
+    },
+    {
+      "name": "competing",
+      "roots": [
+        "Pair"
+      ],
+      "input": "{\"x\":2}",
+      "limits": [
+        [
+          "max_run_fuel",
+          "8"
+        ],
+        [
+          "max_run_output_bytes",
+          "1"
+        ]
+      ],
+      "omit": null
+    },
+    {
+      "name": "memory",
+      "roots": [
+        "Values"
+      ],
+      "input": "{\"xs\":[2,4]}",
+      "limits": [
+        [
+          "max_memory",
+          "1"
+        ]
+      ],
+      "omit": null
+    },
+    {
+      "name": "invocation",
+      "roots": [
+        "Divide"
+      ],
+      "input": "{\"x\":2}",
+      "limits": [
+        [
+          "max_fuel",
+          "1"
+        ]
+      ],
+      "omit": null
+    }
+  ]
+}

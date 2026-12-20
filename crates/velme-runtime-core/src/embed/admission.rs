@@ -192,7 +192,7 @@ pub(super) fn admit(
         path: path.to_owned(),
         source,
         roots,
-        program,
+        program: program.into(),
         events,
         registry: Registry::of(goals),
         held: retained + (before - host.remaining()),
