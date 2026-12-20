@@ -3,6 +3,7 @@
 
 mod approval;
 mod args;
+mod bindings;
 mod config;
 mod mutants;
 mod outbound;
@@ -162,6 +163,7 @@ fn command(args: &[String]) -> u8 {
         }
         Ok(Parsed::Run(cli)) => match cli.cmd {
             Cmd::Check => check(&cli),
+            Cmd::Bindings => bindings::run(&cli),
             Cmd::Build => build_command(&cli),
             Cmd::Run => run(&cli, false),
             Cmd::Trace => run(&cli, true),

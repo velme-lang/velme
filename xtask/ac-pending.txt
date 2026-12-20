@@ -31,11 +31,8 @@
 # P9b (RFC 0009, spec-first): each criterion is removed in the commit that adds its test
 AC-EMB-06 P9d
 AC-EMB-07 P9d
-AC-EMB-08 P9d
-AC-EMB-09 P9d
 AC-EMB-10 P9e
 AC-EMB-11 P9e
 AC-EMB-12 P9e
 AC-EMB-13 P9e
-AC-EMB-14 P9d
 AC-EMB-15 P9e

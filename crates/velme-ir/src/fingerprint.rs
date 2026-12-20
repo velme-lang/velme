@@ -176,22 +176,34 @@ pub fn signature_document(program: &Program, goal: GoalId) -> Option<Json> {
     signature_doc(program, program.goals.get(goal.0)?)
 }
 
-fn signature_doc(program: &Program, goal: &hir::Goal) -> Option<Json> {
+/// R-ART-26 signature heads in selection order with a single shared declaration graph.
+pub fn signature_documents(program: &Program, roots: &[GoalId]) -> Option<Json> {
+    let mut reach = Reach::new(Reachability::Contract);
+    let mut goals = Vec::with_capacity(roots.len());
+    for id in roots {
+        let goal = program.goals.get(id.0)?;
+        goals.push(signature_head(program, goal, &mut reach)?);
+    }
+    Some(json!({"goals": goals, "types": reach.types(program)?, "domains": reach.domain_nodes(program)?}))
+}
+
+fn signature_head(program: &Program, goal: &hir::Goal, reach: &mut Reach) -> Option<Json> {
     let inputs = goal
         .params
         .iter()
         .map(|p| Some(json!([p.name, sig_type(program, &p.ty)?])))
         .collect::<Option<Vec<_>>>()?;
-    let mut reach = Reach::new(Reachability::Contract);
     for ty in goal.params.iter().map(|p| &p.ty).chain([&goal.output]) {
         reach.ty(program, ty)?;
     }
-    let mut doc = json!({
-        "goal": goal.name,
-        "inputs": inputs,
-        "output": sig_type(program, &goal.output)?,
-        "types": reach.types(program)?,
-    });
+    Some(json!({"goal":goal.name,"inputs":inputs,"output":sig_type(program,&goal.output)?}))
+}
+
+fn signature_doc(program: &Program, goal: &hir::Goal) -> Option<Json> {
+    let mut reach = Reach::new(Reachability::Contract);
+    let mut doc = signature_head(program, goal, &mut reach)?;
+    doc.as_object_mut()?
+        .insert("types".into(), json!(reach.types(program)?));
     if !goal.effects.is_empty()
         && let Some(map) = doc.as_object_mut()
     {

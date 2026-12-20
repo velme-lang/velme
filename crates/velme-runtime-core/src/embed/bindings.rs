@@ -1,0 +1,499 @@
+//! RFC 0009 §6. Authority comes from the independently supplied policy.
+#![allow(clippy::indexing_slicing)] // Immutable serde_json::Value indexing returns Null for absent tuple members.
+use super::*;
+use crate::lock::Lock;
+use serde_json::{Value as Json, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Mapping = (String, String, String, Option<String>);
+/// Application selection, in trusted order.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    /// Selected entry points.
+    roots: Vec<String>,
+    #[serde(default)]
+    events: Vec<Mapping>,
+}
+
+impl Policy {
+    /// Selected entry points in policy order.
+    pub fn roots(&self) -> &[String] {
+        &self.roots
+    }
+    /// Event mappings in policy order.
+    pub fn events(&self) -> &[Mapping] {
+        &self.events
+    }
+    /// Parse exactly one JSON object without accepting a positional struct.
+    pub fn parse(bytes: &[u8]) -> Result<Self, Failure> {
+        if bytes.len() as u64 > Bounds::SYSTEM.message {
+            return Err(resource());
+        }
+        let text =
+            std::str::from_utf8(bytes).map_err(|e| malformed().with_detail(BindingDetail::Policy(e.to_string())))?;
+        let count = limits::slots(text, limits::MAX_FRAMES).ok_or_else(malformed)?;
+        if count.saturating_mul(SLOT) + bytes.len() as u64 > Bounds::SYSTEM.live {
+            return Err(resource());
+        }
+        let p: Self =
+            serde_json::from_slice(bytes).map_err(|e| malformed().with_detail(BindingDetail::Policy(e.to_string())))?;
+        if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(malformed().with_detail(BindingDetail::Policy("policy must be an object".into())));
+        }
+        if p.roots.is_empty() {
+            return Err(malformed().with_detail(BindingDetail::Policy("roots must not be empty".into())));
+        }
+        let mut roots = BTreeSet::new();
+        for root in &p.roots {
+            if !roots.insert(root) {
+                return Err(malformed().with_detail(BindingDetail::Policy(format!("duplicate root {root:?}"))));
+            }
+        }
+        let mut kinds = BTreeSet::new();
+        for event in &p.events {
+            if !kinds.insert(&event.0) {
+                return Err(
+                    malformed().with_detail(BindingDetail::Policy(format!("duplicate event kind {:?}", event.0)))
+                );
+            }
+        }
+        Ok(p)
+    }
+}
+
+/// Generated expectation, never a source of authority.
+#[derive(Debug, Clone)]
+pub struct Binding {
+    /// Length-prefixed canonical descriptor.
+    pub bytes: Vec<u8>,
+    /// BLAKE3 of the complete frame.
+    pub digest: String,
+    /// Numeric slot and goal in selection order.
+    pub slots: Vec<(usize, String)>,
+}
+
+pub(super) struct Request<'a> {
+    expected: Option<&'a Binding>,
+    actual: Option<Binding>,
+}
+
+/// Admit a policy with an optional generated expectation, returning the verified identity.
+pub fn load(
+    snapshot: Snapshot<'_>,
+    policy: &Policy,
+    expected: Option<&Binding>,
+    limits: &[(&str, &str)],
+    clock: Arc<dyn Clock>,
+) -> Result<(Handle, Binding), Failure> {
+    let roots = policy.roots.iter().map(String::as_str).collect::<Vec<_>>();
+    let events = policy
+        .events
+        .iter()
+        .map(|(kind, goal, state, payload)| Event {
+            kind,
+            goal,
+            state,
+            payload: payload.as_deref(),
+        })
+        .collect::<Vec<_>>();
+    let mut request = Request { expected, actual: None };
+    let handle = load_inner(snapshot, &roots, &events, limits, clock, Some(&mut request))?;
+    Ok((handle, request.actual.ok_or_else(malformed)?))
+}
+
+fn hash(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+fn canonical(v: &Json) -> Result<String, Failure> {
+    velme_ir::to_canonical_string(v).map_err(|_| malformed())
+}
+// The descriptor contains only arrays, strings, null and small integers.
+// Count their compact encoding without allocating the serialized bytes.
+struct Capacity(u64);
+impl std::io::Write for Capacity {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len() as u64)
+            .ok_or_else(|| std::io::Error::other("descriptor limit"))?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+fn frame(v: &Json, max: u64) -> Result<Vec<u8>, Failure> {
+    let mut available = Capacity(max.checked_sub(4).ok_or_else(resource)?);
+    serde_json::to_writer(&mut available, v).map_err(|_| resource())?;
+    let body = canonical(v)?;
+    if body.len() as u64 + 4 > max {
+        return Err(resource());
+    }
+    let mut bytes = Vec::with_capacity(body.len() + 4);
+    bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(body.as_bytes());
+    Ok(bytes)
+}
+
+fn ty(t: &Json) -> Json {
+    match t["t"].as_str() {
+        Some("Record" | "Domain") => json!(["ref", t["name"]]),
+        Some("List") => json!(["list", ty(&t["of"])]),
+        Some("Optional") => json!(["optional", ty(&t["of"])]),
+        _ => t["t"].clone(),
+    }
+}
+fn fields(f: &Json) -> Json {
+    Json::Array(
+        f.as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| json!([x[0], ty(&x[1])]))
+            .collect(),
+    )
+}
+
+type Projection = (Vec<Json>, Vec<Json>, Vec<Json>);
+fn project(p: &Program, roots: &[GoalId], events: &[Event<'_>]) -> Result<Projection, Failure> {
+    let mut nodes = BTreeMap::new();
+    let mut selected = Vec::new();
+    let mut mappings = BTreeMap::new();
+    let graph = velme_ir::signature_documents(p, roots).ok_or_else(malformed)?;
+    for doc in graph["goals"].as_array().ok_or_else(malformed)? {
+        let inputs = fields(&doc["inputs"]);
+        for event in events.iter().filter(|e| Some(e.goal) == doc["goal"].as_str()) {
+            mappings.insert(event.kind, json!([event.kind, event.goal, inputs[0][1], inputs[1][1]]));
+        }
+        selected.push(json!([doc["goal"], inputs, ty(&doc["output"])]));
+    }
+    for (name, r) in graph["types"].as_object().ok_or_else(malformed)? {
+        nodes
+            .entry(name.clone())
+            .or_insert_with(|| json!([name, "record", fields(&r["fields"])]));
+    }
+    for d in graph["domains"].as_array().into_iter().flatten() {
+        let name = d["name"].as_str().ok_or_else(malformed)?;
+        if nodes.contains_key(name) {
+            continue;
+        }
+        let node = if let Some(set) = d.get("one_of") {
+            json!([name, "oneOf", set])
+        } else {
+            let base = if let Some(f) = d.get("fields") {
+                json!(["record", fields(f)])
+            } else {
+                ty(&d["base"])
+            };
+            json!([name, "where", base, hash(canonical(&d["where"])?.as_bytes())])
+        };
+        nodes.insert(name.to_owned(), node);
+    }
+    Ok((
+        selected,
+        nodes.into_values().collect(),
+        mappings.into_values().collect(),
+    ))
+}
+
+impl Request<'_> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn verify(
+        &mut self,
+        s: Snapshot<'_>,
+        p: &Program,
+        roots: &[GoalId],
+        events: &[Event<'_>],
+        lock: &Lock,
+        seen: &BTreeSet<GoalId>,
+        bounds: Bounds,
+        host: &HostBudget,
+    ) -> Result<(), Failure> {
+        let mut pins = BTreeMap::new();
+        for id in seen {
+            let name = &p.goals.get(id.0).ok_or_else(malformed)?.name;
+            let e = lock.entries.entry(s.path, name).ok_or_else(malformed)?;
+            pins.insert(
+                name,
+                json!([name, e.signature.hex(), e.contract_key.hex(), e.artifact.hex()]),
+            );
+        }
+        let (selected, nodes, mappings) = project(p, roots, events)?;
+        let slots = selected
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (i, r[0].as_str().unwrap_or_default().to_owned()))
+            .collect();
+        let doc = json!([
+            "velme-bindings/1",
+            1,
+            s.path,
+            hash(s.source),
+            hash(s.lock),
+            pins.into_values().collect::<Vec<_>>(),
+            selected,
+            nodes,
+            mappings
+        ]);
+        let bytes = frame(&doc, bounds.message)?;
+        let actual = Binding {
+            digest: hash(&bytes),
+            bytes,
+            slots,
+        };
+        if let Some(old) = self.expected {
+            if old.bytes.len() as u64 > bounds.message {
+                return Err(resource());
+            }
+            let body = old.bytes.get(4..).ok_or_else(malformed)?;
+            let text = std::str::from_utf8(body).map_err(|_| malformed())?;
+            let count = limits::slots(text, bounds.frames as usize).ok_or_else(|| {
+                if limits::slots(text, limits::MAX_FRAMES).is_some() {
+                    resource()
+                } else {
+                    malformed()
+                }
+            })?;
+            reserve(host, old.bytes.len() as u64 * 4 + count * SLOT)?;
+            old.validate()?;
+            if old.bytes != actual.bytes || old.digest != actual.digest || old.slots != actual.slots {
+                let mut failure = malformed();
+                failure.kind = Kind::StaleBinding;
+                failure.reason = None;
+                failure.identities = Some(Box::new(Identities {
+                    expected: old.digest.clone(),
+                    actual: actual.digest,
+                }));
+                return Err(failure);
+            }
+        }
+        self.actual = Some(actual);
+        Ok(())
+    }
+}
+
+fn digest(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+fn seq(v: &Json, check: impl Fn(&Json) -> bool) -> bool {
+    let mut names = BTreeSet::new();
+    v.as_array().is_some_and(|a| {
+        a.iter()
+            .all(|x| x[0].is_string() && names.insert(x[0].as_str()) && check(x))
+    })
+}
+fn arity(x: &Json, n: usize) -> bool {
+    x.as_array().is_some_and(|a| a.len() == n)
+}
+fn valid_type(x: &Json) -> bool {
+    matches!(x.as_str(), Some("Number" | "Text" | "Boolean" | "Date"))
+        || arity(x, 2)
+            && match x[0].as_str() {
+                Some("ref") => x[1].is_string(),
+                Some("list" | "optional") => valid_type(&x[1]),
+                _ => false,
+            }
+}
+fn valid_fields(x: &Json) -> bool {
+    seq(x, |f| arity(f, 2) && valid_type(&f[1]))
+}
+fn valid_node(x: &Json) -> bool {
+    match x[1].as_str() {
+        Some("record") => arity(x, 3) && valid_fields(&x[2]),
+        Some("oneOf") => arity(x, 3) && x[2].as_array().is_some_and(|a| a.iter().all(Json::is_string)),
+        Some("where") => {
+            arity(x, 4)
+                && x[3].as_str().is_some_and(digest)
+                && (matches!(x[2].as_str(), Some("Number" | "Text"))
+                    || arity(&x[2], 2) && x[2][0] == "record" && valid_fields(&x[2][1]))
+        }
+        _ => false,
+    }
+}
+impl Binding {
+    fn validate(&self) -> Result<(), Failure> {
+        let body = self.bytes.get(4..).ok_or_else(malformed)?;
+        let d: Json = serde_json::from_slice(body).map_err(|_| malformed())?;
+        let mut names = BTreeSet::new();
+        let sorted = |v: &Json| {
+            v.as_array().is_some_and(|items| {
+                items
+                    .windows(2)
+                    .all(|pair| matches!(pair,[a,b] if a[0].as_str()<b[0].as_str()))
+            })
+        };
+        if self.bytes.get(..4) != Some(&(body.len() as u32).to_le_bytes()[..])
+            || canonical(&d)?.as_bytes() != body
+            || self.digest != hash(&self.bytes)
+        {
+            return Err(malformed());
+        }
+        if self
+            .slots
+            .iter()
+            .enumerate()
+            .any(|(i, (slot, name))| i != *slot || !names.insert(name))
+        {
+            return Err(malformed());
+        }
+        // Unknown versions have their own tuple grammar. The caller compares
+        // this intact frame with the verified v1 frame and reports both digests.
+        let version = d[0]
+            .as_str()
+            .and_then(|s| s.strip_prefix("velme-bindings/"))
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .ok_or_else(malformed)?;
+        if version != "1" || d[1].as_u64().ok_or_else(malformed)? != 1 {
+            return Ok(());
+        }
+        if !arity(&d, 9)
+            || !d[2].is_string()
+            || !d[3].as_str().is_some_and(digest)
+            || !d[4].as_str().is_some_and(digest)
+            || !sorted(&d[5])
+            || !sorted(&d[7])
+            || !sorted(&d[8])
+            || !seq(&d[5], |x| {
+                arity(x, 4) && (1..4).all(|i| x[i].as_str().is_some_and(digest))
+            })
+            || !seq(&d[6], |x| arity(x, 3) && valid_fields(&x[1]) && valid_type(&x[2]))
+            || !seq(&d[7], valid_node)
+            || !seq(&d[8], |x| {
+                arity(x, 4)
+                    && x[1].is_string()
+                    && valid_type(&x[2])
+                    && x[2][0] == "ref"
+                    && (x[3].is_null() || valid_type(&x[3]))
+            })
+            || !arity(&d[6], self.slots.len())
+            || self
+                .slots
+                .iter()
+                .enumerate()
+                .any(|(i, (slot, name))| *slot != i || d[6][i][0] != *name)
+        {
+            return Err(malformed());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn framing_and_predicate_vectors() {
+        for (file, name, source, len, digest) in [
+            (
+                "order.velme",
+                "Total",
+                "type Order:\n    amount: Number\ngoal Total(order: Order) -> Number:\n    plan: \"Total.\"\n",
+                478,
+                "ce7554701ea9df912b31614054553ff2c6e94b7510e27ae1770eb531096cc984",
+            ),
+            (
+                "customer.velme",
+                "Eligible",
+                "type AdultAge = Number where value >= 18\ngoal Eligible(age: AdultAge) -> Boolean:\n    plan: \"Eligible.\"\n",
+                545,
+                "7343bb944e35179ca24a3e6a9a02ac9217a4022adfea3a76eb818bac2b034954",
+            ),
+        ] {
+            let make = |source: &str| {
+                let p = velme_test_support::program(&format!("language: velme/0.3\n{source}"));
+                let (roots, nodes, events) = project(&p, &[GoalId(0)], &[]).unwrap();
+                frame(
+                    &json!([
+                        "velme-bindings/1",
+                        1,
+                        file,
+                        "0".repeat(64),
+                        "1".repeat(64),
+                        [[name, "2".repeat(64), "3".repeat(64), "4".repeat(64)]],
+                        roots,
+                        nodes,
+                        events
+                    ]),
+                    1024,
+                )
+                .unwrap()
+            };
+            let bytes = make(source);
+            let expected = include_str!("../../../../rfc/0009-embedding.md")
+                .lines()
+                .find(|l| l.starts_with("[\"velme-bindings/1\"") && l.contains(file))
+                .unwrap();
+            assert_eq!(bytes, [u32::to_le_bytes(len).as_slice(), expected.as_bytes()].concat());
+            assert_eq!(hash(&bytes), digest);
+            let payload: Json = serde_json::from_slice(&bytes[4..]).unwrap();
+            assert_eq!(frame(&payload, bytes.len() as u64 - 1).unwrap_err().kind, Kind::Limit);
+            if name == "Eligible" {
+                let changed = make(&source.replace("18", "19"));
+                assert_ne!(hash(&changed), digest);
+                assert!(
+                    !String::from_utf8_lossy(&changed)
+                        .contains("520b56081e46036c30ec656f715c03bfec28f5ef7fd4c1d4ee0c39b290dbce6d")
+                );
+            }
+        }
+    }
+    #[test]
+    fn strict_policy() {
+        for bad in [
+            r#"{"roots":["A","A"]}"#,
+            r#"{"roots":["A"],"roots":["A"]}"#,
+            r#"{"roots":["A"],"events":[["k","A","S",null],["k","A","S",null]]}"#,
+            r#"{"roots":["A"],"other":false}"#,
+            r#"[["A"]]"#,
+            r#"{"roots":["A"],"events":[["k","A","S"]]}"#,
+        ] {
+            assert!(Policy::parse(bad.as_bytes()).is_err(), "{bad}");
+        }
+        assert!(Policy::parse(&[255]).is_err());
+    }
+
+    #[test]
+    fn ac_emb_09_r1_unsupported_shared_domains_and_constructor_dependencies() {
+        let source = r#"language: velme/0.4
+type Pt:
+    x: Number
+type Age = Number where Pt(x: 1).x < value
+type Level = Text one of "Z", "A"
+type Pair:
+    z: Age
+    a: Level
+goal A(x: Age) -> Age:
+    plan: "First."
+goal Z(z: Pair, a: Age?) -> Pair:
+    plan: "Last."
+"#;
+        let p = velme_test_support::program(source);
+        let (roots, nodes, _) = project(&p, &[GoalId(1), GoalId(0)], &[]).unwrap();
+        assert_eq!(
+            roots[0],
+            json!([
+                "Z",
+                [["z", ["ref", "Pair"]], ["a", ["optional", ["ref", "Age"]]]],
+                ["ref", "Pair"]
+            ])
+        );
+        assert_eq!(
+            admission::check_types(&p, &[GoalId(1), GoalId(0)], true)
+                .unwrap_err()
+                .reason,
+            Some(HostReason::UnsupportedType)
+        );
+        assert_eq!(roots[1], json!(["A", [["x", ["ref", "Age"]]], ["ref", "Age"]]));
+        assert_eq!(nodes.len(), 4);
+        assert_eq!(nodes[0][1], "where");
+        assert_eq!(nodes[0][2], "Number");
+        assert!(nodes[0][3].as_str().is_some_and(digest));
+        assert_eq!(nodes[0][0], "Age");
+        assert_eq!(nodes[1], json!(["Level", "oneOf", ["Z", "A"]]));
+        assert_eq!(
+            nodes[2],
+            json!(["Pair", "record", [["z", ["ref", "Age"]], ["a", ["ref", "Level"]]]])
+        );
+        assert_eq!(nodes[3], json!(["Pt", "record", [["x", "Number"]]]));
+    }
+}

@@ -1024,6 +1024,8 @@ mod tests {
         }
         for reason in [embed::HostReason::Deadline, embed::HostReason::ResourceLimit] {
             let failure = Failure {
+                identities: None,
+                detail: None,
                 kind: Kind::Limit,
                 reason: Some(reason),
                 diagnostics: Vec::new(),
@@ -1090,6 +1092,22 @@ mod tests {
             selected.next_state.ends_with(r#""selected":"s1","total":16.5}"#),
             "{}",
             selected.next_state
+        );
+    }
+
+    #[test]
+    fn ac_emb_09_stage_one_projection_bytes() {
+        let bytes = table();
+        let table: Table = velme_ir::from_json_str(std::str::from_utf8(&bytes).expect("UTF-8")).expect("table");
+        let schemas = table
+            .demos
+            .iter()
+            .map(|demo| (&demo.id, &demo.schema))
+            .collect::<Vec<_>>();
+        let projected = velme_ir::to_canonical_string(&schemas).expect("Stage 1 projection");
+        assert_eq!(
+            velme_ir::Fingerprint::of_bytes(projected.as_bytes()).hex(),
+            "8b9f6905d258e28a50d96d66a68e11c3e34e5a61017d7f8e6bc17d9bfa36d9b4"
         );
     }
 

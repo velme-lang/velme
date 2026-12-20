@@ -1,5 +1,7 @@
 //! Atomic locked admission and synchronous pure calls (RFC 0009 §§1–5).
 mod admission;
+/// Offline binding identity and trusted policy.
+pub mod bindings;
 mod limits;
 
 use std::sync::{Arc, Mutex};
@@ -118,6 +120,28 @@ pub struct Completed {
     pub execution: Execution,
 }
 
+/// Digests for a stale expectation.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Identities {
+    /// Supplied digest.
+    pub expected: String,
+    /// Verified digest.
+    pub actual: String,
+}
+
+/// Context for reporting binding failures without assigning a CLI diagnostic.
+#[derive(Debug)]
+pub enum BindingDetail {
+    /// Goal, signature path, type and goal span.
+    Unsupported(String, String, String, velme_diagnostics::Span),
+    /// Target, event kind and incompatibility.
+    Event(String, String, &'static str),
+    /// Policy parse error.
+    Policy(String),
+    /// Root responsible for each native diagnostic.
+    Roots(Vec<String>),
+}
+
 /// One failure with its native diagnostics in order, or a host reason (D-338).
 #[derive(Debug)]
 pub struct Failure {
@@ -129,9 +153,18 @@ pub struct Failure {
     pub diagnostics: Vec<Diagnostic>,
     /// Present when execution failed in the language runtime.
     pub execution: Option<Execution>,
+    /// Expected and verified descriptor digests on a stale load.
+    pub identities: Option<Box<Identities>>,
+    /// Additional binding context.
+    pub detail: Option<Box<BindingDetail>>,
 }
 
 impl Failure {
+    fn with_detail(mut self, detail: BindingDetail) -> Self {
+        self.detail = Some(Box::new(detail));
+        self
+    }
+
     fn host(reason: HostReason) -> Self {
         let kind = match reason {
             HostReason::ResourceLimit | HostReason::Deadline => Kind::Limit,
@@ -146,6 +179,8 @@ impl Failure {
             reason: Some(reason),
             diagnostics: Vec::new(),
             execution: None,
+            identities: None,
+            detail: None,
         }
     }
 
@@ -175,6 +210,8 @@ impl Failure {
             diagnostics,
             reason: None,
             execution: None,
+            identities: None,
+            detail: None,
         }
     }
 }
@@ -257,6 +294,11 @@ impl Clock for PureClock {
     }
 }
 
+/// Native monotonic clock for embedding outside WebAssembly.
+pub fn native_clock() -> Arc<dyn Clock> {
+    Arc::new(Monotonic(Instant::now()))
+}
+
 /// Load selected roots in order (D-335). Limits are decimal counts in bytes, frames, fuel or milliseconds.
 /// Load accepts snapshot_bytes, message_bytes, live_bytes, frames, load_ms and all call ceilings.
 pub fn load(
@@ -265,7 +307,7 @@ pub fn load(
     events: &[Event<'_>],
     limits: &[(&str, &str)],
 ) -> Result<Handle, Failure> {
-    load_with_clock(snapshot, roots, events, limits, Arc::new(Monotonic(Instant::now())))
+    load_with_clock(snapshot, roots, events, limits, native_clock())
 }
 
 /// Load with a host monotonic watchdog clock (R-RUN-24).
@@ -276,6 +318,17 @@ pub fn load_with_clock(
     limits: &[(&str, &str)],
     clock: Arc<dyn Clock>,
 ) -> Result<Handle, Failure> {
+    load_inner(snapshot, roots, events, limits, clock, None)
+}
+
+fn load_inner(
+    snapshot: Snapshot<'_>,
+    roots: &[&str],
+    events: &[Event<'_>],
+    limits: &[(&str, &str)],
+    clock: Arc<dyn Clock>,
+    request: Option<&mut bindings::Request<'_>>,
+) -> Result<Handle, Failure> {
     let start = clock.now();
     let bounds = Bounds::SYSTEM.lower(limits, true)?;
     let check = || {
@@ -285,7 +338,7 @@ pub fn load_with_clock(
             Ok(())
         }
     };
-    let admitted = admission::admit(snapshot, roots, events, bounds, &check);
+    let admitted = admission::admit(snapshot, roots, events, bounds, &check, request);
     check()?;
     Ok(Handle {
         state: Mutex::new(State {

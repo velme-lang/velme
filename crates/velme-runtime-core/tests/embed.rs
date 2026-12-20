@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use velme_diagnostics::Code;
 use velme_ir::{Fingerprint, to_canonical_string};
-use velme_runtime_core::embed::{self, Event, Failure, Handle, HostReason, Kind, Snapshot};
+use velme_runtime_core::embed::{self, Event, Failure, Handle, HostReason, Kind, Snapshot, bindings};
 use velme_runtime_core::lock::{Entry, Lock};
 use velme_runtime_core::store;
 use velme_sema::hir::GoalId;
@@ -273,17 +273,23 @@ fn ac_emb_02_run_does_not_recheck_examples_or_classify_manifest_kind() {
 }
 
 #[test]
-fn closed_policy_and_unsupported_types() {
+fn ac_emb_14_closed_policy_and_unsupported_types() {
     let source = r#"language: velme/0.4
+type State:
+    count: Number
 type Intent:
     kind: Text
     target: Text
 type Step:
-    state: Number
+    state: State
     intents: List<Intent>
-goal Echo(n: Number, x: Step) -> Step:
+goal Echo(n: State, x: Step) -> Step:
     plan: "Echo."
-goal Update(n: Number, payload: Step) -> Step:
+goal Update(n: State, payload: Step) -> Step:
+    call:
+        result = Echo(n, payload)
+    plan: "Next."
+goal Other(n: State, payload: Step) -> Step:
     call:
         result = Echo(n, payload)
     plan: "Next."
@@ -294,7 +300,7 @@ goal Maybe(xs: List<Number?>) -> List<Number?>:
     let event = Event {
         kind: "advance",
         goal: "Update",
-        state: "Number",
+        state: "State",
         payload: Some("Step"),
     };
     f.snapshot(|s| {
@@ -313,6 +319,27 @@ goal Maybe(xs: List<Number?>) -> List<Number?>:
             vec![Event { state: "Text", ..event }],
         ] {
             host(load(&events).err().unwrap(), HostReason::MalformedFrame);
+        }
+    });
+    f.snapshot(|s| {
+        let policy = |name: &str| {
+            bindings::Policy::parse(
+                json!({"roots":["Update","Other"],"events":[["advance",name,"State","Step"]]})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap()
+        };
+        let (_, old) = bindings::load(s, &policy("Update"), None, &[], embed::native_clock()).unwrap();
+        bindings::load(s, &policy("Update"), Some(&old), &[], embed::native_clock()).unwrap();
+        for (name, kind) in [("Other", Kind::StaleBinding), ("Echo", Kind::Refused)] {
+            assert_eq!(
+                bindings::load(s, &policy(name), Some(&old), &[], embed::native_clock())
+                    .err()
+                    .unwrap()
+                    .kind,
+                kind
+            );
         }
     });
     host(f.reject(&["Maybe"]), HostReason::UnsupportedType);
@@ -996,4 +1023,329 @@ fn p9c1_r2_3_clock_unwind_releases_call() {
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).is_err());
         assert_eq!(call().unwrap().value, "2");
     });
+}
+
+fn bind(f: &Fixture, roots: &[&str], old: Option<&bindings::Binding>) -> Result<bindings::Binding, Failure> {
+    let policy = bindings::Policy::parse(json!({"roots":roots}).to_string().as_bytes()).expect("valid policy");
+    f.snapshot(|s| bindings::load(s, &policy, old, &[], embed::native_clock()).map(|(_, b)| b))
+}
+
+#[test]
+fn ac_emb_08_binding_precedence_and_identity() {
+    let mut f = Fixture::echo();
+    let old = bind(&f, &["A"], None).unwrap();
+    assert_eq!(bind(&f, &["A"], Some(&old)).unwrap().digest, old.digest);
+    let stale = |f: &Fixture, roots: &[&str]| {
+        let error = bind(f, roots, Some(&old)).unwrap_err();
+        assert_eq!(error.kind, Kind::StaleBinding);
+        let fresh = bind(f, roots, None).unwrap();
+        assert_eq!(
+            *error.identities.unwrap(),
+            embed::Identities {
+                expected: old.digest.clone(),
+                actual: fresh.digest.clone()
+            }
+        );
+        bind(f, roots, Some(&fresh)).unwrap();
+    };
+    stale(&f, &["B"]);
+    let mut edited = Fixture::echo();
+    edited.source.push('\n');
+    stale(&edited, &["A"]);
+    let mut duplicate = old.clone();
+    let mut doc: Value = serde_json::from_slice(&old.bytes[4..]).unwrap();
+    let pin = doc[5][0].clone();
+    doc[5].as_array_mut().unwrap().push(pin);
+    let payload = to_canonical_string(&doc).unwrap();
+    duplicate.bytes = [(payload.len() as u32).to_le_bytes().as_slice(), payload.as_bytes()].concat();
+    duplicate.digest = Fingerprint::of_bytes(&duplicate.bytes).hex();
+    assert_eq!(bind(&f, &["A"], Some(&duplicate)).unwrap_err().kind, Kind::Refused);
+    let mut other = Fixture::echo();
+    other.lock.entries.remove(FILE, "B");
+    stale(&other, &["A"]);
+    let changed = Fixture::build(SOURCE, &[("Echo", literal(2))]);
+    stale(&changed, &["A"]);
+    let mut bad = old.clone();
+    bad.bytes.push(0);
+    bad.digest = Fingerprint::of_bytes(&bad.bytes).hex();
+    assert_eq!(bind(&f, &["A"], Some(&bad)).unwrap_err().kind, Kind::Refused);
+    let mut bad = old.clone();
+    bad.slots.first_mut().unwrap().0 = 1;
+    assert_eq!(bind(&f, &["A"], Some(&bad)).unwrap_err().kind, Kind::Refused);
+    let mut child = f.entry("Echo");
+    child.artifact = f.entry("B").artifact;
+    f.lock.entries.insert(child);
+    assert_eq!(codes(&bind(&f, &["A"], Some(&old)).unwrap_err()), [Code::LockStale]);
+}
+
+#[test]
+fn ac_emb_09_selected_and_private_types() {
+    let source = "language: velme/0.4\ntype Private:\n    maybe: Number?\ngoal Child(x: Number) -> Private:\n    plan: \"Child.\"\ngoal Root(x: Number) -> Number:\n    call:\n        unused = Child(x)\n    plan: \"Return x.\"\n";
+    let child = json!({"kind":"literal","type":{"t":"Record","name":"Private"},"value":{"maybe":null}});
+    let f = Fixture::build(source, &[("Child", child), ("Root", input("x"))]);
+    let old = bind(&f, &["Root"], None).unwrap();
+    let doc: Value = serde_json::from_slice(&old.bytes[4..]).unwrap();
+    assert_eq!(doc[7], json!([]));
+    assert_eq!(doc[5][0][0], "Child");
+    assert_eq!(
+        bind(&f, &["Child"], None).unwrap_err().reason,
+        Some(HostReason::UnsupportedType)
+    );
+    assert_eq!(bind(&f, &["Child"], Some(&old)).unwrap_err().kind, Kind::StaleBinding);
+}
+
+#[test]
+fn ac_emb_08_signature_changes() {
+    let base = r#"language: velme/0.4
+type State:
+    z: Number
+    a: Text
+type Intent:
+    kind: Text
+    target: Text
+type Step:
+    state: State
+    intents: List<Intent>
+goal Update(state: State, step: Step, x: Number) -> Step:
+    plan: "Update."
+"#;
+    let make = |source: &str| Fixture::build(source, &[("Update", input("step"))]);
+    let old = bind(&make(base), &["Update"], None).unwrap();
+    let reordered = make(&base.replace("z: Number\n    a: Text", "a: Text\n    z: Number"));
+    assert_eq!(
+        bind(&reordered, &["Update"], Some(&old)).unwrap_err().kind,
+        Kind::StaleBinding
+    );
+    let fresh = bind(&reordered, &["Update"], None).unwrap();
+    bind(&reordered, &["Update"], Some(&fresh)).unwrap();
+    for n in [18, 19] {
+        let domain = make(
+            &base
+                .replace(
+                    "type State:",
+                    &format!("type Age = Number where value >= {n}\ntype State:"),
+                )
+                .replace("x: Number", "x: Age"),
+        );
+        assert_eq!(
+            bind(&domain, &["Update"], Some(&old)).unwrap_err().kind,
+            Kind::StaleBinding
+        );
+        assert_eq!(
+            bind(&domain, &["Update"], None).unwrap_err().reason,
+            Some(HostReason::UnsupportedType)
+        );
+    }
+    let event = |payload: &str, old: Option<&bindings::Binding>| {
+        let source = base.replace("step: Step, x: Number", &format!("payload: {payload}"));
+        let f = Fixture::build(
+            &source,
+            &[(
+                "Update",
+                json!({"kind":"record","type":"Step","fields":{"state":input("state"),"intents":{"kind":"literal","type":{"t":"List","of":{"t":"Record","name":"Intent"}},"value":[]}}}),
+            )],
+        );
+        let policy = bindings::Policy::parse(
+            json!({"roots":["Update"],"events":[["𐀀","Update","State",payload],["\u{e000}","Update","State",payload]]})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        f.snapshot(|s| bindings::load(s, &policy, old, &[], embed::native_clock()).map(|(_, b)| b))
+    };
+    let old = event("Number", None).unwrap();
+    let doc: Value = serde_json::from_slice(&old.bytes[4..]).unwrap();
+    assert_eq!(doc[8][0][0], "\u{e000}");
+    assert_eq!(event("Text", Some(&old)).unwrap_err().kind, Kind::StaleBinding);
+    event("Text", Some(&event("Text", None).unwrap())).unwrap();
+}
+
+#[test]
+fn p9d1_r4_unknown_format_and_codec_precede_v1_shape() {
+    let f = Fixture::echo();
+    let old = bind(&f, &["A"], None).unwrap();
+    let mut codec: Value = serde_json::from_slice(&old.bytes[4..]).unwrap();
+    codec[1] = json!(2);
+    for doc in [
+        codec,
+        json!(["velme-bindings/2",1,{"future":true}]),
+        json!(["velme-bindings/1", 2]),
+    ] {
+        let mut changed = old.clone();
+        let body = to_canonical_string(&doc).unwrap();
+        changed.bytes = [(body.len() as u32).to_le_bytes().as_slice(), body.as_bytes()].concat();
+        changed.digest = Fingerprint::of_bytes(&changed.bytes).hex();
+        // A9: even a future format cannot bypass slot validation.
+        for slots in [vec![(1, "A".into())], vec![(0, "A".into()), (1, "A".into())]] {
+            let mut bad = changed.clone();
+            bad.slots = slots;
+            assert_eq!(bind(&f, &["A"], Some(&bad)).unwrap_err().kind, Kind::Refused);
+        }
+        let error = bind(&f, &["A"], Some(&changed)).unwrap_err();
+        assert_eq!(error.kind, Kind::StaleBinding);
+        assert_eq!(
+            *error.identities.unwrap(),
+            embed::Identities {
+                expected: changed.digest,
+                actual: old.digest.clone()
+            }
+        );
+    }
+}
+
+#[test]
+fn p9d1_r5_corrupt_expectation_digest_is_refused() {
+    let f = Fixture::echo();
+    let mut bad = bind(&f, &["A"], None).unwrap();
+    bad.digest = "0".repeat(64);
+    assert_eq!(bind(&f, &["A"], Some(&bad)).unwrap_err().kind, Kind::Refused);
+}
+
+#[test]
+fn ac_emb_08_verified_frame_matches_independent_assembly() {
+    let f = Fixture::echo();
+    let actual = bind(&f, &["B", "A"], None).unwrap();
+    let pins = ["A", "B", "Echo"].map(|name| {
+        let e = f.entry(name);
+        json!([name, e.signature.hex(), e.contract_key.hex(), e.artifact.hex()])
+    });
+    let doc = json!([
+        "velme-bindings/1",
+        1,
+        FILE,
+        Fingerprint::of_bytes(SOURCE.as_bytes()).hex(),
+        Fingerprint::of_bytes(f.lock.to_text().as_bytes()).hex(),
+        pins,
+        [["B", [["x", "Number"]], "Number"], ["A", [["x", "Number"]], "Number"]],
+        [],
+        []
+    ]);
+    let body = to_canonical_string(&doc).unwrap();
+    let bytes = [(body.len() as u32).to_le_bytes().as_slice(), body.as_bytes()].concat();
+    // AC-EMB-08 "a compiler minor or patch change alone preserves identity": the expectation below is assembled
+    // independently from source, lock and artifact bytes only. Nothing under `embed/` reads the running
+    // compiler's version (only `build.rs` stamps it into new artifacts), so the same lock and artifacts give
+    // these exact bytes under any running compiler the lock's D-85 compatibility rule accepts.
+    let baseline = bindings::Binding {
+        digest: Fingerprint::of_bytes(&bytes).hex(),
+        bytes,
+        slots: vec![(0, "B".into()), (1, "A".into())],
+    };
+    let loaded = bind(&f, &["B", "A"], Some(&baseline)).unwrap();
+    for binding in [actual, loaded] {
+        assert_eq!(binding.bytes, baseline.bytes);
+        assert_eq!(binding.digest, baseline.digest);
+        assert_eq!(binding.slots, baseline.slots);
+    }
+}
+
+#[test]
+fn a1_binding_scratch_is_not_retained() {
+    let f = Fixture::echo();
+    let policy = bindings::Policy::parse(br#"{"roots":["A"]}"#).unwrap();
+    let old = bind(&f, &["A"], None).unwrap();
+    let available = f.load(&["A"], &[]).unwrap().transport().unwrap().available;
+    for expected in [None, Some(&old)] {
+        let (handle, _) = f
+            .snapshot(|s| bindings::load(s, &policy, expected, &[], embed::native_clock()))
+            .unwrap();
+        assert_eq!(handle.transport().unwrap().available, available);
+    }
+}
+
+#[test]
+fn a4_binding_deadline_precedes_admission_failure() {
+    #[derive(Debug, Default)]
+    struct Clock(std::sync::atomic::AtomicU64);
+    impl velme_runtime_core::clock::Clock for Clock {
+        fn now(&self) -> std::time::Duration {
+            std::time::Duration::from_secs(self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+        }
+    }
+    let p = bindings::Policy::parse(br#"{"roots":["A"]}"#).unwrap();
+    Fixture::echo().snapshot(|mut s| {
+        s.source = &[0; 262145];
+        let e = bindings::load(s, &p, None, &[("load_ms", "1")], std::sync::Arc::new(Clock::default()))
+            .err()
+            .unwrap();
+        assert_eq!(e.reason, Some(HostReason::Deadline));
+    });
+}
+
+#[test]
+fn a10_lowered_expectation_frames_are_a_resource_limit() {
+    let f = Fixture::echo();
+    let p = bindings::Policy::parse(br#"{"roots":["A"]}"#).unwrap();
+    let mut old = bind(&f, &["A"], None).unwrap();
+    let mut doc: Value = serde_json::from_slice(&old.bytes[4..]).unwrap();
+    for _ in 0..40 {
+        doc[6][0][2] = json!(["list", doc[6][0][2]]);
+    }
+    let body = to_canonical_string(&doc).unwrap();
+    old.bytes = [(body.len() as u32).to_le_bytes().as_slice(), body.as_bytes()].concat();
+    old.digest = Fingerprint::of_bytes(&old.bytes).hex();
+    assert_eq!(bind(&f, &["A"], Some(&old)).unwrap_err().kind, Kind::StaleBinding);
+    f.snapshot(|s| {
+        let load = |expected| bindings::load(s, &p, expected, &[("frames", "32")], embed::native_clock());
+        load(None).unwrap();
+        assert_eq!(load(Some(&old)).err().unwrap().reason, Some(HostReason::ResourceLimit));
+    });
+}
+
+#[test]
+fn a8_nested_optional_signature_charged_before_projection() {
+    let ty = format!("{}Number?{}", "List<".repeat(12), ">".repeat(12));
+    let params = (0..24).map(|i| format!("x{i}: {ty}")).collect::<Vec<_>>().join(", ");
+    let source = format!("language: velme/0.4\ngoal A({params}) -> Number:\n    plan: \"Return one.\"\n");
+    let f = Fixture::build(&source, &[("A", literal(1))]);
+    let p = bindings::Policy::parse(br#"{"roots":["A"]}"#).unwrap();
+    f.snapshot(|s| {
+        let load = |limits| {
+            bindings::load(s, &p, None, limits, embed::native_clock())
+                .err()
+                .unwrap()
+        };
+        let e = load(&[]);
+        assert_eq!(e.reason, Some(HostReason::UnsupportedType));
+        assert!(e.diagnostics.is_empty());
+        let Some(embed::BindingDetail::Unsupported(goal, path, ty, _)) = e.detail.as_deref() else {
+            panic!("A5: missing host detail")
+        };
+        assert_eq!(goal, "A");
+        assert!(path.starts_with("A.x0[]"));
+        assert_eq!(ty, "Number?");
+        let limits = [("live_bytes", "5500000")];
+        assert_eq!(
+            f.load(&["A"], &limits).err().unwrap().reason,
+            Some(HostReason::UnsupportedType)
+        );
+        assert_eq!(load(&limits).reason, Some(HostReason::ResourceLimit));
+    });
+}
+
+#[test]
+fn a7_event_rejection_names_kind_and_reason() {
+    let source =
+        "language: velme/0.4\ntype State:\n    x: Number\ngoal A(s: State) -> State:\n    plan: \"Return state.\"\n";
+    let f = Fixture::build(source, &[("A", input("s"))]);
+    for (target, state, payload, reason) in [
+        ("B", "State", None, "unknown goal"),
+        ("A", "Number", None, "record"),
+        ("A", "State", Some("Number"), "payload mismatch"),
+        ("A", "State", None, "Step shape"),
+    ] {
+        let value = json!({"roots":["A"],"events":[["advance",target,state,payload]]});
+        let policy = bindings::Policy::parse(value.to_string().as_bytes()).unwrap();
+        assert_eq!(policy.events().len(), 1);
+        let error = f
+            .snapshot(|s| bindings::load(s, &policy, None, &[], embed::native_clock()))
+            .err()
+            .unwrap();
+        let Some(embed::BindingDetail::Event(goal, kind, why)) = error.detail.as_deref() else {
+            panic!("missing event detail")
+        };
+        assert_eq!(goal, target);
+        assert_eq!(kind, "advance");
+        assert!(why.contains(reason));
+    }
 }

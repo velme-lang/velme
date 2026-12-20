@@ -137,6 +137,25 @@ may repeat and overrides keys from `--input`. The JSON↔type mapping is the sin
 parameter, the expected Velme type and the JSON received. Input JSON above 16 MiB, or nested deeper than the IR
 expression-depth limit (`compiler/21` R-IR-17, 128), is rejected with `VL0902` before decoding starts (T-9).
 
+#### Generated bindings (R-CLI-39, D-345)
+
+`velme bindings FILE --policy POLICY.json --out DIR` verifies the locked program offline. The policy is a strict
+UTF-8 JSON object containing ordered `roots` and optional `events` tuples `[kind, goal, state, payload]`, with
+`null` for no payload. Duplicate keys, roots or kinds and unknown fields are invalid. Event state must be a named
+record. Each event must target a selected root with the matching signature (RFC 0009 §§2, 6).
+
+The first unknown root gets the native goal-not-found diagnostic (RFC 0009 §2). When the policy cannot be
+read or parsed, `results` is empty. The module exports `bindings` with `format` (`velme-bindings/1`), `body`
+(the escaped canonical JSON string), `digest` and `slots` (ordered index/name pairs). Readers encode the body
+as UTF-8 and prepend its byte length as four little-endian bytes before hashing (RFC 0009 §6).
+
+The command writes all temporary files before any rename. On success it atomically replaces only `DIR/bindings.mjs` (at most 32 MiB). Failure leaves existing
+output unchanged. Invalid policy and unsupported selected types use `VL0902` (exit 64), identifying the first
+unsupported goal and type path when applicable (R-CLI-08, R-CLI-10, R-CLI-16). Under `--json`, R-CLI-15 applies
+with one result per selected root in order. On failure, roots without their own diagnostic have status `skipped`.
+Success adds `bindings` to `velme-cli/1` with exactly `format`
+(`velme-bindings/1`), `digest` (64 lowercase hexadecimal digits) and `files`, the owned files written, in order (currently `bindings.mjs`).
+
 ### 3.2 Output
 
 Human mode prints the result as pretty JSON using the same mapping. `--json` prints one versioned envelope (D-49):
