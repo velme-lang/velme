@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { readFile, copyFile } from "node:fs/promises";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { readFile, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 
 const deadline = setTimeout(() => { console.error("embedding deadline"); process.exit(1); }, 80_000);
-const [dir, stage] = process.argv.slice(2);
+const [scratch, stage, cli] = process.argv.slice(2);
 const fixture = JSON.parse(await readFile("tests/browser/embed.json", "utf8"));
 fixture.cart = JSON.parse(await readFile(join(stage, "state-table.json"), "utf8")).demos.find((d) => d.id === "cart");
 const expected = JSON.parse(await readFile("tests/browser/embed-native.json", "utf8"));
@@ -15,10 +16,37 @@ assert.deepEqual(names, Object.keys(expected).sort());
 const wasm = await readFile(join(stage, "velme_web_bg.wasm"));
 const build = JSON.parse(await readFile(join(stage, "manifest.json"), "utf8")).release_id;
 const assets = new Map([["velme_web_bg.wasm", wasm], ["velme_web.js", await readFile(join(stage, "velme_web.js"))]]);
-for (const file of ["runtime.mjs", "pure-worker.mjs", "embed-driver.mjs"]) {
-  const path = join(file === "embed-driver.mjs" ? "tests/browser" : "crates/velme-web", file);
-  await copyFile(path, join(dir, file));
-  assets.set(file, await readFile(path));
+// P9d2 review finding 2: both hosts consume the release package, including its worker.
+for (const file of ["runtime.mjs", "index.mjs", "index.d.mts", "generated.mjs", "generated.d.mts", "package.json", "pure-worker.mjs"]) {
+  assets.set(file, await readFile(join(stage, file)));
+}
+const dir = await mkdtemp(join(scratch, "embed-"));
+await writeFile(join(dir, "package.json"), '{"type":"module"}');
+await mkdir(join(dir, "node_modules/@velme"), { recursive: true });
+await symlink(resolve(stage), join(dir, "node_modules/@velme/runtime"), "junction");
+for (const file of ["runtime.mjs", "velme_web.js"]) {
+  const url = JSON.stringify(pathToFileURL(join(stage, file)).href);
+  await writeFile(join(dir, file), `export * from ${url};` + (file.endsWith(".js") ? `export { default } from ${url};` : ""));
+}
+await copyFile("tests/browser/embed-driver.mjs", join(dir, "embed-driver.mjs"));
+assets.set("embed-driver.mjs", await readFile(join(dir, "embed-driver.mjs")));
+fixture.grid = JSON.parse(await readFile("tests/browser/embed-grid.json", "utf8"));
+for (const [name, data, roots] of [
+  ["echo", fixture, ["Echo", "Divide"]],
+  ["reversed", fixture, ["Divide", "Echo"]],
+  ["grid", fixture.grid, ["Grid"]],
+]) {
+  const folder = join(dir, name);
+  await mkdir(join(folder, ".velme/artifacts"), { recursive: true });
+  await writeFile(join(folder, data.path), data.source);
+  await writeFile(join(folder, "velme.lock"), data.lock);
+  for (const [id, bytes] of data.artifacts) {
+    await writeFile(join(folder, ".velme/artifacts", id.replace(":", "-") + ".json"), bytes);
+  }
+  await writeFile(join(folder, "policy.json"), JSON.stringify({ roots }));
+  execFileSync(cli, ["bindings", data.path, "--policy", "policy.json", "--out", "."],
+    { cwd: folder, timeout: 10000 });
+  assets.set(name + "/bindings.mjs", await readFile(join(folder, "bindings.mjs")));
 }
 // P9c2 R1 / AC-RUN-67: only invocation timings and the top-level winning cap
 // vary. Retain exact numeric tokens even inside user records with timing names.
@@ -45,15 +73,22 @@ function compare(host, results) {
   assert.deepEqual(Object.keys(results).sort(), names, host);
   for (const name of names) assert.equal(project(results[name]), project(expected[name]), host + " " + name);
 }
-const driver = await import(pathToFileURL(join(dir, "embed-driver.mjs")));
-compare("Node", await driver.exercise(wasm, build, fixture));
+async function stagedPackageLoadLocked() {
+  const driver = await import(pathToFileURL(join(dir, "embed-driver.mjs")));
+  compare("Node staged @velme/runtime loadLocked", await driver.exercise(wasm, build, fixture));
+}
+try {
+  await stagedPackageLoadLocked();
+} finally {
+  await rm(dir, { recursive: true, force: true });
+}
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage();
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== "http://localhost") return route.abort();
-    if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: "<!doctype html>" });
+    if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: '<!doctype html><script type="importmap">{"imports":{"@velme/runtime":"/index.mjs","@velme/runtime/generated":"/generated.mjs"}}</script>'  });
     const body = assets.get(url.pathname.slice(1));
     if (!body) return route.abort();
     return route.fulfill({ contentType: url.pathname.endsWith("wasm") ? "application/wasm" : "text/javascript", body });

@@ -1,6 +1,27 @@
 // Run the same checked-in bytes and lifecycle probes in both production transports.
-import { initSync, Pure } from "./velme_web.js";
+import init, { Pure } from "./velme_web.js";
+import { createRuntime } from "@velme/runtime";
+import * as runtimeEntry from "@velme/runtime";
+import { defineBindings } from "@velme/runtime/generated";
+import { bindings as reversedBindings } from "./reversed/bindings.mjs";
+import * as gridModule from "./grid/bindings.mjs";
+import * as echoModule from "./echo/bindings.mjs";
 import { loadLocked, decimal } from "./runtime.mjs";
+
+// P9d2 arch F1 / D-348. Register at module evaluation, as generated code does.
+// Digests cover the little-endian length followed by the exact UTF-8 body.
+const versions = [
+  ["velme-bindings/2", '["velme-bindings/2"]',
+    "92eb0b1e27393f51b2441b43bde557213ea682159c95219140eab4ca0200e73e", "stale_binding"],
+  ["velme-bindings/1", '["velme-bindings/1",2]',
+    "5ac06d0fba3a9cabbfcc88db8c68f7f57cbcc88b3373c5d5d34456cb1d3a7b45", "stale_binding"],
+  ["velme-bindings/1", '["velme-bindings/1",1]',
+    "9061935f5a0e0026bfb6de32953eb57f0be7e7934cabf5f1f7692bdbf9e52854", "refused"],
+].map(([format, body, digest, kind]) => {
+  const bindings = { format, body, digest, slots: [] };
+  defineBindings(bindings);
+  return { bindings, kind };
+});
 
 function check(condition, name) {
   if (!condition) throw Error(name);
@@ -9,10 +30,10 @@ function check(condition, name) {
 export async function exercise(wasm, build, fixture) {
   const utf8 = (text) => new TextEncoder().encode(text);
   const results = Object.create(null);
-  function capture(test) {
+  function capture(test, data = fixture) {
     return {
-      path: utf8(fixture.path), source: utf8(fixture.source), lock: utf8(fixture.lock),
-      artifacts: fixture.artifacts.filter((_, i) => test.omit !== i).map(([id, text]) => [utf8(id), utf8(text)]),
+      path: utf8(data.path), source: utf8(data.source), lock: utf8(data.lock),
+      artifacts: data.artifacts.filter((_, i) => test.omit !== i).map(([id, text]) => [utf8(id), utf8(text)]),
     };
   }
   function load(test, options = {}) {
@@ -22,7 +43,7 @@ export async function exercise(wasm, build, fixture) {
     snapshot.source.fill(0);
     return result;
   }
-  initSync({ module: wasm });
+  await init({ module_or_path: wasm });
   const decode = (bytes) => new TextDecoder().decode(bytes);
   function pack(sections) {
     const frame = new Uint8Array(sections.reduce((n, bytes) => n + bytes.length + 4, 0));
@@ -37,16 +58,16 @@ export async function exercise(wasm, build, fixture) {
   }
   // P9c2 R1: exercise the raw release export before the JS guard can intervene.
   const probe = new Pure();
-  const roots = utf8('{"roots":[' + '"",'.repeat(8388608) + '""],"events":[],"config":false,"limits":[]}');
-  check(JSON.parse(decode(probe.load(pack([roots])))).failure?.reason === "resource_limit", "policy allocation");
+  const roots = utf8('{"roots":[' + '"",'.repeat(8388608) + '""],"events":[]}');
+  check(JSON.parse(decode(probe.load(pack([utf8('{"config":false,"limits":[]}'), roots])))).failure?.reason === "resource_limit", "policy allocation");
   probe.free();
   for (const test of fixture.cases) {
     if (test.name === "watchdog") {
       // P9c2 R1: inject the core clock jump separately from terminating a Worker.
       const pure = new Pure();
       const data = capture(test);
-      const policy = utf8(JSON.stringify({ roots: test.roots, config: false, events: [], limits: test.loadLimits }));
-      const frame = pack([policy, data.path, data.source, data.lock, ...data.artifacts.flat()]);
+      const policy = utf8(JSON.stringify({ config: false, limits: test.loadLimits }));
+      const frame = pack([policy, utf8(JSON.stringify({ roots: test.roots, events: [] })), data.path, data.source, data.lock, ...data.artifacts.flat()]);
       check(JSON.parse(decode(pure.load(frame))).ok, "watchdog admission");
       results[test.name] = decode(pure.call(0, utf8(test.input), utf8(JSON.stringify(test.limits)), true, 4));
       check(JSON.parse(results[test.name]).failure?.diagnostics[0].code === "VL0603", "injected watchdog");
@@ -112,6 +133,8 @@ export async function exercise(wasm, build, fixture) {
           JSON.stringify(oversized.failure) === JSON.stringify(bytesResult.failure), "input bytes before list");
         const escaped = await program.call(0, utf8(test.input), { limits: { max_fuel: "1\n" } });
         check(escaped.failure?.diagnostics[0].code === "VL0902", "escaped limit");
+        const unknown = await program.call(0, reversed, { limits: { unknown: 1 } });
+        check(unknown.failure?.diagnostics[0].code === "VL0902", "unknown call limit");
         // P9c2 R1: no rejected Promise or leaked busy slot for invalid signals.
         check((await program.call(0, reversed, { signal: {} })).failure?.reason === "malformed_frame", "signal");
         check((await program.call(0, reversed)).ok, "after bad signal");
@@ -135,6 +158,8 @@ export async function exercise(wasm, build, fixture) {
     check((await program.call(0, {})).failure?.reason === "disposed", "disposed");
   }
   const echo = fixture.cases.find((c) => c.name === "exact");
+  await generatedLimits(wasm, build, capture({}, fixture.grid));
+  await generated(wasm, build, capture(echo), echo, fixture.rawFrames);
   // Match ac_emb_03_escaped_policy_names against the same pinned Stage 1 bytes.
   const cart = fixture.cart;
   const snapshot = { path: utf8(cart.file), source: utf8(cart.source), lock: utf8(cart.lock),
@@ -188,6 +213,12 @@ async function inputPrecedence(program, load, test, utf8) {
   const pad = "x".repeat(17 * 1024 * 1024);
   await compare(program, { ys: deep, pad }, "VL0902", "input bytes before depth");
   // P9c2 R4: even bytes below the physical frame cap count toward the input limit.
+  // ac_emb_07_countSubtree_rejects_hidden_shapes_beyond_depth
+  for (const bad of [Object.create({ inherited: true }), Object.assign([], { extra: true })]) {
+    inner.push(bad);
+    check((await program.call(0, { ys: deep })).failure?.reason === "malformed_frame", "countSubtree");
+    inner.pop();
+  }
   inner.push(pad);
   await compare(program, { ys: deep }, "VL0902", "input bytes inside deep subtree");
   const tight = await load(test, { limits: { live_bytes: 5 * 1024 * 1024 } });
@@ -289,6 +320,9 @@ async function reducedCeilings(wasm, build, capture, echo, load, utf8) {
   check(!missing.ok && missing.wire, "load options snapshot");
   const escaped = await load(echo, { limits: { max_fuel: "1\n" } });
   check(escaped.failure?.diagnostics[0].code === "VL0902", "escaped load limit");
+  // P9d2 arch4 B3-3: ordinary unknown options still reach native validation.
+  const unknown = await load(echo, { limits: { unknown: 1 } });
+  check(unknown.failure?.diagnostics[0].code === "VL0902", "unknown load limit");
   // P9c2 R1: observe actual transfers. A diagnostic after a 16 MiB copy
   // is indistinguishable from a preflight rejection at the public API.
   const Real = original ?? (await import("node:worker_threads")).Worker;
@@ -335,4 +369,194 @@ async function reducedCeilings(wasm, build, capture, echo, load, utf8) {
     }
     check((await small.value.call(0, utf8(echo.input))).ok, "release reply budget");
   } finally { small.value.dispose(); }
+}
+
+// AC-EMB-07. Exercise the public package in both hosts with a real signed-off lock.
+async function generated(wasm, build, snapshot, test, rawFrames) {
+  const roots = ["Echo", "Divide"];
+  const runtime = createRuntime(wasm, build);
+  const b = echoModule;
+  // P9d2 arch F1 / D-348
+  check(!("defineBindings" in runtimeEntry), "registration leaked from main entry");
+  const api = defineBindings(b.bindings);
+  check(api === defineBindings(b.bindings) && api.i_4563686f === b.i_4563686f, "registration changed identity");
+  const future = { ...b.bindings, format: "velme-bindings/2" };
+  defineBindings(future);
+  for (const { bindings, kind } of [...versions, { bindings: future, kind: "stale_binding" }]) {
+    const reply = await runtime.loadLocked(snapshot, bindings, { roots });
+    check(!reply.ok && reply.failure.kind === kind && !("value" in reply), "version " + JSON.stringify(reply.failure));
+    if (kind === "stale_binding") {
+      check(reply.failure.identities.expected === bindings.digest &&
+        reply.failure.identities.actual === b.bindings.digest, "version identities");
+    }
+  }
+  // P9d2 arch2 N3
+  for (const body of [" ".repeat(32 * 1024 * 1024), "[" + "[],".repeat(710000) + "[]]"]) {
+    const bindings = { ...b.bindings, body };
+    defineBindings(bindings);
+    check((await runtime.loadLocked(snapshot, bindings, { roots })).failure?.reason === "resource_limit", "descriptor");
+  }
+  // P9d2 arch3 N3: an array must never reach JSON.parse coercion.
+  const wrapped = { ...b.bindings, body: [" ".repeat(32 * 1024 * 1024) + b.bindings.body] };
+  check(!Object.keys(defineBindings(wrapped)).length, "wrapped descriptor exports");
+  check((await runtime.loadLocked(snapshot, wrapped, { roots })).failure?.reason === "malformed_frame",
+    "wrapped descriptor classification");
+  const other = await import("./echo/bindings.mjs?other");
+  const load = () => runtime.loadLocked(snapshot, b.bindings, { roots }, { transport: "worker" });
+  const input = new TextEncoder().encode(test.input);
+  const decoded = b.decode_i_4563686f(input);
+  check(decoded.ok && new TextDecoder().decode(b.encode_i_4563686f(decoded.value).value) === test.input, "exact input");
+  const item = decoded.value.order.items[0];
+  check(item.amount.text === "9007199254740993.5" && Object.isFrozen(item), "exact amount");
+  check(!other.encode_i_4563686f(decoded.value).ok && !b.c_4f72646572({ items: [{ ...item }] }).ok, "nominal");
+  for (const day of ["1900-02-29", "0000-12-31", "2024-02-30", "2020-1-01"]) {
+    check(!b.c_4974656d({ ...item, day }).ok, "date");
+  }
+  check(!b.c_4974656d({ ...item, amount: 1 }).ok, "cast");
+  // P9d2 review finding 1: same corpus as ac_emb_03_native_embedding_corpus.
+  check(rawFrames.length > 0, "empty codec corpus");
+  for (const { input, path, nativeNote, message } of rawFrames) {
+    // P9d2 re-review: native paths are relative to the parameter except on JSON errors.
+    if (nativeNote) {
+      const pointer = nativeNote.split("`")[1];
+      if (pointer) {
+        const parts = pointer.slice(1).split("/");
+        if (parts[0] !== "order") parts.unshift("order");
+        if (message.includes("without the field")) parts.push(message.split("`").at(-2));
+        const mapped = parts.map(k => /^\d+$/.test(k) ? "[" + k + "]" : "." + k).join("");
+        check(path === "$" + mapped, "native pointer " + pointer);
+      } else {
+        const column = Number(nativeNote.split("column ")[1]);
+        check(input.slice(0, column - 1).endsWith('"day":"\\ud800') && path === "$.order.items[0].day", "escape offset");
+      }
+    } else if (path !== null) {
+      // Native canonicality errors have no pointer. Locate the noncanonical number token.
+      const match = /^\{"order":\{"items":\[\{"amount":([^,]+),/.exec(input);
+      check(match && decimal(match[1]).value?.text !== match[1] && path === "$.order.items[0].amount",
+        "canonical number location");
+    }
+    const reply = b.decode_i_4563686f(new TextEncoder().encode(input));
+    check(reply.ok === (path === null) && (reply.ok || reply.failure.diagnostics[0].path === path),
+      "canonical " + input + " " + JSON.stringify(reply.failure));
+  }
+  for (let i = 0; i < 2; i++) {
+    const result = await load();
+    check(result.ok, "generated load " + JSON.stringify(result.failure));
+    const program = result.value;
+    try {
+      check(!("call" in program) && !("constructor" in program.goals) && program.digest === b.bindings.digest, "closed");
+      const reply = await program.goals.g_4563686f(decoded.value);
+      check(reply.ok && b.encode_g_4563686f(reply.value).ok && reply.value.items[0].amount.text === item.amount.text, "Echo");
+    } finally {
+      program.dispose();
+      program.dispose();
+    }
+  }
+  // P9d2 review finding 4: both roots loaded above, only slot order changes.
+  const stale = await runtime.loadLocked(snapshot, b.bindings, { roots: [...roots].reverse() });
+  // P9d2 arch B3
+  const { kind, identities, diagnostics, code, reason } = stale.failure;
+  check(!stale.ok && kind === "stale_binding" && identities.expected === b.bindings.digest &&
+    identities.actual !== identities.expected && identities.actual === reversedBindings.digest &&
+    !diagnostics && !code && !reason && !("value" in stale), "stale " + JSON.stringify(stale));
+  check(!(await runtime.loadLocked(snapshot, b.bindings, { roots, extra: true })).ok, "strict policy");
+}
+
+// P9d2 arch B2: exercise the generated method, including lifecycle precedence.
+async function generatedLimits(wasm, build, snapshot) {
+  const runtime = createRuntime(wasm, build);
+  const load = limits => runtime.loadLocked(snapshot, gridModule.bindings, { roots: ["Grid"] }, { limits });
+  const one = decimal("1").value;
+  const loaded = await load({});
+  check(loaded.ok, "Grid load " + JSON.stringify(loaded.failure));
+  const grid = loaded.value.goals.g_47726964;
+  try {
+    const pending = grid({ x: [[one]] });
+    check((await grid(null)).failure?.reason === "busy" && (await pending).ok, "Grid busy");
+    const rows = Array(10001).fill([one]);
+    const large = await grid({ x: rows });
+    check(large.failure?.kind === "limit" && large.failure.diagnostics?.[0].code === "VL0606", "Grid rows");
+    const wide = decimal("1234567890123456789012345678").value;
+    // P9d2 arch2 N2
+    const bad = (await grid({ x: [["\ud800"]] })).failure;
+    check(bad.reason === "invalid_input" && bad.diagnostics[0].code === "VL0902" &&
+      bad.diagnostics[0].path === "$.x[0][0]", "surrogate path");
+    // P9d2 arch2 B2a
+    rows[10000] = [true];
+    check((await grid({ x: rows })).failure?.diagnostics?.[0].code === "VL0606", "late type error");
+    rows.push(...Array(100).fill(Array(6000).fill(wide)));
+    check((await grid({ x: rows })).failure?.diagnostics?.[0].code === "VL0902", "late size limit");
+    const repeated = Array(100).fill(Array(6000).fill(wide));
+    for (const x of [repeated, Array(10001).fill(Array(60).fill(wide))]) {
+      const reply = await grid({ x });
+      check(reply.failure?.diagnostics?.[0].code === "VL0902", "Grid oversized " + JSON.stringify(reply.failure));
+    }
+    check(gridModule.i_47726964({ x: repeated }).failure?.reason === "resource_limit", "bounded constructor");
+    check(gridModule.encode_g_47726964(repeated).failure?.reason === "resource_limit", "bounded codec");
+  } finally {
+    loaded.value.dispose();
+  }
+  check((await grid(null)).failure?.reason === "disposed", "Grid disposed");
+  // P9d2 arch2 B2c
+  const original = globalThis.Worker;
+  const Real = original ?? (await import("node:worker_threads")).Worker;
+  let succeeded = false;
+  globalThis.Worker = class extends Real {
+    constructor(url, options) {
+      super(url, { ...options, env: {}, execArgv: [] });
+      const inspect = reply => {
+        if (reply.operation === "call") succeeded = JSON.parse(new TextDecoder().decode(reply.bytes)).ok;
+      };
+      if (this.on) this.on("message", inspect);
+      else this.addEventListener("message", event => inspect(event.data));
+    }
+  };
+  let tight;
+  try {
+    tight = await load({ live_bytes: 5 * 1024 * 1024 });
+  } finally {
+    if (original) globalThis.Worker = original;
+    else delete globalThis.Worker;
+  }
+  check(tight.ok, "Grid tight load");
+  try {
+    const call = tight.value.goals.g_47726964;
+    const reply = await call({ x: [Array(6000).fill(one)] });
+    check(succeeded, "Grid worker succeeded before conversion");
+    check(reply.failure?.reason === "resource_limit", "Grid output " + JSON.stringify(reply.failure));
+    check((await call({ x: [[one]] })).ok, "Grid release");
+  } finally {
+    tight.value.dispose();
+  }
+  const small = await load({ message_bytes: 16384 });
+  check(small.ok, "Grid reduced load");
+  try {
+    // P9d2 arch3 parity: compact Numbers pay their encoded message cost.
+    const raw = await loadLocked(wasm, build, snapshot, { roots: ["Grid"] }, { limits: { message_bytes: 16384 } });
+    check(raw.ok, "Grid internal load");
+    try {
+      const input = { x: [Array(170).fill(one)] };
+      check((await raw.value.call(0, input)).ok, "Grid internal compact submission");
+      check((await small.value.goals.g_47726964(input)).ok, "Grid generated compact submission");
+    } finally {
+      raw.value.dispose();
+    }
+    const result = await small.value.goals.g_47726964({ x: Array(100).fill(Array(100).fill(one)) });
+    check(result.failure?.reason === "resource_limit", "Grid reduced message");
+    // P9d2 arch2 B2b
+    for (const symbols of [false, true]) {
+      const object = { x: [] };
+      for (let i = 0; i < 1024; i++) {
+        Object.defineProperty(object, symbols ? Symbol() : String(i), { value: true });
+      }
+      let reads = 0;
+      const input = new Proxy(object, { getOwnPropertyDescriptor() { reads++; throw Error("descriptor"); } });
+      const reply = await small.value.goals.g_47726964(input);
+      check(reply.failure?.reason === "resource_limit" && reads === 0, "hidden key preflight");
+    }
+    const extra = await small.value.goals.g_47726964({ ["x".repeat(16384)]: true });
+    check(extra.failure?.reason === "resource_limit", "bounded diagnostic");
+  } finally {
+    small.value.dispose();
+  }
 }

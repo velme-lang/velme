@@ -161,6 +161,11 @@ pub fn run_steps(root: &Path, steps: &[Step]) -> Vec<&'static str> {
     for step in steps {
         println!("==> {}", step.name);
         let mut command = step.command(root);
+        if step.name == "test" && !root.join("playground/node_modules/typescript/bin/tsc").is_file() {
+            eprintln!("TypeScript missing for bindings tests: run npm ci in playground");
+            failed.push(step.name);
+            continue;
+        }
         if step.is_website() && !root.join("website/node_modules").is_dir() {
             eprintln!("Website dependencies missing: run npm ci in website");
             failed.push(step.name);
@@ -276,5 +281,13 @@ fn browser_size_table_survives_test_capture() -> Result<()> {
         "full-runtime size, budget 1750000 (gzip -n -9, bytes)\nvelme_web_bg.wasm 3\nvelme_web.js 2\nworker.mjs 1\n\
          state-worker.mjs 5\nstate-table.json 6\ntypescript_adapter 4\ntotal 21"
     );
+    Ok(())
+}
+
+// P9d2 review finding 3: fail before launching an otherwise successful command.
+#[test]
+fn missing_bindings_compiler_fails_preflight() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    assert_eq!(run_steps(root.path(), &[cargo_step("test", &["--version"])]), ["test"]);
     Ok(())
 }

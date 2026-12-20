@@ -149,12 +149,28 @@ read or parsed, `results` is empty. The module exports `bindings` with `format` 
 (the escaped canonical JSON string), `digest` and `slots` (ordered index/name pairs). Readers encode the body
 as UTF-8 and prepend its byte length as four little-endian bytes before hashing (RFC 0009 §6).
 
-The command writes all temporary files before any rename. On success it atomically replaces only `DIR/bindings.mjs` (at most 32 MiB). Failure leaves existing
+Generated modules import the v1 registration protocol from `@velme/runtime/generated` (D-348).
+D-346 uses the lowercase hexadecimal encoding of the source name's UTF-8 bytes for `<hex>`, independent of
+declaration order and without case folding. Generated exports and methods use these spellings.
+
+| Spelling | Meaning |
+|---|---|
+| `g_<hex>` | Method on `program.goals` |
+| `i_<hex>` | Goal input type and checked constructor |
+| `t_<hex>` | Nominal record type |
+| `c_<hex>` | Checked record constructor |
+| `e_<hex>` | Event type and checked constructor for that kind |
+| `encode_` or `decode_` followed by the `i_`, `t_` or `e_` name | Canonical input, record or event codec |
+| `encode_g_<hex>`, `decode_g_<hex>` | Canonical goal output codecs |
+| `Program`, `Event`, `bindings` | Program type, event union and descriptor |
+
+The command writes all temporary files before any rename. On success it atomically replaces each of
+`DIR/bindings.mjs` and `DIR/bindings.d.mts` (at most 32 MiB each). Both carry the same digest (D-346). Failure leaves existing
 output unchanged. Invalid policy and unsupported selected types use `VL0902` (exit 64), identifying the first
 unsupported goal and type path when applicable (R-CLI-08, R-CLI-10, R-CLI-16). Under `--json`, R-CLI-15 applies
 with one result per selected root in order. On failure, roots without their own diagnostic have status `skipped`.
 Success adds `bindings` to `velme-cli/1` with exactly `format`
-(`velme-bindings/1`), `digest` (64 lowercase hexadecimal digits) and `files`, the owned files written, in order (currently `bindings.mjs`).
+(`velme-bindings/1`), `digest` (64 lowercase hexadecimal digits) and `files`, the owned files written, in order (`bindings.mjs`, `bindings.d.mts`).
 
 ### 3.2 Output
 

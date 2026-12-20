@@ -1,4 +1,66 @@
 {
+  "rawFrames": [
+    {
+      "input": "{\"order\":{\"items\":[{\"amount\":9007199254740993.5,\"day\":\"2024-02-29\"}]}}",
+      "path": null,
+      "nativeNote": null,
+      "message": null
+    },
+    {
+      "input": "{\"order\":{\"items\":[{\"amount\":1e0,\"day\":\"2024-02-29\"}]}}",
+      "path": "$.order.items[0].amount",
+      "nativeNote": null,
+      "message": "Give the inputs as canonical JSON in parameter order."
+    },
+    {
+      "input": "{\"order\":{\"items\":[{\"amount\":-0,\"day\":\"2024-02-29\"}]}}",
+      "path": "$.order.items[0].amount",
+      "nativeNote": null,
+      "message": "Give the inputs as canonical JSON in parameter order."
+    },
+    {
+      "input": "{\"order\":{\"items\":[{\"amount\":1.00,\"day\":\"2024-02-29\"}]}}",
+      "path": "$.order.items[0].amount",
+      "nativeNote": null,
+      "message": "Give the inputs as canonical JSON in parameter order."
+    },
+    {
+      "input": "{\"order\":{\"items\":[{\"amount\":1e-29,\"day\":\"2024-02-29\"}]}}",
+      "path": "$.order.items[0].amount",
+      "nativeNote": "at `/items/0/amount`",
+      "message": "Input `order` should be Order, but got 1e-29, which no Number holds exactly."
+    },
+    {
+      "input": "{\"order\":{\"items\":[{\"amount\":1,\"amount\":2,\"day\":\"2024-02-29\"}]}}",
+      "path": "$.order.items[0].amount",
+      "nativeNote": "duplicate object key at `/order/items/0/amount`",
+      "message": "The input isn't valid JSON."
+    },
+    {
+      "input": "{\"order\":{\"items\":[{\"amount\":9007199254740993.5}]}}",
+      "path": "$.order.items[0].day",
+      "nativeNote": "at `/items/0`",
+      "message": "Input `order` should be Order, but got a `Item` without the field `day`."
+    },
+    {
+      "input": "{\"order\":{\"items\":[{\"amount\":9007199254740993.5,\"extra\":true,\"day\":\"2024-02-29\"}]}}",
+      "path": "$.order.items[0].extra",
+      "nativeNote": "at `/items/0/extra`",
+      "message": "Input `order` should be Order, but got a field `extra` that `Item` doesn't have."
+    },
+    {
+      "input": "{\"order\":{\"items\":[{\"amount\":9007199254740993.5,\"day\":\"\\ud800\"}]}}",
+      "path": "$.order.items[0].day",
+      "nativeNote": "unexpected end of hex escape at line 1 column 62",
+      "message": "The input isn't valid JSON."
+    },
+    {
+      "input": "{\"order\":{\"items\":[{\"amount\":9007199254740993.5,\"day\":\"2023-02-29\"}]}}",
+      "path": "$.order.items[0].day",
+      "nativeNote": "at `/items/0/day`",
+      "message": "Input `order` should be Date, but got text that isn't a Date (February 2023 has 28 days)."
+    }
+  ],
   "artifacts": [
     [
       "b3:962913a0ea6d47c9ed0056268f5a59c56b85f805939db551b323e8a57b5e3006",

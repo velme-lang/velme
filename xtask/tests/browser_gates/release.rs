@@ -20,6 +20,25 @@ const ASSETS: [&str; 5] = [
     state::WORKER,
     state::TABLE,
 ];
+const RUNTIME: [&str; 7] = [
+    "generated.mjs",
+    "generated.d.mts",
+    "package.json",
+    "index.mjs",
+    "index.d.mts",
+    "runtime.mjs",
+    "pure-worker.mjs",
+];
+
+fn stage_runtime(root: &Path, release: &Path) -> [Vec<u8>; RUNTIME.len()] {
+    RUNTIME.map(|name| {
+        let bytes = fs::read(root.join("crates/velme-web").join(name)).expect("runtime source");
+        check_no_local_paths(name, &bytes);
+        fs::write(release.join(name), &bytes).expect("stage runtime");
+        bytes
+    })
+}
+
 const BEGINNER_SOURCE: &str = "double_then_add_one.velme";
 const LABEL: &str = "full-runtime size, budget 1750000";
 /// The Stage 1 go/no-go report beside `size.json` (D-305).
@@ -236,6 +255,7 @@ pub(super) fn copy_worker(root: &Path, dir: &Path) -> String {
 }
 
 pub(super) struct Reports {
+    runtime: [Vec<u8>; RUNTIME.len()],
     manifest: Value,
     sizes: Value,
     stage1: Value,
@@ -271,6 +291,9 @@ impl Reports {
         for (name, value) in reports {
             write(&generation.join(name), value);
         }
+        for (name, bytes) in RUNTIME.into_iter().zip(&self.runtime) {
+            fs::write(generation.join(name), bytes).expect("publish runtime");
+        }
         site::copy(&self.site, generation);
         self.verify(stage, generation);
     }
@@ -284,7 +307,22 @@ impl Reports {
         ];
         for dir in [stage, generation] {
             let entries = fs::read_dir(dir).expect("release files");
-            assert_eq!(entries.count(), ASSETS.len() + reports.len() + 1, "release file count");
+            assert_eq!(
+                entries.count(),
+                ASSETS.len() + RUNTIME.len() + reports.len() + 1,
+                "release file count"
+            );
+            for (name, bytes) in RUNTIME.into_iter().zip(&self.runtime) {
+                let path = dir.join(name);
+                assert!(
+                    path.symlink_metadata().expect("runtime").is_file(),
+                    "expected regular asset: {name}"
+                );
+                assert!(
+                    fs::read(path).expect("runtime") == *bytes,
+                    "release digest mismatch: {name}"
+                );
+            }
             site::verify(&self.site, dir);
             for name in ASSETS {
                 let path = dir.join(name);
@@ -409,6 +447,7 @@ pub(super) fn stage_release_with_evidence(
     (
         id,
         Reports {
+            runtime: stage_runtime(root, release),
             manifest: value,
             sizes: report,
             stage1,

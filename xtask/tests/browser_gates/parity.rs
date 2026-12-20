@@ -401,12 +401,17 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
             "--exact",
         ]));
         assert!(corpus.contains("1 passed"), "missing native embedding corpus");
+        let cli = artifact(
+            cargo(root).args(["build", "--locked", "-p", "velme-cli", "--bin", "velme"]),
+            "velme",
+        );
         run_harness(
             Command::new("node")
                 .current_dir(root)
                 .arg("tests/browser/embed.mjs")
                 .arg(dir)
-                .arg(&stage),
+                .arg(&stage)
+                .arg(cli["executable"].as_str().expect("bindings CLI")),
             Duration::from_secs(90),
         )
         .expect("Node and Chromium embedding parity");

@@ -1,9 +1,9 @@
 //! Private buffer transport for the pure interpreter (RFC 0009 §§1, 5, 7).
-use std::borrow::Cow;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
+use velme_runtime_core::embed::bindings::{self, Binding, Policy};
 
 use serde::{Deserialize, Serialize};
 use velme_diagnostics::render::{JsonDiagnostic, LineIndex};
@@ -36,23 +36,17 @@ struct Settings {
     limits: Limits,
 }
 
-// Put the borrow on the string itself so serde can borrow unescaped names
-// even inside the policy collections.
 #[derive(Deserialize)]
-struct Name<'a>(#[serde(borrow)] Cow<'a, str>);
-
-type EventNames<'a> = (Name<'a>, Name<'a>, Name<'a>, Option<Name<'a>>);
+struct Expected {
+    body: String,
+    digest: String,
+    slots: Vec<(String, String)>,
+}
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Policy<'a> {
-    #[serde(borrow)]
-    roots: Vec<Name<'a>>,
-    #[serde(borrow)]
-    events: Vec<EventNames<'a>>,
-    #[serde(rename = "limits")]
-    _limits: serde::de::IgnoredAny,
+struct Metadata {
     config: bool,
+    expected: Option<Expected>,
 }
 
 // Field order is all the binding needs. Refer to each record by index so
@@ -131,11 +125,19 @@ struct Outcome<'a> {
 
 #[derive(Serialize)]
 struct Problem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identities: Option<Digests>,
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     diagnostics: Vec<JsonDiagnostic>,
+}
+
+#[derive(Serialize)]
+struct Digests {
+    expected: String,
+    actual: String,
 }
 
 fn failed(failure: Failure, path: &str, source: &str, trace: bool, cap: usize) -> Vec<u8> {
@@ -167,6 +169,10 @@ fn failed(failure: Failure, path: &str, source: &str, trace: bool, cap: usize) -
             ok: false,
             value: None,
             failure: Some(Problem {
+                identities: failure.identities.map(|ids| Digests {
+                    expected: ids.expected,
+                    actual: ids.actual,
+                }),
                 kind,
                 reason,
                 diagnostics,
@@ -188,7 +194,7 @@ impl Pure {
         Self::default()
     }
 
-    /// Policy, path, source, optional config, lock, then fingerprint/bytes pairs.
+    /// Metadata, policy, path, source, optional config, lock, then fingerprint/bytes pairs.
     pub fn load(&mut self, frame: &[u8]) -> Vec<u8> {
         if self.retired {
             return DISPOSED.to_vec();
@@ -281,14 +287,32 @@ impl Pure {
         if budget.reserve(size, metadata).is_err() {
             return Some(RESOURCE.to_vec());
         }
-        let policy: Policy<'_> = serde_json::from_str(metadata).ok()?;
-        let path = std::str::from_utf8(section(&mut frame)?).ok()?;
-        let source = section(&mut frame)?;
-        let config = if policy.config {
-            Some(section(&mut frame)?)
+        let meta: Metadata = serde_json::from_str(metadata).ok()?;
+        let raw = section(&mut frame)?;
+        if budget.reserve(0, std::str::from_utf8(raw).ok()?).is_err() {
+            return Some(RESOURCE.to_vec());
+        }
+        let policy = match Policy::parse(raw) {
+            Ok(policy) => policy,
+            Err(error) => return Some(failed(error, "", "", false, MAX_MESSAGE_BYTES)),
+        };
+        let expected = if let Some(Expected { body, digest, slots }) = meta.expected {
+            let mut bytes = u32::try_from(body.len()).ok()?.to_le_bytes().to_vec();
+            bytes.extend_from_slice(body.as_bytes());
+            Some(Binding {
+                bytes,
+                digest,
+                slots: slots
+                    .into_iter()
+                    .map(|(i, name)| Some((i.parse().ok()?, name)))
+                    .collect::<Option<_>>()?,
+            })
         } else {
             None
         };
+        let path = std::str::from_utf8(section(&mut frame)?).ok()?;
+        let source = section(&mut frame)?;
+        let config = if meta.config { Some(section(&mut frame)?) } else { None };
         let lock = section(&mut frame)?;
         let mut artifacts = Vec::new();
         while !frame.is_empty() {
@@ -306,19 +330,9 @@ impl Pure {
             lock,
             artifacts: &artifacts,
         };
-        let roots = policy.roots.iter().map(|name| name.0.as_ref()).collect::<Vec<_>>();
-        let events = policy
-            .events
-            .iter()
-            .map(|(kind, goal, state, payload)| embed::Event {
-                kind: &kind.0,
-                goal: &goal.0,
-                state: &state.0,
-                payload: payload.as_ref().map(|name| name.0.as_ref()),
-            })
-            .collect::<Vec<_>>();
-        // The binding supervises this instance from outside its terminable Worker.
-        let result = embed::load_with_clock(snapshot, &roots, &events, &limits, self.clock.clone());
+        let roots = policy.roots();
+        let result =
+            bindings::load(snapshot, &policy, expected.as_ref(), &limits, self.clock.clone()).map(|(handle, _)| handle);
         let text = std::str::from_utf8(source).unwrap_or_default();
         match result {
             Ok(handle) => {
@@ -379,8 +393,11 @@ mod tests {
     fn p9c2_r1_policy_slot_exhaustion() {
         let mut policy = String::from(r#"{"roots":["#);
         policy.push_str(&r#""","#.repeat(8_388_608));
-        policy.push_str(r#"""],"events":[],"config":false,"limits":[]}"#);
-        let mut frame = (policy.len() as u32).to_le_bytes().to_vec();
+        policy.push_str(r#"""],"events":[]}"#);
+        let meta = br#"{"config":false,"limits":[]}"#;
+        let mut frame = (meta.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(meta);
+        frame.extend_from_slice(&(policy.len() as u32).to_le_bytes());
         frame.extend_from_slice(policy.as_bytes());
         assert_eq!(Pure::new().load(&frame), RESOURCE);
     }
@@ -388,11 +405,11 @@ mod tests {
     #[test]
     fn p9c2_r1_reduced_storage_precedes_root_decoding() {
         // The malformed final root would fail deserialization if reached.
-        let policy = format!(
-            r#"{{"roots":[{}false],"events":[],"config":false,"limits":[["live_bytes","5000000"]]}}"#,
-            r#""","#.repeat(10_000)
-        );
-        let mut frame = (policy.len() as u32).to_le_bytes().to_vec();
+        let policy = format!(r#"{{"roots":[{}false],"events":[]}}"#, r#""","#.repeat(10_000));
+        let meta = br#"{"config":false,"limits":[["live_bytes","5000000"]]}"#;
+        let mut frame = (meta.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(meta);
+        frame.extend_from_slice(&(policy.len() as u32).to_le_bytes());
         frame.extend_from_slice(policy.as_bytes());
         assert_eq!(Pure::new().load(&frame), RESOURCE);
     }
@@ -410,7 +427,8 @@ mod tests {
                 frame.extend_from_slice(text.as_bytes());
             };
             let limits = case.get("loadLimits").unwrap_or(&fixture["limits"]);
-            push(&json!({"roots":case["roots"], "events":[], "limits":limits, "config":false}).to_string());
+            push(&json!({"limits":limits,"config":false}).to_string());
+            push(&json!({"roots":case["roots"],"events":[]}).to_string());
             for key in ["path", "source", "lock"] {
                 push(fixture[key].as_str().unwrap());
             }
@@ -424,6 +442,17 @@ mod tests {
             assert_eq!(pure.load(&frame[..frame.len() - 1]), MALFORMED);
             let mut output = pure.load(&frame);
             if serde_json::from_slice::<Value>(&output).unwrap()["ok"] == true {
+                // P9d2 review finding 1: native verdicts and locations for the JS codec corpus.
+                if case["name"] == "exact" {
+                    for raw in fixture["rawFrames"].as_array().unwrap() {
+                        let bytes = pure.call(0, raw["input"].as_str().unwrap().as_bytes(), b"[]", false, 0);
+                        let reply: Value = serde_json::from_slice(&bytes).unwrap();
+                        assert_eq!(reply["ok"], raw["path"].is_null(), "{raw}");
+                        let diag = &reply["failure"]["diagnostics"][0];
+                        assert_eq!(diag["message"], raw["message"]);
+                        assert_eq!(diag["notes"][0], raw["nativeNote"]);
+                    }
+                }
                 output = pure.call(
                     0,
                     case["input"].as_str().unwrap().as_bytes(),

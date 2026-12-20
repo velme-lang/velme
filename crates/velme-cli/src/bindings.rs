@@ -1,4 +1,5 @@
 //! Offline binding generation (D-345).
+mod typescript;
 use super::{Cli, Code, Diagnostic, JsonDiagnostic, LineIndex, Path, Project, exit_code, print_err, print_out};
 use serde_json::json;
 use std::io::{Read, Write};
@@ -122,6 +123,8 @@ fn generate(
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029");
     writeln!(writer, "export const bindings = {escaped};").map_err(io)?;
+    let mut declarations = Vec::new();
+    typescript::emit(&mut writer, &mut Limited(&mut declarations), body, &binding.digest).map_err(io)?;
     let out = Path::new(cli.out.as_deref().unwrap_or_default());
     std::fs::create_dir_all(out).map_err(io)?;
     let mut builder = tempfile::Builder::new();
@@ -133,7 +136,27 @@ fn generate(
     }
     let mut temp = builder.tempfile_in(out).map_err(io)?;
     temp.write_all(&module).map_err(io)?;
-    temp.persist(out.join("bindings.mjs")).map_err(|e| io(e.error))?;
+    let mut types = builder.tempfile_in(out).map_err(io)?;
+    types.write_all(&declarations).map_err(io)?;
+    // P9d2 review finding 6: copy so rollback also works without hard links.
+    // A crash between renames can still leave different digests. Regenerate the pair then.
+    let target = out.join("bindings.d.mts");
+    let backup = tempfile::tempdir_in(out).map_err(io)?;
+    let old = backup.path().join("previous");
+    let existed = match std::fs::copy(&target, &old) {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(io(e)),
+    };
+    types.persist(&target).map_err(|e| io(e.error))?;
+    if let Err(e) = temp.persist(out.join("bindings.mjs")) {
+        if existed {
+            std::fs::rename(old, target).map_err(io)?;
+        } else {
+            std::fs::remove_file(target).map_err(io)?;
+        }
+        return Err(io(e.error));
+    }
     Ok(binding.digest)
 }
 struct Limited<'a>(&'a mut Vec<u8>);
@@ -188,18 +211,21 @@ pub(super) fn run(cli: &Cli) -> u8 {
         {
             map.insert(
                 "bindings".into(),
-                json!({"format":"velme-bindings/1","digest":digest,"files":["bindings.mjs"]}),
+                json!({"format":"velme-bindings/1","digest":digest,"files":["bindings.mjs","bindings.d.mts"]}),
             );
         }
         print_out(&format!("{out}\n"));
     } else if result.is_ok() {
         if !cli.quiet {
-            print_out("Generated bindings.mjs\n");
+            print_out("Generated bindings.mjs and bindings.d.mts\n");
         }
     } else {
-        for d in diagnostics {
-            print_err(&format!("{}: {}\n", d.code.as_str(), d.message));
-        }
+        print_err(&super::render::render_human(
+            diagnostics,
+            &file,
+            std::str::from_utf8(&source).ok(),
+            super::colors(cli.color).1,
+        ));
     }
     if result.is_ok() { 0 } else { exit_code(diagnostics) }
 }

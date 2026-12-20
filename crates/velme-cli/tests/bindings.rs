@@ -9,31 +9,11 @@ use velme_sema::hir::GoalId;
 use velme_test_support::{fixture_manifest, ir_json::input, program, valid_ir};
 
 #[test]
-fn a3_a6_a7_repeatable_framing_root_diagnostics_and_policy_errors() {
+fn ac_emb_06_a3_a6_a7_repeatable_framing_root_diagnostics_and_policy_errors() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let source = "language: velme/0.4\ntype State:\n    x: Number\ntype Intent:\n    kind: Text\n    target: Text\ntype Step:\n    state: State\n    intents: List<Intent>\ngoal Update(state: State, x: Step) -> Step:\n    plan: \"Update.\"\ngoal Echo(x: Number) -> Number:\n    plan: \"Echo.\"\ngoal Maybe(x: Number?) -> Number?:\n    plan: \"Maybe.\"\n";
-    fs::write(dir.join("test.velme"), source).unwrap();
-    let p = program(source);
-    let mut lock = Lock::new(p.language_version.clone());
-    let artifacts = velme_runtime::Store::new(dir);
-    fs::create_dir_all(artifacts.dir()).unwrap();
-    for (i, g) in p.goals.iter().enumerate() {
-        let mut ir = velme_check::wired_goal(&p, GoalId(i)).unwrap();
-        ir.body = serde_json::from_value(input("x")).unwrap();
-        let ir = valid_ir(&p, &serde_json::to_string(&ir).unwrap());
-        let m = fixture_manifest(&p, &ir);
-        let (artifact, data) = store::encode(&m, &ir).unwrap();
-        fs::write(artifacts.path(artifact), data).unwrap();
-        lock.entries.insert(Entry {
-            file: "test.velme".into(),
-            name: g.name.clone(),
-            signature: m.signature,
-            contract_key: m.contract_key,
-            artifact,
-        });
-    }
-    fs::write(dir.join("velme.lock"), lock.to_text()).unwrap();
+    locked(dir, source);
     let run = |out: &str, policy: Value, exit| {
         fs::write(dir.join("policy.json"), policy.to_string()).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_velme"))
@@ -55,9 +35,16 @@ fn a3_a6_a7_repeatable_framing_root_diagnostics_and_policy_errors() {
     };
     for out in ["a", "b", "a"] {
         let doc = run(out, json!({"roots":["Echo"]}), 0);
-        assert_eq!(doc["bindings"]["files"], json!(["bindings.mjs"]));
+        assert_eq!(doc["bindings"]["files"], json!(["bindings.mjs", "bindings.d.mts"]));
         assert_eq!(doc["results"][0]["goal"], "Echo");
     }
+    // P9d2 review finding 6: the copy backup restores old bytes on second rename failure.
+    let blocked = dir.join("blocked");
+    fs::create_dir_all(blocked.join("bindings.mjs")).unwrap();
+    fs::write(blocked.join("bindings.d.mts"), "old").unwrap();
+    run("blocked", json!({"roots":["Echo"]}), 64);
+    assert_eq!(fs::read(blocked.join("bindings.d.mts")).unwrap(), b"old");
+    assert_eq!(fs::read_dir(blocked).unwrap().count(), 2);
     // P9d1 R7: compare against a file created with the same process umask.
     #[cfg(unix)]
     {
@@ -78,9 +65,12 @@ fn a3_a6_a7_repeatable_framing_root_diagnostics_and_policy_errors() {
     assert!(!module.contains(['<', '>', '&', '\u{2028}', '\u{2029}']));
     let data: Value = serde_json::from_str(
         module
+            .lines()
+            .next()
+            .unwrap()
             .strip_prefix("export const bindings = ")
             .unwrap()
-            .strip_suffix(";\n")
+            .strip_suffix(";")
             .unwrap(),
     )
     .unwrap();
@@ -119,14 +109,21 @@ fn a3_a6_a7_repeatable_framing_root_diagnostics_and_policy_errors() {
     assert_eq!(mixed["results"][0]["status"], "skipped");
     assert_eq!(mixed["results"][1]["status"], "failed");
     assert_eq!(mixed["results"][1]["diagnostics"][0]["code"], "VL0902");
+    assert_eq!(
+        fs::read(dir.join("a/bindings.d.mts")).unwrap(),
+        fs::read(dir.join("b/bindings.d.mts")).unwrap()
+    );
     let bytes = fs::read(dir.join("a/bindings.mjs")).unwrap();
     assert_eq!(bytes, fs::read(dir.join("b/bindings.mjs")).unwrap());
     let module = std::str::from_utf8(&bytes).unwrap();
     let data: Value = serde_json::from_str(
         module
+            .lines()
+            .next()
+            .unwrap()
             .strip_prefix("export const bindings = ")
             .unwrap()
-            .strip_suffix(";\n")
+            .strip_suffix(";")
             .unwrap(),
     )
     .unwrap();
@@ -143,4 +140,116 @@ fn a3_a6_a7_repeatable_framing_root_diagnostics_and_policy_errors() {
         "VL0902"
     );
     assert!(!dir.join("c").exists());
+}
+
+#[allow(clippy::expect_used)]
+fn locked(dir: &std::path::Path, source: &str) {
+    fs::write(dir.join("test.velme"), source).expect("write source");
+    let p = program(source);
+    let mut lock = Lock::new(p.language_version.clone());
+    let artifacts = velme_runtime::Store::new(dir);
+    fs::create_dir_all(artifacts.dir()).expect("create artifact directory");
+    for (i, g) in p.goals.iter().enumerate() {
+        let mut ir = velme_check::wired_goal(&p, GoalId(i)).expect("wire goal");
+        let body = if g.name == "Zero" {
+            velme_test_support::ir_json::literal(0)
+        } else if g.name == "Reset" {
+            json!({"kind":"record","type":"Step","fields":{"state":input("state"),
+                "intents":{"kind":"literal","type":{"t":"List","of":{"t":"Record","name":"Intent"}},"value":[]}}})
+        } else {
+            input("x")
+        };
+        ir.body = serde_json::from_value(body).expect("decode IR body");
+        let ir = valid_ir(&p, &serde_json::to_string(&ir).expect("encode IR"));
+        let m = fixture_manifest(&p, &ir);
+        let (artifact, data) = store::encode(&m, &ir).expect("encode artifact");
+        fs::write(artifacts.path(artifact), data).expect("write artifact");
+        lock.entries.insert(Entry {
+            file: "test.velme".into(),
+            name: g.name.clone(),
+            signature: m.signature,
+            contract_key: m.contract_key,
+            artifact,
+        });
+    }
+    fs::write(dir.join("velme.lock"), lock.to_text()).expect("write lock");
+}
+
+#[test]
+fn ac_emb_07_generated_events_and_nominal_codecs() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    locked(
+        dir,
+        r#"language: velme/0.4
+type Entry:
+    constructor: Text
+    __proto__: Text
+    amount: Number
+type Twin:
+    constructor: Text
+    __proto__: Text
+    amount: Number
+type Intent:
+    kind: Text
+    target: Text
+type Step:
+    state: Entry
+    intents: List<Intent>
+goal Reset(state: Entry) -> Step:
+    plan: "Reset."
+goal Dispose(state: Entry, x: Step) -> Step:
+    plan: "Dispose."
+goal Echo(x: Twin) -> Twin:
+    plan: "Echo."
+goal Zero() -> Number:
+    plan: "Zero."
+goal Grid(x: List<List<Number>>) -> List<List<Number>>:
+    plan: "Grid."
+goal ECHO(x: Entry) -> Entry:
+    plan: "Echo."
+"#,
+    );
+    let policy = json!({"roots":["Reset","Dispose","Echo","ECHO","Grid","Zero"],"events":[
+        ["reset","Reset","Entry",null],["__proto__","Dispose","Entry","Step"],
+        ["</script>\n\"&","Reset","Entry",null]]});
+    fs::write(dir.join("policy.json"), policy.to_string()).unwrap();
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_velme"))
+            .current_dir(dir)
+            .args(["bindings", "test.velme", "--policy", "policy.json", "--out", "."])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let web = root.join("crates/velme-web");
+    for file in [
+        "package.json",
+        "index.mjs",
+        "index.d.mts",
+        "generated.mjs",
+        "generated.d.mts",
+        "runtime.mjs",
+    ] {
+        fs::copy(web.join(file), dir.join(file)).unwrap();
+    }
+    for file in ["bindings-check.mts", "bindings.test.mjs"] {
+        fs::copy(root.join("tests/browser").join(file), dir.join(file)).unwrap();
+    }
+    for script in ["bindings.test.mjs", "bindings-check.mts"] {
+        let mut cmd = Command::new("node");
+        if script.ends_with(".mts") {
+            let compiler = root.join("playground/node_modules/typescript/bin/tsc");
+            assert!(compiler.is_file(), "TypeScript missing: run npm ci in playground");
+            cmd.arg(compiler)
+                .args(["--strict", "--noEmit", "--module", "nodenext", "--target", "es2022"]);
+        }
+        let status = cmd
+            .current_dir(dir)
+            .arg(script)
+            .status()
+            .expect("bindings checks require Node.js");
+        assert!(status.success(), "bindings check {script} failed with {status}");
+    }
 }
