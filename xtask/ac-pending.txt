@@ -29,9 +29,6 @@
 # P7b3a.1 wrote AC-SEC-21 whole; P7p2a completes it
 
 # P9b (RFC 0009, spec-first): each criterion is removed in the commit that adds its test
-AC-EMB-03 P9c
-AC-EMB-04 P9c
-AC-EMB-05 P9c
 AC-EMB-06 P9d
 AC-EMB-07 P9d
 AC-EMB-08 P9d

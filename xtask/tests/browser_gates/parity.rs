@@ -390,6 +390,26 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
     run_harness(&mut node, Duration::from_secs(180)).expect("Node browser harness");
     compare(dir, generation.is_some());
     if let Some((mut reports, output)) = reports.zip(generation) {
+        let corpus = super::output(cargo(root).args([
+            "test",
+            "--locked",
+            "-p",
+            "velme-web",
+            "--lib",
+            "pure::tests::ac_emb_03_native_embedding_corpus",
+            "--",
+            "--exact",
+        ]));
+        assert!(corpus.contains("1 passed"), "missing native embedding corpus");
+        run_harness(
+            Command::new("node")
+                .current_dir(root)
+                .arg("tests/browser/embed.mjs")
+                .arg(dir)
+                .arg(&stage),
+            Duration::from_secs(90),
+        )
+        .expect("Node and Chromium embedding parity");
         super::release::check_gallery(&stage, dir);
         super::release::state::revalidate(root, &stage);
         let measured = super::release::state::parity(root, &stage, &stage.join("site"), dir);

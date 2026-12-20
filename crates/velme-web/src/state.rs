@@ -8,21 +8,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use velme_builtins::Value;
-use velme_builtins::execution::HostBudget;
 use velme_ir::Fingerprint;
+use velme_runtime_core::embed::{self, Failure, Handle, Kind};
 use velme_runtime_core::input::find_goal;
-use velme_runtime_core::registry::Registry;
-use velme_runtime_core::run_record::transitive_effects;
-use velme_runtime_core::sched::{self, Options};
-use velme_runtime_core::wave::SerialWaveExecutor;
+use velme_runtime_core::trace::OrderedValue;
 use velme_sema::hir::{GoalId, Program, Type};
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::Project;
+use crate::ZeroClock;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::project::{Admitted, Working};
-use crate::{ArtifactBytes, Project, ZeroClock};
 
 /// The state table format tag (D-305).
 pub const FORMAT: &str = "velme-state-table/1";
@@ -209,8 +208,8 @@ pub struct Stepped {
 
 struct Loaded {
     id: String,
-    source: String,
-    program: Program,
+    handle: Handle,
+    program: Arc<Program>,
     state: Type,
     events: Vec<LoadedEvent>,
     intents: Intents,
@@ -220,7 +219,7 @@ struct Loaded {
 struct LoadedEvent {
     kind: String,
     goal: GoalId,
-    registry: Registry,
+    slot: usize,
     payload: Option<Type>,
     payloads: Option<BTreeSet<String>>,
 }
@@ -348,25 +347,14 @@ impl StateAdapter {
             None if payload == b"{}" => {}
             None => return Err(MalformedProtocol),
         }
-        let fuel = Arc::new(AtomicU64::new(0));
-        let host = Arc::new(HostBudget::new(STEP_WORKING_BYTES, STEP_FRAMES));
-        let mut options = Options::new(Arc::new(ZeroClock), Arc::new(ZeroClock), Arc::new(ZeroClock));
-        options.limits.0 = self.fuel;
-        options.host_budget = Some(Arc::clone(&host));
-        options.test_fuel_clock = Some(Arc::clone(&fuel));
-        let run = sched::run_goal(
-            &Arc::new(SerialWaveExecutor),
-            &demo.program,
-            event.goal,
-            &demo.source,
-            &event.registry,
-            inputs,
-            options,
-        );
-        if run.stopped_by.is_some() || host.exhausted() || !run.reproducible() {
-            return Err(Fuel);
-        }
-        let Ok(Value::Record(step)) = run.outcome else {
+        let goal = demo.program.goals.get(event.goal.0).ok_or(NotPinned)?;
+        let fields = goal.params.iter().map(|p| p.name.clone()).zip(inputs).collect();
+        let frame = serde_json::to_vec(&OrderedValue(&Value::record("", fields))).map_err(|_| InvalidState)?;
+        let done = demo
+            .handle
+            .call(event.slot, &frame, &[("max_run_fuel", &self.fuel.to_string())])
+            .map_err(|failure| refusal(failure, InvalidState))?;
+        let Some(Value::Record(step)) = done.execution.result() else {
             return Err(InvalidState);
         };
         let (Some(next), Some(Value::List(intents))) = (step.get("state"), step.get("intents")) else {
@@ -402,7 +390,7 @@ impl StateAdapter {
         Ok(Stepped {
             next_state,
             intents,
-            fuel: fuel.load(Ordering::Relaxed),
+            fuel: done.execution.total_fuel(),
         })
     }
 
@@ -542,7 +530,22 @@ fn record_type(program: &Program, name: &str) -> Option<Type> {
     Some(Type::Record(velme_sema::hir::TypeId(id)))
 }
 
+fn refusal(failure: Failure, fallback: StateCode) -> StateCode {
+    if failure.kind == Kind::Limit { Fuel } else { fallback }
+}
+
 fn load(demo: &Demo) -> Result<Loaded, StateCode> {
+    load_with_limits(
+        demo,
+        &[
+            ("live_bytes", &STEP_WORKING_BYTES.to_string()),
+            ("frames", &STEP_FRAMES.to_string()),
+            ("max_run_fuel", &STEP_FUEL.to_string()),
+        ],
+    )
+}
+
+fn load_with_limits(demo: &Demo, limits: &[(&str, &str)]) -> Result<Loaded, StateCode> {
     let mut pinned: Vec<Fingerprint> = demo.artifacts.iter().map(|artifact| artifact.id).collect();
     pinned.sort_unstable();
     if Fingerprint::of_bytes(demo.source.as_bytes()) != demo.pin.source
@@ -566,29 +569,47 @@ fn load(demo: &Demo) -> Result<Loaded, StateCode> {
     {
         return Err(MalformedProtocol);
     }
-    let artifacts: Vec<ArtifactBytes<'_>> = demo
+    let artifacts = demo
         .artifacts
         .iter()
-        .map(|artifact| ArtifactBytes {
-            id: artifact.id,
-            bytes: artifact.text.as_bytes(),
-        })
-        .collect();
-    let project = Project {
-        path: demo.file.as_bytes(),
+        .map(|a| (a.id, a.text.as_bytes()))
+        .collect::<Vec<_>>();
+    if !velme_runtime_core::memory::valid_source_path(&demo.file) {
+        return Err(MalformedProtocol);
+    }
+    let snapshot = embed::Snapshot {
+        path: &demo.file,
         source: demo.source.as_bytes(),
         config: None,
-        lock: Some(demo.lock.as_bytes()),
+        lock: demo.lock.as_bytes(),
         artifacts: &artifacts,
     };
-    let prepared = Admitted::new(project, None, Working::default(), 0)
-        .map_err(|_| MalformedProtocol)?
-        .prepare(false);
-    let program = prepared.program.as_ref().ok_or(NotPinned)?;
-    let pins = match prepared.lock().map_err(|_| NotPinned)? {
-        Ok(Some(lock)) => lock.entries,
-        _ => return Err(NotPinned),
-    };
+    let mut roots = Vec::new();
+    let mut kinds = BTreeSet::new();
+    let mut policy = Vec::new();
+    for event in &demo.events {
+        if !kinds.insert(event.kind.as_str()) {
+            return Err(MalformedProtocol);
+        }
+        if !roots.contains(&event.goal.as_str()) {
+            roots.push(event.goal.as_str());
+        }
+        policy.push(embed::Event {
+            kind: &event.kind,
+            goal: &event.goal,
+            state: &demo.state,
+            payload: event.payload.as_deref(),
+        });
+    }
+    let handle = embed::load_with_clock(snapshot, &roots, &policy, limits, Arc::new(ZeroClock)).map_err(|failure| {
+        if failure.kind == Kind::Limit || failure.reason == Some(embed::HostReason::MalformedFrame) {
+            MalformedProtocol
+        } else {
+            NotPinned
+        }
+    })?;
+    let admitted = handle.program().map_err(|_| NotPinned)?;
+    let program = admitted.as_ref();
     let state = record_type(program, &demo.state)
         .filter(|ty| plain(program, ty))
         .ok_or(NotPinned)?;
@@ -600,18 +621,10 @@ fn load(demo: &Demo) -> Result<Loaded, StateCode> {
         ("kind".to_owned(), "Text".to_owned()),
         ("target".to_owned(), "Text".to_owned()),
     ]);
-    let mut kinds = BTreeSet::new();
     let mut events = Vec::with_capacity(demo.events.len());
     for event in &demo.events {
-        if !kinds.insert(event.kind.as_str()) {
-            return Err(MalformedProtocol);
-        }
         let id = find_goal(program, &event.goal).map_err(|_| NotPinned)?;
         let goal = program.goals.get(id.0).ok_or(NotPinned)?;
-        // S4/S5: a state goal and everything it reaches are effect-free.
-        if !transitive_effects(program, id).is_empty() {
-            return Err(NotPinned);
-        }
         let payload = match goal.params.as_slice() {
             [first] if first.ty == state => None,
             [first, second] if first.ty == state && plain(program, &second.ty) => Some(second.ty.clone()),
@@ -645,7 +658,7 @@ fn load(demo: &Demo) -> Result<Loaded, StateCode> {
         if !shape || intent_fields.as_ref() != Some(&intent) {
             return Err(NotPinned);
         }
-        let registry = Registry::load(program, id, prepared.path, &pins, &prepared.store).map_err(|_| NotPinned)?;
+        let slot = handle.event_slot(&event.kind).map_err(|_| NotPinned)?;
         let payloads = event
             .payloads
             .as_ref()
@@ -653,16 +666,15 @@ fn load(demo: &Demo) -> Result<Loaded, StateCode> {
         events.push(LoadedEvent {
             kind: event.kind.clone(),
             goal: id,
-            registry,
+            slot,
             payload,
             payloads,
         });
     }
-    prepared.store.check_limit().map_err(|_| MalformedProtocol)?;
     let loaded = Loaded {
         id: demo.id.clone(),
-        source: demo.source.clone(),
-        program: prepared.program.clone().ok_or(NotPinned)?,
+        handle,
+        program: admitted,
         state,
         events,
         intents: demo.intents.clone(),
@@ -916,6 +928,118 @@ mod tests {
 
     const TEA: &[u8] = br#"{"name":"Green tea","price":4.5,"sku":"green-tea"}"#;
     const EMPTY: &[u8] = br#"{"lines":[],"selected":"","total":0}"#;
+
+    #[test]
+    fn ac_emb_05_payload_free_step_wire_bytes() {
+        let header = br#"{"release":"0123","instance":"1","epoch":"2","revision":"3","event":"4","generation":"9","demo":"form","kind":"reset"}"#;
+        let state = br#"{"errors":[],"fields":[]}"#;
+        let mut request = b"\x76\0\0\0".to_vec();
+        request.extend(header);
+        request.extend(b"\x19\0\0\0");
+        request.extend(state);
+        request.extend(b"\x02\0\0\0{}");
+        let mut expected = b"\x67\0\0\0".to_vec();
+        expected.extend(br#"{"release":"0123","instance":"1","epoch":"2","revision":"3","event":"4","generation":"9","status":"ok"}"#);
+        expected.extend(b"\x19\0\0\0");
+        expected.extend(state);
+        expected.extend(b"\x02\0\0\0[]");
+        assert_eq!(adapter().step_frame(&request), Ok(expected));
+    }
+
+    #[test]
+    fn p9c2_r1_malformed_project_path() {
+        let mut parsed: Table = serde_json::from_slice(&table()).unwrap();
+        parsed.demos[0].file = "cart.txt".to_owned();
+        assert_eq!(load(&parsed.demos[0]).err(), Some(MalformedProtocol));
+    }
+
+    #[test]
+    fn ac_emb_03_escaped_policy_names() {
+        // Same cart policy as the Node and browser probes, passed directly to core.
+        let parsed: Table = serde_json::from_slice(&table()).unwrap();
+        let demo = parsed.demos.iter().find(|d| d.id == "cart").unwrap();
+        let artifacts = demo
+            .artifacts
+            .iter()
+            .map(|a| (a.id, a.text.as_bytes()))
+            .collect::<Vec<_>>();
+        let snapshot = embed::Snapshot {
+            path: &demo.file,
+            source: demo.source.as_bytes(),
+            config: None,
+            lock: demo.lock.as_bytes(),
+            artifacts: &artifacts,
+        };
+        let event = embed::Event {
+            kind: "add \"x\"",
+            goal: "CartAdd",
+            state: "CartState",
+            payload: Some("AddEvent"),
+        };
+        let handle = embed::load(snapshot, &[event.goal], &[event], &[]).unwrap();
+        assert_eq!(handle.event_slot(event.kind).unwrap(), 0);
+        let failure = embed::load(snapshot, &["Mi\"ss"], &[], &[]).err().unwrap();
+        assert_eq!(failure.diagnostics[0].code, velme_diagnostics::Code::GoalNotFound);
+    }
+
+    #[test]
+    fn ac_emb_05_oversized_demo_is_malformed_at_load() {
+        let parsed: Table = serde_json::from_slice(&table()).unwrap();
+        let mut demo = parsed.demos[0].clone();
+        demo.file = "a/".repeat(40) + "x.velme";
+        assert_eq!(load(&demo).err(), Some(MalformedProtocol));
+        demo.file = "a".repeat(1024) + ".velme";
+        assert_eq!(load(&demo).err(), Some(MalformedProtocol));
+        demo.file.clone_from(&parsed.demos[0].file);
+        demo.source = " ".repeat(256 * 1024 + 1);
+        demo.pin.source = Fingerprint::of_bytes(demo.source.as_bytes());
+        assert_eq!(load(&demo).err(), Some(MalformedProtocol));
+    }
+
+    #[test]
+    fn ac_emb_05_invocation_stops_and_retained_output_publish_nothing() {
+        let parsed: Table = serde_json::from_slice(&table()).expect("table");
+        let demo = parsed.demos.iter().find(|d| d.id == "cart").expect("cart");
+        for key in ["max_fuel", "max_memory", "max_run_output_bytes"] {
+            let mut adapter = adapter();
+            adapter.demos = vec![load_with_limits(demo, &[(key, "1")]).expect("cart")];
+            assert_eq!(adapter.step("cart", "add", EMPTY, TEA), Err(Fuel), "{key}");
+        }
+    }
+
+    #[test]
+    fn ac_emb_05_resource_failures_without_stop_flags() {
+        use velme_diagnostics::{Code, Diagnostic};
+        for code in [
+            Code::BudgetExceeded,
+            Code::MemoryLimitExceeded,
+            Code::CallLimitExceeded,
+            Code::SizeLimitExceeded,
+            Code::NestingTooDeep,
+            Code::RunLimitExceeded,
+            Code::Timeout,
+        ] {
+            let failure = Diagnostic::new(code, Default::default(), "limit").into();
+            assert_eq!(refusal(failure, InvalidState), Fuel, "{code:?}");
+        }
+        for reason in [embed::HostReason::Deadline, embed::HostReason::ResourceLimit] {
+            let failure = Failure {
+                kind: Kind::Limit,
+                reason: Some(reason),
+                diagnostics: Vec::new(),
+                execution: None,
+            };
+            assert_eq!(refusal(failure, InvalidState), Fuel, "{reason:?}");
+        }
+        let mut adapter = adapter();
+        adapter.fuel = 1;
+        let reply = adapter
+            .step_frame(&frame(&header(RELEASE, "9", "add"), EMPTY, TEA))
+            .expect("reply");
+        let mut rest = reply.as_slice();
+        assert_eq!(section(&mut rest), Ok(&br#"{"release":"0123","instance":"1","epoch":"2","revision":"3","event":"4","generation":"9","status":"refused","code":"fuel"}"#[..]));
+        assert!(rest.is_empty());
+    }
 
     #[test]
     fn arch_f7_demo_ids_outside_the_stage0_grammar_are_refused() {

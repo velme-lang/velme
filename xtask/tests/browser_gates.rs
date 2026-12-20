@@ -350,6 +350,13 @@ fn ac_web_03_paste_authoring() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+// AC-EMB-04 adds Worker lifetime probes to the native limit tests. AC-EMB-05
+// joins state.rs refusal and wire tests to the seeded, CLI and restart gates.
+#[test]
+fn ac_emb_03_pure_embedding_and_stage_one_compatibility() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 // The Stage 1 live preview (D-306): lane, watchdog, selectors, intents and Stage 0 bookkeeping in the shipped site, with
 // each check seen to fail on a variant of the shipped chunk that breaks its rule (P7p4b).
 #[test]

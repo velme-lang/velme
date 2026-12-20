@@ -83,13 +83,24 @@ pub enum HostReason {
 #[derive(Debug)]
 pub struct Execution {
     run: Box<GoalRun>,
+    total_fuel: u64,
     path: String,
 }
 
 impl Execution {
+    /// Borrow a completed value without re-parsing canonical output (D-307).
+    pub fn result(&self) -> Option<&Value> {
+        self.run.outcome.as_ref().ok()
+    }
+
     /// The native trace including the stopped projection (R-RUN-31).
     pub fn trace(&self) -> Trace<'_> {
         self.run.trace(&self.path)
+    }
+
+    /// Fuel charged to the run across all child and root invocations.
+    pub fn total_fuel(&self) -> u64 {
+        self.total_fuel
     }
 
     /// Root fuel and value memory spent (R-RUN-16).
@@ -179,7 +190,7 @@ fn malformed() -> Failure {
 }
 
 struct Admitted {
-    program: Program,
+    program: Arc<Program>,
     path: String,
     source: String,
     registry: Registry,
@@ -297,9 +308,63 @@ impl State {
     }
 }
 
+/// Input captured by a pure binding. Raw bytes must already be canonical.
+pub enum CallInput<'a> {
+    /// Canonical JSON from a byte-oriented caller.
+    Canonical(&'a [u8]),
+    /// A binding saw the language list limit before encoding.
+    OversizedList,
+    /// A binding saw the language byte limit before copying.
+    OversizedInput,
+}
+
+/// Storage available to the buffer transport after fixed and retained charges.
+#[derive(Clone, Copy)]
+pub struct Transport {
+    /// Maximum bytes including the envelope.
+    pub message: usize,
+    /// Live bytes available after reservations.
+    pub available: usize,
+}
+
+impl Transport {
+    /// Validate load options before decoding the remaining sections.
+    pub fn load(limits: &[(&str, &str)]) -> Result<Self, Failure> {
+        Self::new(Bounds::SYSTEM.lower(limits, true)?, 0)
+    }
+
+    fn new(bounds: Bounds, held: u64) -> Result<Self, Failure> {
+        Ok(Self {
+            message: bounds.message as usize,
+            available: bounds.budget(held)?.remaining() as usize,
+        })
+    }
+
+    /// Reserve frame copies, decoded strings, slots and temporary reference vectors
+    /// before serde can grow a collection from untrusted metadata.
+    pub fn reserve(&mut self, bytes: usize, metadata: &str) -> Result<(), Failure> {
+        if bytes > self.message {
+            return Err(resource());
+        }
+        let slots = limits::slots(metadata, limits::MAX_FRAMES).ok_or_else(resource)?;
+        let charge = bytes as u64 * 2 + metadata.len() as u64 * 2 + slots * SLOT;
+        self.available = self.available.checked_sub(charge as usize).ok_or_else(resource)?;
+        Ok(())
+    }
+}
+
 impl Handle {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Share the verified types for release-specific schema projections (D-334).
+    pub fn program(&self) -> Result<Arc<Program>, Failure> {
+        self.state()
+            .admitted
+            .as_ref()
+            .map(|a| Arc::clone(&a.program))
+            .ok_or_else(|| Failure::host(HostReason::Disposed))
     }
 
     /// Resolve only application-approved events to selected slots (D-335).
@@ -333,9 +398,21 @@ impl Handle {
         state.admitted = None;
     }
 
+    /// Remaining instance storage for binding buffers.
+    pub fn transport(&self) -> Result<Transport, Failure> {
+        let state = self.state();
+        let program = state.admitted.as_ref().ok_or_else(|| state.retired())?;
+        Transport::new(self.bounds, program.held)
+    }
+
     /// Invoke a selected slot with a canonical input object (D-336). Call ceilings are
     /// max_fuel, max_memory, max_run_fuel, max_run_output_bytes and run_ms.
     pub fn call(&self, slot: usize, frame: &[u8], limits: &[(&str, &str)]) -> Result<Completed, Failure> {
+        self.invoke(slot, CallInput::Canonical(frame), limits)
+    }
+
+    /// Invoke from a binding with canonical input or a preflight size finding.
+    pub fn invoke(&self, slot: usize, input: CallInput<'_>, limits: &[(&str, &str)]) -> Result<Completed, Failure> {
         let (program, id, bounds) = {
             let mut state = self.state();
             let admitted = state
@@ -364,7 +441,7 @@ impl Handle {
             }
             state.active = Some(Active::Running(Arc::clone(&watchdog)));
         }
-        let result = program.execute(id, frame, bounds, options, &watchdog);
+        let result = program.execute(id, input, bounds, options, &watchdog);
         let expired = watchdog.timed_out();
         let mut state = self.state();
         active.finish(&mut state);
@@ -398,11 +475,19 @@ impl Admitted {
     fn execute(
         &self,
         id: GoalId,
-        frame: &[u8],
+        input: CallInput<'_>,
         bounds: Bounds,
         mut options: Options,
         watchdog: &Arc<Watchdog>,
     ) -> Result<Completed, Failure> {
+        let frame = match input {
+            CallInput::Canonical(bytes) => bytes,
+            CallInput::OversizedInput => return Err(crate::input::too_large().into()),
+            CallInput::OversizedList => {
+                let target = self.program.goals.get(id.0).ok_or_else(Diagnostic::internal_error)?;
+                return Err(limits::list_limit(target));
+            }
+        };
         let len = frame.len() as u64;
         if len > MAX_INPUT_BYTES {
             return Err(crate::input::too_large().into());
@@ -469,13 +554,14 @@ impl Admitted {
             watchdog: Arc::clone(watchdog),
             limits: bounds.invocation,
         };
-        let run = call.run(&self.program, id, &self.source, &self.registry, inputs, options);
+        let (run, total_fuel) = call.run(&self.program, id, &self.source, &self.registry, inputs, options);
         host.release(self.held);
         if host.exhausted() && run.stopped_by.is_none() {
             return Err(resource());
         }
         let execution = Execution {
             run: Box::new(run),
+            total_fuel,
             path: self.path.clone(),
         };
         match &execution.run.outcome {

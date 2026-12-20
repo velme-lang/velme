@@ -1045,8 +1045,8 @@ impl Embedded {
         registry: &Registry,
         inputs: Vec<Value>,
         options: Options,
-    ) -> GoalRun {
-        run_goal_with(
+    ) -> (GoalRun, u64) {
+        let (run, _, meter) = run_goal_with(
             &Arc::new(crate::wave::SerialWaveExecutor),
             program,
             goal,
@@ -1055,8 +1055,9 @@ impl Embedded {
             inputs,
             options,
             RunPurpose::Embedded(self),
-        )
-        .0
+        );
+        let fuel = meter.map_or(0, |m| m.meter.fuel);
+        (run, fuel)
     }
 }
 
@@ -1145,6 +1146,7 @@ fn run_goal_with<E: WaveExecutor>(
         _ => Arc::new(Watchdog::start(&options)),
     };
     let hold_meter = matches!(purpose, RunPurpose::Metered | RunPurpose::Verification(_));
+    let embedded = matches!(purpose, RunPurpose::Embedded(_));
     let defer_root_output = matches!(purpose, RunPurpose::Metered);
     let unchecked = matches!(
         purpose,
@@ -1393,7 +1395,7 @@ fn run_goal_with<E: WaveExecutor>(
                 .clone(),
         });
     }
-    let meter = hold_meter.then(|| VerificationMeter {
+    let meter = (hold_meter || embedded).then(|| VerificationMeter {
         meter: std::mem::take(&mut *meter),
         goal: run.goal.clone(),
         span,

@@ -383,9 +383,9 @@ goal Echo(z: Entry, a: Boolean) -> Entry:
     host(h.call(0, &[255], &[]).unwrap_err(), HostReason::MalformedFrame);
 }
 
-// AC-EMB-04 (native part; P9c2 adds worker timeout/cancel/late reply)
+// The browser gate also exercises Worker timeout, cancellation and late replies.
 #[test]
-fn lowered_instance_and_call_limits_are_closed() {
+fn ac_emb_04_lowered_instance_and_call_limits_are_closed() {
     let f = Fixture::echo();
     for pair in [
         ("max_fuel", "0"),
@@ -714,6 +714,14 @@ goal Pair(x: Number) -> Number:
 "#;
     let f = Fixture::build(source, &[("Divide", binary("div", literal(1), input("x")))]);
     let h = f.load(&["Pair"], &[]).unwrap();
+    // P9c2 R1: a wired step reports its children as well as its root.
+    let done = h.call(0, br#"{"x":1}"#, &[]).unwrap();
+    let child = f.load(&["Divide"], &[]).unwrap().call(0, br#"{"x":1}"#, &[]).unwrap();
+    assert_eq!(
+        done.execution.total_fuel(),
+        done.execution.spent().0 + 2 * child.execution.spent().0
+    );
+    assert!(done.execution.total_fuel() > done.execution.spent().0);
     let error = h.call(0, br#"{"x":0}"#, &[]).unwrap_err();
     assert_eq!(error.kind, Kind::RuntimeError);
     assert_eq!(codes(&error), [Code::ArithmeticError]);

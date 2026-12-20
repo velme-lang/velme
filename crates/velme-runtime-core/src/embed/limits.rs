@@ -193,13 +193,7 @@ pub(super) fn measure(text: &str, frames: usize, input: Option<(&Goal, &HostBudg
                 {
                     *index += 1;
                     if *index >= MAX_LIST_SIZE {
-                        return Err(Diagnostic::new(
-                            Code::SizeLimitExceeded,
-                            goal.span,
-                            format!("`{}` made a list or answer that's too big.", goal.name),
-                        )
-                        .with_note(format!("An input list has more than {MAX_LIST_SIZE} items."))
-                        .into());
+                        return Err(list_limit(goal));
                     }
                 }
             }
@@ -228,4 +222,14 @@ pub(super) fn charge_diagnostic(host: &HostBudget, remaining: &mut u64, diag: &D
     *remaining = remaining.checked_sub(wire).ok_or_else(resource)?;
     // Allow for growth of the diagnostic vector and its strings, and transmission.
     reserve(host, wire + 2 * heap + 4 * size_of::<Diagnostic>() as u64)
+}
+
+pub(super) fn list_limit(goal: &Goal) -> Failure {
+    Diagnostic::new(
+        Code::SizeLimitExceeded,
+        goal.span,
+        format!("`{}` made a list or answer that's too big.", goal.name),
+    )
+    .with_note(format!("An input list has more than {MAX_LIST_SIZE} items."))
+    .into()
 }
