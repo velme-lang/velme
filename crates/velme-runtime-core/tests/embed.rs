@@ -378,7 +378,8 @@ goal Maybe(xs: List<Number?>) -> List<Number?>:
             );
         }
     });
-    host(f.reject(&["Maybe"]), HostReason::UnsupportedType);
+    let maybe = f.load(&["Maybe"], &[]).unwrap();
+    assert_eq!(maybe.call(0, br#"{"xs":[1,null]}"#, &[]).unwrap().value, "[1,null]");
     let domain = Fixture::build(
         "language: velme/0.3\ntype Age = Number where value >= 18\ngoal Adult(x: Age) -> Age:\n    plan: \"Echo.\"\n",
         &[("Adult", input("x"))],
@@ -1124,16 +1125,27 @@ fn ac_emb_08_binding_precedence_and_identity() {
 fn ac_emb_09_selected_and_private_types() {
     let source = "language: velme/0.4\ntype Private:\n    maybe: Number?\ngoal Child(x: Number) -> Private:\n    plan: \"Child.\"\ngoal Root(x: Number) -> Number:\n    call:\n        unused = Child(x)\n    plan: \"Return x.\"\n";
     let child = json!({"kind":"literal","type":{"t":"Record","name":"Private"},"value":{"maybe":null}});
-    let f = Fixture::build(source, &[("Child", child), ("Root", input("x"))]);
+    let f = Fixture::build(source, &[("Child", child.clone()), ("Root", input("x"))]);
     let old = bind(&f, &["Root"], None).unwrap();
     let doc: Value = serde_json::from_slice(&old.bytes[4..]).unwrap();
+    assert_eq!(doc[7], json!([]));
+    assert_eq!(doc[5][0][0], "Child");
+    let selected = bind(&f, &["Child"], None).unwrap();
+    assert!(String::from_utf8_lossy(&selected.bytes).contains("optional"));
+    assert_eq!(bind(&f, &["Child"], Some(&old)).unwrap_err().kind, Kind::StaleBinding);
+
+    let source = source
+        .replace("type Private:", "type Age = Number where value >= 18\ntype Private:")
+        .replace("maybe: Number?", "maybe: Age?");
+    let f = Fixture::build(&source, &[("Child", child), ("Root", input("x"))]);
+    let root = bind(&f, &["Root"], None).unwrap();
+    let doc: Value = serde_json::from_slice(&root.bytes[4..]).unwrap();
     assert_eq!(doc[7], json!([]));
     assert_eq!(doc[5][0][0], "Child");
     assert_eq!(
         bind(&f, &["Child"], None).unwrap_err().reason,
         Some(HostReason::UnsupportedType)
     );
-    assert_eq!(bind(&f, &["Child"], Some(&old)).unwrap_err().kind, Kind::StaleBinding);
 }
 
 #[test]
@@ -1341,27 +1353,17 @@ fn a8_nested_optional_signature_charged_before_projection() {
     let source = format!("language: velme/0.4\ngoal A({params}) -> Number:\n    plan: \"Return one.\"\n");
     let f = Fixture::build(&source, &[("A", literal(1))]);
     let p = bindings::Policy::parse(br#"{"roots":["A"]}"#).unwrap();
+    // The signature needs 5,899,047 bytes plus 24 optional nodes at 4096 bytes each.
+    let limits = [("live_bytes", "5940000")];
+    let control = Fixture::build(&source.replace("Number?", "Number"), &[("A", literal(1))]);
+    control.snapshot(|s| {
+        assert!(bindings::load(s, &p, None, &limits, embed::native_clock()).is_ok());
+    });
     f.snapshot(|s| {
-        let load = |limits| {
-            bindings::load(s, &p, None, limits, embed::native_clock())
-                .err()
-                .unwrap()
-        };
-        let e = load(&[]);
-        assert_eq!(e.reason, Some(HostReason::UnsupportedType));
-        assert!(e.diagnostics.is_empty());
-        let Some(embed::BindingDetail::Unsupported(goal, path, ty, _)) = e.detail.as_deref() else {
-            panic!("A5: missing host detail")
-        };
-        assert_eq!(goal, "A");
-        assert!(path.starts_with("A.x0[]"));
-        assert_eq!(ty, "Number?");
-        let limits = [("live_bytes", "5500000")];
-        assert_eq!(
-            f.load(&["A"], &limits).err().unwrap().reason,
-            Some(HostReason::UnsupportedType)
-        );
-        assert_eq!(load(&limits).reason, Some(HostReason::ResourceLimit));
+        let load = |limits| bindings::load(s, &p, None, limits, embed::native_clock());
+        assert!(load(&[]).is_ok());
+        assert!(f.load(&["A"], &limits).is_ok());
+        assert_eq!(load(&limits).err().unwrap().reason, Some(HostReason::ResourceLimit));
     });
 }
 
@@ -1390,4 +1392,29 @@ fn a7_event_rejection_names_kind_and_reason() {
         assert_eq!(kind, "advance");
         assert!(why.contains(reason));
     }
+}
+
+// AC-EMB-10: the same signature and canonical values run in Node and Chromium.
+#[test]
+fn ac_emb_10_nullable_records_and_lists() {
+    let data: Value = serde_json::from_str(include_str!("../../../tests/browser/embed-optional.json")).unwrap();
+    let mut f = Fixture::build(data["source"].as_str().unwrap(), &[("Maybe", input("x"))]);
+    let h = f.load(&["Maybe"], &[]).unwrap();
+    for x in [
+        "null",
+        "[]",
+        r#"[null,{"z":"x","a":null},{"z":"y","a":[]},{"z":"z","a":[1,null]}]"#,
+    ] {
+        assert_eq!(h.call(0, format!(r#"{{"x":{x}}}"#).as_bytes(), &[]).unwrap().value, x);
+    }
+    for bad in [r#"{"x":[{"z":"x"}]}"#, r#"{"x":[{"z":null,"a":null}]}"#] {
+        let error = h.call(0, bad.as_bytes(), &[]).unwrap_err();
+        assert_eq!(error.diagnostics[0].code, Code::InvalidInput);
+    }
+
+    f.source
+        .push_str("    examples:\n        - Maybe([Boxed(z: \"x\")]) == []\n");
+    let failure = f.reject(&["Maybe"]);
+    assert_eq!(codes(&failure), [Code::TypeMismatch]);
+    assert_eq!(failure.diagnostics[0].message, "This `Boxed` is missing `a`.");
 }

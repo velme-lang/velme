@@ -21,6 +21,7 @@ fn ty(value: &Value) -> String {
         Some("Number") => "Decimal".into(),
         Some("Text" | "Date") => "string".into(),
         Some("Boolean") => "boolean".into(),
+        _ if value[0] == "optional" => format!("{} | null", ty(&value[1])),
         _ if value[0] == "list" => format!("ReadonlyArray<{}>", ty(&value[1])),
         _ if value[0] == "ref" => format!("t_{}", id(&value[1])),
         _ => "never".into(),

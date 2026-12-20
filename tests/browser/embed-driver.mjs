@@ -4,6 +4,7 @@ import { createRuntime } from "@velme/runtime";
 import * as runtimeEntry from "@velme/runtime";
 import { defineBindings } from "@velme/runtime/generated";
 import { bindings as reversedBindings } from "./reversed/bindings.mjs";
+import * as nullable from "./optional/bindings.mjs";
 import * as gridModule from "./grid/bindings.mjs";
 import * as echoModule from "./echo/bindings.mjs";
 import { loadLocked, decimal } from "./runtime.mjs";
@@ -181,6 +182,7 @@ export async function exercise(wasm, build, fixture) {
     check((await program.call(0, {})).failure?.reason === "disposed", "disposed");
   }
   const echo = fixture.cases.find((c) => c.name === "exact");
+  await optionalValues(wasm, build, capture({}, fixture.optional));
   await generatedLimits(wasm, build, capture({}, fixture.grid));
   await generated(wasm, build, capture(echo), echo, fixture.rawFrames, results["ordered-load"], fixture.limits);
   // Match ac_emb_03_escaped_policy_names against the same pinned Stage 1 bytes.
@@ -627,5 +629,47 @@ async function generatedLimits(wasm, build, snapshot) {
     check(extra.failure?.reason === "resource_limit", "bounded diagnostic");
   } finally {
     small.value.dispose();
+  }
+}
+
+// AC-EMB-10: native, Node and Chromium share the optional fixture.
+async function optionalValues(wasm, build, snapshot) {
+  const raw = await loadLocked(wasm, build, snapshot, { roots: ["Maybe"] });
+  check(raw.ok, "Maybe numeric load");
+  try {
+    const reply = await raw.value.call(0, { x: [{ a: null, z: "x" }] });
+    check(reply.ok && new TextDecoder().decode(reply.bytes) === '[{"z":"x","a":null}]',
+      "Maybe numeric record order");
+  } finally {
+    raw.value.dispose();
+  }
+
+  const loaded = await createRuntime(wasm, build).loadLocked(snapshot, nullable.bindings, { roots: ["Maybe"] });
+  check(loaded.ok && loaded.trust.length === 1, "Maybe load " + JSON.stringify(loaded.failure));
+  const call = loaded.value.goals.g_4d61796265;
+  try {
+    for (const wire of ["null", "[]", '[null,{"z":"x","a":null},{"z":"y","a":[]},{"z":"z","a":[1,null]}]']) {
+      const decoded = nullable.decode_g_4d61796265(new TextEncoder().encode(wire));
+      check(decoded.ok && !("trust" in decoded), "Maybe decode " + wire);
+      const reply = await call({ x: decoded.value });
+      check(reply.ok && reply.trust, "Maybe call " + JSON.stringify(reply.failure));
+      const encoded = nullable.encode_g_4d61796265(reply.value);
+      check(encoded.ok && new TextDecoder().decode(encoded.value) === wire, "Maybe round trip " + wire);
+    }
+    for (const [input, message] of [[{}, "Missing field $.x"], [{ x: undefined }, "Use null for $.x instead of undefined"]]) {
+      const reply = await call(input);
+      const diagnostic = reply.failure?.diagnostics?.[0];
+      check(reply.trust && reply.failure?.kind === "refused" && reply.failure.reason === "invalid_input" &&
+        diagnostic?.code === "VL0902" && diagnostic.path === "$.x" && diagnostic.message === message, message);
+    }
+    for (const [fields, path] of [[{ z: "x" }, "$.a"], [{ z: "x", a: undefined }, "$.a"],
+      [{ z: "x", a: [null, undefined] }, "$.a[1]"]]) {
+      const failure = nullable.c_426f786564(fields).failure;
+      check(failure?.reason === "invalid_input" && failure.diagnostics[0].path === path, "Boxed " + path);
+    }
+    check(nullable.c_426f786564({ z: null, a: null }).failure?.diagnostics[0].path === "$.z", "required Text");
+    check(!nullable.decode_g_4d61796265(new TextEncoder().encode('[{"a":null,"z":"x"}]')).ok, "record order");
+  } finally {
+    loaded.value.dispose();
   }
 }

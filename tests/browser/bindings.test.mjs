@@ -6,6 +6,8 @@ const text = "🌍\n\"</script>&globalThis.executed=true";
 for (const [source, expected] of [["-0", "0"], ["90071992547409935e-1", "9007199254740993.5"],
   ["79228162514264337593543950335", "79228162514264337593543950335"], ["1." + "0".repeat(29), "1"]]) {
   const fields = { constructor: text, ["__proto__"]: "safe", amount: decimal(source).value };
+  const required = b.c_456e747279({ ...fields, amount: undefined }).failure;
+  assert.equal(required.diagnostics[0].message, "Invalid input at $.amount");
   const entry = b.c_456e747279(fields).value;
   assert.equal(entry.__proto__, "safe");
   assert.equal(Object.getPrototypeOf(entry), null);
@@ -280,3 +282,33 @@ const hidden = Object.defineProperty({ x: [] }, "x", { enumerable: false });
 assert.equal(b.i_47726964(hidden).failure.reason, "invalid_input");
 const symbol = Symbol("x".repeat(100000));
 assert.equal(b.i_5a65726f({ [symbol]: true }).failure.diagnostics[0].path, "$.<symbol>");
+
+// AC-EMB-10 / D-351. A nullable payload is still required.
+const clear = b.e_636c656172;
+for (const payload of [null, [], [null, decimal("1").value]]) {
+  const event = clear({ kind: "clear", payload });
+  assert.ok(event.ok);
+  const bytes = b.encode_e_636c656172(event.value).value;
+  assert.deepEqual(b.decode_e_636c656172(bytes).value, event.value);
+}
+let reads = 0;
+const accessor = { kind: "clear", get payload() { reads++; return null; } };
+const index = Object.defineProperty([], "0", { enumerable: true, get() { reads++; return null; } });
+for (const [input, path, message] of [
+  [{ kind: "clear" }, "$.payload", "Missing field $.payload"],
+  [{ kind: "clear", payload: undefined }, "$.payload", "Use null for $.payload instead of undefined"],
+  [accessor, "$.payload"],
+  [{ kind: "clear", payload: index }, "$.payload[0]"],
+  [{ kind: "clear", payload: Array(1) }, "$.payload[0]"],
+  [{ kind: "clear", payload: [undefined] }, "$.payload[0]"],
+]) {
+  const { failure } = clear(input);
+  assert.equal(failure.kind, "refused");
+  assert.equal(failure.reason, "invalid_input");
+  assert.equal(failure.diagnostics[0].code, "VL0902");
+  assert.equal(failure.diagnostics[0].path, path);
+  if (message) assert.equal(failure.diagnostics[0].message, message);
+}
+assert.ok(!clear(Object.create(accessor)).ok);
+assert.equal(reads, 0);
+assert.ok(!b.e_7265736574({ kind: "reset", payload: null }).ok);
