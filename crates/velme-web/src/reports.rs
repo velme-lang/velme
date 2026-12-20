@@ -161,6 +161,7 @@ impl<'a> Report<'a> {
         spend(&mut self.remaining, 4 * size_of::<BrowserResult<'a>>() + goal.len())?;
         self.reserve_diagnostics(diagnostics)?;
         Ok(JsonResult {
+            trust: None,
             goal: goal.to_owned(),
             status: if diagnostics.is_empty() { "ok" } else { "failed" },
             diagnostics: diagnostics
@@ -231,6 +232,15 @@ impl<'a> Report<'a> {
             result.trace = Some(run.trace(self.path));
         }
         self.envelope.results.push(result);
+        Ok(())
+    }
+
+    pub(super) fn trust(&mut self, trust: &'a velme_runtime_core::trust::Trust) -> Result<(), HostTag> {
+        self.envelope
+            .results
+            .last_mut()
+            .ok_or(HostTag::MalformedProtocol)?
+            .trust = Some(trust);
         Ok(())
     }
 

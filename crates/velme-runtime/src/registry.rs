@@ -43,7 +43,19 @@ impl Registry {
         lock: &Lock,
         store: &Store,
     ) -> Result<Registry, Vec<Diagnostic>> {
-        CoreRegistry::load(program, goal, file, lock.pins(), store).map(Self)
+        Self::load_observed(program, goal, file, lock, store, |_| {})
+    }
+
+    /// Reports a validated root even when a dependency fails admission (D-347).
+    pub fn load_observed(
+        program: &Program,
+        goal: GoalId,
+        file: &str,
+        lock: &Lock,
+        store: &Store,
+        observed: impl FnOnce(&LockedGoal),
+    ) -> Result<Registry, Vec<Diagnostic>> {
+        CoreRegistry::load_observed(program, goal, file, lock.pins(), store, observed).map(Self)
     }
 
     /// A registry of goals already loaded or built.

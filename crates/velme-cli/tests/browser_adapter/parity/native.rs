@@ -33,7 +33,9 @@ pub(super) fn reports(dir: &Path, case: &Case<'_>) -> [String; 2] {
             fs::create_dir_all(file.parent().expect("file parent")).expect("data directory");
             fs::write(file, contents).expect("seed native file");
         }
-        let grants = Grants::new(config.effects.clone(), root.path().to_owned());
+        let log = velme_runtime_core::trust::Observations::default();
+        let grants = Grants::new(config.effects.clone(), root.path().to_owned()).with_evidence(Some(log.clone()));
+        options.evidence = Some(log.clone());
         options = options.with_effects(Arc::new(grants), MAX_SEED, case.utc);
         options.clock = Arc::new(Fixed);
         options.wall_clock = Arc::new(Fixed);
@@ -62,7 +64,20 @@ pub(super) fn reports(dir: &Path, case: &Case<'_>) -> [String; 2] {
             options.commit_writes = false;
             host
         });
+        let mut trust = options.locked_trust(
+            &program.goals[id.0],
+            &registry.get(id).expect("root").manifest.compiler_version,
+        );
         let run = run_goal(&program, id, source, &registry, inputs.clone(), options);
+        if velme_runtime_core::run_record::transitive_effects(&program, id)
+            .iter()
+            .all(|effect| *effect == "read")
+        {
+            log.finish(&mut trust);
+        } else {
+            trust.effects = None;
+            trust.grants = None;
+        }
         if goal == "Rollback" {
             assert!(run.had_staged_files, "the first call must stage a write");
             for (path, contents) in &case.store {
@@ -78,7 +93,15 @@ pub(super) fn reports(dir: &Path, case: &Case<'_>) -> [String; 2] {
                 Some("max_run_output_bytes" | "max_run_fuel")
             ));
         }
-        failed_report(path, source, goal, &run, trace, preview.as_deref())
+        failed_report(
+            path,
+            source,
+            goal,
+            &run,
+            trace,
+            preview.as_deref(),
+            preview.is_none().then_some(&trust),
+        )
     })
 }
 
@@ -89,11 +112,13 @@ fn failed_report(
     run: &GoalRun,
     trace: bool,
     preview: Option<&PreviewHost>,
+    trust: Option<&velme_runtime_core::trust::Trust>,
 ) -> String {
     let lines = LineIndex::new(source);
     let failure = run.outcome.as_ref().expect_err("expected failed run");
     assert!(run.saved.is_empty());
     let result: JsonResult<'_, (), (), (), Preview> = JsonResult {
+        trust,
         goal: goal.to_owned(),
         status: "failed",
         diagnostics: failure

@@ -27,6 +27,18 @@ impl Registry {
         pins: &Pins,
         store: &(impl ArtifactReader + ?Sized),
     ) -> Result<Registry, Vec<Diagnostic>> {
+        Self::load_observed(program, goal, file, pins, store, |_| {})
+    }
+
+    /// Reports a validated root even when a dependency fails admission (D-347).
+    pub fn load_observed(
+        program: &Program,
+        goal: GoalId,
+        file: &str,
+        pins: &Pins,
+        store: &(impl ArtifactReader + ?Sized),
+        observed: impl FnOnce(&LockedGoal),
+    ) -> Result<Registry, Vec<Diagnostic>> {
         let mut goals = BTreeMap::new();
         let mut failures = Vec::new();
         for (id, target) in reachable_goals(program, goal) {
@@ -40,6 +52,9 @@ impl Registry {
                 }
                 Err(error) => failures.push(error.diagnostic(&target.name, target.span)),
             }
+        }
+        if let Some(root) = goals.get(&goal) {
+            observed(root);
         }
         if failures.is_empty() {
             Ok(Registry { goals })

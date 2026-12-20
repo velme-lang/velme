@@ -197,6 +197,69 @@ fn scripted(code: &str, test: &str, source: &str, replies: &[String]) {
     );
 }
 
+fn wired_build(name: &str, source: &str) -> (PathBuf, Out) {
+    let dir = project(name, source);
+    fs::write(dir.join("velme.toml"), "[synthesis]\nreply_format = \"ir-json\"\n").expect("velme.toml");
+    let script = script(&dir, &[double()]);
+    let build = velme(
+        &dir,
+        &["build", FILE, "--provider", "scripted", "--json"],
+        &[("VELME_SYNTH_SCRIPT", &script)],
+    );
+    (dir, build)
+}
+
+#[test]
+fn p9d3_r2_f4_unpublished_wired_validation() {
+    let (_, build) = wired_build("wired_validation", WIRED);
+    assert!(build.stdout.contains("VL0503"));
+    let doc: Value = serde_json::from_str(&build.stdout).expect("build JSON");
+    let result = &doc["results"][1];
+    assert_eq!(result["goal"], "Both");
+    assert_eq!(result["trust"]["compiler_version"], Value::Null);
+    assert_eq!(result["trust"]["validation_cached"], false);
+    let (_, rejected) = wired_build("rejected_candidate", &LEAF.replace("== 4", "== 5"));
+    let doc: Value = serde_json::from_str(&rejected.stdout).expect("rejected JSON");
+    assert_ne!(rejected.code, 0);
+    assert_eq!(doc["results"][0]["trust"]["validation_cached"], false);
+}
+
+#[test]
+fn p9d3_r2_f5_missing_child_preserves_parent_validation() {
+    let (dir, build) = wired_build("missing_child", &WIRED.replace("== 3", "== 2"));
+    assert_eq!(build.code, 0, "{}", build.stdout);
+    let doc: Value = serde_json::from_str(&build.stdout).expect("build JSON");
+    let version = doc["results"][1]["trust"]["compiler_version"]
+        .as_str()
+        .expect("manifest version");
+    for file in fs::read_dir(dir.join(".velme/artifacts")).expect("store") {
+        let path = file.expect("artifact path").path();
+        let artifact: Value = serde_json::from_slice(&fs::read(&path).expect("artifact")).expect("artifact JSON");
+        if artifact["manifest"]["goal"] == "Double" {
+            fs::rename(path, dir.join("missing.json")).expect("hide child");
+        }
+    }
+    for (command, extra) in [
+        ("run", &["--arg", "n=1"][..]),
+        ("trace", &["--arg", "n=1"]),
+        ("test", &[]),
+        ("test", &["--mutants"]),
+    ] {
+        let run = velme(
+            &dir,
+            &[&[command, FILE, "--goal", "Both", "--json"][..], extra].concat(),
+            &[],
+        );
+        assert!(run.stdout.contains("VL0701"), "{command} {}", run.stdout);
+        let doc: Value = serde_json::from_str(&run.stdout).expect("command JSON");
+        let result = &doc["results"][0];
+        assert_eq!(result["goal"], "Both");
+        assert_eq!(result["trust"]["compiler_version"], version, "{command} {extra:?}");
+        assert_eq!(result["trust"]["validation_cached"], false);
+        assert_eq!(result["trust"]["examples_rerun"], false);
+    }
+}
+
 /// `build` on the `external` provider, its backend answering `Double` with `reply` and misbehaving as `mode` says.
 fn external(code: &str, test: &str, reply: &str, mode: Option<Mode>) {
     let dir = project(test, LEAF);

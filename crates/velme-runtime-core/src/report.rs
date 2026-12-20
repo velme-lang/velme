@@ -33,6 +33,9 @@ pub struct Envelope<R> {
 /// One goal in the `--json` envelope (R-CLI-15).
 #[derive(Serialize)]
 pub struct JsonResult<'a, A = (), M = (), B = (), P = (), O = ()> {
+    /// Operation evidence, omitted by the Stage 1 adapter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trust: Option<&'a crate::trust::Trust>,
     /// Reported goal name (R-CLI-15).
     pub goal: String,
     /// Report status (R-CLI-15).

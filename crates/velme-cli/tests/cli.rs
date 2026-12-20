@@ -329,6 +329,7 @@ fn test_runs_examples_before_generated_inputs(name: &str) -> Value {
         .as_str()
         .expect("a message");
     assert_eq!(message, "For Add(2, 3), `Add` gave 6 but the example expects 5.");
+    assert_eq!(envelope["results"][0]["trust"]["examples_rerun"], true);
     let on_example = envelope["results"][0]["diagnostics"][1].clone();
     let run = velme(&broken, &["test", ADD]);
     assert!(run.stderr.contains("[VL0502]"), "{}", run.stderr);
@@ -433,6 +434,8 @@ fn ac_run_26_stopped_run_has_no_calls_in_the_envelope_and_names_the_limit() {
     assert!(envelope["results"][0].get("calls").is_none());
     assert_eq!(envelope["results"][0]["trace"]["stopped"], true);
     assert_eq!(envelope["results"][0]["trace"]["stopped_by"], "calls:Main");
+    // P9d3 R1 F5: resolved source budget survives the stop.
+    assert_eq!(envelope["results"][0]["trust"]["effective_limits"]["max_goal_calls"], 3);
     assert_eq!(envelope["results"][0]["trace"]["goal"]["calls"], serde_json::json!([]));
     let run = velme(&dir, &["trace", file, "--goal", "Main", "--arg", "xs=[1,2,3]", "-v"]);
     assert_eq!(run.code, 3, "{}", run.stderr);
@@ -1302,6 +1305,17 @@ fn p4l_review_1_arch_f2_build_and_test_deny_effects() {
     let test = velme(&dir, &["test", "effects.velme", "--goal", "Effects"]);
     assert_eq!(test.code, 0, "{}{}", test.stdout, test.stderr);
     assert!(test.stdout.contains("generated"), "{}", test.stdout);
+    for command in ["build", "test"] {
+        let reply = velme(&dir, &[command, "effects.velme", "--offline", "--json"]);
+        let trust = &parsed(&reply)["results"][0]["trust"];
+        assert_eq!(
+            trust["effects"],
+            serde_json::json!(["now_ms:stubbed"]),
+            "{}",
+            reply.stdout
+        );
+        assert_eq!(trust["grants"], serde_json::json!([]));
+    }
     let build = velme(&dir, &["build", "effects.velme", "--offline"]);
     assert_eq!(build.code, 0, "{}{}", build.stdout, build.stderr);
 }
@@ -1920,6 +1934,10 @@ goal Unlucky() -> Number:
 /// A project in a fresh directory for `test` holding [`LOCAL_EFFECTS`], with hand-written IR for each goal and a grant
 /// of `random`, `read` of `data` and `write` of `out`.
 fn local_effects(test: &str) -> PathBuf {
+    save_project(test, &["out/b.txt", "out/sub/a.txt"])
+}
+
+fn save_project(test: &str, paths: &[&str]) -> PathBuf {
     let dir = copy("add", test);
     fs::write(dir.join("effects.velme"), LOCAL_EFFECTS).expect("source");
     fs::write(
@@ -1953,7 +1971,7 @@ fn local_effects(test: &str) -> PathBuf {
             serde_json::json!([["t", text]]),
             file_list.clone(),
             serde_json::json!({"kind": "list", "of": file,
-                "items": [saved("out/b.txt", input.clone()), saved("out/sub/a.txt", input)]}),
+                "items": paths.iter().map(|path| saved(path, input.clone())).collect::<Vec<_>>()}),
         ),
         (
             "Clash",
@@ -2107,6 +2125,43 @@ fn f12_a_failed_random_run_names_its_seed() {
 }
 
 #[test]
+fn p9d3_r2_f7_one_write_exercises_both_grants() {
+    let dir = save_project("one_write", &["out/sub/a.txt"]);
+    write_project_config(&dir, "[effects]\nwrite = [\"out\", \"out/sub\"]\n");
+    let envelope = parsed(&velme(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--goal",
+            "Save",
+            "--arg",
+            "t=\"hi\"",
+            "--allow-effects",
+            "--json",
+            "--record",
+            "save.json",
+        ],
+    ));
+    assert_eq!(
+        envelope["results"][0]["saved"],
+        serde_json::json!([{"path":"out/sub/a.txt"}])
+    );
+    let replay = parsed(&velme(
+        &dir,
+        &["run", "effects.velme", "--json", "--replay", "save.json"],
+    ));
+    for (doc, mode) in [(&envelope, "live"), (&replay, "replayed")] {
+        let trust = &doc["results"][0]["trust"];
+        assert_eq!(trust["effects"], serde_json::json!([format!("write:{mode}")]));
+        assert_eq!(
+            trust["grants"],
+            serde_json::json!([format!("write:out/sub:{mode}"), format!("write:out:{mode}")])
+        );
+    }
+}
+
+#[test]
 fn ac_cli_40_a_run_lists_saved_files_when_publication_succeeds() {
     let dir = local_effects("effects_saved");
     let args = [
@@ -2178,6 +2233,8 @@ fn ac_run_28_ac_run_34_run_counters_are_named_by_stopped_by_and_verbose() {
         let trace_args: Vec<&str> = [&["trace"][..], &args[1..args.len() - 1], &["--json"]].concat();
         let traced = parsed(&velme(&dir, &trace_args));
         assert_eq!(traced["results"][0]["trace"]["stopped_by"], key);
+        assert_eq!(traced["results"][0]["trust"]["effective_limits"][key], 1);
+        assert!(traced["results"][0]["trust"]["effects"].is_null());
         assert!(!dir.join("out").exists());
     }
 }
@@ -2654,6 +2711,228 @@ fn recorded_read(test: &str, policy: &str) -> (PathBuf, Value, Value) {
     let envelope = serde_json::from_str(&run.stdout).expect("envelope");
     let record = serde_json::from_str(&fs::read_to_string(dir.join("run.json")).expect("record")).expect("JSON");
     (dir, record, envelope)
+}
+
+#[test]
+fn p9d3_r3_stopped_replay_sibling_reads_have_no_partial_sets() {
+    use serde_json::json;
+    let dir = read_project("replay_sibling_reads", "[effects.record]\nread = \"digest\"\n");
+    let source = r#"language: velme/0.3
+goal First() -> Text?:
+    effects read
+    plan: "Read the first file."
+goal Second() -> Text?:
+    effects read
+    plan: "Read the second file."
+goal Both() -> Text:
+    effects read
+    call:
+        a = First()
+        b = Second()
+    plan: "Return done."
+"#;
+    fs::write(dir.join("effects.velme"), source).unwrap();
+    fs::write(dir.join("data/b.txt"), "second").unwrap();
+    let program = program(source);
+    for (goal, file) in [("First", "a"), ("Second", "b"), ("Both", "")] {
+        let id = velme_test_support::goal_id(&program, goal);
+        let calls = velme_check::calls(&program, id).unwrap();
+        let text = json!({"t":"Text"});
+        let (output, body) = if file.is_empty() {
+            (text.clone(), json!({"kind":"literal","type":text,"value":"done"}))
+        } else {
+            (
+                json!({"t":"Optional","of":text}),
+                json!({"kind":"effect","op":"read_text",
+                "args":[{"kind":"literal","type":text,"value":format!("data/{file}.txt")}]}),
+            )
+        };
+        let ir = json!({"ir_version":"0.4","builtins_version":"0.4","goal":goal,"effects":["read"],
+            "types":{},"domains":{},"inputs":[],"output":output,"calls":calls,"body":body});
+        install(&dir, "effects.velme", &program, &ir.to_string());
+    }
+    let run = velme(
+        &dir,
+        &[
+            "run",
+            "effects.velme",
+            "--goal",
+            "Both",
+            "--record",
+            "run.json",
+            "--allow-effects",
+        ],
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let record: Value = serde_json::from_slice(&fs::read(dir.join("run.json")).unwrap()).unwrap();
+    assert_eq!(record["events"].as_array().unwrap().len(), 2);
+    fs::write(dir.join("data/a.txt"), "changed").unwrap();
+    for jobs in ["1", "4"] {
+        let run = velme(
+            &dir,
+            &[
+                "run",
+                "effects.velme",
+                "--replay",
+                "run.json",
+                "--live",
+                "--allow-effects",
+                "--jobs",
+                jobs,
+                "--json",
+            ],
+        );
+        replay_code(&run, "VL0904", 64);
+        assert!(run.stdout.contains("changed"), "{}", run.stdout);
+        let trust = &parsed(&run)["results"][0]["trust"];
+        assert_eq!(trust.get("effects"), Some(&Value::Null));
+        assert_eq!(trust.get("grants"), Some(&Value::Null));
+        assert_eq!(trust["validation_cached"], false);
+    }
+}
+
+#[test]
+fn p9d3_r3_recorded_stop_invalidates_observations() {
+    use serde_json::json;
+    let (dir, mut record, _) = recorded_read("recorded_trust_stop", "full");
+    record["events"] = json!([]);
+    for code in ["VL0603", "VL0611"] {
+        record["outcome"] = json!({"code":code,"failure":{"code":code,"message":"recorded stop"}});
+        put_record(&dir, &record);
+        let run = replay_json(&dir, false, "interp");
+        replay_code(&run, code, 3);
+        let trust = &parsed(&run)["results"][0]["trust"];
+        assert_eq!(trust.get("effects"), Some(&Value::Null));
+        assert_eq!(trust.get("grants"), Some(&Value::Null));
+        assert_eq!(trust["validation_cached"], false);
+    }
+}
+
+#[test]
+fn ac_cli_53_authority_is_operation_local() {
+    let project = copy("add", "trust_artifacts");
+    fs::write(project.join("policy.json"), r#"{"roots":["Add"]}"#).expect("policy");
+    let bindings = velme(
+        &project,
+        &[
+            "bindings",
+            ADD,
+            "--policy",
+            "policy.json",
+            "--out",
+            "generated",
+            "--json",
+        ],
+    );
+    assert_eq!(bindings.code, 0, "{}", bindings.stdout);
+    // Check emits goal results only for failed pins.
+    fs::rename(project.join(".velme/artifacts"), project.join("missing")).expect("hide artifacts");
+    let check = velme(&project, &["check", ADD, "--json"]);
+    assert_ne!(check.code, 0);
+    for reply in [bindings, check] {
+        let doc = parsed(&reply);
+        let results = doc["results"].as_array().expect("goal results");
+        assert!(!results.is_empty());
+        for result in results {
+            let trust = &result["trust"];
+            assert_eq!(trust.as_object().expect("trust").len(), 6);
+            assert!(trust["examples_rerun"].is_null());
+        }
+    }
+    let broken = copy("add_broken", "trust_failed_examples");
+    for command in ["test", "build"] {
+        let reply = velme(&broken, &[command, ADD, "--locked", "--json"]);
+        assert_ne!(reply.code, 0);
+        assert_eq!(parsed(&reply)["results"][0]["trust"]["examples_rerun"], true);
+    }
+    let limits = local_effects("trust_limits");
+    write_project_config(
+        &limits,
+        "[effects]\nread = [\"data\"]\n[effects.limits]\nread_max_ops = 1\n",
+    );
+    let stopped = parsed(&velme(
+        &limits,
+        &[
+            "trace",
+            "effects.velme",
+            "--goal",
+            "ReadTwice",
+            "--allow-effects",
+            "--json",
+        ],
+    ));
+    assert_eq!(stopped["results"][0]["trust"]["effective_limits"]["read_max_ops"], 1);
+    assert!(stopped["results"][0]["trust"]["grants"].is_null());
+    let (dir, _, live) = recorded_read("trust_read", "full");
+    let evidence = &live["results"][0]["trust"];
+    assert_eq!(evidence["effects"], serde_json::json!(["read_text:live"]));
+    assert_eq!(evidence["grants"], serde_json::json!(["read:data:live"]));
+    let replay = parsed(&replay_json(&dir, false, "interp"));
+    let trust = &replay["results"][0]["trust"];
+    assert_eq!(trust["effects"], serde_json::json!(["read_text:replayed"]));
+    assert_eq!(trust["grants"], serde_json::json!(["read:data:replayed"]));
+    assert!(!trust.to_string().contains("a.txt"));
+    assert_eq!(trust["examples_rerun"], false);
+
+    for command in ["test", "build"] {
+        let output = velme(&dir, &[command, "effects.velme", "--json"]);
+        let doc = parsed(&output);
+        let evidence = &doc["results"][0]["trust"];
+        assert_eq!(evidence.as_object().unwrap().len(), 6);
+        assert!(evidence["examples_rerun"].is_null());
+        assert!(!evidence.to_string().contains(":live"));
+    }
+}
+
+// P9d3 R1 F1/F13: exercise a binding actually loaded by this operation.
+#[test]
+fn p9d3_r3_credential_collisions_make_only_affected_fields_unavailable() {
+    let dir = copy("add", "trust_secret");
+    let source =
+        "language: velme/0.3\n\ngoal Effects() -> Text?:\n    effects read, fetch\n    plan: \"Read a file.\"\n";
+    fs::write(dir.join("effects.velme"), source).expect("credential fixture");
+    write_project_config(
+        &dir,
+        r#"[effects]
+read = ["data/fixture-key"]
+fetch = ["rates.example"]
+[effects.fetch_auth]
+"rates.example" = { secret = "shared", as = "bearer" }
+"#,
+    );
+    fs::create_dir_all(dir.join("data/fixture-key")).expect("credential fixture");
+    fs::write(dir.join("data/fixture-key/a"), "hello").expect("credential fixture");
+    let ir = serde_json::json!({
+        "ir_version":"0.4", "builtins_version":"0.4", "goal":"Effects", "effects":["fetch","read"],
+        "types":{
+            "HttpHeader":{"fields":[["name",{"t":"Text"}],["value",{"t":"Text"}]]},
+            "HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",{"t":"List","of":{"t":"Record","name":"HttpHeader"}}],["body",{"t":"Text"}]]}
+        }, "domains":{}, "inputs":[], "output":{"t":"Optional","of":{"t":"Text"}},
+        "body":{"kind":"effect", "op":"read_text", "args":[{"kind":"literal","type":{"t":"Text"},"value":"data/fixture-key/a"}]}
+    });
+    install(&dir, "effects.velme", &program(source), &ir.to_string());
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    let args = ["run", "effects.velme", "--goal", "Effects", "--json"];
+    let baseline = parsed(&velme_env(&dir, &args, &[("VELME_SECRET_SHARED", "other-key")], b""));
+    let trust = &baseline["results"][0]["trust"];
+    let version = trust["compiler_version"].as_str().expect("manifest version");
+    assert_eq!(trust["grants"], serde_json::json!(["read:data/fixture-key:live"]));
+    assert_eq!(trust["effects"], serde_json::json!(["read_text:live"]));
+    for (credential, fields) in [
+        ("fixture-key", &["grants"][..]),
+        ("read_text", &["effects"]),
+        ("live", &["effects", "grants"]),
+        (version, &["compiler_version"]),
+    ] {
+        let run = velme_env(&dir, &args, &[("VELME_SECRET_SHARED", credential)], b"");
+        assert_eq!(run.code, 0);
+        let mut expected = trust.clone();
+        for field in fields {
+            expected[*field] = Value::Null;
+        }
+        assert_eq!(parsed(&run)["results"][0]["trust"], expected);
+        assert!(!run.stdout.contains(credential));
+    }
 }
 
 fn put_record(dir: &Path, record: &Value) {
@@ -3754,27 +4033,96 @@ fn unused_send_grant_allows_live_digest_read_replay() {
     assert!(changed.stdout.contains("data/a.txt"));
 }
 
+#[test]
+fn p9d3_r2_f6_failed_fetch_reports_wait_ceiling() {
+    // Keep the socket open without replying until the run exhausts its wait budget.
+    let (dir, _listener, _) = fetch_record_project("fetch_text", "fetch_max_wait = \"30ms\"\n", "wait_cap");
+    let run = velme(
+        &dir,
+        &["run", "effects.velme", "--goal", "Effects", "--allow-effects", "--json"],
+    );
+    let doc = parsed(&run);
+    let result = &doc["results"][0];
+    assert_eq!(result["diagnostics"][0]["code"], "VL0609", "{doc}");
+    assert_eq!(result["trust"]["effective_limits"]["fetch_max_wait"], 30);
+}
+
+fn fetch_record_project(op: &str, extra_config: &str, name: &str) -> (PathBuf, std::net::TcpListener, String) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+    let address = listener.local_addr().expect("address");
+    let url = format!("http://{address}/data");
+    let dir = copy("add", name);
+    let output = if op == "fetch" { "HttpResponse" } else { "Text?" };
+    let source = format!(
+        "language: velme/0.3\n\ngoal Effects() -> {output}:\n    effects fetch\n    plan: \"Fetch local text.\"\n"
+    );
+    fs::write(dir.join("effects.velme"), &source).expect("source");
+    let config = format!(
+        "[effects]\nfetch = [\"{address}\"]\n[effects.limits]\nfetch_retries = 0\nfetch_timeout = \"1s\"\n{extra_config}"
+    );
+    fs::write(
+        dir.join("velme.toml"),
+        format!("{config}[effects.record]\nfetch = \"full\"\n"),
+    )
+    .expect("config");
+    let ir = serde_json::json!({"ir_version":"0.4","builtins_version":"0.4","goal":"Effects","effects":["fetch"],"types":{"HttpHeader":{"fields":[["name",{"t":"Text"}],["value",{"t":"Text"}]]},"HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",{"t":"List","of":{"t":"Record","name":"HttpHeader"}}],["body",{"t":"Text"}]]}},"domains":{},"inputs":[],"output":if op == "fetch" { serde_json::json!({"t":"Record","name":"HttpResponse"}) } else { serde_json::json!({"t":"Optional","of":{"t":"Text"}}) },"body":{"kind":"effect","op":op,"args":[{"kind":"literal","type":{"t":"Text"},"value":url}]}});
+    install(&dir, "effects.velme", &program(&source), &ir.to_string());
+    (dir, listener, url)
+}
+
+#[test]
+fn p9d3_r3_redirect_evidence_uses_recorded_policy_for_both_payloads() {
+    use serde_json::json;
+    for policy in ["digest", "full"] {
+        for redirects in ["same-host", "none"] {
+            let (dir, listener, _) = fetch_record_project("fetch_text", "", &format!("redirect_{policy}_{redirects}"));
+            let address = listener.local_addr().unwrap();
+            let config = format!(
+                "[effects]\nfetch = [\"{address}\"]\n[effects.options]\nfetch_redirects = \"{redirects}\"\n[effects.record]\nfetch = \"{policy}\"\n"
+            );
+            fs::write(dir.join("velme.toml"), config).unwrap();
+            let server = replay_http(listener.try_clone().unwrap(), "hello");
+            let recorded = velme(
+                &dir,
+                &[
+                    "run",
+                    "effects.velme",
+                    "--goal",
+                    "Effects",
+                    "--allow-effects",
+                    "--record",
+                    "run.json",
+                ],
+            );
+            assert_eq!(recorded.code, 0, "{}", recorded.stderr);
+            server.join().unwrap();
+            let server = (policy == "digest").then(|| replay_http(listener, "hello"));
+            let replay = replay_json(&dir, true, "interp");
+            assert_eq!(replay.code, 0, "{}{}", replay.stdout, replay.stderr);
+            if let Some(server) = server {
+                server.join().unwrap();
+            }
+            let mode = if policy == "digest" { "live" } else { "replayed" };
+            let trust = &parsed(&replay)["results"][0]["trust"];
+            assert_eq!(trust["effects"], json!([format!("fetch_text:{mode}")]));
+            let expected = if redirects == "none" {
+                json!([format!("fetch:{address}:{mode}")])
+            } else {
+                Value::Null
+            };
+            assert_eq!(trust.get("grants"), Some(&expected));
+        }
+    }
+}
+
 fn replay_fetch_full_digest_failures_and_offline_order() {
     for (op, unused_grant) in [("fetch", ""), ("fetch_text", ""), ("fetch_text", UNUSED_SEND_GRANT)] {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+        let (dir, listener, url) = fetch_record_project(
+            op,
+            unused_grant,
+            &format!("replay_http_{op}_{}", !unused_grant.is_empty()),
+        );
         let address = listener.local_addr().expect("address");
-        let url = format!("http://{address}/data");
-        let dir = copy("add", &format!("replay_http_{op}_{}", !unused_grant.is_empty()));
-        let output = if op == "fetch" { "HttpResponse" } else { "Text?" };
-        let source = format!(
-            "language: velme/0.3\n\ngoal Effects() -> {output}:\n    effects fetch\n    plan: \"Fetch local text.\"\n"
-        );
-        fs::write(dir.join("effects.velme"), &source).expect("source");
-        let config = format!(
-            "[effects]\nfetch = [\"{address}\"]\n[effects.limits]\nfetch_retries = 0\nfetch_timeout = \"1s\"\n{unused_grant}"
-        );
-        fs::write(
-            dir.join("velme.toml"),
-            format!("{config}[effects.record]\nfetch = \"full\"\n"),
-        )
-        .expect("config");
-        let ir = serde_json::json!({"ir_version":"0.4","builtins_version":"0.4","goal":"Effects","effects":["fetch"],"types":{"HttpHeader":{"fields":[["name",{"t":"Text"}],["value",{"t":"Text"}]]},"HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",{"t":"List","of":{"t":"Record","name":"HttpHeader"}}],["body",{"t":"Text"}]]}},"domains":{},"inputs":[],"output":if op == "fetch" { serde_json::json!({"t":"Record","name":"HttpResponse"}) } else { serde_json::json!({"t":"Optional","of":{"t":"Text"}}) },"body":{"kind":"effect","op":op,"args":[{"kind":"literal","type":{"t":"Text"},"value":url}]}});
-        install(&dir, "effects.velme", &program(&source), &ir.to_string());
         let server = replay_http(listener.try_clone().expect("listener"), "hello");
         let original = velme(
             &dir,
@@ -3817,10 +4165,21 @@ fn replay_fetch_full_digest_failures_and_offline_order() {
             ],
         );
         assert_eq!(replay.code, 0, "{}", replay.stdout);
+        let mut live = untimed(&parsed(&original)["results"]);
+        let recorded = untimed(&parsed(&replay)["results"]);
         assert_eq!(
-            untimed(&parsed(&original)["results"]),
-            untimed(&parsed(&replay)["results"])
+            live[0]["trust"]["grants"],
+            serde_json::json!([format!("fetch:{address}:live")])
         );
+        assert_eq!(
+            recorded[0]["trust"]["effects"],
+            serde_json::json!([format!("{op}:replayed")])
+        );
+        assert!(recorded[0]["trust"]["grants"].is_null());
+        for key in ["effects", "grants"] {
+            live[0]["trust"][key] = recorded[0]["trust"][key].clone();
+        }
+        assert_eq!(live, recorded);
         // p6s_gate_c1: a full result or recorded failure is still checked, even though it would not be repeated.
         let mut impossible = full.clone();
         impossible["events"][0]["path"] = serde_json::json!(["missing"]);

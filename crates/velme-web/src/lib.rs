@@ -663,6 +663,16 @@ impl Loaded {
         let failed = |working, diagnostics: &[Diagnostic]| {
             let mut report = self.report(working)?;
             report.failed(goal, diagnostics)?;
+            let locked = self.registry.get(self.goal).ok_or(HostTag::StaleHandle)?;
+            let trust = velme_runtime_core::trust::Trust {
+                examples_rerun: Some(false),
+                compiler_version: Some(locked.manifest.compiler_version.clone()),
+                validation_cached: Some(false),
+                effects: Some(Vec::new()),
+                grants: Some(Vec::new()),
+                ..Default::default()
+            };
+            report.trust(&trust)?;
             report.finish()
         };
         let inputs = match inputs {
@@ -727,6 +737,8 @@ impl Loaded {
             Arc::clone(&adapter.files),
             snapshot,
             self.purpose == HandlePurpose::Preview,
+            #[cfg(feature = "parity")]
+            adapter.probe.replay,
             Arc::clone(&host),
         )?;
         Ok(Outcome::Scope(Box::new(Snapshot {
@@ -752,11 +764,10 @@ impl Loaded {
         } = snapshot;
         let target = self.program.goals.get(self.goal.0).ok_or(HostTag::StaleHandle)?;
         let goal = &target.name;
-        let options = browser.options(
-            Arc::clone(&adapter.clock),
-            flags.trace,
-            transitive_effects(&self.program, self.goal).contains("write"),
-        );
+        let effects = transitive_effects(&self.program, self.goal);
+        let mut options = browser.options(Arc::clone(&adapter.clock), flags.trace, effects.contains("write"));
+        #[cfg(feature = "parity")]
+        adapter.probe.lower(&mut options);
         if let Some(requests) = &browser.preview {
             let outcome = reports::preview(
                 &self.file,
@@ -769,7 +780,17 @@ impl Loaded {
             )?;
             return Ok((outcome, None));
         }
+        let locked = self.registry.get(self.goal).ok_or(HostTag::StaleHandle)?;
+        let mut trust = velme_runtime_core::trust::Trust::for_run(target, &locked.manifest.compiler_version, &options);
+        let log = browser.evidence.clone();
+        options.evidence = Some(log.clone());
         let mut run = self.schedule(inputs, options, &host, adapter)?;
+        if effects.iter().all(|effect| *effect == "read") {
+            log.finish(&mut trust);
+        } else {
+            trust.effects = None;
+            trust.grants = None;
+        }
         if host.exhausted() {
             return Err(HostTag::BrowserResourceLimit);
         }
@@ -819,6 +840,7 @@ impl Loaded {
         #[cfg(feature = "parity")]
         adapter.probe.before_report(&mut run);
         report.run(goal, &run, flags.trace)?;
+        report.trust(&trust)?;
         #[cfg(feature = "parity")]
         report.tighten(&adapter.probe);
         Ok((report.finish()?, files))

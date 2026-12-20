@@ -624,7 +624,7 @@ fn native_dossier() {
 }
 
 #[test]
-fn p7b_g8_r3_read_reason_parity() {
+fn p9d3_r2_f2_denied_read_attempt_and_read_reason_parity() {
     let out = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("case output");
     Cases {
         out: out.path().to_owned(),
@@ -649,6 +649,17 @@ impl Cases {
         let dir = scratch.path();
         let mut files = effect_project_in(dir.to_owned());
         files.config = Some(b"[effects]\nread = [\"data\"]\n[effects.limits]\nread_max_bytes = 4\n".to_vec());
+        let denied = Case::new(&files, EFFECT_FILE, "Read", r#"{"path":"data/../velme.toml"}"#);
+        let report = self.add("read-denied", &denied, "VL0803");
+        let trust = &report["results"][0]["trust"];
+        assert_eq!(trust["effects"], json!(["read_text:live"]));
+        assert_eq!(trust["grants"], json!([]));
+        // Path diagnostics differ between the virtual and native filesystems.
+        for text in native::reports(dir, &denied) {
+            let native: Value = serde_json::from_str(&text).expect("native report");
+            assert_eq!(codes(&native), ["VL0803"]);
+            assert_eq!(&native["results"][0]["trust"], trust);
+        }
         for (name, path, reason) in [
             ("read-limit", "data/sub/file", "it's bigger than `read_max_bytes` (4 B)"),
             (
@@ -799,7 +810,13 @@ read_max_bytes = 4
         assert_eq!(record.code, 0, "{}{}", record.stdout, record.stderr);
         fs::write(dir.join("data/item"), "changed").expect("distinguish replay from live");
         let mut read = make("Read", r#"{"path":"data/item"}"#);
-        read.store.push(("data/item".into(), "recorded".into()));
+        read.header["probe"] = json!({"replay":true});
+        let record: Value = serde_json::from_slice(&fs::read(dir.join("record.json")).expect("record")).expect("JSON");
+        let event = &record["events"][0];
+        assert_eq!(event["op"], "read_text");
+        let path = event["args"][0]["value"].as_str().expect("recorded path");
+        let contents = event["result"].as_str().expect("recorded text");
+        read.store.push((path.into(), contents.into()));
         let value = self.add("replay", &read, "");
         assert_eq!(value["results"][0]["result"], "recorded");
         self.cli(dir, &["trace", EFFECT_FILE, "--replay", "record.json"], true);

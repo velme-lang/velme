@@ -139,6 +139,7 @@ impl Grant {
 /// its effects run under (`tooling/41` R-SEC-14, `runtime/30` R-RUN-31).
 #[derive(Debug)]
 pub struct Grants {
+    pub(crate) evidence: Option<velme_runtime_core::trust::Observations>,
     root: PathBuf,
     read: Vec<Grant>,
     write: Vec<Grant>,
@@ -323,6 +324,7 @@ impl Grants {
                 .unwrap_or(false)
         };
         Grants {
+            evidence: None,
             root,
             read: config.read.iter().map(|g| Grant::new(g)).collect(),
             write: config.write.iter().map(|g| Grant::new(g)).collect(),
@@ -344,6 +346,60 @@ impl Grants {
 
     pub(crate) fn limit(&self, key: &str) -> u64 {
         self.config.limits.get(key).copied().unwrap_or(u64::MAX)
+    }
+
+    /// Share the run's authority observations with the transport.
+    pub fn with_evidence(mut self, evidence: Option<velme_runtime_core::trust::Observations>) -> Self {
+        self.evidence = evidence;
+        self
+    }
+
+    pub(crate) fn staged(&self, path: &str, mode: &str) {
+        let Some(log) = &self.evidence else { return };
+        log.effect("write", mode);
+        let selected = Grant::new(path);
+        for g in &self.write {
+            if g.relative == selected.relative
+                && g.parts.len() < selected.parts.len()
+                && selected.parts.starts_with(&g.parts)
+            {
+                log.grant("write", &g.text, mode);
+            }
+        }
+    }
+
+    pub(crate) fn observe(&self, operation: &str, args: &[Value], mode: &str) {
+        let Some(log) = &self.evidence else { return };
+        log.effect(operation, mode);
+        match operation {
+            "now_ms" | "today" if self.config.clock => log.grant("clock", "true", mode),
+            "fresh_seed" if self.config.random => log.grant("random", "true", mode),
+            "read_text" | "list_files" => {
+                if let Some(Value::Text(path)) = args.first()
+                    && let Ok(checked) = self.check(Capability::Read, path)
+                {
+                    let selected = Grant::new(&checked.text);
+                    for g in &self.read {
+                        if g.relative == selected.relative && selected.parts.starts_with(&g.parts) {
+                            log.grant("read", &g.text, mode);
+                        }
+                    }
+                }
+            }
+            "fetch" | "fetch_text" if mode == "replayed" => {
+                use velme_runtime_core::fetch::{grant_refusal, matching_authorities, request_host, request_uri};
+                if let Some(Value::Text(url)) = args.first()
+                    && let Ok(uri) = request_uri(url)
+                    && let Some(host) = request_host(&uri)
+                    && grant_refusal(&self.config.fetch, &uri, uri.scheme_str().unwrap_or_default(), host).is_none()
+                {
+                    for g in matching_authorities(&self.config.fetch, &uri, host) {
+                        log.grant("fetch", g, mode);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn grants(&self, capability: Capability) -> &[Grant] {
@@ -1558,6 +1614,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("project directory");
         dir
+    }
+
+    #[test]
+    fn p9d3_all_matching_replay_grants() {
+        let mut policy = config(&["data", "data/nested"], &[], false);
+        policy.fetch = vec!["api.example.com".into(), "*.example.com".into()];
+        policy.options.insert("fetch_redirects".into(), "none".into());
+        let log = velme_runtime_core::trust::Observations::default();
+        let grants = Grants::new(policy, PathBuf::new()).with_evidence(Some(log.clone()));
+        for _ in 0..2 {
+            grants.observe("read_text", &[Value::text("data/nested/secret")], "replayed");
+            grants.observe(
+                "fetch_text",
+                &[Value::text("https://api.example.com/secret")],
+                "replayed",
+            );
+        }
+        let mut trust = velme_runtime_core::trust::Trust::default();
+        log.finish(&mut trust);
+        assert_eq!(
+            trust.grants.expect("complete"),
+            [
+                "fetch:*.example.com:replayed",
+                "fetch:api.example.com:replayed",
+                "read:data/nested:replayed",
+                "read:data:replayed"
+            ]
+        );
     }
 
     fn config(read: &[&str], write: &[&str], follow: bool) -> EffectConfig {

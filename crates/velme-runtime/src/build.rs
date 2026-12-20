@@ -92,6 +92,29 @@ pub fn build_with_lock_guard(
             first_contact,
         )
         .await;
+        {
+            let logs = host.observations.lock().unwrap_or_else(|e| e.into_inner());
+            for result in &mut report.goals {
+                if let Some((index, goal)) = input
+                    .program
+                    .goals
+                    .iter()
+                    .enumerate()
+                    .find(|(_, g)| g.name == result.goal)
+                {
+                    let log = logs.get(&GoalId(index));
+                    if log.is_some() {
+                        // Synthesis can verify a directly validated candidate without publishing it.
+                        result.trust.validation_cached = Some(false);
+                        let mut options = host.options.clone();
+                        options.effect_limits = velme_runtime_core::effects::EffectLimits::ceilings();
+                        result.trust.effective_limits = options.locked_trust(goal, "").effective_limits;
+                    }
+                    result.trust.examples_rerun = (!goal.examples.is_empty()).then_some(log.is_some());
+                    log.cloned().unwrap_or_default().finish(&mut result.trust);
+                }
+            }
+        }
         if let Some(rebuilt) = rebuilt {
             let mut notices = RebuildNotices {
                 host: &host,
@@ -164,6 +187,7 @@ impl BuildStore for NativeStore<'_> {
 }
 
 struct NativeVerification<'a> {
+    observations: std::sync::Mutex<std::collections::BTreeMap<GoalId, velme_runtime_core::trust::Observations>>,
     input: &'a BuildInput<'a>,
     program: Arc<Program>,
     options: Options,
@@ -174,6 +198,7 @@ impl<'a> NativeVerification<'a> {
     fn new(input: &'a BuildInput<'a>) -> Self {
         Self {
             input,
+            observations: Default::default(),
             program: Arc::new(input.program.clone()),
             options: Options {
                 backend: Backend::Interp,
@@ -204,6 +229,15 @@ impl VerificationHost for NativeVerification<'_> {
         inputs: Vec<Value>,
         effects: &VerificationEffects,
     ) -> Result<(Invocation, Option<velme_synth::CheckMeter>), Vec<Diagnostic>> {
+        let mut options = self.options.portable();
+        options.evidence = Some(
+            self.observations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(goal)
+                .or_default()
+                .clone(),
+        );
         guard_verification(|| {
             velme_runtime_core::verification::verify_run(
                 &self.options.executor(),
@@ -211,7 +245,7 @@ impl VerificationHost for NativeVerification<'_> {
                 goal,
                 self.input.source,
                 &registry,
-                &self.options.portable(),
+                &options,
                 inputs,
                 effects,
             )

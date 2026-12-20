@@ -4,7 +4,7 @@ export type Trust = {
   examples_rerun: boolean | null;
   compiler_version: string | null;
   validation_cached: boolean | null;
-  effective_limits: object | null;
+  effective_limits: Readonly<Record<string, number>> | null;
   effects: string[] | null;
   grants: string[] | null;
 };
@@ -34,7 +34,7 @@ export type Failure =
   | { kind: "stale_binding"; identities: Readonly<{ expected: string; actual: string }> };
 type Failed = { ok: false; failure: Failure };
 export type Result<T> = { ok: true; value: T } | Failed;
-export type Call<T> = Promise<({ ok: true; value: T; bytes: Uint8Array } | Failed) & { trust?: Trust }>;
+export type Call<T> = Promise<({ ok: true; value: T; bytes: Uint8Array } | Failed) & { trust: Trust }>;
 export type Options = { signal?: AbortSignal; limits?: Record<string, number | string> };
 export type Snapshot = { path: Uint8Array; source: Uint8Array; config?: Uint8Array; lock: Uint8Array;
   artifacts: readonly (readonly [Uint8Array, Uint8Array])[] };
@@ -45,5 +45,5 @@ export type Bindings<P> = Readonly<{ format: "velme-bindings/1"; body: string; d
 export function decimal(text: string): Result<Decimal>;
 export function createRuntime(wasm: Uint8Array, build: string): {
   loadLocked<P>(snapshot: Snapshot, bindings: Bindings<P>, policy: Policy, options?: Options & { transport?: "worker" }):
-    Promise<Result<P> & { trust?: Trust | readonly Trust[] }>;
+    Promise<Result<P> & { trust: readonly Trust[] }>;
 };

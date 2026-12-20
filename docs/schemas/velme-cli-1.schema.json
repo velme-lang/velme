@@ -64,6 +64,18 @@
     "hasReports": {
       "anyOf": [{ "required": ["mutation"] }, { "required": ["branch_coverage"] }]
     },
+    "trust": {
+      "type": "object", "additionalProperties": false,
+      "required": ["examples_rerun", "compiler_version", "validation_cached", "effective_limits", "effects", "grants"],
+      "properties": {
+        "examples_rerun": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+        "compiler_version": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "validation_cached": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+        "effective_limits": {"anyOf": [{"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}, {"type": "null"}]},
+        "effects": {"anyOf": [{"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*:(live|replayed|stubbed)$"}}, {"type": "null"}]},
+        "grants": {"anyOf": [{"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*:[\\s\\S]+:(live|replayed|stubbed)$"}}, {"type": "null"}]}
+      }
+    },
     "goalResult": {
       "type": "object",
       "required": ["goal", "status", "diagnostics"],
@@ -74,6 +86,7 @@
       },
       "properties": {
         "goal": { "type": "string" },
+        "trust": { "$ref": "#/$defs/trust" },
         "status": { "$ref": "#/$defs/goalStatus" },
         "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } },
         "result": { "$ref": "#/$defs/value", "description": "The goal's value, and only ever that (D-111)." },

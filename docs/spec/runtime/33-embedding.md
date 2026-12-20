@@ -34,6 +34,21 @@ reading arrays by bounded own indices from their own length descriptor without i
 | `runtime_error` | Native diagnostics or reason `transport`. |
 | `stale_binding` | `identities.expected` holds the supplied digest and `identities.actual` the verified digest. No language code, host reason or program handle. |
 
+### Operation evidence (D-347, D-349, D-350)
+
+Every load and call result, success or failure, carries `trust`. A call carries the six-field object of
+tooling/40 R-CLI-40. A load carries an array of those objects in requested root order, even for one root.
+Before root selection is available a failed load carries one unavailable observation. An unavailable
+observation has all six fields null. Native, Node and browser hosts return unavailable observations for
+busy or disposed handles and whenever the host retires a load or call through cancellation, disposal,
+a host deadline or worker retirement, even after admission. Preserve admitted evidence for deterministic
+execution failures and language watchdog diagnostics, subject to the membership rule in R-CLI-40.
+Pure admission and calls
+report false for example reruns and direct validation, the manifest compiler version and empty effect and
+grant arrays. Effective limits include `snapshot_bytes`, `message_bytes`, `live_bytes`, `frames`, `load_ms`,
+`max_run_fuel`, `max_run_output_bytes`, `run_ms`, `max_goal_calls`, and the root's `max_fuel` and `max_memory` (bytes) after
+source and host reductions. Constructors and standalone codecs have no trust field.
+
 ## 2. Acceptance criteria
 
 | Id | Slice | Observable test |
@@ -53,3 +68,4 @@ reading arrays by bounded own indices from their own length descriptor without i
 | AC-EMB-13 | P9c/P9e | Run the same domain-bearing goal directly and as a child. Compare native and embedded fuel and memory counters for each path at exactly sufficient fuel and one unit below. Include `nothing`, repeated paths and domain-free branches. Reject invalid internal source literals at load in P9c. |
 | AC-EMB-14 | P9d | With unchanged source and lock, independently remap an event to a same-signature selected root. Old bindings give `stale_binding`. Map to an unselected reachable child and require `refused`. Neither exposes methods or executes a body. |
 | AC-EMB-15 | P9d/P9e | Generate and execute bindings for casing collisions, `Dispose`, `constructor`, `__proto__`, user-defined `Entry` and same-shaped nominal records. Reject forged brands and inherited slots. Round-trip quotes, line breaks and executable-looking strings as inert data in fields, predicates and event names. In P9e reject cross-domain substitutions, copies and casts for both AC-EMB-11 pairs at access and encoding, including nested optional values. |
+| AC-EMB-16 | P9d | Compare native, Node and Chromium trust for successful and failed loads and calls. Check ordered roots, reduced failed-call limits, busy, disposed, cancelled, deadline and pre-admission refusals and absence from constructors and codecs. |

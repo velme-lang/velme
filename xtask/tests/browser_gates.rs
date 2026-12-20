@@ -353,7 +353,7 @@ fn ac_web_03_paste_authoring() {
 // AC-EMB-04 adds Worker lifetime probes to the native limit tests. AC-EMB-05
 // joins state.rs refusal and wire tests to the seeded, CLI and restart gates.
 #[test]
-fn ac_emb_03_pure_embedding_and_stage_one_compatibility() {
+fn ac_emb_16_pure_embedding_and_stage_one_compatibility() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 

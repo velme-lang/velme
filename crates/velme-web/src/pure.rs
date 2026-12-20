@@ -33,6 +33,8 @@ fn pairs(limits: &Limits) -> Vec<(&str, &str)> {
 
 #[derive(Deserialize)]
 struct Settings {
+    // Captured by the host before transport, without decoding the policy under invalid limits.
+    root_count: Option<String>,
     limits: Limits,
 }
 
@@ -113,7 +115,8 @@ fn encode(cap: usize, value: impl Serialize) -> Vec<u8> {
 }
 
 #[derive(Serialize)]
-struct Outcome<'a> {
+struct Outcome<'a, T> {
+    trust: T,
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     value: Option<&'a str>,
@@ -166,6 +169,7 @@ fn failed(failure: Failure, path: &str, source: &str, trace: bool, cap: usize) -
     encode(
         cap,
         Outcome {
+            trust: failure.trust,
             ok: false,
             value: None,
             failure: Some(Problem {
@@ -243,6 +247,7 @@ impl Pure {
             Ok(done) => encode(
                 cap,
                 Outcome {
+                    trust: done.trust,
                     ok: true,
                     value: Some(&done.value),
                     failure: None,
@@ -279,10 +284,17 @@ impl Pure {
         // Skip root and event collections until the caller's lower ceilings
         // have also been charged. Settings themselves fit the system reserve.
         let settings: Settings = serde_json::from_str(metadata).ok()?;
+        let roots = match settings.root_count {
+            Some(count) => count.parse::<usize>().ok().filter(|n| (1..=size).contains(n))?,
+            None => 1,
+        };
         let limits = pairs(&settings.limits);
         let mut budget = match Transport::load(&limits) {
             Ok(budget) => budget,
-            Err(error) => return Some(failed(error, "", "", false, MAX_MESSAGE_BYTES)),
+            Err(mut error) => {
+                error.trust = embed::FailureTrust::Load(roots);
+                return Some(failed(error, "", "", false, MAX_MESSAGE_BYTES));
+            }
         };
         if budget.reserve(size, metadata).is_err() {
             return Some(RESOURCE.to_vec());
@@ -294,7 +306,10 @@ impl Pure {
         }
         let policy = match Policy::parse(raw) {
             Ok(policy) => policy,
-            Err(error) => return Some(failed(error, "", "", false, MAX_MESSAGE_BYTES)),
+            Err(mut error) => {
+                error.trust = embed::FailureTrust::Load(roots);
+                return Some(failed(error, "", "", false, MAX_MESSAGE_BYTES));
+            }
         };
         let expected = if let Some(Expected { body, digest, slots }) = meta.expected {
             let mut bytes = u32::try_from(body.len()).ok()?.to_le_bytes().to_vec();
@@ -355,12 +370,14 @@ impl Pure {
                 };
                 #[derive(Serialize)]
                 struct Loaded<'a> {
+                    trust: &'a [velme_runtime_core::trust::Trust],
                     ok: bool,
                     value: Layout<'a>,
                 }
                 let reply = encode(
                     budget.message.min(available / 2),
                     Loaded {
+                        trust: &handle.trust,
                         ok: true,
                         value: layout,
                     },
@@ -427,7 +444,8 @@ mod tests {
                 frame.extend_from_slice(text.as_bytes());
             };
             let limits = case.get("loadLimits").unwrap_or(&fixture["limits"]);
-            push(&json!({"limits":limits,"config":false}).to_string());
+            let roots = case["roots"].as_array().unwrap().len();
+            push(&json!({"limits":limits,"config":false,"root_count":roots.to_string()}).to_string());
             push(&json!({"roots":case["roots"],"events":[]}).to_string());
             for key in ["path", "source", "lock"] {
                 push(fixture[key].as_str().unwrap());
@@ -439,9 +457,19 @@ mod tests {
                 }
             }
             let mut pure = Pure::new();
-            assert_eq!(pure.load(&frame[..frame.len() - 1]), MALFORMED);
+            // Invalid limits reject before the remaining sections are decoded.
+            if case["name"] != "p9d3_r2_f3_invalid_limits" {
+                assert_eq!(pure.load(&frame[..frame.len() - 1]), MALFORMED);
+            }
             let mut output = pure.load(&frame);
-            if serde_json::from_slice::<Value>(&output).unwrap()["ok"] == true {
+            let admission: Value = serde_json::from_slice(&output).unwrap();
+            if case["name"] == "p9d3_r2_f3_invalid_limits" {
+                assert_eq!(admission["trust"].as_array().unwrap().len(), roots, "{admission}");
+            }
+            if admission["ok"] == true {
+                // P9d3 R1 F12. Keep admission evidence independently of the call.
+                let key = format!("{}-load", case["name"].as_str().unwrap());
+                assert!(results.insert(key, admission["trust"].to_string()).is_none());
                 // P9d2 review finding 1: native verdicts and locations for the JS codec corpus.
                 if case["name"] == "exact" {
                     for raw in fixture["rawFrames"].as_array().unwrap() {
@@ -463,7 +491,10 @@ mod tests {
             }
             assert!(
                 results
-                    .insert(case["name"].as_str().unwrap(), String::from_utf8(output).unwrap())
+                    .insert(
+                        case["name"].as_str().unwrap().to_owned(),
+                        String::from_utf8(output).unwrap()
+                    )
                     .is_none()
             );
             assert_eq!(pure.dispose(), OK);
@@ -475,7 +506,7 @@ mod tests {
             serde_json::from_str(include_str!("../../../tests/browser/embed-native.json")).unwrap();
         assert_eq!(results.len(), expected.len());
         for (name, result) in results {
-            assert_eq!(project(&result), project(&expected[name]), "{name}");
+            assert_eq!(project(&result), project(&expected[&name]), "{name}");
         }
     }
 

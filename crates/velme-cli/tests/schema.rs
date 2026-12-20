@@ -44,6 +44,9 @@ fn ac_cli_12_every_json_snapshot_validates_against_the_schema() {
         if value.get("format").and_then(Value::as_str) != Some("velme-cli/1") {
             continue;
         }
+        for result in value["results"].as_array().unwrap() {
+            assert_eq!(result["trust"].as_object().expect("R-CLI-40").len(), 6);
+        }
         envelopes += 1;
         assert_cli_envelope(&value);
     }
@@ -219,5 +222,41 @@ fn a2_binding_files_are_nonempty_unique_and_owned() {
     assert!(violations(files, &json!(["bindings.mjs", "bindings.d.mts"])).is_empty());
     for invalid in [json!([]), json!(["bindings.mjs", "bindings.mjs"]), json!(["other"])] {
         assert!(!violations(files, &invalid).is_empty());
+    }
+}
+
+#[test]
+fn p9d3_r3_trust_identifiers_preserve_entry_colons_and_require_modes() {
+    use serde_json::json;
+    let schema: Value =
+        serde_json::from_str(&fs::read_to_string(repo("docs/schemas/velme-cli-1.schema.json")).unwrap()).unwrap();
+    let good = json!({"format":"velme-cli/1","status":"ok","diagnostics":[],"notices":[],
+    "results":[{"goal":"Read","status":"ok","diagnostics":[],"trust":{
+        "examples_rerun":false,"compiler_version":null,"validation_cached":false,"effective_limits":{},
+        "effects":["fetch:live","read_text:replayed","send:stubbed"],
+        "grants":["fetch:example.org:8443:live","read:data/abc:xyz:replayed","send:orders:stubbed"]
+    }}]});
+    assert!(violations(&schema, &good).is_empty());
+    for (field, invalid) in [
+        (
+            "effects",
+            &["fetch", ":live", "fetch:unknown", "fetch:x:live", "«shared»:live"][..],
+        ),
+        (
+            "grants",
+            &[
+                "fetch:live",
+                ":host:live",
+                "fetch::live",
+                "fetch:host:unknown",
+                "fetch:host:live\n",
+            ],
+        ),
+    ] {
+        for value in invalid {
+            let mut bad = good.clone();
+            bad["results"][0]["trust"][field] = json!([value]);
+            assert!(!violations(&schema, &bad).is_empty(), "{value:?}");
+        }
     }
 }

@@ -116,6 +116,9 @@ pub trait RunFiles: std::fmt::Debug + Send + Sync {
     /// Checks a path against grants and returns its staging spelling.
     fn stage_path(&self, path: &str, goal: &str, span: Span) -> Result<String, Diagnostic>;
 
+    /// Observes an admitted batch before any attempt at publication.
+    fn staged(&self, _files: &[StagedFile]) {}
+
     /// Publishes one validated, deduplicated batch.
     fn publish(
         &self,

@@ -7,6 +7,26 @@ expression: run.stdout
   "status": "ok",
   "results": [
     {
+      "trust": {
+        "examples_rerun": false,
+        "compiler_version": "0.5.0-alpha.1",
+        "validation_cached": false,
+        "effective_limits": {
+          "fetch_max_ops": 256,
+          "fetch_max_wait": 120000,
+          "max_fuel": 10000000,
+          "max_goal_calls": 10000,
+          "max_memory": 67108864,
+          "max_run_fuel": 5000000000,
+          "max_run_output_bytes": 268435456,
+          "read_max_ops": 256,
+          "run_ms": 300000,
+          "write_max_bytes": 16777216,
+          "write_max_files": 1000
+        },
+        "effects": [],
+        "grants": []
+      },
       "goal": "FindBadge",
       "status": "ok",
       "diagnostics": [],

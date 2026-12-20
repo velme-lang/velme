@@ -195,6 +195,9 @@ impl Response {
 
 #[derive(Debug)]
 pub(super) struct BrowserEffects {
+    pub(super) evidence: velme_runtime_core::trust::Observations,
+    #[cfg(feature = "parity")]
+    replay: bool,
     pub(super) project: Arc<ProjectEffects>,
     files: Arc<Files>,
     fixtures: BTreeMap<Vec<u8>, Result<Response, Cow<'static, str>>>,
@@ -209,6 +212,7 @@ impl BrowserEffects {
         files: Arc<Files>,
         snapshot: EffectSnapshot<'_>,
         preview: bool,
+        #[cfg(feature = "parity")] replay: bool,
         host: Arc<HostBudget>,
     ) -> Result<Arc<Self>, HostTag> {
         let limit = project
@@ -232,6 +236,9 @@ impl BrowserEffects {
             }
         }
         Ok(Arc::new(Self {
+            evidence: Default::default(),
+            #[cfg(feature = "parity")]
+            replay,
             project,
             files,
             fixtures,
@@ -325,13 +332,21 @@ impl BrowserEffects {
                     .get("read_max_bytes")
                     .copied()
                     .ok_or(velme_builtins::Error::Internal)?;
-                if operation == "read_text" {
-                    let path = self.project.read.authorize("read", text)?;
-                    access("read_text")?;
+                let read = operation == "read_text";
+                let mode = "live";
+                #[cfg(feature = "parity")]
+                let mode = if self.replay { "replayed" } else { mode };
+                self.evidence.effect(operation, mode);
+                let path = self.project.read.authorize(if read { "read" } else { "list" }, text)?;
+                access(if read { "read_text" } else { "list_files" })?;
+                for entry in &self.project.config.read {
+                    if Roots::admits_read(entry, &path) {
+                        self.evidence.grant("read", entry, mode);
+                    }
+                }
+                if read {
                     self.files.read(&path, &self.project.read, limit)
                 } else {
-                    let path = self.project.read.authorize("list", text)?;
-                    access("list_files")?;
                     self.files.list(&path, &self.project.read, limit)
                 }
             }
@@ -443,6 +458,8 @@ mod tests {
                 fixtures: &[],
             },
             true,
+            #[cfg(feature = "parity")]
+            false,
             Arc::new(HostBudget::new(crate::WORKING_BYTES as u64, 128)),
         )
         .expect("offline effects");

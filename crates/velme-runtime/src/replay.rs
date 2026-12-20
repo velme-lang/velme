@@ -491,6 +491,7 @@ impl RunRecord {
     /// Make a fresh replay handler; `live` is used only for digest results.
     pub fn handler(self: &Arc<Self>, program: &Program, live: Option<Arc<dyn EffectHandler>>) -> Replay {
         Replay {
+            evidence: Default::default(),
             record: Arc::clone(self),
             program: program.clone(),
             live,
@@ -520,6 +521,7 @@ struct State {
 /// Answers effect calls from a record, retaining divergence for the CLI (R-RUN-38).
 #[derive(Debug)]
 pub struct Replay {
+    evidence: std::sync::OnceLock<crate::Grants>,
     record: Arc<RunRecord>,
     program: Program,
     live: Option<Arc<dyn EffectHandler>>,
@@ -544,6 +546,21 @@ impl Replay {
     /// Install recorded limits, grants, seed, clock and policy; stage normally, but skip disk commit.
     pub fn options(self: &Arc<Self>, mut options: Options) -> Result<Options, Diagnostic> {
         let config = self.record.config()?;
+        options.replaying = true;
+        // D-349: neither a stored response nor repeating a digest reveals the original redirect hops.
+        if let Some(log) = &options.evidence
+            && config.options.get("fetch_redirects").and_then(Json::as_str) != Some("none")
+            && self
+                .record
+                .events()
+                .iter()
+                .any(|event| matches!(string(event, "op"), "fetch" | "fetch_text"))
+        {
+            log.missing_grants();
+        }
+        self.evidence.get_or_init(|| {
+            crate::Grants::new(config.clone(), Default::default()).with_evidence(options.evidence.clone())
+        });
         options.effect_limits = EffectLimits::of(&config);
         options.effects = Arc::clone(self) as Arc<dyn EffectHandler>;
         if self.record.document.get("historical_send").is_some() {
@@ -561,7 +578,9 @@ impl Replay {
         options.now_ms = self.record.document.get("now_ms").and_then(Json::as_u64);
         options.record_policy = policy(&self.record.document);
         // Staging checks only grant text and limits; the unused root is never opened without commit.
-        options.writes = Some(Arc::new(crate::Grants::new(config, Default::default())));
+        options.writes = Some(Arc::new(
+            crate::Grants::new(config, Default::default()).with_evidence(options.evidence.clone()),
+        ));
         options.commit_writes = false;
         Ok(options)
     }
@@ -629,6 +648,13 @@ impl Replay {
     /// divergences found, the one at the lowest (path, ordinal) is reported, whatever order they were found in.
     pub fn finish(&self, run: &mut GoalRun) -> Result<Vec<String>, Diagnostic> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // A live divergence can stop siblings outside the scheduler. Recorded stops can also
+        // replace the outcome here, after the scheduler has published its observations.
+        if (self.halted(&state) || state.missing_stop || state.send_stopped)
+            && let Some(log) = self.evidence.get().and_then(|grants| grants.evidence.as_ref())
+        {
+            log.stopped();
+        }
         if let Some((_, diagnostic)) = state.issues.iter().min_by(|(a, _), (b, _)| event_order(a, b)) {
             return Err(diagnostic.clone());
         }
@@ -773,6 +799,9 @@ impl EffectHandler for Replay {
             }
         }
         if matches!(operation, "now_ms" | "today" | "fresh_seed") {
+            if let Some(g) = self.evidence.get() {
+                g.observe(operation, args, "replayed");
+            }
             let number = if matches!(operation, "now_ms" | "today") {
                 self.record.document.get("now_ms").and_then(Json::as_u64)
             } else {
@@ -843,6 +872,11 @@ impl EffectHandler for Replay {
         });
         if string(event, "op") != operation || !matching_args {
             return self.issue(at, self.divergence("operation or arguments changed"));
+        }
+        if (event.get("digest").is_none() || self.live.is_none())
+            && let Some(g) = self.evidence.get()
+        {
+            g.observe(operation, args, "replayed");
         }
         let result = if let Some(f) = event.get("failure") {
             Err(match string(f, "code") {

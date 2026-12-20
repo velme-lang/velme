@@ -35,6 +35,9 @@ pub const MUTATION_WALL_CLOCK: Duration = Duration::from_secs(300);
 /// One goal's complete report, with valid candidates in catalogue order (R-SYNTH-86).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MutationReport {
+    /// Evidence for the enclosing goal result, outside the mutation payload.
+    #[serde(skip)]
+    pub trust: velme_runtime_core::trust::Trust,
     /// The selected goal.
     pub goal: GoalId,
     /// Address of the original locked artifact, even if it has no candidates.
@@ -166,6 +169,8 @@ pub fn test_mutants(
 
 /// A failed analysis diagnostic and the goal that owns it, if any.
 pub struct MutationFailure {
+    /// Baseline evidence, including rejected examples.
+    pub trust: velme_runtime_core::trust::Trust,
     /// The goal associated with the failure, or none for a command-level abort.
     pub goal: Option<GoalId>,
     /// The diagnostic emitted by the analysis.
@@ -174,7 +179,11 @@ pub struct MutationFailure {
 
 impl MutationFailure {
     fn command(diagnostic: Diagnostic) -> Self {
-        Self { goal: None, diagnostic }
+        Self {
+            goal: None,
+            diagnostic,
+            trust: Default::default(),
+        }
     }
 
     fn for_goal(goal: GoalId, diagnostic: Diagnostic) -> Self {
@@ -183,6 +192,7 @@ impl MutationFailure {
             _ => Self {
                 goal: Some(goal),
                 diagnostic,
+                trust: Default::default(),
             },
         }
     }
@@ -257,6 +267,19 @@ fn test_locked(
         return Err(vec![MutationFailure::command(diagnostic.clone())]);
     }
     within(command, first).map_err(command_failure)?;
+    let load_failure = |goal: GoalId, diagnostic, version: Option<&String>| {
+        let mut failure = MutationFailure::for_goal(goal, diagnostic);
+        if let Some(version) = version {
+            failure.trust.compiler_version = Some(version.clone());
+            failure.trust.validation_cached = Some(false);
+            failure.trust.examples_rerun = program
+                .goals
+                .get(goal.0)
+                .filter(|g| !g.examples.is_empty())
+                .map(|_| false);
+        }
+        failure
+    };
     if !failures.is_empty() {
         if !loads.failures.is_empty() && !failures.iter().any(|(_, d)| d.code == Code::Timeout) {
             let loaded_failures: BTreeMap<_, _> = loads.failures.into_iter().collect();
@@ -273,21 +296,24 @@ fn test_locked(
         }
         return Err(failures
             .into_iter()
-            .map(|(goal, diagnostic)| MutationFailure::for_goal(goal, diagnostic))
+            .map(|(goal, diagnostic)| load_failure(goal, diagnostic, loads.versions.get(&goal)))
             .collect());
     }
     let mut registries = Vec::with_capacity(selected.len());
     for &(goal, target) in &selected {
         within(command, target).map_err(command_failure)?;
         let start = std::time::Instant::now();
-        let registry = Registry::load(program, goal, file, lock, store);
+        let mut version = None;
+        let registry = Registry::load_observed(program, goal, file, lock, store, |root| {
+            version = Some(root.manifest.compiler_version.clone());
+        });
         *load_time += start.elapsed();
         if let Err(found) = &registry
             && let Some(diagnostic) = found.iter().find(|d| d.code == Code::InternalError)
         {
             return Err(vec![MutationFailure::command(diagnostic.clone())]);
         }
-        registries.push(registry);
+        registries.push((registry, version));
     }
     let options = Options {
         backend: Backend::Interp,
@@ -299,21 +325,24 @@ fn test_locked(
     let mut prepared = Vec::new();
     let mut failures = Vec::new();
     // Keep lock and replay diagnostics in source order for the ordinary command exit precedence.
-    for ((goal, target), registry) in selected.into_iter().zip(&registries) {
+    for ((goal, target), (registry, version)) in selected.into_iter().zip(&registries) {
         let registry = match registry {
             Ok(registry) => registry,
             Err(found) => {
-                failures.extend(found.iter().cloned().map(|d| MutationFailure::for_goal(goal, d)));
+                failures.extend(found.iter().cloned().map(|d| load_failure(goal, d, version.as_ref())));
                 continue;
             }
         };
+        let mut options = options.clone();
+        options.evidence = Some(Default::default());
+        options.effect_limits = velme_runtime_core::effects::EffectLimits::ceilings();
         let replay = Replay {
             program: Arc::clone(&original),
             goal,
             target,
             source,
             registry,
-            options: options.clone(),
+            options,
             command,
         };
         match within(command, target).and_then(|()| replay.baseline()) {
@@ -323,9 +352,9 @@ fn test_locked(
                     .iter()
                     .any(|d| matches!(d.code, Code::InternalError | Code::Timeout)) =>
             {
-                return Err(found.into_iter().map(|d| MutationFailure::for_goal(goal, d)).collect());
+                return Err(found.into_iter().map(|d| replay.failure(d)).collect());
             }
-            Err(found) => failures.extend(found.into_iter().map(|d| MutationFailure::for_goal(goal, d))),
+            Err(found) => failures.extend(found.into_iter().map(|d| replay.failure(d))),
         }
     }
     within(command, first).map_err(command_failure)?;
@@ -335,12 +364,7 @@ fn test_locked(
     prepared
         .into_iter()
         .map(|(replay, suite, coverage)| {
-            analyze(&replay, &suite, coverage).map_err(|found| {
-                found
-                    .into_iter()
-                    .map(|d| MutationFailure::for_goal(replay.goal, d))
-                    .collect()
-            })
+            analyze(&replay, &suite, coverage).map_err(|found| found.into_iter().map(|d| replay.failure(d)).collect())
         })
         .collect()
 }
@@ -375,7 +399,10 @@ fn analyze(
         &|| deadline(command, target),
     )
     .map_err(|diagnostic| vec![diagnostic])?;
+    let mut trust = replay.options.locked_trust(target, &locked.manifest.compiler_version);
+    trust.examples_rerun = (suite.examples > 0).then_some(true);
     let mut report = MutationReport {
+        trust,
         goal: *goal,
         artifact_hash: locked.artifact,
         language_version: locked.manifest.language_version.clone(),
@@ -416,6 +443,9 @@ fn analyze(
         });
     }
     within(command, target)?;
+    if let Some(log) = &replay.options.evidence {
+        log.finish(&mut report.trust);
+    }
     Ok(report)
 }
 
@@ -430,6 +460,20 @@ struct Replay<'a> {
 }
 
 impl Replay<'_> {
+    fn failure(&self, diagnostic: Diagnostic) -> MutationFailure {
+        let mut failure = MutationFailure::for_goal(self.goal, diagnostic);
+        if let Some(locked) = self.registry.get(self.goal) {
+            failure.trust = self
+                .options
+                .locked_trust(self.target, &locked.manifest.compiler_version);
+            failure.trust.examples_rerun = (!self.target.examples.is_empty()).then_some(true);
+            if let Some(log) = &self.options.evidence {
+                log.finish(&mut failure.trust);
+            }
+        }
+        failure
+    }
+
     fn baseline(&self) -> Result<(TestInputs, BranchCoverage), Vec<Diagnostic>> {
         let locked = self
             .registry

@@ -201,7 +201,7 @@ pub(super) fn run(cli: &Cli) -> u8 {
                 } else {
                     status
                 };
-                json!({"goal":goal,"status":state,"diagnostics":local})
+                json!({"trust":velme_runtime_core::trust::Trust::default(),"goal":goal,"status":state,"diagnostics":local})
             })
             .collect::<Vec<_>>();
         let mut out =

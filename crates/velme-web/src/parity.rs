@@ -9,6 +9,7 @@ use velme_runtime_core::wave::{Wave, WaveExecutor, WaveOutcomes, WaveRunError};
 pub(super) struct Probe {
     pub(super) timeout: bool,
     pub(super) unchanged: bool,
+    pub(super) replay: bool,
     pub(super) report: Option<usize>,
     pub(super) trace: Option<u64>,
     live: Option<usize>,
@@ -28,12 +29,15 @@ impl Probe {
         )
     }
 
-    pub(super) fn schedule(&self, mut options: Options) -> (Arc<Observed>, Options) {
+    pub(super) fn lower(&self, options: &mut Options) {
         let (fuel, output) = options.limits;
         options.limits = (
             fuel.min(self.fuel.unwrap_or(fuel)),
             output.min(self.retained.unwrap_or(output)),
         );
+    }
+
+    pub(super) fn schedule(&self, options: Options) -> (Arc<Observed>, Options) {
         (
             Arc::new(Observed {
                 widest: AtomicUsize::new(0),

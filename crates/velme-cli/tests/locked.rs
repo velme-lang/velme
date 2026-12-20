@@ -433,7 +433,11 @@ fn ac_cli_46_mutants_reports_and_paths_in_human_and_json() {
     assert_eq!(ordinary.stdout, "Add  ✓ 3 examples, 61 generated inputs\n");
     let ordinary = velme(&dir, &["test", ADD, "--goal", "Add", "--json"]);
     let result = &json_of(&ordinary)["results"][0];
-    assert_eq!(result, &json!({"goal": "Add", "status": "ok", "diagnostics": []}));
+    assert_eq!(result["trust"]["examples_rerun"], true);
+    assert_eq!(
+        result,
+        &json!({"goal": "Add", "status": "ok", "diagnostics": [], "trust":result["trust"]})
+    );
     assert_survivor_and_uncovered_branch_output();
     assert_runtime_stop_and_omissions_output();
 }
@@ -681,6 +685,34 @@ fn ac_cli_18_build_locked_reverifies_and_writes_nothing() {
 /// `velme test --locked` fails on an example the artifact breaks, though the file is hash-consistent; `velme run` with
 /// the same artifact doesn't notice, having no example to run (AC-ART-11, D-46). One broken only for an input no example
 /// names is found by the generated inputs the same `velme test --locked` runs after the examples.
+#[test]
+fn p9d3_r1_f6_f7_f8_failed_verification_and_bad_input_keep_manifest() {
+    let dir = broken("trust_failures");
+    for args in [
+        vec!["test", ADD, "--goal", "Add", "--mutants", "--json"],
+        vec!["build", ADD, "--locked", "--json"],
+        vec![
+            "run",
+            ADD,
+            "--goal",
+            "Add",
+            "--arg",
+            "a=\"bad\"",
+            "--arg",
+            "b=3",
+            "--json",
+        ],
+    ] {
+        let run = velme(&dir, &args);
+        assert_ne!(run.code, 0);
+        let doc = json_of(&run);
+        let trust = &doc["results"][0]["trust"];
+        assert_eq!(trust["examples_rerun"], args[0] != "run", "{doc}");
+        assert!(trust["compiler_version"].is_string(), "{doc}");
+        assert_eq!(trust["validation_cached"], false);
+    }
+}
+
 #[test]
 fn ac_art_11_test_locked_finds_the_broken_example_and_run_does_not() {
     let dir = broken("art_11");
@@ -1211,6 +1243,24 @@ goal Alert(flag: Boolean) -> Boolean:
 }
 
 mod browser_adapter {
+    // Check and LoadLocked diagnostics keep their original wire bytes.
+    fn stage_one(json: &str) -> String {
+        let mut inside = false;
+        json.split_inclusive('\n')
+            .filter(|line| {
+                if line.starts_with("      \"trust\": {") {
+                    inside = true;
+                }
+                if !inside {
+                    return true;
+                }
+                if *line == "      },\n" {
+                    inside = false;
+                }
+                false
+            })
+            .collect()
+    }
     mod parity;
     #[path = "../../../../tests/browser/projection.rs"]
     mod projection;
@@ -2777,7 +2827,7 @@ write_max_files = 2000
         assert_eq!(cli.code, 0, "{}", cli.stderr);
         assert_eq!(
             bytes(request(&mut adapter, 1, Operation::Check(project))),
-            cli.stdout.as_bytes()
+            stage_one(&cli.stdout).as_bytes()
         );
 
         let load = |project| Operation::LoadLocked {
@@ -3036,7 +3086,11 @@ write_max_files = 2000
                     purpose: HandlePurpose::default(),
                 },
             ));
-            assert_eq!(std::str::from_utf8(&browser).expect("report"), cli.stdout, "{goal}");
+            assert_eq!(
+                std::str::from_utf8(&browser).expect("report"),
+                stage_one(&cli.stdout),
+                "{goal}"
+            );
         }
 
         // P7b2a review: aliases of unrelated files cannot block Check or the selected locked closure.
@@ -3261,7 +3315,7 @@ goal Divide(r: Ratio) -> Number:
         assert_eq!(codes(&json_of(&cli)), ["VL0204"]);
         assert_eq!(
             bytes(request(&mut adapter, 5, Operation::Check(project))),
-            cli.stdout.as_bytes()
+            stage_one(&cli.stdout).as_bytes()
         );
 
         let file = "price_alert.velme";

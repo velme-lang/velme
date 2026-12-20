@@ -35,6 +35,10 @@ use velme_builtins::execution::HostBudget;
 /// How a run is scheduled and watched.
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// Optional operation-local evidence (D-347).
+    pub evidence: Option<crate::trust::Observations>,
+    /// Whether send preparation uses recorded authority.
+    pub replaying: bool,
     /// The most goal bodies evaluated at once (`--jobs`, R-RUN-07); at least 1. It changes when things run, never what
     /// they produce.
     pub jobs: usize,
@@ -107,6 +111,8 @@ impl Options {
             max_wall_clock: Duration::from_millis(MAX_WALL_CLOCK_MS),
             wall_clock,
             leaf: Arc::new(crate::leaf::Interpreter),
+            evidence: None,
+            replaying: false,
             effects: Arc::new(crate::effects::DenyEffectHandler),
             fetch_credentials: None,
             effect_limits: EffectLimits::default(),
@@ -609,6 +615,8 @@ impl GoalRun {
 
 /// What every invocation of a run shares.
 struct Shared<E> {
+    evidence: Option<crate::trust::Observations>,
+    replaying: bool,
     executor: Arc<E>,
     program: Program,
     source: String,
@@ -841,6 +849,7 @@ impl RunMeter {
 
 /// The scheduler's invocation totals, held open for verification's root checks.
 pub struct VerificationMeter {
+    evidence: Option<crate::trust::Observations>,
     meter: RunMeter,
     goal: String,
     span: Span,
@@ -865,6 +874,11 @@ impl VerificationMeter {
             && let Some(bytes) = self.meter.pending_root_output
         {
             self.meter.retain_output(bytes);
+        }
+        if (!charged || self.meter.stopped_by.is_some())
+            && let Some(log) = &self.evidence
+        {
+            log.stopped();
         }
         if let Some(key) = &self.meter.stopped_by {
             return Err(run_limit_diagnostic(self.span, key, None));
@@ -1210,6 +1224,8 @@ fn run_goal_with<E: WaveExecutor>(
         send_gate_closure: Mutex::new(None),
         next_send_encounter: AtomicUsize::new(0),
         preview_ended: AtomicBool::new(false),
+        evidence: options.evidence.clone(),
+        replaying: options.replaying,
         effects: Arc::clone(&options.effects),
         fetch_credentials: options.fetch_credentials.clone(),
         writes: options.writes.clone(),
@@ -1395,7 +1411,18 @@ fn run_goal_with<E: WaveExecutor>(
                 .clone(),
         });
     }
+    if let Some(log) = &shared.evidence
+        && (meter.stopped_by.is_some()
+            || meter.finish_timed_out
+            || run
+                .outcome
+                .as_ref()
+                .is_err_and(|failure| failure.diagnostics.iter().any(|d| d.code == Code::Timeout)))
+    {
+        log.stopped();
+    }
     let meter = (hold_meter || embedded).then(|| VerificationMeter {
+        evidence: shared.evidence.clone(),
         meter: std::mem::take(&mut *meter),
         goal: run.goal.clone(),
         span,
@@ -1586,6 +1613,13 @@ impl<E: WaveExecutor> velme_builtins::effect::EffectHandler for Metered<E> {
                     deadline: shared.watchdog.deadline(),
                 },
             );
+            if let Some(log) = &shared.evidence {
+                let mode = if shared.replaying { "replayed" } else { "live" };
+                log.effect(call.operation, mode);
+                if let Some(send) = &answer.prepared {
+                    log.grant("send", &send.label, mode);
+                }
+            }
             if answer.prepared.is_some() {
                 shared.next_send_encounter.fetch_add(1, Ordering::Relaxed);
             }
@@ -2461,6 +2495,7 @@ async fn invoke<E: WaveExecutor>(
             run.outcome = Err(Failed::new(name, vec![failure.diagnostic(name, target.span)]));
             return run;
         }
+        writes.staged(&staged);
         run.staged = staged;
     }
     run
@@ -2950,6 +2985,8 @@ mod tests {
             send_gate_closure: Mutex::new(None),
             next_send_encounter: AtomicUsize::new(0),
             preview_ended: AtomicBool::new(false),
+            evidence: options.evidence.clone(),
+            replaying: options.replaying,
             effects: options.effects,
             fetch_credentials: options.fetch_credentials,
             writes: None,
@@ -3127,7 +3164,11 @@ mod tests {
                 ..RunMeter::default()
             };
             assert!(meter.charge_fuel(1), "the body finishes while the watchdog is live");
+            let log = crate::trust::Observations::default();
+            // P9d3 R1 F2: late verification stops invalidate sibling membership.
+            log.effect("read_text", "stubbed");
             let meter = VerificationMeter {
+                evidence: Some(log.clone()),
                 meter,
                 goal: "Root".into(),
                 span: Span::default(),
@@ -3136,6 +3177,9 @@ mod tests {
                 .finish_checks(0)
                 .expect_err("the watchdog fires before the example closes");
             assert_eq!(diagnostic.code, expected);
+            let mut trust = crate::trust::Trust::default();
+            log.finish(&mut trust);
+            assert_eq!((trust.effects, trust.grants), (None, None));
         }
     }
 

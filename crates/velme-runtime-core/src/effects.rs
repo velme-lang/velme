@@ -38,14 +38,15 @@ pub fn fresh_seed(run_seed: u64, path: &[InvocationStep], ordinal: u64) -> Optio
     Some(u64::from_le_bytes(first) >> 1)
 }
 
-/// The run counters of `[effects.limits]` (`runtime/30` R-RUN-31): how many reads, fetches, staged files and staged
-/// bytes a whole run may have. The scheduler meters them, whatever handler performs the operations.
+/// Run-wide effect ceilings (`runtime/30` R-RUN-31). The live fetch handler meters wait time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EffectLimits {
     /// `read_text` and `list_files` calls per run.
     pub read_max_ops: u64,
     /// `fetch` and `fetch_text` calls per run.
     pub fetch_max_ops: u64,
+    /// Total fetch wait per run in milliseconds (R-RUN-32).
+    pub fetch_max_wait: u64,
     /// Staged files per run.
     pub write_max_files: u64,
     /// Staged bytes per run.
@@ -64,6 +65,7 @@ impl EffectLimits {
         EffectLimits {
             read_max_ops: get("read_max_ops"),
             fetch_max_ops: get("fetch_max_ops"),
+            fetch_max_wait: get("fetch_max_wait"),
             write_max_files: get("write_max_files"),
             write_max_bytes: get("write_max_bytes"),
         }

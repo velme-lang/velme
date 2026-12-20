@@ -977,6 +977,11 @@ pub(super) fn check_fetch_target(grants: &Grants, url: &str) -> Result<(), Failu
     if let Some(reason) = grant_refusal(&grants.config.fetch, &uri, scheme, host) {
         return Err(refuse(reason));
     }
+    if let Some(log) = &grants.evidence {
+        for entry in velme_runtime_core::fetch::matching_authorities(&grants.config.fetch, &uri, host) {
+            log.grant("fetch", entry, "live");
+        }
+    }
     Ok(())
 }
 

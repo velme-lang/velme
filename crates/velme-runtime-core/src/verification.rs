@@ -311,6 +311,23 @@ impl EffectHandler for SendHandler {
     }
 }
 
+#[derive(Debug)]
+struct Observed(Arc<dyn EffectHandler>, crate::trust::Observations);
+
+impl EffectHandler for Observed {
+    fn perform_with_stop(
+        &self,
+        path: &[InvocationStep],
+        ordinal: u64,
+        op: &str,
+        args: &[Value],
+        stopped: &StopCheck<'_>,
+    ) -> EffectOutcome {
+        self.1.effect(op, "stubbed");
+        self.0.perform_with_stop(path, ordinal, op, args, stopped)
+    }
+}
+
 /// Creates run options for verification with synthetic effects and isolated publication.
 pub fn options(program: &Arc<Program>, original: &Options, source: &VerificationEffects) -> Options {
     let mut options = original.clone();
@@ -336,6 +353,9 @@ pub fn options(program: &Arc<Program>, original: &Options, source: &Verification
             given: matches!(source, VerificationEffects::Given(_)),
             trace,
         });
+    }
+    if let Some(log) = &original.evidence {
+        handler = Arc::new(Observed(handler, log.clone()));
     }
     options.effects = handler;
     options.effect_limits = crate::effects::EffectLimits::ceilings();
@@ -437,7 +457,12 @@ pub fn example_contradictions_by_goal<E: WaveExecutor>(
                     .filter_map(|(index, goal)| {
                         let id = GoalId(index);
                         match load(program, id, file, lock?, store) {
-                            Ok(locked) => Some(Ok((id, locked))),
+                            Ok(locked) => {
+                                if command.is_some() {
+                                    loads.versions.insert(id, locked.manifest.compiler_version.clone());
+                                }
+                                Some(Ok((id, locked)))
+                            }
                             Err(EntryError::Internal) if command.is_some() => Some(Err(Diagnostic::internal_error())),
                             Err(error) if command.is_some() => {
                                 loads.failures.push((id, error.diagnostic(&goal.name, goal.span)));
@@ -505,6 +530,8 @@ pub fn example_contradictions_by_goal<E: WaveExecutor>(
 #[derive(Default)]
 /// Example preflight results and the time spent checking them.
 pub struct PreflightLoads {
+    /// Validated manifests retained on a mutant preflight failure (D-347).
+    pub versions: std::collections::BTreeMap<GoalId, String>,
     /// Time spent in the example preflight.
     pub time: std::time::Duration,
     /// Contradictions with their owning goal IDs.
