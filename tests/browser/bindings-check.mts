@@ -80,3 +80,10 @@ explain({ kind: "runtime_error" });
 explain({ kind: "refused", diagnostics: [] });
 // @ts-expect-error lifecycle failures cannot carry value diagnostics
 explain({ kind: "refused", reason: "busy", diagnostics: [{ code: "VL0902", message: "", path: "$" }] });
+
+b.e_636c656172({ kind: "clear", payload: [amount.value, null] });
+b.e_636c656172({ kind: "clear", payload: null });
+// @ts-expect-error nullable payload is required
+b.e_636c656172({ kind: "clear" });
+// @ts-expect-error undefined is not absence
+b.e_636c656172({ kind: "clear", payload: undefined });

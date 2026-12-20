@@ -55,7 +55,7 @@ struct Metadata {
 // repeated nested types never expand into a tree in the load reply.
 fn field<'a>(name: &'a str, mut ty: &velme_sema::hir::Type) -> (&'a str, Option<usize>) {
     use velme_sema::hir::Type;
-    while let Type::List(item) = ty {
+    while let Type::List(item) | Type::Optional(item) = ty {
         ty = item;
     }
     (name, if let Type::Record(id) = ty { Some(id.0) } else { None })

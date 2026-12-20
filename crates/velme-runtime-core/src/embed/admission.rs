@@ -345,6 +345,7 @@ pub(super) fn check_types(program: &Program, roots: &[GoalId], detailed: bool) -
         while let Some((ty, path)) = pending.pop() {
             match ty {
                 Type::Number | Type::Text | Type::Date | Type::Boolean => {}
+                Type::Optional(item) => pending.push((item, path)),
                 Type::List(item) => pending.push((item, format!("{path}[]"))),
                 Type::Record(id) => {
                     if seen.insert(id) {

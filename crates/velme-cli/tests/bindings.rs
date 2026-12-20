@@ -12,7 +12,7 @@ use velme_test_support::{fixture_manifest, ir_json::input, program, valid_ir};
 fn ac_emb_06_a3_a6_a7_repeatable_framing_root_diagnostics_and_policy_errors() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let source = "language: velme/0.4\ntype State:\n    x: Number\ntype Intent:\n    kind: Text\n    target: Text\ntype Step:\n    state: State\n    intents: List<Intent>\ngoal Update(state: State, x: Step) -> Step:\n    plan: \"Update.\"\ngoal Echo(x: Number) -> Number:\n    plan: \"Echo.\"\ngoal Maybe(x: Number?) -> Number?:\n    plan: \"Maybe.\"\n";
+    let source = "language: velme/0.4\ntype Age = Number where value >= 18\ngoal Adult(x: Age) -> Age:\n    plan: \"Adult.\"\ntype State:\n    x: Number\ntype Intent:\n    kind: Text\n    target: Text\ntype Step:\n    state: State\n    intents: List<Intent>\ngoal Update(state: State, x: Step) -> Step:\n    plan: \"Update.\"\ngoal Echo(x: Number) -> Number:\n    plan: \"Echo.\"\ngoal Maybe(x: Number?) -> Number?:\n    plan: \"Maybe.\"\n";
     locked(dir, source);
     let run = |out: &str, policy: Value, exit| {
         fs::write(dir.join("policy.json"), policy.to_string()).unwrap();
@@ -107,12 +107,18 @@ fn ac_emb_06_a3_a6_a7_repeatable_framing_root_diagnostics_and_policy_errors() {
         .output()
         .unwrap();
     assert!(String::from_utf8_lossy(&human.stderr).contains("unknown field"));
-    let mixed = run("c", json!({"roots":["Echo","Maybe"]}), 64);
+    let mixed = run("c", json!({"roots":["Echo","Adult"]}), 64);
     assert_eq!(mixed["diagnostics"], json!([]));
     assert_eq!(mixed["results"][0]["diagnostics"], json!([]));
     assert_eq!(mixed["results"][0]["status"], "skipped");
     assert_eq!(mixed["results"][1]["status"], "failed");
     assert_eq!(mixed["results"][1]["diagnostics"][0]["code"], "VL0902");
+    run("nullable", json!({"roots":["Echo","Maybe"]}), 0);
+    assert!(
+        fs::read_to_string(dir.join("nullable/bindings.d.mts"))
+            .unwrap()
+            .contains("Decimal | null")
+    );
     assert_eq!(
         fs::read(dir.join("a/bindings.d.mts")).unwrap(),
         fs::read(dir.join("b/bindings.d.mts")).unwrap()
@@ -136,8 +142,8 @@ fn ac_emb_06_a3_a6_a7_repeatable_framing_root_diagnostics_and_policy_errors() {
     let body = data["body"].as_str().unwrap().as_bytes();
     let frame = [(body.len() as u32).to_le_bytes().as_slice(), body].concat();
     assert_eq!(data["digest"], blake3::hash(&frame).to_hex().to_string());
-    let bad = run("a", json!({"roots":["Maybe"]}), 64);
-    assert!(bad.to_string().contains("Maybe.x"));
+    let bad = run("a", json!({"roots":["Adult"]}), 64);
+    assert!(bad.to_string().contains("Adult.x"));
     assert_eq!(bytes, fs::read(dir.join("a/bindings.mjs")).unwrap());
     assert_eq!(
         run("c", json!({"roots":["Echo"],"extra":true}), 64)["diagnostics"][0]["code"],
@@ -157,7 +163,7 @@ fn locked(dir: &std::path::Path, source: &str) {
         let mut ir = velme_check::wired_goal(&p, GoalId(i)).expect("wire goal");
         let body = if g.name == "Zero" {
             velme_test_support::ir_json::literal(0)
-        } else if g.name == "Reset" {
+        } else if matches!(g.name.as_str(), "Reset" | "Clear") {
             json!({"kind":"record","type":"Step","fields":{"state":input("state"),
                 "intents":{"kind":"literal","type":{"t":"List","of":{"t":"Record","name":"Intent"}},"value":[]}}})
         } else {
@@ -200,6 +206,8 @@ type Intent:
 type Step:
     state: Entry
     intents: List<Intent>
+goal Clear(state: Entry, x: List<Number?>?) -> Step:
+    plan: "Clear."
 goal Reset(state: Entry) -> Step:
     plan: "Reset."
 goal Dispose(state: Entry, x: Step) -> Step:
@@ -214,8 +222,8 @@ goal ECHO(x: Entry) -> Entry:
     plan: "Echo."
 "#,
     );
-    let policy = json!({"roots":["Reset","Dispose","Echo","ECHO","Grid","Zero"],"events":[
-        ["reset","Reset","Entry",null],["__proto__","Dispose","Entry","Step"],
+    let policy = json!({"roots":["Reset","Dispose","Echo","ECHO","Grid","Zero","Clear"],"events":[
+        ["clear","Clear","Entry","List<Number?>?"],["reset","Reset","Entry",null],["__proto__","Dispose","Entry","Step"],
         ["</script>\n\"&","Reset","Entry",null]]});
     fs::write(dir.join("policy.json"), policy.to_string()).unwrap();
     assert!(

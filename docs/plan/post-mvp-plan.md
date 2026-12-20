@@ -166,9 +166,9 @@ the Velme that already runs the playground.
     codecs, event types; Node and browser parity; the carried `countSubtree` depth fix.
   - **P9d3: trust block (D-344, D-347).** `goalResult.trust` in `velme-cli/1` and in embedded load and call results
     (moved from P12d).
-- **P9e: optional values and domains** at the embedding boundary, with the same membership rules as native runs.
+- **P9e: optional values and domains** at the embedding boundary, **P9e1** optional values and admission, **P9e2** nominal domains and membership parity with native runs.
 
-**Order:** P9i → P9a → P9b → P9c → P9d1 → P9d2 → P9d3 → P9e.
+**Order:** P9i → P9a → P9b → P9c → P9d1 → P9d2 → P9d3 → P9e1 → P9e2.
 **User verifies:** `double_then_add_one` run with `{"x": 5}` gives 11; the playground's demo links and the velme.dev page; one locked goal run from Node and from the
 browser with identical output.
 

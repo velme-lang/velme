@@ -155,7 +155,7 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
   function scalar(value) {
     if (typeof value === "string") string(value);
     else if (typeof value === "boolean") write(String(value));
-    else if (metadata && value === null) write("null");
+    else if (value === null) write("null");
     else if (!metadata && decimals.has(value)) write(decimals.get(value));
     else return false;
     return true;
@@ -280,7 +280,10 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
             if (!names.has(key)) throw new InvalidInput(childPath(frame.path, typeof key === "symbol" ? "<symbol>" : key));
           }
           for (const key of names) {
-            if (!Object.hasOwn(value, key)) throw new InvalidInput(childPath(frame.path, key));
+            if (!Object.hasOwn(value, key)) {
+              const path = childPath(frame.path, key);
+              throw new InvalidInput(path, "Missing field " + path);
+            }
           }
         }
         if (frame.keys.some((key) => typeof key !== "string")) throw malformed;
@@ -652,7 +655,12 @@ function suffix(name) {
   }
   return chunks.join("");
 }
-class InvalidInput extends Error {}
+class InvalidInput extends Error {
+  constructor(path, detail = "Invalid input at " + path) {
+    super(path);
+    this.detail = detail;
+  }
+}
 
 function checked(action, reason = "invalid_input") {
   try { return { ok: true, value: action() }; }
@@ -667,13 +675,13 @@ function checked(action, reason = "invalid_input") {
 function invalid(error, reason = "invalid_input") {
   const path = error instanceof InvalidInput ? error.message : "$";
   return { ok: false, failure: { kind: "refused", reason,
-    diagnostics: [{ code: "VL0902", message: "Invalid input at " + path, path }] } };
+    diagnostics: [{ code: "VL0902", message: error instanceof InvalidInput ? error.detail : "Invalid input at " + path, path }] } };
 }
 
 // Read untrusted frames without converting a coefficient to Number or collapsing
 // duplicate keys. Only canonical punctuation is permitted between tokens.
 function readFrame(text, budget) {
-  const token = /"(?:[^"\\]|\\.)*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false/uy;
+  const token = /"(?:[^"\\]|\\.)*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null/uy;
   let at = 0;
 
   function take(char) {
@@ -687,7 +695,7 @@ function readFrame(text, budget) {
     if (!match) throw new InvalidInput(path);
     at = token.lastIndex;
     const value = match[0];
-    if (value[0] === '"' || value === "true" || value === "false") return JSON.parse(value);
+    if (value[0] === '"' || value === "true" || value === "false" || value === "null") return JSON.parse(value);
     const number = decimal(value);
     if (!number.ok || number.value.text !== value) throw new InvalidInput(path);
     return number.value;
@@ -819,7 +827,15 @@ export function defineBindings(bindings) {
   // Capture checks each occurrence, including shared rows, against the same budget.
   function schema(type, raw = false, copy = false) {
     return { type, copy, check(frame) {
-      const { type, value, path } = frame;
+      const { value, path } = frame;
+      if (frame.type[0] === "optional" && value === undefined) {
+        throw new InvalidInput(path, "Use null for " + path + " instead of undefined");
+      }
+      if (frame.type[0] === "optional") {
+        if (value === null) return;
+        frame.type = frame.type[1];
+      }
+      const { type } = frame;
       if (type === "Number" && decimals.has(value)) return;
       if (type === "Boolean" && typeof value === "boolean") return;
       if (typeof value === "string" && (type === "Text" ||

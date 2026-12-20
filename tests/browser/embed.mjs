@@ -32,10 +32,12 @@ for (const file of ["runtime.mjs", "velme_web.js"]) {
 await copyFile("tests/browser/embed-driver.mjs", join(dir, "embed-driver.mjs"));
 assets.set("embed-driver.mjs", await readFile(join(dir, "embed-driver.mjs")));
 fixture.grid = JSON.parse(await readFile("tests/browser/embed-grid.json", "utf8"));
+fixture.optional = JSON.parse(await readFile("tests/browser/embed-optional.json", "utf8"));
 for (const [name, data, roots] of [
   ["echo", fixture, ["Echo", "Divide"]],
   ["reversed", fixture, ["Divide", "Echo"]],
   ["grid", fixture.grid, ["Grid"]],
+  ["optional", fixture.optional, ["Maybe"]],
 ]) {
   const folder = join(dir, name);
   await mkdir(join(folder, ".velme/artifacts"), { recursive: true });
