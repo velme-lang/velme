@@ -160,6 +160,8 @@ the Velme that already runs the playground.
   natively and in the browser; effectful or mismatched closures are refused.
 - **P9d: generated types.** TypeScript record, goal-input and event-payload types, codecs and a schema identity
   generated from the locked program; a changed lock, field, domain or payload fails stale bindings before they run.
+  Each result also carries the D-344 trust block (moved from P12d), in the `--json` envelope and in embedded call
+  results.
 - **P9e: optional values and domains** at the embedding boundary, with the same membership rules as native runs.
 
 **Order:** P9i → P9a → P9b → P9c → P9d → P9e.
@@ -202,3 +204,33 @@ previous settings kept; the source link opens the settings program.
 - **P11f: `@velme/svelte`** extracted and published once a second application uses it.
 
 **Order:** P11a → P11b → P11c → P11d → P11e; P11f when a second consumer exists.
+
+### P12 — Check strength and stated trust (Q-53, Q-54, Q-55)
+
+Accepted means "passed your checks and examples", so a weak check is the main way a wrong implementation gets locked.
+This phase finds weak checks before the lock and states exactly what a locked result does and doesn't promise.
+
+- **P12a: what "accepted" says.** One spec page in three parts: what an accepted, locked goal guarantees, what it
+  doesn't (a `plan`'s meaning is the model's reading, checked only through checks and examples; a bounded input set
+  is evidence, not proof), and what it rests on (validator, check lowering, input generator, interpreter as
+  reference, WASM emitter and Wasmtime, lock loader). It ends with a recipe anyone can follow: fresh clone,
+  `velme test --locked`, `velme artifact` to read the IR. Routed from SPEC.md and linked from the README and site.
+- **P12b: vacuous-check notice (Q-53).** `velme test` and synthesis report a check that could not have failed on any
+  example or generated input: an implication whose condition never held, an `all`/`any` over a list that was always
+  empty. A notice, not an error, in `notices[]`.
+- **P12c: shortcut probe (Q-54).** The compiler builds a few shortcut implementations from the goal's signature and
+  examples (a lookup of the examples with a constant fallback, the identity where types allow, the zero or empty
+  value) and runs them against the checks on the generated inputs; any that pass are reported as "your checks don't
+  pin this goal down". Shares the D-254 mutant machinery; never contacts a provider.
+- **P12d: trust block (Q-55): moved into P9d (D-344).** Each result in the `--json` envelope, and each embedded `loadLocked`/call result,
+  carries one additive object: whether examples were re-run, the compiler that locked the goal, whether validation
+  came from a cache, the effective limits when a host lowered them, and the effects and grants used.
+- **P12e: agent skill.** A public `skills/velme/SKILL.md` in the Agent Skills format: the check, build, test loop;
+  habits from other languages that fail (floats against exact decimals, undeclared effects); which example to copy
+  for each kind of task; and one hard rule: never reach a pass by deleting examples, weakening checks or raising
+  budgets, and say which goal is still failing instead.
+
+**Order:** P12a → P12b → P12c → P12e (P12d built in P9d, D-344).
+**User verifies:** a goal whose only check is `all` over an always-empty list gets the notice; a goal checked only by
+its examples gets a shortcut reported; `velme test --json` shows the trust block; an agent given only the skill
+writes a goal that passes `velme test`.
