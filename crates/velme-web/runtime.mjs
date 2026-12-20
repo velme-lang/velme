@@ -9,6 +9,10 @@ const inputLimit = Symbol("input");
 const maxTime = 300_000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
+const typedArray = Object.getPrototypeOf(Uint8Array.prototype);
+const byteLength = Object.getOwnPropertyDescriptor(typedArray, "byteLength").get;
+const byteOffset = Object.getOwnPropertyDescriptor(typedArray, "byteOffset").get;
+const arrayBuffer = Object.getOwnPropertyDescriptor(typedArray, "buffer").get;
 const malformed = "malformed_frame";
 const resource = "resource_limit";
 const failure = (reason) => ({
@@ -50,6 +54,20 @@ function data(object, key) {
   return field.value;
 }
 
+// Array length is a non-configurable own data property. Snapshot the bound once
+// and read only own indices, never a caller's iterator or overridden methods.
+function arrayLength(array) {
+  if (!Array.isArray(array)) throw malformed;
+  const length = data(array, "length");
+  if (!Number.isSafeInteger(length) || length < 0 || length > 0xffffffff) throw malformed;
+  return length;
+}
+
+// A later descriptor trap can resize a caller's buffer. Keep a fixed-length view.
+function fixedView(bytes, size) {
+  return new Uint8Array(arrayBuffer.call(bytes), byteOffset.call(bytes), size);
+}
+
 function optional(object, key) {
   return Object.hasOwn(object, key) ? data(object, key) : undefined;
 }
@@ -69,15 +87,30 @@ function cancellation(options) {
 }
 
 // Capture synchronously. The stack holds one cursor per level, never a list of pending children.
-function capture(input, max, frames, { metadata = false, fields, records, deadline, available } = {}) {
+function capture(input, max, frames, { metadata = false, fields, records, deadline, available, schema } = {}) {
   const exhausted = metadata ? resource : inputLimit;
   const ceiling = metadata ? max : maxInput;
   let firstLimit;
   let slots = 0;
   const active = new Set();
-  const stack = [{ value: input, fields }];
+  const stack = [{ value: input, fields, type: schema?.type, path: "$" }];
   let buffer = new Uint8Array(Math.min(max, 1024));
   let left = ceiling;
+  function childPath(parent, key, array = false) {
+    // Allow for both escaped copies and the diagnostic envelope before joining.
+    const cost = 128 + 12 * (parent.length + key.length + 2);
+    if (cost > Math.min(schema.message ?? maxMessage, available - slots * 96 - (buffer?.length ?? 0))) throw resource;
+    return parent + (array ? "[" + key + "]" : "." + key);
+  }
+  // JavaScript returns all caller-owned keys at once. Admit the count before
+  // inspecting any key. Normal traversal charges the admitted slots below.
+  function ownKeys(value, expected, retained = slots) {
+    const keys = Reflect.ownKeys(value);
+    if ((keys.length + retained) * 96 > available - (buffer?.length ?? 0)) throw resource;
+    // Expected keys contribute their actual encoded bytes during traversal.
+    if (schema && (keys.length - expected) * 96 > (schema.message ?? maxMessage)) throw resource;
+    return keys;
+  }
   function count(size) {
     if (size > left) throw exhausted;
     left -= size;
@@ -108,7 +141,10 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
     for (const character of text) {
       if ((size & 1023) === 0) checkDeadline(deadline);
       const scalar = character.codePointAt(0);
-      if (scalar >= 0xd800 && scalar <= 0xdfff) throw malformed;
+      if (scalar >= 0xd800 && scalar <= 0xdfff) {
+        if (schema && !firstLimit) throw new InvalidInput(stack.at(-1).path);
+        throw malformed;
+      }
       if (scalar < 32) size += [8, 9, 10, 12, 13].includes(scalar) ? 2 : 6;
       else if (scalar === 34 || scalar === 92) size += 2;
       else size += scalar < 128 ? 1 : scalar < 2048 ? 2 : scalar < 65536 ? 3 : 4;
@@ -128,11 +164,20 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
   // count punctuation up front and visit leaves without encoding or reserving slots.
   function countSubtree(root) {
     const pending = [];
+    let retained = slots;
     function visit(value) {
       if (scalar(value)) return;
       if (!value || typeof value !== "object" || active.has(value)) throw malformed;
-      const keys = Array.isArray(value) ? null : Reflect.ownKeys(value);
-      const length = keys ? keys.length : value.length;
+      if ((pending.length + stack.length + 1) * 96 > available - (buffer?.length ?? 0)) throw resource;
+      const items = Array.isArray(value) ? arrayLength(value) : undefined;
+      if (items > left) throw exhausted;
+      const own = ownKeys(value, items === undefined ? 0 : items + 1, retained);
+      const keys = items === undefined ? own : null;
+      retained += Math.max(1, keys?.length ?? 0);
+      if (keys ? ![Object.prototype, null].includes(Object.getPrototypeOf(value)) ||
+          keys.some(key => typeof key !== "string")
+        : Object.getPrototypeOf(value) !== Array.prototype || own.length !== items + 1) throw malformed;
+      const length = keys ? keys.length : items;
       count(2 + Math.max(0, length - 1) + (keys ? length : 0));
       active.add(value);
       pending.push({ value, keys, length, index: 0 });
@@ -143,6 +188,7 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
       const frame = pending.at(-1);
       if (frame.index === frame.length) {
         active.delete(frame.value);
+        retained -= Math.max(1, frame.keys?.length ?? 0);
         pending.pop();
       } else {
         const key = frame.keys ? frame.keys[frame.index] : String(frame.index);
@@ -153,6 +199,13 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
       }
     }
   }
+  function finish(frame, result) {
+    stack.pop();
+    if (!schema?.copy) return;
+    const parent = stack.at(-1);
+    if (parent) parent.copy[frame.key] = result;
+    else schema.value = result;
+  }
   while (stack.length) {
     checkDeadline(deadline);
     const frame = stack.at(-1);
@@ -161,7 +214,11 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
       if (frame.index === frame.length) {
         write(frame.array ? "]" : "}");
         active.delete(value);
-        stack.pop();
+        if (frame.copy) {
+          Object.freeze(frame.copy);
+          frame.brand?.add(frame.copy);
+        }
+        finish(frame, frame.copy);
       } else {
         // Core measures the comma before item 10,001, after all earlier children.
         if (!metadata && frame.array && frame.index === 10_000) firstLimit ??= listLimit;
@@ -173,14 +230,27 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
         }
         const child = frame.array ? frame.fields : records?.[frame.fields?.[frame.index]?.[1]];
         frame.index++;
-        stack.push({ value: data(value, key), fields: child });
+        if (!schema || firstLimit) stack.push({ value: data(value, key), fields: child });
+        else {
+          const path = childPath(frame.path, key, frame.array);
+          const field = Object.getOwnPropertyDescriptor(value, key);
+          if (!field?.enumerable || !("value" in field)) throw new InvalidInput(path);
+          const type = frame.array ? frame.type[1] : frame.fields[frame.index - 1][1];
+          stack.push({ value: field.value, key, type, path });
+        }
       }
       continue;
     }
+    if (firstLimit) {
+      countSubtree(value);
+      stack.pop();
+      continue;
+    }
+    if (schema) schema.check(frame);
     if (!scalar(value)) {
       if (!value || typeof value !== "object" || active.has(value)) throw malformed;
       if (stack.length > frames) {
-        if (metadata) throw resource;
+        if (metadata || schema?.copy) throw resource;
         firstLimit ??= resource;
         countSubtree(value);
         stack.pop();
@@ -188,17 +258,30 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
       }
       frame.array = Array.isArray(value);
       if (frame.array) {
-        if (value.length > left) throw exhausted;
-        if ((slots + value.length) * 96 > available) {
+        frame.length = arrayLength(value);
+        if (frame.length > left) throw exhausted;
+        if ((slots + frame.length) * 96 > available) {
           if (metadata) throw resource;
           buffer = null;
         }
-        if (Object.getPrototypeOf(value) !== Array.prototype ||
-            (buffer && Reflect.ownKeys(value).length !== value.length + 1)) throw malformed;
-        frame.length = value.length;
+        if (schema?.copy && (!buffer || frame.length > 10000)) throw resource;
+        if (Object.getPrototypeOf(value) !== Array.prototype) throw malformed;
+        const length = ownKeys(value, frame.length + 1).length;
+        if (!schema && length !== frame.length + 1) throw malformed;
+        // Missing indices are diagnosed at their precise path during traversal.
+        if (schema && length > frame.length + 1) throw new InvalidInput(frame.path);
       } else {
         if (![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw malformed;
-        frame.keys = Reflect.ownKeys(value);
+        frame.keys = ownKeys(value, frame.fields?.length ?? 0);
+        if (schema) {
+          const names = new Set(frame.fields.map(([name]) => name));
+          for (const key of frame.keys) {
+            if (!names.has(key)) throw new InvalidInput(childPath(frame.path, typeof key === "symbol" ? "<symbol>" : key));
+          }
+          for (const key of names) {
+            if (!Object.hasOwn(value, key)) throw new InvalidInput(childPath(frame.path, key));
+          }
+        }
         if (frame.keys.some((key) => typeof key !== "string")) throw malformed;
         // Keep invalid shapes intact for core diagnostics. Valid records and
         // argument objects are emitted in the admitted declaration order.
@@ -210,12 +293,16 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
       }
       slots += Math.max(1, frame.length);
       if (frame.length > left) throw exhausted;
+      if (schema?.copy) {
+        if (!buffer || slots * 96 > available) throw resource;
+        frame.copy = frame.array ? [] : Object.create(null);
+      }
       active.add(value);
       write(frame.array ? "[" : "{");
       frame.index = 0;
       continue;
     }
-    stack.pop();
+    finish(frame, value);
   }
   // max includes message and byte storage. Only decoded slots can exhaust
   // the buffer below that cap, and core reserves them after measuring.
@@ -245,23 +332,45 @@ function exact(text, { trace = false } = {}) {
   return decode(JSON.parse(tagged), !trace);
 }
 
-function limits(options) {
+function limits(options, max, available, started, loading = false) {
   const object = optional(options, "limits") ?? {};
-  return Object.keys(object).map((key) => {
-    const value = data(object, key);
-    return [key, typeof value === "string" || Number.isSafeInteger(value) ? String(value) : ""];
-  });
+  if (typeof object !== "object" || Array.isArray(object)) throw malformed;
+  const keys = Reflect.ownKeys(object);
+  // Bound the pair list before looking up even the first option.
+  if (keys.length > 10_000 || keys.length * 96 > available || keys.length * 8 > max) throw resource;
+  if (loading) {
+    const bound = optional(object, "message_bytes");
+    if (typeof bound === "string" && bound.length > max) throw resource;
+    if (typeof bound === "string" || Number.isSafeInteger(bound)) max = reduced(String(bound), max);
+    if (keys.length * 8 > max) throw resource;
+  }
+  const pairs = [];
+  let left = max;
+  for (const key of keys) {
+    checkDeadline(started + maxTime);
+    if (typeof key !== "string") continue;
+    if (key.length > left) throw resource;
+    const field = Object.getOwnPropertyDescriptor(object, key);
+    if (!field?.enumerable) continue;
+    if (!("value" in field)) throw malformed;
+    const value = field.value;
+    const token = typeof value === "string" || Number.isSafeInteger(value) ? String(value) : "";
+    left -= key.length + token.length;
+    if (left < 0) throw resource;
+    pairs.push([key, token]);
+  }
+  return pairs;
 }
 
 function ceiling(pairs, name, outer) {
-  const value = pairs.find(([key]) => key === name)?.[1];
+  return reduced(pairs.find(([key]) => key === name)?.[1], outer);
+}
+
+function reduced(value, outer) {
   return value && /^[0-9]+$/.test(value) && +value > 0 && +value <= outer ? +value : outer;
 }
 
-function pack(snapshot, policy, reductions, max, available, deadline) {
-  const config = optional(snapshot, "config");
-  const meta = { roots: data(policy, "roots"), events: optional(policy, "events") ?? [],
-    config: config !== undefined, limits: reductions };
+function pack(snapshot, policy, reductions, max, available, deadline, expected) {
   const sections = [];
   const snapshotMax = ceiling(reductions, "snapshot_bytes", maxMessage);
   let snapshotBytes = 20; // Four lengths and artifact count.
@@ -269,30 +378,43 @@ function pack(snapshot, policy, reductions, max, available, deadline) {
   let scratch = 4096;
   function add(bytes, cap, overhead = 0, copies = 0) {
     checkDeadline(deadline);
-    if (!(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer)) throw malformed;
-    if (bytes.length > cap) throw resource;
-    length += bytes.length + 4;
-    snapshotBytes += bytes.length + overhead;
-    scratch += copies * bytes.length;
+    if (!(bytes instanceof Uint8Array) || !(arrayBuffer.call(bytes) instanceof ArrayBuffer)) throw malformed;
+    const size = byteLength.call(bytes);
+    if (size > cap) throw resource;
+    length += size + 4;
+    snapshotBytes += size + overhead;
+    scratch += copies * size;
     if (snapshotBytes > snapshotMax || length > max || 2 * length + scratch > available) throw resource;
-    sections.push(bytes);
+    sections.push(fixedView(bytes, size));
+    return size;
   }
   const path = data(snapshot, "path");
-  add(path, 1024, 0, 1);
+  const pathSize = add(path, 1024, 0, 1);
   let components = 1;
-  for (const byte of path) if (byte === 47 && ++components > 32) throw resource;
+  for (let i = 0; i < pathSize; i++) {
+    checkDeadline(deadline);
+    if (path[i] === 47 && ++components > 32) throw resource;
+  }
   add(data(snapshot, "source"), MiB / 4, 0, 32);
+  const config = optional(snapshot, "config");
+  const meta = { expected, config: config !== undefined, limits: reductions };
   if (config !== undefined) add(config, MiB / 16, 0, 8);
   add(data(snapshot, "lock"), 16 * MiB, 0, 4);
   const artifacts = data(snapshot, "artifacts");
-  if (!Array.isArray(artifacts)) throw malformed;
-  for (let i = 0; i < artifacts.length; i++) {
+  const count = arrayLength(artifacts);
+  if (snapshotBytes + count * 36 > snapshotMax || length + count * 8 > max ||
+      2 * length + scratch + count * 96 > available) throw resource;
+  scratch += count * 96;
+  for (let i = 0; i < count; i++) {
     const pair = data(artifacts, i);
+    if (arrayLength(pair) !== 2) throw malformed;
     const id = data(pair, 0);
-    scratch += 96;
-    add(id, 67, 36 - id.length);
+    add(id, 67, 36 - byteLength.call(id));
     add(data(pair, 1), MiB + MiB / 16);
   }
+  const selection = capture(policy, max - length, 128, { metadata: true, deadline, available });
+  sections.unshift(selection);
+  length += selection.length + 4;
   const room = available - 2 * length - scratch;
   const metadata = capture(meta, Math.min(max - length, Math.floor(room / 4)), 128,
     { metadata: true, deadline, available: room });
@@ -303,9 +425,10 @@ function pack(snapshot, policy, reductions, max, available, deadline) {
   let offset = 0;
   function append(bytes) {
     checkDeadline(deadline);
-    view.setUint32(offset, bytes.length, true);
+    const size = byteLength.call(bytes);
+    view.setUint32(offset, size, true);
     frame.set(bytes, offset + 4);
-    offset += 4 + bytes.length;
+    offset += 4 + size;
   }
   append(metadata);
   for (const section of sections) append(section);
@@ -320,11 +443,11 @@ async function start() {
 }
 
 // One transport per admitted program. Only this module owns the message port.
-export function loadLocked(wasm, build, snapshot, policy, options = {}) {
+export function loadLocked(wasm, build, snapshot, policy, options = {}, expected = null) {
   const started = performance.now();
   let frame, binary, reductions, max, frames, deadline, signal, trace, layout;
   try {
-    reductions = limits(options);
+    reductions = limits(options, maxMessage, 128 * MiB - fixed, started, true);
     deadline = started + ceiling(reductions, "load_ms", maxTime);
     checkDeadline(deadline);
     signal = cancellation(options);
@@ -332,10 +455,14 @@ export function loadLocked(wasm, build, snapshot, policy, options = {}) {
     max = ceiling(reductions, "message_bytes", maxMessage);
     frames = ceiling(reductions, "frames", 128);
     const available = ceiling(reductions, "live_bytes", 128 * MiB) - fixed;
-    if (!(wasm instanceof Uint8Array) || wasm.length > maxMessage || !/^[a-f0-9]{64}$/.test(build)) throw malformed;
-    frame = pack(snapshot, policy, reductions, max, available, deadline);
+    if (!(wasm instanceof Uint8Array) || !(arrayBuffer.call(wasm) instanceof ArrayBuffer) ||
+        typeof build !== "string" || build.length !== 64 || !/^[a-f0-9]{64}$/.test(build)) throw malformed;
+    const size = byteLength.call(wasm);
+    if (size > maxMessage) throw resource;
+    const admitted = fixedView(wasm, size);
+    frame = pack(snapshot, policy, reductions, max, available, deadline, expected);
     checkDeadline(deadline);
-    binary = new Uint8Array(wasm);
+    binary = new Uint8Array(admitted);
     checkDeadline(deadline);
   } catch (error) {
     return Promise.resolve(failure(["deadline", "cancelled", resource].includes(error) ? error : malformed));
@@ -377,7 +504,10 @@ export function loadLocked(wasm, build, snapshot, policy, options = {}) {
       return;
     }
     try {
-      if (!(reply.bytes instanceof Uint8Array) || reply.bytes.length > max) return fault();
+      if (!(reply.bytes instanceof Uint8Array) || byteLength.call(reply.bytes) > max) return fault();
+      // Reserve the reply, decoded text, trace-free slice and parsed value together.
+      const available = layout?.available - byteLength.call(reply.bytes) * 7;
+      if (pending.output && available < 0) return settle(failure(resource));
       const wire = decoder.decode(reply.bytes);
       // Diagnostics contain integer locations. Leave the trace (and all its
       // unquoted Velme numbers) in the byte-exact test result.
@@ -392,6 +522,13 @@ export function loadLocked(wasm, build, snapshot, policy, options = {}) {
         settle(pending.trace ? { ...result, wire } : result);
         retire();
         return;
+      }
+      if (result.ok && pending.output) {
+        // Convert before settling so the call owns the reservation and deadline until completion.
+        const budget = { available, deadline: pending.deadline, frames };
+        const converted = checked(() => pending.output(result.value, budget));
+        if (!converted.ok && converted.failure.reason === "deadline") return retire("deadline");
+        return settle(converted);
       }
       const outcome = result.ok ? { ok: true, value: exact(result.value), bytes: encoder.encode(result.value) }
         : { ok: false, failure: result.failure };
@@ -420,37 +557,40 @@ export function loadLocked(wasm, build, snapshot, policy, options = {}) {
         submit();
       } catch (error) {
         if (error === "deadline") retire("deadline");
+        else if (pending && error instanceof InvalidInput) settle(invalid(error));
         else if (pending) settle(failure(error === resource ? resource : malformed));
       }
     });
   }
   const program = Object.freeze({
-    call(slot, input, options = {}) {
+    call(slot, input, options = {}, schema) {
       const started = performance.now();
       let pairs, signal, trace;
       try {
-        pairs = limits(options);
+        pairs = limits(options, max, layout.available, started);
         signal = cancellation(options);
         trace = optional(options, "trace") === true;
-      } catch (error) { return Promise.resolve(failure(error === "cancelled" ? error : malformed)); }
+      } catch (error) { return Promise.resolve(failure(["cancelled", resource, "deadline"].includes(error) ? error : malformed)); }
       const deadline = started + ceiling(pairs, "run_ms", runTime);
       return request("call", signal, deadline, trace, () => {
         if (!Number.isSafeInteger(slot) || slot < 0 || slot > 0xffffffff) throw malformed;
         const available = layout.available;
+        if (schema) pending.output = schema.output;
         const limits = capture(pairs, Math.min(max, Math.floor(available / 4)), 128,
           { metadata: true, deadline, available });
         const room = available - limits.length * 4;
+        if (schema) schema.message = max - limits.length;
         const cap = Math.min(maxInput, max - limits.length, Math.floor(room / 3));
         let bytes, mode = 0;
         try {
-          if (input instanceof Uint8Array) {
-            if (!(input.buffer instanceof ArrayBuffer)) throw malformed;
-            if (input.length > maxInput) throw inputLimit;
-            if (input.length > cap) throw resource;
+          if (!schema && input instanceof Uint8Array) {
+            if (!(arrayBuffer.call(input) instanceof ArrayBuffer)) throw malformed;
+            if (byteLength.call(input) > maxInput) throw inputLimit;
+            if (byteLength.call(input) > cap) throw resource;
             bytes = new Uint8Array(input);
           } else {
             bytes = capture(input, cap, frames,
-              { fields: layout.params[slot], records: layout.records, deadline, available: room });
+              { schema, fields: layout.params[slot], records: layout.records, deadline, available: room });
           }
         } catch (error) {
           if (error !== inputLimit && error !== listLimit) throw error;
@@ -479,4 +619,285 @@ export function loadLocked(wasm, build, snapshot, policy, options = {}) {
       binary = undefined;
     }).catch(fault);
   });
+}
+
+// Generated modules share validation code, but each owns its record identities.
+const modules = new WeakMap();
+const emptyApi = Object.freeze(Object.create(null));
+function suffix(name) {
+  const bytes = encoder.encode(name);
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += 4096) {
+    chunks.push(Array.from(bytes.subarray(i, i + 4096), byte => byte.toString(16).padStart(2, "0")).join(""));
+  }
+  return chunks.join("");
+}
+class InvalidInput extends Error {}
+
+function checked(action, reason = "invalid_input") {
+  try { return { ok: true, value: action() }; }
+  catch (error) {
+    if (error === resource || error === inputLimit || error === listLimit) return failure(resource);
+    if (error === "deadline") return failure(error);
+    if (!(error instanceof InvalidInput)) return failure(malformed);
+    return invalid(error, reason);
+  }
+}
+
+function invalid(error, reason = "invalid_input") {
+  const path = error instanceof InvalidInput ? error.message : "$";
+  return { ok: false, failure: { kind: "refused", reason,
+    diagnostics: [{ code: "VL0902", message: "Invalid input at " + path, path }] } };
+}
+
+// Read untrusted frames without converting a coefficient to Number or collapsing
+// duplicate keys. Only canonical punctuation is permitted between tokens.
+function readFrame(text, budget) {
+  const token = /"(?:[^"\\]|\\.)*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false/uy;
+  let at = 0;
+
+  function take(char) {
+    if (text[at] !== char) return false;
+    at++;
+    return true;
+  }
+  function scalar(path) {
+    token.lastIndex = at;
+    const match = token.exec(text);
+    if (!match) throw new InvalidInput(path);
+    at = token.lastIndex;
+    const value = match[0];
+    if (value[0] === '"' || value === "true" || value === "false") return JSON.parse(value);
+    const number = decimal(value);
+    if (!number.ok || number.value.text !== value) throw new InvalidInput(path);
+    return number.value;
+  }
+  function read(path, depth) {
+    checkDeadline(budget.deadline);
+    if ((budget.available -= 96) < 0) throw resource;
+    if (depth >= budget.frames && (text[at] === "[" || text[at] === "{")) throw resource;
+    if (take("[")) {
+      const items = [];
+      if (!take("]")) {
+        do {
+          if (items.length >= 10000) throw resource;
+          items.push(read(path + "[" + items.length + "]", depth + 1));
+        } while (take(","));
+        if (!take("]")) throw new InvalidInput(path);
+      }
+      return items;
+    }
+    if (!take("{")) return scalar(path);
+    const entries = new Map();
+    if (!take("}")) {
+      do {
+        const key = scalar(path);
+        if (typeof key !== "string" || !take(":")) throw new InvalidInput(path);
+        if (128 + (path.length + key.length + 1) * 12 > Math.min(maxMessage, budget.available)) throw resource;
+        const child = path + "." + key;
+        if (entries.has(key)) throw new InvalidInput(child);
+        entries.set(key, read(child, depth + 1));
+      } while (take(","));
+      if (!take("}")) throw new InvalidInput(path);
+    }
+    return Object.fromEntries(entries);
+  }
+  const result = read("$", 0);
+  if (at !== text.length) throw malformed;
+  return result;
+}
+
+function calendar(text) {
+  if (text.length !== 10 || !/^\d{4}-\d\d-\d\d$/u.test(text)) return false;
+  const [y, m, d] = text.split("-").map(Number);
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  return y > 0 && d > 0 && d <= [0,31,leap ? 29 : 28,31,30,31,30,31,31,30,31,30,31][m];
+}
+
+// D-345: count UTF-8 framing, tuple slots and expansion space without parsing JSON.
+function descriptorSlots(body, slots) {
+  const count = arrayLength(slots);
+  if (body.length + 4 > maxMessage) throw resource;
+  let room = 128 * MiB - 16;
+  room -= count * 96;
+  if (room < 0) throw resource;
+  let bytes = 4, depth = 0, quoted = false, escaped = false;
+  for (const char of body) {
+    const cp = char.codePointAt(0);
+    const width = cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+    bytes += width;
+    room -= width * 4;
+    // Top-level declaration names expand to several hex-suffixed exports.
+    if (quoted && depth === 3) room -= width * 24;
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === "[" || char === "{") {
+      if (++depth > 128) throw resource;
+      room -= depth === 3 ? 1024 : 96;
+    } else if (char === "]" || char === "}") depth--;
+    else if (char === ",") room -= 96;
+    if (room < 0 || bytes > maxMessage) throw resource;
+  }
+  // Freezing also walks own keys, including non-index properties.
+  function admitKeys(value) {
+    if (Reflect.ownKeys(value).length * 96 > room) throw resource;
+  }
+  admitKeys(slots);
+  const copy = [];
+  for (let i = 0; i < count; i++) {
+    const pair = data(slots, i);
+    if (arrayLength(pair) !== 2) throw malformed;
+    admitKeys(pair);
+    const slot = data(pair, 0);
+    const name = data(pair, 1);
+    if (!Number.isSafeInteger(slot) || typeof name !== "string") throw malformed;
+    room -= name.length * 2;
+    if (room < 0) throw resource;
+    Object.freeze(pair);
+    copy.push([String(slot), name]);
+  }
+  Object.freeze(slots);
+  return copy;
+}
+
+export function defineBindings(bindings) {
+  const previous = modules.get(bindings);
+  if (previous) return previous.api;
+  let format, body, digest, expected;
+  try {
+    body = data(bindings, "body");
+    if (typeof body !== "string") throw malformed;
+    format = data(bindings, "format");
+    digest = data(bindings, "digest");
+    if (typeof format !== "string" || typeof digest !== "string") throw malformed;
+    if (format.length + digest.length > maxMessage) throw resource;
+    if (Reflect.ownKeys(bindings).length * 96 > 128 * MiB) throw resource;
+    expected = { body, digest, slots: descriptorSlots(body, data(bindings, "slots")) };
+    Object.freeze(bindings);
+  } catch (error) {
+    // Keep malformed expectations deferred until core has admitted the lock.
+    modules.set(bindings, { api: emptyApi, limited: error === resource, expected: { body: null } });
+    return emptyApi;
+  }
+  // Only interpret v1 tuples here. Core validates the original frame after lock admission.
+  let doc;
+  try { doc = JSON.parse(body); } catch { doc = null; }
+  const tuples = (rows, size) => Array.isArray(rows) && rows.every(row =>
+    Array.isArray(row) && row.length >= size && typeof row[0] === "string");
+  const supported = Array.isArray(doc) && doc[0] === "velme-bindings/1" && doc[1] === 1 &&
+    doc.length === 9 && tuples(doc[6], 3) && tuples(doc[7], 3) && tuples(doc[8], 4);
+  const [roots, nodes, events] = supported ? doc.slice(6) : [[], [], []];
+  const types = new Map(nodes.map(([name, kind, fields]) => [name, { kind, fields, brand: new WeakSet() }]));
+  const api = Object.create(null);
+  // Capture checks each occurrence, including shared rows, against the same budget.
+  function schema(type, raw = false, copy = false) {
+    return { type, copy, check(frame) {
+      const { type, value, path } = frame;
+      if (type === "Number" && decimals.has(value)) return;
+      if (type === "Boolean" && typeof value === "boolean") return;
+      if (typeof value === "string" && (type === "Text" ||
+          (type === "Date" && calendar(value)) || (type[0] === "literal" && type[1] === value))) return;
+      if (type[0] === "list" && Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype) return;
+      if (type[0] === "ref") {
+        const node = types.get(type[1]);
+        if (node.kind === "oneOf" && node.fields.includes(value)) return;
+        if (node.kind !== "record" || (!raw && !node.brand.has(value))) throw new InvalidInput(path);
+        frame.fields = node.fields;
+        frame.brand = node.brand;
+      } else if (type[0] === "object") {
+        frame.fields = type[1];
+        frame.brand = type[2];
+      }
+      if (!frame.fields || decimals.has(value) || !value || typeof value !== "object" ||
+          ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new InvalidInput(path);
+    } };
+  }
+
+  function scan(type, value, raw, copy, budget = { available: 128 * MiB, deadline: Infinity, frames: 128 }) {
+    const shape = schema(type, raw, copy);
+    const bytes = capture(value, maxInput, budget.frames, { schema: shape, ...budget });
+    return { bytes, value: shape.value };
+  }
+
+  function constructor(id, type) {
+    api[id] = value => checked(() => scan(type, value, false, true).value);
+  }
+
+  function codecs(id, type) {
+    api["encode_" + id] = value => checked(() => scan(type, value, false, false).bytes);
+    api["decode_" + id] = bytes => checked(() => {
+      if (!(bytes instanceof Uint8Array) || !(arrayBuffer.call(bytes) instanceof ArrayBuffer)) throw malformed;
+      const size = byteLength.call(bytes);
+      if (size > maxInput) throw resource;
+      const budget = { available: 128 * MiB - size * 5, deadline: Infinity, frames: 128 };
+      const input = new Uint8Array(bytes);
+      const { bytes: canonical, value } = scan(type, readFrame(decoder.decode(input), budget), true, true, budget);
+      if (canonical.length !== input.length || canonical.some((b, i) => b !== input[i])) throw malformed;
+      return value;
+    }, malformed);
+  }
+
+  for (const [name, node] of types) {
+    const id = suffix(name);
+    if (node.kind === "record") constructor("c_" + id, ["object", node.fields, node.brand]);
+    codecs("t_" + id, ["ref", name]);
+  }
+  for (const [kind, , , payload] of events) {
+    const id = "e_" + suffix(kind);
+    const fields = [["kind", ["literal", kind]]];
+    if (payload !== null) fields.push(["payload", payload]);
+    constructor(id, ["object", fields]);
+    codecs(id, ["object", fields]);
+  }
+  for (const [name, fields, output] of roots) {
+    const id = suffix(name);
+    constructor("i_" + id, ["object", fields]);
+    codecs("i_" + id, ["object", fields]);
+    codecs("g_" + id, output);
+  }
+
+  modules.set(bindings, { api, expected, format, wrap(handle) {
+    const goals = Object.create(null);
+    roots.forEach(([name, fields, output], slot) => {
+      goals["g_" + suffix(name)] = async (input, options) => {
+        const shape = schema(["object", fields]);
+        shape.output = (text, budget) => {
+          const result = scan(output, readFrame(text, budget), true, true, budget);
+          checkDeadline(budget.deadline);
+          return result;
+        };
+        const result = await handle.call(slot, input, options, shape);
+        return result.ok ? { ...result, bytes: result.value.bytes, value: result.value.value } : result;
+      };
+    });
+    return Object.freeze({ digest, goals: Object.freeze(goals), dispose: () => handle.dispose() });
+  } });
+  return Object.freeze(api);
+}
+
+function embedded(result, convert) {
+  if (!result.ok) return { ok: false, failure: result.failure };
+  const typed = checked(() => convert(result.value));
+  return typed.ok && result.bytes ? { ...typed, bytes: result.bytes } : typed;
+}
+
+export function createRuntime(wasm, build) {
+  return Object.freeze({ async loadLocked(snapshot, bindings, policy, options = {}) {
+    const module = modules.get(bindings);
+    try {
+      if (!module || ![undefined, "worker"].includes(optional(options, "transport"))) return embedded(failure(malformed));
+    } catch { return embedded(failure(malformed)); }
+    if (module.limited) return failure(resource);
+    const result = await loadLocked(wasm, build, snapshot, policy, options, module.expected);
+    // A future outer format can still carry an unchanged v1 frame.
+    if (result.ok && module.format !== "velme-bindings/1") {
+      result.value.dispose();
+      const digest = module.expected.digest;
+      return embedded({ ok: false, failure: { kind: "stale_binding", identities: { expected: digest, actual: digest } } });
+    }
+    return embedded(result, module.wrap);
+  } });
 }

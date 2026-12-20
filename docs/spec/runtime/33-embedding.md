@@ -14,6 +14,26 @@ ceilings, which a host may only lower. Effectful goals are refused, so a binding
 normative design is [RFC 0009](../../../rfc/0009-embedding.md) §Design 1–9, with decisions D-323, D-328 and
 D-334–D-342 and D-345–D-347 (`reference/92`).
 
+D-346 and D-348 expose the factory, Decimal API and shared types at `@velme/runtime` and reserve `@velme/runtime/generated` for generated modules.
+
+Under D-338 a TypeScript failure result has `ok: false` and a `failure` discriminated by `kind`. A host failure
+carries a literal `reason`. A language failure carries ordered `diagnostics` with the native JSON fields
+`code`, `message`, `severity`, `file`, `span`, `labels`, `notes` and optional `help`. A generated validation
+diagnostic instead carries `code` (`VL0902`), `message` and a value `path` rooted at `$`, with dotted fields
+and bracketed zero-based indices.
+
+JavaScript has no incremental own-key API, so enumeration precedes accounting for host values whose keys
+the caller already holds in host memory. The runtime charges the key count before any per-key work.
+Use intrinsic typed-array byte lengths and buffers, and admit collection counts before inspecting items,
+reading arrays by bounded own indices from their own length descriptor without invoking caller iterators.
+
+| Failure kind | Fields |
+|---|---|
+| `refused` | Native diagnostics or reason `busy`, `cancelled`, `disposed`, `unsupported_type`, `malformed_frame` or `invalid_input`. Only generated typed validation (`invalid_input`) and standalone frame decoding (`malformed_frame`) may attach a value diagnostic. Host failures carry no invented language code. |
+| `limit` | Native diagnostics or reason `deadline` or `resource_limit`. A stopped call (`VL0611`) includes its stopped `trace`. |
+| `runtime_error` | Native diagnostics or reason `transport`. |
+| `stale_binding` | `identities.expected` holds the supplied digest and `identities.actual` the verified digest. No language code, host reason or program handle. |
+
 ## 2. Acceptance criteria
 
 | Id | Slice | Observable test |

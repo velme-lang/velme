@@ -1,0 +1,9 @@
+{
+  "name": "@velme/runtime",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs",
+    "./generated": "./generated.mjs"
+  }
+}
