@@ -356,8 +356,11 @@ fn load_inner(
     clock: Arc<dyn Clock>,
     request: Option<&mut bindings::Request<'_>>,
 ) -> Result<Handle, Failure> {
+    let mut selected = 1;
     let admit = || {
         let start = clock.now();
+        Transport::envelope(limits)?.select(roots.len().max(1), 0)?;
+        selected = roots.len().max(1);
         let bounds = Bounds::SYSTEM.lower(limits, true)?;
         let check = || {
             if clock.now().saturating_sub(start) > Duration::from_millis(bounds.load_ms) {
@@ -382,7 +385,7 @@ fn load_inner(
         })
     };
     admit().map_err(|mut failure: Failure| {
-        failure.trust = FailureTrust::Load(roots.len().max(1));
+        failure.trust = FailureTrust::Load(selected);
         failure
     })
 }
@@ -417,6 +420,32 @@ pub struct Transport {
 }
 
 impl Transport {
+    /// Apply transport ceilings even to an invalid option list (D-352).
+    pub fn envelope(limits: &[(&str, &str)]) -> Result<Self, Failure> {
+        let mut bounds = Bounds::SYSTEM;
+        for &(key, value) in limits {
+            if matches!(key, "message_bytes" | "live_bytes")
+                && let Ok(lower) = bounds.lower(&[(key, value)], true)
+            {
+                bounds = lower;
+            }
+        }
+        Self::new(bounds, 0)
+    }
+
+    /// Reserve the minimum ordered terminal reply before root selection (D-352).
+    pub fn select(&mut self, count: usize, frame: usize) -> Result<usize, Failure> {
+        // Compact resource_limit envelope plus six nulls and a separator per root.
+        let wire = count.saturating_mul(126).saturating_add(75);
+        // Seven copies cover decoding or, on retirement, seven 96-byte slots per observation.
+        let charge = wire.saturating_mul(7);
+        if wire > self.message || charge.saturating_add(frame.saturating_mul(2)) > self.available {
+            return Err(resource());
+        }
+        self.available -= charge;
+        Ok(wire)
+    }
+
     /// Validate load options before decoding the remaining sections.
     pub fn load(limits: &[(&str, &str)]) -> Result<Self, Failure> {
         Self::new(Bounds::SYSTEM.lower(limits, true)?, 0)

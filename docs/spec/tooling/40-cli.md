@@ -220,7 +220,7 @@ envelope as it stands, and because it is a public contract it gets an architect 
 `--json` snapshot test in `velme-cli`, each validated against the schema (AC-CLI-12), so the schema and the real output
 cannot drift apart (D-108).
 
-**R-CLI-40** Operation evidence (D-344, D-347, D-349, D-350). Emit `trust` on every command's `results[]` entries,
+**R-CLI-40** Operation evidence (D-344, D-347, D-349, D-350, D-352). Emit `trust` on every command's `results[]` entries,
 including failures, never on child summaries or file diagnostics. It remains optional in the `velme-cli/1`
 schema for older producers. The six fields are nullable. Null means unavailable and an empty array means
 known absence.
@@ -253,8 +253,10 @@ known absence.
   Offline replay and tests exercise no live grants.
 - If a stop can change observed membership with scheduling, both sets are null. This includes a watchdog
   stop, a divergent live replay that halts siblings and a recorded stop applied after evaluation.
-  Keep evidence established by deterministic failures. Commands without execution observations may report
-  null fields.
+  Keep evidence established by deterministic failures. This includes the reserved compact failure
+  when an embedded reply or generated output conversion exceeds its budget. Host retirement returns
+  all-null evidence. Failed loads use the root selection and reservation rules in runtime/33 §1.
+  Commands without execution observations may report null fields.
 - Never include credentials, bindings or argument values. Apply the envelope's credential matching
   (R-CLI-17) to the compiler version and every identifier. If masking would expose a binding name or
   break the encoding, publish null for the entire affected field (D-350). After redaction, deduplicate

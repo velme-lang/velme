@@ -170,6 +170,47 @@ goal Empty(xs: List<Number>) -> List<Number>:
 }
 
 #[test]
+fn p9_gate_b2_selection_reserves_ordered_evidence() {
+    let fixture = Fixture::echo();
+    let roots = vec!["A"; 1000];
+    let unavailable = vec![velme_runtime_core::trust::Trust::default(); roots.len()];
+    let minimum = json!({
+        "trust": unavailable, "ok": false, "failure": {"kind": "limit", "reason": "resource_limit"}
+    })
+    .to_string()
+    .len();
+    assert_eq!(minimum, 126_075);
+    for cap in [65536, minimum - 1, minimum, minimum + 1] {
+        for invalid in [false, true] {
+            let text = cap.to_string();
+            let mut limits = vec![("message_bytes", text.as_str())];
+            if invalid {
+                limits.insert(0, ("max_fuel", "0"));
+            }
+            let failure = fixture.load(&roots, &limits).err().expect("invalid selection");
+            let selected = cap >= minimum;
+            assert_eq!(
+                json!(failure.trust),
+                json!(if selected { &unavailable[..] } else { &unavailable[..1] })
+            );
+            if !selected {
+                host(failure, HostReason::ResourceLimit);
+            } else if invalid {
+                assert_eq!(codes(&failure), [Code::InvalidInput]);
+            } else {
+                host(failure, HostReason::MalformedFrame);
+            }
+        }
+    }
+    let rejected = fixture
+        .load(&roots, &[("live_bytes", "4800000")])
+        .err()
+        .expect("live limit");
+    assert_eq!(json!(rejected.trust), json!(&unavailable[..1]));
+    host(rejected, HostReason::ResourceLimit);
+}
+
+#[test]
 fn p9d3_r2_f3_invalid_limits_preserve_root_count() {
     let f = Fixture::echo();
     let failure = f.load(&["B", "A"], &[("max_fuel", "0")]).err().expect("zero fuel");
@@ -1031,11 +1072,10 @@ fn p9c1_r2_2_selection_polls_deadline_and_stops_at_message_limit() {
     Fixture::echo().snapshot(|s| {
         let s = Snapshot { artifacts: &[], ..s };
         let clock = Arc::new(Ticks::default());
-        let roots = vec!["A"; 100_000];
-        let load = |ms| {
+        let load = |roots: &[&str], ms| {
             embed::load_with_clock(
                 s,
-                &roots,
+                roots,
                 &[],
                 &[("message_bytes", "8192"), ("load_ms", ms)],
                 clock.clone(),
@@ -1043,9 +1083,18 @@ fn p9c1_r2_2_selection_polls_deadline_and_stops_at_message_limit() {
             .err()
             .unwrap()
         };
-        host(load("1"), HostReason::Deadline);
+        // P9 gate B2: reject an unreservable count before scanning names (D-352).
+        let many = vec!["A"; 100_000];
+        for ms in ["1", "10000"] {
+            host(load(&many, ms), HostReason::ResourceLimit);
+            assert!(clock.0.swap(0, Ordering::SeqCst) <= 2);
+        }
+        // Ordered evidence fits, but the names still exceed the message limit.
+        let name = "A".repeat(256);
+        let roots = vec![name.as_str(); 64];
+        host(load(&roots, "1"), HostReason::Deadline);
         assert!(clock.0.swap(0, Ordering::SeqCst) <= 4);
-        host(load("10000"), HostReason::ResourceLimit);
+        host(load(&roots, "10000"), HostReason::ResourceLimit);
         assert!((3..8192).contains(&clock.0.load(Ordering::SeqCst)));
     });
 }

@@ -50,15 +50,24 @@ reading arrays by bounded own indices from their own length descriptor without i
 | `runtime_error` | Native diagnostics or reason `transport`. |
 | `stale_binding` | `identities.expected` holds the supplied digest and `identities.actual` the verified digest. No language code, host reason or program handle. |
 
-### Operation evidence (D-347, D-349, D-350)
+### Operation evidence (D-347, D-349, D-350, D-352)
 
 Every load and call result, success or failure, carries `trust`. A call carries the six-field object of
 tooling/40 R-CLI-40. A load carries an array of those objects in requested root order, even for one root.
-Before root selection is available a failed load carries one unavailable observation. An unavailable
-observation has all six fields null. Native, Node and browser hosts return unavailable observations for
+Root selection becomes available only when the host admits the requested root count and reserves the
+minimum ordered unavailable-evidence reply within both `message_bytes` and `live_bytes`, including space
+for the host to construct the observations if the worker retires. A load that fails before selection
+carries one unavailable observation. After selection, every failed load, including a policy rejection,
+carries one per requested root in order. An unavailable observation has all six fields null.
+
+Native, Node and browser hosts return unavailable observations for
 busy or disposed handles and whenever the host retires a load or call through cancellation, disposal,
 a host deadline or worker retirement, even after admission. Preserve admitted evidence for deterministic
 execution failures and language watchdog diagnostics, subject to the membership rule in R-CLI-40.
+Reserve a compact call failure with the established evidence. If the complete reply exceeds the
+negotiated limits or generated output conversion exhausts its budget, return `resource_limit` with
+that evidence. A load whose full failure exceeds the reply limit uses the compact `resource_limit`
+reply with the unavailable observations reserved at selection.
 Pure admission and calls
 report false for example reruns and direct validation, the manifest compiler version and empty effect and
 grant arrays. Effective limits include `snapshot_bytes`, `message_bytes`, `live_bytes`, `frames`, `load_ms`,

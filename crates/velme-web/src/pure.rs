@@ -64,6 +64,7 @@ fn field<'a>(name: &'a str, mut ty: &velme_sema::hir::Type) -> (&'a str, Option<
 #[derive(Serialize)]
 struct Layout<'a> {
     available: usize,
+    terminal: usize,
     params: Vec<Vec<(&'a str, Option<usize>)>>,
     records: Vec<Vec<(&'a str, Option<usize>)>>,
 }
@@ -73,6 +74,7 @@ struct Layout<'a> {
 #[derive(Default)]
 pub struct Pure {
     handle: Option<Handle>,
+    terminal: usize,
     path: String,
     source: String,
     retired: bool,
@@ -143,6 +145,33 @@ struct Digests {
     actual: String,
 }
 
+fn compact(cap: usize, trust: impl Serialize) -> Vec<u8> {
+    encode(
+        cap,
+        Outcome {
+            trust,
+            ok: false,
+            value: None,
+            failure: Some(Problem {
+                identities: None,
+                kind: "limit",
+                reason: Some("resource_limit"),
+                diagnostics: Vec::new(),
+            }),
+            trace: None,
+        },
+    )
+}
+
+fn outcome(cap: usize, result: Outcome<'_, impl Serialize>) -> Vec<u8> {
+    let reply = encode(cap, &result);
+    if reply == RESOURCE {
+        compact(cap, result.trust)
+    } else {
+        reply
+    }
+}
+
 fn failed(failure: Failure, path: &str, source: &str, trace: bool, cap: usize) -> Vec<u8> {
     let kind = match failure.kind {
         Kind::Refused => "refused",
@@ -166,7 +195,7 @@ fn failed(failure: Failure, path: &str, source: &str, trace: bool, cap: usize) -
         .iter()
         .map(|d| JsonDiagnostic::new(d, path, &lines))
         .collect();
-    encode(
+    outcome(
         cap,
         Outcome {
             trust: failure.trust,
@@ -220,6 +249,7 @@ impl Pure {
         let Ok(mut budget) = handle.transport() else {
             return DISPOSED.to_vec();
         };
+        budget.available -= self.terminal * 7;
         let Ok(text) = std::str::from_utf8(limits) else {
             return MALFORMED.to_vec();
         };
@@ -240,11 +270,10 @@ impl Pure {
             }
             _ => return MALFORMED.to_vec(),
         };
-        // Reserve both the encoded envelope and its JS copy. The fixed
-        // working reservation already sets aside a terminal error.
-        let cap = budget.message.min(budget.available / 2);
+        // The compact outcome fits even when the request consumed the remaining room.
+        let cap = budget.message.min(budget.available / 2).max(self.terminal);
         match handle.invoke(slot, frame, &pairs(&limits)) {
-            Ok(done) => encode(
+            Ok(done) => outcome(
                 cap,
                 Outcome {
                     trust: done.trust,
@@ -289,27 +318,38 @@ impl Pure {
             None => 1,
         };
         let limits = pairs(&settings.limits);
-        let mut budget = match Transport::load(&limits) {
-            Ok(budget) => budget,
-            Err(mut error) => {
-                error.trust = embed::FailureTrust::Load(roots);
-                return Some(failed(error, "", "", false, MAX_MESSAGE_BYTES));
-            }
-        };
-        if budget.reserve(size, metadata).is_err() {
+        let Ok(mut budget) = Transport::envelope(&limits) else {
             return Some(RESOURCE.to_vec());
+        };
+        let Ok(minimum) = budget.select(roots, size) else {
+            return Some(compact(budget.message, embed::FailureTrust::Load(1)));
+        };
+        let exhausted = || Some(compact(minimum, embed::FailureTrust::Load(roots)));
+        if budget.reserve(size, metadata).is_err() {
+            return exhausted();
+        }
+        let reject = |mut error: Failure, budget: Transport| {
+            error.trust = embed::FailureTrust::Load(roots);
+            Some(failed(
+                error,
+                "",
+                "",
+                false,
+                budget.message.min(budget.available / 2).max(minimum),
+            ))
+        };
+        if let Err(error) = Transport::load(&limits) {
+            return reject(error, budget);
         }
         let meta: Metadata = serde_json::from_str(metadata).ok()?;
         let raw = section(&mut frame)?;
         if budget.reserve(0, std::str::from_utf8(raw).ok()?).is_err() {
-            return Some(RESOURCE.to_vec());
+            return exhausted();
         }
         let policy = match Policy::parse(raw) {
-            Ok(policy) => policy,
-            Err(mut error) => {
-                error.trust = embed::FailureTrust::Load(roots);
-                return Some(failed(error, "", "", false, MAX_MESSAGE_BYTES));
-            }
+            Ok(policy) if policy.roots().len() == roots => policy,
+            Ok(_) => return None,
+            Err(error) => return reject(error, budget),
         };
         let expected = if let Some(Expected { body, digest, slots }) = meta.expected {
             let mut bytes = u32::try_from(body.len()).ok()?.to_le_bytes().to_vec();
@@ -333,7 +373,7 @@ impl Pure {
         while !frame.is_empty() {
             let id = std::str::from_utf8(section(&mut frame)?).ok()?.parse().ok()?;
             let Some(remaining) = budget.available.checked_sub(96) else {
-                return Some(RESOURCE.to_vec());
+                return exhausted();
             };
             budget.available = remaining;
             artifacts.push((id, section(&mut frame)?));
@@ -352,9 +392,21 @@ impl Pure {
         match result {
             Ok(handle) => {
                 let program = handle.program().ok()?;
-                let available = handle.transport().ok()?.available;
+                // Call reductions can only shorten the integer ceilings in admitted trust.
+                let room = handle.transport().ok()?.available;
+                let cap = budget.message.min(room / 7);
+                let mut terminal = 0;
+                for trust in &handle.trust {
+                    let reply = compact(cap, trust);
+                    if reply == RESOURCE {
+                        return exhausted();
+                    }
+                    terminal = terminal.max(reply.len());
+                }
+                let available = room - terminal * 7;
                 let layout = Layout {
                     available,
+                    terminal,
                     params: roots
                         .iter()
                         .map(|name| {
@@ -383,8 +435,9 @@ impl Pure {
                     },
                 );
                 if reply == RESOURCE {
-                    return Some(reply);
+                    return exhausted();
                 }
+                self.terminal = terminal;
                 self.path = path.to_owned();
                 self.source = text.to_owned();
                 self.handle = Some(handle);
@@ -395,7 +448,7 @@ impl Pure {
                 path,
                 text,
                 false,
-                budget.message.min(budget.available / 2),
+                budget.message.min(budget.available / 2).max(minimum),
             )),
         }
     }
@@ -416,7 +469,8 @@ mod tests {
         frame.extend_from_slice(meta);
         frame.extend_from_slice(&(policy.len() as u32).to_le_bytes());
         frame.extend_from_slice(policy.as_bytes());
-        assert_eq!(Pure::new().load(&frame), RESOURCE);
+        // P9 gate B3: the resource reply now carries the established load trust (one unavailable observation).
+        assert_eq!(Pure::new().load(&frame), unavailable_reply(1));
     }
 
     #[test]
@@ -428,7 +482,121 @@ mod tests {
         frame.extend_from_slice(meta);
         frame.extend_from_slice(&(policy.len() as u32).to_le_bytes());
         frame.extend_from_slice(policy.as_bytes());
-        assert_eq!(Pure::new().load(&frame), RESOURCE);
+        // P9 gate B3: the resource reply now carries the established load trust (one unavailable observation).
+        assert_eq!(Pure::new().load(&frame), unavailable_reply(1));
+    }
+
+    fn unavailable_reply(count: usize) -> Vec<u8> {
+        let trust = vec![velme_runtime_core::trust::Trust::default(); count];
+        format!(
+            r#"{{"trust":{},"ok":false,"failure":{{"kind":"limit","reason":"resource_limit"}}}}"#,
+            serde_json::to_string(&trust).unwrap()
+        )
+        .into_bytes()
+    }
+
+    fn push_section(frame: &mut Vec<u8>, text: &str) {
+        frame.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        frame.extend_from_slice(text.as_bytes());
+    }
+
+    #[test]
+    fn p9_gate_b2_policy_error_at_evidence_boundary() {
+        let roots = vec!["A"; 1000];
+        let minimum = unavailable_reply(roots.len()).len();
+        assert_eq!(minimum, 126_075);
+        for cap in [65536, minimum - 1, minimum, minimum + 1, minimum + 3] {
+            for policy in [json!({"roots": roots}), json!({"roots": roots, "extra": true})] {
+                let mut frame = Vec::new();
+                let meta = json!({"config":false,"root_count":"1000","limits":[["message_bytes", cap.to_string()]]});
+                push_section(&mut frame, &meta.to_string());
+                push_section(&mut frame, &policy.to_string());
+                assert!(frame.len() < cap);
+                let reply = Pure::new().load(&frame);
+                assert!(reply.len() <= cap);
+                let n = if cap < minimum { 1 } else { roots.len() };
+                if cap < minimum + 3 {
+                    assert_eq!(reply, unavailable_reply(n));
+                } else {
+                    let result: Value = serde_json::from_slice(&reply).unwrap();
+                    assert_eq!(result["failure"]["reason"], "malformed_frame");
+                    assert_eq!(
+                        result["trust"],
+                        json!(vec![velme_runtime_core::trust::Trust::default(); n])
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn p9_gate_b3_escaped_echo_and_domain_keep_call_evidence() {
+        for (fixture, domain) in [
+            (include_str!("../../../tests/browser/embed.json"), false),
+            (include_str!("../../../tests/browser/embed-domain.json"), true),
+        ] {
+            let data: Value = serde_json::from_str(fixture).unwrap();
+            let mut frame = Vec::new();
+            push_section(&mut frame, r#"{"roots":["Echo"]}"#);
+            for key in ["path", "source", "lock"] {
+                push_section(&mut frame, data[key].as_str().unwrap());
+            }
+            for pair in data["artifacts"].as_array().unwrap() {
+                let body = pair[1].as_str().unwrap();
+                if serde_json::from_str::<Value>(body).unwrap()["manifest"]["goal"] == "Echo" {
+                    push_section(&mut frame, pair[0].as_str().unwrap());
+                    push_section(&mut frame, body);
+                }
+            }
+            let load = |cap: &str| {
+                let mut request = Vec::new();
+                let meta = json!({"config":false,"limits":[["message_bytes",cap]]});
+                push_section(&mut request, &meta.to_string());
+                request.extend_from_slice(&frame);
+                let mut pure = Pure::new();
+                let loaded: Value = serde_json::from_slice(&pure.load(&request)).unwrap();
+                assert_eq!(loaded["ok"], true, "{loaded}");
+                (pure, loaded)
+            };
+            let (pure, loaded) = load("16384");
+            let mut expected = loaded["trust"][0].clone();
+            assert_eq!(expected["compiler_version"], "0.5.0-alpha.1");
+            assert_eq!(expected["examples_rerun"], false);
+            assert_eq!(expected["validation_cached"], false);
+            assert_eq!(expected["effects"], json!([]));
+            assert_eq!(expected["grants"], json!([]));
+            assert_eq!(expected["effective_limits"]["message_bytes"], 16384);
+            expected["effective_limits"]["max_run_fuel"] = json!(200000);
+            let (input, small) = if domain {
+                let row = r#"{"low":1,"high":4,"a":19,"b":20,"c":"Z","d":"A","spare":["TEXT"]}"#
+                    .replace("TEXT", &r#"\""#.repeat(5000));
+                let text = format!(r#"{{"orders":[{row}{}]}}"#, ",null".repeat(449));
+                (text, r#"{"orders":[]}"#)
+            } else {
+                let item = json!({"amount":1,"day":"2024-02-29"});
+                (
+                    json!({"order":{"items":vec![item;450]}}).to_string(),
+                    r#"{"order":{"items":[]}}"#,
+                )
+            };
+            let limits = br#"[["max_run_fuel","200000"]]"#;
+            // The value itself succeeds. Only escaping the result into its envelope exceeds the cap.
+            let (wide, _) = load("65536");
+            let full = wide.call(0, input.as_bytes(), limits, false, 0);
+            let success: Value = serde_json::from_slice(&full).unwrap();
+            assert_eq!(success["ok"], true);
+            assert!(success["value"].as_str().unwrap().len() < 16384 && full.len() > 16384);
+            let run = |text: &str| {
+                assert!(text.len() < 16384);
+                let bytes = pure.call(0, text.as_bytes(), limits, false, 0);
+                assert!(bytes.len() <= 16384);
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            };
+            let result = run(&input);
+            assert_eq!(result["failure"]["reason"], "resource_limit", "{result}");
+            assert_eq!(result["trust"], expected);
+            assert_eq!(run(small)["ok"], true);
+        }
     }
 
     #[test]
