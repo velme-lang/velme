@@ -2885,6 +2885,8 @@ fn ac_cli_53_authority_is_operation_local() {
 }
 
 // P9d3 R1 F1/F13: exercise a binding actually loaded by this operation.
+// Unix only: a saved fetch_auth approval is VL0901 on Windows by design.
+#[cfg(unix)]
 #[test]
 fn p9d3_r3_credential_collisions_make_only_affected_fields_unavailable() {
     let dir = copy("add", "trust_secret");

@@ -115,8 +115,12 @@ test("playground links accept only a lowercase SHA-256 release override", () => 
 const wasm = "../target/browser-release/velme_web_bg.wasm";
 // The WASM bytes differ by build host; the pin is the Linux x86_64 build that release.yml publishes.
 const releaseHost = process.platform === "linux" && process.arch === "x64";
+// D-354: between releases main keeps the released pin while its WASM moves on, so only a release tag run
+// (release.yml sets VELME_RELEASE_TAG) must build the pinned bytes.
+const releaseRun = Boolean(process.env.VELME_RELEASE_TAG);
 test("the site pin matches the WASM published by browser gates", {
-  skip: (!existsSync(wasm) && "no staged browser release in this checkout")
+  skip: (!releaseRun && "D-354: checked only on a release tag run")
+    || (!existsSync(wasm) && "no staged browser release in this checkout")
     || (!releaseHost && "the pin is the Linux x86_64 build")
 }, () => {
   assert.equal(pinnedRelease, createHash("sha256").update(readFileSync(wasm)).digest("hex"));
