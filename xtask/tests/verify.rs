@@ -93,7 +93,7 @@ fn later_steps_cannot_replace_the_browser_publication_record() {
     let dir = root.path().join("target/browser-release");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("manifest.json"), "{}").unwrap();
-    std::fs::write(dir.join("size.json"), r#"{"gzip_bytes":{"velme_web_bg.wasm":3,"velme_web.js":2,"worker.mjs":1,"state-worker.mjs":5,"state-table.json":6,"typescript_adapter":4},"total":21}"#).unwrap();
+    std::fs::write(dir.join("size.json"), r#"{"gzip_bytes":{"velme_web_bg.wasm":3,"velme_web.js":2,"worker.mjs":1,"state-worker.mjs":5,"state-table.json":6,"shell-worker.mjs":7,"shell-table.json":8,"typescript_adapter":4},"total":36}"#).unwrap();
     let step = |name, args: &[&str]| Step {
         name,
         program: "node".into(),

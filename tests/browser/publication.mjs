@@ -6,7 +6,7 @@ import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // These five root hashes describe the release inputs. Their public copies have release-specific paths.
-const inputs = new Set(["velme_web_bg.wasm", "velme_web.js", "worker.mjs", "state-worker.mjs", "state-table.json"]);
+const inputs = new Set(["velme_web_bg.wasm", "velme_web.js", "worker.mjs", "state-worker.mjs", "state-table.json", "shell-worker.mjs", "shell-table.json"]);
 
 export async function checkPublication(dir) {
   const { sha256 } = JSON.parse(await readFile(join(dir, "manifest.json")));

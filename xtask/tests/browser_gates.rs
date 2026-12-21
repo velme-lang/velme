@@ -371,6 +371,11 @@ fn p7p4a_state_parity() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+#[test]
+fn ac_web_06_independent_shell_worker() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 const STAGE_ZERO_TESTS: &[&str] = &[
     "ac_web_04 lint rejects direct writes and aliased writable",
     "ac_web_04 finding_1 host writers stay private",

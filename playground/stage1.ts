@@ -10,7 +10,7 @@ export type StatePin = {
   stateWorkerSource: string;
   stateTable: string;
 };
-export type Asset = (path: string, cap: number) => Promise<ArrayBuffer>;
+export type Asset = (path: string, cap: number, signal?: AbortSignal) => Promise<ArrayBuffer>;
 export type Digest = (bytes: ArrayBuffer) => Promise<string>;
 /** Host-owned fence fields, each a canonical decimal u64. */
 export type Fence = { epoch: string; revision: string; generation: string };
@@ -38,7 +38,7 @@ function canonical(value: string) {
   return value;
 }
 
-function frame(fields: string[]) {
+export function frame(fields: string[]) {
   const parts = fields.map(field => encoder.encode(field));
   const bytes = new Uint8Array(parts.reduce((sum, part) => sum + 4 + part.length, 0));
   const view = new DataView(bytes.buffer);
@@ -52,7 +52,7 @@ function frame(fields: string[]) {
   return bytes;
 }
 
-function sections(bytes: Uint8Array) {
+export function sections(bytes: Uint8Array) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   const out: string[] = [];
   let offset = 0;
@@ -342,7 +342,7 @@ const messages: Record<string, string> = {
 const refusal = "A step was refused. The last good state is kept.";
 
 // One MessageChannel round trip: every task already queued (a Worker reply among them) runs first.
-function yieldOnce() {
+export function yieldOnce() {
   return new Promise<void>(resolve => {
     const channel = new MessageChannel();
     channel.port1.onmessage = () => {

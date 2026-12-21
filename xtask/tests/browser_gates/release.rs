@@ -13,12 +13,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
 
-const ASSETS: [&str; 5] = [
+const ASSETS: [&str; 7] = [
     "velme_web_bg.wasm",
     "velme_web.js",
     "worker.mjs",
     state::WORKER,
     state::TABLE,
+    state::SHELL_WORKER,
+    state::SHELL_TABLE,
 ];
 const RUNTIME: [&str; 7] = [
     "generated.mjs",
@@ -156,11 +158,12 @@ fn manifest(root: &Path, dir: &Path) -> Value {
     for name in ASSETS {
         assets[name] = json!(digest(&dir.join(name)));
     }
-    // The explicit Worker entry set: each role's entry script is fixed by the release (D-305). Only `state` fixes its
-    // role in the script; `worker.mjs` takes `build` or `execution` from its `init` message.
-    let workers = json!({"build": ASSETS[2], "execution": ASSETS[2], "state": state::WORKER});
+    // The explicit Worker entry set: each role's entry script is fixed by the release (D-305). State and shell fix their
+    // roles in the script; `worker.mjs` takes `build` or `execution` from its `init` message.
+    let workers =
+        json!({"build": ASSETS[2], "execution": ASSETS[2], "state": state::WORKER, "shell":state::SHELL_WORKER});
     json!({"release_id":assets[ASSETS[0]], "compiler_revision":compiler_revision(root),
-           "sha256":assets,"gallery":gallery,"workers":workers,"state_table":state::TABLE})
+           "sha256":assets,"gallery":gallery,"workers":workers,"state_table":state::TABLE,"shell_table":state::SHELL_TABLE})
 }
 
 fn verify(root: &Path, dir: &Path) -> bool {
@@ -223,11 +226,13 @@ pub(super) fn p7b_g8_3_production_worker(root: &Path, release: &Path) {
     assert_eq!(digest(&release.join("worker.mjs")), production);
     assert!(!release.join("parity-worker.mjs").exists());
     assert_ne!(production, digest(&root.join("tests/browser/worker.mjs")));
-    let state = state::worker_source(root, release);
-    let stamped = hash(&release.join(state::WORKER), state.as_bytes());
-    assert_eq!(manifest["sha256"][state::WORKER], stamped);
-    assert_eq!(digest(&release.join(state::WORKER)), stamped);
-    assert!(!state.contains("__VELME_"), "unstamped state Worker");
+    for (entry, table) in [(state::WORKER, state::TABLE), (state::SHELL_WORKER, state::SHELL_TABLE)] {
+        let state = state::worker_source(root, release, table);
+        let stamped = hash(&release.join(entry), state.as_bytes());
+        assert_eq!(manifest["sha256"][entry], stamped);
+        assert_eq!(digest(&release.join(entry)), stamped);
+        assert!(!state.contains("__VELME_"), "unstamped state Worker");
+    }
 }
 
 fn worker_source(root: &Path, dir: &Path) -> String {

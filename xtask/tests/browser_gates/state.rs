@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use std::{fs, path::Path, process::Command, time::Duration};
 
 pub(super) const PIN: &str = "tests/browser/state.json";
+const SHELL_PIN: &str = "tests/browser/shell.json";
+pub(super) const SHELL_TABLE: &str = "shell-table.json";
+pub(super) const SHELL_WORKER: &str = "shell-worker.mjs";
 pub(super) const TABLE: &str = "state-table.json";
 pub(super) const WORKER: &str = "state-worker.mjs";
 /// D-305: the state Worker entry and the in-tree binding, summed with `gzip -n -9`.
@@ -34,7 +37,12 @@ fn sha(bytes: &[u8]) -> String {
 
 /// The checked-in pin matches the tree: every pinned file exists with its digest (R-WEB-01, D-305).
 pub(super) fn check_pin(root: &Path) -> Value {
-    let pin = read(&root.join(PIN));
+    check_program_pin(root, SHELL_PIN);
+    check_program_pin(root, PIN)
+}
+
+fn check_program_pin(root: &Path, path: &str) -> Value {
+    let pin = read(&root.join(path));
     let files = pin["sha256"].as_object().expect("state pin digests");
     assert!(!files.is_empty(), "empty state pin");
     for (path, hash) in files {
@@ -76,8 +84,12 @@ pub(super) fn demo_id(id: &str) -> bool {
 }
 
 pub(super) fn check_table(pin: &Value, bytes: &[u8], release: &str) {
+    check_program_table(pin, bytes, release, "velme-state-table/1");
+}
+
+fn check_program_table(pin: &Value, bytes: &[u8], release: &str, format: &str) {
     let table: Value = serde_json::from_slice(bytes).expect("state table JSON");
-    assert_eq!(table["format"], "velme-state-table/1");
+    assert_eq!(table["format"], format);
     assert_eq!(table["release"], release, "state table release");
     let dir = pin["dir"].as_str().expect("state dir");
     // P7p4a review finding 5: every demo's own bytes are checked; a path two demos share (the lock) must carry the
@@ -140,28 +152,53 @@ pub(super) fn stage(root: &Path, dir: &Path, release: &str) {
         Command::new(super::super::parity::native_driver(root))
             .env("VELME_BROWSER_RELEASE", release)
             .env("VELME_STATE_TABLE", &table)
+            .env("VELME_SHELL_TABLE", dir.join(SHELL_TABLE))
+            .env("VELME_SHELL_EFFECT", dir.join("shell-effect.json"))
             .args(["--exact", "browser_adapter::state::state_table"]),
         Duration::from_secs(60),
     )
     .expect("state table generation");
     check_table(&pin, &fs::read(&table).expect("state table"), release);
-    fs::write(dir.join(WORKER), worker_source(root, dir)).expect("stamp state Worker");
+    check_program_table(
+        &read(&root.join(SHELL_PIN)),
+        &fs::read(dir.join(SHELL_TABLE)).expect("shell table"),
+        release,
+        "velme-shell-table/1",
+    );
+    for (entry, table) in [(WORKER, TABLE), (SHELL_WORKER, SHELL_TABLE)] {
+        fs::write(dir.join(entry), worker_source(root, dir, table)).expect("stamp Worker");
+    }
 }
 
-pub(super) fn worker_source(root: &Path, dir: &Path) -> String {
+pub(super) fn template(root: &Path, table: &str) -> String {
+    let source = fs::read_to_string(root.join("crates/velme-web").join(WORKER)).expect("state Worker");
+    if table == SHELL_TABLE {
+        source.replace(r#"const role = "state""#, r#"const role = "shell""#)
+    } else {
+        source
+    }
+}
+
+pub(super) fn worker_source(root: &Path, dir: &Path, table: &str) -> String {
     let glue = digest(&dir.join("velme_web.js"));
     let path = root.join("crates/velme-web").join(WORKER);
-    let template = fs::read_to_string(&path).expect("state Worker");
+    let template = template(root, table);
     template
         .replace("__VELME_WORKER__", &hash(&path, template.as_bytes()))
         .replace("__VELME_RELEASE__", &digest(&dir.join("velme_web_bg.wasm")))
-        .replace("__VELME_STATE_TABLE__", &digest(&dir.join(TABLE)))
+        .replace("__VELME_STATE_TABLE__", &digest(&dir.join(table)))
         .replace("./velme_web.js", &format!("./velme_web-{glue}.js"))
 }
 
 /// S5: with synthesis disabled, `velme check --locked` and `velme test --locked` pass on exactly the staged bytes.
 pub(crate) fn revalidate(root: &Path, stage: &Path) {
-    let table = read(&stage.join(TABLE));
+    for name in [TABLE, SHELL_TABLE] {
+        revalidate_table(root, stage, name);
+    }
+}
+
+fn revalidate_table(root: &Path, stage: &Path, name: &str) {
+    let table = read(&stage.join(name));
     let project = tempfile::tempdir_in(stage.parent().expect("scratch")).expect("state project");
     let store = project.path().join(".velme/artifacts");
     fs::create_dir_all(&store).expect("state store");

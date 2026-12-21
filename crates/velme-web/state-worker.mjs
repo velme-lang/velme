@@ -1,8 +1,9 @@
 import init, { protocol, glueBuild, glueSource, StateWorker } from "./velme_web.js";
 
-// The Stage 1 state Worker (D-305). Its role is fixed here, so no message can turn it into a build or execution
+// Shared template for the Stage 1 and shell Workers (D-305, D-327). Its role is fixed here, so no message can turn it into a build or execution
 // Worker, and it imports only the state export: no provider port, no project frames, no effects.
 const role = "state";
+const shell = role === "shell";
 const build = "__VELME_RELEASE__";
 const workerSource = "__VELME_WORKER__";
 const stateTable = "__VELME_STATE_TABLE__";
@@ -34,14 +35,17 @@ function stepError(error) {
 
 async function initialize(data) {
   if (memory || data?.op !== "init" || !(data.bytes instanceof ArrayBuffer) || !(data.table instanceof ArrayBuffer) ||
-      Object.keys(data).length !== 3) throw Error(malformed);
+      Object.keys(data).length !== (shell ? 4 : 3) ||
+      (shell && (typeof data.instance !== "string" || !/^[1-9]\d{0,19}$/.test(data.instance)))) throw Error(malformed);
   if (glueBuild !== build) throw Error("mixed glue");
   if (await sha256(data.bytes) !== build) throw Error("mixed Worker");
   if (await sha256(data.table) !== stateTable) throw Error("mixed state table");
   ({ memory } = await init({ module_or_path: data.bytes }));
-  adapter = new StateWorker(build, new Uint8Array(data.table));
+  const table = new Uint8Array(data.table);
+  adapter = shell ? StateWorker.shell(build, table) : new StateWorker(build, table);
   checkMemory();
-  return { build, protocol: protocol(), role, workerSource, glueSource, stateTable };
+  const identity = { build, protocol: protocol(), role, workerSource, glueSource };
+  return shell ? { ...identity, shellTable: stateTable, instance: data.instance } : { ...identity, stateTable };
 }
 
 function step(data) {

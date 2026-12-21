@@ -25,6 +25,8 @@ use crate::project::{Admitted, Working};
 
 /// The state table format tag (D-305).
 pub const FORMAT: &str = "velme-state-table/1";
+/// The independent settings lane (D-327).
+pub const SHELL_FORMAT: &str = "velme-shell-table/1";
 /// Fuel for one state step, including the scheduler and membership walks (RFC 0008 §7).
 pub const STEP_FUEL: u64 = 200_000;
 /// Canonical next-state bytes a step may commit (RFC 0008 §7).
@@ -229,6 +231,7 @@ struct LoadedEvent {
 pub struct StateAdapter {
     build: Box<str>,
     demos: Vec<Loaded>,
+    shell: bool,
     fuel: u64,
 }
 
@@ -252,13 +255,41 @@ pub fn demo_id(id: &str) -> bool {
 impl StateAdapter {
     /// Load every demo of a table generated for `build`. Any digest, effect or schema mismatch is `not_pinned`.
     pub fn new(build: &str, table: &[u8]) -> Result<Self, StateCode> {
+        Self::load_table(build, table, FORMAT)
+    }
+
+    fn load_table(build: &str, table: &[u8], format: &str) -> Result<Self, StateCode> {
         if table.len() > MAX_TABLE_BYTES {
             return Err(MalformedProtocol);
         }
         let text = std::str::from_utf8(table).map_err(|_| MalformedProtocol)?;
         let table: Table = velme_ir::from_json_str(text).map_err(|_| MalformedProtocol)?;
-        if table.format != FORMAT || table.release != build {
+        if table.format != format || table.release != build {
             return Err(MalformedProtocol);
+        }
+        let shell = format == SHELL_FORMAT;
+        if shell {
+            let [settings] = table.demos.as_slice() else {
+                return Err(NotPinned);
+            };
+            let bindings = [
+                ("set_theme", "SetTheme"),
+                ("set_font", "SetFont"),
+                ("set_size", "SetSize"),
+            ];
+            if settings.id != "settings"
+                || settings.state != "Settings"
+                || settings.intents.max_per_step != 0
+                || !settings.intents.kinds.is_empty()
+                || !settings.intents.targets.is_empty()
+                || settings
+                    .events
+                    .iter()
+                    .map(|e| (e.kind.as_str(), e.goal.as_str()))
+                    .ne(bindings)
+            {
+                return Err(NotPinned);
+            }
         }
         let mut ids = BTreeSet::new();
         let mut demos = Vec::with_capacity(table.demos.len());
@@ -271,6 +302,7 @@ impl StateAdapter {
         Ok(Self {
             build: build.into(),
             demos,
+            shell,
             fuel: STEP_FUEL,
         })
     }
@@ -304,6 +336,7 @@ impl StateAdapter {
             revision: header.revision,
             event: header.event,
             generation: header.generation,
+            record: self.shell.then_some(header.demo),
             status: if outcome.is_ok() { "ok" } else { "refused" },
             code: outcome.as_ref().err().map(|code| code.as_str()),
         };
@@ -432,6 +465,8 @@ struct Reply<'a> {
     revision: &'a str,
     event: &'a str,
     generation: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record: Option<&'a str>,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<&'static str>,
@@ -698,6 +733,13 @@ mod wasm {
                 .map_err(|code| code.as_str().to_owned())
         }
 
+        /// The fixed shell entry accepts only a shell table (D-327).
+        pub fn shell(build: &str, table: &[u8]) -> Result<StateWorker, String> {
+            StateAdapter::load_table(build, table, super::SHELL_FORMAT)
+                .map(StateWorker)
+                .map_err(|code| code.as_str().to_owned())
+        }
+
         /// Run one fenced step frame and return its reply frame.
         pub fn step(&self, frame: &[u8]) -> Result<Vec<u8>, String> {
             self.0.step_frame(frame).map_err(|code| code.as_str().to_owned())
@@ -758,6 +800,22 @@ pub struct PinEvent {
 /// Worker would load it, so an effectful goal, an unpinned artifact or an invalid initial state fails here first.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn generate(release: &str, pin: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    generate_table(release, pin, read, FORMAT)
+}
+
+/// Generate and revalidate the independently pinned shell table.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn generate_shell(release: &str, pin: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    generate_table(release, pin, read, SHELL_FORMAT)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn generate_table(
+    release: &str,
+    pin: &[u8],
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+    format: &str,
+) -> Result<Vec<u8>, String> {
     let text = std::str::from_utf8(pin).map_err(|e| e.to_string())?;
     let pin: PinFile = velme_ir::from_json_str(text).map_err(|e| e.to_string())?;
     let text = |path: &str| {
@@ -854,14 +912,15 @@ pub fn generate(release: &str, pin: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>
         });
     }
     let table = Table {
-        format: FORMAT.to_owned(),
+        format: format.to_owned(),
         release: release.to_owned(),
         demos,
     };
     let bytes = velme_ir::to_canonical_string(&table)
         .map_err(|e| e.to_string())?
         .into_bytes();
-    StateAdapter::new(release, &bytes).map_err(|code| format!("the generated table is refused: {}", code.as_str()))?;
+    StateAdapter::load_table(release, &bytes, format)
+        .map_err(|code| format!("the generated table is refused: {}", code.as_str()))?;
     Ok(bytes)
 }
 

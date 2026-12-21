@@ -1,0 +1,81 @@
+{
+  "dir": "examples/shell",
+  "demos": [
+    {
+      "id": "settings",
+      "file": "settings.velme",
+      "state": "Settings",
+      "initial": {
+        "theme": "system",
+        "font": "monospace",
+        "size": "16"
+      },
+      "events": [
+        {
+          "kind": "set_theme",
+          "goal": "SetTheme",
+          "payloads": [
+            {
+              "value": "system"
+            },
+            {
+              "value": "light"
+            },
+            {
+              "value": "dark"
+            }
+          ]
+        },
+        {
+          "kind": "set_font",
+          "goal": "SetFont",
+          "payloads": [
+            {
+              "value": "monospace"
+            },
+            {
+              "value": "Menlo"
+            },
+            {
+              "value": "Courier"
+            }
+          ]
+        },
+        {
+          "kind": "set_size",
+          "goal": "SetSize",
+          "payloads": [
+            {
+              "value": "16"
+            },
+            {
+              "value": "18"
+            },
+            {
+              "value": "20"
+            },
+            {
+              "value": "24"
+            }
+          ]
+        }
+      ],
+      "intents": {
+        "kinds": [],
+        "targets": [],
+        "max_per_step": 0
+      },
+      "caps": {
+        "next_state_bytes": 65536,
+        "list_items": 1000
+      }
+    }
+  ],
+  "sha256": {
+    "examples/shell/settings.velme": "aa5cdd343d65f37cc3863ae91eaddf8cbf376ff95ec06c8277f1b4f99deaaa44",
+    "examples/shell/velme.lock": "231199ed7157e42265fab5e003bdc7321946a557874da9ee702bddeb6e7564ca",
+    "examples/shell/.velme/artifacts/b3-09be8fb94e8cfa0583917806d588559117b72f2c32d29b8913be33646c81f7c3.json": "ff0c79b5bf3cb5ebcadb3611b092a90c10abb26fa5d1b68de9899d56cbd45483",
+    "examples/shell/.velme/artifacts/b3-480d5ac0e9275d7f023da60e38ea31bf02e39846eb122af043b46d320d872076.json": "5120b71b72dccdcca190c7a83b89ed981f91866870d6b5c4d218d34be5a7a24f",
+    "examples/shell/.velme/artifacts/b3-d3593018fbe16c64f99a2e3d8dbe4eb38eb851a547fdc9a2d0b1ccd93ffda24a.json": "288dfb4be90227297cc0980f3dbc02654c372b864bb279e30f08fd8fb8408143"
+  }
+}
