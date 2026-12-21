@@ -403,6 +403,12 @@ fn load_inner(
 }
 
 impl State {
+    fn admitted(&self) -> Result<&Arc<Admitted>, Failure> {
+        self.admitted
+            .as_ref()
+            .ok_or_else(|| Failure::host(HostReason::Disposed))
+    }
+
     fn retired(&self) -> Failure {
         Failure::host(if self.cancelled {
             HostReason::Cancelled
@@ -482,20 +488,13 @@ impl Handle {
 
     /// Share the verified types for release-specific schema projections (D-334).
     pub fn program(&self) -> Result<Arc<Program>, Failure> {
-        self.state()
-            .admitted
-            .as_ref()
-            .map(|a| Arc::clone(&a.program))
-            .ok_or_else(|| Failure::host(HostReason::Disposed))
+        Ok(Arc::clone(&self.state().admitted()?.program))
     }
 
     /// Resolve only application-approved events to selected slots (D-335).
     pub fn event_slot(&self, kind: &str) -> Result<usize, Failure> {
         let state = self.state();
-        let admitted = state
-            .admitted
-            .as_ref()
-            .ok_or_else(|| Failure::host(HostReason::Disposed))?;
+        let admitted = state.admitted()?;
         admitted.events.get(kind).copied().ok_or_else(malformed)
     }
 
@@ -537,10 +536,7 @@ impl Handle {
     pub fn invoke(&self, slot: usize, input: CallInput<'_>, limits: &[(&str, &str)]) -> Result<Completed, Failure> {
         let (program, id, bounds) = {
             let mut state = self.state();
-            let admitted = state
-                .admitted
-                .as_ref()
-                .ok_or_else(|| Failure::host(HostReason::Disposed))?;
+            let admitted = state.admitted()?;
             if state.active.is_some() {
                 return Err(Failure::host(HostReason::Busy));
             }
