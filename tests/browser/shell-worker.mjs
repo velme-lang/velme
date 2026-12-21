@@ -1,5 +1,5 @@
 // AC-WEB-06. Interpose only on page delivery and the clock. All four Workers run the staged release.
-import { shadow, mutants } from "../../playground/tests/shadow.mjs";
+import { shadow, mutants, settingsDomain, settingsParity } from "../../playground/tests/shadow.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
@@ -532,13 +532,17 @@ async function lockedShadow() {
   await assert.rejects(goal.post([]), /suppressed refusal transport/);
   await goal.stop();
   const before = await page.evaluate(() => [trace.starts, trace.stops]);
+  const entries = JSON.parse(await readFile(process.env.VELME_SETTINGS_DOSSIER, "utf8"));
+  const domain = [];
+  goal.completed("settings", await settingsDomain(goal, domain));
+  const parity = await settingsParity(goal, entries, domain);
   await shadow(goal);
   await mutants(goal);
   assert(starts > cases.length);
   assert.deepEqual(await page.evaluate(() => [trace.starts, trace.stops]), before.map(n => n + starts));
   await page.close();
   if (process.env.VELME_SHADOW_EVIDENCE) {
-    await writeFile(process.env.VELME_SHADOW_EVIDENCE, JSON.stringify(cases), { flag: "wx" });
+    await writeFile(process.env.VELME_SHADOW_EVIDENCE, JSON.stringify([...cases, parity]), { flag: "wx" });
   }
 }
 

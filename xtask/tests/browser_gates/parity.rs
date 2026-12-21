@@ -454,7 +454,11 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
 }
 
 // SHA-256 of ordered admissions, product terminal entries and resets (shadow.mjs).
-const SHADOW_SCHEDULES: [(&str, &str); 7] = [
+const SHADOW_SCHEDULES: [(&str, &str); 8] = [
+    (
+        "settings",
+        "022e9401260da56c10136d7f03d8f9badf7790383e17c82ef5ed29691fcd4328",
+    ),
     (
         "appearance",
         "ca467af6786971afe0ab22553f8898d51739b4e2d9bce3ef08a23eab0527fd4a",
@@ -482,9 +486,18 @@ const SHADOW_SCHEDULES: [(&str, &str); 7] = [
     ),
 ];
 
+// P10f finding 3: schedule evidence alone survives skipping every Worker byte comparison.
+fn settings_parity_evidence() -> Value {
+    serde_json::json!({
+        "name": "settings-parity",
+        "compared": 1048,
+        "digest": "db9192efd746024b5edc19c6ad8887c6772f2802600405d7b1cbadbc1b70dde6"
+    })
+}
+
 fn shadow_complete(path: &Path, manifest: &Value) -> std::io::Result<bool> {
     let evidence: Value = serde_json::from_slice(&fs::read(path)?)?;
-    let expected: Vec<_> = SHADOW_SCHEDULES
+    let mut expected: Vec<_> = SHADOW_SCHEDULES
         .into_iter()
         .map(|(name, schedule)| {
             serde_json::json!({
@@ -493,6 +506,7 @@ fn shadow_complete(path: &Path, manifest: &Value) -> std::io::Result<bool> {
             })
         })
         .collect();
+    expected.push(settings_parity_evidence());
     Ok(evidence == Value::Array(expected))
 }
 
@@ -508,9 +522,26 @@ fn shadow_missing_or_stale_evidence_fails() {
         .into_iter()
         .map(|(name, schedule)| serde_json::json!({"name":name,"schedule":schedule,"release":"r","digest":"t"}))
         .collect();
+    // Omit settingsParity entirely, then corrupt only the count or only the digest.
+    fs::write(&path, serde_json::to_vec(&cases).expect("schedules")).expect("skipped parity");
+    assert!(!shadow_complete(&path, &manifest).expect("read evidence"));
+    for (key, value) in [
+        ("compared", serde_json::json!(1047)),
+        ("digest", serde_json::json!("stale")),
+    ] {
+        let mut entry = settings_parity_evidence();
+        entry[key] = value;
+        let mut partial = cases.clone();
+        partial.push(entry);
+        fs::write(&path, Value::Array(partial).to_string()).expect("stale parity");
+        assert!(!shadow_complete(&path, &manifest).expect("read evidence"));
+    }
+    cases.push(settings_parity_evidence());
     fs::write(&path, Value::Array(cases.clone()).to_string()).expect("complete cases");
     assert!(shadow_complete(&path, &manifest).expect("read evidence"));
-    cases[1]["schedule"] = cases[0]["schedule"].clone();
+    fs::write(&path, serde_json::to_vec(&cases[1..]).expect("without settings")).expect("partial cases");
+    assert!(!shadow_complete(&path, &manifest).expect("read evidence"));
+    cases[2]["schedule"] = cases[1]["schedule"].clone();
     fs::write(&path, Value::Array(cases).to_string()).expect("skipped recovery");
     assert!(!shadow_complete(&path, &manifest).expect("read evidence"));
 }
@@ -539,9 +570,19 @@ fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) {
         &EvidenceInput::Fixture(fixture_document(digests, &all_ids)),
     );
     assert!(!publishable, "fixture evidence must never be publishable");
+    let dossier = scratch.join("settings.json");
+    run_harness(
+        Command::new(native_driver(root))
+            .env("VELME_BROWSER_RELEASE", digests.release_id)
+            .env("VELME_SETTINGS_DOSSIER", &dossier)
+            .args(["--exact", "browser_adapter::state::settings_dossier"]),
+        Duration::from_secs(120),
+    )
+    .expect("native settings dossier");
     run_harness(
         Command::new("node")
             .current_dir(root)
+            .env("VELME_SETTINGS_DOSSIER", dossier)
             .env("VELME_SHADOW_EVIDENCE", scratch.join("shadow.json"))
             .arg("--experimental-strip-types")
             .arg("tests/browser/shell-worker.mjs")

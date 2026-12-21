@@ -258,6 +258,11 @@ impl StateAdapter {
         Self::load_table(build, table, FORMAT)
     }
 
+    /// Load the independently pinned shell table with its stricter event and intent contract.
+    pub fn shell(build: &str, table: &[u8]) -> Result<Self, StateCode> {
+        Self::load_table(build, table, SHELL_FORMAT)
+    }
+
     fn load_table(build: &str, table: &[u8], format: &str) -> Result<Self, StateCode> {
         if table.len() > MAX_TABLE_BYTES {
             return Err(MalformedProtocol);
@@ -735,7 +740,7 @@ mod wasm {
 
         /// The fixed shell entry accepts only a shell table (D-327).
         pub fn shell(build: &str, table: &[u8]) -> Result<StateWorker, String> {
-            StateAdapter::load_table(build, table, super::SHELL_FORMAT)
+            StateAdapter::shell(build, table)
                 .map(StateWorker)
                 .map_err(|code| code.as_str().to_owned())
         }

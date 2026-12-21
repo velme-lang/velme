@@ -253,8 +253,11 @@ fn form(run: &mut Run<'_>, initial: &str, seed: &mut Seeded) {
 }
 
 /// `velme run --locked --json` on every [`CLI_EVERY`]th event agrees with the adapter.
-fn cli_parity(entries: &[Value]) -> usize {
+fn cli_parity(entries: &[Value], every: usize) -> usize {
     let goals = [
+        ("settings", "set_theme", "settings.velme", "SetTheme", Some("change")),
+        ("settings", "set_font", "settings.velme", "SetFont", Some("change")),
+        ("settings", "set_size", "settings.velme", "SetSize", Some("change")),
         ("cart", "add", "cart.velme", "CartAdd", Some("event")),
         ("cart", "remove", "cart.velme", "CartRemove", Some("event")),
         ("cart", "select", "cart.velme", "CartSelect", Some("event")),
@@ -262,16 +265,17 @@ fn cli_parity(entries: &[Value]) -> usize {
         ("form", "reset", "form.velme", "FormReset", None),
     ];
     let mut compared = 0;
-    for entry in entries
-        .iter()
-        .filter(|entry| entry["status"] == "ok")
-        .step_by(CLI_EVERY)
-    {
+    for entry in entries.iter().filter(|entry| entry["status"] == "ok").step_by(every) {
         let (_, _, file, goal, input) = goals
             .iter()
             .find(|(demo, kind, ..)| entry["demo"] == *demo && entry["kind"] == *kind)
             .expect("event goal");
-        let path = format!("examples/playground/{file}");
+        let dir = if entry["demo"] == "settings" {
+            "shell"
+        } else {
+            "playground"
+        };
+        let path = format!("examples/{dir}/{file}");
         let state = format!("state={}", entry["state"].as_str().expect("state"));
         let mut args = vec![
             "run",
@@ -362,7 +366,7 @@ fn state_dossier() {
         events,
         "every sequence event commits"
     );
-    assert_eq!(cli_parity(&run.entries), 100);
+    assert_eq!(cli_parity(&run.entries, CLI_EVERY), 100);
     let cart_initial = initial(0);
     refusals(&mut run, &cart_initial);
     assert!(run.entries[events..].iter().all(|entry| entry["status"] == "refused"));
@@ -392,5 +396,63 @@ fn state_dossier() {
             serde_json::to_vec(&measure).expect("measure"),
         )
         .expect("measure");
+    }
+}
+
+#[test]
+fn settings_dossier() {
+    let release = build_id();
+    let pin = fs::read(repo("tests/browser/shell.json")).expect("shell pin");
+    let bytes = velme_web::state::generate_shell(&release, &pin, &read).expect("shell table");
+    let adapter = StateAdapter::shell(&release, &bytes).expect("native shell");
+    let table: Value = serde_json::from_slice(&bytes).expect("table");
+    let demo = &table["demos"][0];
+    let mut state = demo["initial"].as_str().expect("initial").to_owned();
+    let mut run = Run {
+        adapter: &adapter,
+        entries: Vec::new(),
+        measure: BTreeMap::new(),
+    };
+    let mut seed = Seeded(0x5eed_0009);
+    let mut seen = std::collections::BTreeSet::new();
+    let kinds = ["set_theme", "set_font", "set_size"];
+    for _ in 0..EVENTS {
+        let index = seed.next(kinds.len());
+        let values = demo["events"][index]["payloads"].as_array().expect("payloads");
+        let payload = values[seed.next(values.len())].as_str().expect("change").to_owned();
+        state = run.step(&Case {
+            demo: "settings",
+            kind: kinds[index],
+            state,
+            payload,
+        });
+        seen.insert(state.clone());
+    }
+    assert_eq!(seen.len(), 36);
+    assert_eq!(run.measure["settings"].3, EVENTS);
+    assert!(run.entries.iter().all(|e| e["intents"] == "[]"));
+    assert_eq!(cli_parity(&run.entries, 10), 100);
+    // P10f finding 2: the seeded walk misses transitions in the ordered shadow schedule.
+    let mut state = demo["initial"].as_str().expect("initial").to_owned();
+    let mut change = |kind, value: &str| {
+        state = run.step(&Case {
+            demo: "settings",
+            kind,
+            state: std::mem::take(&mut state),
+            payload: json!({"value": value}).to_string(),
+        });
+    };
+    for theme in ["light", "system", "dark"] {
+        change("set_theme", theme);
+        for font in ["Menlo", "monospace", "Courier"] {
+            change("set_font", font);
+            for size in ["16", "18", "20", "24"] {
+                change("set_size", size);
+            }
+        }
+    }
+    assert_eq!(run.measure["settings"].3, EVENTS + 48, "missing domain transition");
+    if let Some(path) = std::env::var_os("VELME_SETTINGS_DOSSIER") {
+        fs::write(path, serde_json::to_vec(&run.entries).expect("settings cases")).expect("dossier");
     }
 }
