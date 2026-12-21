@@ -228,6 +228,12 @@
       "omit": null
     },
     {
+      "name": "p9_gate_r7_snapshot_bounds",
+      "roots": ["Echo", "Divide"],
+      "loadLimits": [["snapshot_bytes", "128"]],
+      "omit": null
+    },
+    {
       "name": "p9d3_r2_f3_invalid_limits",
       "roots": ["Echo", "Divide"],
       "loadLimits": [["max_fuel", "0"]],

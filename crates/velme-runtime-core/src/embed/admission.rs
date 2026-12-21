@@ -26,14 +26,17 @@ fn utf8(bytes: &[u8]) -> Result<&str, Failure> {
     std::str::from_utf8(bytes).map_err(|_| malformed())
 }
 
-pub(super) fn admit(
+pub(super) struct SnapshotBudget {
+    bytes: u64,
+    retained: u64,
+    pub(super) host: HostBudget,
+}
+
+pub(super) fn snapshot_budget(
     snapshot: Snapshot<'_>,
-    roots: &[&str],
-    events: &[Event<'_>],
     bounds: Bounds,
     check: Check<'_>,
-    mut binding: Option<&mut super::bindings::Request<'_>>,
-) -> Result<Admitted, Failure> {
+) -> Result<SnapshotBudget, Failure> {
     let Snapshot {
         path,
         source,
@@ -60,9 +63,35 @@ pub(super) fn admit(
             return Err(resource());
         }
     }
-    if bytes > bounds.snapshot {
+    if bytes > bounds.snapshot || bytes > bounds.message {
         return Err(resource());
     }
+    let host = bounds.budget(0)?;
+    let retained = source.len() as u64 * 32 + path.len() as u64;
+    reserve(
+        &host,
+        bytes + retained + 4096 + config_len as u64 * 8 + lock.len() as u64 * 4 + artifacts.len() as u64 * SLOT,
+    )?;
+    Ok(SnapshotBudget { bytes, retained, host })
+}
+
+pub(super) fn admit(
+    snapshot: Snapshot<'_>,
+    roots: &[&str],
+    events: &[Event<'_>],
+    bounds: Bounds,
+    budget: SnapshotBudget,
+    check: Check<'_>,
+    mut binding: Option<&mut super::bindings::Request<'_>>,
+) -> Result<Admitted, Failure> {
+    let Snapshot {
+        path,
+        source,
+        config,
+        lock,
+        artifacts,
+    } = snapshot;
+    let SnapshotBudget { bytes, retained, host } = budget;
     let mut remaining = bounds.message.checked_sub(bytes).ok_or_else(resource)?;
     let mut charge = |field: &str| {
         remaining = remaining
@@ -84,12 +113,8 @@ pub(super) fn admit(
         charge(event.payload.unwrap_or_default())?;
     }
     let policy = bounds.message - bytes - remaining + (events.len() + roots.len()) as u64 * SLOT;
-    let host = bounds.budget(0)?;
-    let retained = source.len() as u64 * 32 + path.len() as u64 + policy;
-    reserve(
-        &host,
-        bytes + retained + 4096 + config_len as u64 * 8 + lock.len() as u64 * 4 + artifacts.len() as u64 * SLOT,
-    )?;
+    reserve(&host, policy)?;
+    let retained = retained + policy;
     if roots.is_empty() || !valid_source_path(path) || roots.iter().collect::<BTreeSet<_>>().len() != roots.len() {
         return Err(malformed());
     }

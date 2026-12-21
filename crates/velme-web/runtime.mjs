@@ -13,6 +13,7 @@ const typedArray = Object.getPrototypeOf(Uint8Array.prototype);
 const byteLength = Object.getOwnPropertyDescriptor(typedArray, "byteLength").get;
 const byteOffset = Object.getOwnPropertyDescriptor(typedArray, "byteOffset").get;
 const arrayBuffer = Object.getOwnPropertyDescriptor(typedArray, "buffer").get;
+const aborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted").get;
 const malformed = "malformed_frame";
 const resource = "resource_limit";
 const failure = (reason) => ({
@@ -92,8 +93,7 @@ function checkDeadline(deadline) {
 function cancellation(options) {
   const signal = optional(options, "signal");
   if (signal !== undefined) {
-    const get = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted").get;
-    if (get.call(signal)) throw "cancelled";
+    if (aborted.call(signal)) throw "cancelled";
     if (typeof signal.addEventListener !== "function" || typeof signal.removeEventListener !== "function") throw malformed;
   }
   return signal;
@@ -355,13 +355,28 @@ function exact(text, { trace = false } = {}) {
 }
 
 function limits(options, max, available, started, loading = false) {
-  const object = optional(options, "limits") ?? {};
+  function read(field, key, room = available) {
+    if (!field.enumerable) {
+      // Bound the diagnostic before copying a caller-supplied key.
+      const path = "$.limits";
+      if (key === undefined) throw new InvalidInput(path);
+      if (typeof key !== "string") key = "<symbol>";
+      if (128 + 12 * (path.length + key.length + 1) > Math.min(max, room)) throw resource;
+      throw new InvalidInput(path + "." + key);
+    }
+    if (!Object.hasOwn(field, "value")) throw malformed;
+    return field.value;
+  }
+  const container = Object.getOwnPropertyDescriptor(options, "limits");
+  const object = (container && read(container)) ?? {};
   if (typeof object !== "object" || Array.isArray(object)) throw malformed;
   const keys = Reflect.ownKeys(object);
   // Bound the pair list before looking up even the first option.
   if (keys.length > 10_000 || keys.length * 96 > available || keys.length * 8 > max) throw resource;
+  const room = available - keys.length * 96;
   if (loading) {
-    const bound = optional(object, "message_bytes");
+    const field = Object.getOwnPropertyDescriptor(object, "message_bytes");
+    const bound = field && read(field, "message_bytes", room);
     if (typeof bound === "string" && bound.length > max) throw resource;
     if (typeof bound === "string" || Number.isSafeInteger(bound)) max = reduced(String(bound), max);
     if (keys.length * 8 > max) throw resource;
@@ -370,12 +385,10 @@ function limits(options, max, available, started, loading = false) {
   let left = max;
   for (const key of keys) {
     checkDeadline(started + maxTime);
-    if (typeof key !== "string") continue;
-    if (key.length > left) throw resource;
+    if (typeof key === "string" && key.length > left) throw resource;
     const field = Object.getOwnPropertyDescriptor(object, key);
-    if (!field?.enumerable) continue;
-    if (!Object.hasOwn(field, "value")) throw malformed;
-    const value = field.value;
+    if (!field || (typeof key !== "string" && field.enumerable)) continue;
+    const value = read(field, key, room);
     const token = typeof value === "string" || Number.isSafeInteger(value) ? String(value) : "";
     left -= key.length + token.length;
     if (left < 0) throw resource;
@@ -509,8 +522,7 @@ function startLoad(wasm, build, snapshot, policy, options = {}, expected = null)
     binary = new Uint8Array(admitted);
     checkDeadline(deadline);
   } catch (error) {
-    const reason = ["deadline", "cancelled", resource].includes(error) ? error : malformed;
-    return Promise.resolve(embedded(failure(reason), true, undefined, roots.count));
+    return Promise.resolve(embedded(optionFailure(error), true, undefined, roots.count));
   }
   const identity = { protocol, build, instance: crypto.randomUUID(), binding: crypto.randomUUID() };
   let worker, pending, retired = false, sequence = 0;
@@ -614,7 +626,10 @@ function startLoad(wasm, build, snapshot, policy, options = {}, expected = null)
         timer: setTimeout(() => retire("deadline"), Math.max(0, deadline - performance.now())) };
       try {
         checkDeadline(deadline);
-        if (signal) EventTarget.prototype.addEventListener.call(signal, "abort", cancel, { once: true });
+        if (signal) {
+          EventTarget.prototype.addEventListener.call(signal, "abort", cancel, { once: true });
+          if (aborted.call(signal)) return cancel();
+        }
         submit();
       } catch (error) {
         if (error === "deadline") retire("deadline");
@@ -630,7 +645,9 @@ function startLoad(wasm, build, snapshot, policy, options = {}, expected = null)
       pairs = limits(options, max, layout.available, started);
       signal = cancellation(options);
       trace = optional(options, "trace") === true;
-    } catch (error) { return Promise.resolve(failure(["cancelled", resource, "deadline"].includes(error) ? error : malformed)); }
+    } catch (error) {
+      return Promise.resolve(optionFailure(error));
+    }
     const deadline = started + ceiling(pairs, "run_ms", runTime);
     return request("call", signal, deadline, trace, () => {
       if (!Number.isSafeInteger(slot) || slot < 0 || slot > 0xffffffff) throw malformed;
@@ -694,11 +711,20 @@ function suffix(name) {
   }
   return chunks.join("");
 }
+// Option traps can throw arbitrary values, including revoked proxies. Avoid
+// walking their prototypes when identifying our own diagnostics.
+const invalidInputs = new WeakSet();
 class InvalidInput extends Error {
   constructor(path, detail = "Invalid input at " + path) {
     super(path);
+    invalidInputs.add(this);
     this.detail = detail;
   }
+}
+
+function optionFailure(error) {
+  if (invalidInputs.has(error)) return invalid(error);
+  return failure(["deadline", "cancelled", resource].includes(error) ? error : malformed);
 }
 
 function checked(action, reason = "invalid_input") {
@@ -822,7 +848,7 @@ function descriptorSlots(body, slots) {
     admitKeys(pair);
     const slot = data(pair, 0);
     const name = data(pair, 1);
-    if (!Number.isSafeInteger(slot) || typeof name !== "string") throw malformed;
+    if (!Number.isSafeInteger(slot) || slot < 0 || slot > 0xffffffff || typeof name !== "string") throw malformed;
     room -= name.length * 2;
     if (room < 0) throw resource;
     Object.freeze(pair);
@@ -850,7 +876,7 @@ export function defineBindings(bindings) {
   } catch (error) {
     // Keep malformed expectations deferred until core has admitted the lock.
     if (bindings === null || typeof bindings !== "object") return emptyApi;
-    modules.set(bindings, { api: emptyApi, limited: error === resource, expected: { body: null } });
+    modules.set(bindings, { api: emptyApi, limited: error === resource, expected: { body: "[]", digest: "", slots: [] } });
     return emptyApi;
   }
   // Only interpret v1 tuples here. Core validates the original frame after lock admission.

@@ -42,6 +42,19 @@ impl Bounds {
         run_ms: MAX_WALL_CLOCK_MS,
     };
 
+    // Enforce valid admission ceilings even when another option is invalid (D-352).
+    pub fn envelope(limits: &[(&str, &str)]) -> Self {
+        let mut bounds = Self::SYSTEM;
+        for &(key, value) in limits {
+            if matches!(key, "message_bytes" | "live_bytes" | "snapshot_bytes" | "load_ms")
+                && let Ok(lower) = bounds.lower(&[(key, value)], true)
+            {
+                bounds = lower;
+            }
+        }
+        bounds
+    }
+
     pub fn lower(mut self, overrides: &[(&str, &str)], load: bool) -> Result<Self, Failure> {
         let mut seen = BTreeSet::new();
         for &(key, value) in overrides {

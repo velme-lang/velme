@@ -359,9 +359,8 @@ fn load_inner(
     let mut selected = 1;
     let admit = || {
         let start = clock.now();
-        Transport::envelope(limits)?.select(roots.len().max(1), 0)?;
-        selected = roots.len().max(1);
-        let bounds = Bounds::SYSTEM.lower(limits, true)?;
+        let options = Bounds::SYSTEM.lower(limits, true);
+        let bounds = options.as_ref().copied().unwrap_or_else(|_| Bounds::envelope(limits));
         let check = || {
             if clock.now().saturating_sub(start) > Duration::from_millis(bounds.load_ms) {
                 Err(Failure::host(HostReason::Deadline))
@@ -369,7 +368,20 @@ fn load_inner(
                 Ok(())
             }
         };
-        let admitted = admission::admit(snapshot, roots, events, bounds, &check, request);
+        // D-352. Admit the snapshot before selecting roots, even with an invalid option.
+        let budget = admission::snapshot_budget(snapshot, bounds, &check);
+        if budget.is_err() {
+            check()?;
+        }
+        let budget = budget?;
+        Transport {
+            message: bounds.message as usize,
+            available: budget.host.remaining() as usize,
+        }
+        .select(roots.len().max(1), 0)?;
+        selected = roots.len().max(1);
+        options?;
+        let admitted = admission::admit(snapshot, roots, events, bounds, budget, &check, request);
         check()?;
         let admitted = admitted?;
         let trust = admitted.roots.iter().map(|&id| admitted.evidence(id, bounds)).collect();
@@ -422,15 +434,7 @@ pub struct Transport {
 impl Transport {
     /// Apply transport ceilings even to an invalid option list (D-352).
     pub fn envelope(limits: &[(&str, &str)]) -> Result<Self, Failure> {
-        let mut bounds = Bounds::SYSTEM;
-        for &(key, value) in limits {
-            if matches!(key, "message_bytes" | "live_bytes")
-                && let Ok(lower) = bounds.lower(&[(key, value)], true)
-            {
-                bounds = lower;
-            }
-        }
-        Self::new(bounds, 0)
+        Self::new(Bounds::envelope(limits), 0)
     }
 
     /// Reserve the minimum ordered terminal reply before root selection (D-352).
