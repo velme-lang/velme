@@ -5,7 +5,7 @@ use velme_builtins::execution::HostBudget;
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::Fingerprint;
 use velme_sema::SourceFile;
-use velme_sema::hir::{Budget, Goal, GoalId, Program, Type};
+use velme_sema::hir::{Budget, FieldDef, Goal, GoalId, Program, Type};
 
 use super::BindingDetail;
 use super::limits::{Bounds, MAX_CONFIG, MAX_SOURCE, SLOT, reserve, resource, slots};
@@ -32,7 +32,7 @@ pub(super) fn admit(
     events: &[Event<'_>],
     bounds: Bounds,
     check: Check<'_>,
-    binding: Option<&mut super::bindings::Request<'_>>,
+    mut binding: Option<&mut super::bindings::Request<'_>>,
 ) -> Result<Admitted, Failure> {
     let Snapshot {
         path,
@@ -103,7 +103,7 @@ pub(super) fn admit(
     };
     for &(id, data) in artifacts {
         check()?;
-        if store.bytes.insert(id, data.to_vec()).is_some() {
+        if store.bytes.insert(id, data.into()).is_some() {
             return Err(malformed());
         }
     }
@@ -153,11 +153,10 @@ pub(super) fn admit(
     {
         return Err(malformed());
     }
-    let before = host.remaining();
-    let mut goals = BTreeMap::new();
+    // Finish charging the entire selected snapshot before validating the first pin.
+    let mut remaining = remaining.min(bounds.snapshot - bytes);
+    let mut order = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut failures = Vec::new();
-    let mut owners = Vec::new();
     for &root in &roots {
         check()?;
         for (id, target) in reachable_goals(&program, root) {
@@ -166,27 +165,43 @@ pub(super) fn admit(
             }
             check()?;
             let target = target.ok_or_else(Diagnostic::internal_error)?;
-            match locked::load(&program, id, path, &lock.entries, &store) {
-                Ok(loaded) => {
-                    goals.insert(id, loaded);
-                }
-                Err(error) => {
-                    owners.push(
-                        program
-                            .goals
-                            .get(root.0)
-                            .ok_or_else(Diagnostic::internal_error)?
-                            .name
-                            .clone(),
-                    );
-                    failures.push(error.diagnostic(&target.name, target.span));
-                }
+            if let Some(read) = binding.as_mut().and_then(|request| request.read.as_deref_mut())
+                && let Some(entry) = lock.entries.entry(path, &target.name)
+            {
+                store.fetch(entry.artifact, read, &mut remaining)?;
             }
-            if host.exhausted() {
-                return Err(resource());
-            }
+            reserve(&host, SLOT)?;
+            order.push((root, id, target));
         }
     }
+    let order_bytes = order.len() as u64 * SLOT;
+    let before = host.remaining() + order_bytes;
+    let mut goals = BTreeMap::new();
+    let mut failures = Vec::new();
+    let mut owners = Vec::new();
+    for (root, id, target) in order {
+        check()?;
+        match locked::load(&program, id, path, &lock.entries, &store) {
+            Ok(loaded) => {
+                goals.insert(id, loaded);
+            }
+            Err(error) => {
+                owners.push(
+                    program
+                        .goals
+                        .get(root.0)
+                        .ok_or_else(Diagnostic::internal_error)?
+                        .name
+                        .clone(),
+                );
+                failures.push(error.diagnostic(&target.name, target.span));
+            }
+        }
+        if host.exhausted() {
+            return Err(resource());
+        }
+    }
+    host.release(order_bytes);
     if !failures.is_empty() {
         let e = Failure::language(failures);
         return Err(if binding.is_some() {
@@ -244,7 +259,9 @@ pub(super) fn admit(
         result?;
     }
     let events = slots;
-    check_types(&program, &roots, detailed)?;
+    let available = host.remaining();
+    check_types(&program, &roots, detailed, &host)?;
+    host.release(available - host.remaining());
     Ok(Admitted {
         path: path.to_owned(),
         source,
@@ -332,56 +349,104 @@ fn step_shape(program: &Program, goal: &Goal, first: &Type) -> bool {
         if kind.name == "kind" && kind.ty == Type::Text && target.name == "target" && target.ty == Type::Text)
 }
 
-pub(super) fn check_types(program: &Program, roots: &[GoalId], detailed: bool) -> Result<(), Failure> {
-    let mut pending = Vec::new();
-    let mut seen = BTreeSet::new();
+// Keep one cursor per active record. Siblings share the path to their parent (INV-5).
+struct Cursor<'a> {
+    name: &'a str,
+    lists: usize,
+    fields: std::slice::Iter<'a, FieldDef>,
+}
+
+fn type_path(
+    host: &HostBudget,
+    goal: &Goal,
+    stack: &[Cursor<'_>],
+    name: &str,
+    lists: usize,
+) -> Result<String, Failure> {
+    let segments = stack.iter().map(|c| (c.name, c.lists)).chain([(name, lists)]);
+    let len = goal.name.len() + segments.clone().map(|(s, n)| 1 + s.len() + 2 * n).sum::<usize>();
+    reserve(host, (len + goal.name.len()) as u64 + SLOT)?;
+    let mut path = String::with_capacity(len);
+    path.push_str(&goal.name);
+    for (part, count) in segments {
+        path.push('.');
+        path.push_str(part);
+        for _ in 0..count {
+            path.push_str("[]");
+        }
+    }
+    Ok(path)
+}
+
+pub(super) fn check_types(
+    program: &Program,
+    roots: &[GoalId],
+    detailed: bool,
+    host: &HostBudget,
+) -> Result<(), Failure> {
+    reserve(host, program.types.len() as u64)?;
+    let mut seen = vec![false; program.types.len()];
+    let mut stack = Vec::<Cursor<'_>>::new();
     for root in roots {
         let goal = program.goals.get(root.0).ok_or_else(Diagnostic::internal_error)?;
-        pending.push((&goal.output, format!("{}.output", goal.name)));
-        pending.extend(
-            goal.params
-                .iter()
-                .rev()
-                .map(|p| (&p.ty, format!("{}.{}", goal.name, p.name))),
-        );
-        while let Some((ty, path)) = pending.pop() {
-            match ty {
-                Type::Number | Type::Text | Type::Date | Type::Boolean => {}
-                Type::Optional(item) | Type::Domain(_, item) => pending.push((item, path)),
-                Type::List(item) => pending.push((item, format!("{path}[]"))),
-                Type::Record(id) => {
-                    if seen.insert(id) {
-                        let record = program.types.get(id.0).ok_or_else(Diagnostic::internal_error)?;
-                        pending.extend(
-                            record
-                                .fields
-                                .iter()
-                                .rev()
-                                .map(|f| (&f.ty, format!("{path}.{}", f.name))),
-                        );
+        let inputs = goal.params.iter().map(|p| (p.name.as_str(), &p.ty));
+        for (mut name, mut ty) in inputs.chain([("output", &goal.output)]) {
+            'visit: loop {
+                let mut lists = 0;
+                while let Type::Optional(item) | Type::Domain(_, item) | Type::List(item) = ty {
+                    lists += usize::from(matches!(ty, Type::List(_)));
+                    ty = item;
+                }
+                match ty {
+                    Type::Number | Type::Text | Type::Date | Type::Boolean => {}
+                    Type::Record(id) => {
+                        let visited = seen.get_mut(id.0).ok_or_else(Diagnostic::internal_error)?;
+                        if !*visited {
+                            *visited = true;
+                            let record = program.types.get(id.0).ok_or_else(Diagnostic::internal_error)?;
+                            if stack.len() == stack.capacity() {
+                                let extra = stack.len().max(1);
+                                reserve(host, extra as u64 * SLOT)?;
+                                stack.reserve_exact(extra);
+                            }
+                            stack.push(Cursor {
+                                name,
+                                lists,
+                                fields: record.fields.iter(),
+                            });
+                        }
+                    }
+                    _ => {
+                        let mut failure = Failure::host(HostReason::UnsupportedType);
+                        if detailed {
+                            let path = type_path(host, goal, &stack, name, lists)?;
+                            failure = failure.with_detail(BindingDetail::Unsupported(
+                                goal.name.clone(),
+                                path,
+                                program.type_name(ty),
+                                goal.span,
+                            ));
+                        }
+                        return Err(failure);
                     }
                 }
-                _ => {
-                    let mut failure = Failure::host(HostReason::UnsupportedType);
-                    if detailed {
-                        failure = failure.with_detail(BindingDetail::Unsupported(
-                            goal.name.clone(),
-                            path,
-                            program.type_name(ty),
-                            goal.span,
-                        ));
+                while let Some(cursor) = stack.last_mut() {
+                    if let Some(field) = cursor.fields.next() {
+                        name = &field.name;
+                        ty = &field.ty;
+                        continue 'visit;
                     }
-                    return Err(failure);
+                    stack.pop();
                 }
+                break;
             }
         }
     }
     Ok(())
 }
 
-// R-ART-10 remains the sole decoder. Reserve space for decoding and revalidation before either allocates.
 struct Store<'a> {
-    bytes: BTreeMap<Fingerprint, Vec<u8>>,
+    bytes: BTreeMap<Fingerprint, Box<[u8]>>,
     host: &'a HostBudget,
     frames: usize,
 }
@@ -407,6 +472,34 @@ impl store::ValidationReservation for Validation<'_> {
 }
 
 impl Store<'_> {
+    fn fetch(
+        &mut self,
+        id: Fingerprint,
+        read: &mut super::bindings::Reader<'_>,
+        remaining: &mut u64,
+    ) -> Result<(), Failure> {
+        if self.bytes.contains_key(&id) {
+            return Ok(());
+        }
+        let header = ARTIFACT_HEADER_BYTES as u64;
+        let max = MAX_ARTIFACT_BYTES.min(remaining.saturating_sub(header));
+        // Cover the bounded read (including Vec growth) and one overflow byte.
+        let scratch = 2 * (max + 1) + header + SLOT;
+        reserve(self.host, scratch)?;
+        let Some(data) = read(id, (max + 1) as usize)? else {
+            self.host.release(scratch);
+            return Ok(());
+        };
+        if data.len() as u64 > max {
+            return Err(resource());
+        }
+        let bytes = header + data.len() as u64;
+        *remaining = remaining.checked_sub(bytes).ok_or_else(resource)?;
+        self.bytes.insert(id, data.into_boxed_slice());
+        self.host.release(scratch - bytes - SLOT);
+        Ok(())
+    }
+
     fn text(&self, id: Fingerprint) -> Result<&str, LoadError> {
         let bytes = self.bytes.get(&id).ok_or(LoadError::Unavailable { id })?;
         store::checked_text(id, bytes)
@@ -441,5 +534,44 @@ impl ArtifactReader for Store<'_> {
 
     fn manifest(&self, id: Fingerprint) -> Result<Manifest, LoadError> {
         store::decode_manifest(id, self.text(id)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p9_gate_a4_aggregate_bound_and_shared_pin() {
+        let host = Bounds::SYSTEM.budget(0).unwrap();
+        let mut store = Store {
+            bytes: BTreeMap::new(),
+            host: &host,
+            frames: Bounds::SYSTEM.frames as usize,
+        };
+        let mut remaining = 2 * (ARTIFACT_HEADER_BYTES + 1) as u64;
+        let first = Fingerprint::of_bytes(b"a");
+        let second = Fingerprint::of_bytes(b"b");
+        store
+            .fetch(first, &mut |_, _| Ok(Some(vec![b'a'])), &mut remaining)
+            .unwrap();
+        store
+            .fetch(first, &mut |_, _| panic!("duplicate read"), &mut remaining)
+            .unwrap();
+        assert_eq!(remaining, (ARTIFACT_HEADER_BYTES + 1) as u64);
+        let overflow = store.fetch(
+            second,
+            &mut |_, limit| {
+                assert_eq!(limit, 2);
+                Ok(Some(vec![b'b'; limit]))
+            },
+            &mut remaining,
+        );
+        assert_eq!(overflow.unwrap_err().reason, Some(HostReason::ResourceLimit));
+        assert!(!store.bytes.contains_key(&second));
+        store
+            .fetch(second, &mut |_, _| Ok(Some(vec![b'b'])), &mut remaining)
+            .unwrap();
+        assert_eq!(remaining, 0);
     }
 }
