@@ -1665,3 +1665,129 @@ fn p9_gate_a4_reader_shares_admission_deadline() {
         host(result.err().unwrap(), HostReason::Deadline);
     });
 }
+
+#[test]
+fn p9_gate_r1_independent_slots_and_names_charged_before_validation() {
+    let f = Fixture::echo();
+    let policy = bindings::Policy::parse(br#"{"roots":["A"]}"#).unwrap();
+    let limit = (5 * 1024 * 1024).to_string();
+    let load = |old: &bindings::Binding| {
+        f.snapshot(|s| {
+            bindings::load(s, &policy, Some(old), &[("live_bytes", &limit)], embed::native_clock()).map(|(_, b)| b)
+        })
+    };
+    let mut old = bind(&f, &["A"], None).unwrap();
+    assert!(load(&old).is_ok());
+
+    old.slots = vec![(0, "B".into())];
+    host(load(&old).unwrap_err(), HostReason::MalformedFrame);
+    // A single v1 goal cannot have two slots, even if both names are unique.
+    old.slots = vec![(0, "A".into()), (1, "B".into())];
+    host(load(&old).unwrap_err(), HostReason::MalformedFrame);
+    old.slots = (0..16_384).map(|i| (i, format!("A{i}"))).collect();
+    let error = load(&old).unwrap_err();
+    assert_eq!(error.kind, Kind::Limit);
+    host(error, HostReason::ResourceLimit);
+
+    old.slots = vec![(0, "A".repeat(2 * 1024 * 1024))];
+    host(load(&old).unwrap_err(), HostReason::ResourceLimit);
+    let error = f.snapshot(|s| {
+        bindings::load(
+            s,
+            &policy,
+            Some(&old),
+            &[("message_bytes", "1048576")],
+            embed::native_clock(),
+        )
+        .err()
+        .unwrap()
+    });
+    host(error, HostReason::ResourceLimit);
+}
+
+#[test]
+fn p9_gate_r2_predicate_only_record_checked_at_admission() {
+    let f = Fixture::build(
+        r#"language: velme/0.4
+type Pt:
+    x: Number
+    ys: List<Nothing>
+type Age = Number where Pt(x: 1, ys: []).x < value
+goal Other(x: Number) -> Number:
+    plan: "Unrelated."
+goal Identity(x: Age) -> Age:
+    plan: "Identity."
+"#,
+        &[("Other", input("x")), ("Identity", input("x"))],
+    );
+    assert!(bind(&f, &["Other"], None).is_ok());
+    host(f.reject(&["Identity"]), HostReason::UnsupportedType);
+    let error = bind(&f, &["Other", "Identity"], None).unwrap_err();
+    assert_eq!(error.kind, Kind::Refused);
+    let Some(embed::BindingDetail::Unsupported(goal, path, ty, _)) = error.detail.as_deref() else {
+        panic!("{error:?}");
+    };
+    assert_eq!(goal, "Identity");
+    assert_eq!(path, "Identity.Pt.ys[]");
+    assert_eq!(ty, "Nothing");
+    host(error, HostReason::UnsupportedType);
+}
+
+#[test]
+fn p9_gate_r6_plain_load_marks_signature_rejections_only() {
+    let f = Fixture::build(
+        r#"language: velme/0.4
+type State:
+    n: Number
+type Intent:
+    kind: Text
+    target: Number
+type Step:
+    state: State
+    intents: List<Intent>
+goal NoState() -> Number:
+    plan: "Constant."
+goal Scalar(x: Number) -> Number:
+    plan: "Scalar."
+goal Extra(s: State, x: Number, y: Number) -> State:
+    plan: "Too many."
+goal WrongStep(s: State) -> State:
+    plan: "Not a step."
+goal WrongIntent(s: State, x: Step) -> Step:
+    plan: "Wrong intent."
+"#,
+        &[
+            ("NoState", literal(0)),
+            ("Scalar", input("x")),
+            ("Extra", input("s")),
+            ("WrongStep", input("s")),
+            ("WrongIntent", input("x")),
+        ],
+    );
+    let reject = |root: &str, goal: &str, payload: Option<&str>| {
+        let event = Event {
+            kind: "go",
+            goal,
+            state: "State",
+            payload,
+        };
+        f.snapshot(|s| embed::load(s, &[root], &[event], &[]).err().unwrap())
+    };
+    for (goal, payload) in [
+        ("NoState", None),
+        ("Scalar", None),
+        ("Extra", Some("Number")),
+        ("WrongStep", Some("Number")),
+        ("WrongStep", None),
+        ("WrongIntent", Some("Step")),
+    ] {
+        let error = reject(goal, goal, payload);
+        assert!(
+            matches!(error.detail.as_deref(), Some(embed::BindingDetail::Event(g, k, _)) if g == goal && k == "go")
+        );
+        host(error, HostReason::MalformedFrame);
+    }
+    let error = reject("Scalar", "NoState", None);
+    assert!(error.detail.is_none());
+    host(error, HostReason::MalformedFrame);
+}

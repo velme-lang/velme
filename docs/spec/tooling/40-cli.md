@@ -169,9 +169,11 @@ For `Number`, including a numeric domain's base, generated APIs use authentic ru
 on the host. Codecs preserve exact decimal text as an unquoted canonical token on the wire
 (`runtime/33`, D-336, D-346, D-351).
 
-The command writes all temporary files before any rename. On success it atomically replaces each of
-`DIR/bindings.mjs` and `DIR/bindings.d.mts` (at most 32 MiB each). Both carry the same digest (D-346). Failure leaves existing
-output unchanged. Invalid policy and unsupported selected types use `VL0902` (exit 64), identifying the first
+Each output target (`DIR/bindings.mjs` and `DIR/bindings.d.mts`) must be missing or a regular file.
+Any other target, including a live or dangling symbolic link, fails with `VL0902` (exit 64) before either
+file is replaced. The command writes all temporary files before any rename. On success it atomically replaces
+each file (at most 32 MiB each). Both carry the same digest (D-346). Failure leaves existing output unchanged.
+Invalid policy and unsupported selected types use `VL0902` (exit 64), identifying the first
 unsupported goal and type path when applicable (R-CLI-08, R-CLI-10, R-CLI-16). Under `--json`, R-CLI-15 applies
 with one result per selected root in order. On failure, roots without their own diagnostic have status `skipped`.
 Success adds `bindings` to `velme-cli/1` with exactly `format`

@@ -293,13 +293,10 @@ fn policy_slots(
 ) -> Result<BTreeMap<String, usize>, Failure> {
     let mut slots = BTreeMap::new();
     for event in events {
-        let reject = |reason| {
-            if detailed {
-                malformed().with_detail(BindingDetail::Event(event.goal.into(), event.kind.into(), reason))
-            } else {
-                malformed()
-            }
-        };
+        // Stage 1 distinguishes signature mismatches from malformed selections.
+        let reject =
+            |reason| malformed().with_detail(BindingDetail::Event(event.goal.into(), event.kind.into(), reason));
+        let selection = |reason| if detailed { reject(reason) } else { malformed() };
         let id = resolve(program, event.goal, check).map_err(|e| {
             if detailed && e.reason.is_none() {
                 reject("unknown goal")
@@ -310,10 +307,10 @@ fn policy_slots(
         let slot = roots
             .iter()
             .position(|root| *root == id)
-            .ok_or_else(|| reject("target not selected"))?;
+            .ok_or_else(|| selection("target not selected"))?;
         let goal = program.goals.get(id.0).ok_or_else(Diagnostic::internal_error)?;
         if slots.insert(event.kind.to_owned(), slot).is_some() {
-            return Err(reject("duplicate kind"));
+            return Err(selection("duplicate kind"));
         }
         let Some(first) = goal.params.first() else {
             return Err(reject("missing state parameter"));
@@ -378,22 +375,25 @@ fn type_path(
     Ok(path)
 }
 
-pub(super) fn check_types(
-    program: &Program,
+pub(super) fn check_types<'p>(
+    program: &'p Program,
     roots: &[GoalId],
     detailed: bool,
     host: &HostBudget,
 ) -> Result<(), Failure> {
     reserve(host, program.types.len() as u64)?;
     let mut seen = vec![false; program.types.len()];
-    let mut stack = Vec::<Cursor<'_>>::new();
+    let mut stack = Vec::<Cursor<'p>>::new();
+    let mut charged = false;
     for root in roots {
         let goal = program.goals.get(root.0).ok_or_else(Diagnostic::internal_error)?;
-        let inputs = goal.params.iter().map(|p| (p.name.as_str(), &p.ty));
-        for (mut name, mut ty) in inputs.chain([("output", &goal.output)]) {
+        let mut visit = |mut name: &'p str, ty: &Type| {
+            let mut ty = ty;
+            let mut domain = false;
             'visit: loop {
                 let mut lists = 0;
                 while let Type::Optional(item) | Type::Domain(_, item) | Type::List(item) = ty {
+                    domain |= matches!(ty, Type::Domain(..));
                     lists += usize::from(matches!(ty, Type::List(_)));
                     ty = item;
                 }
@@ -438,7 +438,31 @@ pub(super) fn check_types(
                     }
                     stack.pop();
                 }
-                break;
+                return Ok(domain);
+            }
+        };
+        let inputs = goal.params.iter().map(|p| (p.name.as_str(), &p.ty));
+        let mut has_domain = false;
+        for (name, ty) in inputs.chain([("output", &goal.output)]) {
+            has_domain |= visit(name, ty)?;
+        }
+        if has_domain {
+            // Predicate constructors can introduce records with no path through
+            // the goal's fields. Reuse the projection's contract reachability.
+            if !charged {
+                reserve(host, (program.types.len() + program.domains.len()) as u64 * SLOT)?;
+                charged = true;
+            }
+            let types = goal.params.iter().map(|p| &p.ty).chain([&goal.output]);
+            let deps = velme_ir::declarations(program, types, velme_ir::Reachability::Contract)
+                .ok_or_else(Diagnostic::internal_error)?;
+            for id in deps.records {
+                let record = program.record(id).ok_or_else(Diagnostic::internal_error)?;
+                visit(&record.name, &Type::Record(id))?;
+            }
+            for id in deps.domains {
+                let domain = program.domain(id).ok_or_else(Diagnostic::internal_error)?;
+                visit(&domain.name, &domain.base)?;
             }
         }
     }

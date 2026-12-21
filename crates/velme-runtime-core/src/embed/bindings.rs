@@ -293,6 +293,16 @@ impl Request<'_> {
                 }
             })?;
             reserve(host, old.bytes.len() as u64 * 4 + count * SLOT)?;
+            // Native callers supply the slot table independently of the frame.
+            let slots = old.slots.len() as u64;
+            reserve(host, slots.checked_mul(SLOT).ok_or_else(resource)?)?;
+            let mut remaining = bounds.message;
+            for (_, name) in &old.slots {
+                remaining = remaining
+                    .checked_sub(crate::memory::SECTION_BYTES as u64 + name.len() as u64)
+                    .ok_or_else(resource)?;
+            }
+            reserve(host, bounds.message - remaining)?;
             old.validate()?;
             if old.bytes != actual.bytes || old.digest != actual.digest || old.slots != actual.slots {
                 let mut failure = malformed();
@@ -352,7 +362,6 @@ impl Binding {
     fn validate(&self) -> Result<(), Failure> {
         let body = self.bytes.get(4..).ok_or_else(malformed)?;
         let d: Json = serde_json::from_slice(body).map_err(|_| malformed())?;
-        let mut names = BTreeSet::new();
         let sorted = |v: &Json| {
             v.as_array().is_some_and(|items| {
                 items
@@ -366,14 +375,6 @@ impl Binding {
         {
             return Err(malformed());
         }
-        if self
-            .slots
-            .iter()
-            .enumerate()
-            .any(|(i, (slot, name))| i != *slot || !names.insert(name))
-        {
-            return Err(malformed());
-        }
         // Unknown versions have their own tuple grammar. The caller compares
         // this intact frame with the verified v1 frame and reports both digests.
         let version = d[0]
@@ -382,9 +383,20 @@ impl Binding {
             .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
             .ok_or_else(malformed)?;
         if version != "1" || d[1].as_u64().ok_or_else(malformed)? != 1 {
+            let mut names = BTreeSet::new();
+            if self
+                .slots
+                .iter()
+                .enumerate()
+                .any(|(i, (slot, name))| i != *slot || !names.insert(name))
+            {
+                return Err(malformed());
+            }
             return Ok(());
         }
+        // seq checks unique goal names, then each slot must match its goal.
         if !arity(&d, 9)
+            || !arity(&d[6], self.slots.len())
             || !d[2].is_string()
             || !d[3].as_str().is_some_and(digest)
             || !d[4].as_str().is_some_and(digest)
@@ -403,7 +415,6 @@ impl Binding {
                     && x[2][0] == "ref"
                     && (x[3].is_null() || valid_type(&x[3]))
             })
-            || !arity(&d[6], self.slots.len())
             || self
                 .slots
                 .iter()
