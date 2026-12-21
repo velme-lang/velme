@@ -11,7 +11,7 @@
     type Card, type Project } from "./project";
 
   export let controller: Controller;
-  export let asset: (path: string, cap: number) => Promise<ArrayBuffer>;
+  export let asset: (path: string, cap: number, signal?: AbortSignal) => Promise<ArrayBuffer>;
   export let sha256: (bytes: ArrayBuffer) => Promise<string>;
   declare const __RELEASE_TAG__: string;
   const manifest = controller.manifest;
@@ -318,7 +318,9 @@
     guard(() => void follow(hash));
   }
 
+  let shellNotice = "";
   onMount(() => {
+    controller.startShell(message => shellNotice = message);
     void loadDemos().then(list => demos = list);
     try { cards = gallery(manifest, controller.manifestText); }
     catch { message = "Invalid gallery manifest."; return; }
@@ -338,7 +340,10 @@
     clearTimeout(undoTimer);
     const before = project;
     project = undo ? previous! : all ? { ...original } : { ...project, source: original.source };
-    if (!undo && (all || before.source !== project.source)) dispatch({ kind: "reset" });
+    if (!undo && (all || before.source !== project.source)) {
+      controller.shell?.reset();
+      dispatch({ kind: "reset" });
+    }
     previous = undo ? undefined : before;
     const epoch = $state.epoch;
     if (!undo) undoTimer = window.setTimeout(() => {
@@ -660,6 +665,7 @@
     </main>
   {/if}
   <footer>
+    {#if shellNotice}<span role="status">{shellNotice}</span>{/if}
     <span role="status">{$state.status}{loading ? " · Opening…" : ""}</span>
     {#if showTimer}<span>{$state.elapsed} s {$state.elapsed >= activeDeadline - 10 ? " · " + Math.max(0, activeDeadline - $state.elapsed) + " s remaining" : ""}</span>{/if}
     {#if project}<span>Revision {$state.revision}</span>{/if}

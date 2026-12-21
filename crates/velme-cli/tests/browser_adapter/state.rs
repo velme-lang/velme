@@ -22,10 +22,68 @@ fn table(release: &str) -> Vec<u8> {
     generate(release, &pin, &read).unwrap_or_else(|error| panic!("state table: {error}"))
 }
 
+// AC-WEB-06 regression: a stale lock also returns not_pinned. Rebuild the changed goal
+// and prove that shared admission rejects its effect before probing the Worker.
+fn effectful_shell(shell: &[u8]) -> Vec<u8> {
+    use velme_runtime_core::embed;
+    use velme_web::state::Table;
+
+    let mut table: Table = serde_json::from_slice(shell).expect("shell table");
+    let record = &mut table.demos[0];
+    record.source = record
+        .source
+        .replacen(" -> Step:\n", " -> Step:\n    effects read\n", 1);
+    let dir = tempfile::tempdir().expect("effect fixture");
+    let lock = dir.path().join("velme.lock");
+    fs::write(&lock, &record.lock).expect("initial lock");
+    let artifact = record
+        .artifacts
+        .iter_mut()
+        .find(|a| serde_json::from_str::<Value>(&a.text).expect("artifact")["ir"]["goal"] == "SetTheme")
+        .expect("SetTheme");
+    let mut ir: Value = serde_json::from_str::<Value>(&artifact.text).expect("artifact")["ir"].take();
+    ir["effects"] = json!(["read"]);
+    artifact.id = install(dir.path(), &record.file, &program(&record.source), &ir.to_string());
+    artifact.text = fs::read_to_string(Store::new(dir.path()).path(artifact.id)).expect("effect artifact");
+    record.lock = fs::read_to_string(lock).expect("effect lock");
+    record.artifacts.sort_by_key(|a| a.id);
+    record.pin.source = Fingerprint::of_bytes(record.source.as_bytes());
+    record.pin.lock = Fingerprint::of_bytes(record.lock.as_bytes());
+    record.pin.artifacts = record.artifacts.iter().map(|a| a.id).collect();
+
+    let artifacts = record
+        .artifacts
+        .iter()
+        .map(|a| (a.id, a.text.as_bytes()))
+        .collect::<Vec<_>>();
+    let snapshot = embed::Snapshot {
+        path: &record.file,
+        source: record.source.as_bytes(),
+        config: None,
+        lock: record.lock.as_bytes(),
+        artifacts: &artifacts,
+    };
+    let roots = record.events.iter().map(|e| e.goal.as_str()).collect::<Vec<_>>();
+    let failure = embed::load(snapshot, &roots, &[], &[]).err().expect("effect refused");
+    assert_eq!(failure.diagnostics.len(), 1);
+    assert_eq!(failure.diagnostics[0].code, Code::EffectNotAllowed);
+    serde_json::to_vec(&table).expect("effect table")
+}
+
 /// The release writes the generated table where `VELME_STATE_TABLE` says; without it this only checks it generates.
 #[test]
 fn state_table() {
     let bytes = table(&build_id());
+    let pin = fs::read(repo("tests/browser/shell.json")).expect("shell pin");
+    let shell = velme_web::state::generate_shell(&build_id(), &pin, &read).expect("shell table");
+    assert!(StateAdapter::new(&build_id(), &shell).is_err());
+    let effect = effectful_shell(&shell);
+    if let Some(path) = std::env::var_os("VELME_SHELL_EFFECT") {
+        fs::write(path, effect).expect("write effect table");
+    }
+    if let Some(path) = std::env::var_os("VELME_SHELL_TABLE") {
+        fs::write(path, shell).expect("write shell table");
+    }
     if let Some(path) = std::env::var_os("VELME_STATE_TABLE") {
         fs::write(path, bytes).expect("write state table");
     }

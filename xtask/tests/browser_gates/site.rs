@@ -110,7 +110,7 @@ fn headers(immutable: &[String], workers: &[&str], origins: &[String]) -> String
 }
 
 /// Immutable release paths of [`ASSETS`], in order: each Worker entry and the state table carry their digest.
-fn runtime_paths(base: &str, manifest: &Value) -> [String; 5] {
+fn runtime_paths(base: &str, manifest: &Value) -> [String; 7] {
     let hash = |asset: &str| manifest["sha256"][asset].as_str().expect("runtime digest").to_owned();
     [
         format!("{base}/{}", ASSETS[0]),
@@ -118,6 +118,8 @@ fn runtime_paths(base: &str, manifest: &Value) -> [String; 5] {
         format!("{base}/worker-{}.mjs", hash(ASSETS[2])),
         format!("{base}/state-worker-{}.mjs", hash(ASSETS[3])),
         format!("{base}/state-table-{}.json", hash(ASSETS[4])),
+        format!("{base}/shell-worker-{}.mjs", hash(ASSETS[5])),
+        format!("{base}/shell-table-{}.json", hash(ASSETS[6])),
     ]
 }
 
@@ -208,6 +210,9 @@ pub(super) fn build(
         "workerSource":digest(&root.join("crates/velme-web/worker.mjs")), "glueSource":glue_source,
         "stateWorker":&state_worker, "stateWorkerSource":digest(&root.join("crates/velme-web/state-worker.mjs")),
         "stateTable":&state_table,
+        "shellWorker": manifest["sha256"][ASSETS[5]],
+        "shellWorkerSource": super::hash(&root.join(ASSETS[5]), super::state::template(root, ASSETS[6]).as_bytes()),
+        "shellTable": manifest["sha256"][ASSETS[6]],
     });
     // Vite 8 locks the whole project. Each gate owns a fresh stage and never writes playground/dist.
     let mut npm = crate::node_tool("npm");
@@ -283,7 +288,7 @@ pub(super) fn build(
     }
     fs::write(
         dir.join("_headers"),
-        headers(&names, &[&runtime[2], &runtime[3]], &resolved.origins),
+        headers(&names, &[&runtime[2], &runtime[3], &runtime[5]], &resolved.origins),
     )
     .expect("Pages rules");
     // Like the manifest this has a fixed path, so leave it under the revalidating catch-all.
@@ -358,7 +363,7 @@ pub(crate) fn restage_with_evidence(
     let immutable: Vec<String> = files(dest_site).into_keys().filter(|n| n != "404.html").collect();
     fs::write(
         dest_site.join("_headers"),
-        headers(&immutable, &[&runtime[2], &runtime[3]], &resolved.origins),
+        headers(&immutable, &[&runtime[2], &runtime[3], &runtime[5]], &resolved.origins),
     )
     .expect("Pages rules");
     manifest["sha256"]["_headers"] = json!(digest(&dest_site.join("_headers")));

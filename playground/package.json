@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node lint.mjs && node --experimental-strip-types --test --test-reporter=tap lint.test.mjs state.test.mjs provider.test.mjs stage1.test.mjs host.test.mjs grant.test.mjs",
+    "test": "node lint.mjs && node --experimental-strip-types --test --test-reporter=tap lint.test.mjs state.test.mjs provider.test.mjs stage1.test.mjs shell.test.mjs host.test.mjs grant.test.mjs",
     "build": "npm test && tsc --noEmit && vite build"
   },
   "devDependencies": {

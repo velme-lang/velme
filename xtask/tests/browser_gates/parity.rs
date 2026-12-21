@@ -453,7 +453,7 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
     }
 }
 
-/// Restage non-publishable fixture-evidenced copies of this exact generation and run AC-SEC-21.
+/// Restage non-publishable fixture-evidenced copies of this exact generation and run AC-WEB-06 and AC-SEC-21.
 fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) {
     use super::release::evidence::{EvidenceInput, ReleaseDigests, TUPLES, fixture_document};
     use super::release::site;
@@ -477,6 +477,15 @@ fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) {
         &EvidenceInput::Fixture(fixture_document(digests, &all_ids)),
     );
     assert!(!publishable, "fixture evidence must never be publishable");
+    run_harness(
+        Command::new("node")
+            .current_dir(root)
+            .arg("tests/browser/shell-worker.mjs")
+            .arg(&all_site)
+            .arg(scratch.join("shell-effect.json")),
+        Duration::from_secs(125),
+    )
+    .expect("AC-WEB-06 independent shell Worker");
 
     let subset_site = scratch.join("provider-haiku-only");
     let (subset_manifest, publishable) = site::restage_with_evidence(

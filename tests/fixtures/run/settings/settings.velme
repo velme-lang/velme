@@ -1,0 +1,57 @@
+language: velme/0.3
+
+type Settings:
+    theme: Text
+    font: Text
+    size: Text
+
+type Change:
+    value: Text
+
+type Intent:
+    kind: Text
+    target: Text
+
+type Step:
+    state: Settings
+    intents: List<Intent>
+
+goal SetTheme(state: Settings, change: Change) -> Step:
+    plan: |
+        Set theme to change.value, keeping the other settings unchanged. Return no intents.
+    check:
+        - result.state.theme == change.value
+        - result.state.font == state.font
+        - result.state.size == state.size
+        - result.intents is empty
+    examples:
+        - SetTheme(Settings(theme: "system", font: "monospace", size: "16"), Change(value: "system")) == Step(state: Settings(theme: "system", font: "monospace", size: "16"), intents: [])
+        - SetTheme(Settings(theme: "system", font: "monospace", size: "16"), Change(value: "light")) == Step(state: Settings(theme: "light", font: "monospace", size: "16"), intents: [])
+        - SetTheme(Settings(theme: "system", font: "monospace", size: "16"), Change(value: "dark")) == Step(state: Settings(theme: "dark", font: "monospace", size: "16"), intents: [])
+
+goal SetFont(state: Settings, change: Change) -> Step:
+    plan: |
+        Set font to change.value, keeping the other settings unchanged. Return no intents.
+    check:
+        - result.state.theme == state.theme
+        - result.state.font == change.value
+        - result.state.size == state.size
+        - result.intents is empty
+    examples:
+        - SetFont(Settings(theme: "system", font: "monospace", size: "16"), Change(value: "monospace")) == Step(state: Settings(theme: "system", font: "monospace", size: "16"), intents: [])
+        - SetFont(Settings(theme: "system", font: "monospace", size: "16"), Change(value: "Menlo")) == Step(state: Settings(theme: "system", font: "Menlo", size: "16"), intents: [])
+        - SetFont(Settings(theme: "system", font: "monospace", size: "16"), Change(value: "Courier")) == Step(state: Settings(theme: "system", font: "Courier", size: "16"), intents: [])
+
+goal SetSize(state: Settings, change: Change) -> Step:
+    plan: |
+        Set size to change.value, keeping the other settings unchanged. Return no intents.
+    check:
+        - result.state.theme == state.theme
+        - result.state.font == state.font
+        - result.state.size == change.value
+        - result.intents is empty
+    examples:
+        - SetSize(Settings(theme: "system", font: "monospace", size: "16"), Change(value: "16")) == Step(state: Settings(theme: "system", font: "monospace", size: "16"), intents: [])
+        - SetSize(Settings(theme: "system", font: "monospace", size: "16"), Change(value: "18")) == Step(state: Settings(theme: "system", font: "monospace", size: "18"), intents: [])
+        - SetSize(Settings(theme: "system", font: "monospace", size: "16"), Change(value: "20")) == Step(state: Settings(theme: "system", font: "monospace", size: "20"), intents: [])
+        - SetSize(Settings(theme: "system", font: "monospace", size: "16"), Change(value: "24")) == Step(state: Settings(theme: "system", font: "monospace", size: "24"), intents: [])

@@ -1,5 +1,6 @@
 import { sharedBinding } from "./binding";
 import { mayGrant } from "./grant";
+import { ShellLane } from "./shell";
 import { StateHost } from "./stage1";
 import { mount } from "svelte";
 import App from "./App.svelte";
@@ -18,6 +19,7 @@ import "./shell.css";
 declare const __VELME__: {
   id: string; worker: string; glue: string; workerSource: string; glueSource: string;
   stateWorker: string; stateWorkerSource: string; stateTable: string;
+  shellWorker: string; shellWorkerSource: string; shellTable: string;
 };
 const pin = __VELME__;
 const entry = document.querySelector<HTMLScriptElement>('script[type="module"]')!;
@@ -103,9 +105,11 @@ export type PasteSession = {
   cancel(): void;
 };
 
-async function asset(path: string, cap: number) {
+async function asset(path: string, cap: number, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(deadline);
   const response = await fetch("/" + path, {
-    signal: AbortSignal.timeout(deadline), redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
   });
   if (!response.ok || !response.body) throw Error("missing release");
   const reader = response.body.getReader();
@@ -150,7 +154,7 @@ async function runtime() {
       hashes[glue] !== pin.glue || hashes["velme_web.js"] !== pin.glue ||
       // The explicit Worker entry set (D-305): each role's entry is fixed by the release.
       manifest.workers?.build !== "worker.mjs" || manifest.workers?.execution !== "worker.mjs" ||
-      manifest.workers?.state !== "state-worker.mjs" || Object.keys(manifest.workers).length !== 3 ||
+      manifest.workers?.state !== "state-worker.mjs" || Object.keys(manifest.workers).some(role => !["state", "execution", "build", "shell"].includes(role)) ||
       hashes["state-worker.mjs"] !== pin.stateWorker || hashes["state-table.json"] !== pin.stateTable ||
       !controllerDigest || hashes[manifest.controller] !== controllerDigest ||
       "/" + manifest.controller !== new URL(import.meta.url).pathname) throw Error("mixed manifest");
@@ -260,6 +264,7 @@ export class Controller {
   #instances = new Map<Role, Instance>();
   #runtime?: Awaited<ReturnType<typeof runtime>>;
   #state?: StateHost;
+  #shell?: ShellLane;
   #sequence = 0;
   #workerSeq = 0n;
   #pasteOpSeq = 0n;
@@ -317,6 +322,14 @@ export class Controller {
       return new StateHost(JSON.parse(this.#runtime!.json), this.#runtime!.bytes, pin, asset, sha256);
     });
     return this.#state ??= made;
+  }
+
+  get shell() { return this.#shell; }
+
+  startShell(notice: (message: string) => void) {
+    const release = { manifest: JSON.parse(this.#runtime!.json), wasm: this.#runtime!.bytes, pin, asset, digest: sha256 };
+    this.#shell ??= new ShellLane(release, () => true, notice);
+    this.#shell.start();
   }
 
   get committed() {
@@ -410,7 +423,9 @@ export class Controller {
 
   dispose() {
     this.#state?.terminate();
+    // Revoke the provider grant before aborting any outstanding shell assets.
     this.#provider.dispose();
+    this.#shell?.dispose();
     this.#boundWorker = undefined;
     this.cancel();
     for (const notify of this.#keyListeners) notify();

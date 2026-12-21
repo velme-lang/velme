@@ -60,7 +60,7 @@ function observe() {
     constructor(url, options) {
       super(url, options);
       this.role = options?.name;
-      if (this.role) window.instances.push(this);
+      if (this.role && this.role !== "shell") window.instances.push(this);
     }
     terminate() {
       this.terminated = true;
@@ -83,7 +83,7 @@ function observe() {
       }
       super.postMessage(data, transfers);
       if (data.op === "init" && data.bytes.byteLength) throw Error("WASM not transferred");
-      window.sent.push({ op: data.op, role: this.role, id: data.id, workerId: data.workerId, revision: data.revision });
+      if (this.role !== "shell") window.sent.push({ op: data.op, role: this.role, id: data.id, workerId: data.workerId, revision: data.revision });
     }
   };
   const timer = window.setTimeout;
@@ -365,6 +365,7 @@ try {
     });
     await checkHeaders(page, site);
     await page.waitForFunction(() => document.querySelector("#status").textContent === "Ready");
+    await page.waitForFunction(() => window.velme.shell.status.ready);
     const workers = page.workers().filter(w => w.url() === site.origin + site.worker);
     assert.equal(workers.length, 2);
     assert.deepEqual((await Promise.all(workers.map(w => w.evaluate(() => self.name)))).sort(), ["build", "execution"]);
@@ -396,6 +397,7 @@ try {
     }
     const allowed = ["/", "/" + site.manifest.controller, ...fetches,
       ...Object.keys(site.manifest.sha256).filter(name => name.endsWith(".css")).map(name => "/" + name)];
+    allowed.push(site.shellWorker, site.glue);
     for (let i = 0; i < count; i++) allowed.push(site.worker, site.glue);
     // D-309: the Stage 1 binding is inside the controller, so reading the state table loads no other chunk.
     assert.deepEqual(outside, [], "cross-origin egress");

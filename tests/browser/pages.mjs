@@ -84,18 +84,20 @@ export async function readSite(dir) {
   const worker = base + "worker-" + manifest.sha256["worker.mjs"] + ".mjs";
   const staged = name => manifest.sha256[name] && base + name.replace(".", "-" + manifest.sha256[name] + ".");
   const stateWorker = staged("state-worker.mjs");
+  const shellWorker = staged("shell-worker.mjs");
+  const shellTable = staged("shell-table.json");
   const stateTable = staged("state-table.json");
   const glue = base + "velme_web-" + manifest.sha256["velme_web.js"] + ".js";
   const wasm = base + "velme_web_bg.wasm";
   const origins = evidencedOrigins(manifest);
   const pagePolicy = pagePolicyFor(origins);
-  const rules = parse(raw, files.keys(), [worker, stateWorker].filter(Boolean), origins);
+  const rules = parse(raw, files.keys(), [worker, stateWorker, shellWorker].filter(Boolean), origins);
   for (const [path, bytes] of [...files, ["/_headers", raw]]) {
     if (path !== "/manifest.json" && path !== "/index.html") {
       assert.equal(createHash("sha256").update(bytes).digest("hex"), manifest.sha256[path.slice(1)], path);
     }
   }
-  return { files, rules, raw, worker, stateWorker, stateTable, glue, wasm, manifest, pagePolicy, origins };
+  return { files, rules, raw, worker, stateWorker, stateTable, shellWorker, shellTable, glue, wasm, manifest, pagePolicy, origins };
 }
 
 export async function serve(dir) {
