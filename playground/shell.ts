@@ -1,4 +1,5 @@
 // D-327. Only this lane owns shell bytes and the shell Worker. The Stage 0 dispatcher never awaits a submission.
+import type { ShellOutcome } from "./state.ts";
 import { frame, sections, yieldOnce, type Asset, type Digest } from "./stage1.ts";
 
 const bindings = {
@@ -10,7 +11,8 @@ type Kind = keyof typeof bindings;
 export type Change = { [K in Kind]: { kind: K; value: typeof bindings[K]["values"][number] } }[Kind];
 export type Settings = { readonly [K in Kind as typeof bindings[K]["field"]]: typeof bindings[K]["values"][number] };
 export type Outcome = "committed" | "refused" | "cancelled" | "superseded" | "disabled" | "overflow" | "failed";
-type Entry = { change: Change; sequence: string; settle: (outcome: Outcome) => void };
+type Fault = "worker" | "timeout" | "startup" | "handshake" | "startup_timeout";
+type Entry = { change: Change; sequence: string; settle: (outcome: Outcome, code?: Fault | "refused_commit" | "refused_step") => void };
 export type Release = {
   manifest: Record<string, any>; wasm: ArrayBuffer; asset: Asset; digest: Digest;
   pin: { id: string; glueSource: string; shellWorker: string; shellWorkerSource: string; shellTable: string };
@@ -61,7 +63,8 @@ async function verifiedTable({ manifest, wasm, pin, asset, digest }: Release, si
 export class ShellLane {
   #release: Release;
   #publish?: (bytes: string) => void;
-  #commit: (bytes: string) => boolean;
+  #record?: (entry: ShellOutcome) => void;
+  #commit: (bytes: string, entry: ShellOutcome) => boolean;
   #notice: (message: string) => void;
   #attempt?: Attempt;
   #active?: Step;
@@ -76,8 +79,11 @@ export class ShellLane {
   #busy = false;
   #disposed = false;
 
-  constructor(release: Release, commit: (bytes: string) => boolean, notice: (message: string) => void,
-    publish?: (bytes: string) => void) {
+  constructor(release: Release, commit: (bytes: string, entry: ShellOutcome) => boolean, notice: (message: string) => void,
+    publish?: (bytes: string) => void, logOutcome?: (entry: ShellOutcome) => void) {
+    this.#record = entry => {
+      try { logOutcome?.(entry); } catch { /* Logging must never interrupt settlement. */ }
+    };
     this.#release = release;
     this.#commit = commit;
     this.#publish = publish;
@@ -93,9 +99,20 @@ export class ShellLane {
     if (!this.#instance && !this.#disposed) this.#start();
   }
 
+  #outcome(outcome: ShellOutcome["outcome"], sequence: string | null): ShellOutcome {
+    const { id, shellTable } = this.#release.pin;
+    return { record: "settings", sequence, outcome, program: { release: id, digest: shellTable } };
+  }
+
   submit(change: Change) {
     let entry: Entry | undefined;
-    const result = new Promise<Outcome>(settle => {
+    const result = new Promise<Outcome>(resolve => {
+      const settle: Entry["settle"] = (outcome, code) => {
+        if (outcome !== "committed" && outcome !== "failed") {
+          this.#record?.(this.#outcome(code ?? outcome, entry?.sequence ?? null));
+        } else if (code) this.#record?.(this.#outcome(code, entry?.sequence ?? null));
+        resolve(outcome);
+      };
       if (this.#disposed) return settle("superseded");
       if (this.status.disabled) return settle("disabled");
       if (!valid(change)) return settle("refused");
@@ -108,17 +125,17 @@ export class ShellLane {
       this.#queue.push(entry);
       this.#drain();
     });
-    return { result, cancel: () => { if (entry) this.#cancel(entry); } };
+    return { result, sequence: entry?.sequence ?? null, cancel: () => { if (entry) this.#cancel(entry); } };
   }
 
   #deferred?: (() => void)[];
 
-  synchronize(bytes: string) {
+  synchronize(bytes: string, fallbackCommit = false) {
     if (this.#deferred) {
-      this.#deferred.push(() => this.synchronize(bytes));
+      this.#deferred.push(() => this.synchronize(bytes, fallbackCommit));
       return;
     }
-    if (this.#disposed || bytes === this.#bytes) return;
+    if (this.#disposed || (!fallbackCommit && bytes === this.#bytes)) return;
     if (this.#active || this.#queue.length) this.reset();
     this.#bytes = bytes;
     this.#generation++;
@@ -219,12 +236,13 @@ export class ShellLane {
   }
 
   #complete(step: Step, header: string, bytes: string, intents: string, expected: Settings) {
-    let code = "refused_step";
+    let code: "refused_step" | "refused_commit" = "refused_step";
     let accepted = false;
     if (header === step.fence + ',"status":"ok"}') {
       code = "refused_commit";
       if (bytes === JSON.stringify(expected) && intents === "[]") {
-        try { accepted = this.#commit(bytes); } catch {}
+        try { accepted = this.#commit(bytes, { ...this.#outcome("committed", step.entry.sequence),
+          projection: expected }); } catch {}
       }
     }
     if (this.#active !== step) return;
@@ -238,7 +256,7 @@ export class ShellLane {
       this.#publish?.(bytes);
       this.#showStatus();
     } else {
-      step.entry.settle("refused");
+      step.entry.settle("refused", code);
       this.#failure(code);
     }
   }
@@ -255,9 +273,12 @@ export class ShellLane {
     this.#notice(this.status.disabled ? unavailable + " " + fallback : this.#failures ? unavailable : "");
   }
 
-  #fault(code: string) {
+  #fault(code: Fault) {
+    if (this.#attempt && !this.#attempt.ready) {
+      this.#record?.({ ...this.#outcome(code, null), attempt: this.#attempt.instance });
+    }
     const count = !this.#attempt?.ready || !!this.#active;
-    this.#retire("failed");
+    this.#retire("failed", code);
     this.#flush();
     if (count) this.#failure(code);
   }
@@ -276,14 +297,14 @@ export class ShellLane {
     if (this.#busy) this.#showStatus();
   }
 
-  #retire(outcome: Outcome) {
+  #retire(outcome: Outcome, code?: Fault) {
     const attempt = this.#attempt;
     const step = this.#active;
     this.#attempt = undefined;
     this.#active = undefined;
     if (step) {
       clearTimeout(step.timer);
-      step.entry.settle(outcome);
+      step.entry.settle(outcome, code);
     }
     if (attempt) {
       clearTimeout(attempt.timer);

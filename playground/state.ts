@@ -198,7 +198,7 @@ function setDemo(state: State, id: string, change: Partial<DemoState>): State {
   return demo ? { ...state, demos: { ...state.demos, [id]: { ...demo, ...change } } } : state;
 }
 
-function reduceSettings(settings: Settings, event: Extract<Event, { kind: "settings" | "reset" }>): Settings {
+export function reduceSettings(settings: Settings, event: Extract<Event, { kind: "settings" | "reset" }>): Settings {
   if (event.kind === "reset") return settings;
   return { theme: event.theme, font: event.font, size: Number(event.size) };
 }
@@ -439,12 +439,80 @@ export function reduce(state: State, event: Event): State {
   }
 }
 
-const version = "stage0/1";
-type RecordEntry = { arrival: string; event: Entry };
-type Log = { version: string; checkpoint: State; events: RecordEntry[] };
+const version = "stage0/2";
+type Program = { release: string; digest: string };
+type Projection = { theme: string; font: string; size: string };
+export type ShellOutcome = {
+  record: "settings"; sequence: string | null; program: Program;
+  outcome: "committed" | "fallback" | "timeout" | "worker" | "refused_step" | "refused_commit" |
+    "startup" | "handshake" | "startup_timeout" | "cancelled" | "superseded" | "overflow" | "refused" | "disabled";
+  attempt?: string; projection?: Projection;
+};
+type Recovery = { failures: number; disabled: boolean; program: Program; attempt?: string };
+type Snapshot = State & { recovery?: Recovery };
+type RecordEntry = { arrival: string; event: Entry } | { arrival: string; shell: ShellOutcome };
+type Log = { version: string; checkpoint: Snapshot; events: RecordEntry[] };
+const startupCodes = ["startup", "handshake", "startup_timeout"];
+const failureCodes = [...startupCodes, "timeout", "worker", "refused_step", "refused_commit"];
+const programId = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= 128 && /^[A-Za-z0-9._-]+$/.test(value);
+
+// D-358. Copy only the allowlisted fields before retaining a terminal outcome.
+function shellEntry(input: ShellOutcome, previous?: Recovery): ShellOutcome | undefined {
+  if (!input || input.record !== "settings" || previous?.disabled && input.outcome === "committed") return;
+  const { sequence, outcome, attempt, projection } = input;
+  const { release, digest } = input.program ?? {};
+  if (!programId(release) || !programId(digest)) return;
+  const entry: ShellOutcome = { record: "settings", sequence, outcome, program: { release, digest } };
+  if (startupCodes.includes(outcome)) {
+    if (sequence !== null || !decimal(attempt) || BigInt(attempt) <= BigInt(previous?.attempt ?? 0)) return;
+    entry.attempt = attempt;
+  } else if (["refused", "overflow", "disabled", "fallback"].includes(outcome)) {
+    if (sequence !== null) return;
+  } else if (![...failureCodes, "cancelled", "superseded", "committed"].includes(outcome) ||
+      !decimal(sequence) || sequence === "0") return;
+  if (outcome === "committed" || outcome === "fallback") {
+    if (!projection || outcome === "fallback" && !previous?.disabled) return;
+    const { theme, font, size } = projection;
+    if (!schemas.settings.theme(theme) || !schemas.settings.font(font) || !schemas.settings.size(size)) return;
+    entry.projection = { theme, font, size };
+  }
+  return entry;
+}
+
+function recover(previous: Recovery | undefined, shell: ShellOutcome): Recovery {
+  const { outcome, program } = shell;
+  const attempt = shell.attempt ?? previous?.attempt;
+  const failures = previous?.disabled ? previous.failures : outcome === "committed" ? 0 :
+    (previous?.failures ?? 0) + Number(failureCodes.includes(outcome));
+  return { failures, disabled: failures >= 3, program, ...(attempt ? { attempt } : {}) };
+}
+
+function advance(state: Snapshot, entry: RecordEntry): Snapshot {
+  if ("event" in entry) {
+    const next = reduce(state, entry.event);
+    return state.recovery ? { ...next, recovery: state.recovery } : next;
+  }
+  const { shell } = entry;
+  const recovery = recover(state.recovery, shell);
+  if (!shell.projection || state.recovery?.disabled && shell.outcome === "committed") return { ...state, recovery };
+  const { theme, font, size } = shell.projection;
+  return { ...state, settings: { theme, font, size: Number(size) }, recovery };
+}
+
 export function replay(log: Log) {
   if (log.version !== version) throw Error("Reducer version mismatch");
-  return log.events.reduce((state, entry) => reduce(state, entry.event), log.checkpoint);
+  return log.events.reduce(advance, log.checkpoint);
+}
+
+const logLimit = 256 * 1024;
+const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+function append(log: Log, entry: RecordEntry) {
+  log.events.push(entry);
+  while (log.events.length && (log.events.length > 1000 || byteLength(log) > logLimit)) {
+    log.checkpoint = advance(log.checkpoint, log.events.shift()!);
+  }
 }
 
 function stale(state: State, event: Entry) {
@@ -491,7 +559,19 @@ export function session() {
   const seen = new Set<string>();
   let arrival = 0n;
   let draining = false;
-  function dispatch(input: Event & { epoch?: string; eventId?: string }) {
+  let recovery: Recovery | undefined;
+  // Settings is the sole record. Keep only settlements beyond the first outstanding gap.
+  let settled = 0n;
+  const ahead = new Set<bigint>();
+  function claim({ sequence }: ShellOutcome) {
+    if (sequence === null) return true;
+    const id = BigInt(sequence);
+    if (id <= settled || ahead.has(id)) return false;
+    ahead.add(id);
+    while (ahead.delete(settled + 1n)) settled++;
+    return true;
+  }
+  function dispatch(input: Event & { epoch?: string; eventId?: string }, commit?: ShellOutcome) {
     const event = checked(input, state.epoch, "@" + String(++arrival));
     if (!event) {
       counts.refused++;
@@ -507,7 +587,23 @@ export function session() {
       counts.discarded++;
       return false;
     }
+    let shell: ShellOutcome | undefined;
+    if (event.kind === "settings" && (commit || recovery?.disabled)) {
+      shell = shellEntry(commit ?? { record: "settings", sequence: null, outcome: "fallback",
+        program: recovery!.program, projection: event }, recovery);
+      if (!shell?.projection || shell.projection.theme !== event.theme || shell.projection.font !== event.font ||
+          shell.projection.size !== event.size) return false;
+    }
     const next = reduce(state, event);
+    // Reserve 1 KiB for the envelope, bounded program identity, attempt and recovery flags.
+    if (byteLength(next) > logLimit - 1024) {
+      counts.refused++;
+      return false;
+    }
+    if (shell) {
+      if (!claim(shell)) return false;
+      recovery = recover(recovery, shell);
+    }
     if (next.epoch !== state.epoch) seen.clear();
     else {
       if (!automatic) seen.add(event.eventId);
@@ -521,12 +617,7 @@ export function session() {
       while (seen.size > 1000) seen.delete(seen.values().next().value!);
     }
     counts.applied++;
-    if (log) {
-      log.events.push({ arrival: String(arrival), event });
-      while (log.events.length > 1000 || new TextEncoder().encode(JSON.stringify(log)).length > 256 * 1024) {
-        log.checkpoint = reduce(log.checkpoint, log.events.shift()!.event);
-      }
-    }
+    if (log) append(log, shell ? { arrival: String(arrival), shell } : { arrival: String(arrival), event });
     if (next !== state) queue.push(state = next);
     if (!draining) {
       draining = true;
@@ -538,5 +629,12 @@ export function session() {
     }
     return true;
   }
-  return { subscribe, dispatch, counts, log, seenIds: () => seen.size };
+  function recordShell(input: ShellOutcome) {
+    const shell = shellEntry(input, recovery);
+    if (!shell || shell.projection || !claim(shell)) return false;
+    recovery = recover(recovery, shell);
+    if (log) append(log, { arrival: String(++arrival), shell });
+    return true;
+  }
+  return { subscribe, dispatch, recordShell, counts, log, seenIds: () => seen.size };
 }

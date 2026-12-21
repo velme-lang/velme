@@ -1,7 +1,7 @@
 import { reportSubscriberError, type session } from "./state.ts";
 import { ShellLane, initial, type Change, type Outcome, type Release, type Settings } from "./shell.ts";
 
-export type Host = Pick<ReturnType<typeof session>, "dispatch" | "subscribe">;
+export type Host = Pick<ReturnType<typeof session>, "dispatch" | "subscribe" | "recordShell">;
 type Status = { readonly pending: number; readonly failure?: Outcome };
 
 function readable<T extends object>(value: T) {
@@ -33,11 +33,15 @@ export function settingsAdapter(release: Release, host: Host, notice: (message: 
   let pending = 0;
   let disposed = false;
   // The lane admits only the exact canonical successor and an empty intent list.
-  const lane = new ShellLane(release, bytes => host.dispatch({ kind: "settings", ...JSON.parse(bytes) }),
-    notice, bytes => record.publish(JSON.parse(bytes)));
+  const lane = new ShellLane(release, (bytes, entry) => host.dispatch({ kind: "settings", ...JSON.parse(bytes) }, entry),
+    notice, bytes => record.publish(JSON.parse(bytes)), host.recordShell);
 
-  const unsubscribe = host.subscribe(({ settings: { font, size, theme } }) => {
-    lane.synchronize(JSON.stringify({ font, size: String(size), theme }));
+  let previous: object | undefined;
+  const unsubscribe = host.subscribe(({ settings }) => {
+    const { font, size, theme } = settings;
+    const fallbackCommit = lane.status.disabled && previous !== settings;
+    previous = settings;
+    lane.synchronize(JSON.stringify({ font, size: String(size), theme }), fallbackCommit);
   });
 
   function submit(change: Change) {
@@ -49,7 +53,7 @@ export function settingsAdapter(release: Release, host: Host, notice: (message: 
       if (!disposed) status.publish({ pending: --pending, failure });
       return outcome;
     });
-    return { result, cancel: request.cancel };
+    return { result, sequence: request.sequence, cancel: request.cancel };
   }
 
   return {

@@ -376,7 +376,21 @@ fn ac_web_06_independent_shell_worker() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+#[test]
+fn ac_web_08_locked_shadow_schedules() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 const STAGE_ZERO_TESTS: &[&str] = &[
+    "shadow schedules and negative controls",
+    "oversized checkpoint cannot interrupt Worker fault settlement",
+    "duplicate terminal outcomes after out-of-order cancellation",
+    "recordShell rejects projection without live dispatch",
+    "unchanged fallback publishes once per dispatch",
+    "logging failure cannot interrupt Worker fault settlement",
+    "shadow detects missing commit refusal logging",
+    "shadow startup attempts count once through adapter settlement",
+    "shadow replay copies bounded identities and projections and keeps disablement until reload",
     "ac_web_04 lint rejects direct writes and aliased writable",
     "ac_web_04 finding_1 host writers stay private",
     "ac_web_04 finding_4 store references and Svelte bindings",

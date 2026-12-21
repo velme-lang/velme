@@ -1,0 +1,49 @@
+{
+  "capture": "scripted Stage 0 dispatch",
+  "sessions": {
+    "appearance": [
+      [
+        "theme",
+        "dark",
+        "committed"
+      ],
+      [
+        "font",
+        "Courier",
+        "committed"
+      ],
+      [
+        "size",
+        "20",
+        "committed"
+      ],
+      [
+        "theme",
+        "dark",
+        "committed"
+      ]
+    ],
+    "recovery": [
+      [
+        "size",
+        "24",
+        "timeout"
+      ],
+      [
+        "theme",
+        "light",
+        "worker"
+      ],
+      [
+        "font",
+        "Menlo",
+        "committed"
+      ],
+      [
+        "theme",
+        "system",
+        "committed"
+      ]
+    ]
+  }
+}
