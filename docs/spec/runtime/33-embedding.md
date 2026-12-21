@@ -57,6 +57,9 @@ reading arrays by bounded own indices from their own length descriptor without i
 
 Every load and call result, success or failure, carries `trust`. A call carries the six-field object of
 tooling/40 R-CLI-40. A load carries an array of those objects in requested root order, even for one root.
+Before root selection, every host checks the supplied snapshot against `snapshot_bytes`, the individual
+section limits and the message and live-memory limits. A failure at this step carries one unavailable
+observation regardless of the requested root count.
 Root selection becomes available only when the host admits the requested root count and reserves the
 minimum ordered unavailable-evidence reply within both `message_bytes` and `live_bytes`, including space
 for the host to construct the observations if the worker retires. A load that fails before selection

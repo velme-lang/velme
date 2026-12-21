@@ -211,6 +211,31 @@ fn p9_gate_b2_selection_reserves_ordered_evidence() {
 }
 
 #[test]
+fn p9_gate_r7_snapshot_bounds_precede_root_selection() {
+    let f = Fixture::echo();
+    let roots = ["A", "B"];
+    assert_eq!(f.load(&roots, &[]).unwrap().trust.len(), 2);
+    let unavailable = json!([velme_runtime_core::trust::Trust::default()]);
+    for limits in [
+        &[("snapshot_bytes", "128")][..],
+        &[("max_fuel", "0"), ("snapshot_bytes", "128")],
+        &[("message_bytes", "512")],
+        &[("live_bytes", "4200000")],
+    ] {
+        let failure = f.load(&roots, limits).err().expect("snapshot exceeds budget");
+        assert_eq!(json!(failure.trust), unavailable, "{limits:?}");
+        host(failure, HostReason::ResourceLimit);
+    }
+    f.snapshot(|s| {
+        let path = "a/".repeat(33);
+        let oversized = Snapshot { path: &path, ..s };
+        let failure = embed::load(oversized, &roots, &[], &[]).err().unwrap();
+        assert_eq!(json!(failure.trust), unavailable);
+        host(failure, HostReason::ResourceLimit);
+    });
+}
+
+#[test]
 fn p9d3_r2_f3_invalid_limits_preserve_root_count() {
     let f = Fixture::echo();
     let failure = f.load(&["B", "A"], &[("max_fuel", "0")]).err().expect("zero fuel");

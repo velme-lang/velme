@@ -127,6 +127,13 @@ export async function exercise(wasm, build, fixture) {
     const loaded = await load(test);
     // AC-EMB-16. Check the public envelope in addition to comparing the native wire.
     check(Array.isArray(loaded.trust) && loaded.trust.length > 0, "load evidence");
+    if (test.name === "p9_gate_r7_snapshot_bounds") {
+      // Snapshot capture fails before a worker can supply wire bytes.
+      check(test.roots.length === 2 && !loaded.ok && !("wire" in loaded), test.name);
+      p9d3_r2_f8_unavailable(loaded, "resource_limit", test.roots.slice(0, 1));
+      results[test.name] = JSON.stringify(loaded);
+      continue;
+    }
     if (test.name === "p9d3_r2_f3_invalid_limits") {
       check(!loaded.ok && loaded.trust.length === test.roots.length, "invalid limits preserve root count");
     }
@@ -222,6 +229,75 @@ export async function exercise(wasm, build, fixture) {
     check((await program.call(0, {})).failure?.reason === "disposed", "disposed");
   }
   const echo = fixture.cases.find((c) => c.name === "exact");
+  const runtime = createRuntime(wasm, build);
+  const policy = { roots: ["Echo", "Divide"] };
+  const bytes = utf8(echo.input);
+  const decoded = echoModule.decode_i_4563686f(bytes);
+  check(decoded.ok, "gate input");
+  function abortOn(target, key, controller) {
+    // Abort during capture while still returning the required own data property.
+    return new Proxy(target, { getOwnPropertyDescriptor(object, name) {
+      if (name === key) controller.abort();
+      return Reflect.getOwnPropertyDescriptor(object, name);
+    } });
+  }
+  async function p9_gate_r3_capture_abort(open) {
+    const controller = new AbortController();
+    const snapshot = abortOn(capture(echo), "source", controller);
+    const reply = await open(snapshot, { signal: controller.signal });
+    reply.value?.dispose();
+    check(controller.signal.aborted && !reply.ok && !("value" in reply), "p9_gate_r3 capture");
+    p9d3_r2_f8_unavailable(reply, "cancelled", policy.roots);
+  }
+  async function p9_gate_r4_hidden_limits(run, roots) {
+    const hidden = (key, value) => Object.defineProperty({}, key, { value });
+    for (const [options, path] of [
+      [{ limits: hidden("max_fuel", 1) }, "$.limits.max_fuel"],
+      [{ limits: hidden("message_bytes", 1) }, "$.limits.message_bytes"],
+      [{ limits: hidden(Symbol(), 1) }, "$.limits.<symbol>"],
+      [hidden("limits", { max_fuel: 1 }), "$.limits"],
+    ]) {
+      const reply = await run(options);
+      if (roots) reply.value?.dispose();
+      const error = reply.failure;
+      check(!reply.ok && error.kind === "refused" && error.diagnostics?.length === 1 &&
+        error.diagnostics[0].code === "VL0902" && error.diagnostics[0].path === path, "p9_gate_r4 " + path);
+      p9d3_r2_f8_unavailable(reply, "invalid_input", roots);
+    }
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const options = new Proxy({}, { getOwnPropertyDescriptor() { throw revoked.proxy; } });
+    p9d3_r2_f8_unavailable(await run(options), "malformed_frame", roots);
+  }
+  for (const raw of [true, false]) {
+    const open = (snapshot, options) => raw ? loadLocked(wasm, build, snapshot, policy, options)
+      : runtime.loadLocked(snapshot, echoModule.bindings, policy, options);
+    await p9_gate_r3_capture_abort(open);
+    await p9_gate_r4_hidden_limits(options => open(capture(echo), options), ["Echo"]);
+    const loaded = await open(capture(echo));
+    check(loaded.ok, "gate admission");
+    const program = loaded.value;
+    const call = options => raw ? program.call(0, bytes, options) : program.goals.g_4563686f(decoded.value, options);
+    try {
+      await p9_gate_r4_hidden_limits(call);
+      check((await call()).ok, "hidden limits leave program usable");
+      const abort = new AbortController();
+      const options = abortOn({ signal: abort.signal, trace: true }, "trace", abort);
+      p9d3_r2_f8_unavailable(await call(options), "cancelled");
+      p9d3_r2_f8_unavailable(await call(), "disposed");
+    } finally { program.dispose(); }
+  }
+  async function p9_gate_r5_malformed_expectation() {
+    for (const pair of [[0], [-1, "Echo"], [0x100000000, "Echo"]]) {
+      const bindings = { ...echoModule.bindings, slots: [pair] };
+      check(!Object.keys(defineBindings(bindings)).length, "p9_gate_r5 malformed slots");
+      const missing = await runtime.loadLocked(capture({ omit: 1 }), bindings, policy);
+      check(!missing.ok && missing.failure.diagnostics?.[0].code === "VL0701", "p9_gate_r5 missing Divide");
+      const complete = await runtime.loadLocked(capture(echo), bindings, policy);
+      p9d3_r2_f8_unavailable(complete, "malformed_frame", policy.roots);
+    }
+  }
+  await p9_gate_r5_malformed_expectation();
   await domainValues(wasm, build, capture({}, fixture.domains));
   await optionalValues(wasm, build, capture({}, fixture.optional));
   await generatedLimits(wasm, build, capture({}, fixture.grid));

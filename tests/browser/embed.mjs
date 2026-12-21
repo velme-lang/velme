@@ -14,7 +14,8 @@ fixture.domains = JSON.parse(await readFile("tests/browser/embed-domain.json", "
 fixture.cases.push(...fixture.domains.cases);
 Object.assign(expected, JSON.parse(await readFile("tests/browser/embed-domain-native.json", "utf8")));
 const names = fixture.cases.flatMap(({ name }) =>
-  ["skipped", "effects", "p9d3_r2_f3_invalid_limits"].includes(name) ? [name] : [name, name + "-load"]).sort();
+  ["skipped", "effects", "p9d3_r2_f3_invalid_limits", "p9_gate_r7_snapshot_bounds"].includes(name)
+    ? [name] : [name, name + "-load"]).sort();
 assert.ok(names.length);
 assert.deepEqual(names, Object.keys(expected).sort());
 const wasm = await readFile(join(stage, "velme_web_bg.wasm"));
@@ -79,7 +80,7 @@ assert.notEqual(project(sample), project(sample.replace("993", "992")));
 function compare(host, results) {
   assert.deepEqual(Object.keys(results).sort(), names, host);
   for (const name of names) {
-    if (name.endsWith("-load")) {
+    if (name.endsWith("-load") || name === "p9_gate_r7_snapshot_bounds") {
       assert.deepEqual(JSON.parse(results[name]), JSON.parse(expected[name]), host + " " + name);
     } else assert.equal(project(results[name]), project(expected[name]), host + " " + name);
   }
