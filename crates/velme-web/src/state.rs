@@ -630,12 +630,11 @@ fn load_with_limits(demo: &Demo, limits: &[(&str, &str)]) -> Result<Loaded, Stat
             [first, second] if first.ty == state && plain(program, &second.ty) => Some(second.ty.clone()),
             _ => return Err(NotPinned),
         };
-        if payload
-            .as_ref()
-            .map_or(Some(Vec::new()), |ty| fields(program, ty))
-            .as_ref()
-            != Some(&event.fields)
-        {
+        let payload_fields = match &payload {
+            Some(ty) => fields(program, ty).ok_or(NotPinned)?,
+            None => Vec::new(),
+        };
+        if payload_fields != event.fields {
             return Err(NotPinned);
         }
         let slot = handle.event_slot(&event.kind).map_err(|_| NotPinned)?;

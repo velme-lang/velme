@@ -227,13 +227,17 @@ pub(super) fn admit(
         }
     }
     host.release(order_bytes);
-    if !failures.is_empty() {
-        let e = Failure::language(failures);
-        return Err(if binding.is_some() {
-            e.with_detail(BindingDetail::Roots(owners))
+    let detailed = binding.is_some();
+    let root_failure = |failures, owners| {
+        let failure = Failure::language(failures);
+        if detailed {
+            failure.with_detail(BindingDetail::Roots(owners))
         } else {
-            e
-        });
+            failure
+        }
+    };
+    if !failures.is_empty() {
+        return Err(root_failure(failures, owners));
     }
     for &root in &roots {
         check()?;
@@ -251,14 +255,8 @@ pub(super) fn admit(
         }
     }
     if !failures.is_empty() {
-        let e = Failure::language(failures);
-        return Err(if binding.is_some() {
-            e.with_detail(BindingDetail::Roots(owners))
-        } else {
-            e
-        });
+        return Err(root_failure(failures, owners));
     }
-    let detailed = binding.is_some();
     let slots = policy_slots(&program, &roots, events, check, detailed)?;
     if let Some(request) = binding {
         let available = host.remaining();
@@ -283,7 +281,6 @@ pub(super) fn admit(
         host.release(available - host.remaining());
         result?;
     }
-    let events = slots;
     let available = host.remaining();
     check_types(&program, &roots, detailed, &host)?;
     host.release(available - host.remaining());
@@ -292,7 +289,7 @@ pub(super) fn admit(
         source,
         roots,
         program: program.into(),
-        events,
+        events: slots,
         registry: Registry::of(goals),
         held: retained + (before - host.remaining()),
     })

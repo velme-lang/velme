@@ -68,12 +68,24 @@ function data(object, key) {
   return field.value;
 }
 
+function isUint32(value) {
+  return Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff;
+}
+
+function checkBytes(bytes) {
+  if (!(bytes instanceof Uint8Array) || !(arrayBuffer.call(bytes) instanceof ArrayBuffer)) throw malformed;
+}
+
+function utf8Width(scalar) {
+  return scalar < 128 ? 1 : scalar < 2048 ? 2 : scalar < 65536 ? 3 : 4;
+}
+
 // Array length is a non-configurable own data property. Snapshot the bound once
 // and read only own indices, never a caller's iterator or overridden methods.
 function arrayLength(array) {
   if (!Array.isArray(array)) throw malformed;
   const length = data(array, "length");
-  if (!Number.isSafeInteger(length) || length < 0 || length > 0xffffffff) throw malformed;
+  if (!isUint32(length)) throw malformed;
   return length;
 }
 
@@ -161,7 +173,7 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
       }
       if (scalar < 32) size += [8, 9, 10, 12, 13].includes(scalar) ? 2 : 6;
       else if (scalar === 34 || scalar === 92) size += 2;
-      else size += scalar < 128 ? 1 : scalar < 2048 ? 2 : scalar < 65536 ? 3 : 4;
+      else size += utf8Width(scalar);
       if (size > left) throw exhausted;
     }
     write(text, size, true);
@@ -413,7 +425,7 @@ function pack(snapshot, policy, reductions, max, available, deadline, expected, 
   let scratch = 4096;
   function add(bytes, cap, overhead = 0, copies = 0) {
     checkDeadline(deadline);
-    if (!(bytes instanceof Uint8Array) || !(arrayBuffer.call(bytes) instanceof ArrayBuffer)) throw malformed;
+    checkBytes(bytes);
     const size = byteLength.call(bytes);
     if (size > cap) throw resource;
     length += size + 4;
@@ -512,8 +524,8 @@ function startLoad(wasm, build, snapshot, policy, options = {}, expected = null)
     max = ceiling(reductions, "message_bytes", maxMessage);
     frames = ceiling(reductions, "frames", 128);
     const available = ceiling(reductions, "live_bytes", 128 * MiB) - fixed;
-    if (!(wasm instanceof Uint8Array) || !(arrayBuffer.call(wasm) instanceof ArrayBuffer) ||
-        typeof build !== "string" || build.length !== 64 || !/^[a-f0-9]{64}$/.test(build)) throw malformed;
+    checkBytes(wasm);
+    if (typeof build !== "string" || build.length !== 64 || !/^[a-f0-9]{64}$/.test(build)) throw malformed;
     const size = byteLength.call(wasm);
     if (size > maxMessage) throw resource;
     const admitted = fixedView(wasm, size);
@@ -650,7 +662,7 @@ function startLoad(wasm, build, snapshot, policy, options = {}, expected = null)
     }
     const deadline = started + ceiling(pairs, "run_ms", runTime);
     return request("call", signal, deadline, trace, () => {
-      if (!Number.isSafeInteger(slot) || slot < 0 || slot > 0xffffffff) throw malformed;
+      if (!isUint32(slot)) throw malformed;
       const available = layout.available;
       if (schema) pending.output = schema.output;
       const limits = capture(pairs, Math.min(max, Math.floor(available / 4)), 128,
@@ -817,8 +829,7 @@ function descriptorSlots(body, slots) {
   if (room < 0) throw resource;
   let bytes = 4, depth = 0, quoted = false, escaped = false;
   for (const char of body) {
-    const cp = char.codePointAt(0);
-    const width = cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+    const width = utf8Width(char.codePointAt(0));
     bytes += width;
     room -= width * 4;
     // Top-level declaration names expand to several hex-suffixed exports.
@@ -848,7 +859,7 @@ function descriptorSlots(body, slots) {
     admitKeys(pair);
     const slot = data(pair, 0);
     const name = data(pair, 1);
-    if (!Number.isSafeInteger(slot) || slot < 0 || slot > 0xffffffff || typeof name !== "string") throw malformed;
+    if (!isUint32(slot) || typeof name !== "string") throw malformed;
     room -= name.length * 2;
     if (room < 0) throw resource;
     Object.freeze(pair);
@@ -898,10 +909,8 @@ export function defineBindings(bindings) {
   function schema(type, raw = false, copy = false) {
     return { type, copy, check(frame) {
       const { value, path } = frame;
-      if (frame.type[0] === "optional" && value === undefined) {
-        throw new InvalidInput(path, "Use null for " + path + " instead of undefined");
-      }
       if (frame.type[0] === "optional") {
+        if (value === undefined) throw new InvalidInput(path, "Use null for " + path + " instead of undefined");
         if (value === null) return;
         frame.type = frame.type[1];
       }
@@ -951,7 +960,7 @@ export function defineBindings(bindings) {
   function codecs(id, type) {
     api["encode_" + id] = value => checked(() => scan(type, value, false, false).bytes);
     api["decode_" + id] = bytes => checked(() => {
-      if (!(bytes instanceof Uint8Array) || !(arrayBuffer.call(bytes) instanceof ArrayBuffer)) throw malformed;
+      checkBytes(bytes);
       const size = byteLength.call(bytes);
       if (size > maxInput) throw resource;
       const budget = { available: 128 * MiB - size * 5, deadline: Infinity, frames: 128 };

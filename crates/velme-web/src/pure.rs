@@ -145,6 +145,10 @@ struct Digests {
     actual: String,
 }
 
+fn reply_cap(budget: &Transport, minimum: usize) -> usize {
+    budget.message.min(budget.available / 2).max(minimum)
+}
+
 fn compact(cap: usize, trust: impl Serialize) -> Vec<u8> {
     encode(
         cap,
@@ -271,7 +275,7 @@ impl Pure {
             _ => return MALFORMED.to_vec(),
         };
         // The compact outcome fits even when the request consumed the remaining room.
-        let cap = budget.message.min(budget.available / 2).max(self.terminal);
+        let cap = reply_cap(&budget, self.terminal);
         match handle.invoke(slot, frame, &pairs(&limits)) {
             Ok(done) => outcome(
                 cap,
@@ -330,13 +334,7 @@ impl Pure {
         }
         let reject = |mut error: Failure, budget: Transport| {
             error.trust = embed::FailureTrust::Load(roots);
-            Some(failed(
-                error,
-                "",
-                "",
-                false,
-                budget.message.min(budget.available / 2).max(minimum),
-            ))
+            Some(failed(error, "", "", false, reply_cap(&budget, minimum)))
         };
         if let Err(error) = Transport::load(&limits) {
             return reject(error, budget);
@@ -443,13 +441,7 @@ impl Pure {
                 self.handle = Some(handle);
                 Some(reply)
             }
-            Err(failure) => Some(failed(
-                failure,
-                path,
-                text,
-                false,
-                budget.message.min(budget.available / 2).max(minimum),
-            )),
+            Err(failure) => Some(failed(failure, path, text, false, reply_cap(&budget, minimum))),
         }
     }
 }
@@ -464,11 +456,9 @@ mod tests {
         let mut policy = String::from(r#"{"roots":["#);
         policy.push_str(&r#""","#.repeat(8_388_608));
         policy.push_str(r#"""],"events":[]}"#);
-        let meta = br#"{"config":false,"limits":[]}"#;
-        let mut frame = (meta.len() as u32).to_le_bytes().to_vec();
-        frame.extend_from_slice(meta);
-        frame.extend_from_slice(&(policy.len() as u32).to_le_bytes());
-        frame.extend_from_slice(policy.as_bytes());
+        let mut frame = Vec::new();
+        push_section(&mut frame, r#"{"config":false,"limits":[]}"#);
+        push_section(&mut frame, &policy);
         // P9 gate B3: the resource reply now carries the established load trust (one unavailable observation).
         assert_eq!(Pure::new().load(&frame), unavailable_reply(1));
     }
@@ -477,11 +467,9 @@ mod tests {
     fn p9c2_r1_reduced_storage_precedes_root_decoding() {
         // The malformed final root would fail deserialization if reached.
         let policy = format!(r#"{{"roots":[{}false],"events":[]}}"#, r#""","#.repeat(10_000));
-        let meta = br#"{"config":false,"limits":[["live_bytes","5000000"]]}"#;
-        let mut frame = (meta.len() as u32).to_le_bytes().to_vec();
-        frame.extend_from_slice(meta);
-        frame.extend_from_slice(&(policy.len() as u32).to_le_bytes());
-        frame.extend_from_slice(policy.as_bytes());
+        let mut frame = Vec::new();
+        push_section(&mut frame, r#"{"config":false,"limits":[["live_bytes","5000000"]]}"#);
+        push_section(&mut frame, &policy);
         // P9 gate B3: the resource reply now carries the established load trust (one unavailable observation).
         assert_eq!(Pure::new().load(&frame), unavailable_reply(1));
     }
@@ -809,21 +797,18 @@ mod tests {
             .chain(domains["cases"].as_array().unwrap().iter().map(|c| (c, &domains)))
         {
             let mut frame = Vec::new();
-            let mut push = |text: &str| {
-                frame.extend_from_slice(&(text.len() as u32).to_le_bytes());
-                frame.extend_from_slice(text.as_bytes());
-            };
             let limits = case.get("loadLimits").unwrap_or(&fixture["limits"]);
             let roots = case["roots"].as_array().unwrap().len();
-            push(&json!({"limits":limits,"config":false,"root_count":roots.to_string()}).to_string());
-            push(&json!({"roots":case["roots"],"events":[]}).to_string());
+            let meta = json!({"limits":limits,"config":false,"root_count":roots.to_string()});
+            push_section(&mut frame, &meta.to_string());
+            push_section(&mut frame, &json!({"roots":case["roots"],"events":[]}).to_string());
             for key in ["path", "source", "lock"] {
-                push(data[key].as_str().unwrap());
+                push_section(&mut frame, data[key].as_str().unwrap());
             }
             for (i, pair) in data["artifacts"].as_array().unwrap().iter().enumerate() {
                 if case["omit"].as_u64() != Some(i as u64) {
-                    push(pair[0].as_str().unwrap());
-                    push(pair[1].as_str().unwrap());
+                    push_section(&mut frame, pair[0].as_str().unwrap());
+                    push_section(&mut frame, pair[1].as_str().unwrap());
                 }
             }
             let mut pure = Pure::new();
