@@ -436,14 +436,19 @@ function pack(snapshot, policy, reductions, max, available, deadline, expected, 
   }
   const admitted = {};
   const selection = capture(policy, max - length, 128, { metadata: true, deadline, available, selection: admitted });
-  roots.count = admitted.count || 1;
-  if (roots.count > 1) meta.root_count = String(roots.count);
+  const requested = admitted.count || 1;
+  if (requested > 1) meta.root_count = String(requested);
   sections.unshift(selection);
   length += selection.length + 4;
   const room = available - 2 * length - scratch;
   const metadata = capture(meta, Math.min(max - length, Math.floor(room / 4)), 128,
     { metadata: true, deadline, available: room });
   length += metadata.length;
+  // D-352. Match Transport.select, including room for the per-root fallback
+  // objects if the worker retires before sending the ordered evidence.
+  const minimum = 75 + 126 * requested;
+  if (minimum > max || 7 * minimum > available - 2 * length - scratch) throw resource;
+  roots.count = requested;
   checkDeadline(deadline);
   const frame = new Uint8Array(length);
   const view = new DataView(frame.buffer);
@@ -547,7 +552,15 @@ function startLoad(wasm, build, snapshot, policy, options = {}, expected = null)
       if (!(reply.bytes instanceof Uint8Array) || byteLength.call(reply.bytes) > max) return fault();
       // Reserve the reply, decoded text, trace-free slice and parsed value together.
       const available = layout?.available - byteLength.call(reply.bytes) * 7;
-      if (pending.output && available < 0) return settle(failure(resource));
+      if (pending.output && available < 0) {
+        // Outcome writes trust first. Its reserved compact envelope bounds the
+        // prefix even when the full generated result cannot be decoded.
+        const prefix = new TextDecoder().decode(reply.bytes.subarray(0, layout.terminal));
+        const end = prefix.indexOf(',"ok":');
+        if (end < 0) return fault();
+        const { trust } = JSON.parse(prefix.slice(0, end) + "}");
+        return settle({ ...failure(resource), trust });
+      }
       const wire = decoder.decode(reply.bytes);
       // Diagnostics contain integer locations. Leave the trace (and all its
       // unquoted Velme numbers) in the byte-exact test result.

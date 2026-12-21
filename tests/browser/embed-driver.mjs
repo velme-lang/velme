@@ -70,6 +70,45 @@ export async function exercise(wasm, build, fixture) {
     check(result.failure?.reason === reason && JSON.stringify(result.trust) === JSON.stringify(expected),
       reason + " evidence");
   }
+  async function p9_gate_b2_evidence_boundary() {
+    const runtime = createRuntime(wasm, build);
+    const roots = Array(1000).fill("A");
+    const snapshot = capture({});
+    const minimum = utf8(JSON.stringify({
+      trust: roots.map(() => unavailable), ok: false, failure: { kind: "limit", reason: "resource_limit" },
+    })).length;
+    check(minimum === 126075, "minimum ordered evidence");
+    const load = (policy, limits, signal) => runtime.loadLocked(snapshot, echoModule.bindings, policy,
+      { limits, signal, trace: true });
+    for (const message_bytes of [65536, minimum - 1, minimum, minimum + 1, minimum + 3]) {
+      const selected = message_bytes >= minimum;
+      for (const policy of [{ roots }, { roots, extra: true }]) {
+        const reply = await load(policy, { message_bytes });
+        const reason = message_bytes < minimum + 3 ? "resource_limit" : "malformed_frame";
+        p9d3_r2_f8_unavailable(reply, reason, selected ? roots : ["A"]);
+        if (selected) {
+          check(utf8(reply.wire).length <= message_bytes && JSON.parse(reply.wire).trust.length === roots.length,
+            "worker bounded policy reply " + message_bytes);
+        }
+      }
+      const invalid = await load({ roots }, { max_fuel: 0, message_bytes });
+      p9d3_r2_f8_unavailable(invalid, "resource_limit", selected ? roots : ["A"]);
+      for (const early of [true, false]) {
+        const abort = new AbortController();
+        if (early) abort.abort();
+        const task = load({ roots }, { message_bytes }, abort.signal);
+        if (!early) abort.abort();
+        p9d3_r2_f8_unavailable(await task, early || selected ? "cancelled" : "resource_limit",
+          !early && selected ? roots : ["A"]);
+      }
+    }
+    const live = await load({ roots }, { message_bytes: minimum, live_bytes: 4800000 });
+    p9d3_r2_f8_unavailable(live, "resource_limit", ["A"]);
+    const unknown = await load({ roots: ["Echo", "Unknown"] }, { message_bytes: 65536 });
+    check(unknown.failure?.diagnostics?.[0].code === "VL0903" &&
+      JSON.stringify(unknown.trust) === JSON.stringify([unavailable, unavailable]), "unknown root order");
+  }
+  await p9_gate_b2_evidence_boundary();
   for (const test of fixture.cases) {
     if (test.name === "watchdog") {
       // P9c2 R1: inject the core clock jump separately from terminating a Worker.
@@ -108,7 +147,7 @@ export async function exercise(wasm, build, fixture) {
       const task = program.call(0, bytes, { trace: true, limits: Object.fromEntries(test.limits) });
       bytes.fill(0);
       const busy = await program.call(0, bytes);
-      check(busy.trust.compiler_version === null && busy.failure?.reason === "busy", "busy");
+      p9d3_r2_f8_unavailable(busy, "busy");
       const result = await task;
       check(result.wire, test.name + " call: " + JSON.stringify(result));
       const native = JSON.parse(result.wire);
@@ -217,7 +256,7 @@ export async function exercise(wasm, build, fixture) {
   const bad = await loadLocked(wasm, wrongBuild, {
     path: utf8(fixture.path), source: utf8(fixture.source), lock: utf8(fixture.lock), artifacts: [],
   }, { roots: item.roots });
-  check(bad.failure?.reason === "transport", "build identity");
+  p9d3_r2_f8_unavailable(bad, "transport", item.roots);
   return results;
 }
 
@@ -299,6 +338,15 @@ async function lateReplies(load, test, input) {
     if (original) globalThis.Worker = original;
     else delete globalThis.Worker;
   }
+}
+
+function p9_gate_b3_evidence(result, admitted, limits) {
+  const expected = { ...admitted, effective_limits: { ...admitted.effective_limits, ...limits } };
+  check(result.failure?.kind === "limit" && result.failure.reason === "resource_limit" &&
+    result.trust.compiler_version === "0.5.0-alpha.1" && result.trust.examples_rerun === false &&
+    result.trust.validation_cached === false && JSON.stringify(result.trust.effects) === "[]" &&
+    JSON.stringify(result.trust.grants) === "[]" && JSON.stringify(result.trust) === JSON.stringify(expected),
+    "P9 gate B3 compact evidence " + JSON.stringify(result.trust));
 }
 
 // P9c2 R1: reject before copying to a Worker, including during synchronous preparation.
@@ -392,8 +440,9 @@ async function reducedCeilings(wasm, build, capture, echo, load, utf8) {
       const item = '{"amount":1,"day":"2024-02-29"}';
       const input = utf8('{"order":{"items":[' + Array(count).fill(item).join(",") + ']}}');
       check(input.length < 16384, "bounded request");
-      const reply = await small.value.call(0, input, { trace });
-      check(reply.failure?.reason === "resource_limit", "reply ceiling " + count);
+      const limits = { max_run_fuel: 200000 };
+      const reply = await small.value.call(0, input, { trace, limits });
+      p9_gate_b3_evidence(reply, small.trust[0], { message_bytes: 16384, ...limits });
     }
     check((await small.value.call(0, utf8(echo.input))).ok, "release reply budget");
   } finally { small.value.dispose(); }
@@ -573,12 +622,16 @@ async function generatedLimits(wasm, build, snapshot) {
   // P9d2 arch2 B2c
   const original = globalThis.Worker;
   const Real = original ?? (await import("node:worker_threads")).Worker;
-  let succeeded = false;
+  let succeeded = false, available, replyBytes;
   globalThis.Worker = class extends Real {
     constructor(url, options) {
       super(url, { ...options, env: {}, execArgv: [] });
       const inspect = reply => {
-        if (reply.operation === "call") succeeded = JSON.parse(new TextDecoder().decode(reply.bytes)).ok;
+        if (reply.operation === "load") available = JSON.parse(new TextDecoder().decode(reply.bytes)).value.available;
+        if (reply.operation === "call") {
+          succeeded = JSON.parse(new TextDecoder().decode(reply.bytes)).ok;
+          replyBytes = reply.bytes.length;
+        }
       };
       if (this.on) this.on("message", inspect);
       else this.addEventListener("message", event => inspect(event.data));
@@ -596,7 +649,14 @@ async function generatedLimits(wasm, build, snapshot) {
     const call = tight.value.goals.g_47726964;
     const reply = await call({ x: [Array(6000).fill(one)] });
     check(succeeded, "Grid worker succeeded before conversion");
-    check(reply.failure?.reason === "resource_limit", "Grid output " + JSON.stringify(reply.failure));
+    p9_gate_b3_evidence(reply, tight.trust[0], { live_bytes: 5 * 1024 * 1024 });
+    // P9 gate B3: the generated host cannot afford even the first full decode.
+    const wide = decimal("1234567890123456789012345678").value;
+    const limits = { max_run_fuel: 200000 };
+    succeeded = false;
+    const over = await call({ x: [Array(2000).fill(wide)] }, { trace: true, limits });
+    check(succeeded && replyBytes * 7 > available, "Grid pre-decode " + [succeeded, replyBytes, available]);
+    p9_gate_b3_evidence(over, tight.trust[0], { live_bytes: 5 * 1024 * 1024, ...limits });
     check((await call({ x: [[one]] })).ok, "Grid release");
   } finally {
     tight.value.dispose();
@@ -727,6 +787,23 @@ async function domainValues(wasm, build, snapshot) {
   } finally { raw.value.dispose(); }
   const rejected = d.decode_t_43(bytes('"outside"')).value;
   check(d.c_43("outside").ok && text(d.encode_t_43(rejected).value) === '"outside"', "unchecked choices");
+  // P9 gate B3: 450 entries, including a constrained row whose text expands on the wire.
+  const selected = { ...snapshot, artifacts: snapshot.artifacts.filter(([, body]) =>
+    ["Echo", "Choices"].includes(JSON.parse(text(body)).manifest.goal)) };
+  const small = await createRuntime(wasm, build).loadLocked(selected, d.bindings,
+    { roots: ["Echo", "Choices"] }, { limits: { message_bytes: 16384 } });
+  check(small.ok, "domain reduced admission " + JSON.stringify(small.failure));
+  try {
+    const call = small.value.goals.g_4563686f;
+    const orders = Array(450).fill(null);
+    orders[0] = d.c_526f77({ ...fields, spare: ['"'.repeat(5000)] }).value;
+    const request = d.encode_i_4563686f({ orders });
+    check(request.ok && request.value.length < 16384, "bounded domain request");
+    const limits = { max_run_fuel: 200000 };
+    const failure = await call({ orders }, { limits });
+    p9_gate_b3_evidence(failure, small.trust[0], { message_bytes: 16384, ...limits });
+    check((await call({ orders: [row] })).ok, "domain reuse after compact reply");
+  } finally { small.value.dispose(); }
   const loaded = await createRuntime(wasm, build).loadLocked(snapshot, d.bindings, { roots: ["Echo", "Choices"] });
   check(loaded.ok, "domain load");
   try {
