@@ -1,6 +1,6 @@
 import { sharedBinding } from "./binding";
 import { mayGrant } from "./grant";
-import { ShellLane } from "./shell";
+import { settingsAdapter, type Host } from "./adapter";
 import { StateHost } from "./stage1";
 import { mount } from "svelte";
 import App from "./App.svelte";
@@ -264,7 +264,7 @@ export class Controller {
   #instances = new Map<Role, Instance>();
   #runtime?: Awaited<ReturnType<typeof runtime>>;
   #state?: StateHost;
-  #shell?: ShellLane;
+  #shell?: ReturnType<typeof settingsAdapter>;
   #sequence = 0;
   #workerSeq = 0n;
   #pasteOpSeq = 0n;
@@ -324,11 +324,14 @@ export class Controller {
     return this.#state ??= made;
   }
 
-  get shell() { return this.#shell; }
+  get shell() {
+    const shell = this.#shell;
+    return shell && { submit: shell.submit, reset: shell.reset, get status() { return shell.diagnostics; } };
+  }
 
-  startShell(notice: (message: string) => void) {
+  startShell(host: Host, notice: (message: string) => void) {
     const release = { manifest: JSON.parse(this.#runtime!.json), wasm: this.#runtime!.bytes, pin, asset, digest: sha256 };
-    this.#shell ??= new ShellLane(release, () => true, notice);
+    this.#shell ??= settingsAdapter(release, host, notice);
     this.#shell.start();
   }
 

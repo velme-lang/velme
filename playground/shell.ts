@@ -8,15 +8,16 @@ const bindings = {
 } as const;
 type Kind = keyof typeof bindings;
 export type Change = { [K in Kind]: { kind: K; value: typeof bindings[K]["values"][number] } }[Kind];
-type Outcome = "committed" | "refused" | "cancelled" | "superseded" | "disabled" | "overflow" | "failed";
+export type Settings = { readonly [K in Kind as typeof bindings[K]["field"]]: typeof bindings[K]["values"][number] };
+export type Outcome = "committed" | "refused" | "cancelled" | "superseded" | "disabled" | "overflow" | "failed";
 type Entry = { change: Change; sequence: string; settle: (outcome: Outcome) => void };
-type Release = {
+export type Release = {
   manifest: Record<string, any>; wasm: ArrayBuffer; asset: Asset; digest: Digest;
   pin: { id: string; glueSource: string; shellWorker: string; shellWorkerSource: string; shellTable: string };
 };
 type Attempt = { assets: AbortController; instance: string; deadline: number; timer: number; worker?: Worker; ready: boolean };
 type Step = { entry: Entry; fence: string; timer: number };
-const initial = JSON.stringify({ font: "monospace", size: "16", theme: "system" });
+export const initial = JSON.stringify({ font: "monospace", size: "16", theme: "system" });
 const startup = 30_000;
 const waiting = 8;
 const watchdog = 100;
@@ -59,6 +60,7 @@ async function verifiedTable({ manifest, wasm, pin, asset, digest }: Release, si
 
 export class ShellLane {
   #release: Release;
+  #publish?: (bytes: string) => void;
   #commit: (bytes: string) => boolean;
   #notice: (message: string) => void;
   #attempt?: Attempt;
@@ -74,9 +76,11 @@ export class ShellLane {
   #busy = false;
   #disposed = false;
 
-  constructor(release: Release, commit: (bytes: string) => boolean, notice: (message: string) => void) {
+  constructor(release: Release, commit: (bytes: string) => boolean, notice: (message: string) => void,
+    publish?: (bytes: string) => void) {
     this.#release = release;
     this.#commit = commit;
+    this.#publish = publish;
     this.#notice = notice;
   }
 
@@ -107,7 +111,22 @@ export class ShellLane {
     return { result, cancel: () => { if (entry) this.#cancel(entry); } };
   }
 
+  #deferred?: (() => void)[];
+
+  synchronize(bytes: string) {
+    if (this.#deferred) {
+      this.#deferred.push(() => this.synchronize(bytes));
+      return;
+    }
+    if (this.#disposed || bytes === this.#bytes) return;
+    if (this.#active || this.#queue.length) this.reset();
+    this.#bytes = bytes;
+    this.#generation++;
+    this.#publish?.(bytes);
+  }
+
   reset() {
+    if (this.#deferred) return void this.#deferred.push(() => this.reset());
     this.#epoch++;
     this.#retire("superseded");
     this.#flush();
@@ -115,6 +134,7 @@ export class ShellLane {
   }
 
   dispose() {
+    if (this.#deferred) return void this.#deferred.push(() => this.dispose());
     this.#disposed = true;
     this.reset();
   }
@@ -151,7 +171,7 @@ export class ShellLane {
   }
 
   #drain() {
-    if (this.#active || !this.#queue.length || this.#disposed) return;
+    if (this.#deferred || this.#active || !this.#queue.length || this.#disposed) return;
     const attempt = this.#attempt;
     if (!attempt) return this.#start();
     if (!attempt.ready) return;
@@ -172,7 +192,7 @@ export class ShellLane {
 
   #reply(data: any) {
     const step = this.#active;
-    if (!step) return;
+    if (!step || this.#deferred) return;
     let parts: string[];
     try {
       if (data?.op !== "step" || !(data.reply instanceof Uint8Array) || data.reply.byteLength > 256 * 1024) {
@@ -186,6 +206,19 @@ export class ShellLane {
     clearTimeout(step.timer);
     const { change } = step.entry;
     const expected = { ...JSON.parse(this.#bytes), [bindings[change.kind].field]: change.value };
+    // Subscribers may invalidate work synchronously during dispatch or publication.
+    const deferred: (() => void)[] = [];
+    this.#deferred = deferred;
+    try {
+      this.#complete(step, header, bytes, intents, expected);
+    } finally {
+      this.#deferred = undefined;
+      for (const action of deferred) action();
+      this.#drain();
+    }
+  }
+
+  #complete(step: Step, header: string, bytes: string, intents: string, expected: Settings) {
     let code = "refused_step";
     let accepted = false;
     if (header === step.fence + ',"status":"ok"}') {
@@ -202,12 +235,12 @@ export class ShellLane {
       this.#failures = 0;
       this.#code = "";
       step.entry.settle("committed");
+      this.#publish?.(bytes);
       this.#showStatus();
     } else {
       step.entry.settle("refused");
       this.#failure(code);
     }
-    this.#drain();
   }
 
   #failure(code: string) {
@@ -230,6 +263,7 @@ export class ShellLane {
   }
 
   #cancel(entry: Entry) {
+    if (this.#deferred) return void this.#deferred.push(() => this.#cancel(entry));
     if (this.#active?.entry === entry) {
       this.#retire("cancelled");
       this.#drain();

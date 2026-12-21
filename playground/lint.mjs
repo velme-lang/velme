@@ -22,8 +22,18 @@ for (const path of files.filter(f => f.endsWith(".svelte"))) {
   const source = readFileSync(path, "utf8");
   const tree = parse(source, { modern: true });
   components.set(path, tree);
-  const script = [tree.module, tree.instance].filter(Boolean)
+  let script = [tree.module, tree.instance].filter(Boolean)
     .map(block => source.slice(block.content.start, block.content.end)).join("\n");
+  // Parse markup expressions in the same TypeScript scope as the component script.
+  function appendExpressions(node) {
+    if (!node || typeof node !== "object") return;
+    for (const [key, child] of Object.entries(node)) {
+      if (key === "expression" && child?.start != null) {
+        script += "\n;(" + source.slice(child.start, child.end) + ");";
+      } else appendExpressions(child);
+    }
+  }
+  appendExpressions(tree.fragment);
   scripts.set(path + ".ts", script);
 }
 const load = compiler.getSourceFile;
@@ -43,9 +53,12 @@ for (const path of files) {
   const component = components.get(path);
   function visit(node) {
     const member = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+    if (ts.isNewExpression(node) && path !== "adapter.ts" &&
+        checker.getTypeAtLocation(node).symbol?.name === "ShellLane") reject(path, "ShellLane");
     if (member) {
       const key = node.name ?? node.argumentExpression;
       const name = key.text;
+      if (name === "dispatch" && path !== "editor.ts" && !checker.getSymbolAtLocation(key)) reject(path, name);
       if (name === "set" || name === "update") {
         const symbol = checker.getSymbolAtLocation(key) ?? checker.getTypeAtLocation(node.expression).getProperty(name);
         // Exempt only resolved platform collections, buffers, Headers and CodeMirror decorations.
@@ -58,6 +71,16 @@ for (const path of files) {
       const call = node.expression;
       const name = call.name?.text ?? call.getText();
       const decl = checker.getResolvedSignature(node)?.declaration;
+      const target = decl?.name?.getText() === "dispatch" && /(^|\/)state\.ts$/.test(decl.getSourceFile().fileName);
+      if ((target || name === "dispatch") && node.arguments.length && path !== "adapter.ts") {
+        const event = checker.getTypeAtLocation(node.arguments[0]);
+        const kind = checker.getTypeOfPropertyOfType(event, "kind");
+        const legacy = path === "App.svelte" && node.parent.parent?.parent && ts.isFunctionDeclaration(node.parent.parent.parent) &&
+          node.parent.parent.parent.name?.text === "settings";
+        if (!legacy && (kind ? checker.isTypeAssignableTo(checker.getStringLiteralType("settings"), kind) : target)) {
+          reject(path, "settings");
+        }
+      }
       if (path !== "state.ts" && (name === "writable" || decl?.name?.getText() === "writable")) reject(path, name);
       if (path !== "host.ts" && ts.isIdentifier(call) && writers.includes(name)) reject(path, name);
     }
@@ -76,7 +99,7 @@ for (const path of files) {
     if (node.type === "BindDirective") assignment(node.expression);
     if (markup && node.type === "MemberExpression") {
       const name = node.property.name ?? node.property.value;
-      if (["set", "update", ...writers].includes(name)) reject(path, name);
+      if (writers.includes(name)) reject(path, name);
     }
     if (markup && node.type === "CallExpression" && ["writable", ...writers].includes(node.callee.name)) {
       reject(path, node.callee.name);

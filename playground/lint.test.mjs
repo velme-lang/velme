@@ -23,3 +23,13 @@ test("ac_web_04 finding_4 store references and Svelte bindings", () => {
   fixture("direct-write.svelte", ["set", "$s", "$s"]);
   fixture("non-store.svelte", []);
 });
+
+test("ac_web_07 adapter writes and dispatch bypasses", () => {
+  fixture("adapter-write.ts", ["set", "update", "dispatch", "ShellLane", "settings"]);
+});
+
+test("ac_web_07 finding_4 finding_5 dispatch discriminants in script and markup", () => {
+  for (const name of ["dispatch-bypass.ts", "dispatch-bypass.svelte"]) {
+    fixture(name, ["settings", "settings", "settings"]);
+  }
+});

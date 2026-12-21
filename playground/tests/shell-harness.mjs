@@ -1,0 +1,50 @@
+import { readFileSync } from "node:fs";
+import { ShellLane } from "../shell.ts";
+import { frame, sections } from "../stage1.ts";
+
+const pin = { id: "r", glueSource: "g", shellWorkerSource: "source", shellWorker: "w", shellTable: "t" };
+const settings = JSON.parse(readFileSync(new URL("../../tests/browser/shell.json", import.meta.url))).demos[0];
+const record = { ...settings, initial: JSON.stringify({ font: "monospace", size: "16", theme: "system" }),
+  events: settings.events.map(e => ({ ...e, payload: "Change", payloads: e.payloads.map(p => JSON.stringify(p)) })) };
+const theme = { kind: "set_theme", value: "dark" };
+const font = { kind: "set_font", value: "Menlo" };
+const size = { kind: "set_size", value: "24" };
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+function harness(t, accept = true, demo = record, asset, create) {
+  const timers = [];
+  const instances = [];
+  const notices = [];
+  const commits = [];
+  const sha256 = { "shell-table.json": "t", "shell-worker.mjs": "w",
+    "releases/r/shell-table-t.json": "t", "releases/r/shell-worker-w.mjs": "w" };
+  const manifest = { release_id: "r", shell_table: "shell-table.json", workers: { shell: "shell-worker.mjs" }, sha256 };
+  const table = new TextEncoder().encode(JSON.stringify({ release: "r", format: "velme-shell-table/1", demos: [demo] })).buffer;
+  const entry = new ArrayBuffer(1);
+  const release = { manifest, pin, wasm: entry, asset: asset ?? (async path => path.endsWith("json") ? table : entry),
+    digest: async bytes => bytes === table ? "t" : "w" };
+  globalThis.window = { setTimeout(fn, ms) { timers.push({ fn, ms }); return undefined; } };
+  globalThis.Worker = class {
+    constructor() { instances.push(this); }
+    postMessage(data) { this.last = data; }
+    terminate() { this.dead = true; }
+    ready(extra) {
+      this.onmessage({ data: { role: "shell", protocol: "velme-web/1", build: "r", instance: this.last.instance,
+        glueSource: "g", shellTable: "t", workerSource: "source", ...extra } });
+    }
+    reply(extra = {}, intents = "[]", patch = {}, status = "ok") {
+      const [header, state, input] = sections(this.last.frame);
+      const { kind, demo, ...ids } = JSON.parse(header);
+      const bytes = JSON.stringify({ ...JSON.parse(state), [kind.slice(4)]: JSON.parse(input).value, ...patch });
+      const reply = frame([JSON.stringify({ ...ids, record: demo, ...extra, status }), bytes, intents]);
+      this.onmessage({ data: { op: "step", reply } });
+      return () => this.onmessage({ data: { op: "step", reply } });
+    }
+  };
+  const lane = create?.(release) ?? new ShellLane(release, bytes => { if (accept) commits.push(bytes); return accept; }, s => notices.push(s));
+  t.after(() => { lane.dispose(); delete globalThis.window; delete globalThis.Worker; });
+  lane.start();
+  return { lane, timers, notices, commits, instances, latest: () => instances.at(-1) };
+}
+
+export { harness, theme, font, size, turn, record, settings, pin };
