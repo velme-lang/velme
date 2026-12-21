@@ -20,7 +20,7 @@
 
 P7b adds `velme-web`, a browser host over the shared Rust interpreter and scheduler. Its gate checks authority,
 report parity and bundle size before P7p starts. P7p builds a static Svelte Playground with locked examples,
-authoring, and a replayable TypeScript state reducer. A distributed TypeScript binding stays with Q-44.
+authoring, and a replayable TypeScript state reducer. TypeScript is the first distributed binding (D-323, resolves Q-44).
 
 ## Motivation
 
@@ -28,7 +28,7 @@ authoring, and a replayable TypeScript state reducer. A distributed TypeScript b
 2. A learner can edit, check a lock and build by pasting a model reply. An explicit direct-provider build saves a
    copy and paste when the user has a supported key.
 3. A professional can eventually embed locked goals from TypeScript. The reusable host removes the runtime
-   dependency on native I/O and leaves the binding's public contract to Q-44.
+   dependency on native I/O and shares the portable interpreter with the binding (D-323).
 
 ## Design
 
@@ -126,7 +126,7 @@ Share applicable `velme-cli/1` report objects, the envelope and canonical byte s
 Preserve decimal value JSON as UTF-8 bytes across JS. Preserve type-field order, array order and input/lock paths.
 Use existing `velme-run/1–3` codecs for test fixtures wherever they can describe the run. The protocol defines
 bounded exchanges with immutable buffers and terminal replies. Cancellation invalidates the request before
-termination. Q-44 owns any public binding or interchange. V1 omits `buildFromIR`. Paste uses the ordinary build
+termination. The public binding follows D-323 (Q-44 resolved). V1 omits `buildFromIR`. Paste uses the ordinary build
 recipe and checks.
 
 **Proposed D-295, Browser resource envelope.** The browser may impose published admission, working-memory,
@@ -363,7 +363,7 @@ key service (Turnstile, rate limits, spend cap), a fetch proxy
 | S1 | Rust produces validator, lock, check and trace facts. Trusted Svelte panels take verdict, associated text and style from host-owned tables and components. |
 | S2 | The host mints opaque selectors that bind panel/table kind, Worker instance, project revision, result generation and row. Stage 1 demo selectors instead bind the demo run, its committed generation and row, never the project revision (`tooling/42` R-WEB-03, D-308). Unknown, forged or stale selectors clear selection and leave the trusted fact and its verified status intact. |
 | S3 | The host owns consent end to end, including batch contents, mounting outside Velme-driven layout and the fresh gesture that conveys approval. Goals cannot invoke run, build, clipboard, navigation or approval. |
-| S4 | State goals are effect-free. Admit focus and scroll only within the owning preview pane, on its allowlisted targets. Preference persistence waits for Stage 3. Network or file I/O requires declared effects outside this state path. |
+| S4 | State goals are effect-free. Admit focus and scroll only within the owning preview pane, on its allowlisted targets. Stage 3 Settings admits no intents. Preference persistence requires a separately approved schema with retention and deletion rules under D-37 and an amendment to R-WEB-09 (D-329). Network or file I/O requires declared effects outside this state path. |
 | S5 | Pin the release-authored state goals and their lock. Revalidate the entire effect-free subtree with synthesis disabled and test with `velme test --locked`. A user's valid lock does not confer state-goal provenance. |
 | S6 | Give Stage 1 evaluation a dedicated terminable Worker and runtime, pinned to the release with its own enforced no-network CSP and no provider port. User output stays in the untrusted preview. Only host-minted selectors reach the trusted tables. |
 | S7 | Validate next state and all local intents against their types, caps and targets, then commit them together. Any validation or execution failure retains the prior state, executes zero intents and leaves trusted panels live. |
@@ -373,8 +373,8 @@ key service (Turnstile, rate limits, spend cap), a fetch proxy
 |---|---|
 | 0, P7p | Route every store write through pure `reduce(state, event)` and a serial dispatcher. A lint catches a direct write. Replay the redacted event sequence to identical state. |
 | 1, conditional P7p4 | Release-authored cart and form preview demos. Ship only with native locked byte parity, confinement checks and all budgets below. |
-| 2, later | Tutorial progress and gallery filters. Shadow the TypeScript reducer against a corpus and generated events before replacing it. |
-| 3, later | Settings and layout. Specify preference persistence and fuzz the expanded allowlist first. |
+| 2, deferred | No tutorial or gallery filter to migrate. Either future feature still requires shadow parity with the TypeScript reducer on a corpus and generated events before replacement (D-326). |
+| 3, P10 and later | Settings first, then layout. Settings stay in page memory only (D-329). Require shadow parity with the TypeScript reducer and Stage 3 intent-policy fuzzing before cutover (D-326, `tooling/42` R-WEB-03). |
 | 4, later | Trace, diagnostic and lock selections. Test forged selectors, invalidation and failure recovery. |
 | 5, later | Read-only lifecycle mirror. Test that state goals cannot initiate work. |
 | Never | Source buffer text, verdicts, consent, approvals, opt-ins, secrets or authority to start or publish a build or run. |
@@ -382,12 +382,14 @@ key service (Turnstile, rate limits, spend cap), a fetch proxy
 Stage 0 state uses typed records, lists, Boolean, Text and Number. Revisions, selectors and IDs are
 opaque Text. Canonical decimal strings encode exact numeric data across JS; no JS floats, maps, dates or unions
 enter event payloads. Use one typed payload schema per event kind. Initial events cover activation, revision
-change, start, terminal status, selection, filter and reset, with revision, request and result IDs as relevant.
+change, start, terminal status, selection and reset, with revision, request and result IDs as relevant (D-326).
 Payloads contain safe status codes and selectors. Buffers, keys, raw diagnostics and result values live in host
 tables. The dispatcher assigns arrival order. Edits invalidate pending completions before any dispatch for the
 new revision. Discard duplicate and stale events and refuse unknown kinds or malformed payloads before reduction.
 
-Reset starts a new epoch from the initial state. Development replay starts from the recorded initial state or an
+Reset starts a new epoch from the initial state except for explicitly retained view records. Under the P7p3
+reading, keep the committed theme, font, size and split across reset (`tooling/42` R-WEB-03).
+Development replay starts from the recorded initial state or an
 eviction checkpoint and applies the checked sequence under the same reducer version. Keep the log in memory,
 with a 1,000-event and 256 KiB total cap including the checkpoint. Evict oldest whole events and advance the
 redacted checkpoint to preserve replay. Log only allowlisted fields. There is no persistence, export or
@@ -421,10 +423,12 @@ in an isolated process. Use nearest-rank percentiles per demo. Report and enforc
 | Stage 1 incremental bytes (state Worker entry + in-tree binding and demo pane, measured alone, D-309) | 15,000 bytes gzip (`gzip -n -9`, D-305) |
 
 The binding in this budget is the in-tree wrapper. The state Worker reuses the release runtime WASM and glue, which
-D-299 already bounds; a run-only adapter measured 698,451–769,828 B gzip against the former 400,000 B row, so it
-waits for Q-44 (D-305). Native parity runs 1,000 seeded events per demo in process against the state Worker's
-exact bytes and `velme run --locked --json` on 100 of them (D-307). Q-44 stays open. Retain the shadow corpus as locked examples
-and rerun it on version bumps. Re-synthesis can drift even when a new candidate verifies.
+D-299 already bounds. A separate run-only adapter measured 698,451–769,828 B gzip against the former 400,000 B
+row and was deferred (D-305). D-323 resolved Q-44 with one portable interpreter core for locked pure goals,
+signature-generated types and TypeScript first. Native parity runs 1,000 seeded events per demo in process
+against the state Worker's exact bytes and `velme run --locked --json` on 100 of them (D-307).
+Retain the shadow corpus as locked examples and rerun it on version bumps. Re-synthesis can drift even when
+a new candidate verifies.
 
 ### 8. Browser threats (INV-1/4/5/8, R-SEC-08–10/14/17/20/21, new R-SEC-22)
 

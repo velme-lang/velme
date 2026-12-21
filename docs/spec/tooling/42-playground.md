@@ -48,6 +48,12 @@ its reason.
 | AC-WEB-03 | In Chromium exercise manual paste authoring (R-WEB-11, R-WEB-12, R-WEB-13, D-304) on a two-goal dependency-ordered project. Require build disclosure before Copy, fresh-gesture Copy with selectable text-box fallback when clipboard access is refused, refused reply showing the screened reason with retry prompt and resume of the current goal, refusal of stale or duplicate submissions, explicit switch from direct to paste cancelling the direct build, cancellation and edit discarding any staged generation, a verified two-goal paste build publishing one generation with Lock added/changed marks and Revert, zero Fetch and zero provider-port traffic during paste, and zero console errors or CSP violations. |
 | AC-WEB-04 | Lint direct store writes. Require typed per-kind events with opaque Text IDs and canonical decimal strings. Refuse unknown or malformed events before reduction. Serialize edits and completions in arrival order, discard stale and duplicate events and start a fresh epoch on reset. Replay the redacted, versioned in-memory sequence to identical state after evicting oldest whole events into a checkpoint within 1,000 events and 256 KiB including the checkpoint (RFC 0008 §7). |
 | AC-WEB-05 | In Chromium open each pinned demo from the home list and require the state Worker to start only then and to end when the demo is left (R-WEB-03). Require a step to commit its next state and intents together, an editor edit to leave a step unharmed, a ninth waiting event to be refused with a visible status line while the build and execution lane is untouched, a step past 100 ms to end the Worker, drop that demo's queue, keep the committed state and apply no intents and the next event to restart from the committed state, three consecutive failures to disable the demo until the page reloads while a commit between failures keeps it enabled and leaving and reopening it keeps the count (two failures, reopen, one failure disables it), a selector queued behind another step to be refused, a reply that arrives after Start over to be discarded, and intents never to take focus from the editor. Run every check again against a variant of the shipped Stage 1 code (inside the controller, served with a manifest and bootstrap that pin the variant) that breaks the rule it names and require it to fail. Require no axe violations in either demo and no console errors or CSP violations. |
+| AC-WEB-06 | In Chromium verify the pinned shell handshake. Refuse a demo handshake and an unpinned or effectful closure. Inject a forged shell table at shell restart during Build and separately during execution, each with an active demo. Require shell refusal only, normal completion in the other lanes, no provider port attached to the shell and zero shell provider traffic. Require shell progress during Build, demo timeout and demo exit, and other lanes to survive shell termination. Hold one step, queue eight, visibly refuse the ninth waiting event and drain in order. Vary each fence field alone and require no stale commit. Stall initial and restart handshakes with empty and full queues. Check the startup deadline, overflow, settlement, failure counts and ignored late readiness. Exclude shell entries from the gallery and demos. |
+| AC-WEB-07 | Subscribe twice and submit reentrantly. Require the initial snapshot and exactly one immutable snapshot per commit in the same order for both subscribers. Hold a shell reply across an edit. Require synchronous host dispatch to return with the revision advanced and the old result invalidated. Deliver the old completion before releasing the shell and require no stale result. Cancel a waiting submission and then, in a separate run, the active one. Require only the survivor to commit once despite late replies and timers. Refused validation or host commit, duplicate delivery and disposal during evaluation publish nothing for the affected work and execute no intents. Reject direct writes and dispatch bypasses in lint fixtures. |
+| AC-WEB-08 | Shadow redacted sessions and seeded sequences under a shared outcome schedule. Require equal admissions, terminal outcomes, state (including unchanged fields), ordered intents, refusals and replay after each event. Exercise duplicate, stale, reordered and reentrant events, reset mid-step, overflow, cancellation, timeout, Worker fault and restart. An injected timeout retains both comparison records while live TypeScript proceeds. An unexpected timeout fails parity. At each replay cap evict two counted failures, then cross the disable threshold after a non-counting refusal. Compare recovery state through fallback and further eviction. Require mutants changing one field, admitting a forbidden intent, skipping a fence or publishing twice each to fail. On every compiler, binding, lock or runtime change run the full retained locked corpus. Fail on a missing corpus, omitted case or missing current run evidence for any case. |
+| AC-WEB-09 | In shadow compare admitted field changes at the domain boundaries and across all 36 Settings combinations with `reduceSettings`, the pinned Worker goal and native locked execution. Require identical records and zero intents. At validated admission require both paths to refuse malformed input (including size `"016"`) before reduction or goal invocation. At host reset require both to preserve committed settings and discard outstanding changes without a reset goal. Compare Worker bytes with 1,000 seeded native steps and 100 of those with `velme run --locked --json` (D-307). |
+| AC-WEB-10 | Fuzz the Stage 3 validator before cutover. Under a test-only panel policy accept permitted local focus and scroll in order up to the count limit. Reject unknown, excessive, stale and cross-panel intents, trusted styling and consent targets. Append a forbidden intent to a valid prefix within the count limit. Require atomic refusal with the previous record, no publication or applied prefix and untouched trusted controls. Under the production Settings policy accept the empty list and refuse every nonempty list, including the positive controls. |
+| AC-WEB-11 | In Chromium after cutover hold a Settings reply across `gallery` and separately across `open`, requiring one commit each. Require rapid changes to distinct fields to survive an edit, reset to retain committed settings and discard late work, and timeout or fault to keep prior settings with visible recovery and restart from their bytes. Verify the disable threshold across resets and a commit breaking the streak. On a third refused commit with eight waiting changes, settle all eight as superseded without fallback. Reach disablement also by startup failures alone. Require announced fallback only on a new action. Check, Run and Build stay usable. Verify release links, no persistence and defaults on reload. Fail shipment on missing shell evidence or exceeded size, reference latency or resource limits. |
 
 ## 2. Static release and Worker confinement
 
@@ -202,7 +208,7 @@ P7p also covers playground state ownership (R-WEB-03).
 
 ## 4. Playground state
 
-**R-WEB-03** **State ownership.** Playground state follows D-293, D-305 and D-306 (RFC 0008 §7). Trusted facts and
+**R-WEB-03** **State ownership.** Playground state follows D-293, D-305–309 and D-326–330 (RFC 0008 §7). Trusted facts and
 every authority decision stay in host Rust and host-owned components; Velme state refers to them only through
 host-minted opaque selectors (`s<decimal>`) and returns only allowlisted local intents.
 
@@ -256,3 +262,122 @@ host-minted opaque selectors (`s<decimal>`) and returns only allowlisted local i
 
   Each live preview links to its source, tests and lock at the release tag (D-333). Each later record whose
   state Velme manages adds its own links.
+
+- **Stage 2** (D-326). There is no tutorial or gallery filter to migrate. Either feature, if added, still requires
+  shadow parity against its TypeScript reducer on a corpus and generated events before replacement.
+
+### Stage 3 settings and shell lane (R-WEB-03, P10)
+
+**Ownership.** The first shell record is `Settings` (`theme`, `font`, `size`, D-326). Its locked pure goal admits
+no intents, including persistence. Settings live only in page memory (R-WEB-09, D-329). Persistence would need
+a separately approved preferences schema with retention and deletion rules under D-37 and an amendment to
+R-WEB-09. A persisted replay log is a separate open question (Q-51). The settings panel links to the program's
+source, tests and lock at the release tag (D-333). Shell programs never appear in the gallery or demo list.
+
+**Worker** (D-323, D-327, S5, S8). After mount start a dedicated, independently terminable shell Worker over
+the release interpreter with the Worker CSP of R-WEB-02, no network and no provider port. Keep the host usable
+during startup. Pin the shell entry and a separate shell program table in the verified release. Require the shell
+role, release, instance and table digest in its own handshake. Apply the D-307 pin, schema, initial state, event
+table, intent policy and cap checks to the shell table. Revalidate and test the entire locked pure closure
+before publication as for Stage 1. Refuse a swapped role, table, binding or closure before taking events.
+Only the host's fixed table maps a typed kind to a goal. No user lock or edited source grants shell provenance.
+Shell startup, queue, memory, cancellation and termination are independent of demo activation, exit and faults
+and of the execution and build lane (AC-WEB-06).
+
+**Startup** (D-360). Bound each start and restart to 30 seconds from initiation through pin checks,
+handshake and any warm-up. While starting, admit up to eight waiting events under the same FIFO and overflow
+rule as below. Post none until ready. On expiry or startup error invalidate the attempt, terminate any instance,
+settle all waiting events as superseded and count one startup failure per enabled shell record, even with no
+submission. No event counts again for that failure. Report unavailability and use the recovery rule below.
+After startup failure only a new submission for an enabled record starts another attempt. Ignore late readiness
+and expired attempts' timers. A host-aborted start does not count as a failure.
+
+**Order and fences** (D-355). Stage 0 `dispatch` stays synchronous (D-327). Editor input, pointer capture,
+focus, invalidation, host-required panel changes and operation control never wait on a goal. Admit validated
+events in dispatcher order, one evaluation in flight for the shell, at most eight waiting in one FIFO. Refuse
+the ninth waiting event with visible status. Never merge discrete actions. At the head, take the record's
+latest committed canonical bytes, including any preceding commit. Each stateless step echoes release, Worker
+instance, shell epoch, record identity, committed record generation and event sequence. Match all six to the
+outstanding step and current host state before committing. A commit advances only its record's generation.
+Only records depending on project results also bind project revision and result generation. An edit invalidates
+affected results synchronously and leaves settings alone. Discard duplicates and late replies. The shell epoch
+survives `gallery` and `open` even as the Stage 0 epoch advances. Keep queued and active Settings changes across
+both and dispatch a valid commit under the current Stage 0 epoch. Reset advances both epochs synchronously,
+supersedes queued and outstanding old work and preserves committed settings and split (P7p3 reading, D-356).
+
+**Settings events** (D-356). Admit one typed field change (`set_theme`, `set_font` or `set_size`).
+Never fill omitted fields from the displayed store. Change only that field on the committed record at the
+head of the queue. For the Stage 0 `reduceSettings` oracle and host fallback, construct the complete `settings`
+event at that point. Accept only `system`/`light`/`dark`, `monospace`/`Menlo`/`Courier` and canonical decimal
+`16`/`18`/`20`/`24` respectively. Start at `system`, `monospace`, `16`. Project reset leaves all three intact.
+
+**Publication** (D-328, S7, AC-WEB-07). The in-tree Svelte adapter exposes asynchronous per-kind submission
+and a derived readable store typed from the locked program. Keep canonical bytes in the host. Supply each
+subscriber an immutable current snapshot immediately and one per successful record commit, including an
+unchanged value. Finish notifying subscribers in order before publishing a reentrant submission. No public
+writer or arbitrary goal selection. Pending and failure status are separate host data.
+
+Before any publication the host checks the fence, canonical encoding, types, permitted field changes, caps
+and the entire ordered intent list against the owning panel's closed policy (kind, count, exact local target
+and ownership). Recheck ownership immediately before use. Accept state and intents together in one synchronous
+Stage 0 commit. Only the host renders and applies accepted intents, once in order. A refusal, stale reply,
+cancellation or failed commit publishes no record and applies no intents. Trusted styling, facts, consent and
+operation controls remain host-only (S1–S4, AC-WEB-10).
+
+**Cancellation** (D-361). Settle each submission exactly once. Cancelling a waiting submission
+removes just that entry, including during startup. Cancelling the active step invalidates its fence and disarms
+its watchdog before terminating the instance. Settle only that submission as cancelled. Retain all other
+entries in FIFO order and restart immediately for surviving work. Ignore replies and timer callbacks for
+retired attempts or steps. Disposal supersedes all unsettled work, releases resources and ends publication.
+
+**Recovery** (D-327). A step timeout or Worker fault terminates that instance. Settle its waiting queue as
+superseded (D-357). Restart on the next request from each record's committed canonical bytes.
+Never retry the failed event or run its intents. Show a learner-readable message (“Settings weren’t changed. Your
+previous settings are still active.”) and keep a structured failure code. Charge a step timeout, Worker fault,
+refused step or refused commit only to the in-flight record. Startup failures follow the separate rule above.
+Overflow, cancellation and supersession do not count. Resets and restarts preserve the count.
+Only a successful Velme commit of that record clears it. At three consecutive failures disable that record's
+Velme path until reload and announce the host fallback (D-357).
+Before draining the queue, remove and settle all waiting submissions for the disabled record as superseded,
+even on a refused commit. Disablement alone leaves other records' work in order. Never pass pending work to
+fallback. Only a new explicit action may use it. Keep essential tabs, editing, cancellation, warnings and
+trusted panels usable throughout.
+
+**Replay** (AC-WEB-04). Extend the versioned, redacted Stage 0 log in dispatcher order (D-358).
+Log record id, event sequence, program identity (release and shell table digest) and terminal outcome. Log a
+startup failure by attempt and affected record even without an event. A commit carries the allowlisted
+projection. Only a Velme commit clears its record's streak. Distinguish host fallback commits, which leave
+the record disabled. Count startup failure, step timeout, Worker fault, step refusal and commit refusal once
+each. Admission refusal (including overflow), cancellation and supersession never count. Log no candidate data
+on failure. Replay applies commits in publication order and reproduces failure streaks and disablement from
+outcomes without running goals, timers or intents. Advance each record's projection, program identity, streak
+and disabled flag alongside lifecycle state when evicting oldest whole entries. The one in-memory log,
+checkpoint included, stays within 1,000 events and 256 KiB. No persistence, export or analytics.
+
+**Shadow and cutover** (D-326, AC-WEB-08–11). Until cutover only TypeScript drives the UI. Compare the same
+validated starting record and normalized sequence against the locked goal after every event. Keep both
+comparison records, status and intents separate from live TypeScript publication.
+
+The harness supplies both paths the same recorded or seeded schedule of admissions and terminal outcomes
+(D-362). Check actual admission and completion against the schedule independently. Inject external
+failures at the scheduled boundary on both paths. Apply `reduceSettings` to the comparison record only on a
+scheduled successful field commit. On timeout, for example, both comparison records keep their prior value
+and count the failure even if live TypeScript accepted the edit. Never use an unexpected Worker failure to
+adjust the oracle. Fail on any unscheduled refusal, failure, missing commit or extra publication.
+
+Require parity, refusal tests, Stage 3 intent-policy fuzzing and the shell gate before switching ownership.
+Retain the locked corpus and rerun it on compiler, binding, lock or runtime changes.
+
+**Shell gate** (D-330). Count each deployed shell asset once toward D-299, including bindings already inside
+the controller. Report shell bindings measured alone, shell Worker entry and pinned shell program data
+separately and summed (`gzip -n -9`, D-309 method). Set and record the incremental ceiling from the first
+measurement. Missing evidence, an unset ceiling or exceeding either size limit blocks shipment of the first
+migration and later releases. D-299, D-302, D-305 and D-309 are unchanged.
+
+Apply the Stage 1 reference procedure per record from encoding through validated host commit
+(D-359). Enforce nearest-rank p95 ≤ 4 ms and p99 ≤ 8 ms on the reference machine before shipment.
+Report other machines, download, shell readiness, first interaction, queue wait and paint separately for
+information only. Enforce 200,000 fuel per step including scheduling and membership, 64 KiB canonical state,
+1,000 items per list and the D-308 100 ms post-to-reply watchdog with one yield at expiry. Measure peak
+aggregate memory with all four Workers active before confirming the proposed 128 MiB shell linear-memory
+ceiling. Require an enforced memory ceiling before cutover.
