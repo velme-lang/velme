@@ -553,13 +553,21 @@ function startLoad(wasm, build, snapshot, policy, options = {}, expected = null)
       // Reserve the reply, decoded text, trace-free slice and parsed value together.
       const available = layout?.available - byteLength.call(reply.bytes) * 7;
       if (pending.output && available < 0) {
-        // Outcome writes trust first. Its reserved compact envelope bounds the
-        // prefix even when the full generated result cannot be decoded.
-        const prefix = new TextDecoder().decode(reply.bytes.subarray(0, layout.terminal));
-        const end = prefix.indexOf(',"ok":');
-        if (end < 0) return fault();
-        const { trust } = JSON.parse(prefix.slice(0, end) + "}");
-        return settle({ ...failure(resource), trust });
+        if (!layout.terminal) return settle(failure(resource));
+        // D-352: read only Outcome's reserved trust prefix. Preserve UTF-8
+        // in the manifest version without handing the reply to TextDecoder.
+        const bytes = reply.bytes.subarray(0, layout.terminal);
+        const marker = encoder.encode(',"ok":');
+        let prefix = "";
+        for (let i = 0; i < bytes.length; i++) {
+          const byte = bytes[i];
+          if (byte === marker[0] && marker.every((b, j) => bytes[i + j] === b)) {
+            const { trust } = JSON.parse(decodeURIComponent(prefix) + "}");
+            return settle({ ...failure(resource), trust });
+          }
+          prefix += byte === 0x25 || byte >= 0x80 ? "%" + byte.toString(16) : String.fromCharCode(byte);
+        }
+        return fault();
       }
       const wire = decoder.decode(reply.bytes);
       // Diagnostics contain integer locations. Leave the trace (and all its
@@ -940,7 +948,8 @@ export function defineBindings(bindings) {
       constructor("c_" + id, ["object", node.fields, node.brand]);
       if (node.kind === "where") api["base_" + id] = value => checked(() => {
         if (!node.brand.has(value)) throw new InvalidInput("$");
-        return scan(["object", node.fields], value, false, true).value;
+        // D-353: branded records already have frozen children and a non-enumerable marker.
+        return Object.freeze(Object.assign(Object.create(null), value));
       });
     }
     codecs("t_" + id, ["ref", name]);

@@ -16,17 +16,20 @@ D-334–D-342 and D-345–D-347 (`reference/92`).
 
 D-346 and D-348 expose the factory, Decimal API and shared types at `@velme/runtime` and reserve `@velme/runtime/generated` for generated modules.
 
-### Domain values (D-336, D-346, D-351)
+### Domain values (D-336, D-346, D-351, D-353)
 
 RFC 0009 §3's branded decimal strings describe exact decimal text on the wire, emitted as an unquoted
 canonical token. The host value is the runtime `Decimal` object returned by `decimal(text)`.
 Every domain exports `t_<hex>`, `c_<hex>`, `base_<hex>` and typed codecs. The `base_` prefix belongs to
 generated infrastructure. A module keeps each scalar base (primitive Text or authentic Decimal) in a
 private WeakMap keyed by frozen opaque values. Each record domain has a private WeakSet of immutable
-records. Its accessor returns a frozen field view retaining nested identities. Use that view to construct
-a different record domain explicitly. Loads share identities only within the same generated module.
+records. Its accessor returns a frozen shallow field view that keeps the record's existing children
+(`base_(r).child === r.child`). Loads share identities only within the same generated module.
 
-Constructors check representation and nested provenance. Accessors and encoders require authentic values.
+A record constructor accepts a plain structural field bag at its outer level (`c_<hex>({ ...fields })`).
+The view can also serve as the field bag to construct a different record domain explicitly.
+Constructors check representation and require an authentic value of the declared domain at every nested
+nominal position, including inside lists and optional values. Accessors and encoders require authentic values.
 Standalone decoding creates fresh identities from canonical base bytes. None of these operations carries
 trust or proves membership. Ordered Text choices remain descriptor data. Each call uses R-RUN-26–28
 for entry and output membership. General events accept a constrained record as state when the returned

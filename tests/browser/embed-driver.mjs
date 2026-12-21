@@ -622,6 +622,7 @@ async function generatedLimits(wasm, build, snapshot) {
   // P9d2 arch2 B2c
   const original = globalThis.Worker;
   const Real = original ?? (await import("node:worker_threads")).Worker;
+  const decode = TextDecoder.prototype.decode;
   let succeeded = false, available, replyBytes;
   globalThis.Worker = class extends Real {
     constructor(url, options) {
@@ -629,7 +630,7 @@ async function generatedLimits(wasm, build, snapshot) {
       const inspect = reply => {
         if (reply.operation === "load") available = JSON.parse(new TextDecoder().decode(reply.bytes)).value.available;
         if (reply.operation === "call") {
-          succeeded = JSON.parse(new TextDecoder().decode(reply.bytes)).ok;
+          succeeded = JSON.parse(decode.call(new TextDecoder(), reply.bytes)).ok;
           replyBytes = reply.bytes.length;
         }
       };
@@ -654,8 +655,15 @@ async function generatedLimits(wasm, build, snapshot) {
     const wide = decimal("1234567890123456789012345678").value;
     const limits = { max_run_fuel: 200000 };
     succeeded = false;
-    const over = await call({ x: [Array(2000).fill(wide)] }, { trace: true, limits });
+    let over, decoded = false;
+    try {
+      TextDecoder.prototype.decode = function (...args) { decoded = true; return decode.apply(this, args); };
+      over = await call({ x: [Array(2000).fill(wide)] }, { trace: true, limits });
+    } finally {
+      TextDecoder.prototype.decode = decode;
+    }
     check(succeeded && replyBytes * 7 > available, "Grid pre-decode " + [succeeded, replyBytes, available]);
+    check(!decoded, "P9 gate B3 oversized reply reached TextDecoder");
     p9_gate_b3_evidence(over, tight.trust[0], { live_bytes: 5 * 1024 * 1024, ...limits });
     check((await call({ x: [[one]] })).ok, "Grid release");
   } finally {
@@ -736,8 +744,53 @@ async function optionalValues(wasm, build, snapshot) {
   }
 }
 
+// AC-EMB-15, AC-EMB-11. Exercise nested nominal records independently of native membership.
+function p9_gate_c5_record_base() {
+  const format = "velme-bindings/1";
+  const fields = [["n", "Number"]];
+  const nodes = [
+    ["A", "where", "Number"], ["B", "where", "Number"],
+    ["X", "where", ["record", fields]], ["Y", "where", ["record", fields]],
+    ["R", "where", ["record", [["child", ["ref", "X"]], ["a", ["ref", "A"]],
+      ["rows", ["list", ["optional", ["ref", "X"]]]]]]],
+  ];
+  const body = JSON.stringify([format, 1, null, null, null, null, [], nodes, []]);
+  const b = defineBindings({ format, body, digest: "0".repeat(64), slots: [] });
+  const n = decimal("19").value;
+  const child = b.c_58({ n }).value;
+  const a = b.c_41(n).value;
+  const record = b.c_52({ child, a, rows: [null, child] }).value;
+  const checkView = r => {
+    const view = b.base_52(r).value;
+    check(view !== r && view.child === r.child && view.a === r.a && view.rows === r.rows &&
+      view.rows[1] === r.rows[1], "p9_gate_c5_record_base identity");
+    check(Object.isFrozen(view) && !Reflect.set(view, "child", null) && view.child === r.child,
+      "p9_gate_c5_record_base frozen");
+    check(b.c_52(view).ok && b.c_52({ ...r }).ok, "p9_gate_c5_outer_field_bag");
+  };
+  checkView(record);
+  const encoded = b.encode_t_52(record);
+  const decoded = b.decode_t_52(encoded.value).value;
+  check(decoded.child !== record.child && decoded.a !== record.a, "p9_gate_c5_fresh_decode");
+  checkView(decoded);
+  const invalid = (result, path) => {
+    const error = result.failure;
+    check(!result.ok && error.kind === "refused" && error.reason === "invalid_input" &&
+      error.diagnostics[0].code === "VL0902" && error.diagnostics[0].path === path,
+      "p9_gate_c5_nested_substitution " + path);
+  };
+  invalid(b.base_52({ ...record }), "$");
+  invalid(b.encode_t_52({ ...record }), "$");
+  for (const bad of [{ n }, b.c_59({ n }).value, { ...record.child }, new Proxy(record.child, {})]) {
+    invalid(b.c_52({ ...record, child: bad }), "$.child");
+    invalid(b.c_52({ ...record, rows: [null, bad] }), "$.rows[1]");
+  }
+  for (const bad of [n, b.c_42(n).value, { ...a }]) invalid(b.c_52({ ...record, a: bad }), "$.a");
+}
+
 // AC-EMB-11, AC-EMB-15. Access and codecs enforce provenance even through nullable fields.
 async function domainValues(wasm, build, snapshot) {
+  p9_gate_c5_record_base();
   const d = domains;
   const bytes = text => new TextEncoder().encode(text);
   const text = data => new TextDecoder().decode(data);
@@ -752,7 +805,8 @@ async function domainValues(wasm, build, snapshot) {
   for (const value of [19, "19", { ...amount }, new Proxy(amount, {})]) invalid(d.c_41(value), "$");
   invalid(d.c_43("\ud800"), "$");
   const view = d.base_526f77(row).value;
-  check(Object.isFrozen(view) && view.a === fields.a && d.c_526f77(view).ok, "immutable base");
+  check(Object.isFrozen(view) && view.a === fields.a && view.c === row.c && view.spare === row.spare &&
+    d.c_526f77(view).ok, "immutable base");
   for (const [key, id, other] of [["a", "41", "b"], ["b", "42", "a"], ["c", "43", "d"], ["d", "44", "c"]]) {
     const value = fields[key];
     check(Object.isFrozen(value) && !Reflect.ownKeys(value).length, "opaque " + key);
@@ -823,6 +877,9 @@ async function domainValues(wasm, build, snapshot) {
     check(nested.failure?.diagnostics[0].code === "VL0902", "nested domain bytes before list");
     const good = await call(input);
     check(good.ok && d.base_42(good.value[0].b).ok, "output identities");
+    const returned = good.value[0];
+    const returnedView = d.base_526f77(returned).value;
+    check(returnedView.a === returned.a && returnedView.spare === returned.spare, "p9_gate_c5_output_view");
     const bad = d.c_526f77({ ...fields, c: rejected }).value;
     for (let i = 0; i < 2; i++) {
       const result = await call({ orders: [row, null, bad] });
