@@ -40,9 +40,24 @@ async function mutantAdapter(field) {
   return (await import(module(adapter))).settingsAdapter;
 }
 
-async function session(goal, run, mutant) {
+// P10f finding 1: count inside the real reducer, including calls whose result is discarded.
+async function countedState(early = false) {
+  const source = readFileSync(new URL("../state.ts", import.meta.url), "utf8")
+    .replace("./provider.ts", import.meta.resolve("../provider.ts"))
+    .replace("svelte/store", import.meta.resolve("svelte/store"));
+  const instrumented = stripTypeScriptTypes(source)
+    .replace(/function reduceSettings\([^)]*\)\s*\{/, "$& reductions++;");
+  assert(instrumented.includes("reductions++;"));
+  const code = early ? instrumented.replace(/function dispatch\([^)]*\)\s*\{/,
+    '$& if (input.size === "016") reduceSettings(state.settings, input);') : instrumented;
+  if (early) assert.notEqual(code, instrumented);
+  return import("data:text/javascript;base64," + Buffer.from("export let reductions = 0;\n" + code).toString("base64"));
+}
+
+async function session(goal, run, mutant, state, domain) {
   const program = goal.program;
-  const host = stageZero(), comparison = stageZero();
+  const create = state?.session ?? stageZero;
+  const host = create(), comparison = create();
   let live, observed;
   host.subscribe(state => { live = settings(state); });
   comparison.subscribe(state => { observed = settings(state); });
@@ -196,6 +211,10 @@ async function session(goal, run, mutant) {
   async function commit(ticket, nested) {
     await check();
     assert.equal(active, ticket);
+    if (domain) {
+      const [header, prior, payload] = sections(ticket.frame);
+      domain.push([prior, JSON.parse(header).kind, payload]);
+    }
     const response = await goal.step(ticket.frame);
     const [meta, next, intents] = sections(response);
     assert.equal(JSON.parse(meta).status, "ok");
@@ -259,7 +278,7 @@ async function session(goal, run, mutant) {
   try {
     await ready();
     await check();
-    await run({ reset() { epoch++; assert(comparison.dispatch({ kind: "reset" })); resetPending = true; lane.reset(); }, latest, submit, settle, check, ready, commit, step,
+    await run({ reset() { assert(host.dispatch({ kind: "reset" })); epoch++; assert(comparison.dispatch({ kind: "reset" })); resetPending = true; lane.reset(); }, latest, submit, settle, check, ready, commit, step,
       actual: { log, caps, replay: () => replay(log).recovery }, live: () => live });
     assert.equal(queue.length, 0);
     return evidence.digest("hex");
@@ -354,6 +373,86 @@ export function generated(seed) {
       i % 9 === 2 ? "timeout" : i % 9 === 3 ? "worker" : "committed"]);
   }
   return events;
+}
+
+export async function settingsDomain(goal, domain = [], early = false) {
+  const state = await countedState(early);
+  return session(goal, async ({ step, live, submit, check, settle, reset, latest }) => {
+    const worker = latest();
+    const post = worker.postMessage.bind(worker);
+    let steps = 0;
+    worker.postMessage = data => {
+      if (data.op === "step") steps++;
+      post(data);
+    };
+    for (const [field, value] of [["theme", "Dark"], ["font", ""], ["size", "016"],
+      ["size", "15"], ["size", "25"], ["size", 16], ["size", null]]) {
+      const before = state.reductions;
+      settle(submit({ kind: "set_" + field, value }, true), "refused");
+      await turn();
+      assert.equal(state.reductions - before, 0, "reduction before refusal");
+      assert.equal(steps, 0, "Worker step before refusal");
+      await check();
+      assert.deepEqual(live(), start);
+    }
+    const baseline = state.reductions;
+    for (const theme of ["light", "system", "dark"]) {
+      await step({ kind: "set_theme", value: theme });
+      for (const font of ["Menlo", "monospace", "Courier"]) {
+        await step({ kind: "set_font", value: font });
+        for (const size of ["16", "18", "20", "24"]) {
+          await step({ kind: "set_size", value: size });
+          assert.deepEqual(live(), { theme, font, size });
+        }
+      }
+    }
+    assert(state.reductions > baseline);
+    assert.equal(steps, 48);
+    const active = submit({ kind: "set_size", value: "16" });
+    await check();
+    const queued = submit({ kind: "set_theme", value: "system" });
+    await check();
+    reset();
+    settle(active, "superseded");
+    settle(queued, "superseded");
+    await check();
+    assert.deepEqual(live(), { theme: "dark", font: "Courier", size: "24" });
+  }, undefined, state, domain);
+}
+
+export async function settingsParity(goal, entries, domain) {
+  // P10f finding 2: match every committed request from the lane, including its prior record.
+  assert.equal(domain.length, 48);
+  assert.deepEqual(entries.slice(1000).map(e => [e.state, e.kind, e.payload]), domain, "native domain transitions");
+  const digest = createHash("sha256");
+  let compared = 0;
+  const seen = new Set();
+  let prior = bytes;
+  await goal.start("1");
+  try {
+    for (const [i, entry] of entries.entries()) {
+      const { demo, kind, state, payload, next_state, intents } = entry;
+      assert.equal(demo, "settings");
+      if (i === 1000) prior = bytes;
+      assert.equal(state, prior);
+      assert.equal(intents, "[]");
+      const next = apply(JSON.parse(state), { kind, value: JSON.parse(payload).value });
+      assert.deepEqual(JSON.parse(next_state), next, "native projection");
+      const ids = { release: goal.program.release, instance: "1", epoch: "0", revision: "0",
+        event: String(i + 1), generation: String(i) };
+      await goal.post(frame([JSON.stringify({ ...ids, demo, kind }), state, payload]));
+      assert.deepEqual(await goal.step(), frame([
+        JSON.stringify({ ...ids, record: demo, status: "ok" }), next_state, intents
+      ]), "native Worker bytes at " + i);
+      digest.update(JSON.stringify([state, kind, payload, next_state, intents]) + "\n");
+      compared++;
+      seen.add(next_state);
+      prior = next_state;
+    }
+    assert.equal(seen.size, 36);
+    assert.equal(compared, 1048);
+    return { name: "settings-parity", compared, digest: digest.digest("hex") };
+  } finally { await goal.stop(); }
 }
 
 export async function shadow(goal, corpus = JSON.parse(readFileSync(new URL("./shadow.json", import.meta.url)))) {

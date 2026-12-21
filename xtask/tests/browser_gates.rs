@@ -381,7 +381,13 @@ fn ac_web_08_locked_shadow_schedules() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+#[test]
+fn ac_web_09_settings_shadow() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 const STAGE_ZERO_TESTS: &[&str] = &[
+    "settings domain and reset in shadow",
     "shadow schedules and negative controls",
     "oversized checkpoint cannot interrupt Worker fault settlement",
     "duplicate terminal outcomes after out-of-order cancellation",

@@ -5,7 +5,7 @@ import { settingsAdapter } from "./adapter.ts";
 import { harness, theme, turn } from "./tests/shell-harness.mjs";
 import { replay, session } from "./state.ts";
 import { frame, sections } from "./stage1.ts";
-import { generated, missingCommitRefusal, mutants, shadow } from "./tests/shadow.mjs";
+import { settingsDomain, generated, missingCommitRefusal, mutants, shadow } from "./tests/shadow.mjs";
 
 const goal = {
   program: { release: "r", digest: "t" },
@@ -169,3 +169,10 @@ test("logging failure cannot interrupt Worker fault settlement", async t => {
 });
 
 test("shadow detects missing commit refusal logging", () => missingCommitRefusal(goal));
+
+test("settings domain and reset in shadow", async () => {
+  const before = goal.calls;
+  await assert.rejects(settingsDomain(goal, [], true), /reduction before refusal/);
+  await settingsDomain(goal);
+  assert.equal(goal.calls - before, 48);
+});
