@@ -83,17 +83,23 @@ pub(super) fn emit(js: &mut dyn Write, ts: &mut dyn Write, body: &str, digest: &
     for node in list(&doc[7]) {
         let key = id(&node[0]);
         let name = format!("t_{key}");
-        if node[1] == "record" {
-            let shape = fields(&node[2]);
-            writeln!(g.ts, "declare const brand_{key}: unique symbol;")?;
-            writeln!(
-                g.ts,
-                "export type {name} = {shape} & {{ readonly [brand_{key}]: true }};"
-            )?;
-            g.function(&format!("c_{key}"), &shape, &name)?;
+        let record = node[1] == "record";
+        let scalar = !record && !node[2].is_array() || node[1] == "oneOf";
+        let base = if record {
+            fields(&node[2])
+        } else if node[1] == "oneOf" {
+            "string".into()
+        } else if scalar {
+            ty(&node[2])
         } else {
-            let cases = list(&node[2]).iter().map(literal).collect::<Vec<_>>().join(" | ");
-            writeln!(g.ts, "export type {name} = {cases};")?;
+            fields(&node[2][1])
+        };
+        let shape = if scalar { String::new() } else { format!("{base} & ") };
+        writeln!(g.ts, "declare const brand_{key}: unique symbol;")?;
+        writeln!(g.ts, "export type {name} = {shape}{{ readonly [brand_{key}]: true }};")?;
+        g.function(&format!("c_{key}"), &base, &name)?;
+        if !record {
+            g.function(&format!("base_{key}"), &name, &base)?;
         }
         g.codecs(&name, &name)?;
     }

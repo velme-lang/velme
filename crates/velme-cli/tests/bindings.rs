@@ -107,12 +107,7 @@ fn ac_emb_06_a3_a6_a7_repeatable_framing_root_diagnostics_and_policy_errors() {
         .output()
         .unwrap();
     assert!(String::from_utf8_lossy(&human.stderr).contains("unknown field"));
-    let mixed = run("c", json!({"roots":["Echo","Adult"]}), 64);
-    assert_eq!(mixed["diagnostics"], json!([]));
-    assert_eq!(mixed["results"][0]["diagnostics"], json!([]));
-    assert_eq!(mixed["results"][0]["status"], "skipped");
-    assert_eq!(mixed["results"][1]["status"], "failed");
-    assert_eq!(mixed["results"][1]["diagnostics"][0]["code"], "VL0902");
+    run("mixed", json!({"roots":["Echo","Adult"]}), 0);
     run("nullable", json!({"roots":["Echo","Maybe"]}), 0);
     assert!(
         fs::read_to_string(dir.join("nullable/bindings.d.mts"))
@@ -142,8 +137,11 @@ fn ac_emb_06_a3_a6_a7_repeatable_framing_root_diagnostics_and_policy_errors() {
     let body = data["body"].as_str().unwrap().as_bytes();
     let frame = [(body.len() as u32).to_le_bytes().as_slice(), body].concat();
     assert_eq!(data["digest"], blake3::hash(&frame).to_hex().to_string());
-    let bad = run("a", json!({"roots":["Adult"]}), 64);
-    assert!(bad.to_string().contains("Adult.x"));
+    run("adult", json!({"roots":["Adult"]}), 0);
+    // P9e2 review 8: fail against the existing output directory.
+    let types = fs::read(dir.join("a/bindings.d.mts")).unwrap();
+    run("a", json!({"roots":["Echo"],"extra":true}), 64);
+    assert_eq!(types, fs::read(dir.join("a/bindings.d.mts")).unwrap());
     assert_eq!(bytes, fs::read(dir.join("a/bindings.mjs")).unwrap());
     assert_eq!(
         run("c", json!({"roots":["Echo"],"extra":true}), 64)["diagnostics"][0]["code"],
@@ -187,6 +185,18 @@ fn locked(dir: &std::path::Path, source: &str) {
 
 #[test]
 fn ac_emb_07_generated_events_and_nominal_codecs() {
+    // P9e2 review 7: exercise Decimal round trips as well as declarations.
+    check_bindings("bindings-check.mts");
+    check_bindings("bindings.test.mjs");
+}
+
+#[test]
+fn ac_emb_15_nominal_provenance_and_inert_names() {
+    check_bindings("bindings.test.mjs");
+}
+
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+fn check_bindings(script: &str) {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     locked(
@@ -214,6 +224,20 @@ goal Dispose(state: Entry, x: Step) -> Step:
     plan: "Dispose."
 goal Echo(x: Twin) -> Twin:
     plan: "Echo."
+type A = Number where value >= 18
+type B = Number where value >= 18
+type C = Text one of "Z", "A"
+type D = Text one of "Z", "A"
+type Plain:
+    n: Number
+type X where value.n >= 0:
+    n: Number
+type Y where value.n >= 0:
+    n: Number
+goal PlainEcho(x: Plain) -> Plain:
+    plan: "Echo."
+goal Values(x: List<A?>?, b: List<B?>?, c: List<C?>?, d: List<D?>?, r: X, s: Y, rows: List<X?>?, more: List<Y?>?) -> List<A?>?:
+    plan: "Echo."
 goal Zero() -> Number:
     plan: "Zero."
 goal Grid(x: List<List<Number>>) -> List<List<Number>>:
@@ -222,7 +246,7 @@ goal ECHO(x: Entry) -> Entry:
     plan: "Echo."
 "#,
     );
-    let policy = json!({"roots":["Reset","Dispose","Echo","ECHO","Grid","Zero","Clear"],"events":[
+    let policy = json!({"roots":["Reset","Dispose","Echo","ECHO","Grid","Zero","Clear","Values","PlainEcho"],"events":[
         ["clear","Clear","Entry","List<Number?>?"],["reset","Reset","Entry",null],["__proto__","Dispose","Entry","Step"],
         ["</script>\n\"&","Reset","Entry",null]]});
     fs::write(dir.join("policy.json"), policy.to_string()).unwrap();
@@ -246,22 +270,18 @@ goal ECHO(x: Entry) -> Entry:
     ] {
         fs::copy(web.join(file), dir.join(file)).unwrap();
     }
-    for file in ["bindings-check.mts", "bindings.test.mjs"] {
-        fs::copy(root.join("tests/browser").join(file), dir.join(file)).unwrap();
+    fs::copy(root.join("tests/browser").join(script), dir.join(script)).unwrap();
+    let mut cmd = Command::new("node");
+    if script.ends_with(".mts") {
+        let compiler = root.join("playground/node_modules/typescript/bin/tsc");
+        assert!(compiler.is_file(), "TypeScript missing: run npm ci in playground");
+        cmd.arg(compiler)
+            .args(["--strict", "--noEmit", "--module", "nodenext", "--target", "es2022"]);
     }
-    for script in ["bindings.test.mjs", "bindings-check.mts"] {
-        let mut cmd = Command::new("node");
-        if script.ends_with(".mts") {
-            let compiler = root.join("playground/node_modules/typescript/bin/tsc");
-            assert!(compiler.is_file(), "TypeScript missing: run npm ci in playground");
-            cmd.arg(compiler)
-                .args(["--strict", "--noEmit", "--module", "nodenext", "--target", "es2022"]);
-        }
-        let status = cmd
-            .current_dir(dir)
-            .arg(script)
-            .status()
-            .expect("bindings checks require Node.js");
-        assert!(status.success(), "bindings check {script} failed with {status}");
-    }
+    let status = cmd
+        .current_dir(dir)
+        .arg(script)
+        .status()
+        .expect("bindings checks require Node.js");
+    assert!(status.success(), "bindings check {script} failed with {status}");
 }

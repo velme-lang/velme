@@ -21,6 +21,19 @@ const failure = (reason) => ({
     : [resource, "deadline"].includes(reason) ? "limit" : "refused", reason },
 });
 const decimals = new WeakMap();
+// Shared only to refuse implicit reconstruction. Each module owns its positive brands.
+const brandedRecords = new WeakSet();
+// A frozen own key cannot be hidden by a proxy. It can only disqualify a
+// constructor input, never authenticate one. The per-type registries do that.
+const recordMarker = Symbol();
+const scalarBases = new WeakMap();
+
+function boxDomain(node, value) {
+  const result = Object.freeze(Object.create(null));
+  node.values.set(result, value);
+  scalarBases.set(result, value);
+  return result;
+}
 
 // Keep coefficients as text, even when the integer fits in a JS number.
 export function decimal(text) {
@@ -50,7 +63,7 @@ export function decimal(text) {
 
 function data(object, key) {
   const field = Object.getOwnPropertyDescriptor(object, key);
-  if (!field || !("value" in field)) throw malformed;
+  if (!field || !Object.hasOwn(field, "value")) throw malformed;
   return field.value;
 }
 
@@ -93,7 +106,7 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
   let firstLimit;
   let slots = 0;
   const active = new Set();
-  const stack = [{ value: input, fields, type: schema?.type, path: "$" }];
+  const stack = [{ __proto__: null, value: input, fields, type: schema?.type, path: "$" }];
   let buffer = new Uint8Array(Math.min(max, 1024));
   let left = ceiling;
   function childPath(parent, key, array = false) {
@@ -107,6 +120,7 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
   function ownKeys(value, expected, retained = slots) {
     const keys = Reflect.ownKeys(value);
     if ((keys.length + retained) * 96 > available - (buffer?.length ?? 0)) throw resource;
+    if (brandedRecords.has(value) && keys.at(-1) === recordMarker) keys.pop();
     // Expected keys contribute their actual encoded bytes during traversal.
     if (schema && (keys.length - expected) * 96 > (schema.message ?? maxMessage)) throw resource;
     return keys;
@@ -166,6 +180,8 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
     const pending = [];
     let retained = slots;
     function visit(value) {
+      // Count only. A prior limit has already won over late schema errors.
+      if (schema && scalarBases.has(value)) value = scalarBases.get(value);
       if (scalar(value)) return;
       if (!value || typeof value !== "object" || active.has(value)) throw malformed;
       if ((pending.length + stack.length + 1) * 96 > available - (buffer?.length ?? 0)) throw resource;
@@ -215,8 +231,10 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
         write(frame.array ? "]" : "}");
         active.delete(value);
         if (frame.copy) {
+          if (frame.brand) Object.defineProperty(frame.copy, recordMarker, { __proto__: null, value: true });
           Object.freeze(frame.copy);
           frame.brand?.add(frame.copy);
+          if (frame.brand) brandedRecords.add(frame.copy);
         }
         finish(frame, frame.copy);
       } else {
@@ -230,13 +248,13 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
         }
         const child = frame.array ? frame.fields : records?.[frame.fields?.[frame.index]?.[1]];
         frame.index++;
-        if (!schema || firstLimit) stack.push({ value: data(value, key), fields: child, key });
+        if (!schema || firstLimit) stack.push({ __proto__: null, value: data(value, key), fields: child, key });
         else {
           const path = childPath(frame.path, key, frame.array);
           const field = Object.getOwnPropertyDescriptor(value, key);
-          if (!field?.enumerable || !("value" in field)) throw new InvalidInput(path);
+          if (!field?.enumerable || !Object.hasOwn(field, "value")) throw new InvalidInput(path);
           const type = frame.array ? frame.type[1] : frame.fields[frame.index - 1][1];
-          stack.push({ value: field.value, key, type, path });
+          stack.push({ __proto__: null, value: field.value, key, type, path });
         }
       }
       continue;
@@ -247,7 +265,7 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
       continue;
     }
     if (schema) schema.check(frame);
-    if (!scalar(value)) {
+    if (!scalar(frame.value)) {
       if (!value || typeof value !== "object" || active.has(value)) throw malformed;
       if (stack.length > frames) {
         if (metadata || schema?.copy) throw resource;
@@ -306,7 +324,7 @@ function capture(input, max, frames, { metadata = false, fields, records, deadli
       frame.index = 0;
       continue;
     }
-    finish(frame, value);
+    finish(frame, frame.domain ? boxDomain(frame.domain, value) : value);
   }
   // max includes message and byte storage. Only decoded slots can exhaust
   // the buffer below that cap, and core reserves them after measuring.
@@ -356,7 +374,7 @@ function limits(options, max, available, started, loading = false) {
     if (key.length > left) throw resource;
     const field = Object.getOwnPropertyDescriptor(object, key);
     if (!field?.enumerable) continue;
-    if (!("value" in field)) throw malformed;
+    if (!Object.hasOwn(field, "value")) throw malformed;
     const value = field.value;
     const token = typeof value === "string" || Number.isSafeInteger(value) ? String(value) : "";
     left -= key.length + token.length;
@@ -822,7 +840,12 @@ export function defineBindings(bindings) {
   const supported = Array.isArray(doc) && doc[0] === "velme-bindings/1" && doc[1] === 1 &&
     doc.length === 9 && tuples(doc[6], 3) && tuples(doc[7], 3) && tuples(doc[8], 4);
   const [roots, nodes, events] = supported ? doc.slice(6) : [[], [], []];
-  const types = new Map(nodes.map(([name, kind, fields]) => [name, { kind, fields, brand: new WeakSet() }]));
+  const types = new Map(nodes.map(([name, kind, base]) => {
+    const fields = kind === "record" ? base : kind === "where" && Array.isArray(base) ? base[1] : null;
+    return [name, fields ? { __proto__: null, kind, fields, brand: new WeakSet() } :
+      { __proto__: null, base: kind === "oneOf" ? "Text" : base, values: new WeakMap() }];
+  }));
+
   const api = Object.create(null);
   // Capture checks each occurrence, including shared rows, against the same budget.
   function schema(type, raw = false, copy = false) {
@@ -843,13 +866,25 @@ export function defineBindings(bindings) {
       if (type[0] === "list" && Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype) return;
       if (type[0] === "ref") {
         const node = types.get(type[1]);
-        if (node.kind === "oneOf" && node.fields.includes(value)) return;
-        if (node.kind !== "record" || (!raw && !node.brand.has(value))) throw new InvalidInput(path);
+        if (Object.hasOwn(node, "values")) {
+          if (!raw) {
+            if (!node.values.has(value)) throw new InvalidInput(path);
+            frame.value = node.values.get(value);
+          } else {
+            if (node.base === "Text" ? typeof value !== "string" : !decimals.has(value)) throw new InvalidInput(path);
+            frame.domain = node;
+          }
+          return;
+        }
+        if (!raw && !node.brand.has(value)) throw new InvalidInput(path);
         frame.fields = node.fields;
         frame.brand = node.brand;
       } else if (type[0] === "object") {
         frame.fields = type[1];
-        frame.brand = type[2];
+        frame.brand = Object.hasOwn(type, 2) ? type[2] : undefined;
+        if (frame.brand && value && (brandedRecords.has(value) || Object.hasOwn(value, recordMarker))) {
+          throw new InvalidInput(path);
+        }
       }
       if (!frame.fields || decimals.has(value) || !value || typeof value !== "object" ||
           ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new InvalidInput(path);
@@ -882,7 +917,19 @@ export function defineBindings(bindings) {
 
   for (const [name, node] of types) {
     const id = suffix(name);
-    if (node.kind === "record") constructor("c_" + id, ["object", node.fields, node.brand]);
+    if (Object.hasOwn(node, "values")) {
+      api["c_" + id] = value => checked(() => boxDomain(node, scan(node.base, value, false, true).value));
+      api["base_" + id] = value => checked(() => {
+        if (!node.values.has(value)) throw new InvalidInput("$");
+        return node.values.get(value);
+      });
+    } else {
+      constructor("c_" + id, ["object", node.fields, node.brand]);
+      if (node.kind === "where") api["base_" + id] = value => checked(() => {
+        if (!node.brand.has(value)) throw new InvalidInput("$");
+        return scan(["object", node.fields], value, false, true).value;
+      });
+    }
     codecs("t_" + id, ["ref", name]);
   }
   for (const [kind, , , payload] of events) {

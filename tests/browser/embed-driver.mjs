@@ -4,6 +4,7 @@ import { createRuntime } from "@velme/runtime";
 import * as runtimeEntry from "@velme/runtime";
 import { defineBindings } from "@velme/runtime/generated";
 import { bindings as reversedBindings } from "./reversed/bindings.mjs";
+import * as domains from "./domains/bindings.mjs";
 import * as nullable from "./optional/bindings.mjs";
 import * as gridModule from "./grid/bindings.mjs";
 import * as echoModule from "./echo/bindings.mjs";
@@ -38,7 +39,7 @@ export async function exercise(wasm, build, fixture) {
     };
   }
   function load(test, options = {}) {
-    const snapshot = capture(test);
+    const snapshot = capture(test, test.name.startsWith("domain-") ? fixture.domains : fixture);
     const result = loadLocked(wasm, build, snapshot, { roots: test.roots },
       { trace: true, limits: Object.fromEntries(test.loadLimits ?? fixture.limits), ...options });
     snapshot.source.fill(0);
@@ -182,6 +183,7 @@ export async function exercise(wasm, build, fixture) {
     check((await program.call(0, {})).failure?.reason === "disposed", "disposed");
   }
   const echo = fixture.cases.find((c) => c.name === "exact");
+  await domainValues(wasm, build, capture({}, fixture.domains));
   await optionalValues(wasm, build, capture({}, fixture.optional));
   await generatedLimits(wasm, build, capture({}, fixture.grid));
   await generated(wasm, build, capture(echo), echo, fixture.rawFrames, results["ordered-load"], fixture.limits);
@@ -672,4 +674,83 @@ async function optionalValues(wasm, build, snapshot) {
   } finally {
     loaded.value.dispose();
   }
+}
+
+// AC-EMB-11, AC-EMB-15. Access and codecs enforce provenance even through nullable fields.
+async function domainValues(wasm, build, snapshot) {
+  const d = domains;
+  const bytes = text => new TextEncoder().encode(text);
+  const text = data => new TextDecoder().decode(data);
+  const amount = decimal("19.50").value;
+  const fields = { low: amount, high: amount, a: d.c_41(amount).value, b: d.c_42(amount).value,
+    c: d.c_43("Z").value, d: d.c_44("Z").value, spare: [] };
+  const row = d.c_526f77(fields).value;
+  const wire = '{"low":19.5,"high":19.5,"a":19.5,"b":19.5,"c":"Z","d":"Z","spare":[]}';
+  const invalid = (result, path) => check(!result.ok && !("trust" in result) &&
+    result.failure.reason === "invalid_input" && result.failure.diagnostics[0].path === path, "domain " + path);
+  check(Object.isFrozen(row) && d.base_41(fields.a).value === amount, "exact Decimal");
+  for (const value of [19, "19", { ...amount }, new Proxy(amount, {})]) invalid(d.c_41(value), "$");
+  invalid(d.c_43("\ud800"), "$");
+  const view = d.base_526f77(row).value;
+  check(Object.isFrozen(view) && view.a === fields.a && d.c_526f77(view).ok, "immutable base");
+  for (const [key, id, other] of [["a", "41", "b"], ["b", "42", "a"], ["c", "43", "d"], ["d", "44", "c"]]) {
+    const value = fields[key];
+    check(Object.isFrozen(value) && !Reflect.ownKeys(value).length, "opaque " + key);
+    for (const bad of [fields[other], { ...value }, new Proxy(value, {}), d["base_" + id](value).value]) {
+      invalid(d["base_" + id](bad), "$");
+      invalid(d["encode_t_" + id](bad), "$");
+      invalid(d.c_526f77({ ...fields, [key]: bad }), "$." + key);
+    }
+    invalid(d["c_" + id](fields[other]), "$");
+  }
+  for (const bad of [{ ...row }, new Proxy(row, {})]) {
+    invalid(d.base_526f77(bad), "$");
+    invalid(d.encode_i_4563686f({ orders: [row, null, bad] }), "$.orders[2]");
+  }
+  const input = { orders: [row, null, row] };
+  const encoded = d.encode_i_4563686f(input);
+  check(text(encoded.value) === '{"orders":[' + wire + ',null,' + wire + ']}', "base bytes");
+  const decoded = d.decode_i_4563686f(encoded.value).value;
+  check(decoded.orders[0].a !== fields.a && text(d.encode_i_4563686f(decoded).value) === text(encoded.value),
+    "fresh nested identities");
+  const raw = await loadLocked(wasm, build, snapshot, { roots: ["Echo", "Choices"] });
+  check(raw.ok, "numeric domain load");
+  try {
+    const frame = bytes('{"xs":[' + '"",'.repeat(10000) + Array(17).fill('"' + "z".repeat(1024 * 1024) + '"').join(",") + ']}');
+    const base = await raw.value.call(1, frame);
+    check(base.failure?.diagnostics[0].code === "VL0902", "base bytes before list");
+    const reversed = { spare: [], d: "Z", c: "Z", b: amount, a: amount, high: amount, low: amount };
+    const ordered = await raw.value.call(0, { orders: [reversed] });
+    check(ordered.ok && text(ordered.bytes) === "[" + wire + "]", "numeric domain declaration order");
+    const noncanonical = await raw.value.call(0, bytes('{"orders":[' + wire.replace("19.5", "19.50") + ']}'));
+    check(!noncanonical.ok, "raw domain decimal must be canonical");
+  } finally { raw.value.dispose(); }
+  const rejected = d.decode_t_43(bytes('"outside"')).value;
+  check(d.c_43("outside").ok && text(d.encode_t_43(rejected).value) === '"outside"', "unchecked choices");
+  const loaded = await createRuntime(wasm, build).loadLocked(snapshot, d.bindings, { roots: ["Echo", "Choices"] });
+  check(loaded.ok, "domain load");
+  try {
+    const call = loaded.value.goals.g_4563686f;
+    // P9e2 review 2: the byte cap precedes a list overflow even in a skipped subtree.
+    const choices = loaded.value.goals.g_43686f69636573;
+    const empty = d.c_43("").value;
+    const big = d.c_43("z".repeat(1024 * 1024)).value;
+    const many = Array(10000).fill(empty);
+    const tail = Array(17).fill(big);
+    check((await choices({ xs: Array(10000).fill(fields.c) })).ok, "domain list at bound");
+    check((await choices({ xs: [...many, big] })).failure?.diagnostics[0].code === "VL0606", "short overflow");
+    const oversized = await choices({ xs: [...many, ...tail] });
+    check(oversized.failure?.diagnostics[0].code === "VL0902", "domain bytes before list");
+    const largeRow = d.c_526f77({ ...fields, c: big }).value;
+    const nested = await call({ orders: [...Array(10000).fill(null), ...Array(17).fill(largeRow)] });
+    check(nested.failure?.diagnostics[0].code === "VL0902", "nested domain bytes before list");
+    const good = await call(input);
+    check(good.ok && d.base_42(good.value[0].b).ok, "output identities");
+    const bad = d.c_526f77({ ...fields, c: rejected }).value;
+    for (let i = 0; i < 2; i++) {
+      const result = await call({ orders: [row, null, bad] });
+      check(result.trust.compiler_version && result.failure.diagnostics[0].message.includes("orders[2].c"),
+        "native membership every call");
+    }
+  } finally { loaded.value.dispose(); }
 }

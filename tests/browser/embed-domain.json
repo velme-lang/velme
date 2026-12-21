@@ -1,0 +1,656 @@
+{
+  "artifacts": [
+    [
+      "b3:ba5c616b441295fad4afa83c25b5a62eecae1a14289a5632667682450eaf91d9",
+      "{\"ir\":{\"body\":{\"args\":[{\"kind\":\"input\",\"name\":\"t\"},{\"kind\":\"input\",\"name\":\"t\"}],\"kind\":\"builtin\",\"name\":\"concat\"},\"builtins_version\":\"0.4\",\"domains\":{\"Loud\":{\"base\":{\"t\":\"Text\"}}},\"effects\":[],\"goal\":\"Append\",\"inputs\":[[\"t\",{\"t\":\"Text\"}]],\"ir_version\":\"0.4\",\"output\":{\"name\":\"Loud\",\"t\":\"Domain\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:85bc3f3be5c1decfd89d6f0cf21d52f49f2fce7661702339bd860df4bf710214\",\"format\":\"velme-artifact/1\",\"goal\":\"Append\",\"ir_version\":\"0.4\",\"kind\":\"leaf\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:5d2ad38d471fd44ffb19dcea0e92ed277172649ffb31d3c90c2d42ee9432ac7f\",\"synthesis_key\":\"b3:cdf3610026802db71892ab8ccd53fc4ac784ab6ba43db553fbe06d67e5a4b720\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:71f55ee9d1e1a6968666fb6232fe15acc9a175b47b006b8526b1230174a04bab",
+      "{\"ir\":{\"body\":{\"kind\":\"local\",\"name\":\"result\"},\"builtins_version\":\"0.4\",\"calls\":[{\"args\":[{\"kind\":\"input\",\"name\":\"t\"}],\"binding\":\"result\",\"goal\":\"Append\",\"goal_signature\":\"b3:5d2ad38d471fd44ffb19dcea0e92ed277172649ffb31d3c90c2d42ee9432ac7f\",\"kind\":\"call\"}],\"domains\":{\"Loud\":{\"base\":{\"t\":\"Text\"}}},\"effects\":[],\"goal\":\"Relay\",\"inputs\":[[\"t\",{\"t\":\"Text\"}]],\"ir_version\":\"0.4\",\"output\":{\"t\":\"Text\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[{\"binding\":\"result\",\"goal\":\"Append\",\"signature\":\"b3:5d2ad38d471fd44ffb19dcea0e92ed277172649ffb31d3c90c2d42ee9432ac7f\"}],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:9a1ca51033f68c696bac445923f5b2c42720a1033ff4c016ab5907468ceba028\",\"format\":\"velme-artifact/1\",\"goal\":\"Relay\",\"ir_version\":\"0.4\",\"kind\":\"wired\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:615f02083a52b0d461711278332179fc85ad33424864fbce8fb30b948f57357c\",\"synthesis_key\":\"b3:7305eec3349abe3458d4328f1e2fce1a08deb620d5a00a31980b4869788bb589\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:3356a0dbbd93b639fde597e32a46e56f4bfd35e5532272a527ed4c9846a33f18",
+      "{\"ir\":{\"body\":{\"args\":[{\"kind\":\"input\",\"name\":\"t\"},{\"kind\":\"input\",\"name\":\"t\"}],\"kind\":\"builtin\",\"name\":\"concat\"},\"builtins_version\":\"0.4\",\"domains\":{\"Loud\":{\"base\":{\"t\":\"Text\"}}},\"effects\":[],\"goal\":\"Say\",\"inputs\":[[\"t\",{\"name\":\"Loud\",\"t\":\"Domain\"}]],\"ir_version\":\"0.4\",\"output\":{\"name\":\"Loud\",\"t\":\"Domain\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:cdb1a49507812d4029bfd12f4af057b1a880c39e57ccc6d6f7748af6d9dca20a\",\"format\":\"velme-artifact/1\",\"goal\":\"Say\",\"ir_version\":\"0.4\",\"kind\":\"leaf\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:677d17ddd2857c53c700e968b248ea42c85c29501e5aa55643d3736bf20581c4\",\"synthesis_key\":\"b3:129073f78206a52e1db99158a36b2d5ca11a90867626a7f3a40f45b93a964426\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:3c975f1620613f07cf3c6b84b61a4e6bac47224d35647b3ee19288658fdd1d84",
+      "{\"ir\":{\"body\":{\"kind\":\"local\",\"name\":\"result\"},\"builtins_version\":\"0.4\",\"calls\":[{\"args\":[{\"kind\":\"input\",\"name\":\"t\"}],\"binding\":\"result\",\"goal\":\"Say\",\"goal_signature\":\"b3:677d17ddd2857c53c700e968b248ea42c85c29501e5aa55643d3736bf20581c4\",\"kind\":\"call\"}],\"domains\":{\"Loud\":{\"base\":{\"t\":\"Text\"}}},\"effects\":[],\"goal\":\"Speak\",\"inputs\":[[\"t\",{\"name\":\"Loud\",\"t\":\"Domain\"}]],\"ir_version\":\"0.4\",\"output\":{\"name\":\"Loud\",\"t\":\"Domain\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[{\"binding\":\"result\",\"goal\":\"Say\",\"signature\":\"b3:677d17ddd2857c53c700e968b248ea42c85c29501e5aa55643d3736bf20581c4\"}],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:b8724d4375402a49d497859f46c973ca473d12de87d9ed3516abcb50b2dee601\",\"format\":\"velme-artifact/1\",\"goal\":\"Speak\",\"ir_version\":\"0.4\",\"kind\":\"wired\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:c5bd0a14c530b9ed1e9c654a689c8e1f8dead2a3bef6df5d6186ba5326a864ca\",\"synthesis_key\":\"b3:85a67b518f3c3d43f2a95727bd6c653e95bf66dc4562fd51d6b1d41c77757267\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:dc7f4f51571b6fd5c01ad64c32beef5e7865dbbd56146a6c9c6c936c5c90bc3e",
+      "{\"ir\":{\"body\":{\"kind\":\"input\",\"name\":\"orders\"},\"builtins_version\":\"0.4\",\"domains\":{\"A\":{\"base\":{\"t\":\"Number\"},\"lower\":{\"inclusive\":true,\"value\":18}},\"B\":{\"base\":{\"t\":\"Number\"},\"lower\":{\"inclusive\":true,\"value\":18}},\"C\":{\"base\":{\"t\":\"Text\"},\"members\":[\"Z\",\"A\"]},\"D\":{\"base\":{\"t\":\"Text\"},\"members\":[\"Z\",\"A\"]},\"Row\":{\"base\":{\"name\":\"Row\",\"t\":\"Record\"}}},\"effects\":[],\"goal\":\"Echo\",\"inputs\":[[\"orders\",{\"of\":{\"of\":{\"of\":{\"name\":\"Row\",\"t\":\"Domain\"},\"t\":\"Optional\"},\"t\":\"List\"},\"t\":\"Optional\"}]],\"ir_version\":\"0.4\",\"output\":{\"of\":{\"of\":{\"of\":{\"name\":\"Row\",\"t\":\"Domain\"},\"t\":\"Optional\"},\"t\":\"List\"},\"t\":\"Optional\"},\"types\":{\"Row\":{\"fields\":[[\"low\",{\"t\":\"Number\"}],[\"high\",{\"t\":\"Number\"}],[\"a\",{\"of\":{\"name\":\"A\",\"t\":\"Domain\"},\"t\":\"Optional\"}],[\"b\",{\"of\":{\"name\":\"B\",\"t\":\"Domain\"},\"t\":\"Optional\"}],[\"c\",{\"of\":{\"name\":\"C\",\"t\":\"Domain\"},\"t\":\"Optional\"}],[\"d\",{\"of\":{\"name\":\"D\",\"t\":\"Domain\"},\"t\":\"Optional\"}],[\"spare\",{\"of\":{\"t\":\"Text\"},\"t\":\"List\"}]]}}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:6fdda6b464ce11fe32ac0e55bc2459286f58b2cad940b43d50ffd42fc149cca5\",\"format\":\"velme-artifact/1\",\"goal\":\"Echo\",\"ir_version\":\"0.4\",\"kind\":\"leaf\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:500296fb7072a889da19f51140519cf26fa6bac2334e36ff478c2241ae057f72\",\"synthesis_key\":\"b3:777c96622cf291542dadb3a574d6f723d0347fc8f1874ea238b3aebf9c0db4e0\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:716747a89712195e2176b6272a7ba32908ded0175877e24016eb77deef7b0c05",
+      "{\"ir\":{\"body\":{\"kind\":\"local\",\"name\":\"result\"},\"builtins_version\":\"0.4\",\"calls\":[{\"args\":[{\"kind\":\"input\",\"name\":\"orders\"}],\"binding\":\"result\",\"goal\":\"Echo\",\"goal_signature\":\"b3:500296fb7072a889da19f51140519cf26fa6bac2334e36ff478c2241ae057f72\",\"kind\":\"call\"}],\"domains\":{\"A\":{\"base\":{\"t\":\"Number\"},\"lower\":{\"inclusive\":true,\"value\":18}},\"B\":{\"base\":{\"t\":\"Number\"},\"lower\":{\"inclusive\":true,\"value\":18}},\"C\":{\"base\":{\"t\":\"Text\"},\"members\":[\"Z\",\"A\"]},\"D\":{\"base\":{\"t\":\"Text\"},\"members\":[\"Z\",\"A\"]},\"Row\":{\"base\":{\"name\":\"Row\",\"t\":\"Record\"}}},\"effects\":[],\"goal\":\"Parent\",\"inputs\":[[\"orders\",{\"of\":{\"of\":{\"of\":{\"name\":\"Row\",\"t\":\"Domain\"},\"t\":\"Optional\"},\"t\":\"List\"},\"t\":\"Optional\"}]],\"ir_version\":\"0.4\",\"output\":{\"of\":{\"of\":{\"of\":{\"name\":\"Row\",\"t\":\"Domain\"},\"t\":\"Optional\"},\"t\":\"List\"},\"t\":\"Optional\"},\"types\":{\"Row\":{\"fields\":[[\"low\",{\"t\":\"Number\"}],[\"high\",{\"t\":\"Number\"}],[\"a\",{\"of\":{\"name\":\"A\",\"t\":\"Domain\"},\"t\":\"Optional\"}],[\"b\",{\"of\":{\"name\":\"B\",\"t\":\"Domain\"},\"t\":\"Optional\"}],[\"c\",{\"of\":{\"name\":\"C\",\"t\":\"Domain\"},\"t\":\"Optional\"}],[\"d\",{\"of\":{\"name\":\"D\",\"t\":\"Domain\"},\"t\":\"Optional\"}],[\"spare\",{\"of\":{\"t\":\"Text\"},\"t\":\"List\"}]]}}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[{\"binding\":\"result\",\"goal\":\"Echo\",\"signature\":\"b3:500296fb7072a889da19f51140519cf26fa6bac2334e36ff478c2241ae057f72\"}],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:d73152120ed6bed1aa84e4613e58e560d031c52098275c840488b565d184488c\",\"format\":\"velme-artifact/1\",\"goal\":\"Parent\",\"ir_version\":\"0.4\",\"kind\":\"wired\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:c4f50ef04a98c336f8c17a2e864dcbfda91a4c721b37dadd44e28f4a7e6f5ec7\",\"synthesis_key\":\"b3:63b3ca9d7e71f904e985fdf5df2f63c39c1d0a47d901c46bd158fe1b33cca3ce\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:39cf61717bee01fd154809035724f17b99e0043324c673ab5cfaeb27e1c60a08",
+      "{\"ir\":{\"body\":{\"kind\":\"literal\",\"type\":{\"t\":\"Number\"},\"value\":1},\"builtins_version\":\"0.4\",\"calls\":[{\"args\":[{\"kind\":\"input\",\"name\":\"orders\"}],\"binding\":\"rows\",\"goal\":\"Echo\",\"goal_signature\":\"b3:500296fb7072a889da19f51140519cf26fa6bac2334e36ff478c2241ae057f72\",\"kind\":\"call\"}],\"domains\":{\"A\":{\"base\":{\"t\":\"Number\"},\"lower\":{\"inclusive\":true,\"value\":18}},\"B\":{\"base\":{\"t\":\"Number\"},\"lower\":{\"inclusive\":true,\"value\":18}},\"C\":{\"base\":{\"t\":\"Text\"},\"members\":[\"Z\",\"A\"]},\"D\":{\"base\":{\"t\":\"Text\"},\"members\":[\"Z\",\"A\"]},\"Row\":{\"base\":{\"name\":\"Row\",\"t\":\"Record\"}}},\"effects\":[],\"goal\":\"Boundary\",\"inputs\":[[\"orders\",{\"of\":{\"of\":{\"name\":\"Row\",\"t\":\"Domain\"},\"t\":\"Optional\"},\"t\":\"List\"}]],\"ir_version\":\"0.4\",\"output\":{\"t\":\"Number\"},\"types\":{\"Row\":{\"fields\":[[\"low\",{\"t\":\"Number\"}],[\"high\",{\"t\":\"Number\"}],[\"a\",{\"of\":{\"name\":\"A\",\"t\":\"Domain\"},\"t\":\"Optional\"}],[\"b\",{\"of\":{\"name\":\"B\",\"t\":\"Domain\"},\"t\":\"Optional\"}],[\"c\",{\"of\":{\"name\":\"C\",\"t\":\"Domain\"},\"t\":\"Optional\"}],[\"d\",{\"of\":{\"name\":\"D\",\"t\":\"Domain\"},\"t\":\"Optional\"}],[\"spare\",{\"of\":{\"t\":\"Text\"},\"t\":\"List\"}]]}}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[{\"binding\":\"rows\",\"goal\":\"Echo\",\"signature\":\"b3:500296fb7072a889da19f51140519cf26fa6bac2334e36ff478c2241ae057f72\"}],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:b387496d321e5723972c07f1abc999fd0b286d3db6d10245299d369aedf5faea\",\"format\":\"velme-artifact/1\",\"goal\":\"Boundary\",\"ir_version\":\"0.4\",\"kind\":\"composite\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:c961594f9c0b2aa5b10e765fef6c1da44001041c8e08233c565fcfe24fab1253\",\"synthesis_key\":\"b3:837334e0586e652ecd3020d2c2d3ba6851838eecb0c4e844678c5e8dee9228b8\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:9cdceb81b23903b2acb9daf8fa2d03fbe859ee2afce306fb1957407445058e7b",
+      "{\"ir\":{\"body\":{\"kind\":\"input\",\"name\":\"xs\"},\"builtins_version\":\"0.4\",\"domains\":{\"C\":{\"base\":{\"t\":\"Text\"},\"members\":[\"Z\",\"A\"]}},\"effects\":[],\"goal\":\"Choices\",\"inputs\":[[\"xs\",{\"of\":{\"name\":\"C\",\"t\":\"Domain\"},\"t\":\"List\"}]],\"ir_version\":\"0.4\",\"output\":{\"of\":{\"name\":\"C\",\"t\":\"Domain\"},\"t\":\"List\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:17da85dae40d9a25dffc4a97311eca9358018ba36e5a76c563f14ca27594d020\",\"format\":\"velme-artifact/1\",\"goal\":\"Choices\",\"ir_version\":\"0.4\",\"kind\":\"leaf\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:f9dd90e2ed1e7ad4e5e38ce3dfbbd0a9fe978a5510086da7be7bdd072f7aff40\",\"synthesis_key\":\"b3:d9aa09bcc4f964d3bdfea19966f2ff28c3f0b5c9a5d97598e229806fec2c7086\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:7dfd8600245fa63cd5c915f71f893cba573d517c129c5838560128d2570810d8",
+      "{\"ir\":{\"body\":{\"kind\":\"binary\",\"left\":{\"kind\":\"input\",\"name\":\"n\"},\"op\":\"sub\",\"right\":{\"kind\":\"literal\",\"type\":{\"t\":\"Number\"},\"value\":1}},\"builtins_version\":\"0.4\",\"domains\":{\"A\":{\"base\":{\"t\":\"Number\"},\"lower\":{\"inclusive\":true,\"value\":18}}},\"effects\":[],\"goal\":\"Shift\",\"inputs\":[[\"n\",{\"t\":\"Number\"}]],\"ir_version\":\"0.4\",\"output\":{\"name\":\"A\",\"t\":\"Domain\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:dc0e7a8f9107b9ceefed908ec5f6ff48f18b4d773e5afb3cbb483d22ee8d8d7b\",\"format\":\"velme-artifact/1\",\"goal\":\"Shift\",\"ir_version\":\"0.4\",\"kind\":\"leaf\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:c1cda1150f2d0b91746efa0c2ef7697e33b28a5d459c8d09dc462738c9c9bd43\",\"synthesis_key\":\"b3:3b2d013ce18812717564cf87ffc63407882c3f2e187011716a3dddccf13f2f12\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ],
+    [
+      "b3:e8d5903a50c8f3765dbef210c3a27212bb4ae32f43adf8d7070cb9ade380f73e",
+      "{\"ir\":{\"body\":{\"kind\":\"local\",\"name\":\"result\"},\"builtins_version\":\"0.4\",\"calls\":[{\"args\":[{\"kind\":\"input\",\"name\":\"n\"}],\"binding\":\"result\",\"goal\":\"Shift\",\"goal_signature\":\"b3:c1cda1150f2d0b91746efa0c2ef7697e33b28a5d459c8d09dc462738c9c9bd43\",\"kind\":\"call\"}],\"domains\":{\"A\":{\"base\":{\"t\":\"Number\"},\"lower\":{\"inclusive\":true,\"value\":18}}},\"effects\":[],\"goal\":\"Outer\",\"inputs\":[[\"n\",{\"t\":\"Number\"}]],\"ir_version\":\"0.4\",\"output\":{\"name\":\"A\",\"t\":\"Domain\"},\"types\":{}},\"manifest\":{\"backend\":\"velme-test-support\",\"builtins_version\":\"0.4\",\"children\":[{\"binding\":\"result\",\"goal\":\"Shift\",\"signature\":\"b3:c1cda1150f2d0b91746efa0c2ef7697e33b28a5d459c8d09dc462738c9c9bd43\"}],\"compiler_version\":\"0.5.0-alpha.1\",\"contract_key\":\"b3:fab20b9e60b4c1d55823577cd7703b2b73d67da22abe9b240d6078f4a5ede11e\",\"format\":\"velme-artifact/1\",\"goal\":\"Outer\",\"ir_version\":\"0.4\",\"kind\":\"wired\",\"language_version\":\"0.4\",\"model_version\":\"velme-test-support@hand-written\",\"prompt_version\":\"hand-written\",\"provider\":\"external\",\"signature\":\"b3:a8c1adc340a3508d4edbd6ea92107feb35f5434efe3a87d3a79d0cc23eea9548\",\"synthesis_key\":\"b3:6c8b223eaec97b2c32f028e921e170735f5cbce629772c62620bb1d5a26d1023\",\"verification\":{\"examples\":0,\"generated_inputs\":0,\"input_set\":\"b3:d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab\",\"max_fuel_observed\":0}}}"
+    ]
+  ],
+  "lock": "# Generated by `velme build`. Commit this file. Do not edit by hand.\nversion  = 1\nlanguage = \"0.4\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Append\"\nsignature     = \"b3:5d2ad38d471fd44ffb19dcea0e92ed277172649ffb31d3c90c2d42ee9432ac7f\"\ncontract_key  = \"b3:85bc3f3be5c1decfd89d6f0cf21d52f49f2fce7661702339bd860df4bf710214\"\nartifact      = \"b3:ba5c616b441295fad4afa83c25b5a62eecae1a14289a5632667682450eaf91d9\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Boundary\"\nsignature     = \"b3:c961594f9c0b2aa5b10e765fef6c1da44001041c8e08233c565fcfe24fab1253\"\ncontract_key  = \"b3:b387496d321e5723972c07f1abc999fd0b286d3db6d10245299d369aedf5faea\"\nartifact      = \"b3:39cf61717bee01fd154809035724f17b99e0043324c673ab5cfaeb27e1c60a08\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Choices\"\nsignature     = \"b3:f9dd90e2ed1e7ad4e5e38ce3dfbbd0a9fe978a5510086da7be7bdd072f7aff40\"\ncontract_key  = \"b3:17da85dae40d9a25dffc4a97311eca9358018ba36e5a76c563f14ca27594d020\"\nartifact      = \"b3:9cdceb81b23903b2acb9daf8fa2d03fbe859ee2afce306fb1957407445058e7b\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Echo\"\nsignature     = \"b3:500296fb7072a889da19f51140519cf26fa6bac2334e36ff478c2241ae057f72\"\ncontract_key  = \"b3:6fdda6b464ce11fe32ac0e55bc2459286f58b2cad940b43d50ffd42fc149cca5\"\nartifact      = \"b3:dc7f4f51571b6fd5c01ad64c32beef5e7865dbbd56146a6c9c6c936c5c90bc3e\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Outer\"\nsignature     = \"b3:a8c1adc340a3508d4edbd6ea92107feb35f5434efe3a87d3a79d0cc23eea9548\"\ncontract_key  = \"b3:fab20b9e60b4c1d55823577cd7703b2b73d67da22abe9b240d6078f4a5ede11e\"\nartifact      = \"b3:e8d5903a50c8f3765dbef210c3a27212bb4ae32f43adf8d7070cb9ade380f73e\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Parent\"\nsignature     = \"b3:c4f50ef04a98c336f8c17a2e864dcbfda91a4c721b37dadd44e28f4a7e6f5ec7\"\ncontract_key  = \"b3:d73152120ed6bed1aa84e4613e58e560d031c52098275c840488b565d184488c\"\nartifact      = \"b3:716747a89712195e2176b6272a7ba32908ded0175877e24016eb77deef7b0c05\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Relay\"\nsignature     = \"b3:615f02083a52b0d461711278332179fc85ad33424864fbce8fb30b948f57357c\"\ncontract_key  = \"b3:9a1ca51033f68c696bac445923f5b2c42720a1033ff4c016ab5907468ceba028\"\nartifact      = \"b3:71f55ee9d1e1a6968666fb6232fe15acc9a175b47b006b8526b1230174a04bab\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Say\"\nsignature     = \"b3:677d17ddd2857c53c700e968b248ea42c85c29501e5aa55643d3736bf20581c4\"\ncontract_key  = \"b3:cdb1a49507812d4029bfd12f4af057b1a880c39e57ccc6d6f7748af6d9dca20a\"\nartifact      = \"b3:3356a0dbbd93b639fde597e32a46e56f4bfd35e5532272a527ed4c9846a33f18\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Shift\"\nsignature     = \"b3:c1cda1150f2d0b91746efa0c2ef7697e33b28a5d459c8d09dc462738c9c9bd43\"\ncontract_key  = \"b3:dc0e7a8f9107b9ceefed908ec5f6ff48f18b4d773e5afb3cbb483d22ee8d8d7b\"\nartifact      = \"b3:7dfd8600245fa63cd5c915f71f893cba573d517c129c5838560128d2570810d8\"\n\n[[goal]]\nfile          = \"test.velme\"\nname          = \"Speak\"\nsignature     = \"b3:c5bd0a14c530b9ed1e9c654a689c8e1f8dead2a3bef6df5d6186ba5326a864ca\"\ncontract_key  = \"b3:b8724d4375402a49d497859f46c973ca473d12de87d9ed3516abcb50b2dee601\"\nartifact      = \"b3:3c975f1620613f07cf3c6b84b61a4e6bac47224d35647b3ee19288658fdd1d84\"\n",
+  "path": "test.velme",
+  "source": "language: velme/0.4\ntype A = Number where value >= 18\ntype B = Number where value >= 18\ntype C = Text one of \"Z\", \"A\"\ntype D = Text one of \"Z\", \"A\"\ntype Loud = Text where concat(value, \"!\") != \"!\"\ngoal Append(t: Text) -> Loud:\n    plan: \"Append.\"\ngoal Relay(t: Text) -> Text:\n    call:\n        result = Append(t)\n    plan: \"Forward.\"\ngoal Say(t: Loud) -> Loud:\n    plan: \"Append.\"\ngoal Speak(t: Loud) -> Loud:\n    call:\n        result = Say(t)\n    plan: \"Forward.\"\ntype Row where value.low <= value.high and 10 / value.high > 0:\n    low: Number\n    high: Number\n    a: A?\n    b: B?\n    c: C?\n    d: D?\n    spare: List<Text>\ngoal Echo(orders: List<Row?>?) -> List<Row?>?:\n    plan: \"Echo.\"\ngoal Parent(orders: List<Row?>?) -> List<Row?>?:\n    call:\n        result = Echo(orders)\n    plan: \"Forward.\"\ngoal Boundary(orders: List<Row?>) -> Number:\n    call:\n        rows = Echo(orders)\n    plan: \"Return one.\"\ngoal Choices(xs: List<C>) -> List<C>:\n    plan: \"Echo.\"\ngoal Shift(n: Number) -> A:\n    plan: \"Decrement.\"\n    check:\n        - result >= 18\ngoal Outer(n: Number) -> A:\n    call:\n        result = Shift(n)\n    plan: \"Forward.\"\n",
+  "cases": [
+    {
+      "name": "domain-Parent",
+      "roots": [
+        "Parent"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": []
+    },
+    {
+      "name": "domain-Parent-null",
+      "roots": [
+        "Parent"
+      ],
+      "input": "{\"orders\":null}",
+      "limits": []
+    },
+    {
+      "name": "domain-Parent-absent",
+      "roots": [
+        "Parent"
+      ],
+      "input": "{\"orders\":[{\"low\":1,\"high\":4,\"a\":null,\"b\":null,\"c\":null,\"d\":null,\"spare\":[\"x\",\"y\"]}]}",
+      "limits": []
+    },
+    {
+      "name": "domain-Echo",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": []
+    },
+    {
+      "name": "domain-Echo-null",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":null}",
+      "limits": []
+    },
+    {
+      "name": "domain-Echo-absent",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[{\"low\":1,\"high\":4,\"a\":null,\"b\":null,\"c\":null,\"d\":null,\"spare\":[\"x\",\"y\"]}]}",
+      "limits": []
+    },
+    {
+      "name": "domain-low",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},null,{\"low\":5,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": []
+    },
+    {
+      "name": "domain-a",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},null,{\"low\":1,\"high\":4,\"a\":17,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": []
+    },
+    {
+      "name": "domain-c",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"X\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": []
+    },
+    {
+      "name": "domain-high",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},null,{\"low\":0,\"high\":0,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": []
+    },
+    {
+      "name": "domain-Shift",
+      "roots": [
+        "Shift"
+      ],
+      "input": "{\"n\":20}",
+      "limits": []
+    },
+    {
+      "name": "domain-Shift-bad",
+      "roots": [
+        "Shift"
+      ],
+      "input": "{\"n\":18}",
+      "limits": []
+    },
+    {
+      "name": "domain-Outer",
+      "roots": [
+        "Outer"
+      ],
+      "input": "{\"n\":20}",
+      "limits": []
+    },
+    {
+      "name": "domain-Outer-bad",
+      "roots": [
+        "Outer"
+      ],
+      "input": "{\"n\":18}",
+      "limits": []
+    },
+    {
+      "name": "domain-Say",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": []
+    },
+    {
+      "name": "domain-Speak",
+      "roots": [
+        "Speak"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": []
+    },
+    {
+      "name": "domain-Append",
+      "roots": [
+        "Append"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": []
+    },
+    {
+      "name": "domain-Relay",
+      "roots": [
+        "Relay"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": []
+    },
+    {
+      "name": "domain-Saymax_fuel7",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_fuel",
+          "7"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Saymax_fuel8",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_fuel",
+          "8"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Saymax_fuel11",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_fuel",
+          "11"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Saymax_fuel12",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_fuel",
+          "12"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Saymax_fuel19",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_fuel",
+          "19"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Saymax_fuel20",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_fuel",
+          "20"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Saymax_memory23",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_memory",
+          "23"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Saymax_memory24",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_memory",
+          "24"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Saymax_memory47",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_memory",
+          "47"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Saymax_memory48",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_memory",
+          "48"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Saymax_memory71",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_memory",
+          "71"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Saymax_memory72",
+      "roots": [
+        "Say"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_memory",
+          "72"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Relaymax_fuel1",
+      "roots": [
+        "Relay"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_fuel",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Relaymax_fuel3",
+      "roots": [
+        "Relay"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_fuel",
+          "3"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Relaymax_fuel4",
+      "roots": [
+        "Relay"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_fuel",
+          "4"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Relaymax_fuel11",
+      "roots": [
+        "Relay"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_fuel",
+          "11"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Relaymax_fuel12",
+      "roots": [
+        "Relay"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_fuel",
+          "12"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Relaymax_memory23",
+      "roots": [
+        "Relay"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_memory",
+          "23"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Relaymax_memory24",
+      "roots": [
+        "Relay"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_memory",
+          "24"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Relaymax_memory47",
+      "roots": [
+        "Relay"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_memory",
+          "47"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Relaymax_memory48",
+      "roots": [
+        "Relay"
+      ],
+      "input": "{\"t\":\"abc\"}",
+      "limits": [
+        [
+          "max_memory",
+          "48"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Parentmax_fuel84",
+      "roots": [
+        "Parent"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "84"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Parentmax_fuel85",
+      "roots": [
+        "Parent"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "85"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Parentmax_fuel86",
+      "roots": [
+        "Parent"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "86"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Parentmax_fuel171",
+      "roots": [
+        "Parent"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "171"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Parentmax_fuel172",
+      "roots": [
+        "Parent"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "172"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Echomax_fuel84",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "84"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Echomax_fuel85",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "85"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Echomax_fuel86",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "86"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Echomax_fuel170",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "170"
+        ]
+      ]
+    },
+    {
+      "name": "domain-Echomax_fuel171",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "171"
+        ]
+      ]
+    },
+    {
+      "name": "domain-child85",
+      "roots": [
+        "Boundary"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "85"
+        ]
+      ]
+    },
+    {
+      "name": "domain-child86",
+      "roots": [
+        "Boundary"
+      ],
+      "input": "{\"orders\":[null,{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "86"
+        ]
+      ]
+    },
+    {
+      "name": "domain-competing",
+      "roots": [
+        "Parent"
+      ],
+      "input": "{\"orders\":[{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":1,\"high\":4,\"a\":17,\"b\":16,\"c\":\"bad\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},{\"low\":5,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": []
+    },
+    {
+      "name": "domain-reject56",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},null,{\"low\":0,\"high\":0,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "56"
+        ]
+      ]
+    },
+    {
+      "name": "domain-reject57",
+      "roots": [
+        "Echo"
+      ],
+      "input": "{\"orders\":[{\"low\":1,\"high\":4,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]},null,{\"low\":0,\"high\":0,\"a\":19,\"b\":20,\"c\":\"Z\",\"d\":\"A\",\"spare\":[\"x\",\"y\"]}]}",
+      "limits": [
+        [
+          "max_fuel",
+          "57"
+        ]
+      ]
+    }
+  ]
+}

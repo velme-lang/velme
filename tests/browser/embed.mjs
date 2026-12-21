@@ -10,6 +10,9 @@ const [scratch, stage, cli] = process.argv.slice(2);
 const fixture = JSON.parse(await readFile("tests/browser/embed.json", "utf8"));
 fixture.cart = JSON.parse(await readFile(join(stage, "state-table.json"), "utf8")).demos.find((d) => d.id === "cart");
 const expected = JSON.parse(await readFile("tests/browser/embed-native.json", "utf8"));
+fixture.domains = JSON.parse(await readFile("tests/browser/embed-domain.json", "utf8"));
+fixture.cases.push(...fixture.domains.cases);
+Object.assign(expected, JSON.parse(await readFile("tests/browser/embed-domain-native.json", "utf8")));
 const names = fixture.cases.flatMap(({ name }) =>
   ["skipped", "effects", "p9d3_r2_f3_invalid_limits"].includes(name) ? [name] : [name, name + "-load"]).sort();
 assert.ok(names.length);
@@ -37,6 +40,7 @@ for (const [name, data, roots] of [
   ["echo", fixture, ["Echo", "Divide"]],
   ["reversed", fixture, ["Divide", "Echo"]],
   ["grid", fixture.grid, ["Grid"]],
+  ["domains", fixture.domains, ["Echo", "Choices"]],
   ["optional", fixture.optional, ["Maybe"]],
 ]) {
   const folder = join(dir, name);

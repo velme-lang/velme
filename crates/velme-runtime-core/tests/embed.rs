@@ -309,7 +309,7 @@ fn ac_emb_02_run_does_not_recheck_examples_or_classify_manifest_kind() {
 }
 
 #[test]
-fn ac_emb_14_closed_policy_and_unsupported_types() {
+fn ac_emb_14_closed_policy_and_domains() {
     let source = r#"language: velme/0.4
 type State:
     count: Number
@@ -339,6 +339,14 @@ goal Maybe(xs: List<Number?>) -> List<Number?>:
         state: "State",
         payload: Some("Step"),
     };
+    let constrained = Fixture::build(
+        &source.replace("type State:", "type State where value.count >= 0:"),
+        &[("Echo", input("x")), ("Maybe", input("xs"))],
+    );
+    constrained.snapshot(|s| {
+        let h = embed::load(s, &["Update"], &[event], &[]).unwrap();
+        assert_eq!(h.event_slot("advance").unwrap(), 0);
+    });
     f.snapshot(|s| {
         let load = |events: &[Event<'_>]| embed::load(s, &["Update"], events, &[]);
         // p9c1_r1_9: Echo is compatible and reachable, but not selected by Update's policy.
@@ -384,7 +392,7 @@ goal Maybe(xs: List<Number?>) -> List<Number?>:
         "language: velme/0.3\ntype Age = Number where value >= 18\ngoal Adult(x: Age) -> Age:\n    plan: \"Echo.\"\n",
         &[("Adult", input("x"))],
     );
-    host(domain.reject(&["Adult"]), HostReason::UnsupportedType);
+    domain.load(&["Adult"], &[]).unwrap();
     host(f.reject(&[]), HostReason::MalformedFrame);
     host(f.reject(&["Update", "Update"]), HostReason::MalformedFrame);
 }
@@ -1142,10 +1150,7 @@ fn ac_emb_09_selected_and_private_types() {
     let doc: Value = serde_json::from_slice(&root.bytes[4..]).unwrap();
     assert_eq!(doc[7], json!([]));
     assert_eq!(doc[5][0][0], "Child");
-    assert_eq!(
-        bind(&f, &["Child"], None).unwrap_err().reason,
-        Some(HostReason::UnsupportedType)
-    );
+    bind(&f, &["Child"], None).unwrap();
 }
 
 #[test]
@@ -1185,10 +1190,7 @@ goal Update(state: State, step: Step, x: Number) -> Step:
             bind(&domain, &["Update"], Some(&old)).unwrap_err().kind,
             Kind::StaleBinding
         );
-        assert_eq!(
-            bind(&domain, &["Update"], None).unwrap_err().reason,
-            Some(HostReason::UnsupportedType)
-        );
+        bind(&domain, &["Update"], None).unwrap();
     }
     let event = |payload: &str, old: Option<&bindings::Binding>| {
         let source = base.replace("step: Step, x: Number", &format!("payload: {payload}"));
@@ -1417,4 +1419,107 @@ fn ac_emb_10_nullable_records_and_lists() {
     let failure = f.reject(&["Maybe"]);
     assert_eq!(codes(&failure), [Code::TypeMismatch]);
     assert_eq!(failure.diagnostics[0].message, "This `Boxed` is missing `a`.");
+}
+
+#[test]
+fn domain_fixture_matches_locked_inputs() {
+    let f = Fixture::build(
+        r#"language: velme/0.4
+type A = Number where value >= 18
+type B = Number where value >= 18
+type C = Text one of "Z", "A"
+type D = Text one of "Z", "A"
+type Loud = Text where concat(value, "!") != "!"
+goal Append(t: Text) -> Loud:
+    plan: "Append."
+goal Relay(t: Text) -> Text:
+    call:
+        result = Append(t)
+    plan: "Forward."
+goal Say(t: Loud) -> Loud:
+    plan: "Append."
+goal Speak(t: Loud) -> Loud:
+    call:
+        result = Say(t)
+    plan: "Forward."
+type Row where value.low <= value.high and 10 / value.high > 0:
+    low: Number
+    high: Number
+    a: A?
+    b: B?
+    c: C?
+    d: D?
+    spare: List<Text>
+goal Echo(orders: List<Row?>?) -> List<Row?>?:
+    plan: "Echo."
+goal Parent(orders: List<Row?>?) -> List<Row?>?:
+    call:
+        result = Echo(orders)
+    plan: "Forward."
+goal Boundary(orders: List<Row?>) -> Number:
+    call:
+        rows = Echo(orders)
+    plan: "Return one."
+goal Choices(xs: List<C>) -> List<C>:
+    plan: "Echo."
+goal Shift(n: Number) -> A:
+    plan: "Decrement."
+    check:
+        - result >= 18
+goal Outer(n: Number) -> A:
+    call:
+        result = Shift(n)
+    plan: "Forward."
+"#,
+        &[
+            ("Echo", input("orders")),
+            ("Boundary", literal(1)),
+            ("Choices", input("xs")),
+            (
+                "Append",
+                velme_test_support::ir_json::builtin("concat", &[input("t"), input("t")]),
+            ),
+            (
+                "Say",
+                velme_test_support::ir_json::builtin("concat", &[input("t"), input("t")]),
+            ),
+            (
+                "Shift",
+                velme_test_support::ir_json::binary("sub", input("n"), literal(1)),
+            ),
+        ],
+    );
+    let artifacts: Vec<_> = f
+        .artifacts
+        .iter()
+        .map(|(id, v)| (id.to_string(), std::str::from_utf8(v).unwrap()))
+        .collect();
+    let data = json!({"source":f.source,"path":FILE,"lock":f.lock.to_text(),"artifacts":artifacts});
+    let mut fixture: Value = serde_json::from_str(include_str!("../../../tests/browser/embed-domain.json")).unwrap();
+    fixture.as_object_mut().unwrap().remove("cases");
+    assert_eq!(data, fixture);
+    f.load(&["Echo", "Parent"], &[]).unwrap();
+}
+
+#[test]
+fn domain_base_charged_before_projection() {
+    let policy = bindings::Policy::parse(br#"{"roots":["A"]}"#).unwrap();
+    for base in ["Number", "Rating"] {
+        let ty = format!("{}{base}{}", "List<".repeat(12), ">".repeat(12));
+        let params = (0..24).map(|i| format!("x{i}: {ty}")).collect::<Vec<_>>().join(", ");
+        let source = format!(
+            "language: velme/0.4\ntype Rating = Number where value >= 0\ngoal A({params}) -> Number:\n    plan: \"One.\"\n"
+        );
+        let f = Fixture::build(&source, &[("A", literal(1))]);
+        f.snapshot(|s| {
+            let load = |limits| bindings::load(s, &policy, None, limits, embed::native_clock());
+            assert!(load(&[]).is_ok());
+            let result = load(&[("live_bytes", "5940000")]);
+            if base == "Rating" {
+                assert_eq!(result.err().map(|e| e.reason), Some(Some(HostReason::ResourceLimit)));
+            } else {
+                assert!(result.is_ok());
+            }
+        });
+    }
 }

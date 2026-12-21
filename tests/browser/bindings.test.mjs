@@ -312,3 +312,62 @@ for (const [input, path, message] of [
 assert.ok(!clear(Object.create(accessor)).ok);
 assert.equal(reads, 0);
 assert.ok(!b.e_7265736574({ kind: "reset", payload: null }).ok);
+
+const n = decimal("19").value;
+const r = b.c_58({ n }).value;
+const s = b.c_59({ n }).value;
+// p9e2_rr2_cross_type_record_proxies
+const plain = b.c_506c61696e({ n }).value;
+for (const [construct, other] of [[b.c_58, plain], [b.c_506c61696e, r], [b.c_58, s], [b.c_59, r]]) {
+  assert.ok(construct({ ...other }).ok);
+  for (const value of [other, new Proxy(other, {})]) {
+    assert.equal(construct(value).failure.diagnostics[0].path, "$");
+  }
+}
+assert.ok(!b.c_59(r).ok && !b.base_59(r).ok && !b.encode_t_59(r).ok);
+assert.ok(b.c_59(b.base_58(r).value).ok);
+const foreign = await import("./bindings.mjs?foreign");
+assert.ok(!foreign.c_59(r).ok && !foreign.base_58(r).ok && !foreign.base_41(b.c_41(n).value).ok);
+for (const [key, id, other] of [["x", "41", "42"], ["b", "42", "41"], ["c", "43", "44"], ["d", "44", "43"]]) {
+  const base = id < "43" ? n : "Z";
+  const value = b["c_" + id](base).value;
+  for (const bad of [b["c_" + other](base).value, base, { ...value }, new Proxy(value, {})]) {
+    // P9e2 review 7: both pairs, including casts and proxy wrappers.
+    assert.equal(b["base_" + id](bad).failure.reason, "invalid_input");
+    assert.equal(b["encode_t_" + id](bad).failure.reason, "invalid_input");
+    const input = { x: null, b: null, c: null, d: null, r, s, rows: null, more: null, [key]: [value, null, bad] };
+    for (const check of [b.i_56616c756573, b.encode_i_56616c756573]) {
+      assert.equal(check(input).failure.diagnostics[0].path, "$." + key + "[2]");
+    }
+  }
+}
+
+// P9e2 review 1: a transparent proxy cannot be used to reconstruct a record domain.
+for (const [id, key, own, other] of [["58", "rows", r, s], ["59", "more", s, r]]) {
+  assert.equal(b["c_" + id](new Proxy(other, {})).failure.reason, "invalid_input");
+  for (const bad of [other, new Proxy(own, {}), new Proxy(other, {})]) {
+    const input = { x: null, b: null, c: null, d: null, r, s, rows: null, more: null, [key]: [own, null, bad] };
+    assert.equal(b.encode_i_56616c756573(input).failure.diagnostics[0].path, "$." + key + "[2]");
+  }
+}
+
+// P9e2 review 3: inherited scalar registries cannot turn a record into Text.
+const forged = {};
+try {
+  Object.prototype.values = new WeakMap([[forged, "Z"]]);
+  assert.equal(b.encode_t_58(forged).failure.reason, "invalid_input");
+  assert.ok(b.encode_t_58(r).ok);
+} finally {
+  delete Object.prototype.values;
+}
+
+// P9e2 review 3: an accessor descriptor must not inherit an authentic value.
+const accessorInput = { get x() { throw Error("unexpected read"); }, b: null, c: null, d: null,
+  r, s, rows: null, more: null };
+const inherited = [b.c_41(n).value];
+try {
+  Object.prototype.value = inherited;
+  assert.equal(b.i_56616c756573(accessorInput).failure.diagnostics[0].path, "$.x");
+} finally {
+  delete Object.prototype.value;
+}

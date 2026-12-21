@@ -55,7 +55,7 @@ struct Metadata {
 // repeated nested types never expand into a tree in the load reply.
 fn field<'a>(name: &'a str, mut ty: &velme_sema::hir::Type) -> (&'a str, Option<usize>) {
     use velme_sema::hir::Type;
-    while let Type::List(item) | Type::Optional(item) = ty {
+    while let Type::List(item) | Type::Optional(item) | Type::Domain(_, item) = ty {
         ty = item;
     }
     (name, if let Type::Record(id) = ty { Some(id.0) } else { None })
@@ -433,11 +433,213 @@ mod tests {
 
     #[test]
     fn ac_emb_03_native_embedding_corpus() {
+        corpus();
+    }
+
+    #[test]
+    fn ac_emb_11_membership_order_and_diagnostics() {
+        let replies = corpus();
+        // P9e2 review 5: declaration order wins before later fields and rows.
+        let competing = &replies["domain-competing"];
+        let first = &competing["failure"]["diagnostics"][0];
+        assert_eq!(first["code"], "VL0902");
+        assert_eq!(
+            first["message"],
+            "Input `orders[1].a` is outside `A`: it must be at least 18."
+        );
+        let calls = competing["trace"]["goal"]["calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["goal"], "Echo");
+        assert_eq!(calls[0]["outcome"], "skipped");
+        assert!(calls[0].get("run").is_none());
+        assert_eq!(competing["trace"]["goal"]["fuel"], 63);
+        for (case, path) in [
+            ("a", "orders[2].a"),
+            ("c", "orders[2].c"),
+            ("low", "orders[2]"),
+            ("high", "orders[2]"),
+        ] {
+            let reply = &replies[&format!("domain-{case}")];
+            let diagnostic = &reply["failure"]["diagnostics"][0];
+            assert_eq!(diagnostic["code"], "VL0902");
+            assert!(diagnostic["message"].as_str().unwrap().contains(path));
+            assert_eq!(reply["trace"]["goal"]["calls"], json!([]));
+        }
+        assert_eq!(
+            replies["domain-high"]["failure"]["diagnostics"][0]["notes"],
+            json!(["cause: VL0602"])
+        );
+        let output = &replies["domain-Shift-bad"];
+        assert_eq!(output["failure"]["diagnostics"][0]["code"], "VL0504");
+        assert_eq!(output["trace"]["goal"]["checks"], json!([]));
+    }
+
+    #[test]
+    fn ac_emb_12_entry_body_and_output_limits() {
+        let replies = corpus();
+        // P9e2 review 6: exhaustion precedes a predicate value error.
+        for (fuel, code) in [(56, "VL0601"), (57, "VL0902")] {
+            let reply = &replies[&format!("domain-reject{fuel}")];
+            assert_eq!(reply["trace"]["goal"]["fuel"], fuel);
+            assert_eq!(reply["failure"]["diagnostics"][0]["code"], code);
+        }
+        assert_eq!(
+            replies["domain-reject57"]["failure"]["diagnostics"][0]["notes"],
+            json!(["cause: VL0602"])
+        );
+        // Say spends 8/4/8 fuel and 24 bytes at each stage. Relay calls
+        // Append with plain Text, isolating child body and output costs.
+        for (goal, key, stops, pass, code) in [
+            ("Say", "fuel", &[7, 8, 11, 12, 19][..], 20, "VL0601"),
+            ("Say", "memory", &[23, 24, 47, 48, 71], 72, "VL0604"),
+            ("Relay", "fuel", &[1, 3, 4, 11], 12, "VL0601"),
+            ("Relay", "memory", &[23, 24, 47], 48, "VL0604"),
+        ] {
+            let reply = |n| &replies[&format!("domain-{goal}max_{key}{n}")];
+            for &n in stops {
+                assert_eq!(reply(n)["failure"]["kind"], "limit");
+                assert_eq!(reply(n)["failure"]["diagnostics"][0]["code"], code);
+            }
+            assert_eq!(reply(pass)["ok"], true);
+        }
+    }
+
+    #[test]
+    fn ac_emb_13_direct_and_child_membership_charges() {
+        let replies = corpus();
+        // P9e2 review 4: a required list saves one parent debit before Echo.
+        for (fuel, outcome) in [(85, "failed"), (86, "ok")] {
+            let reply = &replies[&format!("domain-child{fuel}")];
+            let parent = &reply["trace"]["goal"];
+            let child = &parent["calls"][0]["run"];
+            assert_eq!(parent["fuel"], fuel);
+            assert_eq!(child["goal"], "Echo");
+            assert_eq!(child["fuel"], fuel);
+            assert_eq!(child["memory"], 0);
+            assert_eq!(child["outcome"], outcome);
+            assert_eq!(reply["ok"], fuel == 86);
+        }
+        assert_eq!(replies["domain-child85"]["failure"]["diagnostics"][0]["code"], "VL0601");
+        for (suffix, entry) in [("", 85), ("-absent", 21), ("-null", 1)] {
+            let direct = &replies[&format!("domain-Echo{suffix}")]["trace"]["goal"];
+            let parent = &replies[&format!("domain-Parent{suffix}")]["trace"]["goal"];
+            assert_eq!(direct["fuel"], 2 * entry + 1);
+            assert_eq!(parent["calls"][0]["run"]["fuel"], entry + 1);
+            assert_eq!(parent["fuel"], 2 * entry + 2);
+        }
+        for (goal, cost) in [("Echo", 171), ("Parent", 172)] {
+            let reply = |n| &replies[&format!("domain-{goal}max_fuel{n}")];
+            assert_eq!(reply(cost)["ok"], true);
+            assert_eq!(reply(cost - 1)["failure"]["diagnostics"][0]["code"], "VL0601");
+        }
+    }
+
+    fn corpus() -> &'static std::collections::BTreeMap<String, Value> {
+        static RESULTS: std::sync::OnceLock<std::collections::BTreeMap<String, Value>> = std::sync::OnceLock::new();
+        RESULTS.get_or_init(run_corpus)
+    }
+
+    #[test]
+    fn p9e2_rr2_native_domain_fixture_parity() {
+        let replies = corpus();
+        let expected: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(include_str!("../../../tests/browser/embed-domain-native.json")).unwrap();
+        let data: Value = serde_json::from_str(include_str!("../../../tests/browser/embed-domain.json")).unwrap();
+        let cases = data["cases"].as_array().unwrap();
+        assert_eq!(expected.len(), cases.len() * 2);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            for key in [name.to_owned(), format!("{name}-load")] {
+                assert_eq!(project(&expected[&key]), replies[&key], "{key}");
+            }
+        }
+    }
+
+    fn compare_native(data: &Value, case: &Value, reply: &Value) {
+        use crate::{ArtifactBytes, Files, HandlePurpose, Options, Project, SerialWaveExecutor, Update, ZeroClock};
+        use std::sync::Arc;
+        let artifacts: Vec<_> = data["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| {
+                let bytes = pair[1].as_str().unwrap().as_bytes();
+                let id = velme_ir::Fingerprint::of_bytes(bytes);
+                assert_eq!(pair[0], id.to_string());
+                ArtifactBytes { id, bytes }
+            })
+            .collect();
+        let path = data["path"].as_str().unwrap();
+        let source = data["source"].as_str().unwrap();
+        let project = Project {
+            path: path.as_bytes(),
+            source: source.as_bytes(),
+            config: None,
+            lock: Some(data["lock"].as_str().unwrap().as_bytes()),
+            artifacts: &artifacts,
+        };
+        let name = &case["name"];
+        let (_, Update::Replace(mut loaded)) = crate::load(
+            project,
+            case["roots"][0].as_str().unwrap(),
+            HandlePurpose::Run,
+            &Files::default(),
+            Default::default(),
+            0,
+        )
+        .unwrap() else {
+            panic!("{name}")
+        };
+        // Apply the case caps after checking the original locked contracts.
+        for limit in case["limits"].as_array().unwrap() {
+            let cap = limit[1].as_str().unwrap().parse::<u64>().unwrap();
+            for goal in &mut loaded.program.goals {
+                let bound = match limit[0].as_str().unwrap() {
+                    "max_fuel" => &mut goal.budget.max_fuel,
+                    "max_memory" => &mut goal.budget.max_memory,
+                    key => panic!("{key}"),
+                };
+                *bound = cap.min(*bound);
+            }
+        }
+        let inputs = crate::decode_inputs(&loaded.program, loaded.goal, case["input"].as_str(), &[]).unwrap();
+        let mut options = Options::new(Arc::new(ZeroClock), Arc::new(ZeroClock), Arc::new(ZeroClock));
+        options.limits.0 = 200_000;
+        let run = crate::sched::run_goal(
+            &Arc::new(SerialWaveExecutor),
+            &loaded.program,
+            loaded.goal,
+            source,
+            &loaded.registry,
+            inputs,
+            options,
+        );
+        let native = project_trace(run.trace(path).to_json());
+        assert_eq!(native["goal"], reply["trace"]["goal"], "{name}");
+        assert_eq!(reply["ok"], run.outcome.is_ok(), "{name}");
+        if let Err(failed) = run.outcome {
+            let lines = LineIndex::new(source);
+            let diagnostics: Vec<_> = failed
+                .diagnostics()
+                .iter()
+                .map(|d| JsonDiagnostic::new(d, path, &lines))
+                .collect();
+            assert_eq!(json!(diagnostics), reply["failure"]["diagnostics"], "{name}");
+        }
+    }
+
+    fn run_corpus() -> std::collections::BTreeMap<String, Value> {
         let fixture: Value = serde_json::from_str(include_str!("../../../tests/browser/embed.json")).unwrap();
         let cases = fixture["cases"].as_array().unwrap();
         assert!(!cases.is_empty());
         let mut results = std::collections::BTreeMap::new();
-        for case in cases {
+        let domains: Value = serde_json::from_str(include_str!("../../../tests/browser/embed-domain.json")).unwrap();
+        assert!(!domains["cases"].as_array().unwrap().is_empty());
+        for (case, data) in cases
+            .iter()
+            .map(|c| (c, &fixture))
+            .chain(domains["cases"].as_array().unwrap().iter().map(|c| (c, &domains)))
+        {
             let mut frame = Vec::new();
             let mut push = |text: &str| {
                 frame.extend_from_slice(&(text.len() as u32).to_le_bytes());
@@ -448,9 +650,9 @@ mod tests {
             push(&json!({"limits":limits,"config":false,"root_count":roots.to_string()}).to_string());
             push(&json!({"roots":case["roots"],"events":[]}).to_string());
             for key in ["path", "source", "lock"] {
-                push(fixture[key].as_str().unwrap());
+                push(data[key].as_str().unwrap());
             }
-            for (i, pair) in fixture["artifacts"].as_array().unwrap().iter().enumerate() {
+            for (i, pair) in data["artifacts"].as_array().unwrap().iter().enumerate() {
                 if case["omit"].as_u64() != Some(i as u64) {
                     push(pair[0].as_str().unwrap());
                     push(pair[1].as_str().unwrap());
@@ -502,16 +704,39 @@ mod tests {
             assert_eq!(pure.call(0, b"{}", b"[]", false, 0), DISPOSED);
             assert_eq!(pure.load(&frame), DISPOSED);
         }
-        let expected: std::collections::BTreeMap<String, String> =
+        let mut expected: std::collections::BTreeMap<String, String> =
             serde_json::from_str(include_str!("../../../tests/browser/embed-native.json")).unwrap();
+        expected.extend(
+            serde_json::from_str::<std::collections::BTreeMap<String, String>>(include_str!(
+                "../../../tests/browser/embed-domain-native.json"
+            ))
+            .unwrap(),
+        );
         assert_eq!(results.len(), expected.len());
-        for (name, result) in results {
-            assert_eq!(project(&result), project(&expected[&name]), "{name}");
+        let replies: std::collections::BTreeMap<_, _> = results
+            .into_iter()
+            .map(|(name, result)| {
+                let actual = project(&result);
+                assert_eq!(actual, project(&expected[&name]), "{name}");
+                (name, actual)
+            })
+            .collect();
+        for case in domains["cases"].as_array().unwrap() {
+            compare_native(&domains, case, &replies[case["name"].as_str().unwrap()]);
         }
+        replies
     }
 
     // AC-RUN-67. serde_json's arbitrary_precision preserves user number tokens.
     fn project(text: &str) -> Value {
+        let mut result: Value = serde_json::from_str(text).unwrap();
+        if let Some(trace) = result.get_mut("trace") {
+            *trace = project_trace(trace.take());
+        }
+        result
+    }
+
+    fn project_trace(mut trace: Value) -> Value {
         fn invocation(run: &mut Value) {
             let object = run.as_object_mut().unwrap();
             for key in ["start_us", "end_us", "duration_us"] {
@@ -523,11 +748,8 @@ mod tests {
                 }
             }
         }
-        let mut result: Value = serde_json::from_str(text).unwrap();
-        if let Some(trace) = result.get_mut("trace") {
-            trace.as_object_mut().unwrap().remove("stopped_by");
-            invocation(&mut trace["goal"]);
-        }
-        result
+        trace.as_object_mut().unwrap().remove("stopped_by");
+        invocation(&mut trace["goal"]);
+        trace
     }
 }
