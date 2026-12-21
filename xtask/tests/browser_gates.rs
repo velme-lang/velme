@@ -389,6 +389,17 @@ const STAGE_ZERO_TESTS: &[&str] = &[
     "ac_web_04 settings are pure and isolated from host transitions",
     "ac_web_04 finding_3 activation and reset preserve display and undo",
     "ac_web_04 finding_6 refused completion ends Build safely",
+    "ac_web_07 ordered immutable publication including unchanged and reentrant changes",
+    "ac_web_07 synchronous edit fences old completion while shell waits",
+    "ac_web_07 waiting and active cancellation preserve one survivor",
+    "ac_web_07 refusal and disposal never publish or forward intents",
+    "ac_web_07 adapter writes and dispatch bypasses",
+    "ac_web_07 finding_1 panel changes fence old work and preserve unrelated fields",
+    "ac_web_07 finding_2 reentrant cancel reset and disposal during commit",
+    "ac_web_07 finding_3 finding_7 throwing listeners cannot interrupt commit or drain",
+    "ac_web_07 finding_8 status publication serializes nested submissions",
+    "ac_web_07 finding_9 duplicate callback registrations unsubscribe independently",
+    "ac_web_07 finding_4 finding_5 dispatch discriminants in script and markup",
 ];
 
 fn stage_zero_passed(tap: &str) -> bool {
@@ -407,12 +418,20 @@ fn stage_zero_passed(tap: &str) -> bool {
 }
 
 #[test]
-fn ac_web_04_reducer_replay() {
+fn ac_web_07_settings_adapter() -> Result<(), Box<dyn std::error::Error>> {
+    stage_zero_checks()
+}
+
+#[test]
+fn ac_web_04_reducer_replay() -> Result<(), Box<dyn std::error::Error>> {
+    stage_zero_checks()
+}
+
+fn stage_zero_checks() -> Result<(), Box<dyn std::error::Error>> {
     let result = node_tool("npm")
         .arg("test")
-        .current_dir(workspace_root().expect("workspace").join("playground"))
-        .output()
-        .expect("run Stage 0 checks");
+        .current_dir(workspace_root()?.join("playground"))
+        .output()?;
     let tap = String::from_utf8_lossy(&result.stdout);
     assert!(
         result.status.success() && stage_zero_passed(&tap),
@@ -420,6 +439,7 @@ fn ac_web_04_reducer_replay() {
         result.status,
         String::from_utf8_lossy(&result.stderr)
     );
+    Ok(())
 }
 
 #[test]

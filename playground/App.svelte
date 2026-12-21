@@ -320,7 +320,7 @@
 
   let shellNotice = "";
   onMount(() => {
-    controller.startShell(message => shellNotice = message);
+    controller.startShell(state, message => shellNotice = message);
     void loadDemos().then(list => demos = list);
     try { cards = gallery(manifest, controller.manifestText); }
     catch { message = "Invalid gallery manifest."; return; }

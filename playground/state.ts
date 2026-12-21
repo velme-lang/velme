@@ -466,9 +466,24 @@ function stale(state: State, event: Entry) {
 }
 
 // Reduce synchronously so even a reentrant caller knows its outcome. Deliver snapshots in order.
+export function reportSubscriberError(error: unknown) {
+  try {
+    if (typeof globalThis.reportError === "function") globalThis.reportError(error);
+    else console.error(error);
+  } catch {}
+}
+
 export function session() {
   let state = initial;
-  const { subscribe, set } = writable(state);
+  const store = writable(state);
+  const { set } = store;
+  function subscribe(listener: (value: typeof state) => void, invalidate?: () => void) {
+    return store.subscribe(value => {
+      try { listener(value); } catch (error) { reportSubscriberError(error); }
+    }, () => {
+      try { invalidate?.(); } catch (error) { reportSubscriberError(error); }
+    });
+  }
   const queue: State[] = [];
   const counts = { refused: 0, discarded: 0, applied: 0 };
   const log: Log | undefined = (import.meta.env?.DEV ?? true)
