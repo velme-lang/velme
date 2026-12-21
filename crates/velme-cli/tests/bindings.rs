@@ -285,3 +285,132 @@ goal ECHO(x: Entry) -> Entry:
         .expect("bindings checks require Node.js");
     assert!(status.success(), "bindings check {script} failed with {status}");
 }
+
+const CLOSURE: &str = r#"language: velme/0.4
+goal Leaf(x: Number) -> Number:
+    plan: "Leaf."
+goal A(x: Number) -> Number:
+    call:
+        result = Leaf(x)
+    plan: "First."
+goal B(x: Number) -> Number:
+    plan: "Other."
+"#;
+
+#[allow(clippy::expect_used)]
+fn artifact(dir: &std::path::Path, goal: &str) -> std::path::PathBuf {
+    let lock = Lock::parse(&fs::read_to_string(dir.join("velme.lock")).expect("read lock")).expect("parse lock");
+    let pin = lock.entries.entry("test.velme", goal).expect("goal pin");
+    velme_runtime::Store::new(dir).path(pin.artifact)
+}
+
+#[allow(clippy::expect_used)]
+fn generate(dir: &std::path::Path, root: &str, json: bool) -> std::process::Output {
+    fs::write(dir.join("policy.json"), json!({"roots":[root]}).to_string()).expect("write policy");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_velme"));
+    cmd.current_dir(dir)
+        .args(["bindings", "test.velme", "--policy", "policy.json", "--out", "out"]);
+    if json {
+        cmd.arg("--json");
+    }
+    cmd.output().expect("run bindings")
+}
+
+#[allow(clippy::expect_used)]
+fn oversize(path: &std::path::Path) {
+    fs::File::create(path)
+        .expect("create artifact")
+        .set_len(store::MAX_ARTIFACT_BYTES + 1)
+        .expect("size artifact");
+}
+
+#[test]
+fn p9_gate_a4_unrelated_artifacts_and_unknown_root() {
+    for unreadable in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        locked(dir, CLOSURE);
+        let baseline = generate(dir, "A", true);
+        assert!(baseline.status.success(), "{baseline:?}");
+        let files = || ["bindings.mjs", "bindings.d.mts"].map(|name| fs::read(dir.join("out").join(name)).unwrap());
+        let expected = files();
+        let other = artifact(dir, "B");
+        if unreadable {
+            // A directory fails even when the test runner can bypass file permissions.
+            fs::rename(&other, dir.join("saved")).unwrap();
+            fs::create_dir(&other).unwrap();
+            assert!(fs::read(&other).is_err());
+        } else {
+            oversize(&other);
+        }
+        for json in [false, true] {
+            fs::rename(dir.join("out"), dir.join(format!("previous-{json}"))).unwrap();
+            let ok = generate(dir, "A", json);
+            assert!(ok.status.success(), "{ok:?}");
+            if json {
+                assert_eq!(ok.stdout, baseline.stdout);
+            } else {
+                assert!(String::from_utf8_lossy(&ok.stdout).contains("Generated bindings.mjs"));
+            }
+            assert_eq!(files(), expected);
+            let unknown = generate(dir, "Missing", json);
+            assert_eq!(unknown.status.code(), Some(64), "{unknown:?}");
+            let code = velme_diagnostics::Code::GoalNotFound.as_str();
+            if json {
+                let doc: Value = serde_json::from_slice(&unknown.stdout).unwrap();
+                assert_eq!(doc["results"][0]["goal"], "Missing");
+                assert_eq!(doc["results"][0]["diagnostics"][0]["code"], code);
+            } else {
+                let message = String::from_utf8_lossy(&unknown.stderr);
+                assert!(message.contains(code) && message.contains("Missing"), "{message}");
+            }
+        }
+    }
+}
+
+#[test]
+fn p9_gate_a4_selected_direct_and_transitive_pins() {
+    use velme_diagnostics::Code;
+    for goal in ["A", "Leaf"] {
+        for oversized in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = temp.path();
+            locked(dir, CLOSURE);
+            let pin = artifact(dir, goal);
+            if oversized {
+                oversize(&pin);
+            } else {
+                let mut bytes = fs::read(&pin).unwrap();
+                bytes.push(b' ');
+                fs::write(&pin, bytes).unwrap();
+            }
+            for json in [false, true] {
+                let failure = generate(dir, "A", json);
+                assert!(!failure.status.success(), "{goal}");
+                let code = if oversized {
+                    Code::InvalidInput
+                } else {
+                    Code::ArtifactCorrupt
+                }
+                .as_str();
+                if json {
+                    let doc: Value = serde_json::from_slice(&failure.stdout).unwrap();
+                    let errors = if oversized {
+                        &doc["diagnostics"]
+                    } else {
+                        &doc["results"][0]["diagnostics"]
+                    };
+                    assert_eq!(errors[0]["code"], code, "{doc}");
+                    if oversized {
+                        assert!(errors[0]["message"].as_str().unwrap().contains("size or memory limit"));
+                    }
+                } else {
+                    let message = String::from_utf8_lossy(&failure.stderr);
+                    assert!(message.contains(code), "{message}");
+                }
+                assert!(!dir.join("out/bindings.mjs").exists());
+                assert!(!dir.join("out/bindings.d.mts").exists());
+            }
+        }
+    }
+}

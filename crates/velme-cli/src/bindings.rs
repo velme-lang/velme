@@ -3,24 +3,23 @@ mod typescript;
 use super::{Cli, Code, Diagnostic, JsonDiagnostic, LineIndex, Path, Project, exit_code, print_err, print_out};
 use serde_json::json;
 use std::io::{Read, Write};
-use velme_runtime_core::{
-    embed::{
-        BindingDetail, Snapshot,
-        bindings::{self, Policy},
-        native_clock,
-    },
-    lock::Lock,
+use velme_runtime_core::embed::{
+    BindingDetail, Snapshot,
+    bindings::{self, Policy},
+    native_clock,
 };
 
 const MAX: usize = 32 * 1024 * 1024;
 fn invalid(message: impl Into<String>) -> Vec<Diagnostic> {
     vec![Diagnostic::new(Code::InvalidInput, Default::default(), message)]
 }
-fn read(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
+fn read_prefix(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(max as u64 + 1)
-        .read_to_end(&mut bytes)?;
+    std::fs::File::open(path)?.take(limit as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+fn read(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
+    let bytes = read_prefix(path, max + 1)?;
     if bytes.len() > max {
         return Err(std::io::Error::other("Binding input exceeds the size limit."));
     }
@@ -54,28 +53,21 @@ fn generate(
     let config = optional(&project.root.join("velme.toml"), 65536)?;
     let lock = optional(&project.root.join("velme.lock"), 16 * 1024 * 1024)?.unwrap_or_default();
     let store = velme_runtime::Store::new(&project.root);
-    let mut data = std::collections::BTreeMap::new();
-    let mut remaining = MAX - lock.len();
-    if let Some(parsed) = std::str::from_utf8(&lock).ok().and_then(|text| Lock::parse(text).ok()) {
-        for entry in parsed.entries.entries() {
-            if entry.file == *file
-                && !data.contains_key(&entry.artifact)
-                && let Some(bytes) = optional(&store.path(entry.artifact), remaining)?
-            {
-                remaining -= bytes.len();
-                data.insert(entry.artifact, bytes);
-            }
-        }
-    }
-    let artifacts = data.iter().map(|(k, v)| (*k, v.as_slice())).collect::<Vec<_>>();
     let snapshot = Snapshot {
         path: file,
         source,
         config: config.as_deref(),
         lock: &lock,
-        artifacts: &artifacts,
+        artifacts: &[],
     };
-    let (_, binding) = bindings::load(snapshot, &policy, None, &[], native_clock()).map_err(|e| {
+    let binding = bindings::generate(snapshot, &policy, native_clock(), |id, limit| {
+        match read_prefix(&store.path(id), limit) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Diagnostic::new(Code::InvalidInput, Default::default(), e.to_string())),
+        }
+    })
+    .map_err(|e| {
         match e.detail.as_deref() {
             Some(BindingDetail::Unsupported(goal, path, ty, span)) => {
                 owners.push(goal.clone());

@@ -73,7 +73,10 @@ pub struct Binding {
     pub slots: Vec<(usize, String)>,
 }
 
+pub(super) type Reader<'a> = dyn FnMut(Fingerprint, usize) -> Result<Option<Vec<u8>>, Diagnostic> + 'a;
+
 pub(super) struct Request<'a> {
+    pub(super) read: Option<&'a mut Reader<'a>>,
     expected: Option<&'a Binding>,
     actual: Option<Binding>,
 }
@@ -86,6 +89,42 @@ pub fn load(
     limits: &[(&str, &str)],
     clock: Arc<dyn Clock>,
 ) -> Result<(Handle, Binding), Failure> {
+    admit_policy(
+        snapshot,
+        policy,
+        limits,
+        clock,
+        Request {
+            read: None,
+            expected,
+            actual: None,
+        },
+    )
+}
+
+/// Generate offline from selected pins (D-335, D-345). Read at most the requested
+/// bytes, including the overflow probe, and return None for a missing artifact.
+pub fn generate(
+    snapshot: Snapshot<'_>,
+    policy: &Policy,
+    clock: Arc<dyn Clock>,
+    mut read: impl FnMut(Fingerprint, usize) -> Result<Option<Vec<u8>>, Diagnostic>,
+) -> Result<Binding, Failure> {
+    let request = Request {
+        read: Some(&mut read),
+        expected: None,
+        actual: None,
+    };
+    admit_policy(snapshot, policy, &[], clock, request).map(|(_, binding)| binding)
+}
+
+fn admit_policy(
+    snapshot: Snapshot<'_>,
+    policy: &Policy,
+    limits: &[(&str, &str)],
+    clock: Arc<dyn Clock>,
+    mut request: Request<'_>,
+) -> Result<(Handle, Binding), Failure> {
     let roots = policy.roots.iter().map(String::as_str).collect::<Vec<_>>();
     let events = policy
         .events
@@ -97,7 +136,6 @@ pub fn load(
             payload: payload.as_deref(),
         })
         .collect::<Vec<_>>();
-    let mut request = Request { expected, actual: None };
     let handle = load_inner(snapshot, &roots, &events, limits, clock, Some(&mut request))?;
     Ok((handle, request.actual.ok_or_else(malformed)?))
 }
@@ -438,6 +476,28 @@ mod tests {
         }
     }
     #[test]
+    fn p9_gate_a1_cursor_and_diagnostic_charges() {
+        // Isolate the walk from earlier artifact and projection reservations.
+        let name = "p".repeat(64 * 1024);
+        let fields = (0..2048).map(|i| format!("    f{i}: Number\n")).collect::<String>();
+        let p = velme_test_support::program(&format!(
+            "language: velme/0.4\ntype Row:\n{fields}    bad: List<Nothing>\ngoal A({name}: Row) -> Number:\n    plan: \"Read.\"\n"
+        ));
+        let reason = |bytes, detailed| {
+            let host = HostBudget::new(bytes, Bounds::SYSTEM.frames as usize);
+            admission::check_types(&p, &[GoalId(0)], detailed, &host)
+                .unwrap_err()
+                .reason
+        };
+        for detailed in [false, true] {
+            assert_eq!(reason(1, detailed), Some(HostReason::ResourceLimit));
+        }
+        assert_eq!(reason(1024, false), Some(HostReason::UnsupportedType));
+        assert_eq!(reason(1024, true), Some(HostReason::ResourceLimit));
+        assert_eq!(reason(128 * 1024, true), Some(HostReason::UnsupportedType));
+    }
+
+    #[test]
     fn strict_policy() {
         for bad in [
             r#"{"roots":["A","A"]}"#,
@@ -477,7 +537,7 @@ goal Z(z: Pair, a: Age?) -> Pair:
                 ["ref", "Pair"]
             ])
         );
-        admission::check_types(&p, &[GoalId(1), GoalId(0)], true).unwrap();
+        admission::check_types(&p, &[GoalId(1), GoalId(0)], true, &Bounds::SYSTEM.budget(0).unwrap()).unwrap();
         assert_eq!(roots[1], json!(["A", [["x", ["ref", "Age"]]], ["ref", "Age"]]));
         assert_eq!(nodes.len(), 4);
         assert_eq!(nodes[0][1], "where");

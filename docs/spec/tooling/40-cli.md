@@ -157,12 +157,17 @@ declaration order and without case folding. Generated exports and methods use th
 |---|---|
 | `g_<hex>` | Method on `program.goals` |
 | `i_<hex>` | Goal input type and checked constructor |
-| `t_<hex>` | Nominal record type |
-| `c_<hex>` | Checked record constructor |
+| `t_<hex>` | Nominal record, scalar domain or constrained-record domain type |
+| `c_<hex>` | Checked constructor for the corresponding record or domain |
+| `base_<hex>` | Domain accessor returning the scalar base or a frozen view of the constrained record's fields |
 | `e_<hex>` | Event type and checked constructor for that kind |
-| `encode_` or `decode_` followed by the `i_`, `t_` or `e_` name | Canonical input, record or event codec |
+| `encode_` or `decode_` followed by the `i_`, `t_` or `e_` name | Canonical input, record, domain or event codec |
 | `encode_g_<hex>`, `decode_g_<hex>` | Canonical goal output codecs |
 | `Program`, `Event`, `bindings` | Program type, event union and descriptor |
+
+For `Number`, including a numeric domain's base, generated APIs use authentic runtime `Decimal` objects
+on the host. Codecs preserve exact decimal text as an unquoted canonical token on the wire
+(`runtime/33`, D-336, D-346, D-351).
 
 The command writes all temporary files before any rename. On success it atomically replaces each of
 `DIR/bindings.mjs` and `DIR/bindings.d.mts` (at most 32 MiB each). Both carry the same digest (D-346). Failure leaves existing

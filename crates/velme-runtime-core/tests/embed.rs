@@ -1523,3 +1523,96 @@ fn domain_base_charged_before_projection() {
         });
     }
 }
+
+#[test]
+fn p9_gate_a1_signature_paths_and_output_last() {
+    let f = Fixture::build(
+        r#"language: velme/0.4
+type Inner:
+    zed: List<Nothing>?
+    alpha: List<Nothing>
+type Boxed where value.n >= 0:
+    n: Number
+    rows: List<Inner?>?
+    later: List<Nothing>
+goal First(z: List<Boxed?>?, a: List<Nothing>) -> List<Nothing>:
+    plan: "First."
+goal Last(x: Number) -> List<Nothing>:
+    plan: "Last."
+"#,
+        &[
+            ("First", input("a")),
+            (
+                "Last",
+                json!({"kind":"literal","type":{"t":"List","of":{"t":"Nothing"}},"value":[]}),
+            ),
+        ],
+    );
+    for (roots, expected) in [
+        (["First", "Last"], "First.z[].rows[].zed[]"),
+        (["Last", "First"], "Last.output[]"),
+    ] {
+        host(f.reject(&roots), HostReason::UnsupportedType);
+        let error = bind(&f, &roots, None).err().unwrap();
+        let Some(embed::BindingDetail::Unsupported(goal, path, ty, _)) = error.detail.as_deref() else {
+            panic!("{error:?}");
+        };
+        assert_eq!(goal, roots[0]);
+        assert_eq!(path, expected);
+        assert_eq!(ty, "Nothing");
+        host(error, HostReason::UnsupportedType);
+    }
+}
+
+#[test]
+fn p9_gate_a1_wide_record_long_prefix_live_limit() {
+    let fields = (0..2048).map(|i| format!("    f{i}: Number\n")).collect::<String>();
+    let source = format!(
+        "language: velme/0.4\ntype Wide:\n{fields}goal Read({}: Wide) -> Number:\n    plan: \"Read.\"\n",
+        "p".repeat(64 * 1024)
+    );
+    let f = Fixture::build(&source, &[("Read", literal(1))]);
+    let policy = bindings::Policy::parse(br#"{"roots":["Read"]}"#).unwrap();
+    let generate =
+        |limits: &[(&str, &str)]| f.snapshot(|s| bindings::load(s, &policy, None, limits, embed::native_clock()));
+    // The old pending paths alone exceeded 128 MiB. Both entries fit well below that.
+    let enough = [("live_bytes", "67108864")];
+    f.load(&["Read"], &enough).unwrap();
+    generate(&enough).unwrap();
+    let tight = [("live_bytes", "8388608")];
+    host(f.load(&["Read"], &tight).err().unwrap(), HostReason::ResourceLimit);
+    host(generate(&tight).err().unwrap(), HostReason::ResourceLimit);
+}
+
+#[test]
+fn p9_gate_a4_reader_shares_admission_deadline() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[derive(Debug, Default)]
+    struct Clock(AtomicBool);
+    impl velme_runtime_core::clock::Clock for Clock {
+        fn now(&self) -> std::time::Duration {
+            if self.0.load(Ordering::SeqCst) {
+                std::time::Duration::MAX
+            } else {
+                std::time::Duration::ZERO
+            }
+        }
+    }
+
+    let clock = Arc::new(Clock::default());
+    let policy = bindings::Policy::parse(br#"{"roots":["A"]}"#).unwrap();
+    Fixture::echo().snapshot(|s| {
+        let snapshot = Snapshot { artifacts: &[], ..s };
+        let result = bindings::generate(snapshot, &policy, clock.clone(), |id, limit| {
+            assert!(!clock.0.swap(true, Ordering::SeqCst), "read after deadline");
+            let (_, bytes) = s.artifacts.iter().find(|(pin, _)| *pin == id).unwrap();
+            assert!(bytes.len() < limit);
+            Ok(Some(bytes.to_vec()))
+        });
+        host(result.err().unwrap(), HostReason::Deadline);
+    });
+}
