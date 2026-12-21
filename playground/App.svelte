@@ -100,8 +100,8 @@
   $: activeDeadline = $state.active?.kind === "Build" ? $state.buildDeadline : 30;
   $: showTimer = !!$state.active && ($state.active.kind !== "Build" || $state.active.phase === "in_flight");
   $: if (project && holder) {
-    holder.style.setProperty("--size", $state.size + "px");
-    holder.style.setProperty("--font", $state.font);
+    holder.style.setProperty("--size", $state.settings.size + "px");
+    holder.style.setProperty("--font", $state.settings.font);
   }
   let area: HTMLElement;
   $: area?.style.setProperty("--split", $state.split + "%");
@@ -442,7 +442,7 @@
     select(visible[next]);
     document.getElementById("tab-" + visible[next])?.focus();
   }
-  function settings(theme = $state.theme, font = $state.font, size = $state.size) {
+  function settings(theme = $state.settings.theme, font = $state.settings.font, size = $state.settings.size) {
     dispatch({ kind: "settings", theme, font, size: String(size) });
   }
 </script>
@@ -450,7 +450,7 @@
 <svelte:window on:keydown|capture={keys} on:hashchange={changedHash}
   on:beforeunload={e => { if ($state.modified) { e.preventDefault(); e.returnValue = true; } }} />
 
-<div class="shell" data-theme={$state.theme}>
+<div class="shell" data-theme={$state.settings.theme}>
   <header>
     <strong>Velme</strong>
     {#if project}
@@ -759,11 +759,11 @@
       <button on:click={() => reset(false)}>Reset this file</button>
       <button on:click={() => reset(true)}>Reset project to the gallery original</button>
     {:else if menu === "Settings"}
-      <label>Theme <select value={$state.theme} on:change={e => settings(e.currentTarget.value)}>
+      <label>Theme <select value={$state.settings.theme} on:change={e => settings(e.currentTarget.value)}>
         <option>system</option><option>light</option><option>dark</option></select></label>
-      <label>Font <select value={$state.font} on:change={e => settings(undefined, e.currentTarget.value)}>
+      <label>Font <select value={$state.settings.font} on:change={e => settings(undefined, e.currentTarget.value)}>
         <option>monospace</option><option>Menlo</option><option>Courier</option></select></label>
-      <label>Font size <select value={$state.size} on:change={e => settings(undefined, undefined, +e.currentTarget.value)}>
+      <label>Font size <select value={$state.settings.size} on:change={e => settings(undefined, undefined, +e.currentTarget.value)}>
         {#each [16, 18, 20, 24] as size}<option value={size}>{size}</option>{/each}</select></label>
     {:else if menu === "Shortcuts"}
       <p>Ctrl or Cmd + Enter runs. Add Shift to check.</p>

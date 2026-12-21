@@ -381,6 +381,7 @@ const STAGE_ZERO_TESTS: &[&str] = &[
     "ac_web_04 oldest whole events advance checkpoint at both caps",
     "ac_web_04 finding_1 page receives read-only views",
     "ac_web_04_finding_2_redelivery",
+    "ac_web_04 settings are pure and isolated from host transitions",
     "ac_web_04 finding_3 activation and reset preserve display and undo",
     "ac_web_04 finding_6 refused completion ends Build safely",
 ];

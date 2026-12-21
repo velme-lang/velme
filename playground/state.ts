@@ -42,6 +42,9 @@ export type Active = Intent & {
 export function operationOf(active?: Active): Operation | undefined {
   return active ? (active.runAfter ? "Run" : active.kind) : undefined;
 }
+type Settings = Readonly<{ theme: string; font: string; size: number }>;
+const initialSettings: Settings = { theme: "system", font: "monospace", size: 16 };
+
 export const initial = {
   epoch: "0", generation: "0", revision: "0", sequence: "0", elapsed: 0, buildDeadline: 90, status: "Ready", panel: "Check" as Tab,
   active: undefined as Active | undefined, queuedExplicit: undefined as Intent | undefined,
@@ -49,7 +52,7 @@ export const initial = {
   admitting: 0, lastChecked: "", demos: {} as Readonly<Record<string, DemoState>>,
   check: "", run: "", preview: "", build: "", hasPreviousLock: false,
   modified: false, undo: false, hint: false,
-  shared: false, theme: "system", font: "monospace", size: 16, split: 55,
+  shared: false, settings: initialSettings, split: 55,
 };
 type State = typeof initial;
 const increment = (id: string) => String(BigInt(id) + 1n);
@@ -195,12 +198,18 @@ function setDemo(state: State, id: string, change: Partial<DemoState>): State {
   return demo ? { ...state, demos: { ...state.demos, [id]: { ...demo, ...change } } } : state;
 }
 
+function reduceSettings(settings: Settings, event: Extract<Event, { kind: "settings" | "reset" }>): Settings {
+  if (event.kind === "reset") return settings;
+  return { theme: event.theme, font: event.font, size: Number(event.size) };
+}
+
 export function reduce(state: State, event: Event): State {
   const { active, generation, revision } = state;
   switch (event.kind) {
     case "reset": {
-      const { theme, font, size, split, admitting } = state;
-      return { ...initial, epoch: increment(state.epoch), theme, font, size, split, admitting };
+      const { split, admitting } = state;
+      const settings = reduceSettings(state.settings, event);
+      return { ...initial, epoch: increment(state.epoch), settings, split, admitting };
     }
     case "drained": return schedule({ ...state, active: undefined, status: "Edited" });
     case "invalidate":
@@ -423,7 +432,7 @@ export function reduce(state: State, event: Event): State {
       if (active.kind === "Build" && active.phase !== "in_flight") return state;
       return { ...state, elapsed: Number(event.elapsed) };
     case "select": return { ...state, panel: event.panel };
-    case "settings": return { ...state, theme: event.theme, font: event.font, size: Number(event.size) };
+    case "settings": return { ...state, settings: reduceSettings(state.settings, event) };
     case "split": return { ...state, split: Math.max(30, Math.min(70, Number(event.split))) };
     case "dismiss": return { ...state, hint: false };
     case "expire": return { ...state, undo: false };

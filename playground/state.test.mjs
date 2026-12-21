@@ -495,10 +495,24 @@ test("ac_web_04_finding_2_redelivery", async () => {
   assert.deepEqual(replay(log), get(app.state));
 });
 
+test("ac_web_04 settings are pure and isolated from host transitions", () => {
+  const before = Object.freeze({ ...initial, settings: Object.freeze({ ...initial.settings }) });
+  const event = Object.freeze({ kind: "settings", theme: "dark", font: "Menlo", size: "20" });
+  const after = reduce(before, event);
+  assert.deepEqual(after.settings, { theme: "dark", font: "Menlo", size: 20 });
+  assert.deepEqual(reduce(before, event), after);
+  for (const key of Object.keys(before)) {
+    if (key !== "settings") assert.equal(after[key], before[key], key);
+  }
+  const resized = reduce(after, { kind: "split", split: "42" });
+  assert.equal(resized.settings, after.settings);
+  assert.equal(reduce(resized, { kind: "reset" }).settings, after.settings);
+});
+
 test("ac_web_04 finding_3 activation and reset preserve display and undo", () => {
   const app = { state: session() };
   const { dispatch } = app.state;
-  const display = { theme: "dark", font: "Menlo", size: 20, split: 42 };
+  const display = { settings: { theme: "dark", font: "Menlo", size: 20 }, split: 42 };
   dispatch({ kind: "settings", theme: "dark", font: "Menlo", size: "20" });
   dispatch({ kind: "split", split: "42" });
   dispatch(open);
