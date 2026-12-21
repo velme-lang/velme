@@ -26,6 +26,18 @@ fn read(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn existing_file(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(std::io::Error::other(format!(
+            "Expected a regular file at {}.",
+            path.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 fn generate(
     cli: &Cli,
     file: &mut String,
@@ -119,6 +131,10 @@ fn generate(
     typescript::emit(&mut writer, &mut Limited(&mut declarations), body, &binding.digest).map_err(io)?;
     let out = Path::new(cli.out.as_deref().unwrap_or_default());
     std::fs::create_dir_all(out).map_err(io)?;
+    let target = out.join("bindings.d.mts");
+    let script = out.join("bindings.mjs");
+    let existed = existing_file(&target).map_err(io)?;
+    existing_file(&script).map_err(io)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix(".bindings-");
     #[cfg(unix)]
@@ -132,16 +148,13 @@ fn generate(
     types.write_all(&declarations).map_err(io)?;
     // P9d2 review finding 6: copy so rollback also works without hard links.
     // A crash between renames can still leave different digests. Regenerate the pair then.
-    let target = out.join("bindings.d.mts");
     let backup = tempfile::tempdir_in(out).map_err(io)?;
     let old = backup.path().join("previous");
-    let existed = match std::fs::copy(&target, &old) {
-        Ok(_) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(io(e)),
-    };
+    if existed {
+        std::fs::copy(&target, &old).map_err(io)?;
+    }
     types.persist(&target).map_err(|e| io(e.error))?;
-    if let Err(e) = temp.persist(out.join("bindings.mjs")) {
+    if let Err(e) = temp.persist(script) {
         if existed {
             std::fs::rename(old, target).map_err(io)?;
         } else {

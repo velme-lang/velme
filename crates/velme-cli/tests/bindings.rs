@@ -414,3 +414,85 @@ fn p9_gate_a4_selected_direct_and_transitive_pins() {
         }
     }
 }
+
+#[test]
+fn p9_gate_r2_predicate_only_record_refused_before_generation() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    locked(
+        dir,
+        r#"language: velme/0.4
+type Pt:
+    x: Number
+    ys: List<Nothing>
+type Age = Number where Pt(x: 1, ys: []).x < value
+goal Identity(x: Age) -> Age:
+    plan: "Identity."
+"#,
+    );
+    let output = generate(dir, "Identity", true);
+    assert_eq!(output.status.code(), Some(64), "{output:?}");
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = &doc["results"][0];
+    assert_eq!(result["goal"], "Identity");
+    let diagnostic = &result["diagnostics"][0];
+    assert_eq!(diagnostic["code"], velme_diagnostics::Code::InvalidInput.as_str());
+    assert_eq!(
+        diagnostic["message"],
+        "Unsupported binding type at Identity.Pt.ys[]: Nothing."
+    );
+    assert!(!dir.join("out").exists());
+}
+
+#[cfg(unix)]
+#[allow(clippy::expect_used)]
+fn refused_output(dir: &std::path::Path) {
+    let output = generate(dir, "A", true);
+    assert_eq!(output.status.code(), Some(64), "{output:?}");
+    let doc: Value = serde_json::from_slice(&output.stdout).expect("read diagnostic");
+    assert_eq!(
+        doc.pointer("/diagnostics/0/code").and_then(Value::as_str),
+        Some(velme_diagnostics::Code::InvalidInput.as_str())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn p9_gate_r8_dangling_declaration_survives_module_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    locked(dir, CLOSURE);
+    let out = dir.join("out");
+    let declaration = out.join("bindings.d.mts");
+    let module = out.join("bindings.mjs");
+    fs::create_dir_all(&module).unwrap();
+    fs::write(module.join("keep"), "original").unwrap();
+    std::os::unix::fs::symlink("missing", &declaration).unwrap();
+    refused_output(dir);
+    assert_eq!(fs::read_link(&declaration).unwrap(), std::path::Path::new("missing"));
+    assert_eq!(fs::read(module.join("keep")).unwrap(), b"original");
+    assert_eq!(fs::read_dir(out).unwrap().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn p9_gate_r8_live_link_at_either_target() {
+    for (link, other) in [("bindings.d.mts", "bindings.mjs"), ("bindings.mjs", "bindings.d.mts")] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        locked(dir, CLOSURE);
+        let out = dir.join("out");
+        fs::create_dir(&out).unwrap();
+        fs::write(dir.join("original"), "linked").unwrap();
+        std::os::unix::fs::symlink("../original", out.join(link)).unwrap();
+        fs::write(out.join(other), "regular").unwrap();
+        refused_output(dir);
+        assert_eq!(
+            fs::read_link(out.join(link)).unwrap(),
+            std::path::Path::new("../original")
+        );
+        assert_eq!(fs::read(out.join(link)).unwrap(), b"linked");
+        assert_eq!(fs::read(out.join(other)).unwrap(), b"regular");
+        assert_eq!(fs::read_dir(out).unwrap().count(), 2);
+    }
+}

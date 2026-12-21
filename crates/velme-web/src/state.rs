@@ -602,7 +602,10 @@ fn load_with_limits(demo: &Demo, limits: &[(&str, &str)]) -> Result<Loaded, Stat
         });
     }
     let handle = embed::load_with_clock(snapshot, &roots, &policy, limits, Arc::new(ZeroClock)).map_err(|failure| {
-        if failure.kind == Kind::Limit || failure.reason == Some(embed::HostReason::MalformedFrame) {
+        if failure.kind == Kind::Limit
+            || (failure.reason == Some(embed::HostReason::MalformedFrame)
+                && !matches!(failure.detail.as_deref(), Some(embed::BindingDetail::Event(..))))
+        {
             MalformedProtocol
         } else {
             NotPinned
@@ -617,10 +620,7 @@ fn load_with_limits(demo: &Demo, limits: &[(&str, &str)]) -> Result<Loaded, Stat
     if schema(program, goals).as_ref() != Some(&demo.schema) {
         return Err(NotPinned);
     }
-    let intent = Fields::from([
-        ("kind".to_owned(), "Text".to_owned()),
-        ("target".to_owned(), "Text".to_owned()),
-    ]);
+    // Shared admission checked the Step and Intent shapes and the payload type name.
     let mut events = Vec::with_capacity(demo.events.len());
     for event in &demo.events {
         let id = find_goal(program, &event.goal).map_err(|_| NotPinned)?;
@@ -630,32 +630,12 @@ fn load_with_limits(demo: &Demo, limits: &[(&str, &str)]) -> Result<Loaded, Stat
             [first, second] if first.ty == state && plain(program, &second.ty) => Some(second.ty.clone()),
             _ => return Err(NotPinned),
         };
-        let payload_name = payload.as_ref().map(|ty| program.type_name(ty));
-        if payload_name != event.payload
-            || payload
-                .as_ref()
-                .map_or(Some(Vec::new()), |ty| fields(program, ty))
-                .as_ref()
-                != Some(&event.fields)
+        if payload
+            .as_ref()
+            .map_or(Some(Vec::new()), |ty| fields(program, ty))
+            .as_ref()
+            != Some(&event.fields)
         {
-            return Err(NotPinned);
-        }
-        // The output is Step { state, intents: List<Intent { kind: Text, target: Text }> }.
-        let step = fields(program, &goal.output).ok_or(NotPinned)?;
-        let intents = match &goal.output {
-            Type::Record(id) => program.types.get(id.0).and_then(|record| record.field("intents")),
-            _ => None,
-        };
-        let intent_fields = intents.and_then(|field| match &field.ty {
-            Type::List(item) => fields(program, item),
-            _ => None,
-        });
-        let state_name = program.type_name(&state);
-        let shape = matches!(
-            step.as_slice(),
-            [(state, ty), (intents, _)] if *state == "state" && *ty == state_name && intents == "intents"
-        );
-        if !shape || intent_fields.as_ref() != Some(&intent) {
             return Err(NotPinned);
         }
         let slot = handle.event_slot(&event.kind).map_err(|_| NotPinned)?;
@@ -944,6 +924,30 @@ mod tests {
         expected.extend(state);
         expected.extend(b"\x02\0\0\0[]");
         assert_eq!(adapter().step_frame(&request), Ok(expected));
+    }
+
+    #[test]
+    fn p9_gate_r6_cart_event_signature_vs_malformed_frame() {
+        fn add(cart: &mut Demo) -> &mut Event {
+            cart.events.iter_mut().find(|e| e.kind == "add").unwrap()
+        }
+        let reject = |change: fn(&mut Demo)| {
+            let bytes = edit(|t| change(t.demos.iter_mut().find(|d| d.id == "cart").unwrap()));
+            StateAdapter::new(RELEASE, &bytes).expect_err("reject changed table")
+        };
+        let missing = reject(|cart| {
+            assert_eq!(add(cart).payload.as_deref(), Some("AddEvent"));
+            add(cart).payload = None;
+        });
+        assert_eq!(missing, NotPinned);
+        assert_eq!(reject(|cart| add(cart).payload = Some("RemoveEvent".into())), NotPinned);
+        assert_eq!(reject(|cart| cart.state = "AddEvent".into()), NotPinned);
+        assert_eq!(
+            reject(|cart| cart.events.push(cart.events[0].clone())),
+            MalformedProtocol
+        );
+        assert_eq!(reject(|cart| cart.events.clear()), MalformedProtocol);
+        assert_eq!(adapter().step_frame(&[0, 0, 0]), Err(MalformedProtocol));
     }
 
     #[test]
