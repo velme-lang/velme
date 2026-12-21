@@ -80,6 +80,7 @@ assert.equal(b.decode_g_47726964(oversized).failure.reason, "resource_limit");
 import { loadLocked } from "./runtime.mjs";
 const original = globalThis.Worker;
 let output;
+let evidence;
 let sent = false;
 let submissions = 0;
 let binarySize;
@@ -89,8 +90,10 @@ try {
       submissions++;
       if (message.operation === "hello") binarySize = message.binary.byteLength;
       if (message.operation === "call") sent = true;
-      const value = message.operation === "call" ? output : { available: 1000000, params: [[]], records: [] };
-      const bytes = new TextEncoder().encode(JSON.stringify({ ok: true, value }));
+      const value = message.operation === "call" ? output :
+        { available: 1000000, params: [[]], records: [], terminal: evidence && 512 };
+      const trust = message.operation === "call" ? evidence : undefined;
+      const bytes = new TextEncoder().encode(JSON.stringify({ trust, ok: true, value }));
       queueMicrotask(() => this.onmessage({ data: { ...message, bytes } }));
     }
     terminate() {}
@@ -252,6 +255,22 @@ try {
     TextDecoder.prototype.decode = decode;
     limited.value.dispose();
   }
+  // P9 gate B3: preserve the call's UTF-8 evidence without decoding the generated result.
+  evidence = { examples_rerun: false, compiler_version: "vēlme%20", validation_cached: false,
+    effective_limits: { max_run_fuel: 200000 }, effects: [], grants: [] };
+  const reserved = await runtime.loadLocked(snapshot, bindings, { roots: ["T"] }, options);
+  try {
+    output = " ".repeat(150000);
+    let decoded = false;
+    TextDecoder.prototype.decode = function (...args) { decoded = true; return decode.apply(this, args); };
+    const reply = await reserved.value.goals.g_54({ s: "ok" });
+    assert.equal(reply.failure.reason, "resource_limit");
+    assert.equal(decoded, false);
+    assert.deepEqual(reply.trust, evidence);
+  } finally {
+    TextDecoder.prototype.decode = decode;
+    reserved.value.dispose();
+  }
 } finally {
   if (original) globalThis.Worker = original;
   else delete globalThis.Worker;
@@ -316,6 +335,27 @@ assert.ok(!b.e_7265736574({ kind: "reset", payload: null }).ok);
 const n = decimal("19").value;
 const r = b.c_58({ n }).value;
 const s = b.c_59({ n }).value;
+// AC-EMB-15, AC-EMB-11. Only the outer constructor accepts a structural field bag.
+function p9_gate_c5_outer_field_bag() {
+  const view = b.base_58(r).value;
+  assert.ok(Object.isFrozen(view));
+  assert.equal(Reflect.set(view, "n", null), false);
+  assert.equal(view.n, r.n);
+  assert.ok(b.c_59({ ...r }).ok);
+  const input = { x: null, b: null, c: null, d: null, r, s, rows: [null, r], more: null };
+  for (const capture of [b.i_56616c756573, b.encode_i_56616c756573]) {
+    assert.ok(capture(input).ok);
+    for (const bad of [{ n }, s, { ...r }, view]) {
+      const { failure } = capture({ ...input, rows: [null, bad] });
+      assert.equal(failure.kind, "refused");
+      assert.equal(failure.reason, "invalid_input");
+      assert.equal(failure.diagnostics[0].code, "VL0902");
+      assert.equal(failure.diagnostics[0].path, "$.rows[1]");
+    }
+  }
+}
+p9_gate_c5_outer_field_bag();
+
 // p9e2_rr2_cross_type_record_proxies
 const plain = b.c_506c61696e({ n }).value;
 for (const [construct, other] of [[b.c_58, plain], [b.c_506c61696e, r], [b.c_58, s], [b.c_59, r]]) {
