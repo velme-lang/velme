@@ -1,7 +1,8 @@
 // AC-WEB-06. Interpose only on page delivery and the clock. All four Workers run the staged release.
+import { shadow, mutants } from "../../playground/tests/shadow.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import { grants, probeWorker, serve } from "./pages.mjs";
 
@@ -38,7 +39,9 @@ function instrument(stall) {
     constructor(url, options) {
       super(url, options);
       this.role = options.name;
-      if (this.role === "shell") trace.starts++;
+      if (this.role === "shell") {
+        trace.starts++;
+      }
       this.addEventListener("message", event => {
         const data = event.data;
         if (this.role === "shell") {
@@ -75,7 +78,10 @@ function instrument(stall) {
       if (this.role === "shell") {
         trace.sent.push(data.op);
         trace.ports += transfer.filter(t => t instanceof MessagePort).length;
-        if (data.op === "init") trace.expire = timers.at(-1);
+        if (data.op === "init") {
+          trace.expire = timers.at(-1);
+          if (!trace.init) trace.init = structuredClone(data);
+        }
         if (data.op === "step") {
           const view = new DataView(data.frame.buffer);
           const n = view.getUint32(0, true);
@@ -101,7 +107,7 @@ const notice = (page, text) => page.locator("footer [role=status]", { hasText: t
 async function capture(page, name) {
   if (captures) await page.screenshot({ path: captures + "/" + name + ".png" });
 }
-async function visit(stall = false) {
+async function visit(stall = false, shadow = false) {
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
   await page.route("**/*", route => {
@@ -110,6 +116,7 @@ async function visit(stall = false) {
     return route.abort();
   });
   await page.addInitScript(instrument, stall);
+  if (shadow) await page.addInitScript({ content: `window.shadowRequest = ${request};` });
   await page.goto(site.origin);
   await page.waitForFunction(() => window.trace.identity);
   return page;
@@ -404,7 +411,139 @@ async function lanes() {
   await isolated(page);
 }
 
+// Run inside Chromium. Buffer replies until the schedule releases the active step.
+function request(worker, message, ms) {
+  return new Promise((resolve, reject) => {
+    let pending = true;
+    function finish(error, result) {
+      if (!pending) return;
+      pending = false;
+      clearTimeout(timer);
+      worker.onmessage = worker.onerror = worker.onmessageerror = null;
+      if (error) reject(error);
+      else resolve(result);
+    }
+    const timer = setTimeout(() => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        channel.port2.close();
+        finish(Error("unexpected shadow timeout"));
+      };
+      channel.port2.postMessage(null);
+    }, ms);
+    worker.onerror = worker.onmessageerror = () => finish(Error("unexpected shadow fault"));
+    worker.onmessage = ({ data }) => {
+      if (data?.error || !data) return finish(Error("shadow Worker error"));
+      if (message.op === "init") return finish(null, data);
+      if (data.op !== "step" || !(data.reply instanceof Uint8Array) || !data.reply.length) {
+        return finish(Error("malformed shadow reply"));
+      }
+      finish(null, [...data.reply]);
+    };
+    try { worker.postMessage(message); } catch (error) { finish(error); }
+  });
+}
+
+async function lockedShadow() {
+  const page = await visit(false, true);
+  await ready(page);
+  const probes = await page.evaluate(async () => {
+    const schedule = window.setTimeout;
+    let expire;
+    window.setTimeout = callback => { expire = callback; };
+    async function probe(data, queued) {
+      const worker = { postMessage() {} };
+      const result = window.shadowRequest(worker, { op: "step" }, 100);
+      if (queued) expire();
+      if (data) worker.onmessage?.({ data });
+      return Promise.race([
+        result.catch(error => error.message),
+        new Promise(resolve => schedule(() => resolve("unsettled"), 400))
+      ]);
+    }
+    try {
+      return [
+        await probe(null, true),
+        await probe({ op: "step", error: "malformed" }),
+        await probe({ op: "step", reply: [] }),
+        await probe({ op: "step", reply: new Uint8Array([1]) }, true)
+      ];
+    } finally { window.setTimeout = schedule; }
+  });
+  assert.deepEqual(probes, ["unexpected shadow timeout", "shadow Worker error", "malformed shadow reply", [1]]);
+  const identity = await page.evaluate(() => trace.identity);
+  const program = { release: site.manifest.release_id, digest: site.manifest.sha256["shell-table.json"] };
+  const cases = [];
+  await page.evaluate(() => {
+    trace.consume = async () => {
+      const result = await trace.pending;
+      trace.pending = null;
+      if (result?.error) throw Error(result.error);
+      return result?.reply;
+    };
+  });
+  let starts = 0;
+  const goal = {
+    program, identity, calls: 0,
+    completed(name, schedule) { cases.push({ name, schedule, ...program }); },
+    async start(instance) {
+      await page.evaluate(({ url, instance }) => {
+        if (trace.shadow) throw Error("missing termination");
+        trace.shadow = new Worker(url, { type: "module", name: "shell" });
+        trace.message = { ...trace.init, instance };
+      }, { url: site.origin + site.shellWorker, instance });
+      const hello = await page.evaluate(() => window.shadowRequest(trace.shadow, trace.message, 30000));
+      assert.deepEqual(hello, { ...identity, instance });
+      starts++;
+      return hello;
+    },
+    async stop() {
+      await page.evaluate(async () => {
+        try {
+          // The injected boundary suppresses delivery, never a real transport error.
+          await trace.consume();
+        } finally {
+          trace.shadow.terminate();
+          trace.shadow = null;
+        }
+      });
+    },
+    async post(bytes) {
+      await page.evaluate(async bytes => {
+        await trace.consume();
+        const message = { op: "step", frame: new Uint8Array(bytes) };
+        trace.pending = window.shadowRequest(trace.shadow, message, 100)
+          .then(reply => ({ reply }), error => ({ error: error.message }));
+      }, [...bytes]);
+    },
+    async step() {
+      const reply = await page.evaluate(() => trace.consume());
+      assert(reply, "missing shadow reply");
+      this.calls++;
+      return new Uint8Array(reply);
+    }
+  };
+  // A suppressed step refusal must not hide a failed post from the next request.
+  await page.evaluate(() => {
+    trace.shadow = { postMessage() { throw Error("suppressed refusal transport"); }, terminate() {} };
+  });
+  await goal.post([]);
+  await assert.rejects(goal.post([]), /suppressed refusal transport/);
+  await goal.stop();
+  const before = await page.evaluate(() => [trace.starts, trace.stops]);
+  await shadow(goal);
+  await mutants(goal);
+  assert(starts > cases.length);
+  assert.deepEqual(await page.evaluate(() => [trace.starts, trace.stops]), before.map(n => n + starts));
+  await page.close();
+  if (process.env.VELME_SHADOW_EVIDENCE) {
+    await writeFile(process.env.VELME_SHADOW_EVIDENCE, JSON.stringify(cases), { flag: "wx" });
+  }
+}
+
 try {
+  await lockedShadow();
   await elapsedDeadline();
   await protocol();
   await closure();

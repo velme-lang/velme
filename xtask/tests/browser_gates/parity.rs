@@ -453,6 +453,68 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
     }
 }
 
+// SHA-256 of ordered admissions, product terminal entries and resets (shadow.mjs).
+const SHADOW_SCHEDULES: [(&str, &str); 7] = [
+    (
+        "appearance",
+        "ca467af6786971afe0ab22553f8898d51739b4e2d9bce3ef08a23eab0527fd4a",
+    ),
+    (
+        "recovery",
+        "9c26a99784c871c46fa87ebf1cbcb1c3041ac60f695389c556ac51ad6b8c05b4",
+    ),
+    ("17", "e37f270b2922b6b67a2832a2ee95802cf04b1bda6a53e21d69bcdecd5c5ed70d"),
+    (
+        "239",
+        "2bb0026e40b8ae0526732f937529b1f1ed164ddfbe5b3c043d7113aff608ee76",
+    ),
+    (
+        "ordering",
+        "4e8f61c26a2fbaaf8047669c3cc2d8d203ffceff8fb757942a99990d9417ef69",
+    ),
+    (
+        "events",
+        "fd43969771f3d32cdab92a949a47d2cda95edec2501606f217b4eaac735b4a36",
+    ),
+    (
+        "bytes",
+        "64c407114db0161f13689ddd43d4b0180e3be68860813549142565034e5f67dc",
+    ),
+];
+
+fn shadow_complete(path: &Path, manifest: &Value) -> std::io::Result<bool> {
+    let evidence: Value = serde_json::from_slice(&fs::read(path)?)?;
+    let expected: Vec<_> = SHADOW_SCHEDULES
+        .into_iter()
+        .map(|(name, schedule)| {
+            serde_json::json!({
+                "name": name, "schedule": schedule, "release": manifest["release_id"],
+                "digest": manifest["sha256"]["shell-table.json"]
+            })
+        })
+        .collect();
+    Ok(evidence == Value::Array(expected))
+}
+
+#[test]
+fn shadow_missing_or_stale_evidence_fails() {
+    let scratch = tempfile::tempdir().expect("shadow scratch");
+    let path = scratch.path().join("shadow.json");
+    let manifest = serde_json::json!({"release_id":"r","sha256":{"shell-table.json":"t"}});
+    assert!(shadow_complete(&path, &manifest).is_err());
+    fs::write(&path, "[]").expect("omitted cases");
+    assert!(!shadow_complete(&path, &manifest).expect("read evidence"));
+    let mut cases: Vec<_> = SHADOW_SCHEDULES
+        .into_iter()
+        .map(|(name, schedule)| serde_json::json!({"name":name,"schedule":schedule,"release":"r","digest":"t"}))
+        .collect();
+    fs::write(&path, Value::Array(cases.clone()).to_string()).expect("complete cases");
+    assert!(shadow_complete(&path, &manifest).expect("read evidence"));
+    cases[1]["schedule"] = cases[0]["schedule"].clone();
+    fs::write(&path, Value::Array(cases).to_string()).expect("skipped recovery");
+    assert!(!shadow_complete(&path, &manifest).expect("read evidence"));
+}
+
 /// Restage non-publishable fixture-evidenced copies of this exact generation and run AC-WEB-06 and AC-SEC-21.
 fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) {
     use super::release::evidence::{EvidenceInput, ReleaseDigests, TUPLES, fixture_document};
@@ -480,12 +542,19 @@ fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) {
     run_harness(
         Command::new("node")
             .current_dir(root)
+            .env("VELME_SHADOW_EVIDENCE", scratch.join("shadow.json"))
+            .arg("--experimental-strip-types")
             .arg("tests/browser/shell-worker.mjs")
             .arg(&all_site)
             .arg(scratch.join("shell-effect.json")),
         Duration::from_secs(125),
     )
     .expect("AC-WEB-06 independent shell Worker");
+
+    assert!(
+        shadow_complete(&scratch.join("shadow.json"), &manifest).expect("current shadow run"),
+        "current locked shadow cases"
+    );
 
     let subset_site = scratch.join("provider-haiku-only");
     let (subset_manifest, publishable) = site::restage_with_evidence(

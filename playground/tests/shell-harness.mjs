@@ -11,25 +11,30 @@ const font = { kind: "set_font", value: "Menlo" };
 const size = { kind: "set_size", value: "24" };
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
-function harness(t, accept = true, demo = record, asset, create) {
+function harness(t, accept = true, demo = record, asset, create, id = "r", identity) {
   const timers = [];
   const instances = [];
   const notices = [];
   const commits = [];
-  const sha256 = { "shell-table.json": "t", "shell-worker.mjs": "w",
-    "releases/r/shell-table-t.json": "t", "releases/r/shell-worker-w.mjs": "w" };
-  const manifest = { release_id: "r", shell_table: "shell-table.json", workers: { shell: "shell-worker.mjs" }, sha256 };
-  const table = new TextEncoder().encode(JSON.stringify({ release: "r", format: "velme-shell-table/1", demos: [demo] })).buffer;
+  const shellTable = identity?.shellTable ?? "t";
+  const sha256 = { "shell-table.json": shellTable, "shell-worker.mjs": "w",
+    [`releases/${id}/shell-table-${shellTable}.json`]: shellTable, [`releases/${id}/shell-worker-w.mjs`]: "w" };
+  const manifest = { release_id: id, shell_table: "shell-table.json", workers: { shell: "shell-worker.mjs" }, sha256 };
+  const table = new TextEncoder().encode(JSON.stringify({ release: id, format: "velme-shell-table/1", demos: [demo] })).buffer;
   const entry = new ArrayBuffer(1);
-  const release = { manifest, pin, wasm: entry, asset: asset ?? (async path => path.endsWith("json") ? table : entry),
-    digest: async bytes => bytes === table ? "t" : "w" };
+  const binding = identity ? { ...pin, id, shellTable, glueSource: identity.glueSource,
+    shellWorkerSource: identity.workerSource } : { ...pin, id };
+  const release = { manifest, pin: binding, wasm: entry,
+    asset: asset ?? (async path => path.endsWith("json") ? table : entry),
+    digest: async bytes => bytes === table ? shellTable : "w" };
   globalThis.window = { setTimeout(fn, ms) { timers.push({ fn, ms }); return undefined; } };
   globalThis.Worker = class {
     constructor() { instances.push(this); }
-    postMessage(data) { this.last = data; }
+    messages = [];
+    postMessage(data) { this.messages.push(data); this.last = data; }
     terminate() { this.dead = true; }
     ready(extra) {
-      this.onmessage({ data: { role: "shell", protocol: "velme-web/1", build: "r", instance: this.last.instance,
+      this.onmessage({ data: { role: "shell", protocol: "velme-web/1", build: id, instance: this.last.instance,
         glueSource: "g", shellTable: "t", workerSource: "source", ...extra } });
     }
     reply(extra = {}, intents = "[]", patch = {}, status = "ok") {
