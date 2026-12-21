@@ -453,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn ac_emb_09_r1_unsupported_shared_domains_and_constructor_dependencies() {
+    fn ac_emb_09_r1_shared_domains_and_constructor_dependencies() {
         let source = r#"language: velme/0.4
 type Pt:
     x: Number
@@ -477,12 +477,7 @@ goal Z(z: Pair, a: Age?) -> Pair:
                 ["ref", "Pair"]
             ])
         );
-        assert_eq!(
-            admission::check_types(&p, &[GoalId(1), GoalId(0)], true)
-                .unwrap_err()
-                .reason,
-            Some(HostReason::UnsupportedType)
-        );
+        admission::check_types(&p, &[GoalId(1), GoalId(0)], true).unwrap();
         assert_eq!(roots[1], json!(["A", [["x", ["ref", "Age"]]], ["ref", "Age"]]));
         assert_eq!(nodes.len(), 4);
         assert_eq!(nodes[0][1], "where");

@@ -87,3 +87,16 @@ b.e_636c656172({ kind: "clear", payload: null });
 b.e_636c656172({ kind: "clear" });
 // @ts-expect-error undefined is not absence
 b.e_636c656172({ kind: "clear", payload: undefined });
+
+const a = b.c_41(amount.value);
+const c = b.c_43("outside");
+if (!a.ok || !c.ok) throw Error();
+b.base_41(a.value);
+// @ts-expect-error Number domains require Decimal
+b.c_41("19");
+// @ts-expect-error identical predicates still have distinct types
+b.base_42(a.value);
+// @ts-expect-error identical choices still have distinct types
+b.encode_t_44(c.value);
+// @ts-expect-error scalar brands survive optional lists
+b.encode_g_56616c756573([null, c.value]);

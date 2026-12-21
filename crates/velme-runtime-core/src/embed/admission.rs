@@ -233,7 +233,7 @@ pub(super) fn admit(
         let fields = program.types.iter().flat_map(|r| r.fields.iter().map(|f| &f.ty));
         for mut ty in signatures.chain(fields) {
             scratch += 4096;
-            while let Type::List(inner) | Type::Optional(inner) = ty {
+            while let Type::List(inner) | Type::Optional(inner) | Type::Domain(_, inner) = ty {
                 scratch += 4096;
                 ty = inner;
             }
@@ -301,7 +301,9 @@ fn policy_slots(
         let Some(first) = goal.params.first() else {
             return Err(reject("missing state parameter"));
         };
-        if !matches!(first.ty, Type::Record(_)) || program.type_name(&first.ty) != event.state {
+        let record = matches!(first.ty, Type::Record(_))
+            || matches!(&first.ty, Type::Domain(_, base) if matches!(base.as_ref(), Type::Record(_)));
+        if !record || program.type_name(&first.ty) != event.state {
             return Err(reject("state is not a matching record"));
         }
         if goal.params.len() > 2 || goal.params.get(1).map(|p| program.type_name(&p.ty)).as_deref() != event.payload {
@@ -345,7 +347,7 @@ pub(super) fn check_types(program: &Program, roots: &[GoalId], detailed: bool) -
         while let Some((ty, path)) = pending.pop() {
             match ty {
                 Type::Number | Type::Text | Type::Date | Type::Boolean => {}
-                Type::Optional(item) => pending.push((item, path)),
+                Type::Optional(item) | Type::Domain(_, item) => pending.push((item, path)),
                 Type::List(item) => pending.push((item, format!("{path}[]"))),
                 Type::Record(id) => {
                     if seen.insert(id) {

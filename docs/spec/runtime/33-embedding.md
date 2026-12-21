@@ -16,6 +16,22 @@ D-334–D-342 and D-345–D-347 (`reference/92`).
 
 D-346 and D-348 expose the factory, Decimal API and shared types at `@velme/runtime` and reserve `@velme/runtime/generated` for generated modules.
 
+### Domain values (D-336, D-346, D-351)
+
+RFC 0009 §3's branded decimal strings describe exact decimal text on the wire, emitted as an unquoted
+canonical token. The host value is the runtime `Decimal` object returned by `decimal(text)`.
+Every domain exports `t_<hex>`, `c_<hex>`, `base_<hex>` and typed codecs. The `base_` prefix belongs to
+generated infrastructure. A module keeps each scalar base (primitive Text or authentic Decimal) in a
+private WeakMap keyed by frozen opaque values. Each record domain has a private WeakSet of immutable
+records. Its accessor returns a frozen field view retaining nested identities. Use that view to construct
+a different record domain explicitly. Loads share identities only within the same generated module.
+
+Constructors check representation and nested provenance. Accessors and encoders require authentic values.
+Standalone decoding creates fresh identities from canonical base bytes. None of these operations carries
+trust or proves membership. Ordered Text choices remain descriptor data. Each call uses R-RUN-26–28
+for entry and output membership. General events accept a constrained record as state when the returned
+state has the identical nominal type. Stage 1 retains its plain record subset.
+
 Under D-338 a TypeScript failure result has `ok: false` and a `failure` discriminated by `kind`. A host failure
 carries a literal `reason`. A language failure carries ordered `diagnostics` with the native JSON fields
 `code`, `message`, `severity`, `file`, `span`, `labels`, `notes` and optional `help`. A generated validation
@@ -61,7 +77,7 @@ source and host reductions. Constructors and standalone codecs have no trust fie
 | AC-EMB-06 | P9d | Generate twice in clean directories and compare bytes. Reproduce both §6 vectors including the predicate hash. Test UTF-8 sorting while preserving deliberately nonalphabetical roots, parameters, record fields and `oneOf` members. Include a shared domain once and a constructor-only dependency. Omit a child-only record while retaining the child pin. Type-check valid records, goal inputs and per-kind payloads. Reject wrong nominal types, unknown kinds, missing and surplus payloads and attempts to dispatch by name. |
 | AC-EMB-07 | P9d | Round-trip exact decimals above JS safe integer precision, negative zero, nested lists, records, Unicode and leap dates. Reject lossy decimals, bad dates, lone surrogates, duplicate, extra and missing keys. Check `9007199254740993.5`, exact exponents, `1e-29`, 2⁹⁶−1 and 2⁹⁶, removable fractional zeros beyond scale 28, JS numbers passed through casts and noncanonical raw frames against native. |
 | AC-EMB-08 | P9d | Independently change a valid lock, child pin, field order, domain, entry selection, event mapping, payload and codec version. Change the golden predicate to `value >= 19` and require both digests to change. Old bindings fail before invocation. Regenerate and succeed for supported types. Broken pins still fail admission. A compiler minor or patch change alone preserves identity. |
-| AC-EMB-09 | P9d | P9d refused optional and domain types in selected signatures. Under D-351, P9e1 admits optionals recursively and refuses only domains until P9e2, without widening them. Retain their descriptor shapes, including a shared domain and its constructor-only dependency. Admit a primitive root with an unsupported type confined to an unselected child's record. Verify the child pin and omit its private types. The Stage 1 projection stays byte-identical. |
+| AC-EMB-09 | P9d | P9d refused optional and domain types in selected signatures. Under D-351, P9e1 admits optionals recursively and P9e2 admits domains without widening them. Retain their descriptor shapes, including a shared domain and its constructor-only dependency. Admit a primitive root with an unsupported type confined to an unselected child's record. Verify the child pin and omit its private types. The Stage 1 projection stays byte-identical. |
 | AC-EMB-10 | P9e | Round-trip present and null optional values in records and lists. Reject omitted nullable fields, undefined and null for a required value. Keep AC-TYP-11/12 distinct across input and source. |
 | AC-EMB-11 | P9e | Compare ordered Text choices, scalar predicates, cross-field domains and nested optional items across hosts. Round-trip two distinct Text domains with identical members and two Number domains with identical predicates through nested optional values. Assert base-only wire bytes, native membership charges, first path, cause, no body on invalid input and no own check on invalid output. |
 | AC-EMB-12 | P9e | Exhaust fuel and memory during entry input validation, then separately in root and child bodies and output validation. Compare native counters and errors. Budget failures remain limits and never become non-membership. |
