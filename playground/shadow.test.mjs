@@ -22,7 +22,7 @@ test("shadow schedules and negative controls", async () => {
   const program = goal.program;
   host.recordShell({ record: "settings", sequence: "1", program, outcome: "timeout" });
   assert(host.dispatch({ kind: "reset" }));
-  assert.deepEqual(replay(host.log).recovery, { failures: 1, disabled: false, program });
+  assert.deepEqual(replay(host.log).recoveries.settings, { failures: 1, disabled: false, program });
   assert.deepEqual(generated(17), generated(17));
   await mutants(goal);
   await assert.rejects(shadow(goal, { sessions: { appearance: [] } }), /recovery/);
@@ -55,7 +55,7 @@ test("shadow startup attempts count once through adapter settlement", async t =>
   assert.deepEqual(entries, [["startup", "1", null], ["handshake", "2", null], ["superseded", undefined, "1"],
     ["startup_timeout", "3", null], ["superseded", undefined, "2"]]);
   assert.equal(lane.diagnostics.failures, 3);
-  assert.deepEqual(replay(host.log).recovery, { failures: 3, disabled: true, attempt: "3", program: goal.program });
+  assert.deepEqual(replay(host.log).recoveries.settings, { failures: 3, disabled: true, attempt: "3", program: goal.program });
 });
 
 test("shadow replay copies bounded identities and projections and keeps disablement until reload", () => {
@@ -66,7 +66,7 @@ test("shadow replay copies bounded identities and projections and keeps disablem
   refused.outcome = "committed";
   refused.program.digest = "changed";
   assert(!JSON.stringify(host.log).includes("DRAFT"));
-  assert.deepEqual(replay(host.log).recovery, { failures: 1, disabled: false, program: goal.program });
+  assert.deepEqual(replay(host.log).recoveries.settings, { failures: 1, disabled: false, program: goal.program });
   for (const field of ["release", "digest"]) {
     assert.equal(host.recordShell({ ...base, outcome: "timeout",
       program: { ...goal.program, [field]: "x".repeat(262144) } }), false);
@@ -90,8 +90,8 @@ test("shadow replay copies bounded identities and projections and keeps disablem
   }
   assert.equal(host.recordShell(commit), false);
   assert.equal(replay(host.log).settings.theme, "system");
-  assert.equal(replay(host.log).recovery.failures, 3);
-  assert(replay(host.log).recovery.disabled);
+  assert.equal(replay(host.log).recoveries.settings.failures, 3);
+  assert(replay(host.log).recoveries.settings.disabled);
   assert(session().dispatch({ kind: "settings", ...dark }, committed));
 });
 
@@ -111,12 +111,35 @@ test("oversized checkpoint cannot interrupt Worker fault settlement", async t =>
   assert.equal(await ticket.result, "failed");
   assert(host.counts.refused > 0);
   assert(Buffer.byteLength(JSON.stringify(host.log)) <= 262144);
-  assert.equal(replay(host.log).recovery.failures, 1);
+  assert.equal(replay(host.log).recoveries.settings.failures, 1);
 });
 
 const timeout = { record: "settings", program: goal.program, sequence: "1", outcome: "timeout" };
 const dark = { theme: "dark", font: "Menlo", size: "24" };
 const committed = { ...timeout, outcome: "committed", sequence: "2", projection: dark };
+
+test("ac_web_13 three records' recoveries keep the capped log within its limit", () => {
+  const host = session();
+  const program = { release: "r".repeat(128), digest: "d".repeat(128) };
+  let sequence = 0;
+  for (const [record, projection, event] of [["settings", dark, { kind: "settings", ...dark }], ["layout", { split: 40 }, { kind: "split", split: "40" }],
+    ["panel", { selected: "Run", requirement: "0" }, { kind: "select", panel: "Run", requirement: "0" }]]) {
+    assert(host.dispatch(event, { record, program, sequence: String(++sequence), outcome: "committed", projection }));
+    for (let i = 0; i < 3; i++) {
+      assert(host.recordShell({ record, program, sequence: null, outcome: "startup_timeout", attempt: String(10n ** 19n + BigInt(i)) }));
+    }
+  }
+  // Fill the state to the cap with ever shorter ids, then evict every event so that the checkpoint holds all of it.
+  let filled = 0;
+  for (let length = 32; length > 4; length--) {
+    while (host.dispatch({ kind: "demo_activate", demo: "d" + (filled++).toString(36).padStart(length - 1, "0") }));
+  }
+  assert(host.counts.refused >= 28);
+  for (let i = 0; i < 1001; i++) host.dispatch({ kind: "require_panel", panel: i % 2 ? "Lock" : "Code" });
+  assert.deepEqual(Object.values(host.log.checkpoint.recoveries).map(({ failures, disabled }) => [failures, disabled]), Array(3).fill([3, true]));
+  const bytes = Buffer.byteLength(JSON.stringify(host.log));
+  assert(bytes > 262144 - 4096 && bytes <= 262144, String(bytes));
+});
 
 test("duplicate terminal outcomes after out-of-order cancellation", () => {
   const host = session();
@@ -126,7 +149,7 @@ test("duplicate terminal outcomes after out-of-order cancellation", () => {
   assert(!host.recordShell(timeout));
   assert(host.dispatch({ kind: "settings", ...dark }, committed));
   assert(!host.dispatch({ kind: "settings", ...dark }, committed));
-  assert.equal(replay(host.log).recovery.failures, 0);
+  assert.equal(replay(host.log).recoveries.settings.failures, 0);
 });
 
 test("recordShell rejects projection without live dispatch", () => {

@@ -274,36 +274,49 @@ impl StateAdapter {
         }
         let shell = format == SHELL_FORMAT;
         if shell {
-            let [settings, layout] = table.demos.as_slice() else {
-                return Err(NotPinned);
-            };
-            let bindings = [
-                ("set_theme", "SetTheme"),
-                ("set_font", "SetFont"),
-                ("set_size", "SetSize"),
+            type Binding<'a> = (&'a str, &'a str, &'a str, &'a [(&'a str, &'a str, usize)]);
+            // The host's closed binding, in table order: id, state type, initial record, then each event kind with its
+            // goal and the size of its payload catalog.
+            const BINDINGS: [Binding<'_>; 3] = [
+                (
+                    "settings",
+                    "Settings",
+                    r#"{"font":"monospace","size":"16","theme":"system"}"#,
+                    &[
+                        ("set_theme", "SetTheme", 3),
+                        ("set_font", "SetFont", 3),
+                        ("set_size", "SetSize", 4),
+                    ],
+                ),
+                ("layout", "Layout", r#"{"split":55}"#, &[("set_split", "SetSplit", 101)]),
+                (
+                    "panel",
+                    "Panel",
+                    r#"{"selected":"Check"}"#,
+                    &[("set_panel", "SelectPanel", 6)],
+                ),
             ];
-            if layout.id != "layout"
-                || layout.state != "Layout"
-                || layout.initial != r#"{"split":55}"#
-                || layout.intents.max_per_step != 0
-                || !layout.intents.kinds.is_empty()
-                || !layout.intents.targets.is_empty()
-                || layout
-                    .events
+            let bound = table.demos.len() == BINDINGS.len()
+                && table
+                    .demos
                     .iter()
-                    .map(|e| (e.kind.as_str(), e.goal.as_str()))
-                    .ne([("set_split", "SetSplit")])
-                || settings.id != "settings"
-                || settings.state != "Settings"
-                || settings.intents.max_per_step != 0
-                || !settings.intents.kinds.is_empty()
-                || !settings.intents.targets.is_empty()
-                || settings
-                    .events
-                    .iter()
-                    .map(|e| (e.kind.as_str(), e.goal.as_str()))
-                    .ne(bindings)
-            {
+                    .zip(BINDINGS)
+                    .all(|(demo, (id, state, initial, events))| {
+                        demo.id == id
+                            && demo.state == state
+                            && demo.initial == initial
+                            && demo.intents.max_per_step == 0
+                            && demo.intents.kinds.is_empty()
+                            && demo.intents.targets.is_empty()
+                            && demo.caps.next_state_bytes == 65_536
+                            && demo.caps.list_items == 1_000
+                            && demo
+                                .events
+                                .iter()
+                                .map(|e| (e.kind.as_str(), e.goal.as_str(), e.payloads.as_ref().map(Vec::len)))
+                                .eq(events.iter().map(|&(kind, goal, count)| (kind, goal, Some(count))))
+                    });
+            if !bound {
                 return Err(NotPinned);
             }
         }

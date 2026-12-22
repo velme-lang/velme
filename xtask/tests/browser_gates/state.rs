@@ -16,8 +16,8 @@ pub(super) const TABLE: &str = "state-table.json";
 pub(super) const WORKER: &str = "state-worker.mjs";
 /// D-305: the state Worker entry and the in-tree binding, summed with `gzip -n -9`.
 pub(super) const STAGE1_BUDGET: usize = 15_000;
-/// D-330, D-363, D-365: binding, shell entry and pinned program data (10,752 gzip bytes plus 12).
-pub(super) const SHELL_BUDGET: usize = 10_764;
+/// D-330, D-363, D-365, D-367: binding, shell entry and pinned program data (11,776 gzip bytes plus 12).
+pub(super) const SHELL_BUDGET: usize = 11_788;
 const STEP_FUEL: u64 = 200_000;
 const STATE_BYTES: u64 = 65_536;
 const LIST_ITEMS: u64 = 1_000;
@@ -391,6 +391,7 @@ pub(super) fn compare(expected: &Value, actual: &Value) {
 pub(crate) fn check_shell_resources(figures: &Value) {
     check_record_resources(figures, 1000);
     check_record_resources(&figures["layout"], 303);
+    check_record_resources(&figures["panel"], 36);
 }
 
 fn check_record_resources(figures: &Value, events: usize) {
@@ -602,7 +603,8 @@ fn ac_web_11_missing_and_excess_shell_evidence() {
     for (binding, total, limit) in [(0, 5, 6), (1, 5, 0), (1, SHELL_BUDGET + 1, SHELL_BUDGET)] {
         assert!(std::panic::catch_unwind(|| check_shell_budget(binding, total, limit)).is_err());
     }
-    let valid = json!({"layout":{"events":303,"max_fuel":1,"max_next_state_bytes":1,"max_list_items":0},"events":1000, "max_fuel":STEP_FUEL, "max_next_state_bytes":STATE_BYTES, "max_list_items":LIST_ITEMS});
+    let valid = json!({"layout":{"events":303,"max_fuel":1,"max_next_state_bytes":1,"max_list_items":0},
+        "panel":{"events":36,"max_fuel":1,"max_next_state_bytes":1,"max_list_items":0},"events":1000, "max_fuel":STEP_FUEL, "max_next_state_bytes":STATE_BYTES, "max_list_items":LIST_ITEMS});
     check_shell_resources(&valid);
     for field in ["max_fuel", "max_next_state_bytes", "max_list_items"] {
         for value in [Value::Null, json!(valid[field].as_u64().unwrap() + 1)] {

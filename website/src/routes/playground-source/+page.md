@@ -27,3 +27,9 @@ Each change to the theme, font or font size runs a Velme goal. Reloading the pag
 Resizing the editor runs a Velme goal that keeps its width between 30% and 70%. Reloading the page restores 55%.
 
 [Source and tests](https://github.com/velme-lang/velme/blob/main/examples/shell/layout.velme) · [Lock](https://github.com/velme-lang/velme/blob/main/examples/shell/velme.lock)
+
+## Panel
+
+Choosing a tab runs a Velme goal that remembers it. The page shows the tab at once and may later open another, such as Run when a run starts. Reloading the page restores Check.
+
+[Source and tests](https://github.com/velme-lang/velme/blob/main/examples/shell/panel.velme) · [Lock](https://github.com/velme-lang/velme/blob/main/examples/shell/velme.lock)

@@ -99,6 +99,8 @@ export function host(
   controller: Controller,
   release: string,
   onLockChange?: (next: Project) => void,
+  // Whether the page shows Code, counting a tab selection still waiting for its commit (R-WEB-04).
+  onCode?: () => boolean,
 ) {
   const state = session();
   const { dispatch } = state;
@@ -150,8 +152,8 @@ export function host(
       if (token !== wanted) return;
     }
     lane ??= new DemoLane(shared, {
-      stage0: (kind, fields) => kind !== "settings" && kind !== "split" && dispatch({ ...fields, kind } as
-        Exclude<Parameters<typeof dispatch>[0], { kind: "settings" | "split" }>),
+      stage0: (kind, fields) => kind !== "settings" && kind !== "split" && kind !== "select" && dispatch({ ...fields, kind } as
+        Exclude<Parameters<typeof dispatch>[0], { kind: "settings" | "split" | "select" }>),
       changed: () => demoView.write(lane?.view()),
     });
     pinned = demo;
@@ -176,7 +178,7 @@ export function host(
     return a?.epoch === b?.epoch && a?.generation === b?.generation && a?.requestId === b?.requestId;
   }
 
-  function complete(job: Active, event: Exclude<Parameters<typeof dispatch>[0], { kind: "settings" | "split" }>) {
+  function complete(job: Active, event: Exclude<Parameters<typeof dispatch>[0], { kind: "settings" | "split" | "select" }>) {
     const before = state.counts.refused;
     const fields = [job.requestId, event.kind];
     switch (event.kind) {
@@ -263,7 +265,8 @@ export function host(
       status = label + (/limit|timeout/i.test(String(error)) ? " stopped at the limit" : " failed");
     } finally {
       clearInterval(clock);
-      complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status, problems, report });
+      complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status, problems, report,
+        ...(job.automatic && onCode && { onCode: onCode() }) });
       if (sameJob(job, active) && revision !== get(state).revision) {
         complete(job, { kind: "drained", epoch: job.epoch, revision, generation, requestId });
       }

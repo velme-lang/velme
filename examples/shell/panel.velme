@@ -1,0 +1,29 @@
+language: velme/0.3
+
+type Panel:
+    selected: Text
+
+type Change:
+    value: Text
+
+type Intent:
+    kind: Text
+    target: Text
+
+type Step:
+    state: Panel
+    intents: List<Intent>
+
+goal SelectPanel(state: Panel, change: Change) -> Step:
+    plan: |
+        Set selected to change.value. Return no intents.
+    check:
+        - result.state.selected == change.value
+        - result.intents is empty
+    examples:
+        - SelectPanel(Panel(selected: "Check"), Change(value: "Code")) == Step(state: Panel(selected: "Code"), intents: [])
+        - SelectPanel(Panel(selected: "Check"), Change(value: "Check")) == Step(state: Panel(selected: "Check"), intents: [])
+        - SelectPanel(Panel(selected: "Check"), Change(value: "Run")) == Step(state: Panel(selected: "Run"), intents: [])
+        - SelectPanel(Panel(selected: "Check"), Change(value: "Trace")) == Step(state: Panel(selected: "Trace"), intents: [])
+        - SelectPanel(Panel(selected: "Check"), Change(value: "Lock")) == Step(state: Panel(selected: "Lock"), intents: [])
+        - SelectPanel(Panel(selected: "Check"), Change(value: "Preview")) == Step(state: Panel(selected: "Preview"), intents: [])

@@ -799,7 +799,7 @@ fn ac_run_08_division_by_zero_prints_no_value() {
 
 /// Every example of `examples/` with the goal and input the determinism tests run it on (AC-QA-05): its fixture project
 /// (a copy of the example with hand-written IR, D-16), the goal and the `--arg`s.
-const RUNS: [(&str, &str, &str, &[&str]); 15] = [
+const RUNS: [(&str, &str, &str, &[&str]); 16] = [
     ("add", "add.velme", "Add", &["a=2", "b=3"]),
     ("hello", "hello.velme", "SayHello", &[r#"name="Lina""#]),
     (
@@ -869,6 +869,12 @@ const RUNS: [(&str, &str, &str, &[&str]); 15] = [
         "layout.velme",
         "SetSplit",
         &[r#"state={"split":55}"#, r#"change={"value":99}"#],
+    ),
+    (
+        "panel",
+        "panel.velme",
+        "SelectPanel",
+        &[r#"state={"selected":"Check"}"#, r#"change={"value":"Run"}"#],
     ),
     (
         "settings",

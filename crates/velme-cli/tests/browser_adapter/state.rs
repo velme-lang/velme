@@ -89,6 +89,46 @@ fn state_table() {
     }
 }
 
+/// The host binds three records in one order, each without intents, whatever a well-formed table says.
+#[test]
+fn ac_web_13_shell_binding_is_closed() {
+    use velme_web::state::Table;
+
+    let release = build_id();
+    let pin = fs::read(repo("tests/browser/shell.json")).expect("shell pin");
+    let shell = velme_web::state::generate_shell(&release, &pin, &read).expect("shell table");
+    let refused = |change: fn(&mut Table)| {
+        let mut table: Table = serde_json::from_slice(&shell).expect("shell table");
+        change(&mut table);
+        let bytes = serde_json::to_vec(&table).expect("changed table");
+        let error = StateAdapter::shell(&release, &bytes).expect_err("binding refused");
+        assert_eq!(error.as_str(), "not_pinned");
+    };
+    assert!(StateAdapter::shell(&release, &shell).is_ok());
+    refused(|table| {
+        table.demos.pop();
+    });
+    refused(|table| {
+        let mut extra = table.demos[2].clone();
+        extra.id = "extra".into();
+        table.demos.push(extra);
+    });
+    refused(|table| table.demos.swap(1, 2));
+    refused(|table| {
+        table.demos[0].initial = r#"{"font":"monospace","size":"18","theme":"system"}"#.into();
+    });
+    refused(|table| table.demos[2].id = "tabs".into());
+    refused(|table| table.demos[2].initial = r#"{"selected":"Run"}"#.into());
+    refused(|table| table.demos[2].intents.max_per_step = 1);
+    refused(|table| table.demos[2].events.clear());
+    refused(|table| table.demos[2].events[0].payloads = None);
+    refused(|table| {
+        table.demos[2].events[0].payloads.as_mut().expect("catalog").pop();
+    });
+    refused(|table| table.demos[2].caps.next_state_bytes = 65_535);
+    refused(|table| table.demos[2].caps.list_items = 999);
+}
+
 /// A seeded linear congruential sequence, so the dossier is the same on every machine (INV-3).
 struct Seeded(u64);
 
@@ -256,6 +296,7 @@ fn form(run: &mut Run<'_>, initial: &str, seed: &mut Seeded) {
 fn cli_parity(entries: &[Value], every: usize) -> usize {
     let goals = [
         ("layout", "set_split", "layout.velme", "SetSplit", Some("change")),
+        ("panel", "set_panel", "panel.velme", "SelectPanel", Some("change")),
         ("settings", "set_theme", "settings.velme", "SetTheme", Some("change")),
         ("settings", "set_font", "settings.velme", "SetFont", Some("change")),
         ("settings", "set_size", "settings.velme", "SetSize", Some("change")),
@@ -271,7 +312,7 @@ fn cli_parity(entries: &[Value], every: usize) -> usize {
             .iter()
             .find(|(demo, kind, ..)| entry["demo"] == *demo && entry["kind"] == *kind)
             .expect("event goal");
-        let dir = if entry["demo"] == "settings" || entry["demo"] == "layout" {
+        let dir = if ["settings", "layout", "panel"].iter().any(|id| entry["demo"] == *id) {
             "shell"
         } else {
             "playground"
@@ -466,14 +507,32 @@ fn settings_dossier() {
             assert_eq!(next, json!({"split":value.clamp(30,70)}).to_string());
         }
     }
+    let tabs = ["Code", "Check", "Run", "Trace", "Lock", "Preview"];
+    for selected in tabs {
+        for value in tabs {
+            let next = run.step(&Case {
+                demo: "panel",
+                kind: "set_panel",
+                state: json!({"selected":selected}).to_string(),
+                payload: json!({"value":value}).to_string(),
+            });
+            assert_eq!(next, json!({"selected":value}).to_string());
+        }
+    }
     assert!(run.entries.iter().all(|e| e["intents"] == "[]"));
     let (lf, lb, li, count) = run.measure["layout"];
     assert_eq!(count, 303);
-    assert_eq!(cli_parity(&run.entries[EVENTS + 48..], 10), 31);
+    assert_eq!(cli_parity(&run.entries[EVENTS + 48..EVENTS + 351], 10), 31);
     assert!(lf > 0 && lf <= 200_000 && lb > 0 && lb <= 65_536 && li <= 1_000);
+    let (pf, pb, pi, selections) = run.measure["panel"];
+    assert_eq!(selections, 36);
+    // Every fifth transition crosses the diagonal, so all but the first and last sampled run change the tab.
+    assert_eq!(cli_parity(&run.entries[EVENTS + 351..], 5), 8);
+    assert!(pf > 0 && pf <= 200_000 && pb > 0 && pb <= 65_536 && pi <= 1_000);
     if let Some(path) = std::env::var_os("VELME_SHELL_RESOURCES") {
         let figures = json!({"events": events, "max_fuel": fuel, "max_next_state_bytes": bytes, "max_list_items": items,
-            "layout":{"events":count,"max_fuel":lf,"max_next_state_bytes":lb,"max_list_items":li}});
+            "layout":{"events":count,"max_fuel":lf,"max_next_state_bytes":lb,"max_list_items":li},
+            "panel":{"events":selections,"max_fuel":pf,"max_next_state_bytes":pb,"max_list_items":pi}});
         fs::write(path, serde_json::to_vec(&figures).expect("shell measurements")).expect("shell resources");
     }
     if let Some(path) = std::env::var_os("VELME_SETTINGS_DOSSIER") {

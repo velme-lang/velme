@@ -7,3 +7,4 @@ new ShellLane();
 declare function dispatch(event: unknown): boolean;
 dispatch({ kind: "settings" });
 dispatch({ kind: "split", split: "55" } as const);
+dispatch({ kind: "select", panel: "Run", requirement: "0" } as const);

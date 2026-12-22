@@ -29,7 +29,7 @@
   } = host(controller, release, updated => {
     project = updated;
     if (menu === "Build" && dialog?.open) dialog.close();
-  });
+  }, () => shown(true) === "Code");
   let demos: DemoSpec[] = [];
   let demoActive: DemoSpec | undefined;
   let pasteReply = "";
@@ -77,14 +77,26 @@
     goal: "Main", input: "{}" };
 
   $: visible = phone ? tabs : tabs.slice(1);
-  $: panel = visiblePanel($state.selected, $state.required, phone);
+  // The latest tab action, shown at once and dropped when its submission settles (R-WEB-04, D-366).
+  type Selection = { tab: Tab; requirement: string };
+  let selection: Selection | undefined;
+  let waiting: Selection[] = [];
+  let tabHeld = "";
+  // A newer host requirement drops the preview in the same dispatch. An uncommitted tab is never read to authorize work.
+  function shown(phone: boolean, preview = selection, { selected, required, requirement } = $state) {
+    return preview?.requirement === requirement ? visiblePanel(preview.tab, undefined, phone) : visiblePanel(selected, required, phone);
+  }
+  $: panel = shown(phone, selection, $state);
   $: pasting = $state.active?.kind === "Build" && $state.active.mode === "paste";
-  $: if (!pasting) keepPanelFocus(panel, !!$state.required);
+  // Paste consent never shares a phone screen with Code, so a diagnostic has nowhere to jump to (R-WEB-04).
+  $: consent = phone && pasting;
+  // A tab action keeps its own focus. Any other move comes from the host or from a selection that failed.
+  $: if (!pasting) keepPanelFocus(panel, selection?.requirement !== $state.requirement);
 
   // R-WEB-15: capture focus before Svelte removes the old pane. A diagnostic jump may focus the editor itself.
-  async function keepPanelFocus(tab: Tab, required: boolean) {
+  async function keepPanelFocus(tab: Tab, moved: boolean) {
     const focused = document.activeElement;
-    if (!focused?.closest(required ? "#panel, #code, .paste-panel" : ".paste-panel") ||
+    if (!focused?.closest(moved ? "#panel, #code, .paste-panel" : ".paste-panel") ||
         document.getElementById("tab-" + tab)?.getAttribute("aria-selected") === "true") return;
     await tick();
     if (focused.isConnected && !focused.closest("[hidden]")) return;
@@ -147,6 +159,13 @@
     pending = 0;
     pointer = splitPreview = undefined;
     key = "";
+  }
+
+  function abandonGestures() {
+    abandonSplit();
+    selection = undefined;
+    waiting = [];
+    tabHeld = "";
   }
 
   async function finishSplit() {
@@ -331,7 +350,8 @@
     keyDraft = "";
     keyError = "";
     if (dialog.open) dialog.close();
-    if (phone && panel === "Code") dispatch({ kind: "require_panel", panel: "Lock" });
+    // An unsettled tab selection could otherwise still open Code beside the consent text.
+    if (phone && (selection || panel === "Code")) dispatch({ kind: "require_panel", panel: "Lock" });
     if ($state.active?.kind === "Build" && $state.active.mode !== "paste") switchToPaste(event);
     else startPaste(event);
   }
@@ -396,7 +416,7 @@
         shellNotice = message;
         await tick();
       });
-    }, abandonSplit);
+    }, abandonGestures);
     const unsubscribe = controller.shell!.subscribe(value => preferences = value);
     void loadDemos().then(list => demos = list);
     try { cards = gallery(manifest, controller.manifestText); }
@@ -406,7 +426,7 @@
     const resize = () => phone = mobile.matches;
     mobile.addEventListener("change", resize);
     return () => {
-      abandonSplit();
+      abandonGestures();
       unsubscribe();
       unsubKey();
       mobile.removeEventListener("change", resize);
@@ -491,8 +511,35 @@
     if (operationOf($state.active) === op) void stop();
     else dispatch({ kind: "explicit", operation: op });
   }
-  function select(tab: Tab) { dispatch({ kind: "select", panel: tab }); }
+  function previewTab(tab: Tab) {
+    // The queued press loses its panel move now, even if this selection later fails.
+    if ($state.queuedExplicit?.kind === "Run") dispatch({ kind: "keep_panel" });
+    selection = { tab, requirement: $state.requirement };
+  }
+  async function submitTab() {
+    tabHeld = "";
+    const action = selection;
+    if (!action) return;
+    if (!waiting.length && !$state.required && action.tab === $state.selected) {
+      selection = undefined;
+      return;
+    }
+    waiting.push(action);
+    const outcome = await controller.shell!.panel.submit(action.tab, action.requirement);
+    waiting = waiting.filter(item => item !== action);
+    if (selection !== action) return;
+    // An earlier selection may still be waiting. Show it now, so its own commit moves nothing.
+    selection = waiting.at(-1);
+    if (outcome !== "committed" && action.requirement === $state.requirement) controller.shell!.panel.returned();
+  }
+  function finishTab() { if (tabHeld) void submitTab(); }
+  function select(tab: Tab) {
+    finishTab();
+    previewTab(tab);
+    void submitTab();
+  }
   async function jump(problem: Problem) {
+    if (consent) return;
     if (phone) dispatch({ kind: "require_panel", panel: "Code" });
     await tick();
     editor?.jump(problem);
@@ -507,7 +554,7 @@
   function keys(e: KeyboardEvent) {
     if (!project || dialog.open) return;
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") action(e.shiftKey ? "Check" : "Run");
-    else if (e.key === "F8" && problems.length) {
+    else if (e.key === "F8" && problems.length && !consent) {
       cursor = (cursor < 0 && e.shiftKey ? problems.length - 1 :
         (cursor + (e.shiftKey ? -1 : 1) + problems.length) % problems.length);
       void jump(problems[cursor]);
@@ -521,9 +568,11 @@
     const next = e.key === "Home" ? 0 : e.key === "End" ? visible.length - 1 :
       e.key === "ArrowLeft" ? (index + visible.length - 1) % visible.length :
       e.key === "ArrowRight" ? (index + 1) % visible.length : -1;
-    if (next < 0) return;
+    if (next < 0 || e.metaKey || e.ctrlKey || e.altKey) return;
     e.preventDefault();
-    select(visible[next]);
+    if (e.repeat && !tabHeld) return;
+    tabHeld = e.key;
+    previewTab(visible[next]);
     document.getElementById("tab-" + visible[next])?.focus();
   }
   function settings(field: keyof Settings, select: HTMLSelectElement) {
@@ -534,7 +583,8 @@
   }
 </script>
 
-<svelte:window on:blur={finishSplit} on:keydown|capture={keys} on:hashchange={changedHash}
+<svelte:window on:blur={() => { void finishSplit(); finishTab(); }} on:keyup={e => { if (e.key === tabHeld) finishTab(); }}
+  on:keydown|capture={keys} on:hashchange={changedHash}
   on:beforeunload={e => { if ($state.modified) { e.preventDefault(); e.returnValue = true; } }} />
 
 <div class="shell" data-theme={preferences.theme}>
@@ -589,7 +639,7 @@
         <button on:click={() => dispatch({ kind: "dismiss" })}>Got it</button></aside>
     {/if}
     <main class="workspace" bind:this={area}>
-      <div class="code" hidden={phone && panel !== "Code"} role={phone ? "tabpanel" : "region"}
+      <div class="code" hidden={phone && panel !== "Code" || consent} role={phone ? "tabpanel" : "region"}
         aria-label="Code" aria-labelledby={phone && !pasting ? "tab-Code" : undefined} id="code">
         <div class="files"><span>{name(project.id)}{phone && $state.modified ? " • modified" : ""}</span></div>
         <div class="editor" bind:this={holder}></div>
@@ -687,7 +737,8 @@
             </div>
           </section>
         {:else}
-        <div tabindex="-1" role="tablist" aria-label="Playground panels" on:keydown={tabKey}>
+        <div tabindex="-1" role="tablist" aria-label="Playground panels" on:keydown={tabKey}
+          on:focusout={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) finishTab(); }}>
           {#each visible as tab}
             <button id={"tab-" + tab} role="tab" aria-selected={panel === tab}
               aria-controls={tab === "Code" ? "code" : "panel"} tabindex={panel === tab ? 0 : -1}

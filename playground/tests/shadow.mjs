@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { stripTypeScriptTypes } from "node:module";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { initial, replay, reduce, reduceSettings, session as stageZero } from "../state.ts";
+import { initial, replay, reduce, reduceSettings, session as stageZero, tabs } from "../state.ts";
 import { initial as bytes } from "../shell.ts";
 import { settingsAdapter } from "../adapter.ts";
 import { frame, sections, yieldOnce } from "../stage1.ts";
@@ -35,10 +35,10 @@ async function mutantAdapter(field) {
   }
   const altered = field === "missing refusal" ? shell.replace("this.#record(this.#outcome(logged",
     'if (code !== "refused_commit") this.#record(this.#outcome(logged') :
-    field === "field" ? shell.replace("bytes === JSON.stringify(expected)", "true").replace("projection: expected", "projection: JSON.parse(bytes)") :
+    field === "field" ? shell.replace("bytes === JSON.stringify(expected)", "true").replace("...expected,", "...JSON.parse(bytes),") :
     field === "intent" ? shell.replace("commitIntents(settingsPolicy, intents,", 'commitIntents(settingsPolicy, "[]",') :
     field === "twice" ? shell.replace("step.entry.settle(\"committed\");",
-    'step.entry.settle("committed"); this.#publish?.(bytes);') :
+    'step.entry.settle("committed"); this.#publish?.(bytes, id);') :
     shell.replace("if (!header?.startsWith", `const expectedIds = JSON.parse(step.fence + "}");
       expectedIds.${field} = JSON.parse(header).${field};
       step.fence = JSON.stringify(expectedIds).slice(0, -1);
@@ -109,13 +109,14 @@ async function session(goal, run, mutant, state, domain) {
       if (old.event) {
         assert.equal(old.event.kind, "reset");
         checkpoint.required = "Code";
+        checkpoint.requirement = String(Number(checkpoint.requirement) + 1);
         checkpoint.epoch = String(Number(checkpoint.epoch) + 1);
       } else {
         const { outcome, projection } = old.shell;
         if (projection) checkpoint.settings = { ...projection, size: Number(projection.size) };
         const counted = ["worker", "timeout", "refused_step", "refused_commit"].includes(outcome);
-        const failures = outcome === "committed" ? 0 : (checkpoint.recovery?.failures ?? 0) + Number(counted);
-        checkpoint.recovery = { failures, disabled: failures >= 3, program };
+        const failures = outcome === "committed" ? 0 : (checkpoint.recoveries?.settings.failures ?? 0) + Number(counted);
+        checkpoint.recoveries = { settings: { failures, disabled: failures >= 3, program } };
       }
     }
     if (!last) return;
@@ -132,7 +133,7 @@ async function session(goal, run, mutant, state, domain) {
     running = worker;
     if (hello) worker.onmessage({ data: hello });
     else worker.handshake({ shellTable: program.digest });
-    for (const initial of [bytes, '{"split":55}']) {
+    for (const initial of [bytes, '{"split":55}', '{"selected":"Check"}']) {
       const warmup = worker.messages.shift();
       assert.equal(warmup?.op, "step", "missing warm-up");
       const [header, state] = sections(warmup.frame);
@@ -209,10 +210,10 @@ async function session(goal, run, mutant, state, domain) {
     assert.equal(status.failures, failures);
     assert.equal(status.disabled, failures >= 3);
     assert.equal(status.generation, String(generation));
-    const { recovery, ...state } = replay(log);
-    assert.deepEqual(state, { ...initial, epoch: String(epoch), required: epoch ? "Code" : undefined,
+    const { recoveries, ...state } = replay(log);
+    assert.deepEqual(state, { ...initial, epoch: String(epoch), required: epoch ? "Code" : undefined, requirement: String(epoch),
       settings: { ...oracle, size: Number(oracle.size) } }, "dispatcher replay");
-    if (log.events.length) assert.deepEqual(recovery, { failures, disabled: failures >= 3, program });
+    if (log.events.length) assert.deepEqual(recoveries, { settings: { failures, disabled: failures >= 3, program } });
     if (running && !active && queue.length) {
       active = queue[0];
       const message = running.messages.shift();
@@ -306,7 +307,7 @@ async function session(goal, run, mutant, state, domain) {
     await ready();
     await check();
     await run({ reset, latest, submit, settle, check, ready, commit, step,
-      actual: { log, caps, replay: () => replay(log).recovery }, live: () => live });
+      actual: { log, caps, replay: () => replay(log).recoveries?.settings }, live: () => live });
     assert.equal(queue.length, 0);
     return evidence.digest("hex");
   } finally {
@@ -378,7 +379,7 @@ function eviction(cap) {
       }
       assert(until());
     }
-    await fill(() => actual.log.checkpoint.recovery?.failures === 2);
+    await fill(() => actual.log.checkpoint.recoveries?.settings.failures === 2);
     assert.deepEqual([...actual.caps], [cap]);
     // Forbidden intent must log a commit refusal and survive checkpoint eviction.
     await step(font, "refused_commit");
@@ -386,7 +387,7 @@ function eviction(cap) {
     await check();
     await step(size);
     await fill(() => actual.log.checkpoint.settings.size === 24);
-    assert(actual.log.checkpoint.recovery.disabled);
+    assert(actual.log.checkpoint.recoveries.settings.disabled);
   };
 }
 
@@ -548,27 +549,36 @@ export async function mutants(goal) {
     ({ step }) => step(theme)), /unexpected timeout/);
 }
 
-export async function layoutParity(goal, entries) {
-  assert.equal(entries.length, 303);
+// Compare native and Worker results with the TypeScript successor of every [state, payload, next] transition.
+async function recordParity(goal, entries, record, event, transitions) {
+  assert.equal(entries.length, transitions.length);
   const digest = createHash("sha256");
   const fence = { release: goal.program.release, instance: "1", epoch: "0", revision: "0" };
   await goal.start(fence.instance);
   try {
     for (const [i, entry] of entries.entries()) {
       const { demo, kind, state, payload, next_state, intents } = entry;
-      const split = [30, 55, 70][Math.floor(i / 101)];
-      const value = i % 101;
-      assert.deepEqual([demo, kind, state, payload, intents],
-        ["layout", "set_split", JSON.stringify({ split }), JSON.stringify({ value }), "[]"]);
-      const next = reduce({ ...initial, split }, { kind: "split", split: String(value) });
-      assert.equal(next_state, JSON.stringify({ split: next.split }));
+      const [before, change, after] = transitions[i].map(value => JSON.stringify(value));
+      assert.deepEqual([demo, kind, state, payload, intents], [record, event, before, change, "[]"]);
+      assert.equal(next_state, after, "TypeScript successor at " + i);
       const ids = { ...fence, event: String(i + 1), generation: String(i) };
       await goal.post(frame([JSON.stringify({ ...ids, demo, kind }), state, payload]));
       assert.deepEqual(await goal.step(), frame([
         JSON.stringify({ ...ids, record: demo, status: "ok" }), next_state, intents
-      ]), "layout Worker bytes at " + i);
+      ]), record + " Worker bytes at " + i);
       digest.update(JSON.stringify([state, kind, payload, next_state, intents]) + "\n");
     }
-    return { name: "layout-parity", compared: entries.length, digest: digest.digest("hex") };
+    return { name: record + "-parity", compared: entries.length, digest: digest.digest("hex") };
   } finally { await goal.stop(); }
+}
+
+export function layoutParity(goal, entries) {
+  return recordParity(goal, entries, "layout", "set_split", [30, 55, 70].flatMap(split =>
+    Array.from({ length: 101 }, (_, value) => [{ split }, { value },
+      { split: reduce({ ...initial, split }, { kind: "split", split: String(value) }).split }])));
+}
+
+export function panelParity(goal, entries) {
+  return recordParity(goal, entries, "panel", "set_panel", tabs.flatMap(selected => tabs.map(value => [{ selected }, { value },
+    { selected: reduce({ ...initial, selected }, { kind: "select", panel: value, requirement: "0" }).selected }])));
 }

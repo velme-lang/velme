@@ -380,6 +380,11 @@ fn p7p4a_state_parity() {
 }
 
 #[test]
+fn ac_web_13_panel_cutover() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
+#[test]
 fn ac_web_12_layout_cutover() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
@@ -405,6 +410,23 @@ fn ac_web_09_settings_shadow() {
 }
 
 const STAGE_ZERO_TESTS: &[&str] = &[
+    "ac_web_13 a swapped, missing or reordered Panel record never starts the Worker",
+    "ac_web_13 mixed FIFO over three records with immutable panel snapshots and one checkpoint",
+    "ac_web_13 a requirement outranks only earlier selections, fallback false",
+    "ac_web_13 a requirement outranks only earlier selections, fallback true",
+    "ac_web_13 three failures of settings leave the other records on Velme and fallback waits for a new action",
+    "ac_web_13 three failures of layout leave the other records on Velme and fallback waits for a new action",
+    "ac_web_13 three failures of panel leave the other records on Velme and fallback waits for a new action",
+    "ac_web_13 the lane leaves panel outcomes to the page and a commit clears its notice",
+    "ac_web_13 panel admission and replay keep only the tab and its requirement",
+    "ac_web_13 a tab action cancels the queued Run move even when its selection fails",
+    "ac_web_13 a fault that stops a step of settings and a waiting tab announces both",
+    "ac_web_13 a fault that stops a step of layout and a waiting tab announces both",
+    "ac_web_13 a fault that stops the start of settings and a waiting tab announces both",
+    "ac_web_13 a built-in change of settings ends its earlier failure notice",
+    "ac_web_13 a built-in change of layout ends its earlier failure notice",
+    "ac_web_13 a built-in change of panel ends its earlier failure notice",
+    "ac_web_13 three records' recoveries keep the capped log within its limit",
     "mixed FIFO, immutable layout snapshots and two-record checkpoint",
     "shell isolates three refusals and drains the other record in order true",
     "shell isolates three refusals and drains the other record in order false",
@@ -423,6 +445,7 @@ const STAGE_ZERO_TESTS: &[&str] = &[
     "ac_web_04 finding_4 store references and Svelte bindings",
     "r_web_04 host moves preserve selection and a later tab wins",
     "r_web_04 automatic problems respect Code and Run moves once",
+    "r_web_04 an automatic completion records whether the page showed Code through eviction and replay",
     "r_web_04 a later selection cancels only the queued Run panel move across eviction",
     "ac_web_04 closed panel events survive replay and eviction",
     "ac_web_04 exact records refuse malformed events and redact host data",

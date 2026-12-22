@@ -38,12 +38,8 @@ function observe() {
       window.retired.add(this);
     }
     postMessage(data, transfers) {
-      // D-363. Like init, the shell's event zero is startup traffic.
-      if (this.shell && data.op === "step") {
-        const length = new DataView(data.frame.buffer, data.frame.byteOffset).getUint32(0, true);
-        const header = JSON.parse(new TextDecoder().decode(data.frame.subarray(4, 4 + length)));
-        if (header.event === "0") return super.postMessage(data, transfers);
-      }
+      // A preference, split or tab step is not project work (D-363, D-366).
+      if (this.shell && data.op === "step") return super.postMessage(data, transfers);
       if (data.op === "init" && window.holdInit) {
         const deliver = this.onmessage;
         this.onmessage = event => { window.releaseInit = () => deliver.call(this, event); };
