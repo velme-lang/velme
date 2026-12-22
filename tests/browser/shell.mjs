@@ -59,6 +59,10 @@ function observe() {
         }, { once: true });
       }
       if (data.op !== "init") window.events.push({ op: data.op, at: performance.now() });
+      if (data.op === "paste_submit" && window.holdPaste) {
+        window.releasePaste = () => super.postMessage(data, transfers);
+        return;
+      }
       if (data.op === "inspect" && window.holdPreview) {
         const deliver = this.onmessage;
         this.onmessage = event => { window.previewHeld = true; window.releasePreview = () => deliver(event); };
@@ -838,6 +842,185 @@ async function p7p1b_r4_1() {
   await done(page);
 }
 
+async function r_web_04_panels(width) {
+  const page = await visit();
+  const phone = width === 390;
+  const first = phone ? "Code" : "Check";
+  await page.setViewportSize({ width, height: phone ? 844 : 900 });
+  const shot = name => capture(page, "panels-" + width + "-" + name);
+  async function panel(name) {
+    const selected = page.getByRole("tab", { selected: true });
+    assert.equal(await selected.innerText(), name);
+    assert.deepEqual(await page.locator('[role=tab][tabindex="0"]').allInnerTexts(), [name]);
+    assert.equal(await page.locator('[role=tabpanel]:visible').getAttribute("aria-labelledby"), "tab-" + name);
+    assert.equal(await selected.getAttribute("aria-controls"), name === "Code" ? "code" : "panel");
+  }
+  async function menu(name) {
+    if (phone) await button(page, "More").click();
+    await button(page, name).click();
+  }
+  const focused = selector => page.evaluate(s => document.activeElement.matches(s), selector);
+  await card(page).click();
+  await editor(page).waitFor();
+  await button(page, "Got it").click();
+  await panel(first);
+  await shot("open");
+  if (phone) {
+    await page.setViewportSize({ width: 768, height: 844 });
+    await page.locator("#tab-Code").waitFor({ state: "detached" });
+    await panel("Check");
+    await page.setViewportSize({ width: 767, height: 844 });
+    await page.locator("#tab-Code").waitFor();
+    await panel("Code");
+    await page.setViewportSize({ width, height: 844 });
+  }
+  await tab(page, "Trace");
+  await button(page, "Gallery").click();
+  await card(page).waitFor();
+  assert.equal(await page.getByRole("tab").count(), 0);
+  await shot("gallery");
+  await page.locator(".demo-card").first().click();
+  await panel("Preview");
+  await shot("demo");
+  await button(page, "Gallery").click();
+  await card(page).click();
+  await editor(page).waitFor();
+  await panel(first);
+
+  // Hold the preflight across a later selection. The actual Run must finish behind it.
+  await page.evaluate(() => { window.hold = true; });
+  await button(page, "Run").click();
+  await page.waitForFunction(() => window.releaseCheck);
+  await panel("Run");
+  assert(await focused("header .primary"));
+  await shot("run");
+  await tab(page, "Trace");
+  await page.evaluate(() => { window.hold = false; window.releaseCheck(); });
+  await page.getByRole("status").filter({ hasText: "Run finished" }).waitFor();
+  await panel("Trace");
+  await shot("trace");
+  await tab(page, "Run");
+  await page.locator("#output").waitFor();
+
+  if (phone) await tab(page, "Code");
+  await replaceSource(page, "bad");
+  await page.getByRole("status").filter({ hasText: "Check · problems found" }).waitFor();
+  await panel(first);
+  assert(await editor(page).evaluate(el => el.getRootNode().activeElement === el), "automatic Check took editor focus");
+  await shot("automatic");
+  await tab(page, "Run");
+  await page.getByLabel("Input (JSON)").press("Control+Shift+Enter");
+  await page.getByText("Problems found", { exact: true }).first().waitFor();
+  await panel("Check");
+  assert(await focused("#tab-Check"), "Check removed the focused Run input");
+  await shot("focus");
+  await page.evaluate(() => { window.hold = true; delete window.releaseCheck; });
+  await page.keyboard.press("Control+Enter");
+  await page.waitForFunction(() => window.releaseCheck);
+  await panel("Run");
+  assert(await focused("#tab-Check"), "the focused tab survived the move");
+  await page.keyboard.press("Escape");
+  await page.getByText(/Run stopped by the user/).waitFor();
+  await shot("escape");
+  await page.keyboard.press("ArrowRight");
+  await panel("Trace");
+  assert(await focused("#tab-Trace"));
+  await page.keyboard.press("Home");
+  await panel(first);
+  await page.keyboard.press("End");
+  await panel("Preview");
+  await page.evaluate(() => { window.hold = false; });
+  await menu("Check");
+  await page.locator("#panel .row").first().click();
+  await panel(first);
+  assert(await editor(page).evaluate(el => el.getRootNode().activeElement === el));
+  await shot("jump");
+  await tab(page, "Lock");
+  await menu("Reset");
+  await button(page, "Reset this file").click();
+  await panel(first);
+  await editor(page).filter({ hasText: "Multiply" }).waitFor();
+  await shot("reset");
+  assert(await focused("header button"), "Reset should preserve focus on its menu trigger");
+
+  const editorFocused = () => editor(page).evaluate(el => el.getRootNode().activeElement === el);
+  await button(page, "Undo reset").press("Enter");
+  await editor(page).filter({ hasText: "bad" }).waitFor({ state: "attached" });
+  assert(await editorFocused(), "Undo with visible editor");
+  await shot("undo");
+  await replaceSource(page, "# undo\n" + example);
+  await menu("Reset");
+  await button(page, "Reset this file").click();
+  await tab(page, "Trace");
+  await button(page, "Undo reset").press("Enter");
+  await editor(page).filter({ hasText: "# undo" }).waitFor({ state: "attached" });
+  await panel("Trace");
+  assert(phone ? await focused("#tab-Trace") : await editorFocused(), "Undo on Trace");
+  await shot("undo-trace");
+
+  // Undo during Reset's asynchronous editor import must leave just the restored editor.
+  await menu("Reset");
+  await button(page, "Reset this file").evaluate(async reset => {
+    reset.click();
+    await Promise.resolve();
+    const undo = [...document.querySelectorAll("button")].find(b => b.textContent === "Undo reset");
+    undo.focus();
+    undo.click();
+  });
+  await editor(page).filter({ hasText: "# undo" }).waitFor({ state: "attached" });
+  assert.equal(await editor(page).count(), 1, "rapid Undo created two editors");
+  await menu("Reset");
+  await button(page, "Reset this file").click();
+
+  await replaceSource(page, example.replace("Multiply", "Please multiply"));
+  const paste = page.getByRole("region", { name: "Paste build" });
+  const reply = paste.getByLabel("Assistant reply");
+  async function beginPaste() {
+    await menu("Build");
+    await button(page, "Paste prompt").click();
+    await reply.waitFor();
+  }
+  await beginPaste();
+  assert.equal(await page.getByRole("tab").count(), 0);
+  await shot("paste");
+  await button(paste, "Cancel").press("Enter");
+  await panel(phone ? "Lock" : "Check");
+  assert(await focused(phone ? "#tab-Lock" : "#tab-Check"), "Cancel with requirement");
+  await shot("cancel");
+  await tab(page, "Trace");
+  await beginPaste();
+  await button(paste, "Cancel").press("Enter");
+  await panel("Trace");
+  assert(await focused("#tab-Trace"), "Cancel without requirement");
+  await shot("cancel-trace");
+
+  await beginPaste();
+  const submits = async () => (await ops(page)).filter(op => op === "paste_submit").length;
+  async function verify(body, count) {
+    await reply.fill(JSON.stringify({ body }));
+    await page.evaluate(() => { window.holdPaste = true; delete window.releasePaste; });
+    await button(paste, "Verify reply").press("Enter");
+    await page.waitForFunction(() => window.releasePaste);
+    const verifying = button(paste, "Verifying…");
+    await verifying.waitFor();
+    assert(await verifying.isDisabled());
+    await page.keyboard.press("Enter");
+    assert.equal(await submits(), count, "double activation submits once");
+    if (count === 1) await shot("verifying");
+    await page.evaluate(() => { window.holdPaste = false; window.releasePaste(); });
+  }
+  await verify("return x * 3", 1);
+  await paste.getByRole("alert").filter({ hasText: "Previous reply refused: VL0503" }).waitFor();
+  assert(await focused(".paste-panel :focus"), "Refused reply keeps paste focus");
+  await shot("refused");
+  await verify("return x * 2", 2);
+  await button(page, "Revert to previous lock").waitFor();
+  await panel("Lock");
+  assert(await focused("#tab-Lock"), "Verified reply focuses Lock");
+  await shot("verified");
+  await done(page);
+}
+
 async function p7p1b_r4_2(width) {
   const page = await workspace();
   if (width === 390) await page.setViewportSize({ width, height: 844 });
@@ -1125,6 +1308,7 @@ async function main() {
 try {
   p7p1b_r1_1();
   await main();
+  for (const width of [1440, 390]) await r_web_04_panels(width);
   await p7p1b_r4_1();
   for (const width of [1440, 390]) await p7p1b_r4_2(width);
   await ac_web_02_input();

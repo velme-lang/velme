@@ -46,8 +46,9 @@ type Settings = Readonly<{ theme: string; font: string; size: number }>;
 const initialSettings: Settings = { theme: "system", font: "monospace", size: 16 };
 
 export const initial = {
-  epoch: "0", generation: "0", revision: "0", sequence: "0", elapsed: 0, buildDeadline: 90, status: "Ready", panel: "Check" as Tab,
-  active: undefined as Active | undefined, queuedExplicit: undefined as Intent | undefined,
+  epoch: "0", generation: "0", revision: "0", sequence: "0", elapsed: 0, buildDeadline: 90, status: "Ready",
+  selected: "Check" as Tab, required: undefined as Exclude<Tab, "Trace"> | undefined,
+  active: undefined as Active | undefined, queuedExplicit: undefined as (Intent & { skipPanel?: boolean }) | undefined,
   pendingCheck: undefined as { revision: string; ready: boolean } | undefined,
   admitting: 0, lastChecked: "", demos: {} as Readonly<Record<string, DemoState>>,
   check: "", run: "", preview: "", build: "", hasPreviousLock: false,
@@ -55,6 +56,12 @@ export const initial = {
   shared: false, settings: initialSettings, split: 55,
 };
 type State = typeof initial;
+
+export function visiblePanel(selected: Tab, required: State["required"], phone: boolean): Tab {
+  const panel = required ?? selected;
+  return !phone && panel === "Code" ? "Check" : panel;
+}
+
 const increment = (id: string) => String(BigInt(id) + 1n);
 const decimal = (v: unknown): v is string => parseDecimalU64(v) !== undefined;
 const identifier = (v: unknown): v is string => decimal(v) ||
@@ -103,6 +110,7 @@ const schemas = {
   finish: { ...identity, status: terminal, report: (v: unknown): v is string => v === "" || identifier(v),
     problems: boolean, published: boolean },
   select: { panel: oneOf(...tabs) },
+  require_panel: { panel: oneOf("Preview", "Lock", "Code") },
   settings: { theme: oneOf("system", "light", "dark"), font: oneOf("monospace", "Menlo", "Courier"),
     size: oneOf("16", "18", "20", "24") },
   split: { split: decimal },
@@ -177,7 +185,6 @@ function start(state: State, kind: Operation, runAfter = false, automatic = fals
     run: runAfter || kind === "Run" ? "" : state.run,
     preview: kind === "Preview" ? "" : state.preview,
     build: isBuild ? "" : state.build,
-    panel: operation === "Run" ? "Run" : state.panel,
     pendingCheck: kind === "Check" ? undefined : state.pendingCheck,
   };
 }
@@ -185,7 +192,9 @@ function start(state: State, kind: Operation, runAfter = false, automatic = fals
 function schedule(state: State): State {
   if (state.active || state.admitting) return state;
   if (state.queuedExplicit) {
-    const { kind, mode } = state.queuedExplicit;
+    const { kind, mode, skipPanel } = state.queuedExplicit;
+    // R-WEB-04: the first preflight moves once unless a later selection superseded the press.
+    if (kind === "Run" && !skipPanel) state = { ...state, required: "Run" };
     return start({ ...state, queuedExplicit: undefined }, kind === "Run" ? "Check" : kind, kind === "Run", false, mode);
   }
   if (!state.pendingCheck?.ready) return state;
@@ -217,7 +226,7 @@ export function reduce(state: State, event: Event): State {
     case "reset": {
       const { split, admitting } = state;
       const settings = reduceSettings(state.settings, event);
-      return { ...initial, epoch: increment(state.epoch), settings, split, admitting };
+      return { ...initial, selected: state.selected, required: "Code", epoch: increment(state.epoch), settings, split, admitting };
     }
     case "drained": return schedule({ ...state, active: undefined, status: "Edited" });
     case "invalidate":
@@ -229,7 +238,7 @@ export function reduce(state: State, event: Event): State {
         check: "", run: "", preview: "", build: "", hasPreviousLock: false,
       };
       return event.kind === "invalidate" ? next : {
-        ...next, demos: {}, epoch: increment(state.epoch), revision: increment(revision), panel: "Code" as const,
+        ...next, demos: {}, epoch: increment(state.epoch), revision: increment(revision), required: "Code" as const,
         modified: false, undo: false, shared: event.kind === "open" && event.shared,
         hint: event.kind === "open" && event.hint,
       };
@@ -249,7 +258,7 @@ export function reduce(state: State, event: Event): State {
       const nextRevision = increment(revision);
       return {
         ...state, revision: nextRevision, active: checking,
-        queuedExplicit: checking?.runAfter ? { kind: "Run", revision: nextRevision } : undefined,
+        queuedExplicit: checking?.runAfter ? { kind: "Run", revision: nextRevision, skipPanel: true } : undefined,
         pendingCheck: { revision: nextRevision, ready: false }, elapsed: checking ? state.elapsed : 0,
         status: checking ? operationOf(checking)! : "Edited", check: "", run: "", preview: "", build: "",
         modified: event.modified, hint: false, undo: event.undo,
@@ -415,7 +424,7 @@ export function reduce(state: State, event: Event): State {
             hasPreviousLock: true,
             elapsed: 0,
             status: event.status,
-            panel: "Lock" as const,
+            required: "Lock" as const,
           });
         }
         return schedule({
@@ -430,7 +439,8 @@ export function reduce(state: State, event: Event): State {
       const next = {
         ...state, active: undefined, status: event.status, [active.kind.toLowerCase()]: event.report,
         lastChecked: checking && event.report ? revision : state.lastChecked,
-        panel: checking && event.problems ? "Check" as const : state.panel,
+        required: checking && event.problems && !(active.automatic && visiblePanel(state.selected, state.required, true) === "Code")
+          ? "Check" as const : state.required,
       };
       if (active.runAfter && event.report && !event.problems && !state.queuedExplicit) return start(next, "Run");
       return schedule(next);
@@ -439,7 +449,13 @@ export function reduce(state: State, event: Event): State {
       if (generation !== event.generation || active?.requestId !== event.requestId) return state;
       if (active.kind === "Build" && active.phase !== "in_flight") return state;
       return { ...state, elapsed: Number(event.elapsed) };
-    case "select": return { ...state, panel: event.panel };
+    case "select":
+      return {
+        ...state, selected: event.panel, required: undefined,
+        queuedExplicit: state.queuedExplicit?.kind === "Run"
+          ? { ...state.queuedExplicit, skipPanel: true } : state.queuedExplicit,
+      };
+    case "require_panel": return { ...state, required: event.panel };
     case "settings": return { ...state, settings: reduceSettings(state.settings, event) };
     case "split": return { ...state, split: reduceSplit(Number(event.split)) };
     case "dismiss": return { ...state, hint: false };
@@ -447,7 +463,7 @@ export function reduce(state: State, event: Event): State {
   }
 }
 
-const version = "stage0/2";
+const version = "stage0/3";
 type Program = { release: string; digest: string };
 type Projection = { theme: string; font: string; size: string };
 export type ShellOutcome = {

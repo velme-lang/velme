@@ -389,6 +389,7 @@ new revision. Discard duplicate and stale events and refuse unknown kinds or mal
 
 Reset starts a new epoch from the initial state except for explicitly retained view records. Under the P7p3
 reading, keep the committed theme, font, size and split across reset (`tooling/42` R-WEB-03).
+Reset also keeps the selected tab and requires Code, displayed as Check at 768 px and wider (D-366).
 Development replay starts from the recorded initial state or an
 eviction checkpoint and applies the checked sequence under the same reducer version. Keep the log in memory,
 with a 1,000-event and 256 KiB total cap including the checkpoint. Evict oldest whole events and advance the
