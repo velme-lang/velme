@@ -49,6 +49,8 @@ export const initial = {
   epoch: "0", generation: "0", revision: "0", sequence: "0", elapsed: 0, buildDeadline: 90, status: "Ready",
   // D-366: `requirement` numbers every host requirement and keeps counting across resets.
   selected: "Check" as Tab, required: undefined as Exclude<Tab, "Trace"> | undefined, requirement: "0",
+  // D-368: the selected diagnostic row. It may name a row that is gone, which then selects nothing.
+  row: "",
   active: undefined as Active | undefined, queuedExplicit: undefined as (Intent & { skipPanel?: boolean }) | undefined,
   pendingCheck: undefined as { revision: string; ready: boolean } | undefined,
   admitting: 0, lastChecked: "", demos: {} as Readonly<Record<string, DemoState>>,
@@ -66,6 +68,7 @@ export function visiblePanel(selected: Tab, required: State["required"], phone: 
 const increment = (id: string) => String(BigInt(id) + 1n);
 const requirePanel = ({ requirement }: State, required: State["required"]) => ({ required, requirement: increment(requirement) });
 export const decimal = (v: unknown): v is string => parseDecimalU64(v) !== undefined;
+export const rowSelector = (v: unknown): v is string => typeof v === "string" && v.startsWith("s") && decimal(v.slice(1));
 const identifier = (v: unknown): v is string => decimal(v) ||
   (typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v));
 // Dispatcher IDs have their own namespace. Only their original arrival can apply them.
@@ -113,6 +116,7 @@ const schemas = {
     problems: boolean, published: boolean, onCode: boolean },
   select: { panel: oneOf(...tabs), requirement: decimal },
   keep_panel: {},
+  select_row: { row: rowSelector },
   require_panel: { panel: oneOf("Preview", "Lock", "Code") },
   settings: { theme: oneOf("system", "light", "dark"), font: oneOf("monospace", "Menlo", "Courier"),
     size: oneOf("16", "18", "20", "24") },
@@ -227,9 +231,9 @@ export function reduce(state: State, event: Event): State {
   const { active, generation, revision } = state;
   switch (event.kind) {
     case "reset": {
-      const { split, admitting } = state;
+      const { split, admitting, selected, row } = state;
       const settings = reduceSettings(state.settings, event);
-      return { ...initial, selected: state.selected, ...requirePanel(state, "Code"), epoch: increment(state.epoch), settings, split, admitting };
+      return { ...initial, selected, row, ...requirePanel(state, "Code"), epoch: increment(state.epoch), settings, split, admitting };
     }
     case "drained": return schedule({ ...state, active: undefined, status: "Edited" });
     case "invalidate":
@@ -457,6 +461,7 @@ export function reduce(state: State, event: Event): State {
     // The action counts at once. Its selection may commit after this press starts, or never.
     case "keep_panel": return state.queuedExplicit?.kind === "Run"
       ? { ...state, queuedExplicit: { ...state.queuedExplicit, skipPanel: true } } : state;
+    case "select_row": return { ...state, row: event.row };
     case "require_panel": return { ...state, ...requirePanel(state, event.panel) };
     case "settings": return { ...state, settings: reduceSettings(state.settings, event) };
     case "split": return { ...state, split: reduceSplit(Number(event.split)) };
@@ -465,7 +470,7 @@ export function reduce(state: State, event: Event): State {
   }
 }
 
-const version = "stage0/4";
+const version = "stage0/5";
 type Program = { release: string; digest: string };
 type Projection = { theme: string; font: string; size: string };
 export type Projections = { settings: Projection; layout: { split: number }; panel: { selected: Tab; requirement: string } };

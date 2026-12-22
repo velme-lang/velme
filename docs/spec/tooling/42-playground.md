@@ -178,9 +178,14 @@ persistent "nothing was sent" banner and no send action.
 from the current check, and no language server. Its styles must satisfy the page CSP: first a shadow root with
 constructable stylesheets, else exact `style-src-elem` hashes; relaxing `style-src` needs a new decision.
 Shortcuts: Ctrl/Cmd+Enter runs, Ctrl/Cmd+Shift+Enter checks, F8 and Shift+F8 move to the next and previous
-problem, Escape in the results pane cancels the active operation, and Escape followed by Tab leaves the editor.
-No shortcut uses a key the browser owns (reload, save, close, history). The "?" dialog lists every shortcut.
-No alternative keymaps ship in v1.
+problem of the current check, Escape in the results pane cancels the active operation, and Escape followed by Tab
+leaves the editor. No shortcut uses a key the browser owns (reload, save, close, history). The "?" dialog lists every
+shortcut. No alternative keymaps ship in v1.
+
+F8 goes on from the row the editor last reached and wraps around. From a row of another list, or after the list
+changed, it starts at the first problem and Shift+F8 at the last. A held key moves at each repeat and selects its
+last row once, at key-up or window blur. An edit, a new check, a reset or suspending the page ends the hold without
+selecting (D-368).
 
 **R-WEB-07** **Check and Run.** A check starts 700 ms after the last edit. A check that is running when the
 text changes runs to completion; its result is discarded as stale and a check of the newest revision follows.
@@ -188,10 +193,15 @@ Run is always enabled: it cancels a running automatic check, checks the current 
 Each new check or run clears the previous results of its kind before showing new ones; results of an older
 revision are never shown as current. A finished check shows its revision, wall-clock time and duration, and
 "No problems" when it found none. Each diagnostic shows its code, severity, message and location; selecting it
-moves the editor there. Run output is capped; past the cap a row states how many lines were hidden. The Run panel
-holds the run input, a JSON object edited as text and prefilled from the gallery pin (`{}` for a new project);
-Run uses the text current when it is pressed (an empty field means `{}`), decoded as `velme run` decodes it, and a malformed or mistyped
-input refuses the run with its diagnostic and no result (D-331). Editing the input never starts a check.
+moves the editor there and highlights its row, in one selection shared by the Check, Run, Preview and Build lists.
+A diagnostic with no place in the open file (no span, D-111's no-place span, or another file) is text without a
+location: it can't be selected, has no mark in the editor, and F8 and the count skip it. An edit, a newer report of
+the same list, a published build, a lock revert, a reset and a project switch retire a row at once. Editing the input
+retires Run and Preview rows only. Build problems show only while that build is current (D-368). Run output is capped;
+past the cap a row states how many lines were hidden. The Run panel holds the run input, a JSON object edited as text
+and prefilled from the gallery pin (`{}` for a new project); Run uses the text current when it is pressed (an empty
+field means `{}`), decoded as `velme run` decodes it, and a malformed or mistyped input refuses the run with its
+diagnostic and no result (D-331). Editing the input never starts a check.
 
 **R-WEB-08** **Cancel and limits.** While an operation runs, its button becomes Cancel. Every operation ends
 with a status line naming its outcome: finished, problems found, stopped by the user after N s, or stopped at
@@ -243,8 +253,11 @@ anywhere it is pasted.
 **R-WEB-15** **Accessibility.** Meet WCAG 2.2 AA. Use landmarks, ARIA tabs for the results pane and bottom bar,
 one polite live region carrying only status lines, keyboard navigation of diagnostics, trace and lock rows,
 visible focus, text or shape beside every colour signal, and `prefers-reduced-motion` and
-`prefers-color-scheme`. The P7p1b gate runs axe with zero violations on every panel and records one VoiceOver
-pass.
+`prefers-color-scheme`. The selected diagnostic has a side bar and `aria-current="true"`, and scrolls into view
+without taking focus. A polite status line says "Problem 2 of 5: " and the message as escaped plain text on one line,
+cut at 200 characters, once per click or key release, and drops it with the selection. When a new report removes the
+focused row and the panel stays, focus moves to the visible tab (D-368). The P7p1b gate runs axe with zero violations
+on every panel and records one VoiceOver pass.
 
 P7p also covers playground state ownership (R-WEB-03).
 
@@ -352,6 +365,7 @@ survives `gallery` and `open` even as the Stage 0 epoch advances. Keep queued an
 both and dispatch a valid commit under the current Stage 0 epoch. Reset advances both epochs synchronously,
 supersedes queued and outstanding old work and preserves committed settings, split and selected tab (P7p3
 reading, D-356). The Code requirement covers the tab without a goal (R-WEB-04, D-366).
+Reset also keeps the selected row, which then names nothing (D-368).
 Suspending the page supersedes shell work like a reset, without a Stage 0 reset and without counting a failure.
 
 **Settings events** (D-356). Admit one typed field change (`set_theme`, `set_font` or `set_size`).
@@ -369,6 +383,14 @@ The goal clamps to 30 through 70. The host independently rejects any other succe
 the requirement id of R-WEB-04, which stays in the host and never reaches the goal. `gallery` and `open` keep pending
 selections, which commit underneath the new requirement. Retain the Stage 0 `select` reducer as the shadow oracle
 and host fallback. The page alone announces an unsuccessful selection, since only it knows which action was the latest.
+
+**Selected row** (D-368). When it stores a report the host mints one range of selectors for the rows with a place,
+from a counter that never repeats in a page load, and binds the range to its list (`check`, `run`, `preview` or
+`build`), epoch, report and revision. A selector names a row only while Stage 0 names that report. A forged,
+malformed or retired one names nothing. Restarting a Worker, changing tab and suspending the page retire nothing.
+Stage 0 stores the latest selector in `row`, through the host event `select_row`, and may hold a retired one. Choosing
+the selected row again sends no event. Nothing that starts, cancels, approves or publishes work reads the row or its
+range (S1, S3, INV-4). `row` is not yet a shell record.
 
 **Publication** (D-328, S7, AC-WEB-07). The in-tree Svelte adapter exposes asynchronous per-kind submission
 and a derived readable store typed from the locked program. Keep canonical bytes in the host. Supply each
@@ -414,8 +436,9 @@ outcomes without running goals, timers or intents. Advance each record's project
 and disabled flag alongside lifecycle state when evicting oldest whole entries. Replay and checkpoint both
 the selected tab, the host requirement and its id (D-366). A panel commit's projection is the tab and the id
 it was made under. An automatic check's completion records whether the page showed Code, counting an uncommitted
-selection. It affects only the host requirement. Refuse a log of another version. The one in-memory log,
-checkpoint included, stays within 1,000 events and 256 KiB. No persistence, export or analytics.
+selection. It affects only the host requirement. Replay and checkpoint the selected row as its selector alone (D-368).
+Refuse a log of another version. The one in-memory log, checkpoint included, stays within 1,000 events and 256 KiB. No
+persistence, export or analytics.
 
 **Shadow and cutover** (D-326, AC-WEB-08–13). Until cutover only TypeScript drives the UI. Compare the same
 validated starting record and normalized sequence against the locked goal after every event. Keep both

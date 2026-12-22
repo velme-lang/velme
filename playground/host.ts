@@ -1,14 +1,15 @@
 import { hostTables } from "./host-tables.ts";
-import { get, readonly } from "svelte/store";
+import { derived, get, readonly } from "svelte/store";
 import type { BuildResult, BuildSession, Controller, Grant, PastePromptView, PasteSession } from "./controller";
 import type { BuildLimits, DisclosureView } from "./provider";
 import { frame, inputError, oversized, parseExact, type Project } from "./project.ts";
+import { registry, type Row } from "./selection.ts";
 import { DemoLane, previewSupported, previewUnsupported, type DemoSpec } from "./stage1.ts";
 import { session, type Active, type Problem, type Report, type TraceGoal } from "./state.ts";
 
 export { previewSupported, previewUnsupported };
 
-export type Result = { report: Report; time: string; duration: number; revision: string };
+export type Result = { report: Report; rows: Row[]; time: string; duration: number; revision: string };
 export type BuildDisclosureState = {
   disclosure: DisclosureView;
   goals: string[];
@@ -18,11 +19,7 @@ export type BuildDisclosureState = {
   generation: string;
   requestId: string;
 };
-export type BuildFeedback = {
-  status: string;
-  diagnostics: Problem[];
-  error?: string;
-};
+export type BuildFeedback = { status: string; rows: Row[]; epoch: string; report: string };
 
 export function diagnosticsOf(report?: Report) {
   return report ? [...report.diagnostics, ...report.results.flatMap(result => result.diagnostics)] : [];
@@ -105,6 +102,10 @@ export function host(
   const state = session();
   const { dispatch } = state;
   const { record, retain, results, buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, demoView } = hostTables();
+  const selectors = registry();
+  // R-WEB-07: a build's problems show only while Stage 0 still names that build.
+  const currentFeedback = derived([state, buildFeedback], ([{ epoch, build }, feedback]) =>
+    feedback?.epoch === epoch && feedback.report === build ? feedback : undefined);
   let project: Project | undefined;
   let previousLock: { lock: string; artifacts: [string, string][] } | undefined;
   let lockGeneration = 0n;
@@ -212,7 +213,12 @@ export function host(
     pasteError.write(undefined);
   }
 
-  function applyBuildResult(draft: Project, result: BuildResult): { status: string; problems: boolean; published: boolean } {
+  function reportBuild(job: Active, draft: Project, status: string, problems: Problem[] = []) {
+    const { epoch, requestId: report } = job;
+    buildFeedback.write({ status, rows: selectors.mint("build", job, draft.id, problems), epoch, report });
+  }
+
+  function applyBuildResult(job: Active, draft: Project, result: BuildResult): { status: string; problems: boolean; published: boolean } {
     if (result.status === "ok" && typeof result.lock === "string") {
       previousLock = { lock: draft.lock, artifacts: draft.artifacts };
       const updated: Project = { ...draft, input: project?.input ?? draft.input, lock: result.lock, artifacts: result.artifacts };
@@ -221,11 +227,11 @@ export function host(
       builtArtifacts.write(lockPins(result.lock, draft.id.split("/").at(-1) ?? draft.id));
       install(updated, frame({ ...updated, input: "" }, release));
       onLockChange?.(updated);
-      buildFeedback.write({ status: "Build finished", diagnostics: result.diagnostics });
+      reportBuild(job, draft, "Build finished", result.diagnostics);
       return { status: "Build finished", problems: false, published: true };
     }
     const status = "Build · problems found";
-    buildFeedback.write({ status, diagnostics: result.diagnostics });
+    reportBuild(job, draft, status, result.diagnostics);
     return { status, problems: true, published: false };
   }
 
@@ -258,8 +264,8 @@ export function host(
       }
       problems = !successful(value);
       if (problems) status = (kind === "Check" ? "Check" : label) + " · problems found";
-      record(requestId, { report: value, time: new Date().toLocaleTimeString(),
-        duration: Math.round(performance.now() - start), revision });
+      record(requestId, { report: value, rows: selectors.mint(key, job, draft.id, diagnosticsOf(value)),
+        time: new Date().toLocaleTimeString(), duration: Math.round(performance.now() - start), revision });
       report = requestId;
     } catch (error) {
       status = label + (/limit|timeout/i.test(String(error)) ? " stopped at the limit" : " failed");
@@ -291,8 +297,7 @@ export function host(
         return;
       }
       if ("refused" in started) {
-        const refused = started.refused;
-        buildFeedback.write({ status: "Build refused", diagnostics: refused.diagnostics });
+        reportBuild(job, draft, "Build refused", started.refused.diagnostics);
         complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status: "Build · problems found",
           report: requestId, problems: true, published: false });
         return;
@@ -311,7 +316,7 @@ export function host(
     } catch (error) {
       if (!sameJob(job, active)) return;
       const status = safeBuildError(error);
-      buildFeedback.write({ status, diagnostics: [], error: status });
+      reportBuild(job, draft, status);
       complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status, report: requestId, problems: true, published: false });
     }
   }
@@ -334,7 +339,7 @@ export function host(
       if (!sameJob(job, active) || get(state).revision !== revision || get(state).generation !== generation) return;
       activeSession = undefined;
       disclosure.write(undefined);
-      ({ status, problems, published } = applyBuildResult(draft, result));
+      ({ status, problems, published } = applyBuildResult(job, draft, result));
     } catch (error) {
       // D-310: a refused approval leaves the controller's handle and Worker slot held; free them as a user Cancel does.
       if (error instanceof Error && error.message === "user_activation") held.session.cancel();
@@ -343,7 +348,7 @@ export function host(
       disclosure.write(undefined);
       problems = true;
       status = safeBuildError(error);
-      buildFeedback.write({ status, diagnostics: [], error: status });
+      reportBuild(job, draft, status);
     } finally {
       clearInterval(clock);
       complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status, problems, report: requestId, published });
@@ -370,13 +375,13 @@ export function host(
         return;
       }
       if ("refused" in started) {
-        buildFeedback.write({ status: "Build refused", diagnostics: started.refused.diagnostics });
+        reportBuild(job, draft, "Build refused", started.refused.diagnostics);
         complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status: "Build · problems found",
           report: requestId, problems: true, published: false });
         return;
       }
       if ("done" in started) {
-        const outcome = applyBuildResult(draft, started.done);
+        const outcome = applyBuildResult(job, draft, started.done);
         complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, report: requestId, ...outcome });
         return;
       }
@@ -393,7 +398,7 @@ export function host(
     } catch (error) {
       if (!sameJob(job, active)) return;
       const status = safeBuildError(error);
-      buildFeedback.write({ status, diagnostics: [], error: status });
+      reportBuild(job, draft, status);
       complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status, report: requestId, problems: true, published: false });
     }
   }
@@ -436,7 +441,7 @@ export function host(
       } else {
         activePaste = undefined;
         pastePrompt.write(undefined);
-        const outcome = applyBuildResult(draft, step.result);
+        const outcome = applyBuildResult(job, draft, step.result);
         complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, report: requestId, ...outcome });
       }
     } catch (error) {
@@ -454,7 +459,7 @@ export function host(
       activePaste = undefined;
       pastePrompt.write(undefined);
       const status = safeBuildError(error);
-      buildFeedback.write({ status, diagnostics: [], error: status });
+      reportBuild(job, draft, status);
       complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status, report: requestId, problems: true, published: false });
     }
   }
@@ -593,9 +598,9 @@ export function host(
   }
 
   return {
-    state, results: { get: results.get.bind(results) },
+    state, results: { get: results.get.bind(results) }, find: selectors.find,
     disclosure: readonly(disclosure), pastePrompt: readonly(pastePrompt), pasteError: readonly(pasteError),
-    buildFeedback: readonly(buildFeedback), lockMarks: readonly(lockMarks), builtArtifacts: readonly(builtArtifacts),
+    buildFeedback: currentFeedback, lockMarks: readonly(lockMarks), builtArtifacts: readonly(builtArtifacts),
     demoView: readonly(demoView), loadDemos, startDemo, stopDemo,
     actDemo: (kind: string, args: string[], gesture: boolean) => lane?.send(kind, args, gesture),
     restartDemo: () => lane?.restart(),
