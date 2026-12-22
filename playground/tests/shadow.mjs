@@ -124,7 +124,17 @@ async function session(goal, run, mutant, state, domain) {
     const hello = await goal.start?.(String(instance));
     running = worker;
     if (hello) worker.onmessage({ data: hello });
-    else worker.ready({ shellTable: program.digest });
+    else worker.handshake({ shellTable: program.digest });
+    const warmup = worker.messages.shift();
+    assert.equal(warmup?.op, "step", "missing warm-up");
+    const [header, state] = sections(warmup.frame);
+    assert.equal(JSON.parse(header).event, "0");
+    assert.equal(state, bytes);
+    if (goal.step) {
+      await goal.post?.(warmup.frame, true);
+      const reply = await goal.step(warmup.frame, true);
+      worker.onmessage({ data: { op: "step", reply } });
+    } else worker.reply();
     assert(lane.diagnostics.ready);
   }
   function submit(change, refused = false) {
@@ -502,6 +512,9 @@ export async function mutants(goal) {
   for (const field of ["release", "instance", "epoch", "record", "generation", "event"]) {
     await assert.rejects(session(goal, ({ step }) => step(theme), field), /admission count/);
   }
-  await assert.rejects(session({ ...goal, step() { throw Error("unexpected timeout"); } },
+  await assert.rejects(session({ ...goal, step(request, warmup) {
+    if (warmup) return goal.step(request, true);
+    throw Error("unexpected timeout");
+  } },
     ({ step }) => step(theme)), /unexpected timeout/);
 }

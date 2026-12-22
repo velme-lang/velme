@@ -34,6 +34,10 @@ function harness(t, accept = true, demo = record, asset, create, id = "r", ident
     postMessage(data) { this.messages.push(data); this.last = data; }
     terminate() { this.dead = true; }
     ready(extra) {
+      this.handshake(extra);
+      if (!this.dead) this.reply();
+    }
+    handshake(extra) {
       this.onmessage({ data: { role: "shell", protocol: "velme-web/1", build: id, instance: this.last.instance,
         glueSource: "g", shellTable: "t", workerSource: "source", ...extra } });
     }

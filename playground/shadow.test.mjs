@@ -10,10 +10,10 @@ import { settingsDomain, generated, missingCommitRefusal, mutants, shadow } from
 const goal = {
   program: { release: "r", digest: "t" },
   calls: 0,
-  step(request) {
+  step(request, warmup) {
     const [header, state, input] = sections(request);
     const { demo, kind, ...ids } = JSON.parse(header);
-    this.calls++;
+    if (!warmup) this.calls++;
     return frame([JSON.stringify({ ...ids, record: demo, status: "ok" }),
       JSON.stringify({ ...JSON.parse(state), [kind.slice(4)]: JSON.parse(input).value }), "[]"]);
   }

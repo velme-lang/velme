@@ -1,7 +1,112 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ShellLane } from "./shell.ts";
 import { frame, sections } from "./stage1.ts";
 import { harness, theme, font, size, turn, record, settings, pin } from "./tests/shell-harness.mjs";
+
+function startup(t) {
+  const commits = [], publications = [], log = [];
+  const worker = harness(t, true, record, undefined, release => new ShellLane(release,
+    bytes => { commits.push(bytes); return true; }, () => {}, bytes => publications.push(bytes), e => log.push(e)));
+  return { ...worker, commits, publications, log };
+}
+
+test("ac_web_06 warm-up precedes submissions on every start without consuming a sequence", async t => {
+  const { lane, latest, timers, commits, publications, log } = startup(t);
+  for (const [i, change] of [theme, font].entries()) {
+    const before = lane.status;
+    const pending = lane.submit(change);
+    let settled = false;
+    pending.result.then(() => settled = true);
+    await turn();
+    const worker = latest();
+    worker.handshake();
+    const [header, state, input] = sections(worker.last.frame);
+    assert.equal(JSON.parse(header).event, "0", "expected warm-up before submission");
+    assert.equal(state, record.initial);
+    assert.deepEqual(JSON.parse(input), { value: "system" });
+    assert.equal(lane.status.ready, false);
+    assert.deepEqual(timers.map(t => t.ms), i ? [30000, 100, 30000] : [30000]);
+    worker.reply();
+    await turn();
+    assert.deepEqual(lane.status, { ...before, ready: true });
+    assert.deepEqual([commits.length, publications.length, log.length, settled], [i, i, 0, false]);
+    const [next, prior] = sections(worker.last.frame);
+    assert.equal(JSON.parse(next).event, String(i + 1));
+    assert.equal(prior, before.bytes);
+    assert.equal(timers.at(-1).ms, 100);
+    worker.reply();
+    assert.equal(await pending.result, "committed");
+    lane.reset();
+  }
+});
+
+test("ac_web_06 warm-up survives synchronization with an empty queue", async t => {
+  const { lane, latest } = startup(t);
+  await turn();
+  const worker = latest();
+  worker.handshake();
+  const bytes = JSON.stringify({ ...JSON.parse(record.initial), theme: "dark" });
+  lane.synchronize(bytes);
+  assert.equal(lane.status.ready, false, "still warming up");
+  assert.equal(JSON.parse(sections(worker.last.frame)[0]).generation, "0");
+  worker.reply();
+  assert(lane.status.ready);
+  const ticket = lane.submit(font);
+  const [header, prior] = sections(worker.last.frame);
+  assert.equal(JSON.parse(header).generation, "1");
+  assert.equal(prior, bytes);
+  worker.reply();
+  assert.equal(await ticket.result, "committed");
+});
+
+for (const [mode, fault] of [
+  ["worker", w => w.onerror()],
+  ["malformed", w => w.onmessage({ data: { op: "step", reply: new Uint8Array([1]) } })],
+  ["wrong fence", w => w.reply({ event: "8" })],
+  ["wrong bytes", w => w.reply({}, "[]", { theme: "dark" })],
+  ["intents", w => w.reply({}, '[{"kind":"focus","target":"theme"}]')],
+  ["refusal", w => w.reply({}, "[]", {}, "refused")],
+  ["deadline", (_, timers) => timers[0].fn()],
+]) {
+  test("ac_web_06 warm-up fails startup once on " + mode, async t => {
+    const { lane, latest, timers, log, commits, publications } = startup(t);
+    const pending = [lane.submit(theme), lane.submit(size)];
+    await turn();
+    const worker = latest();
+    worker.handshake();
+    fault(worker, timers);
+    const code = mode === "deadline" ? "startup_timeout" : "startup";
+    assert.equal(lane.status.code, code);
+    assert(worker.dead);
+    worker.reply();
+    timers[0].fn();
+    assert.deepEqual(await Promise.all(pending.map(p => p.result)), ["superseded", "superseded"]);
+    assert.deepEqual(log.map(e => [e.outcome, e.sequence]), [[code, null], ["superseded", "1"], ["superseded", "2"]]);
+    assert.deepEqual([lane.status.failures, commits.length, publications.length], [1, 0, 0]);
+  });
+}
+
+for (const action of ["reset", "dispose", "cancel"]) {
+  test("ac_web_06 warm-up during " + action + " never counts a failure", async t => {
+    const { lane, latest, log, timers } = startup(t);
+    const ticket = action === "cancel" && lane.submit(theme);
+    await turn();
+    const worker = latest();
+    worker.handshake();
+    assert.equal(lane.status.ready, false, "warm-up pending");
+    if (ticket) {
+      ticket.cancel();
+      assert.equal(await ticket.result, "cancelled");
+    } else lane[action]();
+    worker.reply();
+    timers[0].fn();
+    assert.equal(lane.status.ready, !!ticket);
+    assert.equal(lane.status.failures, 0);
+    assert.deepEqual(log.map(e => e.outcome), ticket ? ["cancelled"] : []);
+    if (!ticket) assert(worker.dead);
+  });
+}
 
 test("ac_web_06 holds startup, validates fields and commits the FIFO against the preceding bytes", async t => {
   const { lane, latest, commits, notices } = harness(t);
