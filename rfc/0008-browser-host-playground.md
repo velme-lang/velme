@@ -361,7 +361,7 @@ key service (Turnstile, rate limits, spend cap), a fetch proxy
 | Rule | Boundary |
 |---|---|
 | S1 | Rust produces validator, lock, check and trace facts. Trusted Svelte panels take verdict, associated text and style from host-owned tables and components. |
-| S2 | The host mints opaque selectors that bind panel/table kind, Worker instance, project revision, result generation and row. Stage 1 demo selectors instead bind the demo run, its committed generation and row, never the project revision (`tooling/42` R-WEB-03, D-308). Unknown, forged or stale selectors clear selection and leave the trusted fact and its verified status intact. |
+| S2 | The host mints opaque selectors that bind panel/table kind, Worker instance, project revision, result generation and row. Stage 1 demo selectors instead bind the demo run, its committed generation and row, never the project revision (`tooling/42` R-WEB-03, D-308). Shell diagnostic selectors bind list, epoch, report, revision and row, and outlive the Worker that made the report (D-368). Unknown, forged or stale selectors clear selection and leave the trusted fact and its verified status intact. |
 | S3 | The host owns consent end to end, including batch contents, mounting outside Velme-driven layout and the fresh gesture that conveys approval. Goals cannot invoke run, build, clipboard, navigation or approval. |
 | S4 | State goals are effect-free. Admit focus and scroll only within the owning preview pane, on its allowlisted targets. Stage 3 Settings, layout and panel navigation admit no intents. Preference persistence requires a separately approved schema with retention and deletion rules under D-37 and an amendment to R-WEB-09 (D-329). Network or file I/O requires declared effects outside this state path. |
 | S5 | Pin the release-authored state goals and their lock. Revalidate the entire effect-free subtree with synthesis disabled and test with `velme test --locked`. A user's valid lock does not confer state-goal provenance. |
@@ -390,6 +390,7 @@ new revision. Discard duplicate and stale events and refuse unknown kinds or mal
 Reset starts a new epoch from the initial state except for explicitly retained view records. Under the P7p3
 reading, keep the committed theme, font, size and split across reset (`tooling/42` R-WEB-03).
 Reset also keeps the selected tab and requires Code, displayed as Check at 768 px and wider (D-366).
+It keeps the selected diagnostic row too, whose selector then names nothing (D-368).
 Development replay starts from the recorded initial state or an
 eviction checkpoint and applies the checked sequence under the same reducer version. Keep the log in memory,
 with a 1,000-event and 256 KiB total cap including the checkpoint. Evict oldest whole events and advance the

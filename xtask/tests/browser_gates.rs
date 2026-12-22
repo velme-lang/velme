@@ -379,6 +379,12 @@ fn p7p4a_state_parity() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+// R-WEB-06, R-WEB-07, R-WEB-15 and D-368: the selected problem at 1440 and 390 px.
+#[test]
+fn r_web_06_selected_problem() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 #[test]
 fn ac_web_13_panel_cutover() {
     parity::check(&workspace_root().expect("workspace"), true);
@@ -410,6 +416,18 @@ fn ac_web_09_settings_shadow() {
 }
 
 const STAGE_ZERO_TESTS: &[&str] = &[
+    "r_web_15 the status line splits no visible character and no escape",
+    "r_web_07 every build outcome shows its own status and problems",
+    "r_web_07 a lock revert retires Check and Build rows",
+    "r_web_03 a selector names one row of a current report",
+    "r_web_07 a problem with no place in the open file gets no selector",
+    "r_web_03 selectors retire with their report and never repeat",
+    "r_web_03 a restart, a tab, an input edit and a tick keep the Check selection",
+    "ac_web_04 the selected row survives reset, replay and eviction without diagnostic text",
+    "r_web_03 the selected row decides no other state",
+    "r_web_06 F8 walks its list and wraps around",
+    "r_web_15 the status line starts with the host's words and stays short",
+    "r_web_07 build problems leave with their build",
     "ac_web_13 a swapped, missing or reordered Panel record never starts the Worker",
     "ac_web_13 mixed FIFO over three records with immutable panel snapshots and one checkpoint",
     "ac_web_13 a requirement outranks only earlier selections, fallback false",

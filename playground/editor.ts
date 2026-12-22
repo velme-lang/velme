@@ -27,7 +27,7 @@ const problems = gutter({
     return RangeSet.of([...lines].map(from => new Marker().range(from)), true);
   },
 });
-import type { Problem } from "./state";
+import type { PlacedRow } from "./selection";
 
 const velme = StreamLanguage.define({
   token(stream) {
@@ -87,20 +87,20 @@ export function create(parent: HTMLElement, source: string, edit: (text: string)
       EditorState.tabSize.of(4),
     ],
   });
-  function position(problem: Problem) {
+  function position({ problem: { span } }: PlacedRow) {
     const doc = view.state.doc;
-    const line = doc.line(Math.max(1, Math.min(doc.lines, problem.span?.line ?? 1)));
-    const column = Math.max(0, (problem.span?.column ?? 1) - 1);
+    const line = doc.line(Math.max(1, Math.min(doc.lines, span.line)));
+    const column = Math.max(0, span.column - 1);
     return line.from + Array.from(line.text).slice(0, column).join("").length;
   }
   return {
     destroy: () => view.destroy(),
     focus: () => view.focus(),
-    mark(problems: Problem[]) {
+    mark(rows: PlacedRow[]) {
       const doc = view.state.doc;
       const ranges: Cluster[] = [];
-      for (const problem of problems) {
-        const pos = position(problem);
+      for (const row of rows) {
+        const pos = position(row);
         const line = doc.lineAt(pos);
         const segment = graphemes.segment(line.text).containing(Math.min(line.length - 1, pos - line.from));
         if (!segment) continue;
@@ -110,8 +110,8 @@ export function create(parent: HTMLElement, source: string, edit: (text: string)
       }
       view.dispatch({ effects: mark.of(ranges) });
     },
-    jump(problem: Problem) {
-      view.dispatch({ selection: { anchor: position(problem) }, scrollIntoView: true });
+    jump(row: PlacedRow) {
+      view.dispatch({ selection: { anchor: position(row) }, scrollIntoView: true });
       view.focus();
     },
   };

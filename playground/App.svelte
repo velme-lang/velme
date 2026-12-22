@@ -2,12 +2,13 @@
   import { onMount, tick } from "svelte";
   import type { Controller } from "./controller";
   import { initial, type Change, type Settings } from "./shell";
-  import { host, sourceBase, demoLinks, demoProject, previewSupported, previewUnsupported, diagnosticsOf, successful, verifiedArtifacts } from "./host";
+  import { host, sourceBase, demoLinks, demoProject, previewSupported, previewUnsupported, successful, verifiedArtifacts } from "./host";
   import type { DemoSpec } from "./stage1";
   // D-309: the demo pane and Stage 1 binding are bundled into the integrity-checked controller; only the editor loads
   // lazily (Q-52).
   import DemoPane from "./Demo.svelte";
-  import { operationOf, tabs, visiblePanel, type Tab, type Problem, type Operation } from "./state";
+  import { operationOf, tabs, visiblePanel, type Tab, type Operation } from "./state";
+  import { announce, isPlaced, safe, step, type List, type PlacedRow, type Row } from "./selection";
   import { activate, archiveCap, inputError, nameError, cap, frame, fragment, gallery, inflate, payload, readProject, unzip, zip,
     type Card, type Project } from "./project";
 
@@ -23,7 +24,7 @@
   let keyDraft = "";
   let keyError = "";
   const {
-    state, results, disclosure, pastePrompt, pasteError, buildFeedback, lockMarks, builtArtifacts,
+    state, results, find, disclosure, pastePrompt, pasteError, buildFeedback, lockMarks, builtArtifacts,
     demoView, loadDemos, startDemo, stopDemo, actDemo, restartDemo,
     editInput, edit, stop, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
   } = host(controller, release, updated => {
@@ -63,12 +64,14 @@
   let proceed: (() => void) | undefined;
   let editor: ReturnType<typeof import("./editor").create> | undefined;
   let holder: HTMLDivElement;
-  let cursor = -1;
+  // The row the editor last went to, where F8 continues from, the row a held F8 is showing before it commits, and the
+  // row the status line says (D-368).
+  let reached = "";
+  let rowHeld = "";
+  let spoken = "";
   let activation = 0;
   let attachment = 0;
   let accepted = "";
-  const safe = (value: string) => value.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
-    c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
   const name = (path: string) => safe(path.split("/").at(-1)!);
   const title = (path: string) => name(path).replace(/\.velme$/, "").replaceAll("_", " ");
   const text = (value: unknown) => (JSON.stringify(value, null, 2) ?? "").replace(/[\u202a-\u202e\u2066-\u2069]/g,
@@ -121,18 +124,25 @@
   $: checked = results.get($state.check);
   $: ran = results.get($state.run);
   $: preview = results.get($state.preview);
-  $: problems = diagnosticsOf(checked?.report);
-  $: previewProblems = diagnosticsOf(preview?.report);
-  $: editor?.mark(problems);
+  $: rows = { check: checked?.rows ?? [], run: ran?.rows ?? [], preview: preview?.rows ?? [], build: $buildFeedback?.rows ?? [] } as
+    Record<List, Row[]>;
+  $: marked = rows.check.filter(isPlaced);
+  $: editor?.mark(marked);
+  $: picked = find(rowHeld, $state) ?? find($state.row, $state);
+  $: pickedRow = picked && rows[picked.list].find(row => row.selector === picked.selector);
+  // Said once per click or key release (R-WEB-15). A row that comes back after a hold selected nothing is not said again.
+  // The region is not atomic, so a shell notice beside it isn't either.
+  $: problemStatus = pickedRow && picked!.selector === spoken ? announce(picked!, pickedRow.problem.message) : "";
+  $: if (panel) void reveal();
+  $: keepRowFocus($state);
   $: output = ran?.report.results[0];
   $: args = output?.trace?.goal.inputs.map(arg => text(arg.value)).join(", ") ?? "";
   $: lines = output?.result === undefined || !project ? [] :
     (project.goal + "(" + args + ") = " + text(output.result)).split("\n");
-  $: diagnostics = diagnosticsOf(ran?.report);
   $: verified = ran && successful(ran.report);
   $: artifacts = verifiedArtifacts(verified ? output?.trace?.goal : undefined);
-  $: stale = [...new Set([...problems, ...diagnostics, ...previewProblems].filter(d => /^VL07/.test(d.code))
-    .map(d => d.message.match(/`([A-Za-z_]\w*)`/)?.[1]).filter(Boolean))];
+  $: stale = [...new Set([...rows.check, ...rows.run, ...rows.preview].filter(({ problem }) => /^VL07/.test(problem.code))
+    .map(({ problem }) => problem.message.match(/`([A-Za-z_]\w*)`/)?.[1]).filter(Boolean))];
   $: goals = project ? Array.from(project.source.matchAll(/^goal\s+(\w+)/gm), m => m[1]) : [];
   function modified(current: Project, base: Project) {
     return current.source !== base.source || current.lock !== base.lock || current.input !== base.input;
@@ -166,6 +176,7 @@
     selection = undefined;
     waiting = [];
     tabHeld = "";
+    rowHeld = "";
   }
 
   async function finishSplit() {
@@ -204,7 +215,6 @@
   async function attach(focus: "open" | "reset" | "undo" = "open") {
     editor?.destroy();
     editor = undefined;
-    cursor = -1;
     const id = activation;
     const pending = ++attachment;
     const { create } = await import("./editor");
@@ -213,7 +223,6 @@
     editor = create(holder, project.source, source => {
       if (!project) return;
       project = { ...project, source };
-      cursor = -1;
       previous = undefined;
       edit(project, modified(project, original), false);
     });
@@ -538,11 +547,40 @@
     previewTab(tab);
     void submitTab();
   }
-  async function jump(problem: Problem) {
-    if (consent) return;
+  function commitRow(row: string) {
+    if (row !== $state.row) dispatch({ kind: "select_row", row });
+  }
+  async function choose(row: PlacedRow, held = false) {
+    if (consent || !find(row.selector, $state)) return;
+    reached = row.selector;
+    rowHeld = held ? reached : "";
+    spoken = "";
+    if (!held) commitRow(reached);
     if (phone) dispatch({ kind: "require_panel", panel: "Code" });
     await tick();
-    editor?.jump(problem);
+    if (!held) spoken = row.selector;
+    editor?.jump(row);
+    void reveal();
+  }
+  function finishRow() {
+    const row = rowHeld;
+    rowHeld = "";
+    // An edit, a new report or a reset during the hold retired the row, so nothing is left to commit.
+    if (!find(row, $state)) return;
+    commitRow(row);
+    spoken = row;
+  }
+  // The browser scrolls at once here, so there is no motion to reduce. Focus stays where it is.
+  async function reveal() {
+    await tick();
+    document.querySelector("#panel [aria-current]")?.scrollIntoView({ block: "nearest" });
+  }
+  // R-WEB-15: a new report can remove the focused row while its panel stays, which leaves the focus nowhere.
+  async function keepRowFocus(_changed: unknown) {
+    const focused = document.activeElement;
+    if (!focused?.closest(".row")) return;
+    await tick();
+    if (!focused.isConnected && document.activeElement === document.body) document.getElementById("tab-" + panel)?.focus();
   }
   function setInput(input: string) {
     if (!project) return;
@@ -554,10 +592,13 @@
   function keys(e: KeyboardEvent) {
     if (!project || dialog.open) return;
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") action(e.shiftKey ? "Check" : "Run");
-    else if (e.key === "F8" && problems.length && !consent) {
-      cursor = (cursor < 0 && e.shiftKey ? problems.length - 1 :
-        (cursor + (e.shiftKey ? -1 : 1) + problems.length) % problems.length);
-      void jump(problems[cursor]);
+    // macOS sends no key-up for a key released under Cmd, so a modified F8 would never end its hold.
+    else if (e.key === "F8" && !e.metaKey && !e.ctrlKey && !e.altKey && marked.length && !consent) {
+      // A hold that lost its row has ended. Only a new press starts another.
+      if (!e.repeat || find(rowHeld, $state)) {
+        const from = find(reached, $state);
+        void choose(marked[step(marked.length, from?.list === "check" ? from.index : undefined, e.shiftKey)], true);
+      }
     } else if (e.key === "Escape" && $state.active && (e.target as HTMLElement).closest(".results")) void stop();
     else return;
     e.preventDefault();
@@ -583,7 +624,20 @@
   }
 </script>
 
-<svelte:window on:blur={() => { void finishSplit(); finishTab(); }} on:keyup={e => { if (e.key === tabHeld) finishTab(); }}
+{#snippet list(rows: Row[], stacked = false)}
+  {#each rows as row, index (row.selector ?? index)}
+    {@const { code, severity, message, file, span } = row.problem}
+    {#if isPlaced(row)}
+      <button class="row" aria-current={row.selector === picked?.selector ? "true" : undefined} on:click={() => choose(row)}>
+        {code} · {severity} · {file}:{span?.line}:{span?.column} {#if stacked}<br>{/if}{safe(message)}</button>
+    {:else}
+      <div class="row">{code} · {severity} {#if stacked}<br>{:else}· {/if}{safe(message)}</div>
+    {/if}
+  {/each}
+{/snippet}
+
+<svelte:window on:blur={() => { void finishSplit(); finishTab(); finishRow(); }}
+  on:keyup={e => { if (e.key === tabHeld) finishTab(); if (e.key === "F8") finishRow(); }}
   on:keydown|capture={keys} on:hashchange={changedHash}
   on:beforeunload={e => { if ($state.modified) { e.preventDefault(); e.returnValue = true; } }} />
 
@@ -750,12 +804,9 @@
             <button class="mobile" on:click={() => action("Check")}>{operation === "Check" ? "Cancel" : "Check"}</button>
             <div class="trusted"><b>Velme</b>
               {#if checked}
-                <h2>{problems.length || checked.report.status !== "ok" ? "Problems found" : "No problems"}</h2>
+                <h2>{rows.check.length || checked.report.status !== "ok" ? "Problems found" : "No problems"}</h2>
                 <p>Checked revision {checked.revision} at {checked.time} · {checked.duration} ms</p>
-                {#each problems as p}
-                  <button class="row" on:click={() => jump(p)}>{p.code} · {p.severity} · {p.file}:{p.span?.line}:{p.span?.column}
-                    <br>{safe(p.message)}</button>
-                {/each}
+                {@render list(rows.check, true)}
               {:else}<p>{$state.active?.kind === "Check" ? "Checking…" : "Check this revision to see problems."}</p>{/if}
             </div>
           {:else if panel === "Run"}
@@ -769,7 +820,7 @@
                 <button on:click={openBuild}>Build {stale.length} {stale.length === 1 ? "goal" : "goals"}</button>
               {:else}<h2>{ran ? verified ? "Run finished" : "Run refused" : "Run this revision"}</h2>{/if}
               {#if ran}<p>Ran revision {ran.revision} at {ran.time} · {ran.duration} ms</p>{/if}
-              {#each diagnostics as p}<button class="row" on:click={() => jump(p)}>{p.code} · {p.severity} · {p.file}:{p.span?.line}:{p.span?.column} {safe(p.message)}</button>{/each}
+              {@render list(rows.run)}
             </div>
             {#if lines.length}
               <h2>Output</h2><pre id="output">{lines.slice(0, 200).join("\n")}</pre>
@@ -793,9 +844,7 @@
               {/if}
               {#if $buildFeedback}
                 <p>{$buildFeedback.status}</p>
-                {#each $buildFeedback.diagnostics as p}
-                  <button class="row" on:click={() => jump(p)}>{p.code} · {p.severity} · {p.file}:{p.span?.line}:{p.span?.column} {safe(p.message)}</button>
-                {/each}
+                {@render list(rows.build)}
               {/if}
             </div>
             {#if project.lock !== original.lock}<h2>Unverified lock text</h2><pre>{safe(project.lock)}</pre>{/if}
@@ -808,9 +857,7 @@
             </div>
             {#if preview}
               {#if !successful(preview.report)}<h2>Preview refused</h2>{/if}
-              {#each previewProblems as p}
-                <button class="row" on:click={() => jump(p)}>{p.code} · {p.severity} · {p.file}:{p.span?.line}:{p.span?.column} {safe(p.message)}</button>
-              {/each}
+              {@render list(rows.preview)}
               {#if successful(preview.report)}<pre>{text(preview.report.results[0]?.outbound_preview)}</pre>{/if}
             {/if}
           {/if}
@@ -821,7 +868,8 @@
   {/if}
   <footer>
     <span role="status">{$state.status}{loading ? " · Opening…" : ""}</span>
-    <span class="shell-notice" role="status">{shellNotice}</span>
+    <span class="shell-notice" role="status" aria-atomic="false">{shellNotice}{#if pickedRow}<span
+      class="problem-status">{problemStatus}</span>{/if}</span>
     {#if showTimer}<span>{$state.elapsed} s {$state.elapsed >= activeDeadline - 10 ? " · " + Math.max(0, activeDeadline - $state.elapsed) + " s remaining" : ""}</span>{/if}
     {#if project}<span>Revision {$state.revision}</span>{/if}
     {#if $state.undo}<button on:click={() => reset(false, true)}>Undo reset</button>{/if}
@@ -897,8 +945,8 @@
           {:else if hasKey}
             {#if $buildFeedback}
               <p>{$buildFeedback.status}</p>
-              {#each $buildFeedback.diagnostics as p}
-                <p class="error-text">{p.code} · {safe(p.message)}</p>
+              {#each rows.build as { problem }}
+                <p class="error-text">{problem.code} · {safe(problem.message)}</p>
               {/each}
             {/if}
             <div class="inline-actions">
