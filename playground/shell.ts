@@ -13,7 +13,7 @@ export type Change = { [K in Kind]: { kind: K; value: typeof bindings[K]["values
 export type Settings = { readonly [K in Kind as K extends `set_${infer Field}` ? Field : never]: typeof bindings[K]["values"][number] };
 export type Outcome = "committed" | "refused" | "cancelled" | "superseded" | "disabled" | "overflow" | "failed";
 type Fault = "worker" | "timeout" | "startup" | "handshake" | "startup_timeout";
-type Entry = { change: Change; sequence: string; settle: (outcome: Outcome, code?: Fault | "refused_commit" | "refused_step") => void };
+type Entry = { change: Submission; sequence: string; settle: (outcome: Outcome, code?: Fault | "refused_commit" | "refused_step") => void };
 export type Release = {
   manifest: Record<string, any>; wasm: ArrayBuffer; asset: Asset; digest: Digest;
   pin: { id: string; glueSource: string; shellWorker: string; shellWorkerSource: string; shellTable: string };
@@ -21,18 +21,35 @@ export type Release = {
 type Attempt = { assets: AbortController; instance: string; deadline: number; timer: number; worker?: Worker; ready: boolean };
 type Step = { entry: Entry; fence: string; timer: number };
 export const initial = JSON.stringify({ font: "monospace", size: "16", theme: "system" });
+export type Layout = { readonly split: number };
+type Submission = Change | { kind: "set_split"; value: number };
+const records = {
+  settings: { state: "Settings", initial, events: bindings, warm: { kind: "set_theme", value: "system" } },
+  layout: { state: "Layout", initial: '{"split":55}', events: {
+    set_split: { goal: "SetSplit", values: Array.from({ length: 101 }, (_, i) => i) },
+  }, warm: { kind: "set_split", value: 55 } },
+} as const;
+type Id = keyof typeof records;
+const ids = Object.keys(records) as Id[];
+const owner = (change: Submission): Id => change?.kind === "set_split" ? "layout" : "settings";
+const fresh = (id: Id) => ({ bytes: records[id].initial as string, generation: 0n, failures: 0, code: "" });
 const startup = 30_000;
 const waiting = 8;
 const watchdog = 100;
+const layoutFailure = "Layout wasn't changed. Your previous layout is still active.";
 const unavailable = "Settings weren’t changed. Your previous settings are still active.";
 export const fallback = "Using built-in settings until reload.";
-const payload = (value: string) => JSON.stringify({ value });
+const payload = (value: string | number) => JSON.stringify({ value });
 
 function stepReply(data: any) {
   if (data?.op !== "step" || !(data.reply instanceof Uint8Array) || data.reply.byteLength > 256 * 1024) {
     throw Error();
   }
   return sections(data.reply);
+}
+
+export function validSplit(value: number) {
+  return Number.isInteger(value) && value >= 0 && value <= 100;
 }
 
 export function valid(change: Change) {
@@ -55,16 +72,19 @@ async function verifiedTable({ manifest, wasm, pin, asset, digest }: Release, si
   const [bytes, entry] = await Promise.all([asset(table, 1024 * 1024, signal), asset(worker, 64 * 1024, signal)]);
   if (await digest(bytes) !== pin.shellTable || await digest(entry) !== pin.shellWorker) throw Error();
   const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  const record = parsed.demos[0];
-  if (parsed.format !== "velme-shell-table/1" || parsed.release !== pin.id || parsed.demos.length !== 1 ||
-      record.id !== "settings" || record.state !== "Settings" || record.initial !== initial ||
-      record.intents.kinds.length || record.intents.targets.length || record.intents.max_per_step !== 0 ||
-      record.caps.next_state_bytes !== 65536 || record.caps.list_items !== 1000 ||
-      record.events.length !== Object.keys(bindings).length) throw Error();
-  for (const [index, [kind, binding]] of Object.entries(bindings).entries()) {
-    const event = record.events[index];
-    if (event.kind !== kind || event.goal !== binding.goal || event.payload !== "Change" ||
-        JSON.stringify(event.payloads) !== JSON.stringify(binding.values.map(payload))) throw Error();
+  if (parsed.format !== "velme-shell-table/1" || parsed.release !== pin.id || parsed.demos.length !== ids.length) throw Error();
+  for (const [i, id] of ids.entries()) {
+    const record = parsed.demos[i];
+    const { state, initial, events: bindings } = records[id];
+    if (record.id !== id || record.state !== state || record.initial !== initial ||
+        record.intents.kinds.length || record.intents.targets.length || record.intents.max_per_step !== 0 ||
+        record.caps.next_state_bytes !== 65536 || record.caps.list_items !== 1000 ||
+        record.events.length !== Object.keys(bindings).length) throw Error();
+    for (const [index, [kind, binding]] of Object.entries(bindings).entries()) {
+      const event = record.events[index];
+      if (event.kind !== kind || event.goal !== binding.goal || event.payload !== "Change" ||
+          JSON.stringify(event.payloads) !== JSON.stringify(binding.values.map(payload))) throw Error();
+    }
   }
   return { url: "/" + worker, table: bytes, bytes: wasm.slice(0) };
 }
@@ -78,14 +98,12 @@ export class ShellLane {
   #attempt?: Attempt;
   #active?: Step;
   #queue: Entry[] = [];
-  #bytes = initial;
+  #states = { settings: fresh("settings"), layout: fresh("layout") };
   #epoch = 0n;
-  #generation = 0n;
   #sequence = 0n;
   #instance = 0n;
-  #failures = 0;
-  #code = "";
   #busy = false;
+  #message?: Id;
   #disposed = false;
 
   constructor(release: Release, commit: (bytes: string, entry: ShellOutcome) => boolean, notice: (message: string) => void,
@@ -99,36 +117,42 @@ export class ShellLane {
     this.#notice = notice;
   }
 
-  get status() {
-    return { ready: !!this.#attempt?.ready, failures: this.#failures, disabled: this.#failures >= 3,
-      code: this.#code, bytes: this.#bytes, generation: String(this.#generation), epoch: String(this.#epoch) };
+  get status() { return this.inspect("settings"); }
+
+  inspect(id: Id) {
+    const state = this.#states[id];
+    return { ready: !!this.#attempt?.ready, failures: state.failures, disabled: state.failures >= 3,
+      code: state.code, bytes: state.bytes, generation: String(state.generation), epoch: String(this.#epoch) };
   }
 
   start() {
     if (!this.#instance && !this.#disposed) this.#start();
   }
 
-  #outcome(outcome: ShellOutcome["outcome"], sequence: string | null): ShellOutcome {
+  #outcome(outcome: ShellOutcome["outcome"], sequence: string | null, record: Id): ShellOutcome {
     const { id, shellTable } = this.#release.pin;
-    return { record: "settings", sequence, outcome, program: { release: id, digest: shellTable } };
+    return { record, sequence, outcome, program: { release: id, digest: shellTable } };
   }
 
-  submit(change: Change) {
+  submit(change: Submission) {
+    const id = owner(change);
     let entry: Entry | undefined;
     const result = new Promise<Outcome>(resolve => {
       const settle: Entry["settle"] = (outcome, code) => {
         const logged = code ?? outcome;
         if (logged !== "committed" && logged !== "failed") {
-          this.#record(this.#outcome(logged, entry?.sequence ?? null));
+          this.#record(this.#outcome(logged, entry?.sequence ?? null, id));
         }
         resolve(outcome);
       };
       if (this.#disposed) return settle("superseded");
-      if (this.status.disabled) return settle("disabled");
-      if (!valid(change)) return settle("refused");
+      if (this.inspect(id).disabled) return settle("disabled");
+      if (change?.kind === "set_split" ? Object.keys(change).length !== 2 ||
+          !Object.hasOwn(change, "value") || !Object.hasOwn(change, "kind") || !validSplit(change.value)
+        : !valid(change)) return settle("refused");
       if (this.#queue.length >= waiting) {
         this.#busy = true;
-        this.#notice("Settings are busy. Try again after the pending changes finish.");
+        this.#notice((id === "layout" ? "Layout is" : "Settings are") + " busy. Try again after the pending changes finish.");
         return settle("overflow");
       }
       entry = { change: { ...change }, sequence: String(++this.#sequence), settle };
@@ -140,18 +164,18 @@ export class ShellLane {
 
   #deferred?: (() => void)[];
 
-  synchronize(bytes: string, fallbackCommit = false) {
+  synchronize(bytes: string, fallbackCommit = false, id: Id = "settings") {
     const through = this.#sequence;
     this.#afterCommit(() => {
-      if (this.#disposed || (!fallbackCommit && bytes === this.#bytes)) return;
-      if (this.#active || this.#pending(through)) this.#reset(through);
-      this.#publishBytes(bytes);
+      if (this.#disposed || (!fallbackCommit && bytes === this.#states[id].bytes)) return;
+      if (!fallbackCommit && (this.#active || this.#pending(through))) this.#reset(through);
+      this.#publishBytes(bytes, id);
     });
   }
 
-  #publishBytes(bytes: string) {
-    this.#bytes = bytes;
-    this.#generation++;
+  #publishBytes(bytes: string, id: Id) {
+    this.#states[id].bytes = bytes;
+    this.#states[id].generation++;
     this.#publish?.(bytes);
   }
 
@@ -190,7 +214,14 @@ export class ShellLane {
       if (this.#attempt !== attempt) return;
       if (performance.now() >= attempt.deadline) return this.#fault("startup_timeout");
       const worker = attempt.worker = new Worker(url, { type: "module", name: "shell" });
+      const warming = ids.filter(id => !this.inspect(id).disabled);
       let warmup: string | undefined;
+      const warm = () => {
+        const record = records[warming[0]];
+        const step = this.#frame(attempt, "0", record.warm, record.initial);
+        warmup = step.fence;
+        worker.postMessage({ op: "step", frame: step.bytes }, [step.bytes.buffer]);
+      };
       worker.onerror = worker.onmessageerror = () => {
         if (this.#attempt === attempt) this.#fault(attempt.ready ? "worker" : "startup");
       };
@@ -201,9 +232,11 @@ export class ShellLane {
         if (warmup) {
           try {
             const [header, bytes, intents] = stepReply(data);
-            if (data.error || header !== warmup + ',"status":"ok"}' || bytes !== initial || intents !== "[]") {
+            if (data.error || header !== warmup + ',"status":"ok"}' || bytes !== records[warming[0]].initial || intents !== "[]") {
               throw Error();
             }
+            warming.shift();
+            if (warming.length) return warm();
           } catch { return this.#fault("startup"); }
           clearTimeout(attempt.timer);
           attempt.ready = true;
@@ -215,22 +248,19 @@ export class ShellLane {
             data.workerSource !== pin.shellWorkerSource || data.glueSource !== pin.glueSource) {
           return this.#fault("handshake");
         }
-        // D-363. Settings is the sole verified record. Event zero belongs only to startup.
-        try {
-          const step = this.#frame(attempt, "0", { kind: "set_theme", value: "system" }, initial);
-          warmup = step.fence;
-          worker.postMessage({ op: "step", frame: step.bytes }, [step.bytes.buffer]);
-        } catch { this.#fault("startup"); }
+        // Event zero belongs only to startup (D-363).
+        try { warm(); } catch { this.#fault("startup"); }
       };
       worker.postMessage({ op: "init", bytes, table, instance: attempt.instance }, [bytes, table]);
     }).catch(() => { if (this.#attempt === attempt) this.#fault("startup"); });
   }
 
-  #frame(attempt: Attempt, event: string, change: Change, state: string) {
+  #frame(attempt: Attempt, event: string, change: Submission, state: string) {
+    const record = owner(change);
     const ids = { release: this.#release.pin.id, instance: attempt.instance, epoch: String(this.#epoch),
-      revision: "0", event, generation: String(this.#generation) };
-    const bytes = frame([JSON.stringify({ ...ids, demo: "settings", kind: change.kind }), state, payload(change.value)]);
-    const fence = JSON.stringify({ ...ids, record: "settings" }).slice(0, -1);
+      revision: "0", event, generation: String(this.#states[record].generation) };
+    const bytes = frame([JSON.stringify({ ...ids, demo: record, kind: change.kind }), state, payload(change.value)]);
+    const fence = JSON.stringify({ ...ids, record }).slice(0, -1);
     return { bytes, fence };
   }
 
@@ -240,7 +270,7 @@ export class ShellLane {
     if (!attempt) return this.#start();
     if (!attempt.ready) return;
     const entry = this.#queue.shift()!;
-    const { bytes, fence } = this.#frame(attempt, entry.sequence, entry.change, this.#bytes);
+    const { bytes, fence } = this.#frame(attempt, entry.sequence, entry.change, this.#states[owner(entry.change)].bytes);
     const timer = window.setTimeout(() => void yieldOnce().then(() => {
       if (this.#active?.entry === entry) this.#fault("timeout");
     }), watchdog);
@@ -260,7 +290,9 @@ export class ShellLane {
     if (!header?.startsWith(step.fence + ",")) return;
     clearTimeout(step.timer);
     const { change } = step.entry;
-    const expected = { ...JSON.parse(this.#bytes), [change.kind.slice(4)]: change.value };
+    const expected = change.kind === "set_split"
+      ? { split: Math.max(30, Math.min(70, change.value)) }
+      : { ...JSON.parse(this.#states.settings.bytes), [change.kind.slice(4)]: change.value };
     // Subscribers may invalidate work synchronously during dispatch or publication.
     const deferred: (() => void)[] = [];
     this.#deferred = deferred;
@@ -275,13 +307,13 @@ export class ShellLane {
     }
   }
 
-  #complete(step: Step, header: string, bytes: string, intents: string, expected: Settings) {
+  #complete(step: Step, header: string, bytes: string, intents: string, expected: Settings | Layout) {
     let code: "refused_step" | "refused_commit" = "refused_step";
     if (header === step.fence + ',"status":"ok"}') {
       code = "refused_commit";
       if (bytes === JSON.stringify(expected)) {
         const accepted = commitIntents(settingsPolicy, intents,
-          () => this.#commit(bytes, { ...this.#outcome("committed", step.entry.sequence), projection: expected }),
+          () => this.#commit(bytes, { ...this.#outcome("committed", step.entry.sequence, owner(step.entry.change)), projection: expected }),
           () => this.#publishStep(step, bytes));
         if (accepted) return;
       }
@@ -289,39 +321,50 @@ export class ShellLane {
     if (this.#active !== step) return;
     this.#active = undefined;
     step.entry.settle("refused", code);
-    this.#failure(code);
+    this.#failure(code, owner(step.entry.change));
+    this.#showStatus(owner(step.entry.change));
   }
 
   #publishStep(step: Step, bytes: string) {
     if (this.#active !== step) return;
     this.#active = undefined;
-    this.#failures = 0;
-    this.#code = "";
+    const id = owner(step.entry.change);
+    this.#states[id].failures = 0;
+    this.#states[id].code = "";
     step.entry.settle("committed");
-    this.#publishBytes(bytes);
+    this.#publishBytes(bytes, id);
+    if (this.#message === id) this.#message = undefined;
+    else if (!this.#busy) return;
     this.#showStatus();
   }
 
-  #failure(code: string) {
-    this.#code = code;
-    this.#failures++;
-    if (this.status.disabled) this.#flush();
-    this.#showStatus();
+  #failure(code: string, id: Id) {
+    this.#states[id].code = code;
+    this.#states[id].failures++;
+    if (this.inspect(id).disabled) this.#queue = this.#queue.filter(entry => {
+      if (owner(entry.change) !== id) return true;
+      entry.settle("superseded");
+      return false;
+    });
   }
 
-  #showStatus() {
+  #showStatus(id = this.#message) {
     this.#busy = false;
-    this.#notice(this.#failures ? unavailable : "");
+    this.#message = id;
+    this.#notice(id === "layout" ? layoutFailure : id ? unavailable : "");
   }
 
   #fault(code: Fault) {
+    const affected = this.#active ? [owner(this.#active.entry.change)] :
+      this.#attempt?.ready ? [] : ids.filter(id => !this.inspect(id).disabled);
     if (this.#attempt && !this.#attempt.ready) {
-      this.#record({ ...this.#outcome(code, null), attempt: this.#attempt.instance });
+      for (const id of affected) this.#record({ ...this.#outcome(code, null, id), attempt: this.#attempt.instance });
     }
-    const count = !this.#attempt?.ready || !!this.#active;
+
     this.#retire("failed", code);
     this.#flush();
-    if (count) this.#failure(code);
+    for (const id of affected) this.#failure(code, id);
+    if (affected.length) this.#showStatus(affected[0]);
   }
 
   #cancel(entry: Entry) {

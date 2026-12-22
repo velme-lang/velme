@@ -274,7 +274,7 @@ impl StateAdapter {
         }
         let shell = format == SHELL_FORMAT;
         if shell {
-            let [settings] = table.demos.as_slice() else {
+            let [settings, layout] = table.demos.as_slice() else {
                 return Err(NotPinned);
             };
             let bindings = [
@@ -282,7 +282,18 @@ impl StateAdapter {
                 ("set_font", "SetFont"),
                 ("set_size", "SetSize"),
             ];
-            if settings.id != "settings"
+            if layout.id != "layout"
+                || layout.state != "Layout"
+                || layout.initial != r#"{"split":55}"#
+                || layout.intents.max_per_step != 0
+                || !layout.intents.kinds.is_empty()
+                || !layout.intents.targets.is_empty()
+                || layout
+                    .events
+                    .iter()
+                    .map(|e| (e.kind.as_str(), e.goal.as_str()))
+                    .ne([("set_split", "SetSplit")])
+                || settings.id != "settings"
                 || settings.state != "Settings"
                 || settings.intents.max_per_step != 0
                 || !settings.intents.kinds.is_empty()

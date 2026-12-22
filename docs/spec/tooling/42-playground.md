@@ -54,6 +54,7 @@ its reason.
 | AC-WEB-09 | In shadow compare admitted field changes at the domain boundaries and across all 36 Settings combinations with `reduceSettings`, the pinned Worker goal and native locked execution. Require identical records and zero intents. At validated admission require both paths to refuse malformed input (including size `"016"`) before reduction or goal invocation. At host reset require both to preserve committed settings and discard outstanding changes without a reset goal. Compare Worker bytes with 1,000 seeded native steps and 100 of those with `velme run --locked --json` (D-307). |
 | AC-WEB-10 | Fuzz the Stage 3 validator before cutover. Under a test-only panel policy accept permitted local focus and scroll in order up to the count limit. Reject unknown, excessive, stale and cross-panel intents, trusted styling and consent targets. Append a forbidden intent to a valid prefix within the count limit. Require atomic refusal with the previous record, no publication or applied prefix and untouched trusted controls. Under the production Settings policy accept the empty list and refuse every nonempty list, including the positive controls. |
 | AC-WEB-11 | In Chromium after cutover hold a Settings reply across `gallery` and separately across `open`, requiring one commit each. Require rapid changes to distinct fields to survive an edit, reset to retain committed settings and discard late work, and timeout or fault to keep prior settings with visible recovery and restart from their bytes. Verify the disable threshold across resets and a commit breaking the streak. On a third refused commit with eight waiting changes, settle all eight as superseded without fallback. Reach disablement also by startup failures alone. Require announced fallback only on a new action. Check, Run and Build stay usable. Verify release links, no persistence and defaults on reload. Fail shipment on missing shell evidence or exceeded size, reference latency or resource limits. |
+| AC-WEB-12 | In shadow compare the TypeScript split clamp with native and Worker results for every whole percentage from 0 through 100 starting at 30, 55 and 70. After cutover require live drag and keyboard preview, one submission per gesture, overlapping gestures in order, rollback to the last commit on refusal or fault and reset retaining the committed split. Check cancellation, focus loss, suspension and disposal, editor and Check availability, isolated failure streaks and fallback on a new action only. Reject missing Layout evidence. |
 
 ## 2. Static release and Worker confinement
 
@@ -120,7 +121,11 @@ program output or provider text supply markup, links, styles or trusted labels.
 
 **R-WEB-04** **Layout.** At 768 px and wider the page has a top bar, an editor with file tabs on the left, one
 tabbed results pane on the right (Check, Run, Trace, Lock, Preview, in that order) and a status bar. The split
-between editor and pane is resizable; panes do not dock or detach. The top bar shows the project title, a
+between editor and pane is resizable. Panes do not dock or detach. Preview the divider locally from the displayed
+position until pointer release or key-up. Pointer cancellation, lost capture and blur also submit once. While
+another gesture or submission is pending, keep the latest preview. When idle show the latest committed split,
+including after overflow, refusal, supersession or failure. Reset, page suspension and disposal abandon the active
+gesture without submitting (D-364). The top bar shows the project title, a
 modified marker, Check, Run, Build, Share, a Reset menu, settings and a shortcuts ("?") dialog. The status bar
 shows the current operation and its elapsed time, the revision the visible results belong to, and the release
 id. The pane switches to Check when a check reports problems and to Run when a run starts. Below 768 px the page
@@ -260,16 +265,18 @@ host-minted opaque selectors (`s<decimal>`) and returns only allowlisted local i
   p95 above 4 ms or p99 above 8 ms fails only when `VELME_LATENCY_REFERENCE=1` names the reference machine (D-130),
   and is reported everywhere else (AC-WEB-05).
 
-  Each live preview links to its source, tests and lock at the release tag (D-333). Each later record whose
-  state Velme manages adds its own links.
+  Each live preview links to its source, tests and lock at the release tag (D-333). Each Settings record whose
+  state Velme manages has its own source, tests and lock links in the Settings panel (D-333).
+  Layout has no in-app link. The project site's playground source page lists its source, tests and lock.
 
 - **Stage 2** (D-326). There is no tutorial or gallery filter to migrate. Either feature, if added, still requires
   shadow parity against its TypeScript reducer on a corpus and generated events before replacement.
 
-### Stage 3 settings and shell lane (R-WEB-03, P10)
+### Stage 3 shell lane (R-WEB-03, P10–P11a)
 
-**Ownership.** The first shell record is `Settings` (`theme`, `font`, `size`, D-326). Its locked pure goal admits
-no intents, including persistence. Settings live only in page memory (R-WEB-09, D-329). Persistence would need
+**Ownership.** The first shell record is `Settings` (`theme`, `font`, `size`, D-326). The second is
+`Layout` (`split`, D-364). Both use the same table, Worker and FIFO. Their locked pure goals admit no intents,
+including persistence. Both live only in page memory (R-WEB-09, D-329). Persistence would need
 a separately approved preferences schema with retention and deletion rules under D-37 and an amendment to
 R-WEB-09. A persisted replay log is a separate open question (Q-51). The settings panel links to the program's
 source, tests and lock at the release tag (D-333). Shell programs never appear in the gallery or demo list.
@@ -304,7 +311,7 @@ instance, shell epoch, record identity, committed record generation and event se
 outstanding step and current host state before committing. A commit advances only its record's generation.
 Only records depending on project results also bind project revision and result generation. An edit invalidates
 affected results synchronously and leaves settings alone. Discard duplicates and late replies. The shell epoch
-survives `gallery` and `open` even as the Stage 0 epoch advances. Keep queued and active Settings changes across
+survives `gallery` and `open` even as the Stage 0 epoch advances. Keep queued and active shell changes across
 both and dispatch a valid commit under the current Stage 0 epoch. Reset advances both epochs synchronously,
 supersedes queued and outstanding old work and preserves committed settings and split (P7p3 reading, D-356).
 Suspending the page supersedes shell work like a reset, without a Stage 0 reset and without counting a failure.
@@ -314,6 +321,10 @@ Never fill omitted fields from the displayed store. Change only that field on th
 head of the queue. For the Stage 0 `reduceSettings` oracle and host fallback, construct the complete `settings`
 event at that point. Accept only `system`/`light`/`dark`, `monospace`/`Menlo`/`Courier` and canonical decimal
 `16`/`18`/`20`/`24` respectively. Start at `system`, `monospace`, `16`. Project reset leaves all three intact.
+
+**Layout event** (D-364). Start at 55. Admit `set_split` with a whole percentage from 0 through 100.
+The goal clamps to 30 through 70. The host independently rejects any other successor. Retain the Stage 0
+`split` reducer as the shadow oracle and host fallback.
 
 **Publication** (D-328, S7, AC-WEB-07). The in-tree Svelte adapter exposes asynchronous per-kind submission
 and a derived readable store typed from the locked program. Keep canonical bytes in the host. Supply each
@@ -336,7 +347,7 @@ retired attempts or steps. Disposal supersedes all unsettled work, releases reso
 
 **Recovery** (D-327). A step timeout or Worker fault terminates that instance. Settle its waiting queue as
 superseded (D-357). Restart on the next request from each record's committed canonical bytes.
-Never retry the failed event or run its intents. Show a learner-readable message (“Settings weren’t changed. Your
+Never retry the failed event or run its intents. Name the affected record in a learner-readable message (“Settings weren’t changed. Your
 previous settings are still active.”) and keep a structured failure code. Charge a step timeout, Worker fault,
 refused step or refused commit only to the in-flight record. Startup failures follow the separate rule above.
 Overflow, cancellation and supersession do not count. Resets and restarts preserve the count.
@@ -358,7 +369,7 @@ outcomes without running goals, timers or intents. Advance each record's project
 and disabled flag alongside lifecycle state when evicting oldest whole entries. The one in-memory log,
 checkpoint included, stays within 1,000 events and 256 KiB. No persistence, export or analytics.
 
-**Shadow and cutover** (D-326, AC-WEB-08–11). Until cutover only TypeScript drives the UI. Compare the same
+**Shadow and cutover** (D-326, AC-WEB-08–12). Until cutover only TypeScript drives the UI. Compare the same
 validated starting record and normalized sequence against the locked goal after every event. Keep both
 comparison records, status and intents separate from live TypeScript publication.
 
@@ -376,6 +387,7 @@ Retain the locked corpus and rerun it on compiler, binding, lock or runtime chan
 the controller. Report shell bindings measured alone, shell Worker entry and pinned shell program data
 separately and summed (`gzip -n -9`, D-309 method). Set and record the incremental ceiling from the first
 measurement. D-363 re-measures it once for warm-up at 9,095 bytes (9,083 measured plus 12).
+D-365 re-measures it once for Layout at 10,764 bytes (10,752 measured plus 12).
 Missing evidence, an unset ceiling or exceeding either size limit blocks shipment of the first
 migration and later releases. D-299, D-302, D-305 and D-309 are unchanged.
 

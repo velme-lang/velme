@@ -1,0 +1,32 @@
+language: velme/0.3
+
+type Layout:
+    split: Number
+
+type Change:
+    value: Number
+
+type Intent:
+    kind: Text
+    target: Text
+
+type Step:
+    state: Layout
+    intents: List<Intent>
+
+goal SetSplit(state: Layout, change: Change) -> Step:
+    plan: |
+        Set the split to change.value clamped to 30 through 70. Return no intents.
+    check:
+        - result.state.split >= 30
+        - result.state.split <= 70
+        - change.value >= 30 or result.state.split == 30
+        - change.value <= 70 or result.state.split == 70
+        - change.value < 30 or change.value > 70 or result.state.split == change.value
+        - result.intents is empty
+    examples:
+        - SetSplit(Layout(split: 55), Change(value: 0)) == Step(state: Layout(split: 30), intents: [])
+        - SetSplit(Layout(split: 55), Change(value: 30)) == Step(state: Layout(split: 30), intents: [])
+        - SetSplit(Layout(split: 55), Change(value: 56)) == Step(state: Layout(split: 56), intents: [])
+        - SetSplit(Layout(split: 55), Change(value: 70)) == Step(state: Layout(split: 70), intents: [])
+        - SetSplit(Layout(split: 55), Change(value: 100)) == Step(state: Layout(split: 70), intents: [])

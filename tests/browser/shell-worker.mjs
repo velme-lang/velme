@@ -1,5 +1,5 @@
 // AC-WEB-06. Interpose only on page delivery and the clock. All four Workers run the staged release.
-import { shadow, mutants, settingsDomain, settingsParity } from "../../playground/tests/shadow.mjs";
+import { shadow, mutants, settingsDomain, settingsParity, layoutParity } from "../../playground/tests/shadow.mjs";
 import { frame, sections } from "../../playground/stage1.ts";
 import os from "node:os";
 import assert from "node:assert/strict";
@@ -305,6 +305,177 @@ async function reloadWithDefaults(page) {
   if (!await page.locator(".cm-content").count()) await openProject(page);
 }
 
+async function ac_web_12_layout() {
+  const page = await visit();
+  await ready(page);
+  await openProject(page);
+  const divider = page.getByRole("slider", { name: "Editor width" });
+  await divider.waitFor();
+  const count = () => page.evaluate(() => trace.steps.length);
+  const check = async (value, steps) => {
+    await page.waitForFunction(([value, steps]) =>
+      Number(document.querySelector(".divider").value) === value &&
+      document.querySelector(".workspace").style.getPropertyValue("--split") === value + "%" &&
+      trace.steps.length >= steps, [value, steps]);
+    assert.equal(await count(), steps);
+  };
+  const shot = async (name, target = page) => {
+    const dir = process.env.VELME_LAYOUT_CAPTURES;
+    if (dir) await target.screenshot({ path: dir + "/" + name + ".png" });
+  };
+  const drag = async percent => {
+    const box = await divider.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(page.viewportSize().width * percent / 100, box.y + box.height / 2, { steps: 18 });
+  };
+  await check(55, 0);
+  await drag(90);
+  await check(70, 0);
+  await shot("drag");
+  await page.mouse.up();
+  await check(70, 1);
+  await drag(10);
+  await check(30, 1);
+  await divider.dispatchEvent("pointercancel", { pointerId: 1 });
+  await page.mouse.up();
+  await check(30, 2);
+  await divider.focus();
+  for (let i = 0; i < 6; i++) await page.keyboard.down("ArrowRight");
+  await check(36, 2);
+  await shot("keyboard");
+  await page.keyboard.up("ArrowRight");
+  await check(36, 3);
+  await page.keyboard.down("ArrowRight");
+  await divider.blur();
+  await page.keyboard.up("ArrowRight");
+  await check(37, 4);
+  await page.waitForFunction(() => window.velme.shell.layout.diagnostics.generation === "4");
+  await click(page, "Reset");
+  await click(page, "Reset this file");
+  await check(37, 4);
+  const hold = mode => page.evaluate(mode => {
+    trace.freeze = true;
+    trace.breakStep = mode;
+    delete trace.release;
+  }, mode);
+  const deliver = async () => {
+    await page.waitForFunction(() => !!trace.release);
+    await page.evaluate(() => { trace.freeze = false; trace.release(); });
+  };
+  await page.locator(".cm-content").waitFor();
+  await divider.focus();
+  await page.keyboard.down("ArrowRight");
+  await check(38, 4);
+  await page.evaluate(() => window.velme.shell.reset());
+  await page.keyboard.up("ArrowRight");
+  await check(37, 4);
+  await hold("refuse");
+  await divider.press("ArrowRight");
+  await page.keyboard.down("ArrowRight");
+  await check(39, 5);
+  await deliver();
+  await notice(page, "previous layout");
+  await check(39, 5);
+  await page.keyboard.up("ArrowRight");
+  await check(39, 6);
+  await page.waitForFunction(() => window.velme.shell.layout.diagnostics.generation === "5");
+  await hold();
+  await divider.press("ArrowRight");
+  await divider.press("ArrowRight");
+  await check(41, 7);
+  await page.locator(".cm-content").press("End");
+  await page.keyboard.type(" ");
+  await page.locator(".title", { hasText: "modified" }).waitFor();
+  await click(page, "Check");
+  await page.getByRole("heading", { name: "No problems" }).waitFor();
+  await check(41, 7);
+  await shot("held");
+  await page.evaluate(() => { trace.breakStep = "refuse"; });
+  await deliver();
+  await check(40, 8);
+  await notice(page, "previous layout");
+  await shot("refused");
+  for (const [i, code] of ["worker", "refuse"].entries()) {
+    await page.evaluate(code => trace.breakStep = code, code);
+    await divider.press("ArrowRight");
+    await check(40, 9 + i);
+    assert.equal(await page.evaluate(() => window.velme.shell.layout.diagnostics.failures), 2 + i);
+  }
+  assert.equal(await page.getByText(/built-in layout/).count(), 0);
+  await divider.press("ArrowRight");
+  await notice(page, "built-in layout");
+  await check(41, 10);
+  await shot("fallback");
+  await page.close();
+  const idle = await visit();
+  await ready(idle);
+  await openProject(idle);
+  await idle.locator(".cm-content").waitFor();
+  const handle = idle.locator(".divider");
+  await idle.evaluate(() => { trace.freeze = true; trace.breakStep = "refuse"; });
+  await handle.press("End");
+  await idle.waitForFunction(() => !!trace.release);
+  await handle.press("ArrowRight");
+  await handle.hover();
+  await idle.mouse.down();
+  await idle.evaluate(() => { trace.freeze = false; trace.release(); });
+  await notice(idle, "previous layout");
+  await idle.mouse.up();
+  assert.equal(await handle.inputValue(), "55");
+  assert.equal(await idle.evaluate(() => trace.steps.length), 1);
+  await idle.close();
+
+  const busy = await visit();
+  await ready(busy);
+  await openProject(busy);
+  await busy.locator(".cm-content").waitFor();
+  const slider = busy.locator(".divider");
+  await slider.focus();
+  for (const modifier of ["metaKey", "ctrlKey", "altKey"]) {
+    assert.equal(await slider.evaluate((el, name) => el.dispatchEvent(new KeyboardEvent("keydown",
+      { key: "ArrowLeft", [name]: true, cancelable: true, bubbles: true })), modifier), false);
+  }
+  await busy.keyboard.down("ArrowRight");
+  const box = await slider.boundingBox();
+  await busy.mouse.move(box.x + box.width / 2, box.y + 5);
+  await busy.mouse.down();
+  await busy.keyboard.up("ArrowRight");
+  await busy.waitForFunction(() => window.velme.shell.layout.diagnostics.generation === "1");
+  await busy.mouse.move(busy.viewportSize().width / 2, box.y + 5);
+  await slider.evaluate(el => el.releasePointerCapture(1));
+  await busy.mouse.move(box.x, box.y + 5);
+  await busy.waitForFunction(() => window.velme.shell.layout.diagnostics.generation === "2");
+  await busy.mouse.up();
+  assert.equal(await slider.inputValue(), "50");
+  await busy.evaluate(() => {
+    trace.freeze = true;
+    for (let i = 0; i < 9; i++) void window.velme.shell.layout.submit(50);
+  });
+  await slider.press("ArrowRight");
+  await notice(busy, "Layout is busy");
+  await shot("busy", busy);
+  assert.equal(await slider.inputValue(), "50");
+  assert.equal(await busy.evaluate(() => trace.steps.length), 3);
+  await busy.evaluate(() => window.velme.shell.reset());
+  await busy.close();
+  for (const persisted of [true, false]) {
+    const other = await visit();
+    await ready(other);
+    await openProject(other);
+    await other.locator(".cm-content").waitFor();
+    await other.locator(".divider").focus();
+    await other.keyboard.down("ArrowRight");
+    assert.equal(await other.locator(".divider").inputValue(), "56");
+    assert.equal(await other.evaluate(() => trace.steps.length), 0);
+    await other.evaluate(persisted => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted })), persisted);
+    await other.keyboard.up("ArrowRight");
+    assert.equal(await other.locator(".divider").inputValue(), "55");
+    assert.equal(await other.evaluate(() => trace.steps.length), 0);
+    await other.close();
+  }
+}
+
 async function ac_web_11() {
   await suspension(false);
   await suspension(true);
@@ -440,7 +611,7 @@ async function ac_web_11() {
   await click(page, "Close");
   if (process.env.VELME_SHELL_LATENCY) {
     const cases = JSON.parse(await readFile(process.env.VELME_SETTINGS_DOSSIER, "utf8")).slice(0, 1000);
-    const firsts = [];
+    const firsts = [], layoutFirsts = [];
     for (let i = 0; i < 10; i++) {
       if (i) {
         await page.reload();
@@ -451,19 +622,28 @@ async function ac_web_11() {
         if (await window.velme.shell.submit(change).result !== "committed") throw Error("Settings first step");
         return performance.now() - start;
       }, theme));
+      layoutFirsts.push(await page.evaluate(async () => {
+        const start = performance.now();
+        if (await window.velme.shell.layout.submit(55) !== "committed") throw Error("Layout first step");
+        return performance.now() - start;
+      }));
     }
-    const settings = await page.evaluate(async changes => {
+    const measure = changes => page.evaluate(async changes => {
       const shell = window.velme.shell;
       const times = [];
       for (const change of [...changes.slice(0, 100), ...changes]) {
         const start = performance.now();
-        if (await shell.submit(change).result !== "committed") throw Error("Settings latency step");
+        const result = typeof change === "number" ? shell.layout.submit(change) : shell.submit(change).result;
+        if (await result !== "committed") throw Error("Shell latency step");
         times.push(performance.now() - start);
       }
       const sorted = times.slice(100).sort((a, b) => a - b);
       return { events: sorted.length, warmup: 100, p50: sorted[499], p95: sorted[949], p99: sorted[989],
         max: sorted.at(-1) };
-    }, cases.map(({ kind, payload }) => ({ kind, value: JSON.parse(payload).value })));
+    }, changes);
+    const layout = await measure(Array.from({ length: 1000 }, (_, i) => i % 101));
+    layout.first_after_start = { enforced: false, starts: layoutFirsts.length, max: Math.max(...layoutFirsts) };
+    const settings = await measure(cases.map(({ kind, payload }) => ({ kind, value: JSON.parse(payload).value })));
     // R-WEB-03. Sample separately from the timed corpus. Two frames allow a paint after commit.
     settings.informational = await page.evaluate(async ({ paths, theme, font }) => {
       const assets = paths.map(path => {
@@ -491,7 +671,7 @@ async function ac_web_11() {
     settings.first_after_start = { enforced: false, starts: firsts.length, max: Math.max(...firsts) };
     await writeFile(process.env.VELME_SHELL_LATENCY, JSON.stringify({
       label: "Settings round trip in ms", chromium: browser.version(), cpu: os.cpus()[0].model,
-      os: os.platform(), arch: os.arch(), demos: { settings },
+      os: os.platform(), arch: os.arch(), demos: { settings, layout },
     }), { flag: "wx" });
   }
   await page.close();
@@ -755,6 +935,8 @@ async function lanes() {
   const quantity = n => page.waitForFunction(n => document.body.innerText.includes("Mug × " + n), n);
   await quantity(1);
   await memorySample(page, "cart");
+  assert.equal(await page.evaluate(() => window.velme.shell.layout.submit(55)), "committed");
+  await memorySample(page, "layout");
   const epoch = (await status(page)).epoch;
   for (const [index, role] of ["build", "execution"].entries()) {
     // The locked frame can complete a direct Build with a live port and no provider requests.
@@ -978,20 +1160,22 @@ async function lockedShadow() {
   const entries = JSON.parse(await readFile(process.env.VELME_SETTINGS_DOSSIER, "utf8"));
   const domain = [];
   goal.completed("settings", await settingsDomain(goal, domain));
-  const parity = await settingsParity(goal, entries, domain);
+  const parity = await settingsParity(goal, entries.slice(0, 1048), domain);
+  const layout = await layoutParity(goal, entries.slice(1048));
   await shadow(goal);
   await mutants(goal);
   assert(starts > cases.length);
   assert.deepEqual(await workerCounts(page), before.map(n => n + starts));
   await page.close();
   if (process.env.VELME_SHADOW_EVIDENCE) {
-    await writeFile(process.env.VELME_SHADOW_EVIDENCE, JSON.stringify([...cases, parity]), { flag: "wx" });
+    await writeFile(process.env.VELME_SHADOW_EVIDENCE, JSON.stringify([...cases, parity, layout]), { flag: "wx" });
   }
 }
 
 try {
   await checkFallbackCounter();
   await repeatedNotices();
+  await ac_web_12_layout();
   await ac_web_11();
   await lockedShadow();
   await elapsedDeadline();
@@ -1000,7 +1184,7 @@ try {
   await deadlines(false, true);
   await deadlines(true, false);
   await lanes();
-  assert.deepEqual(Object.keys(memory), ["cart", "build", "execution"]);
+  assert.deepEqual(Object.keys(memory), ["cart", "layout", "build", "execution"]);
   console.log("Worker linear bytes by phase (information only)", memory);
   if (process.env.VELME_SHELL_MEMORY) await writeFile(process.env.VELME_SHELL_MEMORY, JSON.stringify(memory), { flag: "wx" });
   assert.deepEqual(outside, []);

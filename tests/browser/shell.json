@@ -69,13 +69,343 @@
         "next_state_bytes": 65536,
         "list_items": 1000
       }
+    },
+    {
+      "id": "layout",
+      "file": "layout.velme",
+      "state": "Layout",
+      "initial": {
+        "split": 55
+      },
+      "events": [
+        {
+          "kind": "set_split",
+          "goal": "SetSplit",
+          "payloads": [
+            {
+              "value": 0
+            },
+            {
+              "value": 1
+            },
+            {
+              "value": 2
+            },
+            {
+              "value": 3
+            },
+            {
+              "value": 4
+            },
+            {
+              "value": 5
+            },
+            {
+              "value": 6
+            },
+            {
+              "value": 7
+            },
+            {
+              "value": 8
+            },
+            {
+              "value": 9
+            },
+            {
+              "value": 10
+            },
+            {
+              "value": 11
+            },
+            {
+              "value": 12
+            },
+            {
+              "value": 13
+            },
+            {
+              "value": 14
+            },
+            {
+              "value": 15
+            },
+            {
+              "value": 16
+            },
+            {
+              "value": 17
+            },
+            {
+              "value": 18
+            },
+            {
+              "value": 19
+            },
+            {
+              "value": 20
+            },
+            {
+              "value": 21
+            },
+            {
+              "value": 22
+            },
+            {
+              "value": 23
+            },
+            {
+              "value": 24
+            },
+            {
+              "value": 25
+            },
+            {
+              "value": 26
+            },
+            {
+              "value": 27
+            },
+            {
+              "value": 28
+            },
+            {
+              "value": 29
+            },
+            {
+              "value": 30
+            },
+            {
+              "value": 31
+            },
+            {
+              "value": 32
+            },
+            {
+              "value": 33
+            },
+            {
+              "value": 34
+            },
+            {
+              "value": 35
+            },
+            {
+              "value": 36
+            },
+            {
+              "value": 37
+            },
+            {
+              "value": 38
+            },
+            {
+              "value": 39
+            },
+            {
+              "value": 40
+            },
+            {
+              "value": 41
+            },
+            {
+              "value": 42
+            },
+            {
+              "value": 43
+            },
+            {
+              "value": 44
+            },
+            {
+              "value": 45
+            },
+            {
+              "value": 46
+            },
+            {
+              "value": 47
+            },
+            {
+              "value": 48
+            },
+            {
+              "value": 49
+            },
+            {
+              "value": 50
+            },
+            {
+              "value": 51
+            },
+            {
+              "value": 52
+            },
+            {
+              "value": 53
+            },
+            {
+              "value": 54
+            },
+            {
+              "value": 55
+            },
+            {
+              "value": 56
+            },
+            {
+              "value": 57
+            },
+            {
+              "value": 58
+            },
+            {
+              "value": 59
+            },
+            {
+              "value": 60
+            },
+            {
+              "value": 61
+            },
+            {
+              "value": 62
+            },
+            {
+              "value": 63
+            },
+            {
+              "value": 64
+            },
+            {
+              "value": 65
+            },
+            {
+              "value": 66
+            },
+            {
+              "value": 67
+            },
+            {
+              "value": 68
+            },
+            {
+              "value": 69
+            },
+            {
+              "value": 70
+            },
+            {
+              "value": 71
+            },
+            {
+              "value": 72
+            },
+            {
+              "value": 73
+            },
+            {
+              "value": 74
+            },
+            {
+              "value": 75
+            },
+            {
+              "value": 76
+            },
+            {
+              "value": 77
+            },
+            {
+              "value": 78
+            },
+            {
+              "value": 79
+            },
+            {
+              "value": 80
+            },
+            {
+              "value": 81
+            },
+            {
+              "value": 82
+            },
+            {
+              "value": 83
+            },
+            {
+              "value": 84
+            },
+            {
+              "value": 85
+            },
+            {
+              "value": 86
+            },
+            {
+              "value": 87
+            },
+            {
+              "value": 88
+            },
+            {
+              "value": 89
+            },
+            {
+              "value": 90
+            },
+            {
+              "value": 91
+            },
+            {
+              "value": 92
+            },
+            {
+              "value": 93
+            },
+            {
+              "value": 94
+            },
+            {
+              "value": 95
+            },
+            {
+              "value": 96
+            },
+            {
+              "value": 97
+            },
+            {
+              "value": 98
+            },
+            {
+              "value": 99
+            },
+            {
+              "value": 100
+            }
+          ]
+        }
+      ],
+      "intents": {
+        "kinds": [],
+        "targets": [],
+        "max_per_step": 0
+      },
+      "caps": {
+        "next_state_bytes": 65536,
+        "list_items": 1000
+      }
     }
   ],
   "sha256": {
     "examples/shell/settings.velme": "aa5cdd343d65f37cc3863ae91eaddf8cbf376ff95ec06c8277f1b4f99deaaa44",
-    "examples/shell/velme.lock": "231199ed7157e42265fab5e003bdc7321946a557874da9ee702bddeb6e7564ca",
+    "examples/shell/velme.lock": "f314a3df88de4706c204e26b812cc23dc28511f08ca334218d3a80cdc113695e",
     "examples/shell/.velme/artifacts/b3-09be8fb94e8cfa0583917806d588559117b72f2c32d29b8913be33646c81f7c3.json": "ff0c79b5bf3cb5ebcadb3611b092a90c10abb26fa5d1b68de9899d56cbd45483",
     "examples/shell/.velme/artifacts/b3-480d5ac0e9275d7f023da60e38ea31bf02e39846eb122af043b46d320d872076.json": "5120b71b72dccdcca190c7a83b89ed981f91866870d6b5c4d218d34be5a7a24f",
-    "examples/shell/.velme/artifacts/b3-d3593018fbe16c64f99a2e3d8dbe4eb38eb851a547fdc9a2d0b1ccd93ffda24a.json": "288dfb4be90227297cc0980f3dbc02654c372b864bb279e30f08fd8fb8408143"
+    "examples/shell/.velme/artifacts/b3-d3593018fbe16c64f99a2e3d8dbe4eb38eb851a547fdc9a2d0b1ccd93ffda24a.json": "288dfb4be90227297cc0980f3dbc02654c372b864bb279e30f08fd8fb8408143",
+    "examples/shell/layout.velme": "161d7493b98423eb91567da780a3a274f25417f3899c9bac373f8addc8daa5c1",
+    "examples/shell/.velme/artifacts/b3-46e05efdd08e956939ef7667d860e1c8f9954c8bdd5c32b6ce70fa54faf96d80.json": "3c4a77ca5f4fd52d768341947351bf8d65c852618252aa6e0c5162f29f571a0c"
   }
 }

@@ -28,6 +28,7 @@ test("ac_web_06 warm-up precedes submissions on every start without consuming a 
     assert.equal(lane.status.ready, false);
     assert.deepEqual(timers.map(t => t.ms), i ? [30000, 100, 30000] : [30000]);
     worker.reply();
+    worker.reply();
     await turn();
     assert.deepEqual(lane.status, { ...before, ready: true });
     assert.deepEqual([commits.length, publications.length, log.length, settled], [i, i, 0, false]);
@@ -50,6 +51,7 @@ test("ac_web_06 warm-up survives synchronization with an empty queue", async t =
   lane.synchronize(bytes);
   assert.equal(lane.status.ready, false, "still warming up");
   assert.equal(JSON.parse(sections(worker.last.frame)[0]).generation, "0");
+  worker.reply();
   worker.reply();
   assert(lane.status.ready);
   const ticket = lane.submit(font);
@@ -82,7 +84,7 @@ for (const [mode, fault] of [
     worker.reply();
     timers[0].fn();
     assert.deepEqual(await Promise.all(pending.map(p => p.result)), ["superseded", "superseded"]);
-    assert.deepEqual(log.map(e => [e.outcome, e.sequence]), [[code, null], ["superseded", "1"], ["superseded", "2"]]);
+    assert.deepEqual(log.map(e => [e.outcome, e.sequence]), [[code, null], [code, null], ["superseded", "1"], ["superseded", "2"]]);
     assert.deepEqual([lane.status.failures, commits.length, publications.length], [1, 0, 0]);
   });
 }
@@ -100,6 +102,7 @@ for (const action of ["reset", "dispose", "cancel"]) {
       assert.equal(await ticket.result, "cancelled");
     } else lane[action]();
     worker.reply();
+    if (ticket) worker.reply();
     timers[0].fn();
     assert.equal(lane.status.ready, !!ticket);
     assert.equal(lane.status.failures, 0);
@@ -315,6 +318,9 @@ test("ac_web_06 deferred reset notice cannot strand later actions or submissions
     }));
   await turn();
   latest().ready();
+  const refused = lane.submit(theme);
+  latest().reply({}, "[]", { theme: "light" });
+  assert.equal(await refused.result, "refused");
   const first = lane.submit(theme);
   latest().reply();
   assert.equal(await first.result, "committed");

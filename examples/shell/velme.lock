@@ -3,6 +3,13 @@ version  = 1
 language = "0.3"
 
 [[goal]]
+file          = "layout.velme"
+name          = "SetSplit"
+signature     = "b3:cde45f55c33889af92c41155ae1003913f58bb87cc83ae2cfb9e6ffed23c95d5"
+contract_key  = "b3:9e2a2c79bf7037d5d1fb03e5003e74dfa50a639b917469ed1755c629cb46b30a"
+artifact      = "b3:46e05efdd08e956939ef7667d860e1c8f9954c8bdd5c32b6ce70fa54faf96d80"
+
+[[goal]]
 file          = "settings.velme"
 name          = "SetFont"
 signature     = "b3:61712c7961684a36696bf14a8174a6e3d124b134b847bafcaaf5cdf5c8bae949"

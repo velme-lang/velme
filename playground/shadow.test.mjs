@@ -50,7 +50,8 @@ test("shadow startup attempts count once through adapter settlement", async t =>
   timers.at(-1).fn();
   timers.at(-1).fn();
   assert.equal(await second.result, "superseded");
-  const entries = host.log.events.map(({ shell }) => [shell.outcome, shell.attempt, shell.sequence]);
+  assert.deepEqual(host.log.events.filter(e => e.shell.record === "layout").map(e => e.shell.attempt), ["1", "2", "3"]);
+  const entries = host.log.events.filter(e => e.shell.record === "settings").map(({ shell }) => [shell.outcome, shell.attempt, shell.sequence]);
   assert.deepEqual(entries, [["startup", "1", null], ["handshake", "2", null], ["superseded", undefined, "1"],
     ["startup_timeout", "3", null], ["superseded", undefined, "2"]]);
   assert.equal(lane.diagnostics.failures, 3);
