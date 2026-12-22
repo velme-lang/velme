@@ -28,6 +28,13 @@ const unavailable = "Settings weren’t changed. Your previous settings are stil
 export const fallback = "Using built-in settings until reload.";
 const payload = (value: string) => JSON.stringify({ value });
 
+function stepReply(data: any) {
+  if (data?.op !== "step" || !(data.reply instanceof Uint8Array) || data.reply.byteLength > 256 * 1024) {
+    throw Error("step");
+  }
+  return sections(data.reply);
+}
+
 export function valid(change: Change) {
   return change && Object.keys(change).length === 2 && Object.hasOwn(change, "kind") &&
     Object.hasOwn(change, "value") && typeof change.kind === "string" && Object.hasOwn(bindings, change.kind) &&
@@ -167,6 +174,7 @@ export class ShellLane {
       if (this.#attempt !== attempt) return;
       if (performance.now() >= attempt.deadline) return this.#fault("startup_timeout");
       const worker = attempt.worker = new Worker(url, { type: "module", name: "shell" });
+      let warmup: string | undefined;
       worker.onerror = worker.onmessageerror = () => {
         if (this.#attempt === attempt) this.#fault(attempt.ready ? "worker" : "startup");
       };
@@ -174,18 +182,40 @@ export class ShellLane {
         if (this.#attempt !== attempt) return;
         if (attempt.ready) return this.#reply(data);
         if (performance.now() >= attempt.deadline) return this.#fault("startup_timeout");
+        if (warmup) {
+          try {
+            const [header, bytes, intents] = stepReply(data);
+            if (data.error || header !== warmup + ',"status":"ok"}' || bytes !== initial || intents !== "[]") {
+              throw Error("warm-up");
+            }
+          } catch { return this.#fault("startup"); }
+          clearTimeout(attempt.timer);
+          attempt.ready = true;
+          return this.#drain();
+        }
         const { pin } = this.#release;
         if (data?.error || data?.role !== "shell" || data.protocol !== "velme-web/1" ||
             data.build !== pin.id || data.instance !== attempt.instance || data.shellTable !== pin.shellTable ||
             data.workerSource !== pin.shellWorkerSource || data.glueSource !== pin.glueSource) {
           return this.#fault("handshake");
         }
-        clearTimeout(attempt.timer);
-        attempt.ready = true;
-        this.#drain();
+        // D-363. Settings is the sole verified record. Event zero belongs only to startup.
+        try {
+          const step = this.#frame(attempt, "0", { kind: "set_theme", value: "system" }, initial);
+          warmup = step.fence;
+          worker.postMessage({ op: "step", frame: step.bytes }, [step.bytes.buffer]);
+        } catch { this.#fault("startup"); }
       };
       worker.postMessage({ op: "init", bytes, table, instance: attempt.instance }, [bytes, table]);
     }).catch(() => { if (this.#attempt === attempt) this.#fault("startup"); });
+  }
+
+  #frame(attempt: Attempt, event: string, change: Change, state: string) {
+    const ids = { release: this.#release.pin.id, instance: attempt.instance, epoch: String(this.#epoch),
+      revision: "0", event, generation: String(this.#generation) };
+    const bytes = frame([JSON.stringify({ ...ids, demo: "settings", kind: change.kind }), state, payload(change.value)]);
+    const fence = JSON.stringify({ ...ids, record: "settings" }).slice(0, -1);
+    return { bytes, fence };
   }
 
   #drain() {
@@ -194,11 +224,7 @@ export class ShellLane {
     if (!attempt) return this.#start();
     if (!attempt.ready) return;
     const entry = this.#queue.shift()!;
-    const ids = { release: this.#release.pin.id, instance: attempt.instance, epoch: String(this.#epoch),
-      revision: "0", event: entry.sequence, generation: String(this.#generation) };
-    const bytes = frame([JSON.stringify({ ...ids, demo: "settings", kind: entry.change.kind }),
-      this.#bytes, payload(entry.change.value)]);
-    const fence = JSON.stringify({ ...ids, record: "settings" }).slice(0, -1);
+    const { bytes, fence } = this.#frame(attempt, entry.sequence, entry.change, this.#bytes);
     const timer = window.setTimeout(() => void yieldOnce().then(() => {
       if (this.#active?.entry === entry) this.#fault("timeout");
     }), watchdog);
@@ -212,12 +238,7 @@ export class ShellLane {
     const step = this.#active;
     if (!step || this.#deferred) return;
     let parts: string[];
-    try {
-      if (data?.op !== "step" || !(data.reply instanceof Uint8Array) || data.reply.byteLength > 256 * 1024) {
-        return this.#fault("worker");
-      }
-      parts = sections(data.reply);
-    } catch { return this.#fault("worker"); }
+    try { parts = stepReply(data); } catch { return this.#fault("worker"); }
     const [header, bytes, intents] = parts;
     // Only reset, retirement and commit can change the current fence. All three remove the outstanding step.
     if (!header?.startsWith(step.fence + ",")) return;

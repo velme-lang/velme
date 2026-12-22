@@ -29,11 +29,21 @@ function observe() {
     return digest.apply(this, args).then(value => { window.digests = (window.digests ?? 0) + 1; return value; });
   };
   window.Worker = class extends Worker {
+    constructor(url, options) {
+      super(url, options);
+      this.shell = options?.name === "shell";
+    }
     terminate() {
       super.terminate();
       window.retired.add(this);
     }
     postMessage(data, transfers) {
+      // D-363. Like init, the shell's event zero is startup traffic.
+      if (this.shell && data.op === "step") {
+        const length = new DataView(data.frame.buffer, data.frame.byteOffset).getUint32(0, true);
+        const header = JSON.parse(new TextDecoder().decode(data.frame.subarray(4, 4 + length)));
+        if (header.event === "0") return super.postMessage(data, transfers);
+      }
       if (data.op === "init" && window.holdInit) {
         const deliver = this.onmessage;
         this.onmessage = event => { window.releaseInit = () => deliver.call(this, event); };

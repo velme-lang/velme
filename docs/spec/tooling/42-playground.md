@@ -284,8 +284,11 @@ Only the host's fixed table maps a typed kind to a goal. No user lock or edited 
 Shell startup, queue, memory, cancellation and termination are independent of demo activation, exit and faults
 and of the execution and build lane (AC-WEB-06).
 
-**Startup** (D-360). Bound each start and restart to 30 seconds from initiation through pin checks,
-handshake and any warm-up. While starting, admit up to eight waiting events under the same FIFO and overflow
+**Startup** (D-360, D-363). Bound each start and restart to 30 seconds from initiation through pin checks,
+handshake and warm-up. After checking identity and before readiness, run one untimed step per enabled record
+on its canonical initial state. Do not arm the 100 ms watchdog or consume a submission sequence. Validate and
+discard the reply without committing, publishing, logging or settling a submission. A fault, refusal or invalid
+reply fails the start. While starting, admit up to eight waiting events under the same FIFO and overflow
 rule as below. Post none until ready. On expiry or startup error invalidate the attempt, terminate any instance,
 settle all waiting events as superseded and count one startup failure per enabled shell record, even with no
 submission. No event counts again for that failure. Report unavailability and use the recovery rule below.
@@ -304,6 +307,7 @@ affected results synchronously and leaves settings alone. Discard duplicates and
 survives `gallery` and `open` even as the Stage 0 epoch advances. Keep queued and active Settings changes across
 both and dispatch a valid commit under the current Stage 0 epoch. Reset advances both epochs synchronously,
 supersedes queued and outstanding old work and preserves committed settings and split (P7p3 reading, D-356).
+Suspending the page supersedes shell work like a reset, without a Stage 0 reset and without counting a failure.
 
 **Settings events** (D-356). Admit one typed field change (`set_theme`, `set_font` or `set_size`).
 Never fill omitted fields from the displayed store. Change only that field on the committed record at the
@@ -371,7 +375,8 @@ Retain the locked corpus and rerun it on compiler, binding, lock or runtime chan
 **Shell gate** (D-330). Count each deployed shell asset once toward D-299, including bindings already inside
 the controller. Report shell bindings measured alone, shell Worker entry and pinned shell program data
 separately and summed (`gzip -n -9`, D-309 method). Set and record the incremental ceiling from the first
-measurement. Missing evidence, an unset ceiling or exceeding either size limit blocks shipment of the first
+measurement. D-363 re-measures it once for warm-up at 9,095 bytes (9,083 measured plus 12).
+Missing evidence, an unset ceiling or exceeding either size limit blocks shipment of the first
 migration and later releases. D-299, D-302, D-305 and D-309 are unchanged.
 
 Apply the Stage 1 reference procedure per record from encoding through validated host commit

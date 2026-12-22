@@ -16,8 +16,8 @@ pub(super) const TABLE: &str = "state-table.json";
 pub(super) const WORKER: &str = "state-worker.mjs";
 /// D-305: the state Worker entry and the in-tree binding, summed with `gzip -n -9`.
 pub(super) const STAGE1_BUDGET: usize = 15_000;
-/// D-330: first measured binding, shell entry and pinned program data.
-pub(super) const SHELL_BUDGET: usize = 8_973;
+/// D-330, D-363: binding, shell entry and pinned program data (9,083 gzip bytes plus 12).
+pub(super) const SHELL_BUDGET: usize = 9_095;
 const STEP_FUEL: u64 = 200_000;
 const STATE_BYTES: u64 = 65_536;
 const LIST_ITEMS: u64 = 1_000;

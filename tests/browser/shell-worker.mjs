@@ -68,6 +68,7 @@ function instrument(stall) {
               trace.late.push(() => deliver(event));
             }
           }
+          if (data.op === "step" && this.warmup) return;
           if (data.op === "step" && trace.breakStep) {
             const mode = trace.breakStep;
             delete trace.breakStep;
@@ -109,7 +110,9 @@ function instrument(stall) {
           const view = new DataView(data.frame.buffer);
           const n = view.getUint32(0, true);
           const text = new TextDecoder();
-          trace.steps.push([JSON.parse(text.decode(data.frame.slice(4, 4 + n))),
+          const header = JSON.parse(text.decode(data.frame.slice(4, 4 + n)));
+          this.warmup = header.event === "0";
+          if (!this.warmup) trace.steps.push([header,
             JSON.parse(text.decode(data.frame.slice(8 + n, 8 + n + view.getUint32(4 + n, true))))]);
         }
       }
@@ -201,7 +204,56 @@ async function emptyStorage(page) {
     [localStorage.length, sessionStorage.length, (await indexedDB.databases()).length, document.cookie]), [0, 0, 0, ""]);
 }
 
+async function suspension(inFlight) {
+  const page = await visit();
+  await ready(page);
+  await openProject(page);
+  await click(page, "Settings");
+  const select = page.getByLabel("Theme");
+  await select.selectOption("dark");
+  await page.waitForFunction(() => document.querySelector(".shell").dataset.theme === "dark");
+  if (inFlight) {
+    await page.evaluate(() => trace.breakStep = "refuse");
+    assert.equal(await submit(page, size), "refused");
+    await page.evaluate(changes => {
+      trace.freeze = true;
+      trace.outcomes = [];
+      window.pending = changes.map(change => window.velme.shell.submit(change).result.then(result => {
+        trace.outcomes.push(result);
+      }));
+    }, [font, size]);
+    await page.waitForFunction(() => !!trace.release);
+  }
+  const before = await status(page);
+  assert.equal(before.failures, Number(inFlight));
+  const starts = await page.evaluate(async inFlight => {
+    const shell = window.velme.shell;
+    trace.themes = [];
+    shell.subscribe(settings => trace.themes.push(settings.theme));
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    if (inFlight) {
+      trace.freeze = false;
+      trace.release();
+      await Promise.all(window.pending);
+    }
+    return trace.starts;
+  }, inFlight);
+  assert.deepEqual(await status(page), { ...before, ready: false, epoch: String(+before.epoch + 1) });
+  if (inFlight) assert.deepEqual(await page.evaluate(() => trace.outcomes), ["superseded", "superseded"]);
+  await select.selectOption("light");
+  await page.waitForFunction(() => trace.themes.length > 1);
+  assert.deepEqual(await page.evaluate(() => trace.themes), ["dark", "light"]);
+  assert.equal(await page.evaluate(() => trace.starts), starts + 1);
+  assert.equal(await page.locator(".shell").getAttribute("data-theme"), "light");
+  const after = await status(page);
+  assert.equal(+after.generation, +before.generation + 1);
+  assert.equal(after.failures, 0);
+  await page.close();
+}
+
 async function ac_web_11() {
+  await suspension(false);
+  await suspension(true);
   const page = await visit();
   await ready(page);
   await openProject(page);
@@ -799,18 +851,18 @@ async function lockedShadow() {
         }
       });
     },
-    async post(bytes) {
-      await page.evaluate(async bytes => {
+    async post(bytes, warmup = false) {
+      await page.evaluate(async ({ bytes, warmup }) => {
         await trace.consume();
         const message = { op: "step", frame: new Uint8Array(bytes) };
-        trace.pending = window.shadowRequest(trace.shadow, message, 100)
+        trace.pending = window.shadowRequest(trace.shadow, message, warmup ? 30000 : 100)
           .then(reply => ({ reply }), error => ({ error: error.message }));
-      }, [...bytes]);
+      }, { bytes: [...bytes], warmup });
     },
-    async step() {
+    async step(_, warmup) {
       const reply = await page.evaluate(() => trace.consume());
       assert(reply, "missing shadow reply");
-      this.calls++;
+      if (!warmup) this.calls++;
       return new Uint8Array(reply);
     }
   };

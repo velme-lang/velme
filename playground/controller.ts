@@ -424,11 +424,12 @@ export class Controller {
     return () => this.#keyListeners.delete(listener);
   }
 
-  dispose() {
+  dispose(persisted = false) {
     this.#state?.terminate();
     // Revoke the provider grant before aborting any outstanding shell assets.
     this.#provider.dispose();
-    this.#shell?.dispose();
+    if (persisted) this.#shell?.reset();
+    else this.#shell?.dispose();
     this.#boundWorker = undefined;
     this.cancel();
     for (const notify of this.#keyListeners) notify();
@@ -1108,7 +1109,7 @@ const controller = new Controller();
 // R-WEB-02, D-310: the browser gates' test surface over the production bytes. It grants nothing a page script could
 // not reach through the UI: Build approval and paste start still need a grant minted during a user gesture.
 Object.defineProperty(window, "velme", { value: controller });
-window.addEventListener("pagehide", () => controller.dispose());
+window.addEventListener("pagehide", event => controller.dispose(event.persisted));
 const status = document.querySelector("#status")!;
 controller.start().then(
   () => {
