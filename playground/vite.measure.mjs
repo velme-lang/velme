@@ -12,7 +12,7 @@ export default defineConfig({
     assetsInlineLimit: 0,
     target: "es2022",
     rollupOptions: {
-      input: { stage1: "stage1.ts", Demo: "Demo.svelte" },
+      input: process.env.VELME_MEASURE === "shell" ? { shell: "adapter.ts" } : { stage1: "stage1.ts", Demo: "Demo.svelte" },
       external: id => id === "svelte" || id.startsWith("svelte/"),
       preserveEntrySignatures: "strict",
       output: { entryFileNames: "[name].js", chunkFileNames: "[name].js" },

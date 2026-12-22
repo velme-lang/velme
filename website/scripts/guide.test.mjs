@@ -190,7 +190,12 @@ test("ac_rel_09 playground source lists every pinned demo with its tests and loc
   const base = "https://github.com/velme-lang/velme/blob/" + released.tag + "/";
   const links = [...md.matchAll(/\]\((https:\/\/github\.com\/[^)]+)\)/g)].map(m => m[1]);
   const paths = demos.flatMap(d => [dir + "/" + d.file, dir + "/velme.lock"]);
-  assert.deepEqual(links, paths.map(path => base + path));
-  for (const path of paths) assert.ok(existsSync("../" + path), path);
+  // Settings first shipped after v0.5.0-alpha.1 (D-333).
+  const shell = JSON.parse(readFileSync("../tests/browser/shell.json", "utf8"));
+  assert.ok(shell.demos.some(d => d.id === "settings"));
+  const settings = shell.demos.flatMap(d => [shell.dir + "/" + d.file, shell.dir + "/velme.lock"]);
+  const shellBase = released.tag === "v0.5.0-alpha.1" ? "https://github.com/velme-lang/velme/blob/main/" : base;
+  assert.deepEqual(links, [...paths.map(path => base + path), ...settings.map(path => shellBase + path)]);
+  for (const path of [...paths, ...settings]) assert.ok(existsSync("../" + path), path);
   assert.doesNotMatch(md, /^```velme/m);
 });

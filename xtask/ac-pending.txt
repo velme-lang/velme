@@ -31,4 +31,3 @@
 # P9b (RFC 0009, spec-first): each criterion is removed in the commit that adds its test
 
 # P10b (R-WEB-03, spec-first)
-AC-WEB-11 P10h

@@ -326,7 +326,7 @@ export class Controller {
 
   get shell() {
     const shell = this.#shell;
-    return shell && { submit: shell.submit, reset: shell.reset, get status() { return shell.diagnostics; } };
+    return shell && { change: shell.change, subscribe: shell.subscribe, submit: shell.submit, reset: shell.reset, get status() { return shell.diagnostics; } };
   }
 
   startShell(host: Host, notice: (message: string) => void) {

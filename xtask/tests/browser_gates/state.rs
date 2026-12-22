@@ -16,6 +16,8 @@ pub(super) const TABLE: &str = "state-table.json";
 pub(super) const WORKER: &str = "state-worker.mjs";
 /// D-305: the state Worker entry and the in-tree binding, summed with `gzip -n -9`.
 pub(super) const STAGE1_BUDGET: usize = 15_000;
+/// D-330: first measured binding, shell entry and pinned program data.
+pub(super) const SHELL_BUDGET: usize = 8_973;
 const STEP_FUEL: u64 = 200_000;
 const STATE_BYTES: u64 = 65_536;
 const LIST_ITEMS: u64 = 1_000;
@@ -23,6 +25,13 @@ const LIST_ITEMS: u64 = 1_000;
 const LATENCY_P95_MS: f64 = 4.0;
 const LATENCY_P99_MS: f64 = 8.0;
 const LATENCY_WARMUP: u64 = 100;
+
+pub(super) fn check_shell_budget(binding: usize, total: usize, ceiling: usize) {
+    assert!(
+        binding > 0 && total > binding && ceiling > 0 && total <= ceiling,
+        "shell incremental {total}, budget {ceiling}"
+    );
+}
 
 pub(super) fn check_stage1_budget(total: usize) {
     assert!(
@@ -299,6 +308,10 @@ pub(crate) fn latency(root: &Path, site: &Path, scratch: &Path) -> Value {
 /// Every measured number is checked for sense; the limits fail the run only when `enforced`, else the report says
 /// they are information only.
 pub(super) fn check_latency(measured: &Value, enforced: bool) -> Value {
+    check_record_latency(measured, enforced, &["cart", "form"])
+}
+
+pub(crate) fn check_record_latency(measured: &Value, enforced: bool, records: &[&str]) -> Value {
     // Gate finding F9: the published report names the machine only by CPU model, OS family, arch and Chromium.
     let mut keys: Vec<&str> = measured
         .as_object()
@@ -312,7 +325,13 @@ pub(super) fn check_latency(measured: &Value, enforced: bool) -> Value {
         ["arch", "chromium", "cpu", "demos", "label", "os"],
         "latency report machine fields"
     );
-    for demo in ["cart", "form"] {
+    for field in ["cpu", "os", "arch", "chromium"] {
+        assert!(
+            measured[field].as_str().is_some_and(|s| !s.trim().is_empty()),
+            "missing latency machine field {field}"
+        );
+    }
+    for &demo in records {
         let figures = &measured["demos"][demo];
         assert_eq!(figures["events"], 1000, "{demo} latency events");
         assert_eq!(figures["warmup"], LATENCY_WARMUP, "{demo} latency warm-up");
@@ -330,7 +349,7 @@ pub(super) fn check_latency(measured: &Value, enforced: bool) -> Value {
             "{demo} first step after start is information only"
         );
         assert!(
-            first["starts"].as_u64().is_some_and(|n| n > 0) && first["max"].as_f64().is_some_and(|ms| ms >= 0.0),
+            first["starts"] == 10 && first["max"].as_f64().is_some_and(|ms| ms >= 0.0),
             "{demo} first step after start figure"
         );
         if enforced {
@@ -358,6 +377,21 @@ pub(super) fn compare(expected: &Value, actual: &Value) {
         for field in ["status", "code", "next_state", "intents"] {
             assert_eq!(native[field], browser[field], "state case {i} {field}: {native}");
         }
+    }
+}
+
+pub(crate) fn check_shell_resources(figures: &Value) {
+    assert_eq!(figures["events"], 1000);
+    for (field, limit) in [
+        ("max_fuel", STEP_FUEL),
+        ("max_next_state_bytes", STATE_BYTES),
+        ("max_list_items", LIST_ITEMS),
+    ] {
+        let value = figures[field].as_u64().expect("shell measurement");
+        assert!(
+            value <= limit && (value > 0 || field == "max_list_items"),
+            "settings {field} {value}"
+        );
     }
 }
 
@@ -547,4 +581,35 @@ fn p7p4a_state_table_must_be_the_pinned_closure() {
         );
     }
     check_table(&pin, &named(["cart", "form-2"], [&pinned, &pinned], files), "r");
+}
+
+#[test]
+fn ac_web_11_missing_and_excess_shell_evidence() {
+    check_shell_budget(1, SHELL_BUDGET, SHELL_BUDGET);
+    for (binding, total, limit) in [(0, 5, 6), (1, 5, 0), (1, SHELL_BUDGET + 1, SHELL_BUDGET)] {
+        assert!(std::panic::catch_unwind(|| check_shell_budget(binding, total, limit)).is_err());
+    }
+    let valid =
+        json!({"events":1000, "max_fuel":STEP_FUEL, "max_next_state_bytes":STATE_BYTES, "max_list_items":LIST_ITEMS});
+    check_shell_resources(&valid);
+    for field in ["max_fuel", "max_next_state_bytes", "max_list_items"] {
+        for value in [Value::Null, json!(valid[field].as_u64().unwrap() + 1)] {
+            let mut bad = valid.clone();
+            bad[field] = value;
+            assert!(std::panic::catch_unwind(|| check_shell_resources(&bad)).is_err());
+        }
+    }
+    let mut report = json!({"arch":"arm64","chromium":"156","cpu":"cpu","label":"latency","os":"darwin",
+        "demos":{"settings":{"events":1000,"warmup":100,"p50":1,"p95":4,"p99":8,"max":10,
+        "first_after_start":{"enforced":false,"starts":10,"max":10}}}});
+    let check = |report: &Value| check_record_latency(report, true, &["settings"]);
+    check(&report);
+    for (field, value) in [("p95", 5), ("p99", 9)] {
+        let mut bad = report.clone();
+        bad["demos"]["settings"][field] = json!(value);
+        check_record_latency(&bad, false, &["settings"]);
+        assert!(std::panic::catch_unwind(|| check(&bad)).is_err());
+    }
+    report["demos"] = Value::Null;
+    assert!(std::panic::catch_unwind(|| check(&report)).is_err());
 }

@@ -25,10 +25,10 @@ const startup = 30_000;
 const waiting = 8;
 const watchdog = 100;
 const unavailable = "Settings weren’t changed. Your previous settings are still active.";
-const fallback = "The playground will use built-in settings controls until you reload.";
+export const fallback = "Using built-in settings until reload.";
 const payload = (value: string) => JSON.stringify({ value });
 
-function valid(change: Change) {
+export function valid(change: Change) {
   return change && Object.keys(change).length === 2 && Object.hasOwn(change, "kind") &&
     Object.hasOwn(change, "value") && typeof change.kind === "string" && Object.hasOwn(bindings, change.kind) &&
     (bindings[change.kind].values as readonly string[]).includes(change.value);
@@ -274,7 +274,7 @@ export class ShellLane {
 
   #showStatus() {
     this.#busy = false;
-    this.#notice(this.status.disabled ? unavailable + " " + fallback : this.#failures ? unavailable : "");
+    this.#notice(this.#failures ? unavailable : "");
   }
 
   #fault(code: Fault) {

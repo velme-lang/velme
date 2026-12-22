@@ -1,5 +1,5 @@
 import { reportSubscriberError, type session } from "./state.ts";
-import { ShellLane, initial, type Change, type Outcome, type Release, type Settings } from "./shell.ts";
+import { ShellLane, fallback, initial, valid, type Change, type Outcome, type Release, type Settings } from "./shell.ts";
 
 export type Host = Pick<ReturnType<typeof session>, "dispatch" | "subscribe" | "recordShell">;
 type Status = { readonly pending: number; readonly failure?: Outcome };
@@ -57,6 +57,12 @@ export function settingsAdapter(release: Release, host: Host, notice: (message: 
   }
 
   return {
+    change(change: Change) {
+      if (disposed || !valid(change)) return;
+      if (!lane.status.disabled) return void submit(change);
+      notice(fallback);
+      host.dispatch({ kind: "settings", ...JSON.parse(lane.status.bytes), [change.kind.slice(4)]: change.value });
+    },
     subscribe: record.subscribe, status: { subscribe: status.subscribe }, submit,
     start: () => lane.start(), reset: () => lane.reset(),
     dispose() { disposed = true; unsubscribe(); lane.dispose(); },

@@ -79,8 +79,12 @@ function safeBuildError(error: unknown): string {
 
 const demoDir = "examples/playground/";
 
+export function sourceBase(tag?: string) {
+  return "https://github.com/velme-lang/velme/blob/" + (tag || "main") + "/";
+}
+
 export function demoLinks(demo: DemoSpec, tag?: string) {
-  const base = "https://github.com/velme-lang/velme/blob/" + (tag || "main") + "/";
+  const base = sourceBase(tag);
   const project = demoProject(demo);
   return { source: base + project.id, lock: base + project.lockPath };
 }
