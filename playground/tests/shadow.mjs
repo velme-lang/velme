@@ -23,11 +23,12 @@ function settings(state) {
 async function mutantAdapter(field) {
   const source = file => readFileSync(new URL("../" + file, import.meta.url), "utf8");
   const module = text => "data:text/javascript;base64," + Buffer.from(stripTypeScriptTypes(text)).toString("base64");
-  const shell = source("shell.ts").replace("./stage1.ts", new URL("../stage1.ts", import.meta.url).href);
+  const shell = source("shell.ts").replace("./stage1.ts", new URL("../stage1.ts", import.meta.url).href)
+    .replace("./intent-policy.ts", new URL("../intent-policy.ts", import.meta.url).href);
   const altered = field === "missing refusal" ? shell.replace("this.#record?.(this.#outcome(code ?? outcome",
     'if (code !== "refused_commit") this.#record?.(this.#outcome(code ?? outcome') :
     field === "field" ? shell.replace("bytes === JSON.stringify(expected)", "true").replace("projection: expected", "projection: JSON.parse(bytes)") :
-    field === "intent" ? shell.replace('intents === "[]"', "true") :
+    field === "intent" ? shell.replace("commitIntents(settingsPolicy, intents,", 'commitIntents(settingsPolicy, "[]",') :
     field === "twice" ? shell.replace("step.entry.settle(\"committed\");",
     'step.entry.settle("committed"); this.#publish?.(bytes);') :
     shell.replace("if (!header?.startsWith", `const expectedIds = JSON.parse(step.fence + "}");

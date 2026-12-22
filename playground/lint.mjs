@@ -1,15 +1,7 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { sources } from "./sources.mjs";
 import ts from "typescript";
 import { parse } from "svelte/compiler";
-
-function sources(dir = ".") {
-  return readdirSync(dir, { withFileTypes: true }).flatMap(file => {
-    const path = join(dir, file.name);
-    if (file.isDirectory()) return ["tests", "node_modules", "dist", ".git"].includes(file.name) ? [] : sources(path);
-    return /\.[cm]?[jt]sx?$|\.svelte$/.test(path) && !/\.test\.mjs$/.test(path) ? [path] : [];
-  });
-}
 
 const files = process.argv.slice(2);
 if (!files.length) files.push(...sources());

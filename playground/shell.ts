@@ -1,5 +1,6 @@
 // D-327. Only this lane owns shell bytes and the shell Worker. The Stage 0 dispatcher never awaits a submission.
 import type { ShellOutcome } from "./state.ts";
+import { commitIntents, settingsPolicy } from "./intent-policy.ts";
 import { frame, sections, yieldOnce, type Asset, type Digest } from "./stage1.ts";
 
 const bindings = {
@@ -237,28 +238,31 @@ export class ShellLane {
 
   #complete(step: Step, header: string, bytes: string, intents: string, expected: Settings) {
     let code: "refused_step" | "refused_commit" = "refused_step";
-    let accepted = false;
     if (header === step.fence + ',"status":"ok"}') {
       code = "refused_commit";
-      if (bytes === JSON.stringify(expected) && intents === "[]") {
-        try { accepted = this.#commit(bytes, { ...this.#outcome("committed", step.entry.sequence),
-          projection: expected }); } catch {}
+      if (bytes === JSON.stringify(expected)) {
+        const accepted = commitIntents(settingsPolicy, intents,
+          () => this.#commit(bytes, { ...this.#outcome("committed", step.entry.sequence), projection: expected }),
+          () => this.#publishStep(step, bytes));
+        if (accepted) return;
       }
     }
     if (this.#active !== step) return;
     this.#active = undefined;
-    if (accepted) {
-      this.#bytes = bytes;
-      this.#generation++;
-      this.#failures = 0;
-      this.#code = "";
-      step.entry.settle("committed");
-      this.#publish?.(bytes);
-      this.#showStatus();
-    } else {
-      step.entry.settle("refused", code);
-      this.#failure(code);
-    }
+    step.entry.settle("refused", code);
+    this.#failure(code);
+  }
+
+  #publishStep(step: Step, bytes: string) {
+    if (this.#active !== step) return;
+    this.#active = undefined;
+    this.#bytes = bytes;
+    this.#generation++;
+    this.#failures = 0;
+    this.#code = "";
+    step.entry.settle("committed");
+    this.#publish?.(bytes);
+    this.#showStatus();
   }
 
   #failure(code: string) {
