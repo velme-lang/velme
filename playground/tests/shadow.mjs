@@ -9,26 +9,26 @@ import { frame, sections, yieldOnce } from "../stage1.ts";
 import { harness, theme, font, size, turn, record } from "./shell-harness.mjs";
 
 const start = JSON.parse(bytes);
-function apply(settings, change) {
-  const event = { ...settings, kind: "settings", [change.kind.slice(4)]: change.value };
-  const next = reduceSettings(settings, event);
-  return { ...next, size: String(next.size) };
+function textSize(settings) {
+  return { ...settings, size: String(settings.size) };
 }
 
-function settings(state) {
-  return { ...state.settings, size: String(state.settings.size) };
+function apply(settings, change) {
+  const event = { ...settings, kind: "settings", [change.kind.slice(4)]: change.value };
+  return textSize(reduceSettings(settings, event));
 }
 
 // Load a private copy so negative controls change the product without editing the checkout.
 async function mutantAdapter(field) {
   const source = file => readFileSync(new URL("../" + file, import.meta.url), "utf8");
   const module = text => "data:text/javascript;base64," + Buffer.from(stripTypeScriptTypes(text)).toString("base64");
-  const shell = source("shell.ts").replace("./state.ts", new URL("../state.ts", import.meta.url).href)
+  const withState = file => source(file).replace("./state.ts", new URL("../state.ts", import.meta.url).href);
+  const adapterFor = shell => withState("adapter.ts").replace("./shell.ts", module(shell));
+  const shell = withState("shell.ts")
     .replace("./stage1.ts", new URL("../stage1.ts", import.meta.url).href)
     .replace("./intent-policy.ts", new URL("../intent-policy.ts", import.meta.url).href);
   if (field === "fallback font") {
-    const adapter = source("adapter.ts").replace("./state.ts", new URL("../state.ts", import.meta.url).href)
-      .replace("./shell.ts", module(shell));
+    const adapter = adapterFor(shell);
     const dropped = adapter.replace("notice(fallback);", 'if (change.kind === "set_font") return; notice(fallback);');
     assert.notEqual(dropped, adapter);
     return (await import(module(dropped))).settingsAdapter;
@@ -44,9 +44,7 @@ async function mutantAdapter(field) {
       step.fence = JSON.stringify(expectedIds).slice(0, -1);
       if (!header?.startsWith`);
   assert.notEqual(altered, shell);
-  const adapter = source("adapter.ts").replace("./state.ts", new URL("../state.ts", import.meta.url).href)
-    .replace("./shell.ts", module(altered));
-  return (await import(module(adapter))).settingsAdapter;
+  return (await import(module(adapterFor(altered)))).settingsAdapter;
 }
 
 // P10f finding 1: count inside the real reducer, including calls whose result is discarded.
@@ -68,8 +66,8 @@ async function session(goal, run, mutant, state, domain) {
   const create = state?.session ?? stageZero;
   const host = create(), comparison = create();
   let live, observed;
-  host.subscribe(state => { live = settings(state); });
-  comparison.subscribe(state => { observed = settings(state); });
+  host.subscribe(state => { live = textSize(state.settings); });
+  comparison.subscribe(state => { observed = textSize(state.settings); });
   assert.deepEqual(live, start);
   let oracle = start, failures = 0, sequence = 0, generation = 0, epoch = 0, instance = 0;
   const publications = [], dispatches = [], terminals = [], scheduled = [], queue = [];
@@ -170,6 +168,7 @@ async function session(goal, run, mutant, state, domain) {
     }
     if (outcome === "failed" || code === "refused_step" || code === "refused_commit") failures++;
   }
+  const publishes = code => code === "committed" || code === "fallback";
   async function check() {
     await turn();
     if (running?.dead) {
@@ -180,8 +179,7 @@ async function session(goal, run, mutant, state, domain) {
     const status = lane.diagnostics;
     assert.equal(pending, queue.length, "admission count");
     assert.deepEqual(terminals, scheduled.filter(([, outcome]) => outcome !== "fallback").map(([ticket, outcome]) => [ticket, outcome]), "terminal outcome");
-    const commit = scheduled.some(([, , code]) => code === "committed");
-    const published = commit || scheduled.some(([, , code]) => code === "fallback");
+    const published = scheduled.some(([, , code]) => publishes(code));
     assert.deepEqual(dispatches.splice(0), published ? [{ kind: "settings", ...oracle }] : [], "host dispatch");
     assert.deepEqual(publications.splice(0), published ? [oracle] : [], "subscriber publication");
     const added = scheduled.length + Number(resetPending);
@@ -193,10 +191,10 @@ async function session(goal, run, mutant, state, domain) {
       boundary(reset, !entries.length);
       resetPending = false;
     }
-    for (const [ticket, outcome, code] of scheduled) {
+    for (const [ticket, , code] of scheduled) {
       const entry = entries.shift();
       const shell = { record: "settings", sequence: ticket.sequence, program, outcome: code };
-      if (["committed", "fallback"].includes(code)) shell.projection = oracle;
+      if (publishes(code)) shell.projection = oracle;
       assert.deepEqual(entry?.shell, shell, "product replay entry");
       observe([entry.shell.sequence, entry.shell.outcome, entry.shell.projection]);
       boundary(entry, !entries.length);
@@ -208,8 +206,7 @@ async function session(goal, run, mutant, state, domain) {
     assert.equal(status.failures, failures);
     assert.equal(status.disabled, failures >= 3);
     assert.equal(status.generation, String(generation));
-    const reconstructed = replay(log);
-    const { recovery, ...state } = reconstructed;
+    const { recovery, ...state } = replay(log);
     assert.deepEqual(state, { ...initial, epoch: String(epoch), settings: { ...oracle, size: Number(oracle.size) } }, "dispatcher replay");
     if (log.events.length) assert.deepEqual(recovery, { failures, disabled: failures >= 3, program });
     if (running && !active && queue.length) {
@@ -294,10 +291,17 @@ async function session(goal, run, mutant, state, domain) {
     }
     await check();
   }
+  function reset() {
+    assert(host.dispatch({ kind: "reset" }));
+    epoch++;
+    assert(comparison.dispatch({ kind: "reset" }));
+    resetPending = true;
+    lane.reset();
+  }
   try {
     await ready();
     await check();
-    await run({ reset() { assert(host.dispatch({ kind: "reset" })); epoch++; assert(comparison.dispatch({ kind: "reset" })); resetPending = true; lane.reset(); }, latest, submit, settle, check, ready, commit, step,
+    await run({ reset, latest, submit, settle, check, ready, commit, step,
       actual: { log, caps, replay: () => replay(log).recovery }, live: () => live });
     assert.equal(queue.length, 0);
     return evidence.digest("hex");
