@@ -966,6 +966,7 @@ fn tampered_glue_fails_before_browser_launch() {
 fn ac_rel_11_professional_example_pages_and_locked_gallery() {
     let root = super::workspace_root().expect("workspace");
     super::parity::check(&root, true);
+    let binary = super::velme_binary();
     super::parity::run_harness(
         Command::new("node")
             .current_dir(root.join("website"))
@@ -973,6 +974,7 @@ fn ac_rel_11_professional_example_pages_and_locked_gallery() {
         std::time::Duration::from_secs(240),
     )
     .expect("checked professional example pages");
+    drop(binary);
     p7b_g8_r4_failing_gallery_example_blocks_publication();
 }
 
@@ -984,6 +986,7 @@ fn p7b_g8_r4_failing_gallery_example_blocks_publication() {
 }
 
 fn check_failing_gallery() {
+    let _binary = super::velme_binary();
     let root = super::workspace_root().expect("workspace");
     let target = tempfile::tempdir().expect("target");
     let old = target.path().join("browser-release");
@@ -1035,6 +1038,7 @@ fn check_failing_gallery() {
 
 #[test]
 fn ac_web_01_p7b_g8_8_invalid_gallery_preserves_previous_manifest() {
+    let _binary = super::velme_binary();
     let root = super::workspace_root().expect("workspace");
     let target = tempfile::tempdir().expect("target");
     let old = target.path().join("browser-release");

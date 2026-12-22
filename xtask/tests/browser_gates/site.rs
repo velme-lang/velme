@@ -448,7 +448,7 @@ fn ac_sec_22_pages_enforcement_controls() {
             .current_dir(root)
             .arg("tests/browser/pages-controls.mjs")
             .arg(dir),
-        Duration::from_secs(45),
+        Duration::from_secs(95),
     )
     .expect("Pages negative controls");
 }

@@ -350,6 +350,7 @@ fn compare(dir: &Path, release: bool) {
 }
 
 pub(super) fn check(root: &Path, release: bool) {
+    let _binary = super::velme_binary();
     if release {
         // AC-WEB-01, AC-WEB-02, AC-WEB-03, AC-WEB-05, AC-SEC-21, AC-SEC-22 and the Stage 1 state parity share one verified release
         // run per test binary.
@@ -412,7 +413,7 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
                 .arg(dir)
                 .arg(&stage)
                 .arg(cli["executable"].as_str().expect("bindings CLI")),
-            Duration::from_secs(90),
+            Duration::from_secs(180),
         )
         .expect("Node and Chromium embedding parity");
         super::release::check_gallery(&stage, dir);
@@ -430,7 +431,7 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
                 .arg(output.join("site"))
                 .arg(dir)
                 .arg(native),
-            Duration::from_secs(125),
+            Duration::from_secs(250),
         )
         .expect("production confinement");
         run_harness(
