@@ -1,5 +1,5 @@
 // AC-WEB-06. Interpose only on page delivery and the clock. All four Workers run the staged release.
-import { shadow, mutants, settingsDomain, settingsParity, layoutParity } from "../../playground/tests/shadow.mjs";
+import { shadow, mutants, settingsDomain, settingsParity, layoutParity, panelParity } from "../../playground/tests/shadow.mjs";
 import { frame, sections } from "../../playground/stage1.ts";
 import os from "node:os";
 import assert from "node:assert/strict";
@@ -87,7 +87,7 @@ function instrument(stall) {
             trace.release = () => deliver(event);
           }
         }
-        if (this.role === trace.hold && (this.role !== "build" || trace.operation === "build")) {
+        if (this.role === trace.hold && (this.role !== "build" || trace.operation === (trace.holdOperation ?? "build"))) {
           event.stopImmediatePropagation();
           const deliver = this.onmessage;
           trace.resume = () => { trace.hold = ""; delete trace.resume; deliver(event); };
@@ -111,12 +111,15 @@ function instrument(stall) {
           trace.stepTimer = trace.lastTimer;
           trace.postedAt = now();
           const view = new DataView(data.frame.buffer);
-          const n = view.getUint32(0, true);
           const text = new TextDecoder();
-          const header = JSON.parse(text.decode(data.frame.slice(4, 4 + n)));
+          let at = 0;
+          const [header, prior, payload] = [0, 1, 2].map(() => {
+            const start = at + 4;
+            at = start + view.getUint32(at, true);
+            return JSON.parse(text.decode(data.frame.slice(start, at)));
+          });
           this.warmup = header.event === "0";
-          if (!this.warmup) trace.steps.push([header,
-            JSON.parse(text.decode(data.frame.slice(8 + n, 8 + n + view.getUint32(4 + n, true))))]);
+          if (!this.warmup) trace.steps.push([header, prior, payload]);
         }
       }
       if (this.role === "state" && data.op === "step" && trace.dropDemo) {
@@ -476,6 +479,424 @@ async function ac_web_12_layout() {
   }
 }
 
+// AC-WEB-13. Hold a selection's reply across every host-required move of D-366, made before it and after it.
+async function ac_web_13_panel(width) {
+  const phone = width < 768;
+  const first = phone ? "Code" : "Check";
+  const message = "Panel wasn't changed. Your previous panel is open again.";
+  const both = "Layout wasn't changed. Your previous layout is still active. " + message;
+  const card = site.manifest.gallery.find(card => card.source.endsWith("double_then_add_one.velme"));
+  const example = site.files.get("/assets/gallery-" + card.sha256[card.source] + ".txt").toString();
+  let page;
+  const button = (name, scope = page) => scope.getByRole("button", { name, exact: true });
+  const tab = name => page.locator("#tab-" + name);
+  const shot = async name => {
+    const dir = process.env.VELME_PANEL_CAPTURES;
+    if (dir) await page.screenshot({ path: dir + "/" + width + "-" + name + ".png" });
+  };
+  const diagnostics = () => page.evaluate(() => window.velme.shell.panel.diagnostics);
+  const stored = async () => JSON.parse((await diagnostics()).bytes).selected;
+  const steps = () => page.evaluate(() => trace.steps.filter(([header]) => header.demo === "panel").map(([, , { value }]) => value));
+  const shown = () => page.evaluate(() => {
+    const active = document.activeElement;
+    return {
+      selected: [...document.querySelectorAll('[role=tab][aria-selected="true"]')].map(el => el.textContent),
+      tabbable: [...document.querySelectorAll('[role=tab][tabindex="0"]')].map(el => el.textContent),
+      panels: [...document.querySelectorAll("[role=tabpanel]")].filter(el => el.checkVisibility()).map(el => el.getAttribute("aria-labelledby")),
+      focus: active === document.body ? "body" : active.id || active.className || active.tagName, notices: trace.notices,
+    };
+  });
+  async function shows(name, context) {
+    const { selected, tabbable, panels } = await shown();
+    assert.deepEqual([selected, tabbable, panels], [[name], [name], ["tab-" + name]], context);
+  }
+  const hold = mode => page.evaluate(mode => {
+    trace.freeze = true;
+    trace.breakStep = mode;
+    delete trace.release;
+  }, mode);
+  // Return once every submission has settled and the page has rendered the outcome.
+  async function deliver(mode) {
+    await page.waitForFunction(() => !!trace.release);
+    await page.evaluate(async mode => {
+      trace.breakStep = mode;
+      trace.freeze = false;
+      trace.release();
+      delete trace.release;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }, mode);
+  }
+  // The click and its first rendered frame, before any reply can arrive.
+  const press = name => page.evaluate(async name => {
+    document.getElementById("tab-" + name).click();
+    await Promise.resolve();
+    await Promise.resolve();
+    return document.getElementById("tab-" + name).getAttribute("aria-selected");
+  }, name);
+  async function source(text) {
+    const editor = page.locator(".cm-content");
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.insertText(text);
+  }
+  async function menu(name) {
+    if (page.viewportSize().width < 768) await button("More").click();
+    await button(name).click();
+  }
+  async function start() {
+    await page?.close();
+    page = await visit();
+    await page.setViewportSize({ width, height: phone ? 844 : 900 });
+    await ready(page);
+    await page.evaluate(() => {
+      trace.notices = 0;
+      const region = document.querySelector(".shell-notice");
+      new MutationObserver(() => { if (region.textContent.includes("Panel wasn't")) trace.notices++; })
+        .observe(region, { subtree: true, childList: true, characterData: true });
+    });
+    await openProject(page);
+    await page.locator(".cm-content").waitFor();
+    await button("Got it").click();
+    await shows(first, "open");
+  }
+
+  await start();
+  // Immediate state, one submission and one commit.
+  await hold();
+  assert.equal(await press("Trace"), "true", "the tab waits for its reply");
+  await shows("Trace", "held click");
+  assert.deepEqual([await stored(), await steps()], ["Check", ["Trace"]]);
+  await shot("held");
+  await deliver();
+  await shows("Trace", "committed click");
+  assert.deepEqual([await stored(), (await diagnostics()).generation], ["Trace", "1"]);
+  // The stored tab submits nothing. The same tab under a requirement does.
+  await tab("Trace").click();
+  assert.deepEqual(await steps(), ["Trace"]);
+
+  // A held key previews every tab and submits the last one, at key-up or on blur.
+  await tab("Trace").focus();
+  for (let i = 0; i < 3; i++) await page.keyboard.down("ArrowLeft");
+  const wrapped = phone ? "Code" : "Preview";
+  await shows(wrapped, "held key");
+  assert.equal((await shown()).focus, "tab-" + wrapped);
+  assert.deepEqual(await steps(), ["Trace"]);
+  await shot("held-key");
+  await page.keyboard.up("ArrowLeft");
+  await page.waitForFunction(() => window.velme.shell.panel.diagnostics.generation === "2");
+  assert.deepEqual(await steps(), ["Trace", wrapped]);
+  await page.keyboard.down("Home");
+  await page.keyboard.down("ArrowRight");
+  await button("Run").focus();
+  await page.waitForFunction(() => window.velme.shell.panel.diagnostics.generation === "3");
+  await page.keyboard.up("ArrowRight");
+  await page.keyboard.up("Home");
+  const second = phone ? "Check" : "Run";
+  assert.deepEqual(await steps(), ["Trace", wrapped, second], "blur submits once");
+  await tab(second).press("End");
+  await page.waitForFunction(() => window.velme.shell.panel.diagnostics.generation === "4");
+  await shows("Preview", "single key");
+
+  // Every host move. The later action shows, and each selection commits once.
+  const open = async () => {
+    await button("Gallery").click();
+    await openProject(page);
+    await page.locator(".cm-content").waitFor();
+  };
+  const demo = async () => {
+    await button("Gallery").click();
+    await page.locator(".demo-card", { hasText: "cart.velme" }).click();
+    await page.locator('[data-target="cart.add:mug"]').waitFor();
+  };
+  const run = async () => {
+    await button("Run").click();
+    await page.getByRole("status").filter({ hasText: "Run finished" }).waitFor();
+  };
+  const check = async () => {
+    await page.keyboard.press("ControlOrMeta+Shift+Enter");
+    await page.getByRole("status").filter({ hasText: "Check · problems found" }).waitFor();
+  };
+  const jump = async () => {
+    await page.keyboard.press("F8");
+    await page.waitForFunction(() => document.querySelector("#code").contains(document.activeElement));
+  };
+  const reset = async () => {
+    await menu("Reset");
+    await button("Reset this file").click();
+  };
+  const paste = async () => {
+    await menu("Build");
+    await button("Paste prompt").click();
+    await page.getByLabel("Assistant reply").waitFor();
+  };
+  const build = async () => {
+    await paste();
+    await page.getByLabel("Assistant reply").fill(JSON.stringify({ body: "return x * 2" }));
+    await button("Verify reply").click();
+    await button("Revert to previous lock").waitFor();
+  };
+  const broken = async () => {
+    if (phone) await tab("Code").click();
+    await source("bad");
+    await page.getByRole("status").filter({ hasText: "Edited" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "Check · problems found" }).waitFor();
+  };
+  const fresh = async () => {
+    await reset();
+    if (phone) await tab("Code").click();
+  };
+  const unbuilt = async () => {
+    await fresh();
+    await page.locator(".cm-content").filter({ hasText: "Multiply" }).waitFor();
+    await source(example.replace("Multiply", "Please multiply"));
+  };
+  const moves = [["open", open, first], ["demo", demo, "Preview"], ["run", run, "Run", open], ["check", check, "Check", broken],
+    ...(phone ? [["jump", jump, "Code", broken]] : []), ["build", build, "Lock", unbuilt]];
+  for (const [name, move, target, prepare] of moves) {
+    if (prepare) await prepare();
+    if (await stored() !== "Preview") {
+      await tab("Preview").click();
+      await page.waitForFunction(() => JSON.parse(window.velme.shell.panel.diagnostics.bytes).selected === "Preview");
+    }
+    const { generation, failures } = await diagnostics();
+    await hold();
+    await tab("Trace").click();
+    await move();
+    await shows(target, name + " after a held selection");
+    assert.equal(await stored(), "Preview", name);
+    if (name === "check" || name === "build") await shot(name + "-after");
+    await deliver();
+    await shows(target, name + " after the late commit");
+    assert.deepEqual([await stored(), failures], ["Trace", 0], name);
+    await hold();
+    await tab("Trace").click();
+    await shows("Trace", name + " before a held selection");
+    await deliver();
+    await shows("Trace", name + " before the commit");
+    assert.equal((await diagnostics()).generation, String(+generation + 2), name + " commits each selection once");
+  }
+  assert.equal((await shown()).notices, 0, "a host move is silent");
+
+  // Reset supersedes the selection silently and keeps the stored tab underneath. A held key is abandoned too.
+  await start();
+  await tab("Lock").click();
+  await page.waitForFunction(() => window.velme.shell.panel.diagnostics.generation === "1");
+  await hold();
+  await tab("Trace").click();
+  await reset();
+  await shows(first, "reset over a held selection");
+  await page.evaluate(() => { trace.freeze = false; trace.release?.(); });
+  assert.deepEqual([await stored(), (await shown()).notices], ["Lock", 0]);
+  await tab(first).focus();
+  await page.keyboard.down("ArrowRight");
+  const before = (await steps()).length;
+  await page.evaluate(() => window.velme.shell.reset());
+  await page.keyboard.up("ArrowRight");
+  await shows(first, "suspended key");
+  assert.equal((await steps()).length, before);
+  await tab("Lock").click();
+  await page.waitForFunction(() => window.velme.shell.panel.diagnostics.generation === "2");
+  await shows("Lock", "the stored tab replaces the requirement");
+
+  // A failed latest selection returns with one notice, and focus never falls to the body.
+  await hold("refuse");
+  await tab("Run").click();
+  await page.getByLabel("Input (JSON)").focus();
+  await deliver();
+  await shows("Lock", "refused");
+  assert.deepEqual([(await shown()).focus, (await shown()).notices, await stored()], ["tab-Lock", 1, "Lock"]);
+  await notice(page, message);
+  await shot("refused");
+  // An older failure never moves a newer selection, and commits clear the notice.
+  await hold("refuse");
+  await tab("Run").click();
+  await tab("Trace").click();
+  await deliver();
+  await shows("Trace", "newer selection");
+  await page.waitForFunction(() => JSON.parse(window.velme.shell.panel.diagnostics.bytes).selected === "Trace");
+  assert.equal((await shown()).notices, 1, "a replaced selection says nothing");
+  await page.waitForFunction(() => !document.querySelector(".shell-notice").textContent);
+  // A fault supersedes the waiting latest selection.
+  await hold("worker");
+  await page.evaluate(() => { void window.velme.shell.layout.submit(55); });
+  await tab("Run").click();
+  await page.getByLabel("Input (JSON)").focus();
+  await deliver();
+  await shows("Trace", "superseded by a fault");
+  assert.deepEqual([(await shown()).focus, (await shown()).notices, (await diagnostics()).failures], ["tab-Trace", 2, 0]);
+  await notice(page, both);
+  await shot("both-failed");
+  await tab("Lock").click();
+  await page.waitForFunction(() => JSON.parse(window.velme.shell.panel.diagnostics.bytes).selected === "Lock");
+  await hold();
+  await page.evaluate(() => { for (let i = 0; i < 9; i++) void window.velme.shell.layout.submit(55); });
+  const count = (await steps()).length;
+  await tab("Run").focus();
+  await tab("Run").click();
+  await page.waitForFunction(() => trace.notices === 3);
+  await shows("Lock", "overflow");
+  assert.notEqual((await shown()).focus, "body");
+  await notice(page, message);
+  await shot("overflow");
+  await deliver();
+  assert.equal((await steps()).length, count, "an overflowed selection posts no step");
+
+  // A tab that finds the lane full of tabs returns to the newest one still waiting, and no older commit moves the pane.
+  assert.equal(await page.evaluate(() => window.velme.shell.layout.submit(55)), "committed", "the lane is empty again");
+  const { generation, bytes } = await diagnostics();
+  await hold();
+  await page.evaluate(() => {
+    trace.moves = [];
+    const tabs = document.querySelector("[role=tablist]");
+    new MutationObserver(() => trace.moves.push(tabs.querySelector('[aria-selected="true"]').textContent))
+      .observe(tabs, { subtree: true, attributeFilter: ["aria-selected"] });
+  });
+  const clicks = ["Run", "Trace", "Lock", "Run", "Trace", "Lock", "Run", "Lock", "Trace"];
+  for (const name of [...clicks, "Preview"]) await tab(name).click();
+  await page.waitForFunction(() => trace.notices === 4);
+  await shows("Trace", "overflow with tabs waiting");
+  assert.equal((await diagnostics()).bytes, bytes, "no waiting tab has committed");
+  assert.deepEqual(await page.evaluate(() => trace.moves.splice(0)), [...clicks, "Preview", "Trace"]);
+  await notice(page, message);
+  await shot("overflow-tabs");
+  await deliver();
+  await page.waitForFunction(g => window.velme.shell.panel.diagnostics.generation === g, String(+generation + clicks.length));
+  await shows("Trace", "every waiting tab committed");
+  assert.deepEqual(await page.evaluate(() => trace.moves), [], "an older commit never moves the pane");
+  assert.deepEqual([await stored(), (await steps()).slice(count)], ["Trace", clicks]);
+  await tab("Lock").click();
+  await page.waitForFunction(() => JSON.parse(window.velme.shell.panel.diagnostics.bytes).selected === "Lock");
+
+  // Three failures in a row, then the announced path on the next action only.
+  for (const code of ["refuse", "worker", "refuse"]) {
+    await page.waitForFunction(() => !trace.steps.length || window.velme.shell.status.ready);
+    await page.evaluate(code => { trace.breakStep = code; }, code);
+    const { notices } = await shown();
+    await tab("Run").click();
+    await page.waitForFunction(n => trace.notices === n + 1, notices);
+    await shows("Lock", code);
+    if (code === "worker") assert.equal(await submit(page, theme), "committed", "Settings restarts the Worker");
+  }
+  assert.equal((await diagnostics()).disabled, true);
+  assert.equal(await page.getByText(/built-in tabs/).count(), 0);
+  const posted = (await steps()).length;
+  await tab("Run").click();
+  await shows("Run", "fallback");
+  await notice(page, "Using built-in tabs until reload.");
+  await shot("fallback");
+  assert.deepEqual([(await steps()).length, await stored()], [posted, "Run"]);
+  assert.equal(await submit(page, font), "committed");
+  assert.equal(await page.evaluate(() => window.velme.shell.layout.submit(55)), "committed");
+
+  // A click while Run is queued cancels that press's move at once, even though the selection fails later.
+  await start();
+  await page.evaluate(() => { trace.hold = "build"; trace.holdOperation = "check"; });
+  await menu("Check");
+  await page.waitForFunction(() => !!trace.resume);
+  await button("Run").click();
+  await shows(first, "queued Run");
+  await hold("refuse");
+  await tab("Trace").click();
+  await page.evaluate(() => trace.resume());
+  await page.getByRole("status").filter({ hasText: "Run finished" }).waitFor();
+  await shows("Trace", "the Run starts before the reply");
+  await deliver();
+  await shows(first, "still cancelled after the failure");
+  await run();
+  await shows("Run", "the next press moves");
+
+  // An automatic check leaves an uncommitted Code alone and moves any other uncommitted tab.
+  for (const target of phone ? ["Code", "Trace"] : ["Trace"]) {
+    await fresh();
+    await source("bad " + target);
+    await page.evaluate(() => { trace.hold = "build"; trace.holdOperation = "check"; });
+    await page.waitForFunction(() => !!trace.resume);
+    if (target === "Code") {
+      await tab("Lock").click();
+      await page.waitForFunction(() => JSON.parse(window.velme.shell.panel.diagnostics.bytes).selected === "Lock");
+    }
+    await hold();
+    await tab(target).click();
+    await page.evaluate(() => trace.resume());
+    await page.getByRole("status").filter({ hasText: "Check · problems found" }).waitFor();
+    await shows(target === "Code" ? "Code" : "Check", "automatic check over " + target);
+    await deliver();
+    await shows(target === "Code" ? "Code" : "Check", "automatic check, late " + target);
+  }
+
+  // A tall consent can squeeze Code to no height, which still leaves it to a screen reader. Only `hidden` removes it.
+  const concealed = code => code.evaluate(el => el.hidden);
+  // Consent never shares a phone screen with Code, whichever earlier selection commits or fails late.
+  for (const [picks, mode] of phone ? [[["Trace", "Code"]], [["Code", "Trace"], "refuse"], [["Trace"], "refuse"], [["Code"]]] : []) {
+    await start();
+    await source(example.replace("Multiply", "Please multiply"));
+    await page.getByRole("status").filter({ hasText: /Check( · problems found| finished)/ }).waitFor();
+    await shows("Code", "automatic check on Code");
+    if (picks[0] === "Code") {
+      await tab("Lock").click();
+      await page.waitForFunction(() => window.velme.shell.panel.diagnostics.generation === "1");
+    }
+    await hold(picks.length === 1 ? mode : undefined);
+    for (const name of picks) await tab(name).click();
+    await paste();
+    const code = page.locator("#code");
+    const consent = page.getByRole("region", { name: "Paste build" });
+    assert.equal(await concealed(code), true);
+    // The mode breaks the last selection, so the first one commits under the consent text.
+    await deliver(picks.length > 1 ? mode : undefined);
+    await page.waitForFunction(n => trace.steps.length === n, picks.length + Number(picks[0] === "Code"));
+    await page.waitForFunction(() => window.velme.shell.panel.diagnostics.ready);
+    assert(await consent.isVisible());
+    assert.equal(await concealed(code), true, "late " + picks);
+    assert.equal((await shown()).notices, 0);
+    if (picks.length === 1 && !mode) await shot("paste-late");
+    await button("Cancel", consent).click();
+    await shows("Lock", "paste cancelled");
+  }
+
+  // A wide page narrowed during consent hides Code even while the host requires it, and a diagnostic jump then does nothing.
+  for (const warned of phone ? [false, true] : []) {
+    await start();
+    const code = page.locator("#code");
+    // The page's own phone layout follows the media query a frame after the resize.
+    const resize = async (width, role) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.waitForFunction(role => document.querySelector("#code").getAttribute("role") === role, role);
+    };
+    await resize(1440, "region");
+    // The naming warning is a diagnostic to jump to that still lets the build start.
+    const unbuilt = example.replace("Multiply", "Please multiply");
+    await source(warned ? unbuilt.replaceAll("doubled", "Doubled") : unbuilt);
+    await page.getByRole("status").filter({ hasText: "Check finished" }).waitFor();
+    if (warned) {
+      await tab("Trace").click();
+      await page.waitForFunction(() => window.velme.shell.panel.diagnostics.generation === "1");
+    }
+    await paste();
+    assert(await code.isVisible(), "a wide page keeps Code beside consent");
+    await resize(width, "tabpanel");
+    assert(await page.getByRole("region", { name: "Paste build" }).isVisible());
+    assert.equal(await concealed(code), true, "narrowed during consent");
+    await shot("paste-narrowed");
+    if (warned) {
+      await page.getByLabel("Assistant reply").focus();
+      for (const key of ["F8", "Shift+F8"]) {
+        await page.keyboard.press(key);
+        await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 20)));
+        assert.equal(await concealed(code), true, key);
+        assert(await page.getByLabel("Assistant reply").evaluate(el => el === document.activeElement), key + " keeps the focus");
+      }
+    }
+    await button("Cancel", page.getByRole("region", { name: "Paste build" })).click();
+    await shows(warned ? "Trace" : "Code", "consent changes no requirement");
+    if (warned) {
+      await page.keyboard.press("F8");
+      await shows("Code", "a jump works again after consent");
+    }
+  }
+  await page.close();
+}
+
 async function ac_web_11() {
   await suspension(false);
   await suspension(true);
@@ -611,7 +1032,7 @@ async function ac_web_11() {
   await click(page, "Close");
   if (process.env.VELME_SHELL_LATENCY) {
     const cases = JSON.parse(await readFile(process.env.VELME_SETTINGS_DOSSIER, "utf8")).slice(0, 1000);
-    const firsts = [], layoutFirsts = [];
+    const firsts = [], layoutFirsts = [], panelFirsts = [];
     for (let i = 0; i < 10; i++) {
       if (i) {
         await page.reload();
@@ -627,13 +1048,19 @@ async function ac_web_11() {
         if (await window.velme.shell.layout.submit(55) !== "committed") throw Error("Layout first step");
         return performance.now() - start;
       }));
+      panelFirsts.push(await page.evaluate(async () => {
+        const start = performance.now();
+        if (await window.velme.shell.panel.submit("Check", "0") !== "committed") throw Error("Panel first step");
+        return performance.now() - start;
+      }));
     }
     const measure = changes => page.evaluate(async changes => {
       const shell = window.velme.shell;
       const times = [];
       for (const change of [...changes.slice(0, 100), ...changes]) {
         const start = performance.now();
-        const result = typeof change === "number" ? shell.layout.submit(change) : shell.submit(change).result;
+        const result = typeof change === "number" ? shell.layout.submit(change) :
+          typeof change === "string" ? shell.panel.submit(change, "0") : shell.submit(change).result;
         if (await result !== "committed") throw Error("Shell latency step");
         times.push(performance.now() - start);
       }
@@ -643,6 +1070,8 @@ async function ac_web_11() {
     }, changes);
     const layout = await measure(Array.from({ length: 1000 }, (_, i) => i % 101));
     layout.first_after_start = { enforced: false, starts: layoutFirsts.length, max: Math.max(...layoutFirsts) };
+    const panel = await measure(Array.from({ length: 1000 }, (_, i) => ["Code", "Check", "Run", "Trace", "Lock", "Preview"][i % 6]));
+    panel.first_after_start = { enforced: false, starts: panelFirsts.length, max: Math.max(...panelFirsts) };
     const settings = await measure(cases.map(({ kind, payload }) => ({ kind, value: JSON.parse(payload).value })));
     // R-WEB-03. Sample separately from the timed corpus. Two frames allow a paint after commit.
     settings.informational = await page.evaluate(async ({ paths, theme, font }) => {
@@ -671,7 +1100,7 @@ async function ac_web_11() {
     settings.first_after_start = { enforced: false, starts: firsts.length, max: Math.max(...firsts) };
     await writeFile(process.env.VELME_SHELL_LATENCY, JSON.stringify({
       label: "Settings round trip in ms", chromium: browser.version(), cpu: os.cpus()[0].model,
-      os: os.platform(), arch: os.arch(), demos: { settings, layout },
+      os: os.platform(), arch: os.arch(), demos: { settings, layout, panel },
     }), { flag: "wx" });
   }
   await page.close();
@@ -937,6 +1366,8 @@ async function lanes() {
   await memorySample(page, "cart");
   assert.equal(await page.evaluate(() => window.velme.shell.layout.submit(55)), "committed");
   await memorySample(page, "layout");
+  assert.equal(await page.evaluate(() => window.velme.shell.panel.submit("Preview", "0")), "committed");
+  await memorySample(page, "panel");
   const epoch = (await status(page)).epoch;
   for (const [index, role] of ["build", "execution"].entries()) {
     // The locked frame can complete a direct Build with a live port and no provider requests.
@@ -1161,14 +1592,15 @@ async function lockedShadow() {
   const domain = [];
   goal.completed("settings", await settingsDomain(goal, domain));
   const parity = await settingsParity(goal, entries.slice(0, 1048), domain);
-  const layout = await layoutParity(goal, entries.slice(1048));
+  const layout = await layoutParity(goal, entries.slice(1048, 1351));
+  const panel = await panelParity(goal, entries.slice(1351));
   await shadow(goal);
   await mutants(goal);
   assert(starts > cases.length);
   assert.deepEqual(await workerCounts(page), before.map(n => n + starts));
   await page.close();
   if (process.env.VELME_SHADOW_EVIDENCE) {
-    await writeFile(process.env.VELME_SHADOW_EVIDENCE, JSON.stringify([...cases, parity, layout]), { flag: "wx" });
+    await writeFile(process.env.VELME_SHADOW_EVIDENCE, JSON.stringify([...cases, parity, layout, panel]), { flag: "wx" });
   }
 }
 
@@ -1176,6 +1608,7 @@ try {
   await checkFallbackCounter();
   await repeatedNotices();
   await ac_web_12_layout();
+  for (const width of [1440, 390]) await ac_web_13_panel(width);
   await ac_web_11();
   await lockedShadow();
   await elapsedDeadline();
@@ -1184,7 +1617,7 @@ try {
   await deadlines(false, true);
   await deadlines(true, false);
   await lanes();
-  assert.deepEqual(Object.keys(memory), ["cart", "layout", "build", "execution"]);
+  assert.deepEqual(Object.keys(memory), ["cart", "layout", "panel", "build", "execution"]);
   console.log("Worker linear bytes by phase (information only)", memory);
   if (process.env.VELME_SHELL_MEMORY) await writeFile(process.env.VELME_SHELL_MEMORY, JSON.stringify(memory), { flag: "wx" });
   assert.deepEqual(outside, []);

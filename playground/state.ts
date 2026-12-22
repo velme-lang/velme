@@ -47,7 +47,8 @@ const initialSettings: Settings = { theme: "system", font: "monospace", size: 16
 
 export const initial = {
   epoch: "0", generation: "0", revision: "0", sequence: "0", elapsed: 0, buildDeadline: 90, status: "Ready",
-  selected: "Check" as Tab, required: undefined as Exclude<Tab, "Trace"> | undefined,
+  // D-366: `requirement` numbers every host requirement and keeps counting across resets.
+  selected: "Check" as Tab, required: undefined as Exclude<Tab, "Trace"> | undefined, requirement: "0",
   active: undefined as Active | undefined, queuedExplicit: undefined as (Intent & { skipPanel?: boolean }) | undefined,
   pendingCheck: undefined as { revision: string; ready: boolean } | undefined,
   admitting: 0, lastChecked: "", demos: {} as Readonly<Record<string, DemoState>>,
@@ -63,7 +64,8 @@ export function visiblePanel(selected: Tab, required: State["required"], phone: 
 }
 
 const increment = (id: string) => String(BigInt(id) + 1n);
-const decimal = (v: unknown): v is string => parseDecimalU64(v) !== undefined;
+const requirePanel = ({ requirement }: State, required: State["required"]) => ({ required, requirement: increment(requirement) });
+export const decimal = (v: unknown): v is string => parseDecimalU64(v) !== undefined;
 const identifier = (v: unknown): v is string => decimal(v) ||
   (typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v));
 // Dispatcher IDs have their own namespace. Only their original arrival can apply them.
@@ -108,8 +110,9 @@ const schemas = {
   paste_submit: { ...identity, submission: decimal },
   paste_stale: { ...identity, submission: decimal },
   finish: { ...identity, status: terminal, report: (v: unknown): v is string => v === "" || identifier(v),
-    problems: boolean, published: boolean },
-  select: { panel: oneOf(...tabs) },
+    problems: boolean, published: boolean, onCode: boolean },
+  select: { panel: oneOf(...tabs), requirement: decimal },
+  keep_panel: {},
   require_panel: { panel: oneOf("Preview", "Lock", "Code") },
   settings: { theme: oneOf("system", "light", "dark"), font: oneOf("monospace", "Menlo", "Courier"),
     size: oneOf("16", "18", "20", "24") },
@@ -127,7 +130,7 @@ const schemas = {
 type Fields<K extends keyof typeof schemas> = {
   [P in keyof typeof schemas[K]]: typeof schemas[K][P] extends (v: unknown) => v is infer T ? T : never
 };
-type Optional = "mode" | "published";
+type Optional = "mode" | "published" | "onCode";
 type Event = {
   [K in keyof typeof schemas]: { kind: K } & Omit<Fields<K>, Optional> &
     Partial<Pick<Fields<K>, Extract<keyof Fields<K>, Optional>>>
@@ -145,7 +148,7 @@ function checked(input: unknown, epoch: string, eventId: string): Entry | undefi
   let count = 1;
   for (const [name, valid] of Object.entries({ ...schema, epoch: decimal, eventId: validEventId })) {
     if (!Object.hasOwn(fields, name)) {
-      if (name === "mode" || name === "published") continue;
+      if (name === "mode" || name === "published" || name === "onCode") continue;
       if (name === "epoch" && !("epoch" in schema)) copy.epoch = epoch;
       else if (name === "eventId") copy.eventId = eventId;
       else return;
@@ -193,8 +196,8 @@ function schedule(state: State): State {
   if (state.active || state.admitting) return state;
   if (state.queuedExplicit) {
     const { kind, mode, skipPanel } = state.queuedExplicit;
-    // R-WEB-04: the first preflight moves once unless a later selection superseded the press.
-    if (kind === "Run" && !skipPanel) state = { ...state, required: "Run" };
+    // R-WEB-04: the first preflight moves once unless a later tab action superseded the press.
+    if (kind === "Run" && !skipPanel) state = { ...state, ...requirePanel(state, "Run") };
     return start({ ...state, queuedExplicit: undefined }, kind === "Run" ? "Check" : kind, kind === "Run", false, mode);
   }
   if (!state.pendingCheck?.ready) return state;
@@ -226,7 +229,7 @@ export function reduce(state: State, event: Event): State {
     case "reset": {
       const { split, admitting } = state;
       const settings = reduceSettings(state.settings, event);
-      return { ...initial, selected: state.selected, required: "Code", epoch: increment(state.epoch), settings, split, admitting };
+      return { ...initial, selected: state.selected, ...requirePanel(state, "Code"), epoch: increment(state.epoch), settings, split, admitting };
     }
     case "drained": return schedule({ ...state, active: undefined, status: "Edited" });
     case "invalidate":
@@ -238,7 +241,7 @@ export function reduce(state: State, event: Event): State {
         check: "", run: "", preview: "", build: "", hasPreviousLock: false,
       };
       return event.kind === "invalidate" ? next : {
-        ...next, demos: {}, epoch: increment(state.epoch), revision: increment(revision), required: "Code" as const,
+        ...next, demos: {}, epoch: increment(state.epoch), revision: increment(revision), ...requirePanel(state, "Code"),
         modified: false, undo: false, shared: event.kind === "open" && event.shared,
         hint: event.kind === "open" && event.hint,
       };
@@ -424,7 +427,7 @@ export function reduce(state: State, event: Event): State {
             hasPreviousLock: true,
             elapsed: 0,
             status: event.status,
-            required: "Lock" as const,
+            ...requirePanel(state, "Lock"),
           });
         }
         return schedule({
@@ -439,8 +442,8 @@ export function reduce(state: State, event: Event): State {
       const next = {
         ...state, active: undefined, status: event.status, [active.kind.toLowerCase()]: event.report,
         lastChecked: checking && event.report ? revision : state.lastChecked,
-        required: checking && event.problems && !(active.automatic && visiblePanel(state.selected, state.required, true) === "Code")
-          ? "Check" as const : state.required,
+        ...(checking && event.problems && !(active.automatic && (event.onCode ?? visiblePanel(state.selected, state.required, true) === "Code"))
+          && requirePanel(state, "Check")),
       };
       if (active.runAfter && event.report && !event.problems && !state.queuedExplicit) return start(next, "Run");
       return schedule(next);
@@ -449,13 +452,12 @@ export function reduce(state: State, event: Event): State {
       if (generation !== event.generation || active?.requestId !== event.requestId) return state;
       if (active.kind === "Build" && active.phase !== "in_flight") return state;
       return { ...state, elapsed: Number(event.elapsed) };
-    case "select":
-      return {
-        ...state, selected: event.panel, required: undefined,
-        queuedExplicit: state.queuedExplicit?.kind === "Run"
-          ? { ...state.queuedExplicit, skipPanel: true } : state.queuedExplicit,
-      };
-    case "require_panel": return { ...state, required: event.panel };
+    case "select": return { ...state, selected: event.panel,
+      required: event.requirement === state.requirement ? undefined : state.required };
+    // The action counts at once. Its selection may commit after this press starts, or never.
+    case "keep_panel": return state.queuedExplicit?.kind === "Run"
+      ? { ...state, queuedExplicit: { ...state.queuedExplicit, skipPanel: true } } : state;
+    case "require_panel": return { ...state, ...requirePanel(state, event.panel) };
     case "settings": return { ...state, settings: reduceSettings(state.settings, event) };
     case "split": return { ...state, split: reduceSplit(Number(event.split)) };
     case "dismiss": return { ...state, hint: false };
@@ -463,17 +465,41 @@ export function reduce(state: State, event: Event): State {
   }
 }
 
-const version = "stage0/3";
+const version = "stage0/4";
 type Program = { release: string; digest: string };
 type Projection = { theme: string; font: string; size: string };
+export type Projections = { settings: Projection; layout: { split: number }; panel: { selected: Tab; requirement: string } };
+export type RecordId = keyof Projections;
 export type ShellOutcome = {
-  record: "settings" | "layout"; sequence: string | null; program: Program;
+  record: RecordId; sequence: string | null; program: Program;
   outcome: "committed" | "fallback" | "timeout" | "worker" | "refused_step" | "refused_commit" |
     "startup" | "handshake" | "startup_timeout" | "cancelled" | "superseded" | "overflow" | "refused" | "disabled";
-  attempt?: string; projection?: Projection | { split: number };
+  attempt?: string; projection?: Projections[RecordId];
 };
+// One entry per shell record: the Stage 0 event that commits it and the copy of its allowlisted fields each way.
+type ShellBinding = { kind: "settings" | "split" | "select"; fields: (projection: any) => Record<string, string>;
+  projection: (fields: Record<string, string>) => Projections[RecordId] };
+const shells: Record<RecordId, ShellBinding> = {
+  settings: { kind: "settings", fields: ({ theme, font, size }) => ({ theme, font, size }),
+    projection: ({ theme, font, size }) => ({ theme, font, size }) },
+  layout: { kind: "split", fields: ({ split }) => ({ split: Number.isInteger(split) && split >= 30 && split <= 70 ? String(split) : "" }),
+    projection: ({ split }) => ({ split: Number(split) }) },
+  panel: { kind: "select", fields: ({ selected, requirement }) => ({ panel: selected, requirement }),
+    projection: ({ panel, requirement }) => ({ selected: panel as Tab, requirement }) },
+};
+export function shellEvent(record: RecordId, projection: unknown) {
+  const { kind, fields } = shells[record];
+  return { kind, ...fields(projection) } as Extract<Event, { kind: ShellBinding["kind"] }>;
+}
+function commitShell(state: State, { record, projection }: ShellOutcome): State {
+  if (!projection) return state;
+  // A Settings commit never runs the TypeScript oracle.
+  return record === "settings" ? { ...state, settings: settingsProjection(projection as Projection) }
+    : reduce(state, shellEvent(record, projection));
+}
 type Recovery = { failures: number; disabled: boolean; program: Program; attempt?: string };
-type Snapshot = State & { layoutRecovery?: Recovery; recovery?: Recovery };
+type Recoveries = { readonly [K in RecordId]?: Recovery };
+type Snapshot = State & { recoveries?: Recoveries };
 type RecordEntry = { arrival: string; event: Entry } | { arrival: string; shell: ShellOutcome };
 type Log = { version: string; checkpoint: Snapshot; events: RecordEntry[] };
 const startupCodes = ["startup", "handshake", "startup_timeout"];
@@ -483,7 +509,7 @@ const programId = (value: unknown): value is string =>
 
 // D-358. Copy only the allowlisted fields before retaining a terminal outcome.
 function shellEntry(input: ShellOutcome, previous?: Recovery): ShellOutcome | undefined {
-  if (!input || input.record !== "settings" && input.record !== "layout" || previous?.disabled && input.outcome === "committed") return;
+  if (!input || !Object.hasOwn(shells, input.record) || previous?.disabled && input.outcome === "committed") return;
   const { sequence, outcome, attempt, projection } = input;
   const { release, digest } = input.program ?? {};
   if (!programId(release) || !programId(digest)) return;
@@ -497,15 +523,10 @@ function shellEntry(input: ShellOutcome, previous?: Recovery): ShellOutcome | un
       !decimal(sequence) || sequence === "0") return;
   if (outcome === "committed" || outcome === "fallback") {
     if (!projection || outcome === "fallback" && !previous?.disabled) return;
-    if (entry.record === "layout") {
-      if (!("split" in projection) || !Number.isInteger(projection.split) || projection.split < 30 || projection.split > 70) return;
-      entry.projection = { split: projection.split };
-      return entry;
-    }
-    if (!("theme" in projection)) return;
-    const { theme, font, size } = projection;
-    if (!schemas.settings.theme(theme) || !schemas.settings.font(font) || !schemas.settings.size(size)) return;
-    entry.projection = { theme, font, size };
+    const { kind, fields, projection: copy } = shells[entry.record];
+    const values = fields(projection);
+    if (!Object.entries(schemas[kind]).every(([name, valid]) => valid(values[name]))) return;
+    entry.projection = copy(values);
   }
   return entry;
 }
@@ -519,21 +540,15 @@ function recover(previous: Recovery | undefined, shell: ShellOutcome): Recovery 
 }
 
 function advance(state: Snapshot, entry: RecordEntry): Snapshot {
+  const { recoveries } = state;
   if ("event" in entry) {
     const next = reduce(state, entry.event);
-    if (state.layoutRecovery) return { ...next, layoutRecovery: state.layoutRecovery, ...(state.recovery && { recovery: state.recovery }) };
-    return state.recovery ? { ...next, recovery: state.recovery } : next;
+    return recoveries ? { ...next, recoveries } : next;
   }
   const { shell } = entry;
-  if (shell.record === "layout") {
-    const layoutRecovery = recover(state.layoutRecovery, shell);
-    const split = shell.projection && "split" in shell.projection && !(state.layoutRecovery?.disabled && shell.outcome === "committed")
-      ? shell.projection.split : state.split;
-    return { ...state, layoutRecovery, split };
-  }
-  const recovery = recover(state.recovery, shell);
-  if (!shell.projection || !("theme" in shell.projection) || state.recovery?.disabled && shell.outcome === "committed") return { ...state, recovery };
-  return { ...state, settings: settingsProjection(shell.projection), recovery };
+  const previous = recoveries?.[shell.record];
+  const next = previous?.disabled && shell.outcome === "committed" ? state : commitShell(state, shell);
+  return { ...next, recoveries: { ...recoveries, [shell.record]: recover(previous, shell) } };
 }
 
 export function replay(log: Log) {
@@ -595,9 +610,8 @@ export function session() {
   const seen = new Set<string>();
   let arrival = 0n;
   let draining = false;
-  let recovery: Recovery | undefined;
-  let layoutRecovery: Recovery | undefined;
-  // One sequence across both records. Keep only settlements beyond the first outstanding gap.
+  const recoveries: { [K in RecordId]?: Recovery } = {};
+  // One sequence across all records. Keep only settlements beyond the first outstanding gap.
   let settled = 0n;
   const ahead = new Set<bigint>();
   function claim({ sequence }: ShellOutcome) {
@@ -625,30 +639,24 @@ export function session() {
       return false;
     }
     let shell: ShellOutcome | undefined;
-    if (commit && event.kind !== (commit.record === "layout" ? "split" : "settings")) return false;
-    if (event.kind === "split" && (commit || layoutRecovery?.disabled)) {
-      shell = shellEntry(commit ?? { record: "layout", sequence: null, outcome: "fallback",
-        program: layoutRecovery!.program, projection: { split: Number(event.split) } }, layoutRecovery);
-      if (!shell?.projection || !("split" in shell.projection) || String(shell.projection.split) !== event.split) return false;
+    const record = (Object.keys(shells) as RecordId[]).find(id => shells[id].kind === event.kind);
+    if (commit && commit.record !== record) return false;
+    if (record && (commit || recoveries[record]?.disabled)) {
+      const values = event as unknown as Record<string, string>;
+      shell = shellEntry(commit ?? { record, sequence: null, outcome: "fallback", program: recoveries[record]!.program,
+        projection: shells[record].projection(values) }, recoveries[record]);
+      if (!shell?.projection || Object.entries(shellEvent(record, shell.projection)).some(([name, value]) => values[name] !== value)) return false;
     }
-    if (event.kind === "settings" && (commit || recovery?.disabled)) {
-      shell = shellEntry(commit ?? { record: "settings", sequence: null, outcome: "fallback",
-        program: recovery!.program, projection: event }, recovery);
-      if (!shell?.projection || !("theme" in shell.projection) || shell.projection.theme !== event.theme || shell.projection.font !== event.font ||
-          shell.projection.size !== event.size) return false;
-    }
-    const next = commit && shell?.projection && "theme" in shell.projection
-      ? { ...state, settings: settingsProjection(shell.projection) }
-      : reduce(state, event);
-    // Reserve 1 KiB for the envelope, bounded program identity, attempt and recovery flags.
-    if (byteLength(next) > logLimit - 1024) {
+    const next = commit && shell ? commitShell(state, shell) : reduce(state, event);
+    // Reserve 4 KiB for the envelope and every record's recovery: a program identity of up to 256 characters, an attempt,
+    // the failure count and the disabled flag.
+    if (byteLength(next) > logLimit - 4096) {
       counts.refused++;
       return false;
     }
     if (shell) {
       if (!claim(shell)) return false;
-      if (shell.record === "layout") layoutRecovery = recover(layoutRecovery, shell);
-      else recovery = recover(recovery, shell);
+      recoveries[shell.record] = recover(recoveries[shell.record], shell);
     }
     if (next.epoch !== state.epoch) seen.clear();
     else {
@@ -676,10 +684,9 @@ export function session() {
     return true;
   }
   function recordShell(input: ShellOutcome) {
-    const shell = shellEntry(input, input?.record === "layout" ? layoutRecovery : recovery);
+    const shell = shellEntry(input, recoveries[input?.record]);
     if (!shell || shell.projection || !claim(shell)) return false;
-    if (shell.record === "layout") layoutRecovery = recover(layoutRecovery, shell);
-    else recovery = recover(recovery, shell);
+    recoveries[shell.record] = recover(recoveries[shell.record], shell);
     if (log) append(log, { arrival: String(++arrival), shell });
     return true;
   }

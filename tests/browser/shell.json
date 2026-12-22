@@ -397,15 +397,60 @@
         "next_state_bytes": 65536,
         "list_items": 1000
       }
+    },
+    {
+      "id": "panel",
+      "file": "panel.velme",
+      "state": "Panel",
+      "initial": {
+        "selected": "Check"
+      },
+      "events": [
+        {
+          "kind": "set_panel",
+          "goal": "SelectPanel",
+          "payloads": [
+            {
+              "value": "Code"
+            },
+            {
+              "value": "Check"
+            },
+            {
+              "value": "Run"
+            },
+            {
+              "value": "Trace"
+            },
+            {
+              "value": "Lock"
+            },
+            {
+              "value": "Preview"
+            }
+          ]
+        }
+      ],
+      "intents": {
+        "kinds": [],
+        "targets": [],
+        "max_per_step": 0
+      },
+      "caps": {
+        "next_state_bytes": 65536,
+        "list_items": 1000
+      }
     }
   ],
   "sha256": {
     "examples/shell/settings.velme": "aa5cdd343d65f37cc3863ae91eaddf8cbf376ff95ec06c8277f1b4f99deaaa44",
-    "examples/shell/velme.lock": "f314a3df88de4706c204e26b812cc23dc28511f08ca334218d3a80cdc113695e",
+    "examples/shell/velme.lock": "56f0a8e3b253f983c26e31b5a84fecbfcf62ad211eb08391e461d38d82296dc8",
     "examples/shell/.velme/artifacts/b3-09be8fb94e8cfa0583917806d588559117b72f2c32d29b8913be33646c81f7c3.json": "ff0c79b5bf3cb5ebcadb3611b092a90c10abb26fa5d1b68de9899d56cbd45483",
     "examples/shell/.velme/artifacts/b3-480d5ac0e9275d7f023da60e38ea31bf02e39846eb122af043b46d320d872076.json": "5120b71b72dccdcca190c7a83b89ed981f91866870d6b5c4d218d34be5a7a24f",
     "examples/shell/.velme/artifacts/b3-d3593018fbe16c64f99a2e3d8dbe4eb38eb851a547fdc9a2d0b1ccd93ffda24a.json": "288dfb4be90227297cc0980f3dbc02654c372b864bb279e30f08fd8fb8408143",
     "examples/shell/layout.velme": "161d7493b98423eb91567da780a3a274f25417f3899c9bac373f8addc8daa5c1",
-    "examples/shell/.velme/artifacts/b3-46e05efdd08e956939ef7667d860e1c8f9954c8bdd5c32b6ce70fa54faf96d80.json": "3c4a77ca5f4fd52d768341947351bf8d65c852618252aa6e0c5162f29f571a0c"
+    "examples/shell/.velme/artifacts/b3-46e05efdd08e956939ef7667d860e1c8f9954c8bdd5c32b6ce70fa54faf96d80.json": "3c4a77ca5f4fd52d768341947351bf8d65c852618252aa6e0c5162f29f571a0c",
+    "examples/shell/panel.velme": "f02d924609691163634beefd25c50de8300188d435c09ff3a0bee48826a2c5b9",
+    "examples/shell/.velme/artifacts/b3-fe42a5b2d7ee9a720b8ef8c6835db86324b85c4676d5976b8ab8d7c7172cf420.json": "acaef8d890e70c492c85a931a7ab812cf5dca7d27d27549dea36792e12e889ca"
   }
 }

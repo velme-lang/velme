@@ -264,7 +264,7 @@ export class Controller {
   #instances = new Map<Role, Instance>();
   #runtime?: Awaited<ReturnType<typeof runtime>>;
   #state?: StateHost;
-  #abandonSplit?: () => void;
+  #abandonGestures?: () => void;
   #shell?: ReturnType<typeof settingsAdapter>;
   #sequence = 0;
   #workerSeq = 0n;
@@ -328,14 +328,14 @@ export class Controller {
   get shell() {
     const shell = this.#shell;
     return shell && {
-      layout: shell.layout, change: shell.change, subscribe: shell.subscribe, submit: shell.submit,
-      reset: () => { this.#abandonSplit?.(); shell.reset(); },
+      layout: shell.layout, panel: shell.panel, change: shell.change, subscribe: shell.subscribe, submit: shell.submit,
+      reset: () => { this.#abandonGestures?.(); shell.reset(); },
       get status() { return shell.diagnostics; },
     };
   }
 
-  startShell(host: Host, notice: (message: string) => void, abandonSplit: () => void) {
-    this.#abandonSplit = abandonSplit;
+  startShell(host: Host, notice: (message: string) => void, abandonGestures: () => void) {
+    this.#abandonGestures = abandonGestures;
     const release = { manifest: JSON.parse(this.#runtime!.json), wasm: this.#runtime!.bytes, pin, asset, digest: sha256 };
     this.#shell ??= settingsAdapter(release, host, notice);
     this.#shell.start();
@@ -434,7 +434,7 @@ export class Controller {
     this.#state?.terminate();
     // Revoke the provider grant before aborting any outstanding shell assets.
     this.#provider.dispose();
-    this.#abandonSplit?.();
+    this.#abandonGestures?.();
     if (persisted) this.#shell?.reset();
     else this.#shell?.dispose();
     this.#boundWorker = undefined;

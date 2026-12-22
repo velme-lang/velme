@@ -351,7 +351,8 @@ function live() {
   return { ...store, read: () => current };
 }
 
-const select = panel => ({ kind: "select", panel });
+// Made under the latest requirement unless a test holds an older id.
+const select = (panel, { requirement } = initial) => ({ kind: "select", panel, requirement });
 const requirePanel = panel => ({ kind: "require_panel", panel });
 
 test("r_web_04 host moves preserve selection and a later tab wins", () => {
@@ -361,10 +362,14 @@ test("r_web_04 host moves preserve selection and a later tab wins", () => {
   for (const event of [open, { kind: "gallery" }, { kind: "reset" },
     requirePanel("Preview"), requirePanel("Lock"), requirePanel("Code")]) {
     const moved = apply(initial, select("Trace"), event);
+    assert.equal(moved.requirement, "1");
+    const late = reduce(moved, select("Lock"));
+    assert.equal(late.selected, "Lock");
+    assert.equal(late.required, moved.required, "an older selection commits without showing");
     assert.equal(moved.selected, "Trace");
     assert.equal(moved.required, event.panel ?? "Code");
     for (const panel of tabs) {
-      const picked = reduce(moved, select(panel));
+      const picked = reduce(moved, select(panel, moved));
       assert.equal(picked.selected, panel);
       assert.equal(picked.required, undefined);
       assert.equal(visiblePanel(picked.selected, picked.required, true), panel);
@@ -373,21 +378,54 @@ test("r_web_04 host moves preserve selection and a later tab wins", () => {
   }
 });
 
+test("r_web_04 an automatic completion records whether the page showed Code through eviction and replay", () => {
+  for (const onCode of [true, false]) {
+    for (const evicted of [false, true]) {
+      const store = live();
+      const send = event => assert(store.dispatch(event));
+      send(open);
+      if (!onCode) send(requirePanel("Code"));
+      else send(select("Trace", store.read()));
+      send(edit);
+      send(due(store.read()));
+      const before = store.read();
+      send({ ...finish(before, true), onCode });
+      const after = store.read();
+      // Only the reported panel separates the two moves: the committed state says the opposite in both.
+      assert.deepEqual([after.required, after.selected], [onCode ? before.required : "Check", before.selected]);
+      assert.equal(store.log.events.at(-1).event.onCode, onCode);
+      if (evicted) for (let i = 0; i < 1000; i++) send({ kind: "split", split: String(30 + i % 41) });
+      assert.equal(store.log.events.some(({ event }) => event?.kind === "finish"), !evicted);
+      assert.deepEqual(replay(store.log), store.read());
+      assert.equal(replay(store.log).required, after.required);
+    }
+  }
+});
+
 test("r_web_04 automatic problems respect Code and Run moves once", () => {
-  for (const state of [checking, reduce(checking, select("Code"))]) {
+  for (const state of [checking, reduce(checking, select("Code", checking))]) {
     const result = reduce(state, finish(state, true));
     assert.equal(visiblePanel(result.selected, result.required, true), "Code");
     assert.equal(result.check, state.active.requestId);
   }
-  const other = apply(checking, select("Trace"), finish(checking, true));
+  const other = apply(checking, select("Trace", checking), finish(checking, true));
   assert.equal(other.required, "Check");
   assert.equal(other.selected, "Trace");
+  // The page reports a selection still waiting for its commit, in both directions.
+  const onCode = reduce(other, { kind: "require_panel", panel: "Code" });
+  for (const [state, shown] of [[checking, false], [onCode, true]]) {
+    const next = reduce({ ...state, active: checking.active }, { ...finish(checking, true), onCode: shown });
+    assert.equal(next.required, shown ? "Code" : "Check");
+  }
+  const trace = apply(checking, select("Trace", checking));
+  assert.equal(reduce(trace, { ...finish(checking, true), onCode: true }).required, undefined);
   const manual = reduce(edited, explicit("Check"));
   assert.equal(reduce(manual, finish(manual, true)).required, "Check");
-  const run = apply(edited, select("Trace"), explicit("Run"));
+  assert.equal(reduce(manual, { ...finish(manual, true), onCode: true }).required, "Check", "explicit checks always move");
+  const run = apply(edited, select("Trace", edited), explicit("Run"));
   assert.equal(run.required, "Run");
   assert.equal(run.selected, "Trace");
-  const picked = reduce(run, select("Code"));
+  const picked = reduce(run, select("Code", run));
   const restarted = apply(picked, edit, drained(run));
   for (const state of [picked, restarted]) {
     assert.equal(visiblePanel(state.selected, state.required, true), "Code");
@@ -405,10 +443,13 @@ test("r_web_04 a later selection cancels only the queued Run panel move across e
       dispatch(explicit("Run"));
       assert.equal(read().active.kind, kind);
       assert.equal(read().queuedExplicit.kind, "Run");
-      if (picked) dispatch(select("Trace"));
+      // A commit alone may belong to a tab action made before the press.
+      dispatch(select("Trace", read()));
+      assert.equal(read().queuedExplicit.skipPanel, undefined);
+      if (picked) dispatch({ kind: "keep_panel" });
       for (let i = 0; i < 1000; i++) dispatch({ kind: "split", split: "48" });
       assert.equal(log.checkpoint.queuedExplicit.kind, "Run");
-      assert.equal(log.checkpoint.selected, picked ? "Trace" : "Check");
+      assert.equal(log.checkpoint.selected, "Trace");
       assert.deepEqual(replay(log), read());
       dispatch({ ...finish(read()), status: kind === "Build" ? "Build failed" : "Check finished" });
       assert.equal(read().active.runAfter, true);
@@ -432,7 +473,8 @@ test("ac_web_04 closed panel events survive replay and eviction", () => {
   }
   assert.equal(counts.refused, 5);
   assert.equal(log.events.length, 0);
-  assert.equal(log.version, "stage0/3");
+  assert.equal(log.version, "stage0/4");
+  assert.throws(() => replay({ ...log, version: "stage0/3" }), /version/);
   dispatch(select("Trace"));
   for (const panel of ["Preview", "Code", "Lock"]) {
     assert.ok(dispatch(requirePanel(panel)));
@@ -442,9 +484,14 @@ test("ac_web_04 closed panel events survive replay and eviction", () => {
   for (let i = 0; i < 1000; i++) dispatch({ kind: "split", split: "48" });
   assert.equal(log.checkpoint.selected, "Trace");
   assert.equal(log.checkpoint.required, "Lock");
+  assert.equal(log.checkpoint.requirement, "3");
   assert.deepEqual(replay(log), read());
   dispatch(select("Run"));
+  assert.equal(replay(log).required, "Lock");
+  dispatch(select("Run", read()));
   assert.equal(replay(log).required, undefined);
+  dispatch({ kind: "reset" });
+  assert.equal(replay(log).requirement, "4");
   assert.deepEqual(replay(log), read());
 });
 
@@ -459,7 +506,8 @@ test("ac_web_04 exact records refuse malformed events and redact host data", () 
     { ...edit, undo: "false" }, { ...completion, status: "secret" }, { ...completion, report: "secret" },
     { ...completion, requestId: 1 }, { ...completion, revision: undefined }, { ...completion, generation: 0 },
     { ...edit, [Symbol()]: true }, { kind: "settings", theme: "secret", font: "Menlo", size: "16" },
-    { kind: "select", panel: "secret" }, { kind: "filter", selector: "secret" },
+    { kind: "select", panel: "secret", requirement: "0" }, { kind: "select", panel: "Run" },
+    { kind: "select", panel: "Run", requirement: "secret" }, { kind: "keep_panel", panel: "secret" }, { kind: "filter", selector: "secret" },
     ...["buffer", "key", "diagnostics", "result", "prompt", "disclosure"].map(k => ({ ...edit, [k]: "secret" })),
     ...[0, 1.5, NaN, Infinity, "01", "-1", "1e1", "18446744073709551616", new Date(), new Map(),
       ["1"], { tag: "some", value: "1" }].map(elapsed => ({ ...tick, elapsed })),
@@ -511,12 +559,12 @@ test("ac_web_04 duplicate discard and reset fence reused identities", () => {
   dispatch(first);
   dispatch(first);
   assert.equal(counts.discarded, 1);
-  dispatch({ kind: "select", panel: "Run" });
+  dispatch(select("Run"));
   dispatch(log.events.at(-1).event);
   assert.equal(counts.discarded, 2);
   const old = finish(read());
   dispatch({ kind: "reset" });
-  assert.deepEqual(read(), { ...initial, selected: "Run", required: "Code", epoch: "1" });
+  assert.deepEqual(read(), { ...initial, selected: "Run", required: "Code", requirement: "1", epoch: "1" });
   dispatch(first);
   dispatch(old);
   dispatch({ ...edit, epoch: "0" });
@@ -619,7 +667,7 @@ test("ac_web_04 finding_3 activation and reset preserve display and undo", () =>
   assert.equal(get(app.state).epoch, "2");
   dispatch(explicit("Check"));
   dispatch({ kind: "reset" });
-  assert.deepEqual(get(app.state), { ...initial, ...display, required: "Code", epoch: "3" });
+  assert.deepEqual(get(app.state), { ...initial, ...display, required: "Code", requirement: "3", epoch: "3" });
   dispatch({ ...edit, undo: true });
   assert.equal(get(app.state).undo, true);
   dispatch(edit);

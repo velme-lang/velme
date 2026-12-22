@@ -55,6 +55,7 @@ its reason.
 | AC-WEB-10 | Fuzz the Stage 3 validator before cutover. Under a test-only panel policy accept permitted local focus and scroll in order up to the count limit. Reject unknown, excessive, stale and cross-panel intents, trusted styling and consent targets. Append a forbidden intent to a valid prefix within the count limit. Require atomic refusal with the previous record, no publication or applied prefix and untouched trusted controls. Under the production Settings policy accept the empty list and refuse every nonempty list, including the positive controls. |
 | AC-WEB-11 | In Chromium after cutover hold a Settings reply across `gallery` and separately across `open`, requiring one commit each. Require rapid changes to distinct fields to survive an edit, reset to retain committed settings and discard late work, and timeout or fault to keep prior settings with visible recovery and restart from their bytes. Verify the disable threshold across resets and a commit breaking the streak. On a third refused commit with eight waiting changes, settle all eight as superseded without fallback. Reach disablement also by startup failures alone. Require announced fallback only on a new action. Check, Run and Build stay usable. Verify release links, no persistence and defaults on reload. Fail shipment on missing shell evidence or exceeded size, reference latency or resource limits. |
 | AC-WEB-12 | In shadow compare the TypeScript split clamp with native and Worker results for every whole percentage from 0 through 100 starting at 30, 55 and 70. After cutover require live drag and keyboard preview, one submission per gesture, overlapping gestures in order, rollback to the last commit on refusal or fault and reset retaining the committed split. Check cancellation, focus loss, suspension and disposal, editor and Check availability, isolated failure streaks and fallback on a new action only. Reject missing Layout evidence. |
+| AC-WEB-13 | In shadow compare all 36 tab selections (6 stored tabs by 6 choices) with the TypeScript reducer, native and Worker results. After cutover hold a selection's reply across each host-required move of R-WEB-04, with the selection made before the move and after it. Require the later action to show and one commit per selection. Require display, focus and ARIA state before the reply, one submission per held key, and return on refusal, fault and overflow with one notice and without losing focus, to the newest selection still waiting when there is one. When a fault stops another record's change and a waiting tab, require both facts in the announcement. Check that a tab action cancels a queued Run's move even when its selection fails, silent reset, phone Code during an automatic check, and no Code beside active paste consent on a phone, including a page narrowed during it and a diagnostic jump. Require isolated failure streaks and fallback on a new action only. Reject missing Panel evidence. |
 
 ## 2. Static release and Worker confinement
 
@@ -132,21 +133,41 @@ id. Below 768 px the page
 is one column with a bottom tab bar (Code, Check, Run, Trace, Lock, Preview), a Run button that stays visible and
 inputs of at least 16 px. Settings hold only theme (light, dark, system), font and font size.
 
-Keep the user's selected tab (initially Check) separate from the latest host requirement (D-366). A tab click
-or navigation key selects immediately and clears the requirement. Only the following actions set it, synchronously:
+Keep the user's selected tab (initially Check) separate from the latest host requirement (D-366). The later action
+wins. Show the tab of a click or navigation key at once and submit it once to the locked `Panel` record (R-WEB-03).
+Arrows count from the visible tab. Preview each tab while a key is held and submit only the last, at key-up or blur.
+Give each requirement an increasing id, which keeps counting across reset. A selection carries the id it was made
+under. Its commit always updates the selected tab and clears the requirement unless a newer one exists. A new
+requirement drops the local preview in the same dispatch. Clicking the stored tab submits nothing, unless a
+requirement covers it or a selection is pending.
+
+If the latest selection is refused, fails, is superseded or overflows the queue, return to the newest selection
+still waiting, which stays the preview, or without one to the panel that would otherwise show. Announce once
+"Panel wasn't changed. Your previous panel is open again." If one fault stopped another record's change too, that
+message comes first in the same announcement. A waiting selection that commits never moves the pane to an older
+choice. An unsuccessful selection that a newer action replaced never moves the pane or announces. Reset, page
+suspension and disposal abandon the preview and a held key silently.
+
+Only the following actions set the requirement, synchronously:
 
 - Open, gallery and reset require Code. The gallery shows no project pane. Opening a live demo then requires Preview.
 - Starting Run requires Run once per press, at the first preflight. Restarting the preflight after an edit and
   handing off to execution leave the pane alone.
-  A tab selection while Run is queued cancels only that press's panel move.
-- A check reporting problems requires Check, except that an automatic check never moves the user off Code.
+  A tab action while Run is queued cancels only that press's panel move, at the action and even if its
+  selection later fails.
+- A check reporting problems requires Check, except that an automatic check never moves the user off Code,
+  including Code selected but not yet committed.
 - A verified build requires Lock.
-- On a phone, starting Paste from Code requires Lock and jumping to a diagnostic requires Code.
+- On a phone, starting Paste from Code or with a selection pending requires Lock. Jumping to a diagnostic
+  requires Code.
 
 At 768 px and wider display Code as Check without changing either value. Tab selection, roving focus, panel
-labels and navigation follow the visible tab. If a host move removes or hides the focused control, focus the
-newly visible tab. Otherwise leave focus alone. A diagnostic jump focuses the editor at the problem (R-WEB-15).
-Only an active paste build replaces the tabs and pane with the host's paste panel. Neither tab value grants authority.
+labels and navigation follow the visible tab. If a host move or a return removes or hides the focused control,
+focus the newly visible tab. Otherwise leave focus alone. A diagnostic jump focuses the editor at the problem (R-WEB-15).
+Only an active paste build replaces the tabs and pane with the host's paste panel. Below 768 px it hides Code
+whatever the selection or requirement, also when the page narrows during the build, and a diagnostic jump then does
+nothing: it sets no requirement and moves no focus. When the build ends the rules above decide the panel again. No
+tab value, committed or previewed, grants authority or decides whether the paste panel shows.
 
 **R-WEB-05** **Trusted frame.** Host facts (check verdicts, lock state, trace verdicts, Build disclosure and
 approval) render inside one host-owned visual frame whose style no program, gallery or provider text can set.
@@ -283,16 +304,16 @@ host-minted opaque selectors (`s<decimal>`) and returns only allowlisted local i
 
   Each live preview links to its source, tests and lock at the release tag (D-333). Each Settings record whose
   state Velme manages has its own source, tests and lock links in the Settings panel (D-333).
-  Layout has no in-app link. The project site's playground source page lists its source, tests and lock.
+  Layout and Panel have no in-app link. The project site's playground source page lists their source, tests and lock.
 
 - **Stage 2** (D-326). There is no tutorial or gallery filter to migrate. Either feature, if added, still requires
   shadow parity against its TypeScript reducer on a corpus and generated events before replacement.
 
-### Stage 3 shell lane (R-WEB-03, P10–P11a)
+### Stage 3 shell lane (R-WEB-03, P10–P11b)
 
 **Ownership.** The first shell record is `Settings` (`theme`, `font`, `size`, D-326). The second is
-`Layout` (`split`, D-364). Both use the same table, Worker and FIFO. Their locked pure goals admit no intents,
-including persistence. Both live only in page memory (R-WEB-09, D-329). Persistence would need
+`Layout` (`split`, D-364). The third is `Panel` (`selected`, D-366). All three use the same table, Worker and
+FIFO. Their locked pure goals admit no intents, including persistence. All live only in page memory (R-WEB-09, D-329). Persistence would need
 a separately approved preferences schema with retention and deletion rules under D-37 and an amendment to
 R-WEB-09. A persisted replay log is a separate open question (Q-51). The settings panel links to the program's
 source, tests and lock at the release tag (D-333). Shell programs never appear in the gallery or demo list.
@@ -329,8 +350,8 @@ Only records depending on project results also bind project revision and result 
 affected results synchronously and leaves settings alone. Discard duplicates and late replies. The shell epoch
 survives `gallery` and `open` even as the Stage 0 epoch advances. Keep queued and active shell changes across
 both and dispatch a valid commit under the current Stage 0 epoch. Reset advances both epochs synchronously,
-supersedes queued and outstanding old work and preserves committed settings and split (P7p3 reading, D-356).
-Reset also keeps the selected tab underneath the Code requirement (R-WEB-04, D-366).
+supersedes queued and outstanding old work and preserves committed settings, split and selected tab (P7p3
+reading, D-356). The Code requirement covers the tab without a goal (R-WEB-04, D-366).
 Suspending the page supersedes shell work like a reset, without a Stage 0 reset and without counting a failure.
 
 **Settings events** (D-356). Admit one typed field change (`set_theme`, `set_font` or `set_size`).
@@ -342,6 +363,12 @@ event at that point. Accept only `system`/`light`/`dark`, `monospace`/`Menlo`/`C
 **Layout event** (D-364). Start at 55. Admit `set_split` with a whole percentage from 0 through 100.
 The goal clamps to 30 through 70. The host independently rejects any other successor. Retain the Stage 0
 `split` reducer as the shadow oracle and host fallback.
+
+**Panel event** (D-366). Start at `Check`. Admit `set_panel` with one of `Code`, `Check`, `Run`, `Trace`, `Lock` or
+`Preview`. The goal stores that tab. The host independently rejects any other successor. The submission also carries
+the requirement id of R-WEB-04, which stays in the host and never reaches the goal. `gallery` and `open` keep pending
+selections, which commit underneath the new requirement. Retain the Stage 0 `select` reducer as the shadow oracle
+and host fallback. The page alone announces an unsuccessful selection, since only it knows which action was the latest.
 
 **Publication** (D-328, S7, AC-WEB-07). The in-tree Svelte adapter exposes asynchronous per-kind submission
 and a derived readable store typed from the locked program. Keep canonical bytes in the host. Supply each
@@ -373,7 +400,8 @@ Velme path until reload and announce the host fallback (D-357).
 Before draining the queue, remove and settle all waiting submissions for the disabled record as superseded,
 even on a refused commit. Disablement alone leaves other records' work in order. Never pass pending work to
 fallback. Only a new explicit action may use it. Keep essential tabs, editing, cancellation, warnings and
-trusted panels usable throughout.
+trusted panels usable throughout. For tabs the threshold takes precedence: a tab shows at once and can be selected
+again after each failure, and works without the Worker from the first action after the third failure (D-357).
 
 **Replay** (AC-WEB-04). Extend the versioned, redacted Stage 0 log in dispatcher order (D-358).
 Log record id, event sequence, program identity (release and shell table digest) and terminal outcome. Log a
@@ -384,10 +412,12 @@ each. Admission refusal (including overflow), cancellation and supersession neve
 on failure. Replay applies commits in publication order and reproduces failure streaks and disablement from
 outcomes without running goals, timers or intents. Advance each record's projection, program identity, streak
 and disabled flag alongside lifecycle state when evicting oldest whole entries. Replay and checkpoint both
-the selected tab and the host requirement (D-366). The one in-memory log,
+the selected tab, the host requirement and its id (D-366). A panel commit's projection is the tab and the id
+it was made under. An automatic check's completion records whether the page showed Code, counting an uncommitted
+selection. It affects only the host requirement. Refuse a log of another version. The one in-memory log,
 checkpoint included, stays within 1,000 events and 256 KiB. No persistence, export or analytics.
 
-**Shadow and cutover** (D-326, AC-WEB-08–12). Until cutover only TypeScript drives the UI. Compare the same
+**Shadow and cutover** (D-326, AC-WEB-08–13). Until cutover only TypeScript drives the UI. Compare the same
 validated starting record and normalized sequence against the locked goal after every event. Keep both
 comparison records, status and intents separate from live TypeScript publication.
 
@@ -406,6 +436,7 @@ the controller. Report shell bindings measured alone, shell Worker entry and pin
 separately and summed (`gzip -n -9`, D-309 method). Set and record the incremental ceiling from the first
 measurement. D-363 re-measures it once for warm-up at 9,095 bytes (9,083 measured plus 12).
 D-365 re-measures it once for Layout at 10,764 bytes (10,752 measured plus 12).
+D-367 re-measures it once for Panel at 11,788 bytes (11,776 measured plus 12).
 Missing evidence, an unset ceiling or exceeding either size limit blocks shipment of the first
 migration and later releases. D-299, D-302, D-305 and D-309 are unchanged.
 

@@ -1,5 +1,5 @@
 // D-327. Only this lane owns shell bytes and the shell Worker. The Stage 0 dispatcher never awaits a submission.
-import { reportSubscriberError, type ShellOutcome } from "./state.ts";
+import { decimal, reportSubscriberError, tabs, type Projections, type RecordId as Id, type ShellOutcome } from "./state.ts";
 import { commitIntents, settingsPolicy } from "./intent-policy.ts";
 import { frame, sections, yieldOnce, type Asset, type Digest } from "./stage1.ts";
 
@@ -22,22 +22,35 @@ type Attempt = { assets: AbortController; instance: string; deadline: number; ti
 type Step = { entry: Entry; fence: string; timer: number };
 export const initial = JSON.stringify({ font: "monospace", size: "16", theme: "system" });
 export type Layout = { readonly split: number };
-type Submission = Change | { kind: "set_split"; value: number };
-const records = {
-  settings: { state: "Settings", initial, events: bindings, warm: { kind: "set_theme", value: "system" } },
+export type Panel = { readonly selected: typeof tabs[number] };
+// `requirement` is host data: the latest host requirement when the user acted (D-366). The goal never sees it.
+export type Submission = Change | { kind: "set_split"; value: number } |
+  { kind: "set_panel"; value: Panel["selected"]; requirement: string };
+type Policy = {
+  state: string; initial: string; events: Record<string, { goal: string; values: readonly (string | number)[] }>;
+  warm: Submission; failure: string; busy?: string; next: (bytes: string, change: any) => object;
+};
+const records: Record<Id, Policy> = {
+  settings: { state: "Settings", initial, events: bindings, warm: { kind: "set_theme", value: "system" },
+    failure: "Settings weren’t changed. Your previous settings are still active.", busy: "Settings are",
+    next: (bytes, { kind, value }) => ({ ...JSON.parse(bytes), [kind.slice(4)]: value }) },
   layout: { state: "Layout", initial: '{"split":55}', events: {
     set_split: { goal: "SetSplit", values: Array.from({ length: 101 }, (_, i) => i) },
-  }, warm: { kind: "set_split", value: 55 } },
-} as const;
-type Id = keyof typeof records;
+  }, warm: { kind: "set_split", value: 55 },
+    failure: "Layout wasn't changed. Your previous layout is still active.", busy: "Layout is",
+    next: (_, { value }) => ({ split: Math.max(30, Math.min(70, value)) }) },
+  // The page knows whether a selection is still the latest action, so only it announces this record's outcome.
+  panel: { state: "Panel", initial: '{"selected":"Check"}', events: { set_panel: { goal: "SelectPanel", values: tabs } },
+    warm: { kind: "set_panel", value: "Check", requirement: "0" },
+    failure: "Panel wasn't changed. Your previous panel is open again.",
+    next: (_, { value }) => ({ selected: value }) },
+};
 const ids = Object.keys(records) as Id[];
-const owner = (change: Submission): Id => change?.kind === "set_split" ? "layout" : "settings";
-const fresh = (id: Id) => ({ bytes: records[id].initial as string, generation: 0n, failures: 0, code: "" });
+const owner = (change: Submission): Id => ids.find(id => Object.hasOwn(records[id].events, change?.kind)) ?? "settings";
+const fresh = (id: Id) => ({ bytes: records[id].initial, generation: 0n, failures: 0, code: "" });
 const startup = 30_000;
 const waiting = 8;
 const watchdog = 100;
-const layoutFailure = "Layout wasn't changed. Your previous layout is still active.";
-const unavailable = "Settings weren’t changed. Your previous settings are still active.";
 export const fallback = "Using built-in settings until reload.";
 const payload = (value: string | number) => JSON.stringify({ value });
 
@@ -48,14 +61,12 @@ function stepReply(data: any) {
   return sections(data.reply);
 }
 
-export function validSplit(value: number) {
-  return Number.isInteger(value) && value >= 0 && value <= 100;
-}
-
-export function valid(change: Change) {
-  return change && Object.keys(change).length === 2 && Object.hasOwn(change, "kind") &&
-    Object.hasOwn(change, "value") && typeof change.kind === "string" && Object.hasOwn(bindings, change.kind) &&
-    (bindings[change.kind].values as readonly string[]).includes(change.value);
+export function valid(change: Submission) {
+  const { events } = records[owner(change)];
+  if (!change || typeof change.kind !== "string" || !Object.hasOwn(events, change.kind)) return false;
+  const panel = change.kind === "set_panel";
+  return Object.keys(change).length === (panel ? 3 : 2) && Object.hasOwn(change, "kind") && Object.hasOwn(change, "value") &&
+    events[change.kind].values.includes(change.value) && (!panel || decimal(change.requirement));
 }
 
 // The digest pins the entire closure. Independently match the release policy to the host's closed binding.
@@ -75,12 +86,12 @@ async function verifiedTable({ manifest, wasm, pin, asset, digest }: Release, si
   if (parsed.format !== "velme-shell-table/1" || parsed.release !== pin.id || parsed.demos.length !== ids.length) throw Error();
   for (const [i, id] of ids.entries()) {
     const record = parsed.demos[i];
-    const { state, initial, events: bindings } = records[id];
+    const { state, initial, events } = records[id];
     if (record.id !== id || record.state !== state || record.initial !== initial ||
         record.intents.kinds.length || record.intents.targets.length || record.intents.max_per_step !== 0 ||
         record.caps.next_state_bytes !== 65536 || record.caps.list_items !== 1000 ||
-        record.events.length !== Object.keys(bindings).length) throw Error();
-    for (const [index, [kind, binding]] of Object.entries(bindings).entries()) {
+        record.events.length !== Object.keys(events).length) throw Error();
+    for (const [index, [kind, binding]] of Object.entries(events).entries()) {
       const event = record.events[index];
       if (event.kind !== kind || event.goal !== binding.goal || event.payload !== "Change" ||
           JSON.stringify(event.payloads) !== JSON.stringify(binding.values.map(payload))) throw Error();
@@ -91,23 +102,25 @@ async function verifiedTable({ manifest, wasm, pin, asset, digest }: Release, si
 
 export class ShellLane {
   #release: Release;
-  #publish?: (bytes: string) => void;
+  #publish?: (bytes: string, id: Id) => void;
   #record: (entry: ShellOutcome) => void;
   #commit: (bytes: string, entry: ShellOutcome) => boolean;
   #notice: (message: string) => void;
   #attempt?: Attempt;
   #active?: Step;
   #queue: Entry[] = [];
-  #states = { settings: fresh("settings"), layout: fresh("layout") };
+  #states = { settings: fresh("settings"), layout: fresh("layout"), panel: fresh("panel") };
   #epoch = 0n;
   #sequence = 0n;
   #instance = 0n;
   #busy = false;
-  #message?: Id;
+  // The records whose failure the notice names, and the one whose fault superseded the waiting work.
+  #message: Id[] = [];
+  #cause?: Id;
   #disposed = false;
 
   constructor(release: Release, commit: (bytes: string, entry: ShellOutcome) => boolean, notice: (message: string) => void,
-    publish?: (bytes: string) => void, logOutcome?: (entry: ShellOutcome) => void) {
+    publish?: (bytes: string, id: Id) => void, logOutcome?: (entry: ShellOutcome) => void) {
     this.#record = entry => {
       try { logOutcome?.(entry); } catch { /* Logging must never interrupt settlement. */ }
     };
@@ -146,13 +159,15 @@ export class ShellLane {
         resolve(outcome);
       };
       if (this.#disposed) return settle("superseded");
+      this.#cause = undefined;
       if (this.inspect(id).disabled) return settle("disabled");
-      if (change?.kind === "set_split" ? Object.keys(change).length !== 2 ||
-          !Object.hasOwn(change, "value") || !Object.hasOwn(change, "kind") || !validSplit(change.value)
-        : !valid(change)) return settle("refused");
+      if (!valid(change)) return settle("refused");
       if (this.#queue.length >= waiting) {
-        this.#busy = true;
-        this.#notice((id === "layout" ? "Layout is" : "Settings are") + " busy. Try again after the pending changes finish.");
+        const { busy } = records[id];
+        if (busy) {
+          this.#busy = true;
+          this.#notice(busy + " busy. Try again after the pending changes finish.");
+        }
         return settle("overflow");
       }
       entry = { change: { ...change }, sequence: String(++this.#sequence), settle };
@@ -169,6 +184,8 @@ export class ShellLane {
     this.#afterCommit(() => {
       if (this.#disposed || (!fallbackCommit && bytes === this.#states[id].bytes)) return;
       if (!fallbackCommit && (this.#active || this.#pending(through))) this.#reset(through);
+      // The built-in path answered this action, so a later notice must not repeat the failure before it.
+      if (fallbackCommit && this.#message.includes(id)) this.#message = [];
       this.#publishBytes(bytes, id);
     });
   }
@@ -176,7 +193,7 @@ export class ShellLane {
   #publishBytes(bytes: string, id: Id) {
     this.#states[id].bytes = bytes;
     this.#states[id].generation++;
-    this.#publish?.(bytes);
+    this.#publish?.(bytes, id);
   }
 
   // Capture the last admission at the call, before deferring past the current publication.
@@ -290,9 +307,8 @@ export class ShellLane {
     if (!header?.startsWith(step.fence + ",")) return;
     clearTimeout(step.timer);
     const { change } = step.entry;
-    const expected = change.kind === "set_split"
-      ? { split: Math.max(30, Math.min(70, change.value)) }
-      : { ...JSON.parse(this.#states.settings.bytes), [change.kind.slice(4)]: change.value };
+    const id = owner(change);
+    const expected = records[id].next(this.#states[id].bytes, change);
     // Subscribers may invalidate work synchronously during dispatch or publication.
     const deferred: (() => void)[] = [];
     this.#deferred = deferred;
@@ -307,13 +323,15 @@ export class ShellLane {
     }
   }
 
-  #complete(step: Step, header: string, bytes: string, intents: string, expected: Settings | Layout) {
+  #complete(step: Step, header: string, bytes: string, intents: string, expected: object) {
     let code: "refused_step" | "refused_commit" = "refused_step";
     if (header === step.fence + ',"status":"ok"}') {
       code = "refused_commit";
       if (bytes === JSON.stringify(expected)) {
+        const { change } = step.entry;
         const accepted = commitIntents(settingsPolicy, intents,
-          () => this.#commit(bytes, { ...this.#outcome("committed", step.entry.sequence, owner(step.entry.change)), projection: expected }),
+          () => this.#commit(bytes, { ...this.#outcome("committed", step.entry.sequence, owner(change)),
+            projection: { ...expected, ...(change.kind === "set_panel" && { requirement: change.requirement }) } as Projections[Id] }),
           () => this.#publishStep(step, bytes));
         if (accepted) return;
       }
@@ -321,8 +339,20 @@ export class ShellLane {
     if (this.#active !== step) return;
     this.#active = undefined;
     step.entry.settle("refused", code);
-    this.#failure(code, owner(step.entry.change));
-    this.#showStatus(owner(step.entry.change));
+    const id = owner(step.entry.change);
+    this.#failure(code, id);
+    this.#failed(id);
+  }
+
+  // The page announces an unsuccessful panel selection itself. Only a stale busy notice needs clearing here.
+  #failed(id: Id) {
+    if (id !== "panel") this.#showStatus([id]);
+    else if (this.#busy) this.#showStatus();
+  }
+
+  // Keep the other record's failure beside its own when one fault stopped both.
+  announce(id: Id) {
+    if (!this.#disposed) this.#showStatus(this.#cause ? [this.#cause, id] : [id]);
   }
 
   #publishStep(step: Step, bytes: string) {
@@ -333,7 +363,7 @@ export class ShellLane {
     this.#states[id].code = "";
     step.entry.settle("committed");
     this.#publishBytes(bytes, id);
-    if (this.#message === id) this.#message = undefined;
+    if (this.#message.includes(id)) this.#message = [];
     else if (!this.#busy) return;
     this.#showStatus();
   }
@@ -348,10 +378,10 @@ export class ShellLane {
     });
   }
 
-  #showStatus(id = this.#message) {
+  #showStatus(named = this.#message) {
     this.#busy = false;
-    this.#message = id;
-    this.#notice(id === "layout" ? layoutFailure : id ? unavailable : "");
+    this.#message = named;
+    this.#notice(named.map(id => records[id].failure).join(" "));
   }
 
   #fault(code: Fault) {
@@ -364,7 +394,8 @@ export class ShellLane {
     this.#retire("failed", code);
     this.#flush();
     for (const id of affected) this.#failure(code, id);
-    if (affected.length) this.#showStatus(affected[0]);
+    this.#cause = affected[0] === "panel" ? undefined : affected[0];
+    if (affected.length) this.#failed(affected[0]);
   }
 
   #cancel(entry: Entry) {

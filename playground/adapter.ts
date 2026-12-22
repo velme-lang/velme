@@ -1,5 +1,5 @@
-import { reduceSplit, reportSubscriberError, type session } from "./state.ts";
-import { ShellLane, fallback, initial, valid, validSplit, type Layout, type Change, type Outcome, type Release, type Settings } from "./shell.ts";
+import { reduceSplit, reportSubscriberError, shellEvent, type session } from "./state.ts";
+import { ShellLane, fallback, initial, valid, type Layout, type Change, type Outcome, type Panel, type Release, type Settings, type Submission } from "./shell.ts";
 
 export type Host = Pick<ReturnType<typeof session>, "dispatch" | "subscribe" | "recordShell">;
 type Status = { readonly pending: number; readonly failure?: Outcome };
@@ -30,20 +30,16 @@ function readable<T extends object>(value: T) {
 export function settingsAdapter(release: Release, host: Host, notice: (message: string) => void) {
   const record = readable<Settings>(JSON.parse(initial));
   const layout = readable<Layout>({ split: 55 });
+  const panel = readable<Panel>({ selected: "Check" });
   const status = readable<Status>({ pending: 0 });
   let pending = 0;
   let failure: Outcome | undefined;
   let dispatched: Settings | undefined;
   let disposed = false;
   // The lane admits only the exact canonical successor and an empty intent list.
-  const lane = new ShellLane(release, (bytes, entry) => entry.record === "layout"
-    ? host.dispatch({ kind: "split", split: String(JSON.parse(bytes).split) }, entry)
-    : host.dispatch({ kind: "settings", ...JSON.parse(bytes) }, entry),
-    notice, bytes => {
-      const value = JSON.parse(bytes);
-      if ("split" in value) layout.publish(value);
-      else record.publish(value);
-    }, host.recordShell);
+  const stores = { settings: record, layout, panel };
+  const lane = new ShellLane(release, (_, entry) => host.dispatch(shellEvent(entry.record, entry.projection), entry),
+    notice, (bytes, id) => stores[id].publish(JSON.parse(bytes)), host.recordShell);
 
   let previous: object | undefined;
   const unsubscribe = host.subscribe(({ settings }) => {
@@ -65,20 +61,30 @@ export function settingsAdapter(release: Release, host: Host, notice: (message: 
     return { ...request, result };
   }
 
+  // D-357: only a new action on a disabled record uses the announced TypeScript path.
+  async function act(id: "layout" | "panel", change: Submission, name: string, state: Layout | Panel, fields = {}): Promise<Outcome> {
+    if (disposed) return "superseded";
+    if (!valid(change)) return "refused";
+    if (!lane.inspect(id).disabled) return lane.submit(change).result;
+    notice("Using built-in " + name + " until reload.");
+    if (!host.dispatch(shellEvent(id, { ...state, ...fields }))) return "refused";
+    lane.synchronize(JSON.stringify(state), true, id);
+    return "committed";
+  }
+
   return {
     layout: {
       subscribe: layout.subscribe,
       get diagnostics() { return lane.inspect("layout"); },
-      async submit(value: number): Promise<Outcome> {
-        if (disposed) return "superseded";
-        if (!validSplit(value)) return "refused";
-        if (!lane.inspect("layout").disabled) return lane.submit({ kind: "set_split", value }).result;
-        notice("Using built-in layout until reload.");
-        const split = reduceSplit(value);
-        if (!host.dispatch({ kind: "split", split: String(split) })) return "refused";
-        lane.synchronize(JSON.stringify({ split }), true, "layout");
-        return "committed";
-      },
+      submit: (value: number) => act("layout", { kind: "set_split", value }, "layout", { split: reduceSplit(value) }),
+    },
+    panel: {
+      subscribe: panel.subscribe,
+      get diagnostics() { return lane.inspect("panel"); },
+      submit: (selected: Panel["selected"], requirement: string) =>
+        act("panel", { kind: "set_panel", value: selected, requirement }, "tabs", { selected }, { requirement }),
+      // Only the page knows whether the unsuccessful selection was still the latest action.
+      returned: () => lane.announce("panel"),
     },
     change(change: Change) {
       if (disposed || !valid(change)) return;

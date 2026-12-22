@@ -70,7 +70,7 @@ for (const path of files) {
       if ((target || name === "dispatch") && node.arguments.length && path !== "adapter.ts") {
         const event = checker.getTypeAtLocation(node.arguments[0]);
         const kind = checker.getTypeOfPropertyOfType(event, "kind");
-        for (const field of ["settings", "split"]) if (kind ? checker.isTypeAssignableTo(checker.getStringLiteralType(field), kind) : target) {
+        for (const field of ["settings", "split", "select"]) if (kind ? checker.isTypeAssignableTo(checker.getStringLiteralType(field), kind) : target) {
           reject(path, field);
           break;
         }

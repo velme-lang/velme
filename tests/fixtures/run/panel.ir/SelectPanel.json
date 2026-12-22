@@ -1,0 +1,114 @@
+{
+  "body": {
+    "fields": {
+      "intents": {
+        "items": [],
+        "kind": "list",
+        "of": {
+          "name": "Intent",
+          "t": "Record"
+        }
+      },
+      "state": {
+        "fields": {
+          "selected": {
+            "field": "value",
+            "kind": "field",
+            "of": {
+              "kind": "input",
+              "name": "change"
+            }
+          }
+        },
+        "kind": "record",
+        "type": "Panel"
+      }
+    },
+    "kind": "record",
+    "type": "Step"
+  },
+  "builtins_version": "0.4",
+  "domains": {},
+  "effects": [],
+  "goal": "SelectPanel",
+  "inputs": [
+    [
+      "state",
+      {
+        "name": "Panel",
+        "t": "Record"
+      }
+    ],
+    [
+      "change",
+      {
+        "name": "Change",
+        "t": "Record"
+      }
+    ]
+  ],
+  "ir_version": "0.4",
+  "output": {
+    "name": "Step",
+    "t": "Record"
+  },
+  "types": {
+    "Change": {
+      "fields": [
+        [
+          "value",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Intent": {
+      "fields": [
+        [
+          "kind",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "target",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Panel": {
+      "fields": [
+        [
+          "selected",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Step": {
+      "fields": [
+        [
+          "state",
+          {
+            "name": "Panel",
+            "t": "Record"
+          }
+        ],
+        [
+          "intents",
+          {
+            "of": {
+              "name": "Intent",
+              "t": "Record"
+            },
+            "t": "List"
+          }
+        ]
+      ]
+    }
+  }
+}
