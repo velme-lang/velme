@@ -420,6 +420,19 @@ const STAGE_ZERO_TESTS: &[&str] = &[
     "ac_web_07 finding_8 status publication serializes nested submissions",
     "ac_web_07 finding_9 duplicate callback registrations unsubscribe independently",
     "ac_web_07 finding_4 finding_5 dispatch discriminants in script and markup",
+    "ac_web_10 ordered intents and atomic refusal under panel and Settings policies",
+    "p10g closed kinds and empty Settings policy",
+    "p10g product sources and release bundle exclude the test panel",
+    "p10g review 1 defer ownership changes during commit",
+    "p10g review 1 defer ownership changes during focus",
+    "p10g review 2 throwing owner refuses before commit and drains",
+    "p10g review 2 throwing prepare refuses before commit and drains",
+    "p10g review 2 throwing apply settles the commit and drains",
+    "p10g review 2 no fallible ownership callbacks after acceptance",
+    "p10g review 3 nested development imports cannot reach the test panel",
+    "p10g re-review 1: last ownership lookup replaces an earlier binding",
+    "p10g re-review 2: focus revokes body ownership through the registry",
+    "p10g re-review 3: detect nested development imports with Windows separators",
 ];
 
 fn stage_zero_passed(tap: &str) -> bool {
@@ -435,6 +448,11 @@ fn stage_zero_passed(tap: &str) -> bool {
                 .is_some_and(|(number, title)| number.parse::<usize>().is_ok() && title == *name)
         })
     })
+}
+
+#[test]
+fn ac_web_10_intent_policy() -> Result<(), Box<dyn std::error::Error>> {
+    stage_zero_checks()
 }
 
 #[test]
