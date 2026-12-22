@@ -67,9 +67,7 @@ for (const path of files) {
       if ((target || name === "dispatch") && node.arguments.length && path !== "adapter.ts") {
         const event = checker.getTypeAtLocation(node.arguments[0]);
         const kind = checker.getTypeOfPropertyOfType(event, "kind");
-        const legacy = path === "App.svelte" && node.parent.parent?.parent && ts.isFunctionDeclaration(node.parent.parent.parent) &&
-          node.parent.parent.parent.name?.text === "settings";
-        if (!legacy && (kind ? checker.isTypeAssignableTo(checker.getStringLiteralType("settings"), kind) : target)) {
+        if (kind ? checker.isTypeAssignableTo(checker.getStringLiteralType("settings"), kind) : target) {
           reject(path, "settings");
         }
       }

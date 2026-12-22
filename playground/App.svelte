@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import type { Controller } from "./controller";
-  import { host, demoLinks, demoProject, previewSupported, previewUnsupported, diagnosticsOf, successful, verifiedArtifacts } from "./host";
+  import { initial, type Change, type Settings } from "./shell";
+  import { host, sourceBase, demoLinks, demoProject, previewSupported, previewUnsupported, diagnosticsOf, successful, verifiedArtifacts } from "./host";
   import type { DemoSpec } from "./stage1";
   // D-309: the demo pane and Stage 1 binding are bundled into the integrity-checked controller; only the editor loads
   // lazily (Q-52).
@@ -100,8 +101,8 @@
   $: activeDeadline = $state.active?.kind === "Build" ? $state.buildDeadline : 30;
   $: showTimer = !!$state.active && ($state.active.kind !== "Build" || $state.active.phase === "in_flight");
   $: if (project && holder) {
-    holder.style.setProperty("--size", $state.settings.size + "px");
-    holder.style.setProperty("--font", $state.settings.font);
+    holder.style.setProperty("--size", preferences.size + "px");
+    holder.style.setProperty("--font", preferences.font);
   }
   let area: HTMLElement;
   $: area?.style.setProperty("--split", $state.split + "%");
@@ -318,9 +319,12 @@
     guard(() => void follow(hash));
   }
 
+  const settingsSource = sourceBase(__RELEASE_TAG__) + "examples/shell/";
+  let preferences: Settings = JSON.parse(initial);
   let shellNotice = "";
   onMount(() => {
     controller.startShell(state, message => shellNotice = message);
+    const unsubscribe = controller.shell!.subscribe(value => preferences = value);
     void loadDemos().then(list => demos = list);
     try { cards = gallery(manifest, controller.manifestText); }
     catch { message = "Invalid gallery manifest."; return; }
@@ -329,6 +333,7 @@
     const resize = () => phone = mobile.matches;
     mobile.addEventListener("change", resize);
     return () => {
+      unsubscribe();
       unsubKey();
       mobile.removeEventListener("change", resize);
     };
@@ -340,7 +345,7 @@
     clearTimeout(undoTimer);
     const before = project;
     project = undo ? previous! : all ? { ...original } : { ...project, source: original.source };
-    if (!undo && (all || before.source !== project.source)) {
+    if (!undo) {
       controller.shell?.reset();
       dispatch({ kind: "reset" });
     }
@@ -447,15 +452,18 @@
     select(visible[next]);
     document.getElementById("tab-" + visible[next])?.focus();
   }
-  function settings(theme = $state.settings.theme, font = $state.settings.font, size = $state.settings.size) {
-    dispatch({ kind: "settings", theme, font, size: String(size) });
+  function settings(field: keyof Settings, select: HTMLSelectElement) {
+    const value = select.value;
+    select.value = preferences[field];
+    const shell = controller.shell!;
+    shell.change({ kind: "set_" + field, value } as Change);
   }
 </script>
 
 <svelte:window on:keydown|capture={keys} on:hashchange={changedHash}
   on:beforeunload={e => { if ($state.modified) { e.preventDefault(); e.returnValue = true; } }} />
 
-<div class="shell" data-theme={$state.settings.theme}>
+<div class="shell" data-theme={preferences.theme}>
   <header>
     <strong>Velme</strong>
     {#if project}
@@ -765,12 +773,15 @@
       <button on:click={() => reset(false)}>Reset this file</button>
       <button on:click={() => reset(true)}>Reset project to the gallery original</button>
     {:else if menu === "Settings"}
-      <label>Theme <select value={$state.settings.theme} on:change={e => settings(e.currentTarget.value)}>
+      <span role="status">{shellNotice}</span>
+      <label>Theme <select value={preferences.theme} on:change={e => settings("theme", e.currentTarget)}>
         <option>system</option><option>light</option><option>dark</option></select></label>
-      <label>Font <select value={$state.settings.font} on:change={e => settings(undefined, e.currentTarget.value)}>
+      <label>Font <select value={preferences.font} on:change={e => settings("font", e.currentTarget)}>
         <option>monospace</option><option>Menlo</option><option>Courier</option></select></label>
-      <label>Font size <select value={$state.settings.size} on:change={e => settings(undefined, undefined, +e.currentTarget.value)}>
-        {#each [16, 18, 20, 24] as size}<option value={size}>{size}</option>{/each}</select></label>
+      <label>Font size <select value={preferences.size} on:change={e => settings("size", e.currentTarget)}>
+        {#each [16, 18, 20, 24] as size}<option value={String(size)}>{size}</option>{/each}</select></label>
+      <p><a href={settingsSource + "settings.velme"} target="_blank" rel="noopener">Source and tests</a> ·
+        <a href={settingsSource + "velme.lock"} target="_blank" rel="noopener">Lock</a></p>
     {:else if menu === "Shortcuts"}
       <p>Ctrl or Cmd + Enter runs. Add Shift to check.</p>
       <p>F8 goes to the next problem. Shift + F8 goes back.</p>

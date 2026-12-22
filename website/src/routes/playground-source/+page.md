@@ -15,3 +15,9 @@ Add or remove an item and the cart updates its quantities and total.
 When you commit a field, the form trims the text and checks that field for errors.
 
 [Source and tests](https://github.com/velme-lang/velme/blob/v0.5.0-alpha.1/examples/playground/form.velme) · [Lock](https://github.com/velme-lang/velme/blob/v0.5.0-alpha.1/examples/playground/velme.lock)
+
+## Settings
+
+Each change to the theme, font or font size runs a Velme goal. Reloading the page restores the defaults.
+
+[Source and tests](https://github.com/velme-lang/velme/blob/main/examples/shell/settings.velme) · [Lock](https://github.com/velme-lang/velme/blob/main/examples/shell/velme.lock)

@@ -1,5 +1,6 @@
 // AC-WEB-06. Interpose only on page delivery and the clock. All four Workers run the staged release.
 import { shadow, mutants, settingsDomain, settingsParity } from "../../playground/tests/shadow.mjs";
+import os from "node:os";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
@@ -16,12 +17,23 @@ const size = { kind: "set_size", value: "20" };
 const outside = [];
 
 function instrument(stall) {
+  // Count fallback announcements even if the notice disappears before the next assertion.
+  let announced = false;
+  window.fallbackCount = 0;
+  new MutationObserver(() => {
+    // The footer and active dialog mirror one announcement.
+    const regions = document.querySelectorAll('footer [role="status"], dialog[open] [role="status"]');
+    const visible = [...regions].some(region => region.textContent.includes("built-in settings"));
+    if (visible && !announced) window.fallbackCount++;
+    announced = visible;
+  }).observe(document, { subtree: true, childList: true, characterData: true, attributeFilter: ["open"] });
   const timers = [];
   const now = performance.now.bind(performance);
   let elapsed = 0;
   performance.now = () => now() + elapsed;
   const schedule = window.setTimeout;
   window.setTimeout = (fn, ms, ...args) => {
+    if (window.trace) trace.lastTimer = ms;
     if (ms === 100 && trace.dropDemo && !trace.demoDropped) {
       trace.demoTimeout = fn;
       return 0;
@@ -56,6 +68,16 @@ function instrument(stall) {
               trace.late.push(() => deliver(event));
             }
           }
+          if (data.op === "step" && trace.breakStep) {
+            const mode = trace.breakStep;
+            delete trace.breakStep;
+            if (mode === "timeout") {
+              trace.timeoutMs = trace.stepTimer;
+              return event.stopImmediatePropagation();
+            }
+            if (mode === "worker") data.reply = null;
+            if (mode === "refuse") data.reply[data.reply.length - 1] = 32;
+          }
           if (data.op === "step" && trace.freeze) {
             event.stopImmediatePropagation();
             const deliver = this.onmessage;
@@ -83,6 +105,7 @@ function instrument(stall) {
           if (!trace.init) trace.init = structuredClone(data);
         }
         if (data.op === "step") {
+          trace.stepTimer = trace.lastTimer;
           const view = new DataView(data.frame.buffer);
           const n = view.getUint32(0, true);
           const text = new TextDecoder();
@@ -102,7 +125,7 @@ function instrument(stall) {
 
 const status = page => page.evaluate(() => window.velme.shell.status);
 const submit = (page, change) => page.evaluate(change => window.velme.shell.submit(change).result, change);
-const ready = page => page.waitForFunction(() => window.velme.shell.status.ready);
+const ready = page => page.waitForFunction(() => window.velme?.shell?.status.ready);
 const notice = (page, text) => page.locator("footer [role=status]", { hasText: text }).waitFor();
 async function capture(page, name) {
   if (captures) await page.screenshot({ path: captures + "/" + name + ".png" });
@@ -129,6 +152,225 @@ async function isolated(page) {
   assert(sent.includes("init") && sent.every(op => ["init", "step"].includes(op)));
   assert(received.includes("shell") && received.every(op => ["shell", "step"].includes(op)));
   assert.deepEqual(summaries, []);
+  await page.close();
+}
+
+const click = (page, name) => page.getByRole("button", { name, exact: true }).click();
+const openProject = page => page.locator(".card", { hasText: "double_then_add_one.velme" }).click();
+
+// AC-WEB-11: a premature dialog announcement alongside recovery must trip the counter.
+async function checkFallbackCounter() {
+  const page = await browser.newPage();
+  await page.evaluate(instrument, false);
+  await page.setContent('<footer><span role="status"></span></footer><dialog><span role="status">Your previous settings are still active.</span></dialog>');
+  await page.evaluate(() => {
+    document.querySelector("dialog").showModal();
+    document.querySelector("dialog span").append(" Using built-in settings until reload.");
+  });
+  assert.equal(await page.evaluate(() => window.fallbackCount), 1);
+  await page.evaluate(() => {
+    document.querySelector("footer span").textContent = "Using built-in settings until reload.";
+    document.querySelector("dialog").close();
+  });
+  assert.equal(await page.evaluate(() => window.fallbackCount), 1);
+  await page.close();
+}
+
+async function fallback(page) {
+  assert.equal(await page.evaluate(() => window.fallbackCount), 0);
+  const before = await page.evaluate(() => trace.steps.length);
+  await click(page, "Settings");
+  const live = page.getByRole("dialog").getByRole("status");
+  await live.filter({ hasText: "previous settings" }).waitFor();
+  await capture(page, "recovery-dialog");
+  assert.equal(await page.evaluate(() => window.fallbackCount), 0);
+  await page.getByLabel("Theme").selectOption("light");
+  await live.filter({ hasText: "built-in settings" }).waitFor();
+  assert.equal(await page.evaluate(() => window.fallbackCount), 1);
+  await capture(page, "fallback-dialog");
+  await click(page, "Close");
+  await notice(page, "built-in");
+  assert.equal(await page.evaluate(() => window.fallbackCount), 1);
+  assert.equal(await page.locator(".shell").getAttribute("data-theme"), "light");
+  assert.equal(await page.evaluate(() => trace.steps.length), before);
+  await capture(page, "fallback");
+}
+
+async function emptyStorage(page) {
+  assert.deepEqual(await page.evaluate(async () =>
+    [localStorage.length, sessionStorage.length, (await indexedDB.databases()).length, document.cookie]), [0, 0, 0, ""]);
+}
+
+async function ac_web_11() {
+  const page = await visit();
+  await ready(page);
+  await openProject(page);
+  await page.locator(".cm-content").waitFor();
+  // Exercise the live Font selector and reload before any reset can clear storage.
+  await page.evaluate(() => {
+    trace.fonts = [];
+    window.velme.shell.subscribe(value => trace.fonts.push(value.font));
+  });
+  await click(page, "Settings");
+  await page.getByRole("combobox", { name: "Font", exact: true }).selectOption("Courier");
+  await page.waitForFunction(() => trace.fonts.length === 2);
+  assert.deepEqual(await page.evaluate(() => trace.fonts), ["monospace", "Courier"]);
+  assert.deepEqual(await page.evaluate(() => trace.steps.map(([event]) => event.kind)), ["set_font"]);
+  assert.match(await page.locator(".cm-content").evaluate(el => getComputedStyle(el).fontFamily), /Courier/);
+  await emptyStorage(page);
+  await page.reload();
+  await ready(page);
+  assert.deepEqual(JSON.parse((await status(page)).bytes), { theme: "system", font: "monospace", size: "16" });
+  if (!await page.locator(".cm-content").count()) await openProject(page);
+  await page.evaluate(() => {
+    trace.publications = [];
+    window.velme.shell.subscribe(value => trace.publications.push(value));
+  });
+  const count = () => page.evaluate(() => trace.publications.length);
+  const hold = async changes => {
+    await page.evaluate(changes => {
+      trace.freeze = true;
+      delete trace.release;
+      window.pending = changes.map(c => window.velme.shell.submit(c).result);
+    }, changes);
+    await page.waitForFunction(() => !!trace.release);
+  };
+  const deliver = () => page.evaluate(() => {
+    trace.freeze = false;
+    trace.release();
+    return Promise.all(window.pending);
+  });
+  for (const [change, action] of [[theme, () => click(page, "Gallery")], [font, () => openProject(page)]]) {
+    const before = await count();
+    await hold([change]);
+    await action();
+    await page.locator(change === theme ? ".card" : ".cm-content").first().waitFor();
+    assert.equal(await count(), before);
+    assert.deepEqual(await deliver(), ["committed"]);
+    assert.equal(await count(), before + 1);
+  }
+  await click(page, "Settings");
+  await capture(page, "settings");
+  const base = "https://github.com/velme-lang/velme/blob/" + (process.env.VELME_RELEASE_TAG || "main") + "/examples/shell/";
+  assert.deepEqual(await page.locator("dialog a").evaluateAll(nodes => nodes.map(a => a.href)),
+    [base + "settings.velme", base + "velme.lock"]);
+  await page.evaluate(() => { trace.freeze = true; delete trace.release; });
+  await page.getByLabel("Theme").selectOption("light");
+  await page.getByLabel("Font size").selectOption("20");
+  await click(page, "Close");
+  await page.locator(".cm-content").press("End");
+  await page.keyboard.type(" ");
+  await page.locator(".title", { hasText: "modified" }).waitFor();
+  await page.waitForFunction(() => !!trace.release);
+  assert.equal(await count(), 3);
+  await deliver();
+  await page.waitForFunction(() => trace.publications.length === 5);
+  const prior = { theme: "light", font: "Courier", size: "20" };
+  assert.deepEqual(JSON.parse((await status(page)).bytes), prior);
+  await emptyStorage(page);
+  const reset = async () => {
+    await click(page, "Reset");
+    await click(page, "Reset project to the gallery original");
+  };
+  await hold([theme, size]);
+  await reset();
+  assert.deepEqual(await deliver(), ["superseded", "superseded"]);
+  assert.equal(await count(), 5);
+  // An unchanged file still fences both outstanding and queued settings.
+  await hold([theme, size]);
+  await click(page, "Reset");
+  const epoch = (await status(page)).epoch;
+  await click(page, "Reset this file");
+  assert.equal((await status(page)).epoch, String(Number(epoch) + 1));
+  assert.deepEqual(await deliver(), ["superseded", "superseded"]);
+  assert.equal(await count(), 5);
+  const workers = () => page.evaluate(() => [trace.starts, trace.stops]);
+  for (const code of ["timeout", "worker"]) {
+    await page.evaluate(code => trace.breakStep = code, code);
+    const before = await count();
+    const [, stops] = await workers();
+    assert.equal(await submit(page, theme), "failed");
+    const [starts, retired] = await workers();
+    assert.equal(retired, stops + 1);
+    await notice(page, "previous settings");
+    assert.equal((await status(page)).code, code);
+    assert.equal((await status(page)).failures, 1);
+    assert.deepEqual(JSON.parse((await status(page)).bytes), prior);
+    assert.equal(await count(), before);
+    assert.equal(await submit(page, size), "committed");
+    assert.deepEqual(await workers(), [starts + 1, retired]);
+    assert.deepEqual(await page.evaluate(() => trace.steps.at(-1)[1]), prior);
+    assert.equal(await count(), before + 1);
+    assert.equal((await status(page)).failures, 0);
+  }
+  assert.equal(await page.evaluate(() => trace.timeoutMs), 100);
+  for (let i = 1; i <= 3; i++) {
+    await page.evaluate(() => trace.breakStep = "refuse");
+    const waiting = i === 3 ? 8 : 0;
+    await hold([font]);
+    await page.evaluate(changes => {
+      for (const change of changes) window.pending.push(window.velme.shell.submit(change).result);
+    }, Array(waiting).fill(size));
+    assert.deepEqual(await deliver(), ["refused", ...Array(waiting).fill("superseded")]);
+    assert.equal((await status(page)).code, "refused_commit");
+    assert.equal((await status(page)).failures, i);
+    assert.equal(await count(), 7);
+    if (!waiting) await reset();
+  }
+  await fallback(page);
+  assert.equal(await count(), 8);
+  // Exercise the header controls after disablement, including a locked Build.
+  for (const [operation, heading] of [["Check", "No problems"], ["Run", "Run finished"]]) {
+    await click(page, operation);
+    await page.getByRole("heading", { name: heading }).waitFor();
+  }
+  await click(page, "Build");
+  await page.getByLabel("API key").fill("fixture-only");
+  await click(page, "Use key");
+  await click(page, "Approve and Build");
+  await notice(page, "Build finished");
+  assert.deepEqual(await page.evaluate(() => window.velme.summaries), []);
+  await emptyStorage(page);
+  await page.reload();
+  await ready(page);
+  assert.deepEqual(JSON.parse((await status(page)).bytes), { theme: "system", font: "monospace", size: "16" });
+  if (!await page.locator(".cm-content").count()) await openProject(page);
+  await click(page, "Settings");
+  assert.deepEqual(await page.locator("dialog select").evaluateAll(nodes => nodes.map(el => el.value)),
+    ["system", "monospace", "16"]);
+  await click(page, "Close");
+  if (process.env.VELME_SHELL_LATENCY) {
+    const cases = JSON.parse(await readFile(process.env.VELME_SETTINGS_DOSSIER, "utf8")).slice(0, 1000);
+    const firsts = [];
+    for (let i = 0; i < 10; i++) {
+      if (i) {
+        await page.reload();
+        await ready(page);
+      }
+      firsts.push(await page.evaluate(async change => {
+        const start = performance.now();
+        if (await window.velme.shell.submit(change).result !== "committed") throw Error("Settings first step");
+        return performance.now() - start;
+      }, theme));
+    }
+    const settings = await page.evaluate(async changes => {
+      const shell = window.velme.shell;
+      const times = [];
+      for (const change of [...changes.slice(0, 100), ...changes]) {
+        const start = performance.now();
+        if (await shell.submit(change).result !== "committed") throw Error("Settings latency step");
+        times.push(performance.now() - start);
+      }
+      const sorted = times.slice(100).sort((a, b) => a - b);
+      return { events: sorted.length, warmup: 100, p50: sorted[499], p95: sorted[949], p99: sorted[989],
+        max: sorted.at(-1) };
+    }, cases.map(({ kind, payload }) => ({ kind, value: JSON.parse(payload).value })));
+    settings.first_after_start = { enforced: false, starts: firsts.length, max: Math.max(...firsts) };
+    await writeFile(process.env.VELME_SHELL_LATENCY, JSON.stringify({
+      label: "Settings round trip in ms", chromium: browser.version(), cpu: os.cpus()[0].model,
+      os: os.platform(), arch: os.arch(), demos: { settings },
+    }), { flag: "wx" });
+  }
   await page.close();
 }
 
@@ -163,8 +405,8 @@ async function deadlines(initialFull, restartFull) {
     await notice(page, "previous settings");
     if (!index) await capture(page, "failure");
   }
-  await notice(page, "built-in");
-  await capture(page, "fallback");
+  await openProject(page);
+  await fallback(page);
   assert.equal(await submit(page, theme), "disabled");
   assert.equal(await page.evaluate(() => trace.starts), 3);
   await isolated(page);
@@ -330,6 +572,52 @@ async function closure() {
   await isolated(page);
 }
 
+// Sample live linear memories through Chromium, without modifying any Worker entry.
+let peak = 0;
+async function memorySample(page) {
+  const cdp = await page.context().newCDPSession(page);
+  let id = 0;
+  const workers = new Set();
+  const pending = new Map();
+  cdp.on("Target.attachedToTarget", ({ sessionId, targetInfo }) => {
+    if (targetInfo.type === "worker") workers.add(sessionId);
+  });
+  cdp.on("Target.receivedMessageFromTarget", ({ message }) => {
+    const { id, result, error } = JSON.parse(message);
+    if (pending.has(id)) pending.get(id)(result ?? error);
+  });
+  function send(sessionId, method, params) {
+    const key = ++id;
+    const result = new Promise(resolve => pending.set(key, resolve));
+    return cdp.send("Target.sendMessageToTarget", {
+      sessionId, message: JSON.stringify({ id: key, method, params })
+    }).then(() => result);
+  }
+  try {
+    await cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: false });
+    assert.equal(workers.size, 4);
+    const values = await Promise.all([...workers].map(async session => {
+      const { result } = await send(session, "Runtime.evaluate", { expression: "WebAssembly.Memory.prototype" });
+      const { objects } = await send(session, "Runtime.queryObjects", { prototypeObjectId: result.objectId });
+      const answer = await send(session, "Runtime.callFunctionOn", {
+        objectId: objects.objectId, returnByValue: true,
+        functionDeclaration: "function() { return [self.name, this.map(m => m.buffer.byteLength)] }"
+      });
+      return answer.result.value;
+    }));
+    assert.deepEqual(values.map(([role]) => role).sort(), ["build", "execution", "shell", "state"]);
+    let total = 0;
+    for (const [role, sizes] of values) {
+      assert.equal(sizes.length, 1, role);
+      assert(sizes[0] > 0 && sizes[0] <= 128 * 1024 * 1024, role);
+      total += sizes[0];
+    }
+    peak = Math.max(peak, total);
+  } finally {
+    await cdp.detach();
+  }
+}
+
 async function lanes() {
   const page = await visit();
   await ready(page);
@@ -344,6 +632,7 @@ async function lanes() {
   await mug.click();
   const quantity = n => page.waitForFunction(n => document.body.innerText.includes("Mug × " + n), n);
   await quantity(1);
+  await memorySample(page);
   const epoch = (await status(page)).epoch;
   for (const [index, role] of ["build", "execution"].entries()) {
     // The locked frame can complete a direct Build with a live port and no provider requests.
@@ -361,6 +650,7 @@ async function lanes() {
     assert.equal(await page.evaluate(() => trace.operation), role === "build" ? "build" : "inspect");
     if (role === "build") assert(await page.evaluate(() => window.velme.portOpen));
     assert.equal(await submit(page, font), "committed");
+    await memorySample(page);
     // Cancel an active step to force termination, then substitute the table at restart.
     await page.evaluate(change => {
       const step = window.velme.shell.submit(change);
@@ -547,6 +837,8 @@ async function lockedShadow() {
 }
 
 try {
+  await checkFallbackCounter();
+  await ac_web_11();
   await lockedShadow();
   await elapsedDeadline();
   await protocol();
@@ -554,6 +846,9 @@ try {
   await deadlines(false, true);
   await deadlines(true, false);
   await lanes();
+  assert(peak > 0);
+  console.log("Four-Worker sampled peak linear bytes (information only)", peak);
+  if (process.env.VELME_SHELL_MEMORY) await writeFile(process.env.VELME_SHELL_MEMORY, String(peak), { flag: "wx" });
   assert.deepEqual(outside, []);
 } finally {
   await browser.close();

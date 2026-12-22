@@ -198,9 +198,13 @@ function setDemo(state: State, id: string, change: Partial<DemoState>): State {
   return demo ? { ...state, demos: { ...state.demos, [id]: { ...demo, ...change } } } : state;
 }
 
+function settingsProjection({ theme, font, size }: Projection): Settings {
+  return { theme, font, size: Number(size) };
+}
+
 export function reduceSettings(settings: Settings, event: Extract<Event, { kind: "settings" | "reset" }>): Settings {
   if (event.kind === "reset") return settings;
-  return { theme: event.theme, font: event.font, size: Number(event.size) };
+  return settingsProjection(event);
 }
 
 export function reduce(state: State, event: Event): State {
@@ -496,8 +500,7 @@ function advance(state: Snapshot, entry: RecordEntry): Snapshot {
   const { shell } = entry;
   const recovery = recover(state.recovery, shell);
   if (!shell.projection || state.recovery?.disabled && shell.outcome === "committed") return { ...state, recovery };
-  const { theme, font, size } = shell.projection;
-  return { ...state, settings: { theme, font, size: Number(size) }, recovery };
+  return { ...state, settings: settingsProjection(shell.projection), recovery };
 }
 
 export function replay(log: Log) {
@@ -594,7 +597,9 @@ export function session() {
       if (!shell?.projection || shell.projection.theme !== event.theme || shell.projection.font !== event.font ||
           shell.projection.size !== event.size) return false;
     }
-    const next = reduce(state, event);
+    const next = commit && shell?.projection
+      ? { ...state, settings: settingsProjection(shell.projection) }
+      : reduce(state, event);
     // Reserve 1 KiB for the envelope, bounded program identity, attempt and recovery flags.
     if (byteLength(next) > logLimit - 1024) {
       counts.refused++;

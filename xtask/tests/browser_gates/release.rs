@@ -269,6 +269,24 @@ pub(super) struct Reports {
     publishable: bool,
 }
 
+fn validate_shell(evidence: &Value) {
+    state::check_shell_resources(&evidence["measured"]);
+    assert_eq!(evidence["watchdog_ms"], 100);
+    let ceiling = evidence["memory_ceiling_bytes"].as_u64().expect("shell memory ceiling");
+    assert!((1..=128 * 1024 * 1024).contains(&ceiling));
+    let peak = evidence["aggregate_peak_bytes"].as_u64().expect("aggregate peak");
+    assert!((1..=4 * ceiling).contains(&peak));
+    let mut raw = evidence["latency"].clone();
+    for key in ["limits_ms", "enforced", "status"] {
+        raw.as_object_mut().expect("shell latency").remove(key);
+    }
+    let enforced = std::env::var_os("VELME_LATENCY_REFERENCE").is_some_and(|v| v == "1");
+    assert_eq!(
+        state::check_record_latency(&raw, enforced, &["settings"]),
+        evidence["latency"]
+    );
+}
+
 impl Reports {
     /// Add the measured state parity figures to the go/no-go report beside `size.json` (D-305).
     pub(super) fn record_stage1(&mut self, stage: &Path, measured: Value) {
@@ -282,8 +300,15 @@ impl Reports {
         write(&stage.join(LATENCY), &self.latency);
     }
 
+    pub(super) fn record_shell(&mut self, stage: &Path, evidence: Value) {
+        validate_shell(&evidence);
+        self.stage1["shell"] = evidence;
+        write(&stage.join(STAGE1), &self.stage1);
+    }
+
     pub(super) fn finish(&self, stage: &Path, generation: &Path) {
         assert!(self.publishable, "refusing to publish fixture-evidenced release");
+        validate_shell(self.stage1.get("shell").expect("missing shell evidence"));
         evidence::assert_publishable_manifest(&self.manifest);
         // The harness wrote its verified buffers. Check both trees against the
         // original manifest and the exact JSON bytes we staged.
@@ -427,6 +452,10 @@ pub(super) fn stage_release_with_evidence(
     let stage1 = json!({state::WORKER: sizes[state::WORKER], "state_binding": binding});
     let stage1_total = binding + usize::try_from(sizes[state::WORKER].as_u64().expect("state Worker")).expect("size");
     println!("Stage 1 incremental {stage1_total}, budget {}", state::STAGE1_BUDGET);
+    let shell_binding = gzip("shell_binding");
+    let shell_total =
+        shell_binding + site::gzip(&release.join(state::SHELL_WORKER)) + site::gzip(&release.join(state::SHELL_TABLE));
+    state::check_shell_budget(shell_binding, shell_total, state::SHELL_BUDGET);
     check_gzip_budget(total);
     check_site_budget(other);
     state::check_stage1_budget(stage1_total);
@@ -438,6 +467,7 @@ pub(super) fn stage_release_with_evidence(
         "site_gzip_bytes": other,
         "site_budget": SITE_BUDGET,
         "stage1_gzip_bytes": stage1_total,
+        "shell_binding": shell_binding, "shell_gzip_bytes": shell_total, "shell_budget": state::SHELL_BUDGET,
         "stage1_budget": state::STAGE1_BUDGET,
         "provider_tuples": provider_tuples,
         "preflight_targets": evidence::preflight_targets(),
@@ -636,6 +666,48 @@ fn ac_web_01_p7b_g8_7_rejects_linker_mismatch_before_staging() {
     }
 }
 
+fn shell_fixture() -> Value {
+    let raw = json!({"arch":"arm64","chromium":"156","cpu":"cpu","label":"latency","os":"darwin",
+        "demos":{"settings":{"events":1000,"warmup":100,"p50":1,"p95":4,"p99":8,"max":10,
+        "first_after_start":{"enforced":false,"starts":10,"max":10}}}});
+    let enforced = std::env::var_os("VELME_LATENCY_REFERENCE").is_some_and(|v| v == "1");
+    json!({"measured":{"events":1000,"max_fuel":1,"max_next_state_bytes":1,"max_list_items":0},
+        "latency":state::check_record_latency(&raw,enforced,&["settings"]), "watchdog_ms":100,
+        "memory_ceiling_bytes":134217728,"aggregate_peak_bytes":65536})
+}
+
+#[test]
+fn ac_web_11_reject_incomplete_fresh_starts() {
+    let mut bad = shell_fixture();
+    bad["latency"]["demos"]["settings"]["first_after_start"]["starts"] = json!(1);
+    assert!(std::panic::catch_unwind(|| validate_shell(&bad)).is_err());
+}
+
+#[test]
+fn ac_web_11_reject_incomplete_machine_metadata() {
+    let valid = shell_fixture();
+    for key in ["cpu", "os", "arch", "chromium"] {
+        for value in [Value::Null, json!(""), json!(" ")] {
+            let mut bad = valid.clone();
+            bad["latency"][key] = value;
+            assert!(std::panic::catch_unwind(|| validate_shell(&bad)).is_err(), "{key}");
+        }
+    }
+}
+
+#[test]
+fn ac_web_11_reject_incomplete_publication() {
+    let valid = shell_fixture();
+    validate_shell(&valid);
+    for key in valid.as_object().unwrap().keys() {
+        let mut bad = valid.clone();
+        bad.as_object_mut().unwrap().remove(key);
+        assert!(std::panic::catch_unwind(|| validate_shell(&bad)).is_err());
+        bad[key] = Value::Null;
+        assert!(std::panic::catch_unwind(|| validate_shell(&bad)).is_err());
+    }
+}
+
 fn contents(dir: &Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
     site::files(dir)
         .into_iter()
@@ -651,7 +723,15 @@ fn ac_web_01_p7b_g8_8_refuses_mutation_and_preserves_previous_release() {
     let stage = dir.join("stage");
     let published = dir.join("browser-release");
     fixture(dir, MEMORY, STACK);
-    let (_, reports) = stage_release(&root, dir, &stage);
+    let (_, mut reports) = stage_release(&root, dir, &stage);
+    // AC-WEB-11: finish must reject a skipped shell gate before writing any files.
+    let failure = std::panic::catch_unwind(|| reports.finish(&stage, &published)).unwrap_err();
+    assert!(
+        failure
+            .downcast_ref::<String>()
+            .is_some_and(|s| s.contains("missing shell evidence"))
+    );
+    reports.record_shell(&stage, shell_fixture());
     let verified = contents(&stage);
     let write_assets = |generation: &Path| {
         for name in ASSETS {
@@ -710,7 +790,8 @@ fn ac_web_01_p7b_g8_8_rejects_incomplete_or_unexpected_generation() {
     let dir = scratch.path();
     let stage = dir.join("stage");
     fixture(dir, MEMORY, STACK);
-    let (_, reports) = stage_release(&root, dir, &stage);
+    let (_, mut reports) = stage_release(&root, dir, &stage);
+    reports.record_shell(&stage, shell_fixture());
     for (case, reason) in [
         ("missing", "release file count"),
         ("extra", "release file count"),

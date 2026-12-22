@@ -90,7 +90,7 @@ test("ac_web_06 deadline and handshake failures count once even without events",
   assert.equal(lane.status.failures, 3);
   assert.equal(await lane.submit(theme).result, "disabled");
   assert.equal(instances.length, 3);
-  assert.match(notices.at(-1), /built-in/);
+  assert.doesNotMatch(notices.at(-1), /built-in/);
 });
 
 test("ac_web_06 timeout, fault, restart, successful commit and refused publication", async t => {
@@ -191,5 +191,5 @@ test("ac_web_06 reset and cancellation clear only the overflow notice", async t 
   lane.submit(theme);
   timers.at(-1).fn();
   lane.reset();
-  assert.match(notices.at(-1), /built-in/);
+  assert.doesNotMatch(notices.at(-1), /built-in/);
 });

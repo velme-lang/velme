@@ -146,13 +146,14 @@ pub(super) fn executable_chunks(names: &[String]) -> Result<String, String> {
 /// D-305 Stage 1 incremental bytes of the in-tree binding and demo pane, which ship inside the controller (D-309):
 /// they are built alone (`playground/vite.measure.mjs`, minified, Svelte left out) into a scratch directory that is never
 /// deployed, and summed with `gzip -n -9`.
-fn stage1_bytes(root: &Path, stage: &Path) -> usize {
+fn binding_bytes(root: &Path, stage: &Path, lane: &str) -> usize {
     let out = stage.with_file_name(format!(
         "{}-stage1-measure",
         stage.file_name().expect("stage name").to_string_lossy()
     ));
     let mut npx = crate::node_tool("npx");
-    npx.current_dir(root.join("playground"))
+    npx.env("VELME_MEASURE", lane)
+        .current_dir(root.join("playground"))
         .args([
             "vite",
             "build",
@@ -177,7 +178,11 @@ fn stage1_bytes(root: &Path, stage: &Path) -> usize {
         .map(|name| gzip(&out.join(name)))
         .sum();
     assert!(
-        built.contains_key("stage1.js") && built.contains_key("Demo.js"),
+        if lane == "shell" {
+            built.contains_key("shell.js")
+        } else {
+            built.contains_key("stage1.js") && built.contains_key("Demo.js")
+        },
         "Stage 1 measurement build"
     );
     fs::remove_dir_all(&out).expect("Stage 1 measurement removed");
@@ -259,7 +264,8 @@ pub(super) fn build(
     // F2, D-309: the controller is the only SRI-checked entry, so every executable chunk is either the controller or
     // the one lazily loaded editor chunk (Q-52); Stage 1 and the demo pane are bundled into the controller.
     let entry = executable_chunks(&names).expect("executable chunks");
-    manifest["state_binding"] = json!(stage1_bytes(root, stage));
+    manifest["state_binding"] = json!(binding_bytes(root, stage, "stage1"));
+    manifest["shell_binding"] = json!(binding_bytes(root, stage, "shell"));
     let bootstrap = dir.join("index.html");
     let html = fs::read_to_string(&bootstrap).expect("bootstrap");
     let src = format!("src=\"/{entry}\"");

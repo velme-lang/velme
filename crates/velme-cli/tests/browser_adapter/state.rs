@@ -429,7 +429,14 @@ fn settings_dossier() {
         seen.insert(state.clone());
     }
     assert_eq!(seen.len(), 36);
-    assert_eq!(run.measure["settings"].3, EVENTS);
+    let (fuel, bytes, items, events) = run.measure["settings"];
+    assert_eq!(events, EVENTS);
+    assert!(fuel > 0 && fuel <= 200_000 && bytes > 0 && bytes <= 65_536 && items <= 1_000);
+    if let Some(path) = std::env::var_os("VELME_SHELL_RESOURCES") {
+        let figures =
+            json!({"events": events, "max_fuel": fuel, "max_next_state_bytes": bytes, "max_list_items": items});
+        fs::write(path, serde_json::to_vec(&figures).expect("settings measurements")).expect("shell resources");
+    }
     assert!(run.entries.iter().all(|e| e["intents"] == "[]"));
     assert_eq!(cli_parity(&run.entries, 10), 100);
     // P10f finding 2: the seeded walk misses transitions in the ordered shadow schedule.

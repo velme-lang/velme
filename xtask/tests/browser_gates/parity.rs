@@ -420,6 +420,7 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
         let measured = super::release::state::parity(root, &stage, &stage.join("site"), dir);
         reports.record_stage1(&stage, measured);
         reports.record_latency(&stage, super::release::state::latency(root, &stage.join("site"), dir));
+        reports.record_shell(&stage, run_provider_gate(root, dir, &stage.join("site")));
         reports.finish(&stage, output);
         super::release::p7b_g8_3_production_worker(root, output);
         run_harness(
@@ -448,7 +449,6 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
             Duration::from_secs(175),
         )
         .expect("AC-WEB-05 locked preview state gate");
-        run_provider_gate(root, dir, &output.join("site"));
         reports.verify(&stage, output);
     }
 }
@@ -547,7 +547,7 @@ fn shadow_missing_or_stale_evidence_fails() {
 }
 
 /// Restage non-publishable fixture-evidenced copies of this exact generation and run AC-WEB-06 and AC-SEC-21.
-fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) {
+fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) -> Value {
     use super::release::evidence::{EvidenceInput, ReleaseDigests, TUPLES, fixture_document};
     use super::release::site;
 
@@ -570,10 +570,14 @@ fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) {
         &EvidenceInput::Fixture(fixture_document(digests, &all_ids)),
     );
     assert!(!publishable, "fixture evidence must never be publishable");
+    let resources = scratch.join("settings-resources.json");
+    let memory = scratch.join("settings-memory.json");
+    let latency = scratch.join("settings-latency.json");
     let dossier = scratch.join("settings.json");
     run_harness(
         Command::new(native_driver(root))
             .env("VELME_BROWSER_RELEASE", digests.release_id)
+            .env("VELME_SHELL_RESOURCES", &resources)
             .env("VELME_SETTINGS_DOSSIER", &dossier)
             .args(["--exact", "browser_adapter::state::settings_dossier"]),
         Duration::from_secs(120),
@@ -582,6 +586,8 @@ fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) {
     run_harness(
         Command::new("node")
             .current_dir(root)
+            .env("VELME_SHELL_MEMORY", &memory)
+            .env("VELME_SHELL_LATENCY", &latency)
             .env("VELME_SETTINGS_DOSSIER", dossier)
             .env("VELME_SHADOW_EVIDENCE", scratch.join("shadow.json"))
             .arg("--experimental-strip-types")
@@ -591,6 +597,18 @@ fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) {
         Duration::from_secs(125),
     )
     .expect("AC-WEB-06 independent shell Worker");
+    let evidence =
+        |path| serde_json::from_slice::<Value>(&fs::read(path).expect("shell evidence")).expect("shell JSON");
+    let peak = evidence(memory).as_u64().expect("four-Worker linear memory");
+    assert!(peak > 0 && peak <= 4 * MAX_MEMORY_BYTES);
+    let figures = evidence(resources);
+    super::release::state::check_shell_resources(&figures);
+    let timing = super::release::state::check_record_latency(
+        &evidence(latency),
+        std::env::var_os("VELME_LATENCY_REFERENCE").is_some_and(|value| value == "1"),
+        &["settings"],
+    );
+    println!("Settings resources {figures}, latency {timing}");
 
     assert!(
         shadow_complete(&scratch.join("shadow.json"), &manifest).expect("current shadow run"),
@@ -647,6 +665,8 @@ fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) {
         Duration::from_secs(125),
     )
     .expect("AC-WEB-03 paste authoring gate");
+    serde_json::json!({"measured": figures, "latency": timing, "watchdog_ms": 100,
+        "memory_ceiling_bytes": MAX_MEMORY_BYTES, "aggregate_peak_bytes": peak})
 }
 
 pub(super) fn collect_live_evidence(root: &Path, tuple_id: &str, out_path: &Path) {
