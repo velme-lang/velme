@@ -375,7 +375,7 @@ key service (Turnstile, rate limits, spend cap), a fetch proxy
 | 1, conditional P7p4 | Release-authored cart and form preview demos. Ship only with native locked byte parity, confinement checks and all budgets below. |
 | 2, deferred | No tutorial or gallery filter to migrate. Either future feature still requires shadow parity with the TypeScript reducer on a corpus and generated events before replacement (D-326). |
 | 3, P10 and later | Settings first, then layout and panel navigation. All stay in page memory only (D-329). Require shadow parity with the TypeScript reducer and Stage 3 intent-policy fuzzing before cutover (D-326, `tooling/42` R-WEB-03). |
-| 4, P11c and later | Diagnostic selection first, as the locked `Selection` record with an empty intent policy (D-368), then trace and lock selections. Test forged selectors, invalidation and failure recovery. |
+| 4, P11c and later | Diagnostic selection first, as the locked `Selection` record with an empty intent policy (D-368). Trace and lock rows have no selection (D-370). Test forged selectors, invalidation and failure recovery. |
 | 5, later | Read-only lifecycle mirror. Test that state goals cannot initiate work. |
 | Never | Source buffer text, verdicts, consent, approvals, opt-ins, secrets or authority to start or publish a build or run. |
 
