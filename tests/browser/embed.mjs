@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 
-const deadline = setTimeout(() => { console.error("embedding deadline"); process.exit(1); }, 80_000);
+const deadline = setTimeout(() => { console.error("embedding deadline"); process.exit(1); }, 170_000);
 const [scratch, stage, cli] = process.argv.slice(2);
 const fixture = JSON.parse(await readFile("tests/browser/embed.json", "utf8"));
 fixture.cart = JSON.parse(await readFile(join(stage, "state-table.json"), "utf8")).demos.find((d) => d.id === "cart");

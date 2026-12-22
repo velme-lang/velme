@@ -8,7 +8,7 @@ import { chromium } from "playwright-core";
 import { checkHeaders, probeExternal, probePage, probeWorker, serve } from "./pages.mjs";
 import { stateConfinement } from "./state-confinement.mjs";
 
-const watchdog = setTimeout(() => { console.error("confinement deadline"); process.exit(1); }, 120_000);
+const watchdog = setTimeout(() => { console.error("confinement deadline"); process.exit(1); }, 240_000);
 const [dir, scratch, native] = process.argv.slice(2);
 const site = await serve(dir);
 

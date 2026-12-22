@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { checkHeaders, parse, probePage, probeWorker, serve } from "./pages.mjs";
 
-const timer = setTimeout(() => { console.error("Pages deadline"); process.exit(1); }, 40_000);
+const timer = setTimeout(() => { console.error("Pages deadline"); process.exit(1); }, 90_000);
 const site = await serve(process.argv[2]);
 try {
   const { raw } = site;

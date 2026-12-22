@@ -271,6 +271,13 @@ fn portable_graph_rejects_forbidden_edges_and_unified_features() {
     );
 }
 
+/// Nested cargo runs build `velme` with different features, and each one replaces `target/debug/velme` while it links.
+/// Hold this while building or launching the binary, so no other gate finds it missing. Not reentrant.
+pub(crate) fn velme_binary() -> std::sync::MutexGuard<'static, ()> {
+    static BINARY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    BINARY.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn locked_adapter_test_command(root: &Path) -> Command {
     let mut command = cargo(root);
     command.args([
@@ -313,6 +320,7 @@ fn private_web_adapter_is_excluded_from_crate_publication() {
 // The CLI integration harness supplies the native binary and exercises the same project through both hosts.
 #[test]
 fn ac_cmp_13_locked_adapter_reports() {
+    let _binary = velme_binary();
     let root = workspace_root().expect("workspace");
     let result = output(&mut locked_adapter_test_command(&root));
     assert!(result.contains("1 passed"), "{result}");
