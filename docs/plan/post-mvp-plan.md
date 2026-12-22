@@ -206,11 +206,11 @@ previous settings kept; the source link opens the settings program.
 - **P11c1: diagnostic selection in TypeScript,** with host-minted selectors invalidated on edit, report replacement and
   reset, one visible selection across the lists, and F8 from the row the editor last reached (D-368).
 - **P11c2: locked Selection record** for the selected row (D-368).
-- **P11d: trace and lock selection** where the UI needs it.
+- **P11d: trace and lock selection:** not built (D-370). Those rows only expand and collapse, already by keyboard.
 - **P11e: read-only lifecycle mirror;** no output of it can start, cancel, approve or publish work.
 - **P11f: `@velme/svelte`** extracted and published once a second application uses it.
 
-**Order:** P11a → P11b1 → P11b2 → P11c1 → P11c2 → P11d → P11e; P11f when a second consumer exists.
+**Order:** P11a → P11b1 → P11b2 → P11c1 → P11c2 → P11e; P11f when a second consumer exists.
 
 ### P12 — Check strength and stated trust (Q-53, Q-54, Q-55)
 
