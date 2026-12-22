@@ -599,8 +599,8 @@ fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) -> Value {
     .expect("AC-WEB-06 independent shell Worker");
     let evidence =
         |path| serde_json::from_slice::<Value>(&fs::read(path).expect("shell evidence")).expect("shell JSON");
-    let peak = evidence(memory).as_u64().expect("four-Worker linear memory");
-    assert!(peak > 0 && peak <= 4 * MAX_MEMORY_BYTES);
+    let samples = evidence(memory);
+    let peak = super::release::aggregate_peak(&samples, MAX_MEMORY_BYTES);
     let figures = evidence(resources);
     super::release::state::check_shell_resources(&figures);
     let timing = super::release::state::check_record_latency(
@@ -666,7 +666,7 @@ fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) -> Value {
     )
     .expect("AC-WEB-03 paste authoring gate");
     serde_json::json!({"measured": figures, "latency": timing, "watchdog_ms": 100,
-        "memory_ceiling_bytes": MAX_MEMORY_BYTES, "aggregate_peak_bytes": peak})
+        "memory_ceiling_bytes": MAX_MEMORY_BYTES, "worker_peaks_bytes": samples, "aggregate_peak_bytes": peak})
 }
 
 pub(super) fn collect_live_evidence(root: &Path, tuple_id: &str, out_path: &Path) {

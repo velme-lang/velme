@@ -62,6 +62,7 @@ p { margin: 8px 0 }
 summary { cursor: pointer; min-height: 28px }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px }
 #output { font-size: 21px }
+footer .shell-notice:empty { position: absolute }
 footer { border-top: 1px solid var(--line); padding-block: 6px; flex-wrap: wrap }
 .release { margin-left: auto; font-family: monospace }
 dialog { color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 14px; width: min(440px,94vw); padding: 24px }

@@ -269,13 +269,39 @@ pub(super) struct Reports {
     publishable: bool,
 }
 
+/// Maximum simultaneous sampled linear memory across the four Workers (R-WEB-03).
+pub(super) fn aggregate_peak(samples: &Value, ceiling: u64) -> u64 {
+    const PHASES: [&str; 3] = ["cart", "build", "execution"];
+    const ROLES: [&str; 4] = ["build", "execution", "shell", "state"];
+    assert_eq!(samples.as_object().expect("memory phases").len(), PHASES.len());
+    PHASES
+        .into_iter()
+        .map(|phase| {
+            let peaks = samples[phase].as_object().expect("phase peaks");
+            assert_eq!(peaks.len(), ROLES.len());
+            ROLES
+                .into_iter()
+                .map(|role| {
+                    let bytes = peaks[role].as_u64().expect("Worker peak");
+                    assert!(
+                        (1..=ceiling).contains(&bytes) && bytes.is_multiple_of(65536),
+                        "{phase} {role}"
+                    );
+                    bytes
+                })
+                .sum::<u64>()
+        })
+        .max()
+        .expect("memory samples")
+}
+
 fn validate_shell(evidence: &Value) {
     state::check_shell_resources(&evidence["measured"]);
     assert_eq!(evidence["watchdog_ms"], 100);
     let ceiling = evidence["memory_ceiling_bytes"].as_u64().expect("shell memory ceiling");
     assert!((1..=128 * 1024 * 1024).contains(&ceiling));
     let peak = evidence["aggregate_peak_bytes"].as_u64().expect("aggregate peak");
-    assert!((1..=4 * ceiling).contains(&peak));
+    assert_eq!(peak, aggregate_peak(&evidence["worker_peaks_bytes"], ceiling));
     let mut raw = evidence["latency"].clone();
     for key in ["limits_ms", "enforced", "status"] {
         raw.as_object_mut().expect("shell latency").remove(key);
@@ -669,11 +695,55 @@ fn ac_web_01_p7b_g8_7_rejects_linker_mismatch_before_staging() {
 fn shell_fixture() -> Value {
     let raw = json!({"arch":"arm64","chromium":"156","cpu":"cpu","label":"latency","os":"darwin",
         "demos":{"settings":{"events":1000,"warmup":100,"p50":1,"p95":4,"p99":8,"max":10,
+        "informational":{"download":30,"shell_readiness":40,"queue_wait":1,"paint":17},
         "first_after_start":{"enforced":false,"starts":10,"max":10}}}});
     let enforced = std::env::var_os("VELME_LATENCY_REFERENCE").is_some_and(|v| v == "1");
+    let peaks = json!({"build":65536,"execution":65536,"shell":65536,"state":65536});
     json!({"measured":{"events":1000,"max_fuel":1,"max_next_state_bytes":1,"max_list_items":0},
         "latency":state::check_record_latency(&raw,enforced,&["settings"]), "watchdog_ms":100,
-        "memory_ceiling_bytes":134217728,"aggregate_peak_bytes":65536})
+        "worker_peaks_bytes":{"cart":peaks,"build":peaks,"execution":peaks},
+        "memory_ceiling_bytes":134217728,"aggregate_peak_bytes":262144})
+}
+
+#[test]
+fn ac_web_11_review_worker_peaks() {
+    let mut valid = shell_fixture();
+    valid["worker_peaks_bytes"]["build"]["shell"] = json!(131072);
+    valid["aggregate_peak_bytes"] = json!(327680);
+    validate_shell(&valid);
+    let reject = |bad| assert!(std::panic::catch_unwind(|| validate_shell(&bad)).is_err());
+    for phase in ["cart", "build", "execution"] {
+        let mut bad = valid.clone();
+        bad["worker_peaks_bytes"].as_object_mut().unwrap().remove(phase);
+        reject(bad);
+        for role in ["build", "execution", "state", "shell"] {
+            let mut bad = valid.clone();
+            let sample = &mut bad["worker_peaks_bytes"][phase];
+            sample.as_object_mut().unwrap().remove(role);
+            reject(bad.clone());
+            bad["worker_peaks_bytes"][phase][role] = json!(0);
+            reject(bad);
+        }
+    }
+    valid["aggregate_peak_bytes"] = json!(65536);
+    reject(valid);
+}
+
+#[test]
+fn ac_web_11_review_informational_timings() {
+    let valid = shell_fixture();
+    validate_shell(&valid);
+    for key in ["informational", "download", "shell_readiness", "queue_wait", "paint"] {
+        let mut bad = valid.clone();
+        let settings = &mut bad["latency"]["demos"]["settings"];
+        let parent = if key == "informational" {
+            settings
+        } else {
+            &mut settings["informational"]
+        };
+        parent.as_object_mut().unwrap().remove(key).unwrap();
+        assert!(std::panic::catch_unwind(|| validate_shell(&bad)).is_err(), "{key}");
+    }
 }
 
 #[test]

@@ -381,8 +381,11 @@ migration and later releases. D-299, D-302, D-305 and D-309 are unchanged.
 
 Apply the Stage 1 reference procedure per record from encoding through validated host commit
 (D-359). Enforce nearest-rank p95 ≤ 4 ms and p99 ≤ 8 ms on the reference machine before shipment.
-Report other machines, download, shell readiness, first interaction, queue wait and paint separately for
-information only. Enforce 200,000 fuel per step including scheduling and membership, 64 KiB canonical state,
+Report other machines and first interaction separately for information only. For Settings, also report
+the download interval for the Wasm module, shell table and Worker, shell readiness measured from page
+navigation to the warm-up reply, queue wait until Worker dispatch and time from commit through two
+animation frames as a paint estimate. These four measurements are informational.
+Enforce 200,000 fuel per step including scheduling and membership, 64 KiB canonical state,
 1,000 items per list and the D-308 100 ms post-to-reply watchdog with one yield at expiry. Measure peak
 aggregate memory with all four Workers active before confirming the proposed 128 MiB shell linear-memory
 ceiling. Require an enforced memory ceiling before cutover.

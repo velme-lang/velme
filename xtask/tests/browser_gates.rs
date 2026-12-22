@@ -414,6 +414,34 @@ const STAGE_ZERO_TESTS: &[&str] = &[
     "ac_web_04 settings are pure and isolated from host transitions",
     "ac_web_04 finding_3 activation and reset preserve display and undo",
     "ac_web_04 finding_6 refused completion ends Build safely",
+    "ac_web_06 warm-up precedes submissions on every start without consuming a sequence",
+    "ac_web_06 warm-up survives synchronization with an empty queue",
+    "ac_web_06 warm-up fails startup once on worker",
+    "ac_web_06 warm-up fails startup once on malformed",
+    "ac_web_06 warm-up fails startup once on wrong fence",
+    "ac_web_06 warm-up fails startup once on wrong bytes",
+    "ac_web_06 warm-up fails startup once on intents",
+    "ac_web_06 warm-up fails startup once on refusal",
+    "ac_web_06 warm-up fails startup once on deadline",
+    "ac_web_06 warm-up during reset never counts a failure",
+    "ac_web_06 warm-up during dispose never counts a failure",
+    "ac_web_06 warm-up during cancel never counts a failure",
+    "ac_web_06 holds startup, validates fields and commits the FIFO against the preceding bytes",
+    "ac_web_06 waiting and active cancellation, reset and disposal retire timers and attempts",
+    "ac_web_06 deadline and handshake failures count once even without events",
+    "ac_web_06 timeout, fault, restart, successful commit and refused publication",
+    "ac_web_06 a third refused host commit flushes all waiting work",
+    "ac_web_06 even a matching digest cannot authorize a swapped binding",
+    "ac_web_06 retiring startup aborts both pending asset requests",
+    "ac_web_06 reset and cancellation clear only the overflow notice",
+    "ac_web_06 deferred reset notice cannot strand later actions or submissions",
+    "ac_web_06 manifest identity and all hashes precede Worker creation",
+    "ac_web_07 fallback changes in one store delivery compose and replay",
+    "ac_web_07 deferred boundary preserves later work on synchronize",
+    "ac_web_07 deferred boundary preserves later work on two resets",
+    "ac_web_07 failure survives waiting work and cancellation until commit",
+    "ac_web_08 shadow rejects a dropped fallback font change",
+    "ac_web_09 slow first evaluation warms up once before 1048 comparisons",
     "ac_web_07 ordered immutable publication including unchanged and reentrant changes",
     "ac_web_07 synchronous edit fences old completion while shell waits",
     "ac_web_07 waiting and active cancellation preserve one survivor",
@@ -483,6 +511,17 @@ fn stage_zero_checks() -> Result<(), Box<dyn std::error::Error>> {
         String::from_utf8_lossy(&result.stderr)
     );
     Ok(())
+}
+
+#[test]
+fn ac_web_06_review_missing_warmup_tap() {
+    let mut tap = String::from("# pass 1\n");
+    for name in STAGE_ZERO_TESTS {
+        if !name.starts_with("ac_web_06 warm-up") {
+            tap.push_str(&format!("ok 1 - {name}\n"));
+        }
+    }
+    assert!(!stage_zero_passed(&tap), "missing warm-up cases");
 }
 
 #[test]

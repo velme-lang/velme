@@ -41,11 +41,8 @@ function harness(t, accept = true, demo = record, asset, create, id = "r", ident
       this.onmessage({ data: { role: "shell", protocol: "velme-web/1", build: id, instance: this.last.instance,
         glueSource: "g", shellTable: "t", workerSource: "source", ...extra } });
     }
-    reply(extra = {}, intents = "[]", patch = {}, status = "ok") {
-      const [header, state, input] = sections(this.last.frame);
-      const { kind, demo, ...ids } = JSON.parse(header);
-      const bytes = JSON.stringify({ ...JSON.parse(state), [kind.slice(4)]: JSON.parse(input).value, ...patch });
-      const reply = frame([JSON.stringify({ ...ids, record: demo, ...extra, status }), bytes, intents]);
+    reply(...args) {
+      const reply = stepReply(this.last.frame, ...args);
       this.onmessage({ data: { op: "step", reply } });
       return () => this.onmessage({ data: { op: "step", reply } });
     }
@@ -56,4 +53,11 @@ function harness(t, accept = true, demo = record, asset, create, id = "r", ident
   return { lane, timers, notices, commits, instances, latest: () => instances.at(-1) };
 }
 
-export { harness, theme, font, size, turn, record, settings, pin };
+export function stepReply(request, extra = {}, intents = "[]", patch = {}, status = "ok") {
+  const [header, state, input] = sections(request);
+  const { kind, demo, ...ids } = JSON.parse(header);
+  const bytes = JSON.stringify({ ...JSON.parse(state), [kind.slice(4)]: JSON.parse(input).value, ...patch });
+  return frame([JSON.stringify({ ...ids, record: demo, ...extra, status }), bytes, intents]);
+}
+
+export { harness, theme, font, size, turn, record };

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { settingsAdapter } from "./adapter.ts";
 import { yieldOnce } from "./stage1.ts";
-import { session } from "./state.ts";
+import { replay, session } from "./state.ts";
 import { harness, theme, font, turn } from "./tests/shell-harness.mjs";
 
 async function setup(t, accept = true) {
@@ -134,15 +134,26 @@ test("ac_web_07 finding_2 reentrant cancel reset and disposal during commit", as
   for (const action of ["cancel", "reset", "dispose"]) {
     const { host, lane, latest, snapshots } = await setup(t);
     const request = lane.submit(theme);
+    let later;
     host.subscribe(state => {
-      if (state.settings.theme === "dark") {
+      if (!later && state.settings.theme === "dark") {
         if (action === "cancel") request.cancel();
         else lane[action]();
+        later = lane.submit(font);
       }
     });
     latest().reply();
     assert.equal(await request.result, "committed");
     assert.deepEqual(snapshots.map(value => value.theme), ["system", "dark"]);
+    if (action === "dispose") {
+      assert.equal(await later.result, "superseded");
+    } else {
+      await turn();
+      if (action === "reset") latest().ready();
+      latest().reply();
+      assert.equal(await later.result, "committed", action);
+      assert.equal(snapshots.at(-1).font, "Menlo");
+    }
   }
 });
 
@@ -193,4 +204,105 @@ test("ac_web_07 finding_9 duplicate callback registrations unsubscribe independe
   latest().reply();
   await request.result;
   assert.deepEqual(seen, ["a", "b", "a", "a", "b"]);
+});
+
+test("ac_web_07 fallback changes in one store delivery compose and replay", async t => {
+  const host = session();
+  let accept = true;
+  const { lane, latest } = harness(t, true, undefined, undefined,
+    release => settingsAdapter(release, { ...host, dispatch: (...args) => accept && host.dispatch(...args) }, () => {}));
+  await turn();
+  latest().ready();
+  for (let i = 0; i < 3; i++) {
+    const ticket = lane.submit(theme);
+    latest().reply({}, '["persist"]');
+    assert.equal(await ticket.result, "refused");
+  }
+  const snapshots = [];
+  lane.subscribe(value => snapshots.push(value));
+  let live, changed = false;
+  host.subscribe(state => {
+    live = state.settings;
+    if (state.epoch === "1" && !changed) {
+      changed = true;
+      lane.change(theme);
+      lane.change(font);
+    }
+  });
+  assert(host.dispatch({ kind: "reset" }));
+  const dark = { theme: "dark", size: "16", font: "monospace" };
+  assert.deepEqual(snapshots.slice(1), [dark, { ...dark, font: "Menlo" }]);
+  assert.deepEqual(live, { ...snapshots.at(-1), size: 16 });
+  assert.deepEqual(replay(host.log).settings, live);
+  accept = false;
+  lane.change({ kind: "set_size", value: "24" });
+  accept = true;
+  lane.change(font);
+  assert.deepEqual(snapshots.slice(2), [snapshots[2], snapshots[2]]);
+  assert.deepEqual(replay(host.log).settings, { ...dark, font: "Menlo", size: 16 });
+});
+
+for (const mode of ["synchronize", "two resets"]) {
+  test("ac_web_07 deferred boundary preserves later work on " + mode, async t => {
+    const { host, lane, latest, snapshots } = await setup(t);
+    const original = lane.submit(theme);
+    let earlier, later;
+    host.subscribe(({ settings }) => {
+      if (settings.theme !== "dark" || later) return;
+      if (!earlier) {
+        if (mode === "two resets") lane.reset();
+        earlier = lane.submit(theme);
+        if (mode === "synchronize") {
+          host.dispatch({ kind: "settings", ...settings, size: "24" });
+          return;
+        }
+        lane.reset();
+      }
+      later = lane.submit(font);
+    });
+    latest().reply();
+    assert.equal(await original.result, "committed");
+    assert.equal(await earlier.result, "superseded");
+    await turn();
+    latest().ready();
+    latest().reply();
+    assert.equal(await later.result, "committed");
+    assert.deepEqual(snapshots.at(-1), { theme: "dark", font: "Menlo", size: mode === "synchronize" ? "24" : "16" });
+  });
+}
+
+test("ac_web_07 failure survives waiting work and cancellation until commit", async t => {
+  for (const count of [1, 8]) {
+    const { lane, latest } = await setup(t);
+    let status;
+    lane.status.subscribe(value => status = value);
+    if (count === 8) {
+      for (let i = 0; i < 2; i++) {
+        const step = lane.submit(theme);
+        latest().reply({}, '["persist"]');
+        assert.equal(await step.result, "refused");
+      }
+    }
+    const active = lane.submit(theme);
+    const waiting = Array.from({ length: count }, () => lane.submit(font));
+    if (count === 1) latest().onerror();
+    else latest().reply({}, '["persist"]');
+    const failure = count === 1 ? "failed" : "refused";
+    assert.equal(await active.result, failure);
+    for (const ticket of waiting) assert.equal(await ticket.result, "superseded");
+    assert.deepEqual(status, { pending: 0, failure });
+    if (count === 1) {
+      const fresh = lane.submit(font);
+      const cancelled = lane.submit(theme);
+      assert.deepEqual(status, { pending: 2, failure });
+      cancelled.cancel();
+      assert.equal(await cancelled.result, "cancelled");
+      assert.deepEqual(status, { pending: 1, failure });
+      await turn();
+      latest().ready();
+      latest().reply();
+      assert.equal(await fresh.result, "committed");
+      assert.equal(status.failure, undefined);
+    }
+  }
 });
