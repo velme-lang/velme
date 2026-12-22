@@ -352,6 +352,14 @@ pub(crate) fn check_record_latency(measured: &Value, enforced: bool, records: &[
             first["starts"] == 10 && first["max"].as_f64().is_some_and(|ms| ms >= 0.0),
             "{demo} first step after start figure"
         );
+        if demo == "settings" {
+            for field in ["download", "shell_readiness", "queue_wait", "paint"] {
+                assert!(
+                    figures["informational"][field].as_f64().is_some_and(|ms| ms >= 0.0),
+                    "Settings {field} timing"
+                );
+            }
+        }
         if enforced {
             assert!(p95 <= LATENCY_P95_MS, "{demo} p95 {p95} ms exceeds {LATENCY_P95_MS} ms");
             assert!(p99 <= LATENCY_P99_MS, "{demo} p99 {p99} ms exceeds {LATENCY_P99_MS} ms");
@@ -601,6 +609,7 @@ fn ac_web_11_missing_and_excess_shell_evidence() {
     }
     let mut report = json!({"arch":"arm64","chromium":"156","cpu":"cpu","label":"latency","os":"darwin",
         "demos":{"settings":{"events":1000,"warmup":100,"p50":1,"p95":4,"p99":8,"max":10,
+        "informational":{"download":30,"shell_readiness":40,"queue_wait":1,"paint":17},
         "first_after_start":{"enforced":false,"starts":10,"max":10}}}});
     let check = |report: &Value| check_record_latency(report, true, &["settings"]);
     check(&report);

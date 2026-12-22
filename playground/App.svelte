@@ -323,7 +323,15 @@
   let preferences: Settings = JSON.parse(initial);
   let shellNotice = "";
   onMount(() => {
-    controller.startShell(state, message => shellNotice = message);
+    let announcements = Promise.resolve();
+    controller.startShell(state, message => {
+      announcements = announcements.then(async () => {
+        shellNotice = "";
+        await tick();
+        shellNotice = message;
+        await tick();
+      });
+    });
     const unsubscribe = controller.shell!.subscribe(value => preferences = value);
     void loadDemos().then(list => demos = list);
     try { cards = gallery(manifest, controller.manifestText); }
@@ -673,8 +681,8 @@
     </main>
   {/if}
   <footer>
-    {#if shellNotice}<span role="status">{shellNotice}</span>{/if}
     <span role="status">{$state.status}{loading ? " · Opening…" : ""}</span>
+    <span class="shell-notice" role="status">{shellNotice}</span>
     {#if showTimer}<span>{$state.elapsed} s {$state.elapsed >= activeDeadline - 10 ? " · " + Math.max(0, activeDeadline - $state.elapsed) + " s remaining" : ""}</span>{/if}
     {#if project}<span>Revision {$state.revision}</span>{/if}
     {#if $state.undo}<button on:click={() => reset(false, true)}>Undo reset</button>{/if}

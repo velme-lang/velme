@@ -1,16 +1,16 @@
 // D-327. Only this lane owns shell bytes and the shell Worker. The Stage 0 dispatcher never awaits a submission.
-import type { ShellOutcome } from "./state.ts";
+import { reportSubscriberError, type ShellOutcome } from "./state.ts";
 import { commitIntents, settingsPolicy } from "./intent-policy.ts";
 import { frame, sections, yieldOnce, type Asset, type Digest } from "./stage1.ts";
 
 const bindings = {
-  set_theme: { field: "theme", goal: "SetTheme", values: ["system", "light", "dark"] },
-  set_font: { field: "font", goal: "SetFont", values: ["monospace", "Menlo", "Courier"] },
-  set_size: { field: "size", goal: "SetSize", values: ["16", "18", "20", "24"] },
+  set_theme: { goal: "SetTheme", values: ["system", "light", "dark"] },
+  set_font: { goal: "SetFont", values: ["monospace", "Menlo", "Courier"] },
+  set_size: { goal: "SetSize", values: ["16", "18", "20", "24"] },
 } as const;
 type Kind = keyof typeof bindings;
 export type Change = { [K in Kind]: { kind: K; value: typeof bindings[K]["values"][number] } }[Kind];
-export type Settings = { readonly [K in Kind as typeof bindings[K]["field"]]: typeof bindings[K]["values"][number] };
+export type Settings = { readonly [K in Kind as K extends `set_${infer Field}` ? Field : never]: typeof bindings[K]["values"][number] };
 export type Outcome = "committed" | "refused" | "cancelled" | "superseded" | "disabled" | "overflow" | "failed";
 type Fault = "worker" | "timeout" | "startup" | "handshake" | "startup_timeout";
 type Entry = { change: Change; sequence: string; settle: (outcome: Outcome, code?: Fault | "refused_commit" | "refused_step") => void };
@@ -30,7 +30,7 @@ const payload = (value: string) => JSON.stringify({ value });
 
 function stepReply(data: any) {
   if (data?.op !== "step" || !(data.reply instanceof Uint8Array) || data.reply.byteLength > 256 * 1024) {
-    throw Error("step");
+    throw Error();
   }
   return sections(data.reply);
 }
@@ -44,26 +44,27 @@ export function valid(change: Change) {
 // The digest pins the entire closure. Independently match the release policy to the host's closed binding.
 async function verifiedTable({ manifest, wasm, pin, asset, digest }: Release, signal: AbortSignal) {
   const base = "releases/" + pin.id + "/";
-  const table = base + "shell-table-" + pin.shellTable + ".json";
-  const worker = base + "shell-worker-" + pin.shellWorker + ".mjs";
-  const hashes = manifest.sha256;
-  if (manifest.release_id !== pin.id || manifest.shell_table !== "shell-table.json" ||
-      manifest.workers?.shell !== "shell-worker.mjs" || hashes["shell-table.json"] !== pin.shellTable ||
-      hashes[table] !== pin.shellTable || hashes["shell-worker.mjs"] !== pin.shellWorker ||
-      hashes[worker] !== pin.shellWorker) throw Error("manifest");
+  function pinned(file: string, name: string, ext: string, hash: string) {
+    const path = base + name + "-" + hash + ext;
+    if (manifest.release_id !== pin.id || file !== name + ext ||
+        manifest.sha256[file] !== hash || manifest.sha256[path] !== hash) throw Error();
+    return path;
+  }
+  const table = pinned(manifest.shell_table, "shell-table", ".json", pin.shellTable);
+  const worker = pinned(manifest.workers?.shell, "shell-worker", ".mjs", pin.shellWorker);
   const [bytes, entry] = await Promise.all([asset(table, 1024 * 1024, signal), asset(worker, 64 * 1024, signal)]);
-  if (await digest(bytes) !== pin.shellTable || await digest(entry) !== pin.shellWorker) throw Error("digest");
+  if (await digest(bytes) !== pin.shellTable || await digest(entry) !== pin.shellWorker) throw Error();
   const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   const record = parsed.demos[0];
   if (parsed.format !== "velme-shell-table/1" || parsed.release !== pin.id || parsed.demos.length !== 1 ||
       record.id !== "settings" || record.state !== "Settings" || record.initial !== initial ||
       record.intents.kinds.length || record.intents.targets.length || record.intents.max_per_step !== 0 ||
       record.caps.next_state_bytes !== 65536 || record.caps.list_items !== 1000 ||
-      record.events.length !== Object.keys(bindings).length) throw Error("settings");
+      record.events.length !== Object.keys(bindings).length) throw Error();
   for (const [index, [kind, binding]] of Object.entries(bindings).entries()) {
     const event = record.events[index];
     if (event.kind !== kind || event.goal !== binding.goal || event.payload !== "Change" ||
-        JSON.stringify(event.payloads) !== JSON.stringify(binding.values.map(payload))) throw Error("binding");
+        JSON.stringify(event.payloads) !== JSON.stringify(binding.values.map(payload))) throw Error();
   }
   return { url: "/" + worker, table: bytes, bytes: wasm.slice(0) };
 }
@@ -71,7 +72,7 @@ async function verifiedTable({ manifest, wasm, pin, asset, digest }: Release, si
 export class ShellLane {
   #release: Release;
   #publish?: (bytes: string) => void;
-  #record?: (entry: ShellOutcome) => void;
+  #record: (entry: ShellOutcome) => void;
   #commit: (bytes: string, entry: ShellOutcome) => boolean;
   #notice: (message: string) => void;
   #attempt?: Attempt;
@@ -116,9 +117,10 @@ export class ShellLane {
     let entry: Entry | undefined;
     const result = new Promise<Outcome>(resolve => {
       const settle: Entry["settle"] = (outcome, code) => {
-        if (outcome !== "committed" && outcome !== "failed") {
-          this.#record?.(this.#outcome(code ?? outcome, entry?.sequence ?? null));
-        } else if (code) this.#record?.(this.#outcome(code, entry?.sequence ?? null));
+        const logged = code ?? outcome;
+        if (logged !== "committed" && logged !== "failed") {
+          this.#record(this.#outcome(logged, entry?.sequence ?? null));
+        }
         resolve(outcome);
       };
       if (this.#disposed) return settle("superseded");
@@ -133,35 +135,49 @@ export class ShellLane {
       this.#queue.push(entry);
       this.#drain();
     });
-    return { result, sequence: entry?.sequence ?? null, cancel: () => { if (entry) this.#cancel(entry); } };
+    return { result, sequence: entry?.sequence ?? null, cancel: () => { if (entry) this.#afterCommit(() => this.#cancel(entry!)); } };
   }
 
   #deferred?: (() => void)[];
 
   synchronize(bytes: string, fallbackCommit = false) {
-    if (this.#deferred) {
-      this.#deferred.push(() => this.synchronize(bytes, fallbackCommit));
-      return;
-    }
-    if (this.#disposed || (!fallbackCommit && bytes === this.#bytes)) return;
-    if (this.#active || this.#queue.length) this.reset();
+    const through = this.#sequence;
+    this.#afterCommit(() => {
+      if (this.#disposed || (!fallbackCommit && bytes === this.#bytes)) return;
+      if (this.#active || this.#pending(through)) this.#reset(through);
+      this.#publishBytes(bytes);
+    });
+  }
+
+  #publishBytes(bytes: string) {
     this.#bytes = bytes;
     this.#generation++;
     this.#publish?.(bytes);
   }
 
+  // Capture the last admission at the call, before deferring past the current publication.
   reset() {
-    if (this.#deferred) return void this.#deferred.push(() => this.reset());
+    const through = this.#sequence;
+    this.#afterCommit(() => this.#reset(through));
+  }
+
+  #afterCommit(action: () => void) {
+    if (this.#deferred) this.#deferred.push(action);
+    else action();
+  }
+
+  #reset(through: bigint) {
     this.#epoch++;
     this.#retire("superseded");
-    this.#flush();
+    this.#flush(through);
     if (this.#busy && !this.#disposed) this.#showStatus();
   }
 
   dispose() {
-    if (this.#deferred) return void this.#deferred.push(() => this.dispose());
-    this.#disposed = true;
-    this.reset();
+    this.#afterCommit(() => {
+      this.#disposed = true;
+      this.#reset(this.#sequence);
+    });
   }
 
   #start() {
@@ -186,7 +202,7 @@ export class ShellLane {
           try {
             const [header, bytes, intents] = stepReply(data);
             if (data.error || header !== warmup + ',"status":"ok"}' || bytes !== initial || intents !== "[]") {
-              throw Error("warm-up");
+              throw Error();
             }
           } catch { return this.#fault("startup"); }
           clearTimeout(attempt.timer);
@@ -244,15 +260,17 @@ export class ShellLane {
     if (!header?.startsWith(step.fence + ",")) return;
     clearTimeout(step.timer);
     const { change } = step.entry;
-    const expected = { ...JSON.parse(this.#bytes), [bindings[change.kind].field]: change.value };
+    const expected = { ...JSON.parse(this.#bytes), [change.kind.slice(4)]: change.value };
     // Subscribers may invalidate work synchronously during dispatch or publication.
     const deferred: (() => void)[] = [];
     this.#deferred = deferred;
     try {
       this.#complete(step, header, bytes, intents, expected);
     } finally {
+      for (const action of deferred) {
+        try { action(); } catch (error) { reportSubscriberError(error); }
+      }
       this.#deferred = undefined;
-      for (const action of deferred) action();
       this.#drain();
     }
   }
@@ -277,12 +295,10 @@ export class ShellLane {
   #publishStep(step: Step, bytes: string) {
     if (this.#active !== step) return;
     this.#active = undefined;
-    this.#bytes = bytes;
-    this.#generation++;
     this.#failures = 0;
     this.#code = "";
     step.entry.settle("committed");
-    this.#publish?.(bytes);
+    this.#publishBytes(bytes);
     this.#showStatus();
   }
 
@@ -300,7 +316,7 @@ export class ShellLane {
 
   #fault(code: Fault) {
     if (this.#attempt && !this.#attempt.ready) {
-      this.#record?.({ ...this.#outcome(code, null), attempt: this.#attempt.instance });
+      this.#record({ ...this.#outcome(code, null), attempt: this.#attempt.instance });
     }
     const count = !this.#attempt?.ready || !!this.#active;
     this.#retire("failed", code);
@@ -309,7 +325,6 @@ export class ShellLane {
   }
 
   #cancel(entry: Entry) {
-    if (this.#deferred) return void this.#deferred.push(() => this.#cancel(entry));
     if (this.#active?.entry === entry) {
       this.#retire("cancelled");
       this.#drain();
@@ -338,7 +353,11 @@ export class ShellLane {
     }
   }
 
-  #flush() {
-    for (const entry of this.#queue.splice(0)) entry.settle("superseded");
+  #pending(through: bigint) {
+    return this.#queue.length && BigInt(this.#queue[0].sequence) <= through;
+  }
+
+  #flush(through = this.#sequence) {
+    while (this.#pending(through)) this.#queue.shift()!.settle("superseded");
   }
 }

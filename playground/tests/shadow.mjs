@@ -23,10 +23,18 @@ function settings(state) {
 async function mutantAdapter(field) {
   const source = file => readFileSync(new URL("../" + file, import.meta.url), "utf8");
   const module = text => "data:text/javascript;base64," + Buffer.from(stripTypeScriptTypes(text)).toString("base64");
-  const shell = source("shell.ts").replace("./stage1.ts", new URL("../stage1.ts", import.meta.url).href)
+  const shell = source("shell.ts").replace("./state.ts", new URL("../state.ts", import.meta.url).href)
+    .replace("./stage1.ts", new URL("../stage1.ts", import.meta.url).href)
     .replace("./intent-policy.ts", new URL("../intent-policy.ts", import.meta.url).href);
-  const altered = field === "missing refusal" ? shell.replace("this.#record?.(this.#outcome(code ?? outcome",
-    'if (code !== "refused_commit") this.#record?.(this.#outcome(code ?? outcome') :
+  if (field === "fallback font") {
+    const adapter = source("adapter.ts").replace("./state.ts", new URL("../state.ts", import.meta.url).href)
+      .replace("./shell.ts", module(shell));
+    const dropped = adapter.replace("notice(fallback);", 'if (change.kind === "set_font") return; notice(fallback);');
+    assert.notEqual(dropped, adapter);
+    return (await import(module(dropped))).settingsAdapter;
+  }
+  const altered = field === "missing refusal" ? shell.replace("this.#record(this.#outcome(logged",
+    'if (code !== "refused_commit") this.#record(this.#outcome(logged') :
     field === "field" ? shell.replace("bytes === JSON.stringify(expected)", "true").replace("projection: expected", "projection: JSON.parse(bytes)") :
     field === "intent" ? shell.replace("commitIntents(settingsPolicy, intents,", 'commitIntents(settingsPolicy, "[]",') :
     field === "twice" ? shell.replace("step.entry.settle(\"committed\");",
@@ -155,11 +163,11 @@ async function session(goal, run, mutant, state, domain) {
     scheduled.push([ticket, outcome, code]);
     if (ticket.sequence) queue.splice(queue.indexOf(ticket), 1);
     if (ticket === active) active = undefined;
-    if (outcome === "committed" || code === "fallback") {
+    if (outcome === "committed") {
+      failures = 0;
       oracle = apply(oracle, ticket.change);
       generation++;
     }
-    if (outcome === "committed") failures = 0;
     if (outcome === "failed" || code === "refused_step" || code === "refused_commit") failures++;
   }
   async function check() {
@@ -174,7 +182,7 @@ async function session(goal, run, mutant, state, domain) {
     assert.deepEqual(terminals, scheduled.filter(([, outcome]) => outcome !== "fallback").map(([ticket, outcome]) => [ticket, outcome]), "terminal outcome");
     const commit = scheduled.some(([, , code]) => code === "committed");
     const published = commit || scheduled.some(([, , code]) => code === "fallback");
-    assert.deepEqual(dispatches.splice(0), commit ? [{ kind: "settings", ...oracle }] : [], "host dispatch");
+    assert.deepEqual(dispatches.splice(0), published ? [{ kind: "settings", ...oracle }] : [], "host dispatch");
     assert.deepEqual(publications.splice(0), published ? [oracle] : [], "subscriber publication");
     const added = scheduled.length + Number(resetPending);
     const entries = added ? log.events.slice(-added) : [];
@@ -268,7 +276,7 @@ async function session(goal, run, mutant, state, domain) {
     if (failures >= 3) {
       settle(ticket, "disabled");
       await check();
-      assert(comparison.dispatch({ kind: "settings", ...observed, ...edit }));
+      lane.change(change);
       scheduled.push([ticket, "fallback", "fallback"]);
       oracle = apply(oracle, change);
       generation++;
@@ -439,8 +447,15 @@ export async function settingsParity(goal, entries, domain) {
   let compared = 0;
   const seen = new Set();
   let prior = bytes;
-  await goal.start("1");
+  const fence = { release: goal.program.release, instance: "1", epoch: "0", revision: "0" };
+  await goal.start(fence.instance);
   try {
+    const warmup = { ...fence, event: "0", generation: "0" };
+    const request = frame([JSON.stringify({ ...warmup, demo: "settings", kind: "set_theme" }), bytes, '{"value":"system"}']);
+    await goal.post(request, true);
+    assert.deepEqual(await goal.step(request, true), frame([
+      JSON.stringify({ ...warmup, record: "settings", status: "ok" }), bytes, "[]"
+    ]), "settings parity warm-up");
     for (const [i, entry] of entries.entries()) {
       const { demo, kind, state, payload, next_state, intents } = entry;
       assert.equal(demo, "settings");
@@ -449,8 +464,7 @@ export async function settingsParity(goal, entries, domain) {
       assert.equal(intents, "[]");
       const next = apply(JSON.parse(state), { kind, value: JSON.parse(payload).value });
       assert.deepEqual(JSON.parse(next_state), next, "native projection");
-      const ids = { release: goal.program.release, instance: "1", epoch: "0", revision: "0",
-        event: String(i + 1), generation: String(i) };
+      const ids = { ...fence, event: String(i + 1), generation: String(i) };
       await goal.post(frame([JSON.stringify({ ...ids, demo, kind }), state, payload]));
       assert.deepEqual(await goal.step(), frame([
         JSON.stringify({ ...ids, record: demo, status: "ok" }), next_state, intents
@@ -497,6 +511,13 @@ export async function shadow(goal, corpus = JSON.parse(readFileSync(new URL("./s
       { release: "a".repeat(128), digest: "b".repeat(128) } }, eviction(cap));
     goal.completed?.(cap, digest);
   }
+}
+
+export async function missingFallbackFont(goal) {
+  await assert.rejects(session(goal, async ({ step }) => {
+    for (let i = 0; i < 3; i++) await step(theme, "refused_commit");
+    await step(font);
+  }, "fallback font"), /host dispatch/);
 }
 
 export async function missingCommitRefusal(goal) {

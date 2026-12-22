@@ -62,6 +62,9 @@ for (const path of files) {
     if (ts.isCallExpression(node)) {
       const call = node.expression;
       const name = call.name?.text ?? call.getText();
+      const receiver = call.expression;
+      if (path !== "adapter.ts" && ["call", "apply", "bind"].includes(call.name?.text ?? call.argumentExpression?.text) &&
+          (receiver?.name?.text ?? receiver?.argumentExpression?.text) === "dispatch") reject(path, "settings");
       const decl = checker.getResolvedSignature(node)?.declaration;
       const target = decl?.name?.getText() === "dispatch" && /(^|\/)state\.ts$/.test(decl.getSourceFile().fileName);
       if ((target || name === "dispatch") && node.arguments.length && path !== "adapter.ts") {

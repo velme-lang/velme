@@ -30,6 +30,6 @@ test("ac_web_07 adapter writes and dispatch bypasses", () => {
 
 test("ac_web_07 finding_4 finding_5 dispatch discriminants in script and markup", () => {
   for (const name of ["dispatch-bypass.ts", "dispatch-bypass.svelte"]) {
-    fixture(name, ["settings", "settings", "settings"]);
+    fixture(name, Array(name.endsWith(".ts") ? 9 : 3).fill("settings"));
   }
 });

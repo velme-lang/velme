@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ShellLane } from "./shell.ts";
 import { frame, sections } from "./stage1.ts";
-import { harness, theme, font, size, turn, record, settings, pin } from "./tests/shell-harness.mjs";
+import { harness, theme, font, size, turn, record } from "./tests/shell-harness.mjs";
 
 function startup(t) {
   const commits = [], publications = [], log = [];
@@ -297,4 +297,53 @@ test("ac_web_06 reset and cancellation clear only the overflow notice", async t 
   timers.at(-1).fn();
   lane.reset();
   assert.doesNotMatch(notices.at(-1), /built-in/);
+});
+
+test("ac_web_06 deferred reset notice cannot strand later actions or submissions", async t => {
+  const errors = [];
+  t.mock.method(console, "error", error => errors.push(error));
+  let armed = true;
+  const { lane, latest } = harness(t, true, record, undefined, release =>
+    new ShellLane(release, () => true, message => {
+      if (message || armed === undefined) return;
+      if (!armed) throw Error("reset notice");
+      armed = false;
+      // Overflow inside the commit notice so that reset has a busy notice to clear.
+      for (let i = 0; i < 9; i++) lane.submit(theme);
+      lane.reset();
+      lane.reset();
+    }));
+  await turn();
+  latest().ready();
+  const first = lane.submit(theme);
+  latest().reply();
+  assert.equal(await first.result, "committed");
+  assert.equal(lane.status.epoch, "2");
+  assert.equal(errors[0].message, "reset notice");
+  armed = undefined;
+  const next = lane.submit(font);
+  await turn();
+  latest().ready();
+  latest().reply();
+  assert.equal(await next.result, "committed");
+});
+
+test("ac_web_06 manifest identity and all hashes precede Worker creation", async t => {
+  for (const key of ["shell_table", "worker", "release_id", "shell-table.json", "shell-worker.mjs",
+    "releases/r/shell-table-t.json", "releases/r/shell-worker-w.mjs"]) {
+    const { lane, instances } = harness(t, true, record, undefined, release => {
+      const manifest = release.manifest;
+      if (key === "worker") manifest.workers.shell = "wrong";
+      else if (key in manifest) manifest[key] = "wrong";
+      else {
+        assert(key in manifest.sha256);
+        manifest.sha256[key] = "wrong";
+      }
+      return new ShellLane(release, () => true, () => {});
+    });
+    await turn();
+    assert.equal(instances.length, 0, key);
+    assert.equal(lane.status.code, "startup", key);
+    assert.equal(lane.status.failures, 1);
+  }
 });

@@ -1,5 +1,6 @@
 // AC-WEB-06. Interpose only on page delivery and the clock. All four Workers run the staged release.
 import { shadow, mutants, settingsDomain, settingsParity } from "../../playground/tests/shadow.mjs";
+import { frame, sections } from "../../playground/stage1.ts";
 import os from "node:os";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -68,7 +69,10 @@ function instrument(stall) {
               trace.late.push(() => deliver(event));
             }
           }
-          if (data.op === "step" && this.warmup) return;
+          if (data.op === "step" && this.warmup) {
+            trace.readyAt = now();
+            return;
+          }
           if (data.op === "step" && trace.breakStep) {
             const mode = trace.breakStep;
             delete trace.breakStep;
@@ -107,6 +111,7 @@ function instrument(stall) {
         }
         if (data.op === "step") {
           trace.stepTimer = trace.lastTimer;
+          trace.postedAt = now();
           const view = new DataView(data.frame.buffer);
           const n = view.getUint32(0, true);
           const text = new TextDecoder();
@@ -248,6 +253,48 @@ async function suspension(inFlight) {
   const after = await status(page);
   assert.equal(+after.generation, +before.generation + 1);
   assert.equal(after.failures, 0);
+  await page.close();
+}
+
+async function repeatedNotices() {
+  const page = await visit();
+  await ready(page);
+  await openProject(page);
+  await page.locator(".cm-content").waitFor();
+  const footer = page.locator("footer");
+  const captures = process.env.VELME_FOOTER_CAPTURES;
+  await page.evaluate(() => {
+    const footer = document.querySelector("footer");
+    trace.region = footer.querySelector(".shell-notice");
+    if (!trace.region || trace.region.textContent) throw Error("missing empty footer status");
+    const left = trace.region.previousElementSibling.getBoundingClientRect().right;
+    const right = trace.region.nextElementSibling.getBoundingClientRect().left;
+    if (right - left !== parseFloat(getComputedStyle(footer).columnGap)) throw Error("empty footer gap");
+  });
+  if (captures) await footer.screenshot({ path: captures + "/empty.png" });
+  await click(page, "Settings");
+  await page.getByLabel("Theme").focus();
+  await page.evaluate(() => {
+    const regions = [trace.region, document.querySelector('dialog[open] [role="status"]')];
+    trace.updates = regions.map((region, i) => {
+      new MutationObserver(() => {
+        if (region.textContent.includes("previous settings")) trace.updates[i]++;
+      }).observe(region, { subtree: true, childList: true, characterData: true });
+      return 0;
+    });
+  });
+  for (const count of [1, 2]) {
+    await page.evaluate(() => trace.breakStep = "refuse");
+    assert.equal(await submit(page, theme), "refused");
+    assert.deepEqual(await page.evaluate(() => trace.updates), [count, count], "repeated live notice");
+    assert(await page.getByLabel("Theme").evaluate(el => el === document.activeElement));
+  }
+  await click(page, "Close");
+  await notice(page, "previous settings");
+  if (captures) await footer.screenshot({ path: captures + "/notice.png" });
+  assert.equal(await submit(page, theme), "committed");
+  assert(await page.evaluate(() => trace.region === document.querySelector('footer .shell-notice[role="status"]') &&
+    !trace.region.textContent));
   await page.close();
 }
 
@@ -417,6 +464,30 @@ async function ac_web_11() {
       return { events: sorted.length, warmup: 100, p50: sorted[499], p95: sorted[949], p99: sorted[989],
         max: sorted.at(-1) };
     }, cases.map(({ kind, payload }) => ({ kind, value: JSON.parse(payload).value })));
+    // R-WEB-03. Sample separately from the timed corpus. Two frames allow a paint after commit.
+    settings.informational = await page.evaluate(async ({ paths, theme, font }) => {
+      const assets = paths.map(path => {
+        const url = new URL(path, location.href).href;
+        const asset = performance.getEntriesByName(url, "resource")[0];
+        if (!asset?.responseEnd) throw Error("missing Settings download timing " + path);
+        return asset;
+      });
+      const shell = window.velme.shell;
+      const first = shell.submit(theme);
+      const queuedAt = performance.now();
+      const second = shell.submit(font);
+      if (await first.result !== "committed" || await second.result !== "committed" || trace.postedAt < queuedAt) {
+        throw Error("missing Settings queue timing");
+      }
+      const committedAt = performance.now();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return {
+        download: Math.max(...assets.map(a => a.responseEnd)) - Math.min(...assets.map(a => a.startTime)),
+        shell_readiness: trace.readyAt,
+        queue_wait: trace.postedAt - queuedAt,
+        paint: performance.now() - committedAt,
+      };
+    }, { paths: [site.wasm, site.shellTable, site.shellWorker], theme, font });
     settings.first_after_start = { enforced: false, starts: firsts.length, max: Math.max(...firsts) };
     await writeFile(process.env.VELME_SHELL_LATENCY, JSON.stringify({
       label: "Settings round trip in ms", chromium: browser.version(), cpu: os.cpus()[0].model,
@@ -625,8 +696,8 @@ async function closure() {
 }
 
 // Sample live linear memories through Chromium, without modifying any Worker entry.
-let peak = 0;
-async function memorySample(page) {
+const memory = {};
+async function memorySample(page, phase) {
   const cdp = await page.context().newCDPSession(page);
   let id = 0;
   const workers = new Set();
@@ -658,13 +729,12 @@ async function memorySample(page) {
       return answer.result.value;
     }));
     assert.deepEqual(values.map(([role]) => role).sort(), ["build", "execution", "shell", "state"]);
-    let total = 0;
+    const peaks = memory[phase] ??= {};
     for (const [role, sizes] of values) {
       assert.equal(sizes.length, 1, role);
       assert(sizes[0] > 0 && sizes[0] <= 128 * 1024 * 1024, role);
-      total += sizes[0];
+      peaks[role] = Math.max(peaks[role] ?? 0, sizes[0]);
     }
-    peak = Math.max(peak, total);
   } finally {
     await cdp.detach();
   }
@@ -684,7 +754,7 @@ async function lanes() {
   await mug.click();
   const quantity = n => page.waitForFunction(n => document.body.innerText.includes("Mug × " + n), n);
   await quantity(1);
-  await memorySample(page);
+  await memorySample(page, "cart");
   const epoch = (await status(page)).epoch;
   for (const [index, role] of ["build", "execution"].entries()) {
     // The locked frame can complete a direct Build with a live port and no provider requests.
@@ -702,7 +772,7 @@ async function lanes() {
     assert.equal(await page.evaluate(() => trace.operation), role === "build" ? "build" : "inspect");
     if (role === "build") assert(await page.evaluate(() => window.velme.portOpen));
     assert.equal(await submit(page, font), "committed");
-    await memorySample(page);
+    await memorySample(page, role);
     // Cancel an active step to force termination, then substitute the table at restart.
     await page.evaluate(change => {
       const step = window.velme.shell.submit(change);
@@ -825,13 +895,23 @@ async function lockedShadow() {
       return result?.reply;
     };
   });
-  let starts = 0;
+  let starts = 0, pending;
+  async function discard() {
+    if (!pending) return;
+    const request = pending;
+    pending = undefined;
+    const reply = await page.evaluate(() => trace.consume());
+    const { demo, kind, ...ids } = JSON.parse(sections(request)[0]);
+    assert.equal(sections(new Uint8Array(reply))[0], JSON.stringify({ ...ids, record: demo, status: "ok" }),
+      "suppressed shadow reply");
+  }
   const goal = {
     program, identity, calls: 0,
     completed(name, schedule) { cases.push({ name, schedule, ...program }); },
     async start(instance) {
       await page.evaluate(({ url, instance }) => {
         if (trace.shadow) throw Error("missing termination");
+        trace.deadline = performance.now() + 30000;
         trace.shadow = new Worker(url, { type: "module", name: "shell" });
         trace.message = { ...trace.init, instance };
       }, { url: site.origin + site.shellWorker, instance });
@@ -841,25 +921,28 @@ async function lockedShadow() {
       return hello;
     },
     async stop() {
-      await page.evaluate(async () => {
-        try {
-          // The injected boundary suppresses delivery, never a real transport error.
-          await trace.consume();
-        } finally {
+      try {
+        await discard();
+      } finally {
+        await page.evaluate(() => {
           trace.shadow.terminate();
           trace.shadow = null;
-        }
-      });
+        });
+      }
     },
     async post(bytes, warmup = false) {
-      await page.evaluate(async ({ bytes, warmup }) => {
-        await trace.consume();
+      await discard();
+      await page.evaluate(({ bytes, warmup }) => {
         const message = { op: "step", frame: new Uint8Array(bytes) };
-        trace.pending = window.shadowRequest(trace.shadow, message, warmup ? 30000 : 100)
+        const budget = warmup ? trace.deadline - performance.now() : 100;
+        if (budget <= 0) throw Error("shadow startup timeout");
+        trace.pending = window.shadowRequest(trace.shadow, message, budget)
           .then(reply => ({ reply }), error => ({ error: error.message }));
       }, { bytes: [...bytes], warmup });
+      pending = bytes;
     },
     async step(_, warmup) {
+      pending = undefined;
       const reply = await page.evaluate(() => trace.consume());
       assert(reply, "missing shadow reply");
       if (!warmup) this.calls++;
@@ -873,6 +956,24 @@ async function lockedShadow() {
   await goal.post([]);
   await assert.rejects(goal.post([]), /suppressed refusal transport/);
   await goal.stop();
+  // Only the suppressed reply is wrong. Exercise both ways a pending response can be discarded.
+  const ids = { release: program.release, instance: "1", epoch: "0", revision: "0", event: "1", generation: "0" };
+  const probe = frame([JSON.stringify({ ...ids, demo: "settings", kind: theme.kind }), "{}", "{}"]);
+  for (const patch of [{ status: "refused" }, { event: "2" }]) {
+    const reply = frame([JSON.stringify({ ...ids, record: "settings", status: "ok", ...patch }), "{}", "[]"]);
+    await page.evaluate(bytes => {
+      trace.shadow = {
+        postMessage() { this.onmessage({ data: { op: "step", reply: new Uint8Array(bytes) } }); },
+        terminate() {}
+      };
+    }, [...reply]);
+    await goal.post(probe);
+    if (patch.status) await assert.rejects(goal.stop(), /suppressed shadow reply/);
+    else {
+      await assert.rejects(goal.post(probe), /suppressed shadow reply/);
+      await goal.stop();
+    }
+  }
   const before = await page.evaluate(() => [trace.starts, trace.stops]);
   const entries = JSON.parse(await readFile(process.env.VELME_SETTINGS_DOSSIER, "utf8"));
   const domain = [];
@@ -890,6 +991,7 @@ async function lockedShadow() {
 
 try {
   await checkFallbackCounter();
+  await repeatedNotices();
   await ac_web_11();
   await lockedShadow();
   await elapsedDeadline();
@@ -898,9 +1000,9 @@ try {
   await deadlines(false, true);
   await deadlines(true, false);
   await lanes();
-  assert(peak > 0);
-  console.log("Four-Worker sampled peak linear bytes (information only)", peak);
-  if (process.env.VELME_SHELL_MEMORY) await writeFile(process.env.VELME_SHELL_MEMORY, String(peak), { flag: "wx" });
+  assert.deepEqual(Object.keys(memory), ["cart", "build", "execution"]);
+  console.log("Worker linear bytes by phase (information only)", memory);
+  if (process.env.VELME_SHELL_MEMORY) await writeFile(process.env.VELME_SHELL_MEMORY, JSON.stringify(memory), { flag: "wx" });
   assert.deepEqual(outside, []);
 } finally {
   await browser.close();

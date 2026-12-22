@@ -2,20 +2,18 @@ import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { settingsAdapter } from "./adapter.ts";
-import { harness, theme, turn } from "./tests/shell-harness.mjs";
+import { harness, theme, turn, stepReply } from "./tests/shell-harness.mjs";
 import { replay, session } from "./state.ts";
-import { frame, sections } from "./stage1.ts";
-import { settingsDomain, generated, missingCommitRefusal, mutants, shadow } from "./tests/shadow.mjs";
+import { initial } from "./shell.ts";
+import { sections } from "./stage1.ts";
+import { settingsDomain, settingsParity, missingFallbackFont, generated, missingCommitRefusal, mutants, shadow } from "./tests/shadow.mjs";
 
 const goal = {
   program: { release: "r", digest: "t" },
   calls: 0,
   step(request, warmup) {
-    const [header, state, input] = sections(request);
-    const { demo, kind, ...ids } = JSON.parse(header);
     if (!warmup) this.calls++;
-    return frame([JSON.stringify({ ...ids, record: demo, status: "ok" }),
-      JSON.stringify({ ...JSON.parse(state), [kind.slice(4)]: JSON.parse(input).value }), "[]"]);
+    return stepReply(request);
   }
 };
 
@@ -175,4 +173,31 @@ test("settings domain and reset in shadow", async () => {
   await assert.rejects(settingsDomain(goal, [], true), /reduction before refusal/);
   await settingsDomain(goal);
   assert.equal(goal.calls - before, 48);
+});
+
+test("ac_web_08 shadow rejects a dropped fallback font change", () => missingFallbackFont(goal));
+
+test("ac_web_09 slow first evaluation warms up once before 1048 comparisons", async () => {
+  const domain = [];
+  await settingsDomain(goal, domain);
+  const events = [...Array(1000).fill([initial, "set_theme", '{"value":"system"}']), ...domain];
+  const entries = events.map(([state, kind, payload]) => ({ demo: "settings", kind, state, payload, intents: "[]",
+    next_state: JSON.stringify({ ...JSON.parse(state), [kind.slice(4)]: JSON.parse(payload).value }) }));
+  let calls = 0, warmups = 0, pending;
+  const slow = {
+    ...goal,
+    start() {}, stop() {},
+    post(request, warmup) {
+      const header = JSON.parse(sections(request)[0]);
+      assert.equal(header.event, String(calls), "first request must be event zero");
+      if (warmup) warmups++;
+      const elapsed = calls++ === 0 ? 150 : 1;
+      assert(elapsed <= (warmup ? 30000 : 100), "first evaluation exceeded step deadline");
+      pending = stepReply(request);
+    },
+    step() { return pending; }
+  };
+  assert.equal((await settingsParity(slow, entries, domain)).compared, 1048);
+  assert.equal(warmups, 1);
+  assert.equal(calls, 1049);
 });
