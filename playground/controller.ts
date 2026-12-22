@@ -328,7 +328,8 @@ export class Controller {
   get shell() {
     const shell = this.#shell;
     return shell && {
-      layout: shell.layout, panel: shell.panel, change: shell.change, subscribe: shell.subscribe, submit: shell.submit,
+      layout: shell.layout, panel: shell.panel, selection: shell.selection,
+      change: shell.change, subscribe: shell.subscribe, submit: shell.submit,
       reset: () => { this.#abandonGestures?.(); shell.reset(); },
       get status() { return shell.diagnostics; },
     };

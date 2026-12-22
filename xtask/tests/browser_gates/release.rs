@@ -271,7 +271,7 @@ pub(super) struct Reports {
 
 /// Maximum simultaneous sampled linear memory across the four Workers (R-WEB-03).
 pub(super) fn aggregate_peak(samples: &Value, ceiling: u64) -> u64 {
-    const PHASES: [&str; 5] = ["layout", "panel", "cart", "build", "execution"];
+    const PHASES: [&str; 6] = ["layout", "panel", "selection", "cart", "build", "execution"];
     const ROLES: [&str; 4] = ["build", "execution", "shell", "state"];
     assert_eq!(samples.as_object().expect("memory phases").len(), PHASES.len());
     PHASES
@@ -308,7 +308,7 @@ fn validate_shell(evidence: &Value) {
     }
     let enforced = std::env::var_os("VELME_LATENCY_REFERENCE").is_some_and(|v| v == "1");
     assert_eq!(
-        state::check_record_latency(&raw, enforced, &["settings", "layout", "panel"]),
+        state::check_record_latency(&raw, enforced, &["settings", "layout", "panel", "selection"]),
         evidence["latency"]
     );
 }
@@ -695,15 +695,17 @@ fn ac_web_01_p7b_g8_7_rejects_linker_mismatch_before_staging() {
 fn shell_fixture() -> Value {
     let raw = json!({"arch":"arm64","chromium":"156","cpu":"cpu","label":"latency","os":"darwin",
         "demos":{"layout":{"events":1000,"warmup":100,"p50":1,"p95":4,"p99":8,"max":10,"first_after_start":{"enforced":false,"starts":10,"max":10}},
-        "panel":{"events":1000,"warmup":100,"p50":1,"p95":4,"p99":8,"max":10,"first_after_start":{"enforced":false,"starts":10,"max":10}},"settings":{"events":1000,"warmup":100,"p50":1,"p95":4,"p99":8,"max":10,
+        "panel":{"events":1000,"warmup":100,"p50":1,"p95":4,"p99":8,"max":10,"first_after_start":{"enforced":false,"starts":10,"max":10}},
+        "selection":{"events":1000,"warmup":100,"p50":1,"p95":4,"p99":8,"max":10,"first_after_start":{"enforced":false,"starts":10,"max":10}},"settings":{"events":1000,"warmup":100,"p50":1,"p95":4,"p99":8,"max":10,
         "informational":{"download":30,"shell_readiness":40,"queue_wait":1,"paint":17},
         "first_after_start":{"enforced":false,"starts":10,"max":10}}}});
     let enforced = std::env::var_os("VELME_LATENCY_REFERENCE").is_some_and(|v| v == "1");
     let peaks = json!({"build":65536,"execution":65536,"shell":65536,"state":65536});
     json!({"measured":{"layout":{"events":303,"max_fuel":1,"max_next_state_bytes":1,"max_list_items":0},
-        "panel":{"events":36,"max_fuel":1,"max_next_state_bytes":1,"max_list_items":0},"events":1000,"max_fuel":1,"max_next_state_bytes":1,"max_list_items":0},
-        "latency":state::check_record_latency(&raw,enforced,&["settings", "layout", "panel"]), "watchdog_ms":100,
-        "worker_peaks_bytes":{"layout":peaks,"panel":peaks,"cart":peaks,"build":peaks,"execution":peaks},
+        "panel":{"events":36,"max_fuel":1,"max_next_state_bytes":1,"max_list_items":0},
+        "selection":{"events":64,"max_fuel":1,"max_next_state_bytes":1,"max_list_items":0},"events":1000,"max_fuel":1,"max_next_state_bytes":1,"max_list_items":0},
+        "latency":state::check_record_latency(&raw,enforced,&["settings", "layout", "panel", "selection"]), "watchdog_ms":100,
+        "worker_peaks_bytes":{"layout":peaks,"panel":peaks,"selection":peaks,"cart":peaks,"build":peaks,"execution":peaks},
         "memory_ceiling_bytes":134217728,"aggregate_peak_bytes":262144})
 }
 
@@ -714,7 +716,7 @@ fn ac_web_11_review_worker_peaks() {
     valid["aggregate_peak_bytes"] = json!(327680);
     validate_shell(&valid);
     let reject = |bad| assert!(std::panic::catch_unwind(|| validate_shell(&bad)).is_err());
-    for phase in ["layout", "panel", "cart", "build", "execution"] {
+    for phase in ["layout", "panel", "selection", "cart", "build", "execution"] {
         let mut bad = valid.clone();
         bad["worker_peaks_bytes"].as_object_mut().unwrap().remove(phase);
         reject(bad);
@@ -1331,11 +1333,14 @@ fn publication_requires_every_shell_record() {
         ("/latency/demos", "settings"),
         ("/latency/demos", "layout"),
         ("/latency/demos", "panel"),
+        ("/latency/demos", "selection"),
         ("/measured", "events"),
         ("/measured", "layout"),
         ("/measured", "panel"),
+        ("/measured", "selection"),
         ("/worker_peaks_bytes", "layout"),
         ("/worker_peaks_bytes", "panel"),
+        ("/worker_peaks_bytes", "selection"),
     ] {
         let mut bad = valid.clone();
         bad.pointer_mut(path)

@@ -1,5 +1,5 @@
 // D-327. Only this lane owns shell bytes and the shell Worker. The Stage 0 dispatcher never awaits a submission.
-import { decimal, reportSubscriberError, tabs, type Projections, type RecordId as Id, type ShellOutcome } from "./state.ts";
+import { decimal, reportSubscriberError, rowSelector, tabs, type Projections, type RecordId as Id, type ShellOutcome } from "./state.ts";
 import { commitIntents, settingsPolicy } from "./intent-policy.ts";
 import { frame, sections, yieldOnce, type Asset, type Digest } from "./stage1.ts";
 
@@ -23,11 +23,15 @@ type Step = { entry: Entry; fence: string; timer: number };
 export const initial = JSON.stringify({ font: "monospace", size: "16", theme: "system" });
 export type Layout = { readonly split: number };
 export type Panel = { readonly selected: typeof tabs[number] };
+export type Selection = { readonly row: string };
 // `requirement` is host data: the latest host requirement when the user acted (D-366). The goal never sees it.
 export type Submission = Change | { kind: "set_split"; value: number } |
-  { kind: "set_panel"; value: Panel["selected"]; requirement: string };
+  { kind: "set_panel"; value: Panel["selected"]; requirement: string } |
+  { kind: "select_row"; value: string };
 type Policy = {
-  state: string; initial: string; events: Record<string, { goal: string; values: readonly (string | number)[] }>;
+  // An event without `values` takes a row selector instead of a catalog (D-368).
+  state: string; initial: string; events: Record<string, { goal: string; values?: readonly (string | number)[] }>;
+  // Without `busy`, the page announces the record's outcomes: only it knows whether an action is still the latest.
   warm: Submission; failure: string; busy?: string; next: (bytes: string, change: any) => object;
 };
 const records: Record<Id, Policy> = {
@@ -39,11 +43,15 @@ const records: Record<Id, Policy> = {
   }, warm: { kind: "set_split", value: 55 },
     failure: "Layout wasn't changed. Your previous layout is still active.", busy: "Layout is",
     next: (_, { value }) => ({ split: Math.max(30, Math.min(70, value)) }) },
-  // The page knows whether a selection is still the latest action, so only it announces this record's outcome.
   panel: { state: "Panel", initial: '{"selected":"Check"}', events: { set_panel: { goal: "SelectPanel", values: tabs } },
     warm: { kind: "set_panel", value: "Check", requirement: "0" },
     failure: "Panel wasn't changed. Your previous panel is open again.",
     next: (_, { value }) => ({ selected: value }) },
+  // Only warm-up sends the empty value (D-363).
+  selection: { state: "Selection", initial: '{"row":""}', events: { select_row: { goal: "SelectRow" } },
+    warm: { kind: "select_row", value: "" },
+    failure: "The highlighted problem wasn't changed. The editor stays where it is.",
+    next: (_, { value }) => ({ row: value }) },
 };
 const ids = Object.keys(records) as Id[];
 const owner = (change: Submission): Id => ids.find(id => Object.hasOwn(records[id].events, change?.kind)) ?? "settings";
@@ -65,8 +73,9 @@ export function valid(change: Submission) {
   const { events } = records[owner(change)];
   if (!change || typeof change.kind !== "string" || !Object.hasOwn(events, change.kind)) return false;
   const panel = change.kind === "set_panel";
+  const { values } = events[change.kind];
   return Object.keys(change).length === (panel ? 3 : 2) && Object.hasOwn(change, "kind") && Object.hasOwn(change, "value") &&
-    events[change.kind].values.includes(change.value) && (!panel || decimal(change.requirement));
+    (values ? values.includes(change.value) : rowSelector(change.value)) && (!panel || decimal(change.requirement));
 }
 
 // The digest pins the entire closure. Independently match the release policy to the host's closed binding.
@@ -94,7 +103,7 @@ async function verifiedTable({ manifest, wasm, pin, asset, digest }: Release, si
     for (const [index, [kind, binding]] of Object.entries(events).entries()) {
       const event = record.events[index];
       if (event.kind !== kind || event.goal !== binding.goal || event.payload !== "Change" ||
-          JSON.stringify(event.payloads) !== JSON.stringify(binding.values.map(payload))) throw Error();
+          JSON.stringify(event.payloads) !== JSON.stringify(binding.values?.map(payload) ?? null)) throw Error();
     }
   }
   return { url: "/" + worker, table: bytes, bytes: wasm.slice(0) };
@@ -109,14 +118,16 @@ export class ShellLane {
   #attempt?: Attempt;
   #active?: Step;
   #queue: Entry[] = [];
-  #states = { settings: fresh("settings"), layout: fresh("layout"), panel: fresh("panel") };
+  #states = { settings: fresh("settings"), layout: fresh("layout"), panel: fresh("panel"), selection: fresh("selection") };
   #epoch = 0n;
   #sequence = 0n;
   #instance = 0n;
   #busy = false;
-  // The records whose failure the notice names, and the one whose fault superseded the waiting work.
+  // The records whose failure the notice names, and whether the next one the page announces is named beside them.
   #message: Id[] = [];
-  #cause?: Id;
+  // The last admission before that failure. Only a commit admitted later clears the notice.
+  #failedAt = 0n;
+  #joined = false;
   #disposed = false;
 
   constructor(release: Release, commit: (bytes: string, entry: ShellOutcome) => boolean, notice: (message: string) => void,
@@ -159,7 +170,7 @@ export class ShellLane {
         resolve(outcome);
       };
       if (this.#disposed) return settle("superseded");
-      this.#cause = undefined;
+      this.#joined = false;
       if (this.inspect(id).disabled) return settle("disabled");
       if (!valid(change)) return settle("refused");
       if (this.#queue.length >= waiting) {
@@ -344,15 +355,24 @@ export class ShellLane {
     this.#failed(id);
   }
 
-  // The page announces an unsuccessful panel selection itself. Only a stale busy notice needs clearing here.
+  // The page announces an unsuccessful tab or row itself. Only a stale busy notice needs clearing here.
   #failed(id: Id) {
-    if (id !== "panel") this.#showStatus([id]);
+    if (records[id].busy) this.#showFailure([id]);
     else if (this.#busy) this.#showStatus();
   }
 
-  // Keep the other record's failure beside its own when one fault stopped both.
+  // Keep the other records' failures beside its own when one fault stopped them all.
   announce(id: Id) {
-    if (!this.#disposed) this.#showStatus(this.#cause ? [this.#cause, id] : [id]);
+    if (this.#disposed) return;
+    this.#showFailure([...new Set(this.#joined ? [...this.#message, id] : [id])]);
+    this.#joined = true;
+  }
+
+  // Choosing what is already stored submits nothing, but it is a newer action than that record's failure.
+  dismiss(id: Id) {
+    if (!this.#message.includes(id)) return;
+    this.#message = this.#message.filter(named => named !== id);
+    if (!this.#busy) this.#showStatus();
   }
 
   #publishStep(step: Step, bytes: string) {
@@ -363,7 +383,7 @@ export class ShellLane {
     this.#states[id].code = "";
     step.entry.settle("committed");
     this.#publishBytes(bytes, id);
-    if (this.#message.includes(id)) this.#message = [];
+    if (this.#message.includes(id) && BigInt(step.entry.sequence) > this.#failedAt) this.#message = [];
     else if (!this.#busy) return;
     this.#showStatus();
   }
@@ -378,10 +398,15 @@ export class ShellLane {
     });
   }
 
-  #showStatus(named = this.#message) {
-    this.#busy = false;
+  #showFailure(named: Id[]) {
+    this.#failedAt = this.#sequence;
     this.#message = named;
-    this.#notice(named.map(id => records[id].failure).join(" "));
+    this.#showStatus();
+  }
+
+  #showStatus() {
+    this.#busy = false;
+    this.#notice(this.#message.map(id => records[id].failure).join(" "));
   }
 
   #fault(code: Fault) {
@@ -394,7 +419,7 @@ export class ShellLane {
     this.#retire("failed", code);
     this.#flush();
     for (const id of affected) this.#failure(code, id);
-    this.#cause = affected[0] === "panel" ? undefined : affected[0];
+    this.#joined = !!records[affected[0]]?.busy;
     if (affected.length) this.#failed(affected[0]);
   }
 

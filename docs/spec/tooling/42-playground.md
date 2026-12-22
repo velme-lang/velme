@@ -56,6 +56,7 @@ its reason.
 | AC-WEB-11 | In Chromium after cutover hold a Settings reply across `gallery` and separately across `open`, requiring one commit each. Require rapid changes to distinct fields to survive an edit, reset to retain committed settings and discard late work, and timeout or fault to keep prior settings with visible recovery and restart from their bytes. Verify the disable threshold across resets and a commit breaking the streak. On a third refused commit with eight waiting changes, settle all eight as superseded without fallback. Reach disablement also by startup failures alone. Require announced fallback only on a new action. Check, Run and Build stay usable. Verify release links, no persistence and defaults on reload. Fail shipment on missing shell evidence or exceeded size, reference latency or resource limits. |
 | AC-WEB-12 | In shadow compare the TypeScript split clamp with native and Worker results for every whole percentage from 0 through 100 starting at 30, 55 and 70. After cutover require live drag and keyboard preview, one submission per gesture, overlapping gestures in order, rollback to the last commit on refusal or fault and reset retaining the committed split. Check cancellation, focus loss, suspension and disposal, editor and Check availability, isolated failure streaks and fallback on a new action only. Reject missing Layout evidence. |
 | AC-WEB-13 | In shadow compare all 36 tab selections (6 stored tabs by 6 choices) with the TypeScript reducer, native and Worker results. After cutover hold a selection's reply across each host-required move of R-WEB-04, with the selection made before the move and after it. Require the later action to show and one commit per selection. Require display, focus and ARIA state before the reply, one submission per held key, and return on refusal, fault and overflow with one notice and without losing focus, to the newest selection still waiting when there is one. When a fault stops another record's change and a waiting tab, require both facts in the announcement. Check that a tab action cancels a queued Run's move even when its selection fails, silent reset, phone Code during an automatic check, and no Code beside active paste consent on a phone, including a page narrowed during it and a diagnostic jump. Require isolated failure streaks and fallback on a new action only. Reject missing Panel evidence. |
+| AC-WEB-14 | In shadow compare the boundary selectors (`s0`, `s9`, `s10`, the largest u64), their repeats and a seeded sequence with the TypeScript reducer, native and Worker results. Refuse every malformed selector on both sides, and a table that lists payloads for this event or drops the catalog of another. After cutover hold a selection's reply across an edit, a new check, a verified build, a lock revert, a reset, `gallery` and `open`, and require no highlight, no editor movement and no counted failure. Require the highlight, editor and status line before the reply, one submission per held key, and F8 going on after a click and after a failure. Require return on refusal, fault and overflow with one notice and without losing focus, to the newest selection still waiting when there is one. When a fault stops several records' changes, require the announcement to name each. Show no Build problem of another revision or project. Require isolated failure streaks and fallback on a new action only. Reject missing Selection evidence. |
 
 ## 2. Static release and Worker confinement
 
@@ -185,7 +186,7 @@ shortcut. No alternative keymaps ship in v1.
 F8 goes on from the row the editor last reached and wraps around. From a row of another list, or after the list
 changed, it starts at the first problem and Shift+F8 at the last. A held key moves at each repeat and selects its
 last row once, at key-up or window blur. An edit, a new check, a reset or suspending the page ends the hold without
-selecting (D-368).
+selecting. F8 never waits for a selection to commit, and goes on from the same place after one fails (D-368).
 
 **R-WEB-07** **Check and Run.** A check starts 700 ms after the last edit. A check that is running when the
 text changes runs to completion; its result is discarded as stale and a check of the newest revision follows.
@@ -194,6 +195,8 @@ Each new check or run clears the previous results of its kind before showing new
 revision are never shown as current. A finished check shows its revision, wall-clock time and duration, and
 "No problems" when it found none. Each diagnostic shows its code, severity, message and location; selecting it
 moves the editor there and highlights its row, in one selection shared by the Check, Run, Preview and Build lists.
+If a selection fails, the highlight returns to the previous row and one notice says so: "The highlighted problem
+wasn't changed. The editor stays where it is." (R-WEB-03).
 A diagnostic with no place in the open file (no span, D-111's no-place span, or another file) is text without a
 location: it can't be selected, has no mark in the editor, and F8 and the count skip it. An edit, a newer report of
 the same list, a published build, a lock revert, a reset and a project switch retire a row at once. Editing the input
@@ -317,18 +320,19 @@ host-minted opaque selectors (`s<decimal>`) and returns only allowlisted local i
 
   Each live preview links to its source, tests and lock at the release tag (D-333). Each Settings record whose
   state Velme manages has its own source, tests and lock links in the Settings panel (D-333).
-  Layout and Panel have no in-app link. The project site's playground source page lists their source, tests and lock.
+  Layout, Panel and Selection have no in-app link. The project site's playground source page lists their source,
+  tests and lock.
 
 - **Stage 2** (D-326). There is no tutorial or gallery filter to migrate. Either feature, if added, still requires
   shadow parity against its TypeScript reducer on a corpus and generated events before replacement.
 
-### Stage 3 shell lane (R-WEB-03, P10–P11b)
+### Stage 3 shell lane (R-WEB-03, P10–P11c)
 
 **Ownership.** The first shell record is `Settings` (`theme`, `font`, `size`, D-326). The second is
-`Layout` (`split`, D-364). The third is `Panel` (`selected`, D-366). All three use the same table, Worker and
-FIFO. Their locked pure goals admit no intents, including persistence. All live only in page memory (R-WEB-09, D-329). Persistence would need
-a separately approved preferences schema with retention and deletion rules under D-37 and an amendment to
-R-WEB-09. A persisted replay log is a separate open question (Q-51). The settings panel links to the program's
+`Layout` (`split`, D-364). The third is `Panel` (`selected`, D-366). The fourth is
+`Selection` (`row`, D-368). All four use the same table, Worker and FIFO. Their locked pure goals admit no intents,
+including persistence. All live only in page memory (R-WEB-09, D-329). Persistence would need a separately
+approved preferences schema with retention and deletion rules under D-37 and an amendment to R-WEB-09. A persisted replay log is a separate open question (Q-51). The settings panel links to the program's
 source, tests and lock at the release tag (D-333). Shell programs never appear in the gallery or demo list.
 
 **Worker** (D-323, D-327, S5, S8). After mount start a dedicated, independently terminable shell Worker over
@@ -359,14 +363,14 @@ the ninth waiting event with visible status. Never merge discrete actions. At th
 latest committed canonical bytes, including any preceding commit. Each stateless step echoes release, Worker
 instance, shell epoch, record identity, committed record generation and event sequence. Match all six to the
 outstanding step and current host state before committing. A commit advances only its record's generation.
-Only records depending on project results also bind project revision and result generation. An edit invalidates
-affected results synchronously and leaves settings alone. Discard duplicates and late replies. The shell epoch
-survives `gallery` and `open` even as the Stage 0 epoch advances. Keep queued and active shell changes across
-both and dispatch a valid commit under the current Stage 0 epoch. Reset advances both epochs synchronously,
-supersedes queued and outstanding old work and preserves committed settings, split and selected tab (P7p3
-reading, D-356). The Code requirement covers the tab without a goal (R-WEB-04, D-366).
-Reset also keeps the selected row, which then names nothing (D-368).
-Suspending the page supersedes shell work like a reset, without a Stage 0 reset and without counting a failure.
+A record that names project results binds them through its host-minted selector, checked when it is submitted and
+each time it is drawn, never in the step fence (D-368). An edit invalidates affected results synchronously and
+leaves settings alone. Discard duplicates and late replies. The shell epoch survives `gallery` and `open` even as the
+Stage 0 epoch advances. Keep queued and active shell changes across both and dispatch a valid commit under the current
+Stage 0 epoch. Reset advances both epochs synchronously, supersedes queued and outstanding old work and preserves
+committed settings, split, selected tab and selected row (P7p3 reading, D-356). The Code requirement covers the tab
+without a goal (R-WEB-04, D-366). The row then names nothing (D-368). Suspending the page supersedes shell work like a
+reset, without a Stage 0 reset and without counting a failure.
 
 **Settings events** (D-356). Admit one typed field change (`set_theme`, `set_font` or `set_size`).
 Never fill omitted fields from the displayed store. Change only that field on the committed record at the
@@ -384,13 +388,28 @@ the requirement id of R-WEB-04, which stays in the host and never reaches the go
 selections, which commit underneath the new requirement. Retain the Stage 0 `select` reducer as the shadow oracle
 and host fallback. The page alone announces an unsuccessful selection, since only it knows which action was the latest.
 
+**Selection event** (D-368). Start at the empty text, which selects nothing. Admit `select_row` with `s` and a
+canonical decimal u64 (`s0`, no leading zero, sign, space or other digit script). This grammar, checked in Rust and
+in TypeScript, replaces the payload catalog for this event alone. Refuse a table that lists payloads for it or
+that drops the catalog of any other event. Only the warm-up step sends the empty text. The goal stores the
+selector. The host independently rejects any other successor. Which row comes next is the host's to decide.
+
+The page moves the editor, the highlight and the status line at once and submits once, checking that the selector
+names a row then and again each time it draws it. Retiring a row leaves a step in flight alone: an edit, a new
+report, a published build, a lock revert, `gallery` and `open` let it commit, and its selector then shows nothing,
+moves nothing and counts no failure. Reset and suspension supersede it silently like any other step. If the
+latest selection fails while its row is live, the highlight returns to the newest selection still waiting, else
+to the committed row, with one notice. The editor and F8 stay where they are. If its row is gone there is no
+notice, but a real fault still counts. An older failure moves nothing. Retain the Stage 0 `select_row` reducer as
+the shadow oracle and host fallback.
+
 **Selected row** (D-368). When it stores a report the host mints one range of selectors for the rows with a place,
 from a counter that never repeats in a page load, and binds the range to its list (`check`, `run`, `preview` or
 `build`), epoch, report and revision. A selector names a row only while Stage 0 names that report. A forged,
 malformed or retired one names nothing. Restarting a Worker, changing tab and suspending the page retire nothing.
-Stage 0 stores the latest selector in `row`, through the host event `select_row`, and may hold a retired one. Choosing
-the selected row again sends no event. Nothing that starts, cancels, approves or publishes work reads the row or its
-range (S1, S3, INV-4). `row` is not yet a shell record.
+Stage 0 stores the committed selector in `row` and may hold a retired one. Choosing the committed row again moves the
+editor and submits nothing, unless another selection is still waiting. Nothing that starts, cancels, approves or
+publishes work reads the row, its preview or its range (S1, S3, INV-4).
 
 **Publication** (D-328, S7, AC-WEB-07). The in-tree Svelte adapter exposes asynchronous per-kind submission
 and a derived readable store typed from the locked program. Keep canonical bytes in the host. Supply each
@@ -414,9 +433,11 @@ retired attempts or steps. Disposal supersedes all unsettled work, releases reso
 **Recovery** (D-327). A step timeout or Worker fault terminates that instance. Settle its waiting queue as
 superseded (D-357). Restart on the next request from each record's committed canonical bytes.
 Never retry the failed event or run its intents. Name the affected record in a learner-readable message (“Settings weren’t changed. Your
-previous settings are still active.”) and keep a structured failure code. Charge a step timeout, Worker fault,
-refused step or refused commit only to the in-flight record. Startup failures follow the separate rule above.
-Overflow, cancellation and supersession do not count. Resets and restarts preserve the count.
+previous settings are still active.”) and keep a structured failure code. A commit clears the message only if it was
+submitted after the failure, and choosing the tab or row already stored removes only that record's part (D-368).
+Charge a step timeout, Worker fault, refused step or refused commit only to the in-flight record. Startup failures
+follow the separate rule above. Overflow, cancellation and supersession do not count. Resets and restarts preserve the
+count.
 Only a successful Velme commit of that record clears it. At three consecutive failures disable that record's
 Velme path until reload and announce the host fallback (D-357).
 Before draining the queue, remove and settle all waiting submissions for the disabled record as superseded,
@@ -436,11 +457,12 @@ outcomes without running goals, timers or intents. Advance each record's project
 and disabled flag alongside lifecycle state when evicting oldest whole entries. Replay and checkpoint both
 the selected tab, the host requirement and its id (D-366). A panel commit's projection is the tab and the id
 it was made under. An automatic check's completion records whether the page showed Code, counting an uncommitted
-selection. It affects only the host requirement. Replay and checkpoint the selected row as its selector alone (D-368).
+selection. It affects only the host requirement. Replay and checkpoint the selected row, and project a Selection
+commit, as its selector alone, never as diagnostic text (D-368).
 Refuse a log of another version. The one in-memory log, checkpoint included, stays within 1,000 events and 256 KiB. No
 persistence, export or analytics.
 
-**Shadow and cutover** (D-326, AC-WEB-08–13). Until cutover only TypeScript drives the UI. Compare the same
+**Shadow and cutover** (D-326, AC-WEB-08–14). Until cutover only TypeScript drives the UI. Compare the same
 validated starting record and normalized sequence against the locked goal after every event. Keep both
 comparison records, status and intents separate from live TypeScript publication.
 
@@ -460,6 +482,7 @@ separately and summed (`gzip -n -9`, D-309 method). Set and record the increment
 measurement. D-363 re-measures it once for warm-up at 9,095 bytes (9,083 measured plus 12).
 D-365 re-measures it once for Layout at 10,764 bytes (10,752 measured plus 12).
 D-367 re-measures it once for Panel at 11,788 bytes (11,776 measured plus 12).
+D-369 re-measures it once for Selection at 12,597 bytes (12,585 measured plus 12).
 Missing evidence, an unset ceiling or exceeding either size limit blocks shipment of the first
 migration and later releases. D-299, D-302, D-305 and D-309 are unchanged.
 

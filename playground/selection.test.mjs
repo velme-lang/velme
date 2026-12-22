@@ -142,8 +142,8 @@ test("ac_web_04 the selected row survives reset, replay and eviction without dia
   for (let i = 0; i < 1000; i++) dispatch({ kind: "split", split: "48" });
   assert.equal(log.checkpoint.row, selector);
   assert.deepEqual(replay(log), get(h.state));
-  assert.equal(log.version, "stage0/5");
-  assert.throws(() => replay({ ...log, version: "stage0/4" }), /version/);
+  assert.equal(log.version, "stage0/6");
+  assert.throws(() => replay({ ...log, version: "stage0/5" }), /version/);
   assert.doesNotMatch(JSON.stringify(log), /secret/);
   const { refused } = counts;
   const bad = ["", "s", "s01", "1", "s18446744073709551616", "secret", 1, null];

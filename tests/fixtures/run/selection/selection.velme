@@ -1,0 +1,26 @@
+language: velme/0.3
+
+type Selection:
+    row: Text
+
+type Change:
+    value: Text
+
+type Intent:
+    kind: Text
+    target: Text
+
+type Step:
+    state: Selection
+    intents: List<Intent>
+
+goal SelectRow(state: Selection, change: Change) -> Step:
+    plan: |
+        Set row to change.value. Return no intents.
+    check:
+        - result.state.row == change.value
+        - result.intents is empty
+    examples:
+        - SelectRow(Selection(row: ""), Change(value: "s1")) == Step(state: Selection(row: "s1"), intents: [])
+        - SelectRow(Selection(row: "s1"), Change(value: "s12")) == Step(state: Selection(row: "s12"), intents: [])
+        - SelectRow(Selection(row: "s12"), Change(value: "s12")) == Step(state: Selection(row: "s12"), intents: [])

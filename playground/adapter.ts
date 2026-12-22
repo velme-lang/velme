@@ -1,5 +1,5 @@
 import { reduceSplit, reportSubscriberError, shellEvent, type session } from "./state.ts";
-import { ShellLane, fallback, initial, valid, type Layout, type Change, type Outcome, type Panel, type Release, type Settings, type Submission } from "./shell.ts";
+import { ShellLane, fallback, initial, valid, type Layout, type Change, type Outcome, type Panel, type Release, type Selection, type Settings, type Submission } from "./shell.ts";
 
 export type Host = Pick<ReturnType<typeof session>, "dispatch" | "subscribe" | "recordShell">;
 type Status = { readonly pending: number; readonly failure?: Outcome };
@@ -31,13 +31,14 @@ export function settingsAdapter(release: Release, host: Host, notice: (message: 
   const record = readable<Settings>(JSON.parse(initial));
   const layout = readable<Layout>({ split: 55 });
   const panel = readable<Panel>({ selected: "Check" });
+  const selection = readable<Selection>({ row: "" });
   const status = readable<Status>({ pending: 0 });
   let pending = 0;
   let failure: Outcome | undefined;
   let dispatched: Settings | undefined;
   let disposed = false;
   // The lane admits only the exact canonical successor and an empty intent list.
-  const stores = { settings: record, layout, panel };
+  const stores = { settings: record, layout, panel, selection };
   const lane = new ShellLane(release, (_, entry) => host.dispatch(shellEvent(entry.record, entry.projection), entry),
     notice, (bytes, id) => stores[id].publish(JSON.parse(bytes)), host.recordShell);
 
@@ -62,7 +63,8 @@ export function settingsAdapter(release: Release, host: Host, notice: (message: 
   }
 
   // D-357: only a new action on a disabled record uses the announced TypeScript path.
-  async function act(id: "layout" | "panel", change: Submission, name: string, state: Layout | Panel, fields = {}): Promise<Outcome> {
+  async function act(id: "layout" | "panel" | "selection", change: Submission, name: string,
+    state: Layout | Panel | Selection, fields = {}): Promise<Outcome> {
     if (disposed) return "superseded";
     if (!valid(change)) return "refused";
     if (!lane.inspect(id).disabled) return lane.submit(change).result;
@@ -85,6 +87,14 @@ export function settingsAdapter(release: Release, host: Host, notice: (message: 
         act("panel", { kind: "set_panel", value: selected, requirement }, "tabs", { selected }, { requirement }),
       // Only the page knows whether the unsuccessful selection was still the latest action.
       returned: () => lane.announce("panel"),
+      unchanged: () => lane.dismiss("panel"),
+    },
+    selection: {
+      subscribe: selection.subscribe,
+      get diagnostics() { return lane.inspect("selection"); },
+      submit: (row: string) => act("selection", { kind: "select_row", value: row }, "problem highlighting", { row }),
+      returned: () => lane.announce("selection"),
+      unchanged: () => lane.dismiss("selection"),
     },
     change(change: Change) {
       if (disposed || !valid(change)) return;

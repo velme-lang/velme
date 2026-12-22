@@ -1,5 +1,5 @@
 // AC-WEB-06. Interpose only on page delivery and the clock. All four Workers run the staged release.
-import { shadow, mutants, settingsDomain, settingsParity, layoutParity, panelParity } from "../../playground/tests/shadow.mjs";
+import { shadow, mutants, settingsDomain, settingsParity, layoutParity, panelParity, selectionParity } from "../../playground/tests/shadow.mjs";
 import { frame, sections } from "../../playground/stage1.ts";
 import os from "node:os";
 import assert from "node:assert/strict";
@@ -764,6 +764,11 @@ async function ac_web_13_panel(width) {
   await shows("Trace", "every waiting tab committed");
   assert.deepEqual(await page.evaluate(() => trace.moves), [], "an older commit never moves the pane");
   assert.deepEqual([await stored(), (await steps()).slice(count)], ["Trace", clicks]);
+  await notice(page, message);
+  // The stored tab again posts nothing, and the old failure no longer describes the screen.
+  await tab("Trace").click();
+  await page.waitForFunction(() => !document.querySelector(".shell-notice").textContent);
+  assert.equal((await steps()).length, count + clicks.length);
   await tab("Lock").click();
   await page.waitForFunction(() => JSON.parse(window.velme.shell.panel.diagnostics.bytes).selected === "Lock");
 
@@ -1032,7 +1037,7 @@ async function ac_web_11() {
   await click(page, "Close");
   if (process.env.VELME_SHELL_LATENCY) {
     const cases = JSON.parse(await readFile(process.env.VELME_SETTINGS_DOSSIER, "utf8")).slice(0, 1000);
-    const firsts = [], layoutFirsts = [], panelFirsts = [];
+    const firsts = [], layoutFirsts = [], panelFirsts = [], selectionFirsts = [];
     for (let i = 0; i < 10; i++) {
       if (i) {
         await page.reload();
@@ -1053,6 +1058,11 @@ async function ac_web_11() {
         if (await window.velme.shell.panel.submit("Check", "0") !== "committed") throw Error("Panel first step");
         return performance.now() - start;
       }));
+      selectionFirsts.push(await page.evaluate(async () => {
+        const start = performance.now();
+        if (await window.velme.shell.selection.submit("s1") !== "committed") throw Error("Selection first step");
+        return performance.now() - start;
+      }));
     }
     const measure = changes => page.evaluate(async changes => {
       const shell = window.velme.shell;
@@ -1060,7 +1070,7 @@ async function ac_web_11() {
       for (const change of [...changes.slice(0, 100), ...changes]) {
         const start = performance.now();
         const result = typeof change === "number" ? shell.layout.submit(change) :
-          typeof change === "string" ? shell.panel.submit(change, "0") : shell.submit(change).result;
+          typeof change === "string" ? /^s\d/.test(change) ? shell.selection.submit(change) : shell.panel.submit(change, "0") : shell.submit(change).result;
         if (await result !== "committed") throw Error("Shell latency step");
         times.push(performance.now() - start);
       }
@@ -1072,6 +1082,8 @@ async function ac_web_11() {
     layout.first_after_start = { enforced: false, starts: layoutFirsts.length, max: Math.max(...layoutFirsts) };
     const panel = await measure(Array.from({ length: 1000 }, (_, i) => ["Code", "Check", "Run", "Trace", "Lock", "Preview"][i % 6]));
     panel.first_after_start = { enforced: false, starts: panelFirsts.length, max: Math.max(...panelFirsts) };
+    const selection = await measure(Array.from({ length: 1000 }, (_, i) => "s" + (2n ** 64n - 1n - BigInt(i))));
+    selection.first_after_start = { enforced: false, starts: selectionFirsts.length, max: Math.max(...selectionFirsts) };
     const settings = await measure(cases.map(({ kind, payload }) => ({ kind, value: JSON.parse(payload).value })));
     // R-WEB-03. Sample separately from the timed corpus. Two frames allow a paint after commit.
     settings.informational = await page.evaluate(async ({ paths, theme, font }) => {
@@ -1100,7 +1112,7 @@ async function ac_web_11() {
     settings.first_after_start = { enforced: false, starts: firsts.length, max: Math.max(...firsts) };
     await writeFile(process.env.VELME_SHELL_LATENCY, JSON.stringify({
       label: "Settings round trip in ms", chromium: browser.version(), cpu: os.cpus()[0].model,
-      os: os.platform(), arch: os.arch(), demos: { settings, layout, panel },
+      os: os.platform(), arch: os.arch(), demos: { settings, layout, panel, selection },
     }), { flag: "wx" });
   }
   await page.close();
@@ -1368,6 +1380,8 @@ async function lanes() {
   await memorySample(page, "layout");
   assert.equal(await page.evaluate(() => window.velme.shell.panel.submit("Preview", "0")), "committed");
   await memorySample(page, "panel");
+  assert.equal(await page.evaluate(() => window.velme.shell.selection.submit("s18446744073709551615")), "committed");
+  await memorySample(page, "selection");
   const epoch = (await status(page)).epoch;
   for (const [index, role] of ["build", "execution"].entries()) {
     // The locked frame can complete a direct Build with a live port and no provider requests.
@@ -1593,14 +1607,15 @@ async function lockedShadow() {
   goal.completed("settings", await settingsDomain(goal, domain));
   const parity = await settingsParity(goal, entries.slice(0, 1048), domain);
   const layout = await layoutParity(goal, entries.slice(1048, 1351));
-  const panel = await panelParity(goal, entries.slice(1351));
+  const panel = await panelParity(goal, entries.slice(1351, 1387));
+  const selection = await selectionParity(goal, entries.slice(1387));
   await shadow(goal);
   await mutants(goal);
   assert(starts > cases.length);
   assert.deepEqual(await workerCounts(page), before.map(n => n + starts));
   await page.close();
   if (process.env.VELME_SHADOW_EVIDENCE) {
-    await writeFile(process.env.VELME_SHADOW_EVIDENCE, JSON.stringify([...cases, parity, layout, panel]), { flag: "wx" });
+    await writeFile(process.env.VELME_SHADOW_EVIDENCE, JSON.stringify([...cases, parity, layout, panel, selection]), { flag: "wx" });
   }
 }
 
@@ -1617,7 +1632,7 @@ try {
   await deadlines(false, true);
   await deadlines(true, false);
   await lanes();
-  assert.deepEqual(Object.keys(memory), ["cart", "layout", "panel", "build", "execution"]);
+  assert.deepEqual(Object.keys(memory), ["cart", "layout", "panel", "selection", "build", "execution"]);
   console.log("Worker linear bytes by phase (information only)", memory);
   if (process.env.VELME_SHELL_MEMORY) await writeFile(process.env.VELME_SHELL_MEMORY, JSON.stringify(memory), { flag: "wx" });
   assert.deepEqual(outside, []);

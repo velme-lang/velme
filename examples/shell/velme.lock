@@ -17,6 +17,13 @@ contract_key  = "b3:8490c20c799963966bb511eedee78eaf40fb49ceea8fc65c99292d2e8ef5
 artifact      = "b3:fe42a5b2d7ee9a720b8ef8c6835db86324b85c4676d5976b8ab8d7c7172cf420"
 
 [[goal]]
+file          = "selection.velme"
+name          = "SelectRow"
+signature     = "b3:5e2d220c224e0358bb6fa9cbdbfa33113cc931856a89423d882b431bada4513f"
+contract_key  = "b3:3fc1283cd3eeaa0f0c62095d30fae67b2dd2fda70d43d5fc6cac49f3b60d1db6"
+artifact      = "b3:10d6bb5bf3fca0c6f6a8da328064cac2aa3ad8ae07e3c55664fbc249641d0d2d"
+
+[[goal]]
 file          = "settings.velme"
 name          = "SetFont"
 signature     = "b3:61712c7961684a36696bf14a8174a6e3d124b134b847bafcaaf5cdf5c8bae949"

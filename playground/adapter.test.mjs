@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { settingsAdapter } from "./adapter.ts";
 import { sections, yieldOnce } from "./stage1.ts";
-import { replay, session } from "./state.ts";
+import { replay, rowSelector, session } from "./state.ts";
+import { registry } from "./selection.ts";
 import { harness, theme, font, turn } from "./tests/shell-harness.mjs";
 
 async function setup(t, accept = true) {
@@ -345,7 +347,7 @@ for (const layout of [true, false]) {
     const next = other();
     await turn();
     latest().ready();
-    assert.equal(latest().messages.length, 4, "init, two enabled warm-ups and one submission");
+    assert.equal(latest().messages.length, 5, "init, three enabled warm-ups and one submission");
     latest().reply();
     assert.equal(await next, "committed");
     const state = replay(host.log);
@@ -463,24 +465,25 @@ for (const disabled of [false, true]) {
   });
 }
 
-for (const broken of ["settings", "layout", "panel"]) {
-  test("ac_web_13 three failures of " + broken + " leave the other records on Velme and fallback waits for a new action", async t => {
+for (const broken of ["settings", "layout", "panel", "selection"]) {
+  test((broken === "selection" ? "ac_web_14" : "ac_web_13") + " three failures of " + broken + " leave the other records on Velme and fallback waits for a new action", async t => {
     const { lane, latest, host, notices } = mixed(t);
     await turn();
     latest().ready();
-    const submit = { settings: () => lane.submit(theme).result, layout: () => lane.layout.submit(99), panel: () => lane.panel.submit("Run", "0") };
-    const diagnostics = { settings: () => lane.diagnostics, layout: () => lane.layout.diagnostics, panel: () => lane.panel.diagnostics };
+    const submit = { settings: () => lane.submit(theme).result, layout: () => lane.layout.submit(99), panel: () => lane.panel.submit("Run", "0"),
+      selection: () => lane.selection.submit("s7") };
+    const diagnostics = { settings: () => lane.diagnostics, layout: () => lane.layout.diagnostics, panel: () => lane.panel.diagnostics,
+      selection: () => lane.selection.diagnostics };
     const others = Object.keys(submit).filter(id => id !== broken);
     for (let i = 0; i < 2; i++) {
       const failed = submit[broken]();
       latest().reply({}, '["persist"]');
       assert.equal(await failed, "refused");
     }
-    const requests = [submit[broken](), submit[others[0]](), submit[broken](), submit[others[1]]()];
+    const requests = [submit[broken](), submit[others[0]](), submit[broken](), submit[others[1]](), submit[others[2]]()];
     latest().reply({}, '["persist"]');
-    latest().reply();
-    latest().reply();
-    assert.deepEqual(await Promise.all(requests), ["refused", "committed", "superseded", "committed"]);
+    for (let i = 0; i < 3; i++) latest().reply();
+    assert.deepEqual(await Promise.all(requests), ["refused", "committed", "superseded", "committed", "committed"]);
     for (const id of Object.keys(submit)) assert.equal(diagnostics[id]().disabled, id === broken);
     assert.equal(notices.some(message => /built-in/.test(message)), false, "pending work never reaches the fallback");
     assert.equal(host.log.events.some(e => e.shell?.outcome === "fallback"), false);
@@ -489,8 +492,19 @@ for (const broken of ["settings", "layout", "panel"]) {
       latest().reply();
       assert.equal(await next, "committed");
     }
-    if (broken !== "panel") return;
+    if (broken !== "panel" && broken !== "selection") return;
     const steps = latest().messages.length;
+    if (broken === "selection") {
+      assert.equal(await lane.selection.submit("s8"), "committed");
+      assert.equal(await lane.selection.submit("s08"), "refused", "the fallback takes no other text");
+      assert.equal(latest().messages.length, steps, "the fallback posts no step");
+      assert.equal(notices.at(-1), "Using built-in problem highlighting until reload.");
+      assert.deepEqual(host.log.events.at(-1).shell, { record: "selection", sequence: null, program: { release: "r", digest: "t" },
+        outcome: "fallback", projection: { row: "s8" } });
+      assert.deepEqual([replay(host.log).row, lane.selection.diagnostics.bytes], ["s8", '{"row":"s8"}']);
+      assert.equal(replay(host.log).recoveries.selection.disabled, true);
+      return;
+    }
     assert.equal(await lane.panel.submit("Preview", "0"), "committed");
     assert.equal(latest().messages.length, steps, "the fallback posts no step");
     assert.equal(notices.at(-1), "Using built-in tabs until reload.");
@@ -528,6 +542,7 @@ const failures = {
   settings: "Settings weren’t changed. Your previous settings are still active.",
   layout: "Layout wasn't changed. Your previous layout is still active.",
   panel: "Panel wasn't changed. Your previous panel is open again.",
+  selection: "The highlighted problem wasn't changed. The editor stays where it is.",
 };
 
 for (const [cause, stops] of [["settings", "a step"], ["layout", "a step"], ["settings", "the start"]]) {
@@ -557,17 +572,18 @@ for (const [cause, stops] of [["settings", "a step"], ["layout", "a step"], ["se
   });
 }
 
-for (const broken of ["settings", "layout", "panel"]) {
-  test("ac_web_13 a built-in change of " + broken + " ends its earlier failure notice", async t => {
+for (const broken of ["settings", "layout", "panel", "selection"]) {
+  test((broken === "selection" ? "ac_web_14" : "ac_web_13") + " a built-in change of " + broken + " ends its earlier failure notice", async t => {
     const { lane, latest, notices } = mixed(t);
     await turn();
     latest().ready();
-    const submit = { settings: () => lane.submit(theme).result, layout: () => lane.layout.submit(40), panel: () => lane.panel.submit("Run", "0") };
+    const submit = { settings: () => lane.submit(theme).result, layout: () => lane.layout.submit(40), panel: () => lane.panel.submit("Run", "0"),
+      selection: () => lane.selection.submit("s7") };
     for (let i = 0; i < 3; i++) {
       const failed = submit[broken]();
       latest().reply({}, '["persist"]');
       assert.equal(await failed, "refused");
-      if (broken === "panel") lane.panel.returned();
+      if (broken === "panel" || broken === "selection") lane[broken].returned();
     }
     if (broken === "settings") lane.change(theme);
     else assert.equal(await submit[broken](), "committed");
@@ -576,7 +592,7 @@ for (const broken of ["settings", "layout", "panel"]) {
     assert.equal(await work[9], "overflow");
     lane.reset();
     assert.deepEqual(await Promise.all(work.slice(0, 9)), Array(9).fill("superseded"));
-    const name = { settings: "settings", layout: "layout", panel: "tabs" }[broken];
+    const name = { settings: "settings", layout: "layout", panel: "tabs", selection: "problem highlighting" }[broken];
     assert.deepEqual(notices, [...Array(3).fill(failures[broken]), "Using built-in " + name + " until reload.",
       (other === "layout" ? "Layout is" : "Settings are") + " busy. Try again after the pending changes finish.", ""]);
   });
@@ -634,3 +650,237 @@ test("ac_web_13 a tab action cancels the queued Run move even when its selection
     assert.deepEqual({ ...replay(host.log), recoveries: undefined }, { ...state, recoveries: undefined });
   }
 });
+
+const rows = async (h, count) => {
+  await turn();
+  h.latest().ready();
+  const { mint, find } = registry();
+  let state;
+  h.host.subscribe(value => state = value);
+  // Store a Check report with `count` rows the way the page does.
+  const check = () => {
+    assert(h.host.dispatch({ kind: "explicit", operation: "Check" }));
+    const { epoch, revision, generation, requestId } = state.active;
+    const span = { start: 10, end: 11, line: 2, column: 1 };
+    const minted = mint("check", state.active, "a/b.velme", Array.from({ length: count },
+      () => ({ code: "VL0101", severity: "error", message: "DRAFT", file: "b.velme", span })));
+    assert(h.host.dispatch({ kind: "finish", epoch, revision, generation, requestId, status: "Check · problems found", problems: true, report: requestId }));
+    return minted.map(row => row.selector);
+  };
+  return { check, find: row => find(row, state), state: () => state };
+};
+
+test("ac_web_14 mixed FIFO over four records with immutable row snapshots and one checkpoint", async t => {
+  const { lane, latest, host } = mixed(t);
+  await turn();
+  latest().ready();
+  const values = [];
+  lane.selection.subscribe(value => { assert(Object.isFrozen(value)); values.push(value.row); });
+  const work = [lane.selection.submit("s1"), lane.panel.submit("Lock", "0"), lane.selection.submit("s18446744073709551615"), lane.layout.submit(100),
+    lane.submit(theme).result, lane.selection.submit("s18446744073709551615")];
+  const sent = [];
+  for (const request of work) {
+    sent.push(payloadOf(latest()));
+    latest().reply();
+    assert.equal(await request, "committed");
+  }
+  assert.deepEqual(values, ["", "s1", "s18446744073709551615", "s18446744073709551615"]);
+  assert.deepEqual([sent[0], sent[2]], [[{ row: "" }, { value: "s1" }], [{ row: "s1" }, { value: "s18446744073709551615" }]]);
+  assert.deepEqual(host.log.events.map(e => e.shell.record), ["selection", "panel", "selection", "layout", "settings", "selection"]);
+  assert.deepEqual(host.log.events[0].shell.projection, { row: "s1" });
+  assert.equal(lane.selection.diagnostics.generation, "3");
+  const program = { release: "r", digest: "t" };
+  for (let i = 0; i < 1010; i++) assert(host.dispatch({ kind: "reset" }));
+  for (const state of [host.log.checkpoint, replay(host.log)]) {
+    assert.deepEqual([state.settings.theme, state.split, state.selected, state.row], ["dark", 70, "Lock", "s18446744073709551615"]);
+    const clear = { failures: 0, disabled: false, program };
+    assert.deepEqual(state.recoveries, { selection: clear, panel: clear, layout: clear, settings: clear });
+  }
+  assert.equal(lane.selection.diagnostics.bytes, JSON.stringify({ row: replay(host.log).row }), "reset leaves Stage 0 and the record equal");
+});
+
+test("ac_web_14 row admission and replay keep only the selector", async t => {
+  const { lane, latest, host } = mixed(t);
+  await turn();
+  latest().ready();
+  const steps = latest().messages.length;
+  const { accept, reject } = JSON.parse(readFileSync(new URL("./tests/selectors.json", import.meta.url)));
+  for (const row of [...reject, "s" + "1".repeat(16371), 1, 1n, null, undefined, {}, ["s1"]]) {
+    assert.equal(rowSelector(row), false, String(row).slice(0, 40));
+    assert.equal(await lane.selection.submit(row), "refused");
+  }
+  assert.equal(latest().messages.length, steps, "a refused row posts no step");
+  assert.equal(host.log.events.length, 0);
+  assert.equal(await lane.panel.submit("s1", "0"), "refused", "no other event takes a selector");
+  assert.equal(await lane.layout.submit("s1"), "refused");
+  assert.equal(await lane.submit({ kind: "set_theme", value: "s1" }).result, "refused");
+  for (const row of accept) {
+    assert(rowSelector(row));
+    const request = lane.selection.submit(row);
+    latest().reply();
+    assert.equal(await request, "committed");
+  }
+  const base = { record: "selection", program: { release: "r", digest: "t" }, outcome: "committed", sequence: "90" };
+  const event = { kind: "select_row", row: "s1" };
+  for (const bad of [{ row: "s2" }, { row: "DRAFT" }, { row: "" }, {}]) assert.equal(host.dispatch(event, { ...base, projection: bad }), false);
+  assert.equal(host.dispatch(event, { ...base, record: "panel", projection: { selected: "Run", requirement: "0" } }), false);
+  assert(host.dispatch(event, { ...base, projection: { row: "s1", message: "DRAFT" } }));
+  assert(host.recordShell({ ...base, outcome: "refused_step", sequence: "91", candidate: "DRAFT", message: "DRAFT" }));
+  assert.doesNotMatch(JSON.stringify(host.log), /DRAFT/);
+  assert.equal(replay(host.log).recoveries.selection.failures, 1);
+  assert.throws(() => replay({ ...host.log, version: "stage0/5" }), /version/);
+});
+
+test("ac_web_14 a row retired while its step is in flight commits and counts no failure", async t => {
+  const h = mixed(t);
+  const { lane, latest, host, notices } = h;
+  const { check, find, state } = await rows(h, 3);
+  let kept = "";
+  for (const [name, retire] of [["edit", () => host.dispatch({ kind: "edit", modified: true, undo: false })], ["new report", check],
+    ["gallery", () => host.dispatch({ kind: "gallery" })], ["open", () => host.dispatch({ kind: "open", shared: false, hint: false })],
+    ["another project's reset", () => host.dispatch({ kind: "invalidate" })]]) {
+    const [, row] = check();
+    const { generation } = lane.selection.diagnostics;
+    const request = lane.selection.submit(row);
+    assert.equal(find(row).index, 1);
+    retire();
+    assert.equal(find(row), undefined, name);
+    assert.equal(state().row, kept, name + " writes nothing");
+    latest().reply();
+    assert.equal(await request, "committed", name);
+    assert.deepEqual([state().row, find(row), lane.selection.diagnostics.failures], [kept = row, undefined, 0], name);
+    assert.equal(lane.selection.diagnostics.generation, String(BigInt(generation) + 1n));
+  }
+  // The reset button supersedes the step (D-355). The stored row stays and names nothing.
+  const [row] = check();
+  const request = lane.selection.submit(row);
+  lane.reset();
+  assert(host.dispatch({ kind: "reset" }));
+  assert.equal(await request, "superseded");
+  assert.deepEqual([state().row, find(kept), lane.selection.diagnostics.failures], [kept, undefined, 0]);
+  assert.equal(lane.selection.diagnostics.bytes, JSON.stringify({ row: kept }));
+  assert.deepEqual(notices, []);
+  // A real fault counts even when its row is gone.
+  const [last] = check();
+  const failed = lane.selection.submit(last);
+  await turn();
+  latest().ready();
+  assert(host.dispatch({ kind: "edit", modified: true, undo: false }));
+  latest().onerror();
+  assert.equal(await failed, "failed");
+  assert.equal(lane.selection.diagnostics.failures, 1);
+  assert.deepEqual(notices, [], "the lane leaves the notice to the page");
+  assert.deepEqual(replay(host.log), { ...state(), recoveries: replay(host.log).recoveries });
+});
+
+test("ac_web_14 an unsuccessful row leaves the waiting ones to commit", async t => {
+  const h = mixed(t);
+  const { lane, latest, notices } = h;
+  const { check, state } = await rows(h, 10);
+  const all = check();
+  const waiting = all.slice(0, 9).map(row => lane.selection.submit(row));
+  assert.equal(await lane.selection.submit(all[9]), "overflow");
+  lane.selection.returned();
+  assert.deepEqual(notices, [failures.selection]);
+  for (const [i, request] of waiting.entries()) {
+    latest().reply();
+    assert.equal(await request, "committed");
+    assert.equal(state().row, all[i]);
+  }
+  assert.deepEqual(notices, [failures.selection], "an older commit leaves the notice of the latest action");
+  const later = lane.selection.submit(all[0]);
+  latest().reply();
+  assert.equal(await later, "committed");
+  assert.deepEqual(notices, [failures.selection, ""], "a later commit clears it");
+  const older = lane.selection.submit(all[0]), newer = lane.selection.submit(all[1]);
+  latest().reply({}, '["persist"]');
+  latest().reply();
+  assert.deepEqual([await older, await newer, state().row], ["refused", "committed", all[1]]);
+});
+
+test("ac_web_14 only a commit admitted after a failure clears its notice, for every record", async t => {
+  const { lane, latest, notices } = mixed(t);
+  await turn();
+  latest().ready();
+  const submit = { settings: () => lane.submit(theme).result, layout: () => lane.layout.submit(40), panel: () => lane.panel.submit("Trace", "0"),
+    selection: () => lane.selection.submit("s1") };
+  for (const id of Object.keys(submit)) {
+    const before = notices.length;
+    const failed = submit[id](), waiting = submit[id]();
+    latest().reply({}, '["persist"]');
+    assert.equal(await failed, "refused");
+    if (id === "panel" || id === "selection") lane[id].returned();
+    assert.equal(notices.at(-1), failures[id]);
+    latest().reply();
+    assert.equal(await waiting, "committed");
+    assert.deepEqual(notices.slice(before), [failures[id]], id + " admitted before the failure");
+    const later = submit[id]();
+    latest().reply();
+    assert.equal(await later, "committed");
+    assert.deepEqual(notices.slice(before), [failures[id], ""], id + " admitted after it");
+  }
+});
+
+test("ac_web_14 choosing the stored row or tab drops only that record from the notice", async t => {
+  const { lane, latest, notices } = mixed(t);
+  await turn();
+  latest().ready();
+  const work = [lane.layout.submit(40), lane.panel.submit("Trace", "0"), lane.selection.submit("s1")];
+  latest().onerror();
+  assert.deepEqual(await Promise.all(work), ["failed", "superseded", "superseded"]);
+  lane.panel.returned();
+  lane.selection.returned();
+  assert.equal(notices.at(-1), [failures.layout, failures.panel, failures.selection].join(" "));
+  lane.selection.unchanged();
+  assert.equal(notices.at(-1), failures.layout + " " + failures.panel);
+  lane.panel.unchanged();
+  assert.equal(notices.at(-1), failures.layout);
+  const count = notices.length;
+  lane.panel.unchanged();
+  lane.selection.unchanged();
+  assert.equal(notices.length, count, "nothing left to drop");
+
+  // A busy notice on screen stays, and the dropped failure doesn't come back when it clears.
+  const failed = lane.selection.submit("s1");
+  await turn();
+  latest().ready();
+  latest().reply({}, '["persist"]');
+  assert.equal(await failed, "refused");
+  lane.selection.returned();
+  const full = Array.from({ length: 10 }, () => lane.layout.submit(40));
+  assert.equal(await full[9], "overflow");
+  lane.selection.unchanged();
+  assert.match(notices.at(-1), /^Layout is busy/);
+  latest().reply();
+  assert.equal(await full[0], "committed");
+  assert.equal(notices.at(-1), "");
+});
+
+for (const cause of ["settings", "layout", "panel", "selection"]) {
+  test("ac_web_14 a fault of " + cause + " names every change it stopped, once", async t => {
+    const { lane, latest, notices } = mixed(t);
+    await turn();
+    latest().ready();
+    const submit = { settings: () => lane.submit(theme).result, layout: () => lane.layout.submit(40), panel: () => lane.panel.submit("Trace", "0"),
+      selection: () => lane.selection.submit("s1") };
+    const active = submit[cause]();
+    const waiting = ["panel", "selection"].filter(id => id !== cause);
+    const stopped = waiting.map(id => submit[id]());
+    latest().onerror();
+    assert.equal(await active, "failed");
+    assert.deepEqual(await Promise.all(stopped), waiting.map(() => "superseded"));
+    // The page announces its own records in the order they settle.
+    const own = cause === "settings" || cause === "layout" ? waiting : [cause, ...waiting];
+    for (const id of own) lane[id].returned();
+    lane[own.at(-1)].returned();
+    assert.equal(notices.at(-1), [...new Set([cause, ...own])].map(id => failures[id]).join(" "));
+    // The next submission starts a new notice.
+    const next = lane.selection.submit("s2");
+    await turn();
+    latest().ready();
+    latest().reply({}, '["persist"]');
+    assert.equal(await next, "refused");
+    lane.selection.returned();
+    assert.equal(notices.at(-1), failures.selection);
+  });
+}

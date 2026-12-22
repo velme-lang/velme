@@ -64,11 +64,15 @@
   let proceed: (() => void) | undefined;
   let editor: ReturnType<typeof import("./editor").create> | undefined;
   let holder: HTMLDivElement;
-  // The row the editor last went to, where F8 continues from, the row a held F8 is showing before it commits, and the
-  // row the status line says (D-368).
+  // The row the editor last went to, where F8 continues from, the row a held F8 is showing before it is submitted, and
+  // the row the status line says (D-368).
   let reached = "";
   let rowHeld = "";
   let spoken = "";
+  // The latest submitted row, shown until its submission settles, and every one still waiting. A retired row shows nothing.
+  type RowAction = { row: string };
+  let rowAction: RowAction | undefined;
+  let rowsWaiting: RowAction[] = [];
   let activation = 0;
   let attachment = 0;
   let accepted = "";
@@ -128,7 +132,7 @@
     Record<List, Row[]>;
   $: marked = rows.check.filter(isPlaced);
   $: editor?.mark(marked);
-  $: picked = find(rowHeld, $state) ?? find($state.row, $state);
+  $: picked = find(rowHeld, $state) ?? find(rowAction?.row ?? $state.row, $state);
   $: pickedRow = picked && rows[picked.list].find(row => row.selector === picked.selector);
   // Said once per click or key release (R-WEB-15). A row that comes back after a hold selected nothing is not said again.
   // The region is not atomic, so a shell notice beside it isn't either.
@@ -177,6 +181,8 @@
     waiting = [];
     tabHeld = "";
     rowHeld = "";
+    rowAction = undefined;
+    rowsWaiting = [];
   }
 
   async function finishSplit() {
@@ -531,7 +537,7 @@
     if (!action) return;
     if (!waiting.length && !$state.required && action.tab === $state.selected) {
       selection = undefined;
-      return;
+      return controller.shell!.panel.unchanged();
     }
     waiting.push(action);
     const outcome = await controller.shell!.panel.submit(action.tab, action.requirement);
@@ -547,15 +553,23 @@
     previewTab(tab);
     void submitTab();
   }
-  function commitRow(row: string) {
-    if (row !== $state.row) dispatch({ kind: "select_row", row });
+  async function submitRow(row: string) {
+    if (!rowsWaiting.length && row === $state.row) return controller.shell!.selection.unchanged();
+    const action = rowAction = { row };
+    rowsWaiting.push(action);
+    const outcome = await controller.shell!.selection.submit(row);
+    rowsWaiting = rowsWaiting.filter(item => item !== action);
+    if (rowAction !== action) return;
+    rowAction = rowsWaiting.at(-1);
+    // A row that is gone, or that a newer hold has replaced, leaves nothing to announce.
+    if (outcome !== "committed" && find(row, $state) && !find(rowHeld, $state)) controller.shell!.selection.returned();
   }
   async function choose(row: PlacedRow, held = false) {
     if (consent || !find(row.selector, $state)) return;
     reached = row.selector;
     rowHeld = held ? reached : "";
     spoken = "";
-    if (!held) commitRow(reached);
+    if (!held) void submitRow(reached);
     if (phone) dispatch({ kind: "require_panel", panel: "Code" });
     await tick();
     if (!held) spoken = row.selector;
@@ -565,9 +579,9 @@
   function finishRow() {
     const row = rowHeld;
     rowHeld = "";
-    // An edit, a new report or a reset during the hold retired the row, so nothing is left to commit.
+    // An edit, a new report or a reset during the hold retired the row, so nothing is left to submit.
     if (!find(row, $state)) return;
-    commitRow(row);
+    void submitRow(row);
     spoken = row;
   }
   // The browser scrolls at once here, so there is no motion to reduce. Focus stays where it is.

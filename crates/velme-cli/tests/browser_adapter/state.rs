@@ -7,6 +7,8 @@ use velme_web::state::{STEP_FUEL, StateAdapter, generate};
 
 const PIN: &str = "tests/browser/state.json";
 const EVENTS: usize = 1000;
+/// Selected rows in the shell dossier: every accepted boundary selector, then seeded ones.
+const ROWS: usize = 64;
 const CLI_EVERY: usize = 20;
 
 fn build_id() -> String {
@@ -22,6 +24,27 @@ fn table(release: &str) -> Vec<u8> {
     generate(release, &pin, &read).unwrap_or_else(|error| panic!("state table: {error}"))
 }
 
+/// Rebuild a record's changed source, with `change` applied to the IR of `goal`, under a current lock and pin.
+fn relock(record: &mut velme_web::state::Demo, goal: &str, change: impl FnOnce(&mut Value)) {
+    let dir = tempfile::tempdir().expect("relocked fixture");
+    let lock = dir.path().join("velme.lock");
+    fs::write(&lock, &record.lock).expect("initial lock");
+    let artifact = record
+        .artifacts
+        .iter_mut()
+        .find(|a| serde_json::from_str::<Value>(&a.text).expect("artifact")["ir"]["goal"] == goal)
+        .expect("the goal's artifact");
+    let mut ir: Value = serde_json::from_str::<Value>(&artifact.text).expect("artifact")["ir"].take();
+    change(&mut ir);
+    artifact.id = install(dir.path(), &record.file, &program(&record.source), &ir.to_string());
+    artifact.text = fs::read_to_string(Store::new(dir.path()).path(artifact.id)).expect("relocked artifact");
+    record.lock = fs::read_to_string(lock).expect("current lock");
+    record.artifacts.sort_by_key(|a| a.id);
+    record.pin.source = Fingerprint::of_bytes(record.source.as_bytes());
+    record.pin.lock = Fingerprint::of_bytes(record.lock.as_bytes());
+    record.pin.artifacts = record.artifacts.iter().map(|a| a.id).collect();
+}
+
 // AC-WEB-06 regression: a stale lock also returns not_pinned. Rebuild the changed goal
 // and prove that shared admission rejects its effect before probing the Worker.
 fn effectful_shell(shell: &[u8]) -> Vec<u8> {
@@ -33,23 +56,7 @@ fn effectful_shell(shell: &[u8]) -> Vec<u8> {
     record.source = record
         .source
         .replacen(" -> Step:\n", " -> Step:\n    effects read\n", 1);
-    let dir = tempfile::tempdir().expect("effect fixture");
-    let lock = dir.path().join("velme.lock");
-    fs::write(&lock, &record.lock).expect("initial lock");
-    let artifact = record
-        .artifacts
-        .iter_mut()
-        .find(|a| serde_json::from_str::<Value>(&a.text).expect("artifact")["ir"]["goal"] == "SetTheme")
-        .expect("SetTheme");
-    let mut ir: Value = serde_json::from_str::<Value>(&artifact.text).expect("artifact")["ir"].take();
-    ir["effects"] = json!(["read"]);
-    artifact.id = install(dir.path(), &record.file, &program(&record.source), &ir.to_string());
-    artifact.text = fs::read_to_string(Store::new(dir.path()).path(artifact.id)).expect("effect artifact");
-    record.lock = fs::read_to_string(lock).expect("effect lock");
-    record.artifacts.sort_by_key(|a| a.id);
-    record.pin.source = Fingerprint::of_bytes(record.source.as_bytes());
-    record.pin.lock = Fingerprint::of_bytes(record.lock.as_bytes());
-    record.pin.artifacts = record.artifacts.iter().map(|a| a.id).collect();
+    relock(record, "SetTheme", |ir| ir["effects"] = json!(["read"]));
 
     let artifacts = record
         .artifacts
@@ -89,7 +96,7 @@ fn state_table() {
     }
 }
 
-/// The host binds three records in one order, each without intents, whatever a well-formed table says.
+/// The host binds four records in one order, each without intents, whatever a well-formed table says.
 #[test]
 fn ac_web_13_shell_binding_is_closed() {
     use velme_web::state::Table;
@@ -127,6 +134,184 @@ fn ac_web_13_shell_binding_is_closed() {
     });
     refused(|table| table.demos[2].caps.next_state_bytes = 65_535);
     refused(|table| table.demos[2].caps.list_items = 999);
+}
+
+/// P11c2 architect review: the binding takes the payload type from the host, not from a current, well-formed table.
+#[test]
+fn ac_web_14_shell_binding_pins_the_payload_type() {
+    use velme_web::state::{Demo, Table};
+
+    let release = build_id();
+    let pin = fs::read(repo("tests/browser/shell.json")).expect("shell pin");
+    let shell = velme_web::state::generate_shell(&release, &pin, &read).expect("shell table");
+    let table = |source: &str, change: &dyn Fn(&mut Demo)| {
+        let mut table: Table = serde_json::from_slice(&shell).expect("shell table");
+        let record = &mut table.demos[3];
+        let (types, _) = record.source.split_once("goal SelectRow(").expect("the goal");
+        record.source = format!("{types}goal SelectRow({source}");
+        change(record);
+        serde_json::to_vec(&table).expect("changed table")
+    };
+    // Both goals keep the row, so only the payload differs from the shipped one.
+    let keep = |ir: &mut Value| ir["body"]["fields"]["state"] = json!({ "kind": "input", "name": "state" });
+    let body = |arg: &str| {
+        format!(
+            " -> Step:\n    plan: |\n        Return state unchanged. Return no intents.\n    check:\n        - result.state.row == state.row\n    examples:\n        - SelectRow(Selection(row: \"s1\"){arg}) == Step(state: Selection(row: \"s1\"), intents: [])\n"
+        )
+    };
+    let refused = |name: &str, bytes: &[u8]| {
+        let error = StateAdapter::shell(&release, bytes).err();
+        assert_eq!(error.map(|code| code.as_str()), Some("not_pinned"), "{name}");
+    };
+
+    let missing = table(&format!("state: Selection){}", body("")), &|record| {
+        record.events[0].payload = None;
+        record.events[0].fields.clear();
+        record
+            .schema
+            .goals
+            .get_mut("SelectRow")
+            .expect("signature")
+            .inputs
+            .pop();
+        relock(record, "SelectRow", |ir| {
+            keep(ir);
+            ir["inputs"].as_array_mut().expect("inputs").pop();
+            ir["types"].as_object_mut().expect("types").remove("Change");
+        });
+    });
+    refused("no change argument", &missing);
+
+    let number = table(
+        &format!("state: Selection, change: Change){}", body(", Change(value: 1)")),
+        &|record| {
+            record.source =
+                record
+                    .source
+                    .replacen("type Change:\n    value: Text", "type Change:\n    value: Number", 1);
+            record.events[0].fields[0].1 = "Number".into();
+            record.schema.records.get_mut("Change").expect("record")[0].1 = "Number".into();
+            relock(record, "SelectRow", |ir| {
+                keep(ir);
+                ir["types"]["Change"]["fields"][0][1]["t"] = json!("Number");
+            });
+        },
+    );
+    refused("a number", &number);
+
+    let renamed = table(
+        &format!("state: Selection, change: Choice){}", body(", Choice(value: \"s2\")")),
+        &|record| {
+            record.source = record.source.replacen("type Change:", "type Choice:", 1);
+            record.events[0].payload = Some("Choice".into());
+            let fields = record.schema.records.remove("Change").expect("record");
+            record.schema.records.insert("Choice".into(), fields);
+            record.schema.goals.get_mut("SelectRow").expect("signature").inputs[1].1 = "Choice".into();
+            relock(record, "SelectRow", |ir| {
+                keep(ir);
+                ir["inputs"][1][1]["name"] = json!("Choice");
+                let types = ir["types"].as_object_mut().expect("types");
+                let fields = types.remove("Change").expect("the payload type");
+                types.insert("Choice".into(), fields);
+            });
+        },
+    );
+    refused("another type", &renamed);
+}
+
+/// `playground/tests/selectors.json`: what Rust and TypeScript must both take or refuse as a row selector, plus a text
+/// that only the payload grammar refuses, because its frame field is exactly 16 KiB.
+fn selectors() -> [Vec<String>; 2] {
+    let corpus: Value = serde_json::from_slice(&fs::read(repo("playground/tests/selectors.json")).expect("corpus"))
+        .expect("selector corpus");
+    let list = |name: &str| -> Vec<String> { serde_json::from_value(corpus[name].clone()).expect("selectors") };
+    let mut reject = list("reject");
+    reject.push(format!("s{}", "1".repeat(16_371)));
+    [list("accept"), reject]
+}
+
+/// D-368: `select_row` alone takes a selector instead of a catalog, and nothing but a selector.
+#[test]
+fn ac_web_14_row_selector_is_the_only_input_without_a_catalog() {
+    use velme_web::state::Table;
+
+    let release = build_id();
+    let pin = fs::read(repo("tests/browser/shell.json")).expect("shell pin");
+    let shell = velme_web::state::generate_shell(&release, &pin, &read).expect("shell table");
+    let changed = |change: &dyn Fn(&mut Table)| {
+        let mut table: Table = serde_json::from_slice(&shell).expect("shell table");
+        change(&mut table);
+        serde_json::to_vec(&table).expect("changed table")
+    };
+    let refused = |change: &dyn Fn(&mut Table)| {
+        let error = StateAdapter::shell(&release, &changed(change)).expect_err("binding refused");
+        assert_eq!(error.as_str(), "not_pinned");
+    };
+    refused(&|table| table.demos[3].events[0].payloads = Some(vec![r#"{"value":"s1"}"#.into()]));
+    refused(&|table| table.demos[3].events[0].payloads = Some(Vec::new()));
+    refused(&|table| table.demos[3].initial = r#"{"row":"s1"}"#.into());
+    refused(&|table| table.demos[3].intents.max_per_step = 1);
+    refused(&|table| table.demos.swap(2, 3));
+    for (demo, event) in [(0, 0), (0, 1), (0, 2), (1, 0), (2, 0)] {
+        refused(&|table| table.demos[demo].events[event].payloads = None);
+    }
+
+    let adapter = StateAdapter::shell(&release, &shell).expect("native shell");
+    let payload = |value: &str| json!({ "value": value }).to_string();
+    let step = |value: &str| adapter.step("selection", "select_row", br#"{"row":"s1"}"#, payload(value).as_bytes());
+    let [accept, reject] = selectors();
+    for value in &accept {
+        let stepped = step(value).expect("a selector");
+        assert_eq!(
+            (stepped.next_state, stepped.intents.as_str()),
+            (json!({ "row": value }).to_string(), "[]")
+        );
+    }
+    for value in &reject {
+        let code = step(value).expect_err("not a selector");
+        assert_eq!(code.as_str(), "malformed_protocol", "{value:.40}");
+    }
+    assert_eq!(payload(reject.last().expect("long text")).len(), 16 * 1024);
+    for raw in [
+        r#"{"value": "s1"}"#,
+        r#"{"value":"s1","x":1}"#,
+        r#"{"value":1}"#,
+        r#""s1""#,
+        "{}",
+        "",
+    ] {
+        assert!(
+            adapter
+                .step("selection", "select_row", b"{\"row\":\"\"}", raw.as_bytes())
+                .is_err(),
+            "{raw}"
+        );
+    }
+
+    // Only event zero, which no submission carries, takes the empty value, and it takes no other text.
+    let reply = |demo: &str, kind: &str, state: &str, event: &str, payload: &str| {
+        let header = format!(
+            r#"{{"release":"{release}","instance":"1","epoch":"0","revision":"0","event":"{event}","generation":"0","demo":"{demo}","kind":"{kind}"}}"#
+        );
+        let mut frame = Vec::new();
+        for field in [header.as_str(), state, payload] {
+            frame.extend(u32::try_from(field.len()).expect("length").to_le_bytes());
+            frame.extend(field.as_bytes());
+        }
+        String::from_utf8_lossy(&adapter.step_frame(&frame).expect("a reply")).contains(r#""status":"ok""#)
+    };
+    let row = |event: &str, value: &str| reply("selection", "select_row", r#"{"row":""}"#, event, &payload(value));
+    assert!(row("0", ""));
+    assert!(!row("1", ""));
+    assert!(!row("0", "s01"));
+    assert!(row("1", "s1"));
+    assert!(!reply(
+        "panel",
+        "set_panel",
+        r#"{"selected":"Check"}"#,
+        "0",
+        &payload("")
+    ));
 }
 
 /// A seeded linear congruential sequence, so the dossier is the same on every machine (INV-3).
@@ -297,6 +482,13 @@ fn cli_parity(entries: &[Value], every: usize) -> usize {
     let goals = [
         ("layout", "set_split", "layout.velme", "SetSplit", Some("change")),
         ("panel", "set_panel", "panel.velme", "SelectPanel", Some("change")),
+        (
+            "selection",
+            "select_row",
+            "selection.velme",
+            "SelectRow",
+            Some("change"),
+        ),
         ("settings", "set_theme", "settings.velme", "SetTheme", Some("change")),
         ("settings", "set_font", "settings.velme", "SetFont", Some("change")),
         ("settings", "set_size", "settings.velme", "SetSize", Some("change")),
@@ -312,7 +504,10 @@ fn cli_parity(entries: &[Value], every: usize) -> usize {
             .iter()
             .find(|(demo, kind, ..)| entry["demo"] == *demo && entry["kind"] == *kind)
             .expect("event goal");
-        let dir = if ["settings", "layout", "panel"].iter().any(|id| entry["demo"] == *id) {
+        let dir = if ["settings", "layout", "panel", "selection"]
+            .iter()
+            .any(|id| entry["demo"] == *id)
+        {
             "shell"
         } else {
             "playground"
@@ -519,6 +714,24 @@ fn settings_dossier() {
             assert_eq!(next, json!({"selected":value}).to_string());
         }
     }
+    // Rule out a constant answer: the boundary selectors, their repeats, then seeded ones of every length.
+    let [mut rows, reject] = selectors();
+    let mut seed = Seeded(0x5eed_0014);
+    while rows.len() < ROWS {
+        let shift = seed.next(64);
+        rows.push(format!("s{}", seed.0 >> shift));
+    }
+    let mut state = table["demos"][3]["initial"].as_str().expect("initial").to_owned();
+    for value in rows {
+        let row = |state, value: &str| Case {
+            demo: "selection",
+            kind: "select_row",
+            state,
+            payload: json!({ "value": value }).to_string(),
+        };
+        state = run.step(&row(state, &value));
+        assert_eq!(state, json!({ "row": value }).to_string());
+    }
     assert!(run.entries.iter().all(|e| e["intents"] == "[]"));
     let (lf, lb, li, count) = run.measure["layout"];
     assert_eq!(count, 303);
@@ -527,12 +740,32 @@ fn settings_dossier() {
     let (pf, pb, pi, selections) = run.measure["panel"];
     assert_eq!(selections, 36);
     // Every fifth transition crosses the diagonal, so all but the first and last sampled run change the tab.
-    assert_eq!(cli_parity(&run.entries[EVENTS + 351..], 5), 8);
+    assert_eq!(cli_parity(&run.entries[EVENTS + 351..EVENTS + 387], 5), 8);
     assert!(pf > 0 && pf <= 200_000 && pb > 0 && pb <= 65_536 && pi <= 1_000);
+    let (sf, sb, si, selected) = run.measure["selection"];
+    assert_eq!(selected, ROWS);
+    assert_eq!(cli_parity(&run.entries[EVENTS + 387..], 8), 8);
+    assert!(sf > 0 && sf <= 200_000 && sb > 0 && sb <= 65_536 && si <= 1_000);
+    // The Worker must refuse what the native adapter refuses, after every accepted selector.
+    let accepted = run.entries.len();
+    for value in reject {
+        run.step(&Case {
+            demo: "selection",
+            kind: "select_row",
+            state: state.clone(),
+            payload: json!({ "value": value }).to_string(),
+        });
+    }
+    assert!(
+        run.entries[accepted..]
+            .iter()
+            .all(|e| e["code"] == "malformed_protocol")
+    );
     if let Some(path) = std::env::var_os("VELME_SHELL_RESOURCES") {
         let figures = json!({"events": events, "max_fuel": fuel, "max_next_state_bytes": bytes, "max_list_items": items,
             "layout":{"events":count,"max_fuel":lf,"max_next_state_bytes":lb,"max_list_items":li},
-            "panel":{"events":selections,"max_fuel":pf,"max_next_state_bytes":pb,"max_list_items":pi}});
+            "panel":{"events":selections,"max_fuel":pf,"max_next_state_bytes":pb,"max_list_items":pi},
+            "selection":{"events":selected,"max_fuel":sf,"max_next_state_bytes":sb,"max_list_items":si}});
         fs::write(path, serde_json::to_vec(&figures).expect("shell measurements")).expect("shell resources");
     }
     if let Some(path) = std::env::var_os("VELME_SETTINGS_DOSSIER") {
