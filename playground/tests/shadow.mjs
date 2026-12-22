@@ -108,6 +108,7 @@ async function session(goal, run, mutant, state, domain) {
       const checkpoint = retained.checkpoint;
       if (old.event) {
         assert.equal(old.event.kind, "reset");
+        checkpoint.required = "Code";
         checkpoint.epoch = String(Number(checkpoint.epoch) + 1);
       } else {
         const { outcome, projection } = old.shell;
@@ -209,7 +210,8 @@ async function session(goal, run, mutant, state, domain) {
     assert.equal(status.disabled, failures >= 3);
     assert.equal(status.generation, String(generation));
     const { recovery, ...state } = replay(log);
-    assert.deepEqual(state, { ...initial, epoch: String(epoch), settings: { ...oracle, size: Number(oracle.size) } }, "dispatcher replay");
+    assert.deepEqual(state, { ...initial, epoch: String(epoch), required: epoch ? "Code" : undefined,
+      settings: { ...oracle, size: Number(oracle.size) } }, "dispatcher replay");
     if (log.events.length) assert.deepEqual(recovery, { failures, disabled: failures >= 3, program });
     if (running && !active && queue.length) {
       active = queue[0];

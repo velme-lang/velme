@@ -7,7 +7,7 @@
   // D-309: the demo pane and Stage 1 binding are bundled into the integrity-checked controller; only the editor loads
   // lazily (Q-52).
   import DemoPane from "./Demo.svelte";
-  import { operationOf, tabs, type Tab, type Problem, type Operation } from "./state";
+  import { operationOf, tabs, visiblePanel, type Tab, type Problem, type Operation } from "./state";
   import { activate, archiveCap, inputError, nameError, cap, frame, fragment, gallery, inflate, payload, readProject, unzip, zip,
     type Card, type Project } from "./project";
 
@@ -33,6 +33,7 @@
   let demos: DemoSpec[] = [];
   let demoActive: DemoSpec | undefined;
   let pasteReply = "";
+  let replyBox: HTMLTextAreaElement | undefined;
   let pasteCopyStatus = "";
   let pasteFallback = false;
   let pasteFallbackBox: HTMLTextAreaElement | undefined;
@@ -64,6 +65,7 @@
   let holder: HTMLDivElement;
   let cursor = -1;
   let activation = 0;
+  let attachment = 0;
   let accepted = "";
   const safe = (value: string) => value.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
     c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
@@ -75,7 +77,33 @@
     goal: "Main", input: "{}" };
 
   $: visible = phone ? tabs : tabs.slice(1);
-  $: panel = !phone && $state.panel === "Code" ? "Check" : $state.panel;
+  $: panel = visiblePanel($state.selected, $state.required, phone);
+  $: pasting = $state.active?.kind === "Build" && $state.active.mode === "paste";
+  $: if (!pasting) keepPanelFocus(panel, !!$state.required);
+
+  // R-WEB-15: capture focus before Svelte removes the old pane. A diagnostic jump may focus the editor itself.
+  async function keepPanelFocus(tab: Tab, required: boolean) {
+    const focused = document.activeElement;
+    if (!focused?.closest(required ? "#panel, #code, .paste-panel" : ".paste-panel") ||
+        document.getElementById("tab-" + tab)?.getAttribute("aria-selected") === "true") return;
+    await tick();
+    if (focused.isConnected && !focused.closest("[hidden]")) return;
+    if (document.activeElement === document.body || document.activeElement === focused) {
+      document.getElementById("tab-" + tab)?.focus();
+    }
+  }
+
+  async function verifyReply(event: MouseEvent) {
+    if ($state.active?.phase !== "paste_awaiting" || !pasteReply.trim()) return;
+    // Disabling the focused button can leave focus on the body until the Worker replies.
+    const focused = document.activeElement === event.currentTarget;
+    await submitPasteReply(pasteReply);
+    await tick();
+    if (!focused || document.activeElement !== document.body) return;
+    if (pasting) replyBox?.focus();
+    else document.getElementById("tab-" + panel)?.focus();
+  }
+
   $: operation = operationOf($state.active);
   $: selectedTuple = tuples.find(t => t.id === selectedTupleId) ?? tuples[0];
   $: checked = results.get($state.check);
@@ -154,14 +182,15 @@
     return "not verified";
   }
 
-  async function attach() {
+  async function attach(focus: "open" | "reset" | "undo" = "open") {
     editor?.destroy();
     editor = undefined;
     cursor = -1;
     const id = activation;
+    const pending = ++attachment;
     const { create } = await import("./editor");
     await tick();
-    if (id !== activation || !project) return;
+    if (id !== activation || pending !== attachment || !project) return;
     editor = create(holder, project.source, source => {
       if (!project) return;
       project = { ...project, source };
@@ -169,7 +198,9 @@
       previous = undefined;
       edit(project, modified(project, original), false);
     });
-    editor.focus();
+    if (focus === "reset" || document.activeElement !== document.body) return;
+    if (focus === "undo" && phone && panel !== "Code") document.getElementById("tab-" + panel)?.focus();
+    else editor.focus();
   }
 
   async function open(id: string, shared?: ReturnType<typeof readProject> | true, origin = project, hash = "", token = ++activation) {
@@ -212,7 +243,7 @@
         if (demo) {
           demoActive = demo;
           void startDemo(demo).catch(() => { message = "The live preview could not start. Open the example again to retry."; });
-          select("Preview");
+          dispatch({ kind: "require_panel", panel: "Preview" });
         }
         first = false;
         previous = undefined;
@@ -300,7 +331,7 @@
     keyDraft = "";
     keyError = "";
     if (dialog.open) dialog.close();
-    if (phone && panel === "Code") select("Lock");
+    if (phone && panel === "Code") dispatch({ kind: "require_panel", panel: "Lock" });
     if ($state.active?.kind === "Build" && $state.active.mode !== "paste") switchToPaste(event);
     else startPaste(event);
   }
@@ -399,7 +430,7 @@
       dispatch({ kind: "expire", epoch });
     }, 10000);
     edit(project, modified(project, original), !undo);
-    void attach();
+    void attach(undo ? "undo" : "reset");
   }
 
   async function share() {
@@ -462,7 +493,7 @@
   }
   function select(tab: Tab) { dispatch({ kind: "select", panel: tab }); }
   async function jump(problem: Problem) {
-    if (phone) select("Code");
+    if (phone) dispatch({ kind: "require_panel", panel: "Code" });
     await tick();
     editor?.jump(problem);
   }
@@ -559,7 +590,7 @@
     {/if}
     <main class="workspace" bind:this={area}>
       <div class="code" hidden={phone && panel !== "Code"} role={phone ? "tabpanel" : "region"}
-        aria-label="Code" id="code">
+        aria-label="Code" aria-labelledby={phone && !pasting ? "tab-Code" : undefined} id="code">
         <div class="files"><span>{name(project.id)}{phone && $state.modified ? " • modified" : ""}</span></div>
         <div class="editor" bind:this={holder}></div>
       </div>
@@ -594,7 +625,7 @@
         }}
         on:pointerup={finishPointer} on:pointercancel={finishPointer} on:lostpointercapture={finishPointer}>
       <div class="results">
-        {#if $state.active?.kind === "Build" && $state.active.mode === "paste"}
+        {#if pasting}
           <section class="paste-panel" aria-label="Paste build">
             <div class="trusted"><b>Velme</b>
               <h2>Paste build</h2>
@@ -640,12 +671,12 @@
                   <li>
                     <strong>Paste the reply</strong>
                     <label>Assistant reply
-                      <textarea class="paste-box" rows="6" bind:value={pasteReply} placeholder={'{"body":"..."}'}></textarea>
+                      <textarea class="paste-box" rows="6" bind:this={replyBox} bind:value={pasteReply} placeholder={'{"body":"..."}'}></textarea>
                     </label>
                     {#if $pasteError}<p class="error-text">{$pasteError}</p>{/if}
                     <div class="inline-actions">
                       <button class="primary" disabled={!pasteReply.trim() || $state.active?.phase === "paste_verifying"}
-                        on:click={() => submitPasteReply(pasteReply)}>
+                        on:click={verifyReply}>
                         {$state.active?.phase === "paste_verifying" ? "Verifying…" : "Verify reply"}
                       </button>
                       <button on:click={stop}>Cancel</button>

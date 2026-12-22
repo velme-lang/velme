@@ -128,9 +128,25 @@ including after overflow, refusal, supersession or failure. Reset, page suspensi
 gesture without submitting (D-364). The top bar shows the project title, a
 modified marker, Check, Run, Build, Share, a Reset menu, settings and a shortcuts ("?") dialog. The status bar
 shows the current operation and its elapsed time, the revision the visible results belong to, and the release
-id. The pane switches to Check when a check reports problems and to Run when a run starts. Below 768 px the page
+id. Below 768 px the page
 is one column with a bottom tab bar (Code, Check, Run, Trace, Lock, Preview), a Run button that stays visible and
 inputs of at least 16 px. Settings hold only theme (light, dark, system), font and font size.
+
+Keep the user's selected tab (initially Check) separate from the latest host requirement (D-366). A tab click
+or navigation key selects immediately and clears the requirement. Only the following actions set it, synchronously:
+
+- Open, gallery and reset require Code. The gallery shows no project pane. Opening a live demo then requires Preview.
+- Starting Run requires Run once per press, at the first preflight. Restarting the preflight after an edit and
+  handing off to execution leave the pane alone.
+  A tab selection while Run is queued cancels only that press's panel move.
+- A check reporting problems requires Check, except that an automatic check never moves the user off Code.
+- A verified build requires Lock.
+- On a phone, starting Paste from Code requires Lock and jumping to a diagnostic requires Code.
+
+At 768 px and wider display Code as Check without changing either value. Tab selection, roving focus, panel
+labels and navigation follow the visible tab. If a host move removes or hides the focused control, focus the
+newly visible tab. Otherwise leave focus alone. A diagnostic jump focuses the editor at the problem (R-WEB-15).
+Only an active paste build replaces the tabs and pane with the host's paste panel. Neither tab value grants authority.
 
 **R-WEB-05** **Trusted frame.** Host facts (check verdicts, lock state, trace verdicts, Build disclosure and
 approval) render inside one host-owned visual frame whose style no program, gallery or provider text can set.
@@ -314,6 +330,7 @@ affected results synchronously and leaves settings alone. Discard duplicates and
 survives `gallery` and `open` even as the Stage 0 epoch advances. Keep queued and active shell changes across
 both and dispatch a valid commit under the current Stage 0 epoch. Reset advances both epochs synchronously,
 supersedes queued and outstanding old work and preserves committed settings and split (P7p3 reading, D-356).
+Reset also keeps the selected tab underneath the Code requirement (R-WEB-04, D-366).
 Suspending the page supersedes shell work like a reset, without a Stage 0 reset and without counting a failure.
 
 **Settings events** (D-356). Admit one typed field change (`set_theme`, `set_font` or `set_size`).
@@ -366,7 +383,8 @@ the record disabled. Count startup failure, step timeout, Worker fault, step ref
 each. Admission refusal (including overflow), cancellation and supersession never count. Log no candidate data
 on failure. Replay applies commits in publication order and reproduces failure streaks and disablement from
 outcomes without running goals, timers or intents. Advance each record's projection, program identity, streak
-and disabled flag alongside lifecycle state when evicting oldest whole entries. The one in-memory log,
+and disabled flag alongside lifecycle state when evicting oldest whole entries. Replay and checkpoint both
+the selected tab and the host requirement (D-366). The one in-memory log,
 checkpoint included, stays within 1,000 events and 256 KiB. No persistence, export or analytics.
 
 **Shadow and cutover** (D-326, AC-WEB-08–12). Until cutover only TypeScript drives the UI. Compare the same

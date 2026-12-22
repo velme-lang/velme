@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { initial, reduce, session, replay } from "./state.ts";
+import { initial, reduce, session, replay, tabs, visiblePanel } from "./state.ts";
 
 const apply = (state, ...events) => events.reduce(reduce, state);
 const open = { kind: "open", shared: false, hint: true };
@@ -97,13 +97,13 @@ test("p7p1b_r4_1 Run interrupts only automatic Checks, including stale ones", ()
 
 test("p7p1b_r4_2 Run owns preflight until cancellation or problems", () => {
   const preflight = reduce(edited, explicit("Run"));
-  assert.equal(preflight.panel, "Run");
+  assert.equal(preflight.required, "Run");
   assert.equal(preflight.status, "Run");
   const stopped = reduce(preflight, { kind: "cancel" });
   assert.equal(stopped.status, "Run stopped by the user after 0 s");
   assert.equal(stopped.active, undefined);
   assert.equal(reduce(stopped, finish(preflight)), stopped);
-  assert.equal(reduce(preflight, finish(preflight, true)).panel, "Check");
+  assert.equal(reduce(preflight, finish(preflight, true)).required, "Check");
 });
 
 test("p7p1b_r4_3 overlapping admissions schedule only after the final release", () => {
@@ -135,7 +135,7 @@ test("p7p1b_r5_2 edit during Run preflight lets it finish and runs the newest re
   assert.equal(next.status, "Run");
   const latest = reduce(next, drained(preflight));
   assert.equal(latest.check, "");
-  assert.equal(latest.panel, "Run");
+  assert.equal(latest.required, "Run");
   assert.equal(latest.active.kind, "Check");
   assert.equal(latest.active.runAfter, true);
   assert.equal(latest.active.revision, next.revision);
@@ -150,7 +150,7 @@ test("p7p1b_r5_2 edit during Run preflight lets it finish and runs the newest re
 });
 
 test("p7p2a build disclosure, approval, publish bumps generation once, and revert clears previous lock", () => {
-  const disclosing = reduce(edited, explicit("Build"));
+  const disclosing = apply(edited, select("Trace"), explicit("Build"));
   assert.equal(disclosing.active.kind, "Build");
   assert.equal(disclosing.active.phase, "disclosing");
   // Single flight: a duplicate explicit Build while active is a no-op.
@@ -179,7 +179,8 @@ test("p7p2a build disclosure, approval, publish bumps generation once, and rever
   assert.equal(published.generation, String(BigInt(ticked.generation) + 1n));
   assert.equal(published.active, undefined);
   assert.equal(published.hasPreviousLock, true);
-  assert.equal(published.panel, "Lock");
+  assert.equal(published.required, "Lock");
+  assert.equal(published.selected, "Trace");
   // Stale completion from pre-publish generation is ignored.
   assert.equal(reduce(published, {
     kind: "finish", generation: ticked.generation, requestId: ticked.active.requestId,
@@ -257,7 +258,7 @@ test("p7p2a_f4 queued explicit Run and Preview survive lock publication and run 
   assert.equal(afterRunPublish.active.automatic, false);
   assert.equal(afterRunPublish.active.generation, String(BigInt(inFlight.generation) + 1n));
   assert.equal(afterRunPublish.active.revision, inFlight.revision);
-  assert.equal(afterRunPublish.panel, "Run");
+  assert.equal(afterRunPublish.required, "Run");
   const running = reduce(afterRunPublish, finish(afterRunPublish));
   assert.equal(running.active.kind, "Run");
   assert.equal(running.active.generation, String(BigInt(inFlight.generation) + 1n));
@@ -350,6 +351,103 @@ function live() {
   return { ...store, read: () => current };
 }
 
+const select = panel => ({ kind: "select", panel });
+const requirePanel = panel => ({ kind: "require_panel", panel });
+
+test("r_web_04 host moves preserve selection and a later tab wins", () => {
+  assert.equal(initial.selected, "Check");
+  assert.equal(initial.required, undefined);
+  assert.equal(visiblePanel(initial.selected, initial.required, true), "Check");
+  for (const event of [open, { kind: "gallery" }, { kind: "reset" },
+    requirePanel("Preview"), requirePanel("Lock"), requirePanel("Code")]) {
+    const moved = apply(initial, select("Trace"), event);
+    assert.equal(moved.selected, "Trace");
+    assert.equal(moved.required, event.panel ?? "Code");
+    for (const panel of tabs) {
+      const picked = reduce(moved, select(panel));
+      assert.equal(picked.selected, panel);
+      assert.equal(picked.required, undefined);
+      assert.equal(visiblePanel(picked.selected, picked.required, true), panel);
+      assert.equal(visiblePanel(picked.selected, picked.required, false), panel === "Code" ? "Check" : panel);
+    }
+  }
+});
+
+test("r_web_04 automatic problems respect Code and Run moves once", () => {
+  for (const state of [checking, reduce(checking, select("Code"))]) {
+    const result = reduce(state, finish(state, true));
+    assert.equal(visiblePanel(result.selected, result.required, true), "Code");
+    assert.equal(result.check, state.active.requestId);
+  }
+  const other = apply(checking, select("Trace"), finish(checking, true));
+  assert.equal(other.required, "Check");
+  assert.equal(other.selected, "Trace");
+  const manual = reduce(edited, explicit("Check"));
+  assert.equal(reduce(manual, finish(manual, true)).required, "Check");
+  const run = apply(edited, select("Trace"), explicit("Run"));
+  assert.equal(run.required, "Run");
+  assert.equal(run.selected, "Trace");
+  const picked = reduce(run, select("Code"));
+  const restarted = apply(picked, edit, drained(run));
+  for (const state of [picked, restarted]) {
+    assert.equal(visiblePanel(state.selected, state.required, true), "Code");
+    const running = reduce(state, finish(state));
+    assert.equal(running.active.kind, "Run");
+    assert.equal(visiblePanel(running.selected, running.required, true), "Code");
+  }
+});
+
+test("r_web_04 a later selection cancels only the queued Run panel move across eviction", () => {
+  for (const kind of ["Check", "Build"]) {
+    for (const picked of [false, true]) {
+      const { dispatch, read, log } = live();
+      dispatch(explicit(kind));
+      dispatch(explicit("Run"));
+      assert.equal(read().active.kind, kind);
+      assert.equal(read().queuedExplicit.kind, "Run");
+      if (picked) dispatch(select("Trace"));
+      for (let i = 0; i < 1000; i++) dispatch({ kind: "split", split: "48" });
+      assert.equal(log.checkpoint.queuedExplicit.kind, "Run");
+      assert.equal(log.checkpoint.selected, picked ? "Trace" : "Check");
+      assert.deepEqual(replay(log), read());
+      dispatch({ ...finish(read()), status: kind === "Build" ? "Build failed" : "Check finished" });
+      assert.equal(read().active.runAfter, true);
+      assert.equal(read().required, picked ? undefined : "Run");
+      dispatch(finish(read()));
+      assert.equal(read().active.kind, "Run");
+      assert.equal(read().required ?? read().selected, picked ? "Trace" : "Run");
+      assert.deepEqual(replay(log), read());
+      dispatch({ ...finish(read()), status: "Run finished" });
+      dispatch(explicit("Run"));
+      assert.equal(read().required, "Run");
+      assert.deepEqual(replay(log), read());
+    }
+  }
+});
+
+test("ac_web_04 closed panel events survive replay and eviction", () => {
+  const { dispatch, read, log, counts } = live();
+  for (const panel of ["Run", "Check", "Trace", "unknown", "__proto__"]) {
+    assert.equal(dispatch(requirePanel(panel)), false);
+  }
+  assert.equal(counts.refused, 5);
+  assert.equal(log.events.length, 0);
+  assert.equal(log.version, "stage0/3");
+  dispatch(select("Trace"));
+  for (const panel of ["Preview", "Code", "Lock"]) {
+    assert.ok(dispatch(requirePanel(panel)));
+    assert.equal(read().required, panel);
+    assert.deepEqual(replay(log), read());
+  }
+  for (let i = 0; i < 1000; i++) dispatch({ kind: "split", split: "48" });
+  assert.equal(log.checkpoint.selected, "Trace");
+  assert.equal(log.checkpoint.required, "Lock");
+  assert.deepEqual(replay(log), read());
+  dispatch(select("Run"));
+  assert.equal(replay(log).required, undefined);
+  assert.deepEqual(replay(log), read());
+});
+
 test("ac_web_04 exact records refuse malformed events and redact host data", () => {
   const { dispatch, read, counts, log } = live();
   dispatch(explicit("Check"));
@@ -418,7 +516,7 @@ test("ac_web_04 duplicate discard and reset fence reused identities", () => {
   assert.equal(counts.discarded, 2);
   const old = finish(read());
   dispatch({ kind: "reset" });
-  assert.deepEqual(read(), { ...initial, epoch: "1" });
+  assert.deepEqual(read(), { ...initial, selected: "Run", required: "Code", epoch: "1" });
   dispatch(first);
   dispatch(old);
   dispatch({ ...edit, epoch: "0" });
@@ -521,7 +619,7 @@ test("ac_web_04 finding_3 activation and reset preserve display and undo", () =>
   assert.equal(get(app.state).epoch, "2");
   dispatch(explicit("Check"));
   dispatch({ kind: "reset" });
-  assert.deepEqual(get(app.state), { ...initial, ...display, epoch: "3" });
+  assert.deepEqual(get(app.state), { ...initial, ...display, required: "Code", epoch: "3" });
   dispatch({ ...edit, undo: true });
   assert.equal(get(app.state).undo, true);
   dispatch(edit);

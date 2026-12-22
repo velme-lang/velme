@@ -201,13 +201,14 @@ previous settings kept; the source link opens the settings program.
 ### P11 — More Velme-owned view state (D-293 stages 3–5)
 
 - **P11a: split pane,** with live drag feedback kept local.
-- **P11b: panel navigation,** after separating user tab selection from host-required panel changes (R-WEB-04).
+- **P11b1: panel navigation in TypeScript,** separating user selection from host-required moves (R-WEB-04, D-366).
+- **P11b2: locked Panel record** for user tab selection (D-366).
 - **P11c: diagnostic selection,** with host-minted selectors invalidated on edit, report replacement and reset.
 - **P11d: trace and lock selection** where the UI needs it.
 - **P11e: read-only lifecycle mirror;** no output of it can start, cancel, approve or publish work.
 - **P11f: `@velme/svelte`** extracted and published once a second application uses it.
 
-**Order:** P11a → P11b → P11c → P11d → P11e; P11f when a second consumer exists.
+**Order:** P11a → P11b1 → P11b2 → P11c → P11d → P11e; P11f when a second consumer exists.
 
 ### P12 — Check strength and stated trust (Q-53, Q-54, Q-55)
 
