@@ -105,7 +105,41 @@
     holder.style.setProperty("--font", preferences.font);
   }
   let area: HTMLElement;
-  $: area?.style.setProperty("--split", $state.split + "%");
+  let splitPreview: number | undefined;
+  let pointer: number | undefined;
+  let key = "";
+  let pending = 0;
+  let gestureEpoch = 0;
+  let startWidth = 55;
+  $: width = splitPreview ?? $state.split;
+  $: area?.style.setProperty("--split", width + "%");
+
+  function abandonSplit() {
+    gestureEpoch++;
+    pending = 0;
+    pointer = splitPreview = undefined;
+    key = "";
+  }
+
+  async function finishSplit() {
+    if (pointer === undefined && !key) return;
+    pointer = undefined;
+    key = "";
+    if (splitPreview === undefined || splitPreview === startWidth) {
+      if (!pending) splitPreview = undefined;
+      return;
+    }
+    const epoch = gestureEpoch;
+    pending++;
+    await controller.shell!.layout.submit(splitPreview);
+    if (epoch !== gestureEpoch) return;
+    pending--;
+    if (!pending && pointer === undefined && !key) splitPreview = undefined;
+  }
+
+  function finishPointer(e: PointerEvent) {
+    if (pointer === e.pointerId) void finishSplit();
+  }
 
   function lockArtifact(goal: string) {
     return artifacts.get(goal) ?? $builtArtifacts.get(goal);
@@ -331,7 +365,7 @@
         shellNotice = message;
         await tick();
       });
-    });
+    }, abandonSplit);
     const unsubscribe = controller.shell!.subscribe(value => preferences = value);
     void loadDemos().then(list => demos = list);
     try { cards = gallery(manifest, controller.manifestText); }
@@ -341,6 +375,7 @@
     const resize = () => phone = mobile.matches;
     mobile.addEventListener("change", resize);
     return () => {
+      abandonSplit();
       unsubscribe();
       unsubKey();
       mobile.removeEventListener("change", resize);
@@ -468,7 +503,7 @@
   }
 </script>
 
-<svelte:window on:keydown|capture={keys} on:hashchange={changedHash}
+<svelte:window on:blur={finishSplit} on:keydown|capture={keys} on:hashchange={changedHash}
   on:beforeunload={e => { if ($state.modified) { e.preventDefault(); e.returnValue = true; } }} />
 
 <div class="shell" data-theme={preferences.theme}>
@@ -528,14 +563,36 @@
         <div class="files"><span>{name(project.id)}{phone && $state.modified ? " • modified" : ""}</span></div>
         <div class="editor" bind:this={holder}></div>
       </div>
-      <input class="divider desktop" type="range" aria-label="Editor width" min="30" max="70" value={$state.split}
-        on:input={e => dispatch({ kind: "split", split: e.currentTarget.value })}
+      <input class="divider desktop" type="range" aria-label="Editor width" min="30" max="70" value={width}
+        on:keydown={e => {
+          if (pointer !== undefined) return e.preventDefault();
+          if (/^(Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown)$/.test(e.key)) {
+            if (e.metaKey || e.ctrlKey || e.altKey) return e.preventDefault();
+            if (!key) startWidth = width;
+            if (e.repeat && !key) return e.preventDefault();
+            key = e.key;
+          }
+        }}
+        on:keyup={e => { if (key === e.key) void finishSplit(); }}
+        on:blur={finishSplit}
+        on:input={e => {
+          if (!key && pointer === undefined) startWidth = width;
+          splitPreview = e.currentTarget.valueAsNumber;
+          if (!key && pointer === undefined) { key = "input"; void finishSplit(); }
+        }}
         on:pointerdown={e => {
           e.preventDefault();
+          if (pointer !== undefined) return;
+          if (key) void finishSplit();
+          startWidth = width;
           e.currentTarget.focus();
           e.currentTarget.setPointerCapture(e.pointerId);
+          pointer = e.pointerId;
         }}
-        on:pointermove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) dispatch({ kind: "split", split: String(Math.max(0, Math.round(e.clientX / area.clientWidth * 100))) }); }}>
+        on:pointermove={e => {
+          if (pointer === e.pointerId) splitPreview = Math.max(30, Math.min(70, Math.round(e.clientX / area.clientWidth * 100)));
+        }}
+        on:pointerup={finishPointer} on:pointercancel={finishPointer} on:lostpointercapture={finishPointer}>
       <div class="results">
         {#if $state.active?.kind === "Build" && $state.active.mode === "paste"}
           <section class="paste-panel" aria-label="Paste build">

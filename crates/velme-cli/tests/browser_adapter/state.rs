@@ -255,6 +255,7 @@ fn form(run: &mut Run<'_>, initial: &str, seed: &mut Seeded) {
 /// `velme run --locked --json` on every [`CLI_EVERY`]th event agrees with the adapter.
 fn cli_parity(entries: &[Value], every: usize) -> usize {
     let goals = [
+        ("layout", "set_split", "layout.velme", "SetSplit", Some("change")),
         ("settings", "set_theme", "settings.velme", "SetTheme", Some("change")),
         ("settings", "set_font", "settings.velme", "SetFont", Some("change")),
         ("settings", "set_size", "settings.velme", "SetSize", Some("change")),
@@ -270,7 +271,7 @@ fn cli_parity(entries: &[Value], every: usize) -> usize {
             .iter()
             .find(|(demo, kind, ..)| entry["demo"] == *demo && entry["kind"] == *kind)
             .expect("event goal");
-        let dir = if entry["demo"] == "settings" {
+        let dir = if entry["demo"] == "settings" || entry["demo"] == "layout" {
             "shell"
         } else {
             "playground"
@@ -432,11 +433,6 @@ fn settings_dossier() {
     let (fuel, bytes, items, events) = run.measure["settings"];
     assert_eq!(events, EVENTS);
     assert!(fuel > 0 && fuel <= 200_000 && bytes > 0 && bytes <= 65_536 && items <= 1_000);
-    if let Some(path) = std::env::var_os("VELME_SHELL_RESOURCES") {
-        let figures =
-            json!({"events": events, "max_fuel": fuel, "max_next_state_bytes": bytes, "max_list_items": items});
-        fs::write(path, serde_json::to_vec(&figures).expect("settings measurements")).expect("shell resources");
-    }
     assert!(run.entries.iter().all(|e| e["intents"] == "[]"));
     assert_eq!(cli_parity(&run.entries, 10), 100);
     // P10f finding 2: the seeded walk misses transitions in the ordered shadow schedule.
@@ -459,6 +455,27 @@ fn settings_dossier() {
         }
     }
     assert_eq!(run.measure["settings"].3, EVENTS + 48, "missing domain transition");
+    for split in [30, 55, 70] {
+        for value in 0..=100 {
+            let next = run.step(&Case {
+                demo: "layout",
+                kind: "set_split",
+                state: json!({"split":split}).to_string(),
+                payload: json!({"value":value}).to_string(),
+            });
+            assert_eq!(next, json!({"split":value.clamp(30,70)}).to_string());
+        }
+    }
+    assert!(run.entries.iter().all(|e| e["intents"] == "[]"));
+    let (lf, lb, li, count) = run.measure["layout"];
+    assert_eq!(count, 303);
+    assert_eq!(cli_parity(&run.entries[EVENTS + 48..], 10), 31);
+    assert!(lf > 0 && lf <= 200_000 && lb > 0 && lb <= 65_536 && li <= 1_000);
+    if let Some(path) = std::env::var_os("VELME_SHELL_RESOURCES") {
+        let figures = json!({"events": events, "max_fuel": fuel, "max_next_state_bytes": bytes, "max_list_items": items,
+            "layout":{"events":count,"max_fuel":lf,"max_next_state_bytes":lb,"max_list_items":li}});
+        fs::write(path, serde_json::to_vec(&figures).expect("shell measurements")).expect("shell resources");
+    }
     if let Some(path) = std::env::var_os("VELME_SETTINGS_DOSSIER") {
         fs::write(path, serde_json::to_vec(&run.entries).expect("settings cases")).expect("dossier");
     }

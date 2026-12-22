@@ -495,6 +495,10 @@ fn settings_parity_evidence() -> Value {
     })
 }
 
+fn layout_parity_evidence() -> Value {
+    serde_json::json!({"name":"layout-parity","compared":303,"digest":"ead2c109b0337422b765a805e5bdf9a0a8e143718842344e8c1445552240d405"})
+}
+
 fn shadow_complete(path: &Path, manifest: &Value) -> std::io::Result<bool> {
     let evidence: Value = serde_json::from_slice(&fs::read(path)?)?;
     let mut expected: Vec<_> = SHADOW_SCHEDULES
@@ -507,6 +511,7 @@ fn shadow_complete(path: &Path, manifest: &Value) -> std::io::Result<bool> {
         })
         .collect();
     expected.push(settings_parity_evidence());
+    expected.push(layout_parity_evidence());
     Ok(evidence == Value::Array(expected))
 }
 
@@ -533,10 +538,14 @@ fn shadow_missing_or_stale_evidence_fails() {
         entry[key] = value;
         let mut partial = cases.clone();
         partial.push(entry);
+        partial.push(layout_parity_evidence());
         fs::write(&path, Value::Array(partial).to_string()).expect("stale parity");
         assert!(!shadow_complete(&path, &manifest).expect("read evidence"));
     }
     cases.push(settings_parity_evidence());
+    fs::write(&path, serde_json::to_vec(&cases).expect("settings only")).expect("missing layout");
+    assert!(!shadow_complete(&path, &manifest).expect("read evidence"));
+    cases.push(layout_parity_evidence());
     fs::write(&path, Value::Array(cases.clone()).to_string()).expect("complete cases");
     assert!(shadow_complete(&path, &manifest).expect("read evidence"));
     fs::write(&path, serde_json::to_vec(&cases[1..]).expect("without settings")).expect("partial cases");
@@ -606,7 +615,7 @@ fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) -> Value {
     let timing = super::release::state::check_record_latency(
         &evidence(latency),
         std::env::var_os("VELME_LATENCY_REFERENCE").is_some_and(|value| value == "1"),
-        &["settings"],
+        &["settings", "layout"],
     );
     println!("Settings resources {figures}, latency {timing}");
 

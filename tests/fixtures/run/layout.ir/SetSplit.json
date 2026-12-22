@@ -1,0 +1,172 @@
+{
+  "body": {
+    "fields": {
+      "intents": {
+        "items": [],
+        "kind": "list",
+        "of": {
+          "name": "Intent",
+          "t": "Record"
+        }
+      },
+      "state": {
+        "fields": {
+          "split": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "op": "lt",
+              "left": {
+                "field": "value",
+                "kind": "field",
+                "of": {
+                  "kind": "input",
+                  "name": "change"
+                }
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 30
+              }
+            },
+            "then": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 30
+            },
+            "else": {
+              "kind": "if",
+              "cond": {
+                "kind": "binary",
+                "op": "lt",
+                "left": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 70
+                },
+                "right": {
+                  "field": "value",
+                  "kind": "field",
+                  "of": {
+                    "kind": "input",
+                    "name": "change"
+                  }
+                }
+              },
+              "then": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 70
+              },
+              "else": {
+                "field": "value",
+                "kind": "field",
+                "of": {
+                  "kind": "input",
+                  "name": "change"
+                }
+              }
+            }
+          }
+        },
+        "kind": "record",
+        "type": "Layout"
+      }
+    },
+    "kind": "record",
+    "type": "Step"
+  },
+  "builtins_version": "0.4",
+  "domains": {},
+  "effects": [],
+  "goal": "SetSplit",
+  "inputs": [
+    [
+      "state",
+      {
+        "name": "Layout",
+        "t": "Record"
+      }
+    ],
+    [
+      "change",
+      {
+        "name": "Change",
+        "t": "Record"
+      }
+    ]
+  ],
+  "ir_version": "0.4",
+  "output": {
+    "name": "Step",
+    "t": "Record"
+  },
+  "types": {
+    "Change": {
+      "fields": [
+        [
+          "value",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "Intent": {
+      "fields": [
+        [
+          "kind",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "target",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Layout": {
+      "fields": [
+        [
+          "split",
+          {
+            "t": "Number"
+          }
+        ]
+      ]
+    },
+    "Step": {
+      "fields": [
+        [
+          "state",
+          {
+            "name": "Layout",
+            "t": "Record"
+          }
+        ],
+        [
+          "intents",
+          {
+            "of": {
+              "name": "Intent",
+              "t": "Record"
+            },
+            "t": "List"
+          }
+        ]
+      ]
+    }
+  }
+}

@@ -25,7 +25,7 @@ test("ac_web_04 finding_4 store references and Svelte bindings", () => {
 });
 
 test("ac_web_07 adapter writes and dispatch bypasses", () => {
-  fixture("adapter-write.ts", ["set", "update", "dispatch", "ShellLane", "settings"]);
+  fixture("adapter-write.ts", ["set", "update", "dispatch", "ShellLane", "settings", "split"]);
 });
 
 test("ac_web_07 finding_4 finding_5 dispatch discriminants in script and markup", () => {

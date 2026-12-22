@@ -207,6 +207,10 @@ export function reduceSettings(settings: Settings, event: Extract<Event, { kind:
   return settingsProjection(event);
 }
 
+export function reduceSplit(value: number) {
+  return Math.max(30, Math.min(70, value));
+}
+
 export function reduce(state: State, event: Event): State {
   const { active, generation, revision } = state;
   switch (event.kind) {
@@ -437,7 +441,7 @@ export function reduce(state: State, event: Event): State {
       return { ...state, elapsed: Number(event.elapsed) };
     case "select": return { ...state, panel: event.panel };
     case "settings": return { ...state, settings: reduceSettings(state.settings, event) };
-    case "split": return { ...state, split: Math.max(30, Math.min(70, Number(event.split))) };
+    case "split": return { ...state, split: reduceSplit(Number(event.split)) };
     case "dismiss": return { ...state, hint: false };
     case "expire": return { ...state, undo: false };
   }
@@ -447,13 +451,13 @@ const version = "stage0/2";
 type Program = { release: string; digest: string };
 type Projection = { theme: string; font: string; size: string };
 export type ShellOutcome = {
-  record: "settings"; sequence: string | null; program: Program;
+  record: "settings" | "layout"; sequence: string | null; program: Program;
   outcome: "committed" | "fallback" | "timeout" | "worker" | "refused_step" | "refused_commit" |
     "startup" | "handshake" | "startup_timeout" | "cancelled" | "superseded" | "overflow" | "refused" | "disabled";
-  attempt?: string; projection?: Projection;
+  attempt?: string; projection?: Projection | { split: number };
 };
 type Recovery = { failures: number; disabled: boolean; program: Program; attempt?: string };
-type Snapshot = State & { recovery?: Recovery };
+type Snapshot = State & { layoutRecovery?: Recovery; recovery?: Recovery };
 type RecordEntry = { arrival: string; event: Entry } | { arrival: string; shell: ShellOutcome };
 type Log = { version: string; checkpoint: Snapshot; events: RecordEntry[] };
 const startupCodes = ["startup", "handshake", "startup_timeout"];
@@ -463,11 +467,11 @@ const programId = (value: unknown): value is string =>
 
 // D-358. Copy only the allowlisted fields before retaining a terminal outcome.
 function shellEntry(input: ShellOutcome, previous?: Recovery): ShellOutcome | undefined {
-  if (!input || input.record !== "settings" || previous?.disabled && input.outcome === "committed") return;
+  if (!input || input.record !== "settings" && input.record !== "layout" || previous?.disabled && input.outcome === "committed") return;
   const { sequence, outcome, attempt, projection } = input;
   const { release, digest } = input.program ?? {};
   if (!programId(release) || !programId(digest)) return;
-  const entry: ShellOutcome = { record: "settings", sequence, outcome, program: { release, digest } };
+  const entry: ShellOutcome = { record: input.record, sequence, outcome, program: { release, digest } };
   if (startupCodes.includes(outcome)) {
     if (sequence !== null || !decimal(attempt) || BigInt(attempt) <= BigInt(previous?.attempt ?? 0)) return;
     entry.attempt = attempt;
@@ -477,6 +481,12 @@ function shellEntry(input: ShellOutcome, previous?: Recovery): ShellOutcome | un
       !decimal(sequence) || sequence === "0") return;
   if (outcome === "committed" || outcome === "fallback") {
     if (!projection || outcome === "fallback" && !previous?.disabled) return;
+    if (entry.record === "layout") {
+      if (!("split" in projection) || !Number.isInteger(projection.split) || projection.split < 30 || projection.split > 70) return;
+      entry.projection = { split: projection.split };
+      return entry;
+    }
+    if (!("theme" in projection)) return;
     const { theme, font, size } = projection;
     if (!schemas.settings.theme(theme) || !schemas.settings.font(font) || !schemas.settings.size(size)) return;
     entry.projection = { theme, font, size };
@@ -495,11 +505,18 @@ function recover(previous: Recovery | undefined, shell: ShellOutcome): Recovery 
 function advance(state: Snapshot, entry: RecordEntry): Snapshot {
   if ("event" in entry) {
     const next = reduce(state, entry.event);
+    if (state.layoutRecovery) return { ...next, layoutRecovery: state.layoutRecovery, ...(state.recovery && { recovery: state.recovery }) };
     return state.recovery ? { ...next, recovery: state.recovery } : next;
   }
   const { shell } = entry;
+  if (shell.record === "layout") {
+    const layoutRecovery = recover(state.layoutRecovery, shell);
+    const split = shell.projection && "split" in shell.projection && !(state.layoutRecovery?.disabled && shell.outcome === "committed")
+      ? shell.projection.split : state.split;
+    return { ...state, layoutRecovery, split };
+  }
   const recovery = recover(state.recovery, shell);
-  if (!shell.projection || state.recovery?.disabled && shell.outcome === "committed") return { ...state, recovery };
+  if (!shell.projection || !("theme" in shell.projection) || state.recovery?.disabled && shell.outcome === "committed") return { ...state, recovery };
   return { ...state, settings: settingsProjection(shell.projection), recovery };
 }
 
@@ -563,7 +580,8 @@ export function session() {
   let arrival = 0n;
   let draining = false;
   let recovery: Recovery | undefined;
-  // Settings is the sole record. Keep only settlements beyond the first outstanding gap.
+  let layoutRecovery: Recovery | undefined;
+  // One sequence across both records. Keep only settlements beyond the first outstanding gap.
   let settled = 0n;
   const ahead = new Set<bigint>();
   function claim({ sequence }: ShellOutcome) {
@@ -591,13 +609,19 @@ export function session() {
       return false;
     }
     let shell: ShellOutcome | undefined;
+    if (commit && event.kind !== (commit.record === "layout" ? "split" : "settings")) return false;
+    if (event.kind === "split" && (commit || layoutRecovery?.disabled)) {
+      shell = shellEntry(commit ?? { record: "layout", sequence: null, outcome: "fallback",
+        program: layoutRecovery!.program, projection: { split: Number(event.split) } }, layoutRecovery);
+      if (!shell?.projection || !("split" in shell.projection) || String(shell.projection.split) !== event.split) return false;
+    }
     if (event.kind === "settings" && (commit || recovery?.disabled)) {
       shell = shellEntry(commit ?? { record: "settings", sequence: null, outcome: "fallback",
         program: recovery!.program, projection: event }, recovery);
-      if (!shell?.projection || shell.projection.theme !== event.theme || shell.projection.font !== event.font ||
+      if (!shell?.projection || !("theme" in shell.projection) || shell.projection.theme !== event.theme || shell.projection.font !== event.font ||
           shell.projection.size !== event.size) return false;
     }
-    const next = commit && shell?.projection
+    const next = commit && shell?.projection && "theme" in shell.projection
       ? { ...state, settings: settingsProjection(shell.projection) }
       : reduce(state, event);
     // Reserve 1 KiB for the envelope, bounded program identity, attempt and recovery flags.
@@ -607,7 +631,8 @@ export function session() {
     }
     if (shell) {
       if (!claim(shell)) return false;
-      recovery = recover(recovery, shell);
+      if (shell.record === "layout") layoutRecovery = recover(layoutRecovery, shell);
+      else recovery = recover(recovery, shell);
     }
     if (next.epoch !== state.epoch) seen.clear();
     else {
@@ -635,9 +660,10 @@ export function session() {
     return true;
   }
   function recordShell(input: ShellOutcome) {
-    const shell = shellEntry(input, recovery);
+    const shell = shellEntry(input, input?.record === "layout" ? layoutRecovery : recovery);
     if (!shell || shell.projection || !claim(shell)) return false;
-    recovery = recover(recovery, shell);
+    if (shell.record === "layout") layoutRecovery = recover(layoutRecovery, shell);
+    else recovery = recover(recovery, shell);
     if (log) append(log, { arrival: String(++arrival), shell });
     return true;
   }

@@ -21,3 +21,9 @@ When you commit a field, the form trims the text and checks that field for error
 Each change to the theme, font or font size runs a Velme goal. Reloading the page restores the defaults.
 
 [Source and tests](https://github.com/velme-lang/velme/blob/main/examples/shell/settings.velme) · [Lock](https://github.com/velme-lang/velme/blob/main/examples/shell/velme.lock)
+
+## Layout
+
+Resizing the editor runs a Velme goal that keeps its width between 30% and 70%. Reloading the page restores 55%.
+
+[Source and tests](https://github.com/velme-lang/velme/blob/main/examples/shell/layout.velme) · [Lock](https://github.com/velme-lang/velme/blob/main/examples/shell/velme.lock)

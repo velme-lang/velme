@@ -372,6 +372,11 @@ fn p7p4a_state_parity() {
 }
 
 #[test]
+fn ac_web_12_layout_cutover() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
+#[test]
 fn ac_web_11_settings_cutover() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
@@ -392,6 +397,9 @@ fn ac_web_09_settings_shadow() {
 }
 
 const STAGE_ZERO_TESTS: &[&str] = &[
+    "mixed FIFO, immutable layout snapshots and two-record checkpoint",
+    "shell isolates three refusals and drains the other record in order true",
+    "shell isolates three refusals and drains the other record in order false",
     "settings domain and reset in shadow",
     "shadow schedules and negative controls",
     "oversized checkpoint cannot interrupt Worker fault settlement",

@@ -306,3 +306,90 @@ test("ac_web_07 failure survives waiting work and cancellation until commit", as
     }
   }
 });
+
+function mixed(t) {
+  const host = session();
+  const notices = [];
+  const h = harness(t, true, undefined, undefined, release => settingsAdapter(release, host, m => notices.push(m)));
+  return { ...h, host, notices };
+}
+
+for (const layout of [true, false]) {
+  test("shell isolates three refusals and drains the other record in order " + layout, async t => {
+    const { lane, latest, host, notices } = mixed(t);
+    await turn();
+    latest().ready();
+    const fail = () => layout ? lane.layout.submit(99) : lane.submit(theme).result;
+    const other = () => layout ? lane.submit(font).result : lane.layout.submit(0);
+    for (const value of [71, 99]) {
+      const ticket = fail();
+      latest().reply({}, "[]", layout ? { split: value } : { theme: "light" });
+      assert.equal(await ticket, "refused");
+    }
+    const before = notices.length;
+    const success = other();
+    latest().reply();
+    assert.equal(await success, "committed");
+    assert.equal(notices.length, before, "a commit cannot repeat the other failure");
+    const requests = [fail(), other(), fail(), other()];
+    latest().reply({}, "[]", layout ? { split: 69 } : { theme: "light" });
+    latest().reply();
+    latest().reply();
+    assert.deepEqual(await Promise.all(requests), ["refused", "committed", "superseded", "committed"]);
+    assert.equal(notices.length, before + 1, "only the new refusal announces");
+    assert.equal(lane.layout.diagnostics.disabled, layout);
+    assert.equal(lane.diagnostics.disabled, !layout);
+    const failed = other();
+    latest().onerror();
+    assert.equal(await failed, "failed");
+    const next = other();
+    await turn();
+    latest().ready();
+    assert.equal(latest().messages.length, 3, "init, one enabled warm-up and one submission");
+    latest().reply();
+    assert.equal(await next, "committed");
+    const state = replay(host.log);
+    assert.equal(state.recovery.disabled, !layout);
+    assert.equal(state.layoutRecovery.disabled, layout);
+  });
+}
+
+test("mixed FIFO, immutable layout snapshots and two-record checkpoint", async t => {
+  const { lane, latest, host, notices } = mixed(t);
+  await turn();
+  latest().ready();
+  const values = [];
+  lane.layout.subscribe(value => { assert(Object.isFrozen(value)); values.push(value.split); });
+  const work = [lane.layout.submit(100), lane.submit(theme).result, lane.layout.submit(0)];
+  for (const request of work) {
+    latest().reply();
+    assert.equal(await request, "committed");
+  }
+  assert.deepEqual(values, [55, 70, 30]);
+  assert.deepEqual(host.log.events.map(e => e.shell.record), ["layout", "settings", "layout"]);
+  for (let i = 0; i < 1010; i++) assert(host.dispatch({ kind: "reset" }));
+  for (const state of [host.log.checkpoint, replay(host.log)]) {
+    assert.equal(state.settings.theme, "dark");
+    assert.equal(state.split, 30);
+    assert.equal(state.recovery.failures, 0);
+    assert.equal(state.layoutRecovery.failures, 0);
+  }
+
+  const settings = lane.submit(font);
+  latest().reply({}, "[]", { theme: "light" });
+  assert.equal(await settings.result, "refused");
+  const layout = lane.layout.submit(55);
+  latest().reply({}, "[]", { split: 71 });
+  assert.equal(await layout, "refused");
+  assert.equal(notices.at(-1), "Layout wasn't changed. Your previous layout is still active.");
+  const restored = lane.layout.submit(55);
+  latest().reply();
+  assert.equal(await restored, "committed");
+  assert.equal(notices.at(-1), "");
+
+  const interrupted = [lane.layout.submit(60), lane.submit(font).result, lane.layout.submit(65)];
+  latest().onerror();
+  assert.deepEqual(await Promise.all(interrupted), ["failed", "superseded", "superseded"]);
+  assert.equal(lane.diagnostics.failures, 1);
+  assert.equal(lane.layout.diagnostics.failures, 1);
+});

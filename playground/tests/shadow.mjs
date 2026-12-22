@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { stripTypeScriptTypes } from "node:module";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { initial, replay, reduceSettings, session as stageZero } from "../state.ts";
+import { initial, replay, reduce, reduceSettings, session as stageZero } from "../state.ts";
 import { initial as bytes } from "../shell.ts";
 import { settingsAdapter } from "../adapter.ts";
 import { frame, sections, yieldOnce } from "../stage1.ts";
@@ -131,16 +131,18 @@ async function session(goal, run, mutant, state, domain) {
     running = worker;
     if (hello) worker.onmessage({ data: hello });
     else worker.handshake({ shellTable: program.digest });
-    const warmup = worker.messages.shift();
-    assert.equal(warmup?.op, "step", "missing warm-up");
-    const [header, state] = sections(warmup.frame);
-    assert.equal(JSON.parse(header).event, "0");
-    assert.equal(state, bytes);
-    if (goal.step) {
-      await goal.post?.(warmup.frame, true);
-      const reply = await goal.step(warmup.frame, true);
-      worker.onmessage({ data: { op: "step", reply } });
-    } else worker.reply();
+    for (const initial of [bytes, '{"split":55}']) {
+      const warmup = worker.messages.shift();
+      assert.equal(warmup?.op, "step", "missing warm-up");
+      const [header, state] = sections(warmup.frame);
+      assert.equal(JSON.parse(header).event, "0");
+      assert.equal(state, initial);
+      if (goal.step) {
+        await goal.post?.(warmup.frame, true);
+        const reply = await goal.step(warmup.frame, true);
+        worker.onmessage({ data: { op: "step", reply } });
+      } else worker.reply();
+    }
     assert(lane.diagnostics.ready);
   }
   function submit(change, refused = false) {
@@ -542,4 +544,29 @@ export async function mutants(goal) {
     throw Error("unexpected timeout");
   } },
     ({ step }) => step(theme)), /unexpected timeout/);
+}
+
+export async function layoutParity(goal, entries) {
+  assert.equal(entries.length, 303);
+  const digest = createHash("sha256");
+  const fence = { release: goal.program.release, instance: "1", epoch: "0", revision: "0" };
+  await goal.start(fence.instance);
+  try {
+    for (const [i, entry] of entries.entries()) {
+      const { demo, kind, state, payload, next_state, intents } = entry;
+      const split = [30, 55, 70][Math.floor(i / 101)];
+      const value = i % 101;
+      assert.deepEqual([demo, kind, state, payload, intents],
+        ["layout", "set_split", JSON.stringify({ split }), JSON.stringify({ value }), "[]"]);
+      const next = reduce({ ...initial, split }, { kind: "split", split: String(value) });
+      assert.equal(next_state, JSON.stringify({ split: next.split }));
+      const ids = { ...fence, event: String(i + 1), generation: String(i) };
+      await goal.post(frame([JSON.stringify({ ...ids, demo, kind }), state, payload]));
+      assert.deepEqual(await goal.step(), frame([
+        JSON.stringify({ ...ids, record: demo, status: "ok" }), next_state, intents
+      ]), "layout Worker bytes at " + i);
+      digest.update(JSON.stringify([state, kind, payload, next_state, intents]) + "\n");
+    }
+    return { name: "layout-parity", compared: entries.length, digest: digest.digest("hex") };
+  } finally { await goal.stop(); }
 }

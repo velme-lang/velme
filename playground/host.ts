@@ -150,8 +150,8 @@ export function host(
       if (token !== wanted) return;
     }
     lane ??= new DemoLane(shared, {
-      stage0: (kind, fields) => kind !== "settings" && dispatch({ ...fields, kind } as
-        Exclude<Parameters<typeof dispatch>[0], { kind: "settings" }>),
+      stage0: (kind, fields) => kind !== "settings" && kind !== "split" && dispatch({ ...fields, kind } as
+        Exclude<Parameters<typeof dispatch>[0], { kind: "settings" | "split" }>),
       changed: () => demoView.write(lane?.view()),
     });
     pinned = demo;
@@ -176,7 +176,7 @@ export function host(
     return a?.epoch === b?.epoch && a?.generation === b?.generation && a?.requestId === b?.requestId;
   }
 
-  function complete(job: Active, event: Exclude<Parameters<typeof dispatch>[0], { kind: "settings" }>) {
+  function complete(job: Active, event: Exclude<Parameters<typeof dispatch>[0], { kind: "settings" | "split" }>) {
     const before = state.counts.refused;
     const fields = [job.requestId, event.kind];
     switch (event.kind) {
