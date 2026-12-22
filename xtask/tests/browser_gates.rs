@@ -385,6 +385,12 @@ fn r_web_06_selected_problem() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+// The Rust, Node and Chromium cases of AC-WEB-14 share this gate's stage: both dossiers, selection.mjs and shell-worker.mjs.
+#[test]
+fn ac_web_14_selection_cutover() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 #[test]
 fn ac_web_13_panel_cutover() {
     parity::check(&workspace_root().expect("workspace"), true);
@@ -428,6 +434,20 @@ const STAGE_ZERO_TESTS: &[&str] = &[
     "r_web_06 F8 walks its list and wraps around",
     "r_web_15 the status line starts with the host's words and stays short",
     "r_web_07 build problems leave with their build",
+    "ac_web_14 a swapped, missing or listed Selection record, or an event without its catalog, never starts the Worker",
+    "ac_web_14 mixed FIFO over four records with immutable row snapshots and one checkpoint",
+    "ac_web_14 row admission and replay keep only the selector",
+    "ac_web_14 a row retired while its step is in flight commits and counts no failure",
+    "ac_web_14 an unsuccessful row leaves the waiting ones to commit",
+    "ac_web_14 only a commit admitted after a failure clears its notice, for every record",
+    "ac_web_14 choosing the stored row or tab drops only that record from the notice",
+    "ac_web_14 a fault of settings names every change it stopped, once",
+    "ac_web_14 a fault of layout names every change it stopped, once",
+    "ac_web_14 a fault of panel names every change it stopped, once",
+    "ac_web_14 a fault of selection names every change it stopped, once",
+    "ac_web_14 three failures of selection leave the other records on Velme and fallback waits for a new action",
+    "ac_web_14 a built-in change of selection ends its earlier failure notice",
+    "ac_web_14 four records' recoveries keep the capped log within its limit",
     "ac_web_13 a swapped, missing or reordered Panel record never starts the Worker",
     "ac_web_13 mixed FIFO over three records with immutable panel snapshots and one checkpoint",
     "ac_web_13 a requirement outranks only earlier selections, fallback false",
@@ -444,7 +464,6 @@ const STAGE_ZERO_TESTS: &[&str] = &[
     "ac_web_13 a built-in change of settings ends its earlier failure notice",
     "ac_web_13 a built-in change of layout ends its earlier failure notice",
     "ac_web_13 a built-in change of panel ends its earlier failure notice",
-    "ac_web_13 three records' recoveries keep the capped log within its limit",
     "mixed FIFO, immutable layout snapshots and two-record checkpoint",
     "shell isolates three refusals and drains the other record in order true",
     "shell isolates three refusals and drains the other record in order false",

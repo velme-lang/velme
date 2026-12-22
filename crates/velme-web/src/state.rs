@@ -171,7 +171,8 @@ pub struct Event {
     pub payload: Option<String>,
     /// The payload record's fields, generated from sema.
     pub fields: Fields,
-    /// When present, the only canonical payloads the host may send (a catalog).
+    /// When present, the only canonical payloads the host may send (a catalog). A shell event without one takes only a
+    /// row selector (D-368).
     pub payloads: Option<Vec<String>>,
 }
 
@@ -274,26 +275,37 @@ impl StateAdapter {
         }
         let shell = format == SHELL_FORMAT;
         if shell {
-            type Binding<'a> = (&'a str, &'a str, &'a str, &'a [(&'a str, &'a str, usize)]);
+            type Binding<'a> = (&'a str, &'a str, &'a str, &'a [(&'a str, &'a str, Option<usize>)]);
             // The host's closed binding, in table order: id, state type, initial record, then each event kind with its
-            // goal and the size of its payload catalog.
-            const BINDINGS: [Binding<'_>; 3] = [
+            // goal and the size of its payload catalog. Only `select_row` has none: it takes a row selector (D-368).
+            const BINDINGS: [Binding<'_>; 4] = [
                 (
                     "settings",
                     "Settings",
                     r#"{"font":"monospace","size":"16","theme":"system"}"#,
                     &[
-                        ("set_theme", "SetTheme", 3),
-                        ("set_font", "SetFont", 3),
-                        ("set_size", "SetSize", 4),
+                        ("set_theme", "SetTheme", Some(3)),
+                        ("set_font", "SetFont", Some(3)),
+                        ("set_size", "SetSize", Some(4)),
                     ],
                 ),
-                ("layout", "Layout", r#"{"split":55}"#, &[("set_split", "SetSplit", 101)]),
+                (
+                    "layout",
+                    "Layout",
+                    r#"{"split":55}"#,
+                    &[("set_split", "SetSplit", Some(101))],
+                ),
                 (
                     "panel",
                     "Panel",
                     r#"{"selected":"Check"}"#,
-                    &[("set_panel", "SelectPanel", 6)],
+                    &[("set_panel", "SelectPanel", Some(6))],
+                ),
+                (
+                    "selection",
+                    "Selection",
+                    r#"{"row":""}"#,
+                    &[("select_row", "SelectRow", None)],
                 ),
             ];
             let bound = table.demos.len() == BINDINGS.len()
@@ -314,7 +326,13 @@ impl StateAdapter {
                                 .events
                                 .iter()
                                 .map(|e| (e.kind.as_str(), e.goal.as_str(), e.payloads.as_ref().map(Vec::len)))
-                                .eq(events.iter().map(|&(kind, goal, count)| (kind, goal, Some(count))))
+                                .eq(events.iter().map(|&(kind, goal, count)| (kind, goal, count)))
+                            // A catalog lists every payload of its event. The one event without a catalog takes one text.
+                            && demo.events.iter().all(|e| {
+                                e.payload.as_deref() == Some("Change")
+                                    && (e.payloads.is_some()
+                                        || matches!(e.fields.as_slice(), [(name, ty)] if name == "value" && ty == "Text"))
+                            })
                     });
             if !bound {
                 return Err(NotPinned);
@@ -357,7 +375,9 @@ impl StateAdapter {
         if header.release != &*self.build {
             return Err(MalformedProtocol);
         }
-        let outcome = self.step(header.demo, header.kind, state, payload);
+        // Event zero belongs only to startup (D-363).
+        let warmup = self.shell && header.event == "0";
+        let outcome = self.run(header.demo, header.kind, state, payload, warmup);
         let reply = Reply {
             release: header.release,
             instance: header.instance,
@@ -381,6 +401,10 @@ impl StateAdapter {
 
     /// Run `kind` of `demo` on the canonical `state` and `payload`, validating the next state and intents together (S7).
     pub fn step(&self, demo: &str, kind: &str, state: &[u8], payload: &[u8]) -> Result<Stepped, StateCode> {
+        self.run(demo, kind, state, payload, false)
+    }
+
+    fn run(&self, demo: &str, kind: &str, state: &[u8], payload: &[u8], warmup: bool) -> Result<Stepped, StateCode> {
         let demo = self.demos.iter().find(|d| d.id == demo).ok_or(MalformedProtocol)?;
         let event = demo.events.iter().find(|e| e.kind == kind).ok_or(MalformedProtocol)?;
         if state.len() > demo.caps.next_state_bytes {
@@ -393,11 +417,11 @@ impl StateAdapter {
         let mut inputs = vec![state];
         match &event.payload {
             Some(ty) => {
-                if event
-                    .payloads
-                    .as_ref()
-                    .is_some_and(|allowed| !allowed.contains(std::str::from_utf8(payload).unwrap_or_default()))
-                {
+                let admitted = match &event.payloads {
+                    Some(allowed) => allowed.contains(std::str::from_utf8(payload).unwrap_or_default()),
+                    None => !self.shell || row_selector(payload) || (warmup && payload == br#"{"value":""}"#),
+                };
+                if !admitted {
                     return Err(MalformedProtocol);
                 }
                 let caps = Caps {
@@ -505,6 +529,14 @@ struct Reply<'a> {
 // later change to either reaches the state step too.
 fn decimal(text: &str) -> Result<u64, StateCode> {
     crate::fence::canonical_u64(text).ok_or(MalformedProtocol)
+}
+
+/// Whether `payload` is the canonical `{"value":"s<decimal u64>"}`, the only shell input without a catalog (D-368).
+fn row_selector(payload: &[u8]) -> bool {
+    std::str::from_utf8(payload)
+        .ok()
+        .and_then(|text| text.strip_prefix(r#"{"value":"s"#)?.strip_suffix(r#""}"#))
+        .is_some_and(|id| decimal(id).is_ok())
 }
 
 fn section<'a>(frame: &mut &'a [u8]) -> Result<&'a [u8], StateCode> {

@@ -1,4 +1,5 @@
-// The selected problem (R-WEB-06, R-WEB-07, R-WEB-15, D-368) in the shipped site, at 1440 and 390 px.
+// The selected problem (R-WEB-06, R-WEB-07, R-WEB-15, D-368) and its locked record (AC-WEB-14) in the shipped site, at 1440
+// and 390 px.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
@@ -49,9 +50,48 @@ function observe() {
     if (text && text !== last) window.said.push(text);
     last = text;
   }).observe(document, { subtree: true, childList: true, characterData: true });
+  // Each change of the notice beside the problem.
+  window.notices = [];
+  let notice = "";
+  new MutationObserver(() => {
+    const region = document.querySelector(".shell-notice");
+    const text = [...region?.childNodes ?? []].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.data).join("");
+    if (text && text !== notice) window.notices.push(text);
+    notice = text;
+  }).observe(document, { subtree: true, childList: true, characterData: true });
+  // The shell lane: every submitted step, and one reply that can be held or broken. A held one outlives the 100 ms watchdog.
+  const lane = window.lane = { steps: [], hold: false };
+  const schedule = window.setTimeout;
+  window.setTimeout = (fn, ms, ...rest) => schedule(fn, ms === 100 && lane.hold ? 60_000 : ms, ...rest);
   const Worker = window.Worker;
   window.Worker = class extends Worker {
+    constructor(url, options) {
+      super(url, options);
+      if (options.name !== "shell") return;
+      this.shell = true;
+      this.addEventListener("message", event => {
+        if (event.data.op !== "step" || this.warmup) return;
+        const mode = lane.mode;
+        lane.mode = undefined;
+        if (mode === "timeout") return event.stopImmediatePropagation();
+        if (mode === "worker") event.data.reply = null;
+        if (mode === "refuse") event.data.reply[event.data.reply.length - 1] = 32;
+        if (!lane.hold) return;
+        event.stopImmediatePropagation();
+        const deliver = this.onmessage;
+        lane.release = () => { delete lane.release; deliver(event); };
+      });
+    }
     postMessage(data, transfers) {
+      if (this.shell && data.op === "step") {
+        const view = new DataView(data.frame.buffer);
+        const fields = [];
+        for (let at = 0; at < data.frame.length; at += 4 + view.getUint32(at, true)) {
+          fields.push(JSON.parse(new TextDecoder().decode(data.frame.slice(at + 4, at + 4 + view.getUint32(at, true)))));
+        }
+        this.warmup = fields[0].event === "0";
+        if (!this.warmup) lane.steps.push([fields[0].demo, fields[2].value]);
+      }
       if (["check", "inspect"].includes(data.op) && (window.patch || window.hold === data.op)) {
         const deliver = this.onmessage;
         const held = window.hold === data.op;
@@ -83,7 +123,7 @@ const example = asset("source");
 const captures = process.env.VELME_CAPTURE;
 const line = "I didn't expect `bad` here — I was looking for `goal`, `language` or `type`.";
 
-async function selection(width) {
+async function visit(width) {
   const phone = width === 390;
   const context = await browser.newContext({ viewport: { width, height: phone ? 844 : 900 }, reducedMotion: phone ? "reduce" : "no-preference" });
   const page = await context.newPage();
@@ -101,7 +141,11 @@ async function selection(width) {
     await button(name).click();
   };
   const row = index => page.locator("#panel .row").nth(index);
-  const commits = () => page.evaluate(() => window.commits.length);
+  // Layout shares the queue, so once its step has settled every earlier row has too.
+  const commits = () => page.evaluate(async () => {
+    if (await window.velme.shell.layout.submit(55) !== "committed") throw Error("queue barrier");
+    return window.commits.length;
+  });
   const said = () => page.evaluate(() => window.said.splice(0));
   const problemStatus = page.locator(".problem-status");
   // What the status line says now. Its row can be there with nothing to say.
@@ -152,6 +196,13 @@ async function selection(width) {
   await page.waitForFunction(() => window.velme?.manifest);
   await project();
   await button("Got it").click();
+  return { phone, context, page, shot, button, tab, status, menu, row, commits, said, problemStatus, saying, settled, edit, caret, editing, check,
+    highlighted, chose, suspend, project };
+}
+
+async function selection(width) {
+  const { phone, context, page, shot, button, tab, status, menu, row, commits, said, problemStatus, saying, settled, edit, caret, editing,
+    check, highlighted, chose, suspend, project } = await visit(width);
   await edit("bad\nbad\nbad");
   await check(3);
   assert.deepEqual(await highlighted(), []);
@@ -265,6 +316,7 @@ async function selection(width) {
   // Suspending the page retires nothing, because the report is still true.
   await page.keyboard.press("F8");
   assert.equal(await chose(2, 3), 2, "F8 goes on from the row the editor reached");
+  await commits();
   await suspend();
   assert.match(await saying(), /^Problem 3 of 3: /);
   assert.deepEqual(await highlighted(phone && "Check"), [2]);
@@ -527,6 +579,287 @@ async function selection(width) {
   await context.close();
 }
 
+// AC-WEB-14. The row shows before its reply, and a late reply shows only a row that is still there.
+async function record(width) {
+  const { phone, context, page, shot, button, tab, status, menu, row, said, saying, settled, edit, caret, editing, check, highlighted, suspend,
+    project } = await visit(width);
+  const message = "The highlighted problem wasn't changed. The editor stays where it is.";
+  const layoutMessage = "Layout wasn't changed. Your previous layout is still active.";
+  const barrier = () => page.evaluate(() => window.velme.shell.layout.submit(55));
+  const diagnostics = () => page.evaluate(() => window.velme.shell.selection.diagnostics);
+  const stored = async () => JSON.parse((await diagnostics()).bytes).row;
+  const steps = () => page.evaluate(() => window.lane.steps.filter(([demo]) => demo === "selection").map(([, value]) => value));
+  const notices = () => page.evaluate(() => window.notices.splice(0));
+  const region = () => page.evaluate(() => [...document.querySelector(".shell-notice").childNodes]
+    .filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.data).join(""));
+  // On a phone the tab that shows the rows is its own step. Settle it first, so the next one posted is the row's.
+  const hold = async mode => {
+    if (phone) {
+      await tab("Check");
+      await barrier();
+    }
+    await page.evaluate(mode => { window.lane.hold = true; window.lane.mode = mode; }, mode);
+  };
+  const held = () => page.waitForFunction(() => !!window.lane.release);
+  const deliver = async mode => {
+    await held();
+    await page.evaluate(mode => { window.lane.mode = mode; window.lane.hold = false; window.lane.release(); }, mode);
+    await settled();
+  };
+  const pick = async index => {
+    if (phone) await tab("Check");
+    await row(index).click();
+    await page.locator(".problem-status").filter({ hasText: `Problem ${index + 1} of ` }).waitFor();
+  };
+  const marked = () => highlighted(phone && "Check");
+  const four = "bad\nbad\nbad\nbad";
+  const fresh = async () => {
+    await edit(four);
+    await check(4);
+  };
+
+  // Before the reply the row, the editor and the status line have all moved, and one step is out.
+  await fresh();
+  await hold();
+  await row(1).click();
+  await held();
+  assert.match(await saying(), /^Problem 2 of 4: /);
+  assert.equal(await caret(), 1);
+  assert(await editing(), "the focus never waits");
+  assert.deepEqual([await stored(), (await steps()).length], ["", 1]);
+  assert.deepEqual(await marked(), [1], "the highlight waits for its reply");
+  await shot("held");
+  await deliver();
+  await barrier();
+  const [second] = await steps();
+  assert.match(second, /^s\d+$/);
+  assert.deepEqual([await stored(), (await diagnostics()).generation], [second, "1"]);
+  assert.deepEqual(await marked(), [1]);
+  assert.equal((await said()).length, 1, "a commit says nothing again");
+  // The stored row submits nothing, unless another row is still waiting.
+  await pick(1);
+  await barrier();
+  assert.equal((await steps()).length, 1);
+  await hold();
+  await pick(0);
+  await pick(1);
+  await deliver();
+  await barrier();
+  const [, first, again] = await steps();
+  assert.deepEqual([(await steps()).length, again, await stored()], [3, second, second]);
+  assert.notEqual(first, second);
+  assert.deepEqual(await marked(), [1]);
+
+  // A held key posts one step, at key-up, for its last row.
+  await page.keyboard.down("F8");
+  await page.keyboard.down("F8");
+  await settled();
+  await barrier();
+  assert.equal(await caret(), 3);
+  assert.equal((await steps()).length, 3, "no step during the hold");
+  await page.keyboard.up("F8");
+  await barrier();
+  assert.equal((await steps()).length, 4);
+  assert.equal(await stored(), (await steps()).at(-1));
+  assert.deepEqual(await marked(), [3]);
+
+  // Each of these retires the row while its step is in flight. The step commits, except that a reset supersedes it.
+  const warned = example.replace("Multiply", "Please multiply").replaceAll("doubled", "Doubled");
+  const warnings = async () => {
+    await edit(warned);
+    await status("Check finished");
+    if (phone) await tab("Check");
+    await row(0).waitFor();
+  };
+  const build = async () => {
+    await menu("Build");
+    await button("Paste prompt").click();
+    await page.getByLabel("Assistant reply").fill(JSON.stringify({ body: "return x * 2" }));
+    await button("Verify reply").click();
+    await button("Revert to previous lock").waitFor();
+  };
+  const leave = async () => {
+    await button("Gallery").click();
+    await button("Discard changes").click();
+    await page.locator(".card").first().waitFor();
+  };
+  const retired = [["edit", fresh, async () => { await page.keyboard.insertText(" "); await status("Edited"); }],
+    ["re-check", fresh, () => check(4)],
+    ["verified build", warnings, build],
+    ["lock revert", async () => { await tab("Check"); await page.keyboard.press("ControlOrMeta+Shift+Enter"); await row(0).waitFor(); },
+      async () => { await tab("Lock"); await button("Revert to previous lock").click(); await status("Reverted to previous lock"); }],
+    ["reset", fresh, async () => { await menu("Reset"); await button("Reset this file").click(); await page.locator(".cm-content").waitFor(); }],
+    ["gallery", fresh, leave],
+    ["open", async () => { await project(); await fresh(); }, async () => { await leave(); await project(); }]];
+  for (const [name, prepare, retire] of retired) {
+    await prepare();
+    await barrier();
+    const { generation } = await diagnostics();
+    const before = (await steps()).length;
+    await notices();
+    await hold();
+    await pick(0);
+    await held();
+    await retire();
+    await settled();
+    // The gallery has no editor, no list and no status line.
+    const place = () => page.evaluate(() => [document.querySelectorAll("#panel [aria-current]").length, !!document.querySelector(".problem-status")?.textContent,
+      document.activeElement.id || document.activeElement.className, document.querySelector("[role=tab][aria-selected=true]")?.id]);
+    const caretOf = async () => await page.locator(".cm-content").count() ? caret() : undefined;
+    const was = [await place(), await caretOf()];
+    assert.deepEqual(was[0].slice(0, 2), [0, false], name + " shows no row");
+    if (name === "edit" || name === "verified build") await shot("late-" + name.replace(" ", "-"));
+    if (name === "reset") await page.evaluate(() => { window.lane.hold = false; window.lane.release?.(); });
+    else await deliver();
+    await settled();
+    assert.deepEqual([await place(), await caretOf()], was, name + ": the late commit shows and moves nothing");
+    await barrier();
+    const after = await diagnostics();
+    assert.deepEqual([after.failures, await notices(), (await steps()).length], [0, [], before + 1], name);
+    assert.equal(after.generation, String(+generation + Number(name !== "reset")), name + " commits its step");
+    if (name === "reset") assert.notEqual(await stored(), (await steps()).at(-1), "a reset keeps the committed row");
+    else assert.equal(await stored(), (await steps()).at(-1), name);
+  }
+
+  // A refused latest row returns to the previous one with one notice. The editor and its focus stay, and F8 goes on from there.
+  await fresh();
+  await pick(0);
+  await barrier();
+  await said();
+  await hold("refuse");
+  await pick(1);
+  await deliver();
+  assert.deepEqual([await notices(), await caret(), await editing(), await saying()], [[message], 1, true, ""]);
+  if (phone) await shot("returned-code");
+  assert.deepEqual(await marked(), [0]);
+  await shot("returned");
+  assert.equal((await diagnostics()).failures, 1);
+  assert.equal((await said()).length, 1, "the returned row is not said again");
+  await page.keyboard.press("F8");
+  await barrier();
+  assert.equal(await caret(), 2, "F8 goes on from the row the editor reached");
+  assert.deepEqual(await marked(), [2]);
+  await page.waitForFunction(() => !document.querySelector(".shell-notice").textContent.includes("wasn't"));
+  assert.equal((await diagnostics()).failures, 0);
+
+  // An older failure never moves a newer row, whether that one is waiting or still held.
+  await hold("refuse");
+  await pick(0);
+  await pick(1);
+  await deliver();
+  await barrier();
+  assert.deepEqual([await notices(), await marked()], [[], [1]]);
+  await hold("refuse");
+  await pick(3);
+  await page.keyboard.down("F8");
+  await deliver();
+  assert.equal(await caret(), 0);
+  assert.deepEqual(await notices(), []);
+  await page.keyboard.up("F8");
+  await barrier();
+  assert.deepEqual([await marked(), await notices(), await stored()], [[0], [], (await steps()).at(-1)]);
+
+  // A row that is gone says nothing about its failure, but a real fault still counts.
+  await hold("worker");
+  await pick(2);
+  await page.locator(".cm-content").click();
+  await page.keyboard.insertText(" ");
+  await status("Edited");
+  await deliver();
+  assert.deepEqual([await notices(), (await diagnostics()).failures], [[], 1]);
+  assert.equal(await saying(), "");
+
+  // A fault that stops another record's step supersedes the waiting row, and one notice names both.
+  await fresh();
+  await pick(0);
+  await barrier();
+  await notices();
+  await hold("worker");
+  await page.evaluate(() => { void window.velme.shell.layout.submit(55); });
+  await pick(1);
+  await deliver();
+  assert.equal((await notices()).at(-1), layoutMessage + " " + message);
+  assert.deepEqual([await caret(), await editing(), (await diagnostics()).failures], [1, true, 0]);
+  assert.deepEqual(await marked(), [0]);
+  await shot("both-failed");
+
+  // Suspending the page abandons the row silently.
+  await barrier();
+  await notices();
+  await hold();
+  await pick(2);
+  await held();
+  await suspend();
+  await page.evaluate(() => { window.lane.hold = false; window.lane.release?.(); });
+  await settled();
+  assert.deepEqual([await notices(), await saying(), await marked()], [[], "", [0]]);
+
+  // The tenth row finds the queue full and returns to the newest one still waiting. No older commit moves the highlight.
+  await barrier();
+  await page.keyboard.press("F8");
+  await barrier();
+  const count = (await steps()).length;
+  const from = await caret();
+  await said();
+  await hold();
+  for (let i = 0; i < 9; i++) await page.keyboard.press("F8");
+  await held();
+  assert.deepEqual(await notices(), []);
+  await page.keyboard.press("F8");
+  await page.waitForFunction(() => window.notices.length === 1);
+  assert.deepEqual([await notices(), await caret(), await editing(), await saying()], [[message], (from + 10) % 4, true, ""]);
+  if (!phone) {
+    assert.deepEqual(await highlighted(), [(from + 9) % 4]);
+    await page.evaluate(() => {
+      window.moves = [];
+      new MutationObserver(() => window.moves.push(document.querySelectorAll("#panel [aria-current]").length))
+        .observe(document.querySelector("#panel"), { subtree: true, attributeFilter: ["aria-current"] });
+    });
+  }
+  await shot("overflow");
+  await deliver();
+  await barrier();
+  assert.equal((await steps()).length, count + 9, "the refused row posts no step");
+  assert.equal(await region(), message, "older commits leave the notice of the latest action");
+  if (!phone) assert.deepEqual(await page.evaluate(() => window.moves), []);
+  assert.deepEqual(await marked(), [(from + 9) % 4]);
+  assert.equal(await stored(), (await steps()).at(-1));
+
+  // Three failures in a row. F8 advances through each one, and only a new action then takes the announced path.
+  await pick(0);
+  await barrier();
+  await notices();
+  for (const [i, mode] of ["refuse", "worker", "timeout"].entries()) {
+    // Another record restarts the Worker, and its commit leaves this record's streak alone.
+    assert.equal(await barrier(), "committed");
+    await page.evaluate(mode => { window.lane.mode = mode; }, mode);
+    await page.keyboard.press("F8");
+    await page.waitForFunction(n => window.velme.shell.selection.diagnostics.failures === n, i + 1);
+    await page.waitForFunction(() => window.notices.length === 1);
+    assert.deepEqual([await notices(), await caret(), await editing()], [[message], i + 1, true], mode);
+    assert.deepEqual(await marked(), [0], mode);
+  }
+  assert.equal((await diagnostics()).disabled, true);
+  const posted = (await steps()).length;
+  assert.equal(await page.getByText(/built-in/).count(), 0);
+  // The committed row again posts nothing, and the old failure no longer describes the screen.
+  assert.equal(await region(), message);
+  await page.keyboard.press("F8");
+  await settled();
+  assert.deepEqual([await caret(), await notices(), await region()], [0, [], ""]);
+  await page.keyboard.press("F8");
+  await page.waitForFunction(() => window.notices.length === 1);
+  assert.deepEqual([await notices(), await caret()], [["Using built-in problem highlighting until reload."], 1]);
+  assert.deepEqual(await marked(), [1]);
+  await shot("fallback");
+  assert.deepEqual([(await steps()).length, (await diagnostics()).failures], [posted, 3], "the built-in path posts no step");
+  assert.equal(await barrier(), "committed", "the other records stay on Velme");
+  await menu("Reset");
+  await button("Reset this file").click();
+  assert.equal((await diagnostics()).disabled, true, "a reset keeps the built-in path");
+  await context.close();
+}
+
 async function lockProblem() {
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
@@ -576,6 +909,7 @@ async function dialogProblems() {
 try {
   countCommits();
   for (const width of [1440, 390]) await selection(width);
+  for (const width of [1440, 390]) await record(width);
   await lockProblem();
   await dialogProblems();
   assert.deepEqual(errors, []);

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { stripTypeScriptTypes } from "node:module";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { initial, replay, reduce, reduceSettings, session as stageZero, tabs } from "../state.ts";
+import { initial, replay, reduce, reduceSettings, rowSelector, session as stageZero, tabs } from "../state.ts";
 import { initial as bytes } from "../shell.ts";
 import { settingsAdapter } from "../adapter.ts";
 import { frame, sections, yieldOnce } from "../stage1.ts";
@@ -133,7 +133,7 @@ async function session(goal, run, mutant, state, domain) {
     running = worker;
     if (hello) worker.onmessage({ data: hello });
     else worker.handshake({ shellTable: program.digest });
-    for (const initial of [bytes, '{"split":55}', '{"selected":"Check"}']) {
+    for (const initial of [bytes, '{"split":55}', '{"selected":"Check"}', '{"row":""}']) {
       const warmup = worker.messages.shift();
       assert.equal(warmup?.op, "step", "missing warm-up");
       const [header, state] = sections(warmup.frame);
@@ -581,4 +581,40 @@ export function layoutParity(goal, entries) {
 export function panelParity(goal, entries) {
   return recordParity(goal, entries, "panel", "set_panel", tabs.flatMap(selected => tabs.map(value => [{ selected }, { value },
     { selected: reduce({ ...initial, selected }, { kind: "select", panel: value, requirement: "0" }).selected }])));
+}
+
+// The selectors have no catalog to try in full, so the native sequence holds the boundaries and seeded ones, and then
+// everything both sides must refuse.
+export async function selectionParity(goal, entries) {
+  const corpus = JSON.parse(readFileSync(new URL("./selectors.json", import.meta.url)));
+  const values = entries.map(entry => JSON.parse(entry.payload).value);
+  const accepted = 64;
+  assert.deepEqual(values.slice(0, corpus.accept.length), corpus.accept);
+  assert.deepEqual(values.slice(accepted, -1), corpus.reject);
+  assert.equal(values.at(-1), "s" + "1".repeat(16371));
+  assert(values.every((value, i) => rowSelector(value) === i < accepted), "TypeScript admission");
+  let row = "";
+  const evidence = await recordParity(goal, entries.slice(0, accepted), "selection", "select_row", values.slice(0, accepted).map(value => {
+    const before = { row };
+    ({ row } = reduce({ ...initial, row }, { kind: "select_row", row: value }));
+    return [before, { value }, { row }];
+  }));
+  const ids = event => ({ release: goal.program.release, instance: "1", epoch: "0", revision: "0", event, generation: "0" });
+  const step = async (event, value) => {
+    const request = frame([JSON.stringify({ ...ids(event), demo: "selection", kind: "select_row" }), '{"row":""}', JSON.stringify({ value })]);
+    await goal.post(request, event === "0");
+    return goal.step(request, event === "0");
+  };
+  const reply = (event, rest) => JSON.stringify({ ...ids(event), record: "selection", ...rest });
+  await goal.start("1");
+  try {
+    assert.deepEqual(await step("0", ""), frame([reply("0", { status: "ok" }), '{"row":""}', "[]"]), "the empty value warms up");
+    for (const [i, entry] of entries.slice(accepted).entries()) {
+      assert.deepEqual([entry.status, entry.code], ["refused", "malformed_protocol"]);
+      const event = String(i + 1);
+      assert.deepEqual(await step(event, values[accepted + i]),
+        frame([reply(event, { status: "refused", code: entry.code })]), "Worker refusal of " + JSON.stringify(values[accepted + i]).slice(0, 40));
+    }
+  } finally { await goal.stop(); }
+  return { ...evidence, refused: entries.length - accepted };
 }

@@ -82,7 +82,7 @@ for (const [mode, fault] of [
     worker.reply();
     timers[0].fn();
     assert.deepEqual(await Promise.all(pending.map(p => p.result)), ["superseded", "superseded"]);
-    assert.deepEqual(log.map(e => [e.outcome, e.sequence]), [[code, null], [code, null], [code, null], ["superseded", "1"], ["superseded", "2"]]);
+    assert.deepEqual(log.map(e => [e.outcome, e.sequence]), [[code, null], [code, null], [code, null], [code, null], ["superseded", "1"], ["superseded", "2"]]);
     assert.deepEqual([lane.status.failures, commits.length, publications.length], [1, 0, 0]);
   });
 }
@@ -257,6 +257,18 @@ test("ac_web_13 a swapped, missing or reordered Panel record never starts the Wo
     const { lane, instances } = harness(t, true, record, undefined, undefined, "r", undefined, change);
     await turn();
     assert.equal(lane.status.code, "startup");
+    assert.equal(instances.length, 0);
+  }
+});
+
+test("ac_web_14 a swapped, missing or listed Selection record, or an event without its catalog, never starts the Worker", async t => {
+  const listed = ['{"value":"s1"}'];
+  for (const change of [d => { d[3].events[0].payloads = listed; }, d => { d[3].events[0].payloads = []; }, d => { delete d[3].events[0].payloads; },
+    d => { d[3].initial = '{"row":"s1"}'; }, d => { d[3].events[0].goal = "SelectPanel"; }, d => { d[3].intents.max_per_step = 1; }, d => { d.pop(); },
+    ...[0, 1, 2].map(i => d => { d[0].events[i].payloads = null; }), d => { d[1].events[0].payloads = null; }, d => { d[2].events[0].payloads = null; }]) {
+    const { lane, instances } = harness(t, true, record, undefined, undefined, "r", undefined, change);
+    await turn();
+    assert.equal(lane.status.code, "startup", String(change));
     assert.equal(instances.length, 0);
   }
 });

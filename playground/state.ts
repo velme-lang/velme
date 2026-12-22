@@ -470,10 +470,11 @@ export function reduce(state: State, event: Event): State {
   }
 }
 
-const version = "stage0/5";
+const version = "stage0/6";
 type Program = { release: string; digest: string };
 type Projection = { theme: string; font: string; size: string };
-export type Projections = { settings: Projection; layout: { split: number }; panel: { selected: Tab; requirement: string } };
+export type Projections = { settings: Projection; layout: { split: number }; panel: { selected: Tab; requirement: string };
+  selection: { row: string } };
 export type RecordId = keyof Projections;
 export type ShellOutcome = {
   record: RecordId; sequence: string | null; program: Program;
@@ -482,7 +483,7 @@ export type ShellOutcome = {
   attempt?: string; projection?: Projections[RecordId];
 };
 // One entry per shell record: the Stage 0 event that commits it and the copy of its allowlisted fields each way.
-type ShellBinding = { kind: "settings" | "split" | "select"; fields: (projection: any) => Record<string, string>;
+type ShellBinding = { kind: "settings" | "split" | "select" | "select_row"; fields: (projection: any) => Record<string, string>;
   projection: (fields: Record<string, string>) => Projections[RecordId] };
 const shells: Record<RecordId, ShellBinding> = {
   settings: { kind: "settings", fields: ({ theme, font, size }) => ({ theme, font, size }),
@@ -491,6 +492,7 @@ const shells: Record<RecordId, ShellBinding> = {
     projection: ({ split }) => ({ split: Number(split) }) },
   panel: { kind: "select", fields: ({ selected, requirement }) => ({ panel: selected, requirement }),
     projection: ({ panel, requirement }) => ({ selected: panel as Tab, requirement }) },
+  selection: { kind: "select_row", fields: ({ row }) => ({ row }), projection: ({ row }) => ({ row }) },
 };
 export function shellEvent(record: RecordId, projection: unknown) {
   const { kind, fields } = shells[record];

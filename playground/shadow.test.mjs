@@ -118,12 +118,13 @@ const timeout = { record: "settings", program: goal.program, sequence: "1", outc
 const dark = { theme: "dark", font: "Menlo", size: "24" };
 const committed = { ...timeout, outcome: "committed", sequence: "2", projection: dark };
 
-test("ac_web_13 three records' recoveries keep the capped log within its limit", () => {
+test("ac_web_14 four records' recoveries keep the capped log within its limit", () => {
   const host = session();
   const program = { release: "r".repeat(128), digest: "d".repeat(128) };
   let sequence = 0;
   for (const [record, projection, event] of [["settings", dark, { kind: "settings", ...dark }], ["layout", { split: 40 }, { kind: "split", split: "40" }],
-    ["panel", { selected: "Run", requirement: "0" }, { kind: "select", panel: "Run", requirement: "0" }]]) {
+    ["panel", { selected: "Run", requirement: "0" }, { kind: "select", panel: "Run", requirement: "0" }],
+    ["selection", { row: "s18446744073709551615" }, { kind: "select_row", row: "s18446744073709551615" }]]) {
     assert(host.dispatch(event, { record, program, sequence: String(++sequence), outcome: "committed", projection }));
     for (let i = 0; i < 3; i++) {
       assert(host.recordShell({ record, program, sequence: null, outcome: "startup_timeout", attempt: String(10n ** 19n + BigInt(i)) }));
@@ -136,7 +137,7 @@ test("ac_web_13 three records' recoveries keep the capped log within its limit",
   }
   assert(host.counts.refused >= 28);
   for (let i = 0; i < 1001; i++) host.dispatch({ kind: "require_panel", panel: i % 2 ? "Lock" : "Code" });
-  assert.deepEqual(Object.values(host.log.checkpoint.recoveries).map(({ failures, disabled }) => [failures, disabled]), Array(3).fill([3, true]));
+  assert.deepEqual(Object.values(host.log.checkpoint.recoveries).map(({ failures, disabled }) => [failures, disabled]), Array(4).fill([3, true]));
   const bytes = Buffer.byteLength(JSON.stringify(host.log));
   assert(bytes > 262144 - 4096 && bytes <= 262144, String(bytes));
 });

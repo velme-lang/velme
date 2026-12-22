@@ -512,6 +512,10 @@ fn panel_parity_evidence() -> Value {
     serde_json::json!({"name":"panel-parity","compared":36,"digest":"ebfb6dfdbbba17247f85fed64b7b4282ca70f3dfbf767e7c2733fe481cf69a48"})
 }
 
+fn selection_parity_evidence() -> Value {
+    serde_json::json!({"name":"selection-parity","compared":64,"digest":"625773f7d463c6d0eab598cc0b789eb6ee227d9f7a84f760398f77980600497e","refused":24})
+}
+
 fn shadow_complete(path: &Path, manifest: &Value) -> std::io::Result<bool> {
     let evidence: Value = serde_json::from_slice(&fs::read(path)?)?;
     let mut expected: Vec<_> = SHADOW_SCHEDULES
@@ -526,6 +530,7 @@ fn shadow_complete(path: &Path, manifest: &Value) -> std::io::Result<bool> {
     expected.push(settings_parity_evidence());
     expected.push(layout_parity_evidence());
     expected.push(panel_parity_evidence());
+    expected.push(selection_parity_evidence());
     Ok(evidence == Value::Array(expected))
 }
 
@@ -554,6 +559,7 @@ fn shadow_missing_or_stale_evidence_fails() {
         partial.push(entry);
         partial.push(layout_parity_evidence());
         partial.push(panel_parity_evidence());
+        partial.push(selection_parity_evidence());
         fs::write(&path, Value::Array(partial).to_string()).expect("stale parity");
         assert!(!shadow_complete(&path, &manifest).expect("read evidence"));
     }
@@ -564,6 +570,9 @@ fn shadow_missing_or_stale_evidence_fails() {
     fs::write(&path, serde_json::to_vec(&cases).expect("two records")).expect("missing panel");
     assert!(!shadow_complete(&path, &manifest).expect("read evidence"));
     cases.push(panel_parity_evidence());
+    fs::write(&path, serde_json::to_vec(&cases).expect("three records")).expect("missing selection");
+    assert!(!shadow_complete(&path, &manifest).expect("read evidence"));
+    cases.push(selection_parity_evidence());
     fs::write(&path, Value::Array(cases.clone()).to_string()).expect("complete cases");
     assert!(shadow_complete(&path, &manifest).expect("read evidence"));
     fs::write(&path, serde_json::to_vec(&cases[1..]).expect("without settings")).expect("partial cases");
@@ -633,7 +642,7 @@ fn run_provider_gate(root: &Path, scratch: &Path, source_site: &Path) -> Value {
     let timing = super::release::state::check_record_latency(
         &evidence(latency),
         std::env::var_os("VELME_LATENCY_REFERENCE").is_some_and(|value| value == "1"),
-        &["settings", "layout", "panel"],
+        &["settings", "layout", "panel", "selection"],
     );
     println!("Settings resources {figures}, latency {timing}");
 

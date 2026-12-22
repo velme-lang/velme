@@ -33,3 +33,9 @@ Resizing the editor runs a Velme goal that keeps its width between 30% and 70%. 
 Choosing a tab runs a Velme goal that remembers it. The page shows the tab at once and may later open another, such as Run when a run starts. Reloading the page restores Check.
 
 [Source and tests](https://github.com/velme-lang/velme/blob/main/examples/shell/panel.velme) · [Lock](https://github.com/velme-lang/velme/blob/main/examples/shell/velme.lock)
+
+## Selection
+
+Choosing a problem runs a Velme goal that remembers its row. The page moves the editor and highlights the row at once, and shows no row once the code or the report has changed. Reloading the page restores no selection.
+
+[Source and tests](https://github.com/velme-lang/velme/blob/main/examples/shell/selection.velme) · [Lock](https://github.com/velme-lang/velme/blob/main/examples/shell/velme.lock)

@@ -473,8 +473,8 @@ test("ac_web_04 closed panel events survive replay and eviction", () => {
   }
   assert.equal(counts.refused, 5);
   assert.equal(log.events.length, 0);
-  assert.equal(log.version, "stage0/5");
-  assert.throws(() => replay({ ...log, version: "stage0/4" }), /version/);
+  assert.equal(log.version, "stage0/6");
+  assert.throws(() => replay({ ...log, version: "stage0/5" }), /version/);
   dispatch(select("Trace"));
   for (const panel of ["Preview", "Code", "Lock"]) {
     assert.ok(dispatch(requirePanel(panel)));
