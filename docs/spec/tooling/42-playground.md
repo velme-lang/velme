@@ -320,7 +320,7 @@ host-minted opaque selectors (`s<decimal>`) and returns only allowlisted local i
 
   Each live preview links to its source, tests and lock at the release tag (D-333). The Settings record
   links to its source, tests and lock from the Settings panel (D-333).
-  Layout, Panel and Selection have no in-app link. The project site's playground source page lists their source,
+  Layout, Panel and Selection have no in-app link (D-372). The project site's playground source page lists their source,
   tests and lock.
 
 - **Stage 2** (D-326). There is no tutorial or gallery filter to migrate. Either feature, if added, still requires
