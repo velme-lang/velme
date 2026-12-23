@@ -129,6 +129,9 @@ velme build my-goals/hello.velme    # writes my-goals/velme.lock and my-goals/.v
 velme run my-goals/hello.velme --goal SayHello --arg 'name="Mia"'
 ```
 
+If a coding agent writes your goals, give it the [Velme skill](skills/velme/SKILL.md) (Agent Skills format): copy the
+`skills/velme` folder to where your agent looks for skills.
+
 `velme build` sends your plans, types, checks and examples to the provider and says so before it does. A second build
 of an unchanged goal makes no provider call. [`examples/README.md`](examples/README.md) lists the examples.
 
