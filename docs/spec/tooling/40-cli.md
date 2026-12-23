@@ -23,7 +23,7 @@ live `send` (0.5) needs the network for those effects. `build` and `test` perfor
 | `velme check FILE` | parse, name/type check, call-graph check, example consistency checks (R-CHK-17), validate locked IR if present | never | nothing |
 | `velme build FILE` | `check`, then check composite examples as in R-CHK-17 and synthesize + verify every goal whose lock entry is missing or stale | yes, stale goals only | `.velme/artifacts/`, `velme.lock` |
 | `velme run FILE --goal G [input]` | execute `G` with the locked artifacts; a stale/missing goal is `VL0702`/`VL0701` with a hint to run `velme build` (R-ART-16) | only with `--build` | artifacts/lock if it built; from 0.3, the files a successful run saves (R-CLI-27) and a `--record` file (R-CLI-32) |
-| `velme test FILE [--goal G] [--mutants]` | run every `examples:` item, then the generated-input check suite (`compiler/22`), for leaf and composite goals alike, through the verifier `build` uses (R-CLI-04, D-107); with `--mutants`, analyze the current locked bodies (R-CLI-36) | only with `--build` | artifacts/lock if it built |
+| `velme test FILE [--goal G] [--mutants\|--shortcuts]` | run every `examples:` item, then the generated-input check suite (`compiler/22`), for leaf and composite goals alike, through the verifier `build` uses (R-CLI-04, D-107); with `--mutants`, analyze the current locked bodies (R-CLI-36); with `--shortcuts`, try a few simple answers against the checks and examples (R-CLI-42) | only with `--build` | artifacts/lock if it built |
 | `velme explain FILE --goal G` | render the call DAG as plain-language steps (§3.4) | never | nothing |
 | `velme trace FILE --goal G [input]` | `run` with the full execution trace printed (`runtime/30`) | as `run` | as `run` |
 | `velme artifact FILE --goal G` | show the locked artifact: hash, manifest lines, then the IR as pretty JSON (R-CLI-22, D-107) | never | nothing |
@@ -107,6 +107,7 @@ spelling suggestion.
 | `--ollama-url URL` | `VELME_OLLAMA_URL` / user config | the base URL of the Ollama server; same source and URL rules as `--external-url` (R-CLI-13) |
 | `--locked` | off | see R-CLI-04 |
 | `--mutants` | off | `test` only: report mutations and branch coverage, with current locks on the interpreter (R-CLI-36) |
+| `--shortcuts` | off | `test` only: report simple answers that the checks and examples accept, with current locks on the interpreter (R-CLI-42); not with `--mutants` |
 | `--offline` | off | see R-CLI-05 |
 | `--build` | off | let `run`/`test`/`trace` synthesize stale goals and update the lock first (D-28); together with `--locked` is a usage error (R-CLI-14); the provider flags (`--provider`, `--model`, `--external-url`, `--ollama-url`) are valid only on `build` or together with `--build` (R-CLI-21) |
 | `--jobs N` | available CPUs | worker count for the DAG scheduler (`runtime/30` R-RUN-07); results are identical for every value, including 1 (INV-3) |
@@ -285,8 +286,8 @@ code, retries, artifacts and locks don't change.
 - Under `--json`, `results[].weak_checks[]` holds one `{kind, span}` for each, in source order. `span` has the shape of
   R-CLI-08 and is the source to change: a check part, or the goal's name for a whole-goal finding. An entry may gain
   optional properties. The field is present on every accepted `test` or `build` result, and empty when nothing is weak. It
-  is absent when the checks weren't looked at: a failed goal, `--mutants`, a run or trace entry, a goal with checks but no
-  completed case, or an older Velme. A goal with neither a check nor an example is reported even with no completed case.
+  is absent when the checks weren't looked at: a failed goal, `--mutants`, `--shortcuts`, a run or trace entry, a goal
+  with checks but no completed case, or an older Velme. A goal with neither a check nor an example is reported even with no completed case.
 - `kind` is `condition_never_true`, `list_always_empty` or `no_check_or_example`. Unlike the closed enums of D-111, this set is
   open: a later version may add kinds, and a consumer ignores an entry whose kind it doesn't know. `notices[]` holds the
   same reports as text (R-CLI-15).
@@ -296,12 +297,47 @@ code, retries, artifacts and locks don't change.
 - `test --build` reports each weak check once. With `--goal`, `results[]` holds only the goal tested, so the weak checks of
   the other goals it built are in `notices[]` only. The same holds for `run --build` and `trace --build`, whose
   `results[]` entry is the run's. When the build stops them, `results[]` holds the build's own entries, with
-  `weak_checks` as `velme build` gives them. `test --mutants` reports none (R-CLI-36).
+  `weak_checks` as `velme build` gives them. `test --mutants` and `test --shortcuts` report none (R-CLI-36, R-CLI-42).
 - The report is the same for every `--jobs` value and backend (INV-3).
 
 ```text
 Pick  ✓ 0 examples, 64 generated inputs
   note: Pick: this check wasn't tested by any case: `every x in result has x > 0` (line 9). The list was empty in all 64 cases. Add an example where it isn't.
+```
+
+**R-CLI-42** `velme test --shortcuts` tries a few simple answers against each selected goal's checks and examples
+(`compiler/22` R-SYNTH-88, D-374). It has the contract of `--mutants` (R-CLI-36) for locks, accepted flags, refused
+modes, watchdogs, failures, exit codes and `-v` timings, with `--shortcuts` named in the messages and help. The two flags
+together are `VL0902`, exit 64, before reading locks. A completed probe exits 0 whatever passes. It calls no provider,
+performs no live effect and writes nothing.
+
+- Under `--json`, a completed probe adds `results[].shortcuts` to every result:
+  `{examples, generated_inputs, tried: [{kind, parameter?}], passed: [{kind, parameter?, fallback?, differs?}]}`. The two
+  counts are of completed cases. `tried` and `passed` are in the order of R-SYNTH-88. `kind` and `parameter` together
+  identify an entry, and no two entries of `tried` share them. `tried` is empty for a wired goal, when no case completed, and
+  when no shortcut could be tried on the goal. The field is absent when the probe didn't run or didn't complete.
+- `kind` is `example_table`, `input` or `zero`. Like `weak_checks[].kind`, this set is open: a later version may add
+  kinds, and a consumer ignores an entry whose kind it doesn't know. An entry may gain optional properties.
+- `parameter` names the parameter, for `input` only. `fallback` is a table's constant, where `null` is the value `nothing`. It
+  is always present on `example_table`, and absent on `input` and `zero`.
+- `differs` is `{case: {kind, index}, inputs, accepted, shortcut}`, the first case where the answers differ. `case` has the
+  shape it has in `mutation`, `inputs` that of a trace's `inputs`, and values are whole. The answers the goal's effects got are
+  not included. It is absent when the answers were the same in every completed case.
+- A goal has at most two entries more than it has parameters, each with inputs of at most 256 KiB (R-SYNTH-18) and answers of
+  at most `max_output_bytes`. There is no cap on the total.
+- Human output, also under `-q`, gives each goal its case counts, the number of shortcuts tried, and each passing one in
+  words. If its answers differ somewhere, the inputs and both answers of the first such case follow. If they don't, the
+  report says the goal is that simple or the test inputs are too narrow. When none passed, it says that this isn't proof. When
+  none was tried, it says why. Values are cut (`runtime/30` R-RUN-20) and escaped (R-CLI-17) as in other displays.
+- `weak_checks`, `mutation` and `branch_coverage` are absent. The output is the same for every `--jobs` value (INV-3).
+
+```text
+Double  ✓ 2 examples, 62 generated inputs
+  Shortcuts tried: 3
+  Passed: a table of your 2 examples that answers `2` for everything else
+    Your checks and examples accept it, so your checks don't pin this goal down.
+    On generated input 1 (`n = 0`), the accepted implementation answers `0`, but the shortcut answers `2`.
+    Add an example or a check that tells them apart.
 ```
 
 **R-CLI-27** A `results[]` entry describes the goal that was asked for. When that goal calls others, the entry may also
@@ -320,7 +356,7 @@ listed on the failed result (`runtime/30` R-RUN-34). Published files also stay l
 `run seed N (rerun with --seed N)` to stderr after its diagnostics, `-q` or not (D-201). The schema documents each 0.3 addition
 as an optional member, added by the slice that emits it: `index` (P4d), `results[].saved` (P4m), and the trace's
 `gates[]` (P4c), `stopped` and `stopped_by` (P4d), `run_seed` (P4m, present when the run's goal declares `random`, which by `VL0309` it does whenever a goal it calls does, and below 2⁵³, D-201) `now_ms` (P4q, present when the run's goal declares `clock`) and `effects[]` (P4q) (`runtime/30` R-RUN-19). The enum values (`goalStatus`, `severity`, `kind`, the trace `version`) are closed within `velme-cli/1`: a new value needs
-`velme-cli/2` (D-111). `weak_checks[].kind` is the exception (R-CLI-41). A diagnostic with no place in a source file carries in `file` the file it is about (`velme.toml`,
+`velme-cli/2` (D-111). `weak_checks[].kind` and the `kind` of a shortcut are the exceptions (R-CLI-41, R-CLI-42). A diagnostic with no place in a source file carries in `file` the file it is about (`velme.toml`,
 the user config path, `velme.lock`, or the empty string when there is none) and the span `0,0,1,1`, documented in the
 schema as "no place" (D-111). Human output names the same file, or has no file header when there is none. Changes within `velme-cli/1` are additive only, as `runtime/30` R-RUN-19 already requires for the
 trace schema; a breaking change ships as `velme-cli/2` (`delivery/52` R-REL-08).
@@ -450,7 +486,7 @@ hint. Fixed diagnostic wording is preserved (RFC 0006 §5).
 
 | Code | Meaning |
 |---|---|
-| `0` | success (and all checks/examples passed); a completed `test --mutants` succeeds even with survivors (R-CLI-36) |
+| `0` | success (and all checks/examples passed); a completed `test --mutants` succeeds even with survivors (R-CLI-36), and a completed `test --shortcuts` whatever passes (R-CLI-42) |
 | `1` | the program is invalid: `VL01xx`–`VL03xx` (from 0.3, `VL0309`–`VL0311` too), or `VL0506` (R-CHK-17) |
 | `2` | build could not produce an accepted artifact: `VL04xx`, `VL0503` |
 | `3` | execution failed from a check/example failure (`VL0501/0502/0504`, from 0.3 `VL0505`, or `VL0601` during example consistency checks under R-CHK-17) or a runtime failure (`VL06xx` except `VL0607`, from 0.3 `VL0608`–`VL0612` too, `VL0801`, and from 0.3 `VL0802`, `VL0803`, and `VL0804` (D-267)) |
@@ -882,3 +918,6 @@ writes a recording (R-RUN-43).
 | AC-CLI-56 | When their build succeeds, `run --build` and `trace --build` carry the weak-check notices and no `weak_checks` field. When it stops, `results[]` holds the build's own entries, with the field on each goal it accepted. Without `--build` they carry neither (R-CLI-41). |
 | AC-CLI-57 | `velme test --json` with weak checks is byte-identical on a second run, for `--jobs 1` and `--jobs 4`, and on every backend (R-CLI-41, INV-3). |
 | AC-CLI-58 | A failed goal has no `weak_checks` and no weak-check notice while its passing siblings keep theirs, and `test --mutants` has neither (R-CLI-41, R-CLI-36). |
+| AC-CLI-59 | `test --shortcuts` implies `--locked`, accepts explicit `--locked`, `--offline`, `--backend interp`, `--goal` and `--jobs`, and writes nothing. With `--build`, `--backend wasm`, `--backend auto` or `--mutants` it returns `VL0902`, exit 64, before reading the source or the lock, with the interpreter help for both backends. A stale lock keeps its code and exit (R-CLI-42). |
+| AC-CLI-60 | Human `test --shortcuts` describes each passing shortcut in words, with the first differing case or the same-answers wording, and says when none passed or none was tried and why, also under `-q`. Long values are cut there and whole in JSON. `results[].shortcuts` has the documented shape, gives a `nothing` fallback as `null`, and validates against the schema (R-CLI-42). |
+| AC-CLI-61 | A completed `test --shortcuts` exits 0 whatever passes, with no `weak_checks`, `mutation` or `branch_coverage`, and is byte-identical on a second run and at `--jobs 1` and `--jobs 4`. A failing baseline leaves no result with `shortcuts`, and ordinary `test` and `--mutants` never have the field (R-CLI-42, INV-3). |

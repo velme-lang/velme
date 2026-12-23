@@ -1,4 +1,5 @@
-//! Read-only locked mutation verification on the reference interpreter (D-257, R-SYNTH-86).
+//! Read-only locked mutation verification on the reference interpreter (D-257, R-SYNTH-86), and the preflight and
+//! baseline it shares with the shortcut probe (R-SYNTH-88).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,7 +25,7 @@ use crate::{Backend, Lock, Options, Registry, Store};
 
 mod coverage;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use coverage::BranchObserver;
 pub use coverage::{BranchCoverage, BranchKind, BranchSite};
@@ -67,7 +68,7 @@ pub struct MutationResult {
     pub verdict: MutationVerdict,
 }
 
-/// The first rejected case, indexed from zero within its kind.
+/// A case of the suite, indexed from zero within its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MutationCase {
@@ -84,7 +85,7 @@ pub enum MutationCase {
 }
 
 impl MutationCase {
-    fn at(case: usize, examples: usize) -> Self {
+    pub(crate) fn at(case: usize, examples: usize) -> Self {
         if case < examples {
             Self::Example { index: case }
         } else {
@@ -211,13 +212,22 @@ pub fn test_mutants_with_details(
     command_limit: Duration,
     load_time: &mut Duration,
 ) -> Result<Vec<MutationReport>, Vec<MutationFailure>> {
+    watched(options, command_limit, |command| {
+        test_locked(program, goals, source, file, lock, store, options, command, load_time)
+    })
+}
+
+/// Runs `work` on a thread with [`EVAL_STACK`], under one watchdog that allows the whole command `command_limit`.
+pub(crate) fn watched<R: Send>(
+    options: &Options,
+    command_limit: Duration,
+    work: impl FnOnce(&Arc<Watchdog>) -> Result<Vec<R>, Vec<MutationFailure>> + Send,
+) -> Result<Vec<R>, Vec<MutationFailure>> {
     let command = Arc::new(Watchdog::with_limit(options, command_limit));
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(EVAL_STACK)
-            .spawn_scoped(scope, || {
-                test_locked(program, goals, source, file, lock, store, options, &command, load_time)
-            })
+            .spawn_scoped(scope, || work(&command))
             .map_err(|_| vec![MutationFailure::command(Diagnostic::internal_error())])?
             .join()
             .map_err(|_| vec![MutationFailure::command(Diagnostic::internal_error())])?
@@ -236,6 +246,36 @@ fn test_locked(
     command: &Arc<Watchdog>,
     load_time: &mut Duration,
 ) -> Result<Vec<MutationReport>, Vec<MutationFailure>> {
+    let analysis = Analysis {
+        baseline: |replay| replay.baseline(),
+        analyze: |replay, (suite, coverage)| analyze(replay, &suite, coverage),
+    };
+    analyze_locked(
+        program, goals, source, file, lock, store, options, command, load_time, &analysis,
+    )
+}
+
+/// What a locked analysis does with each selected goal: `baseline` replays the locked body and keeps what `analyze`
+/// needs, which starts only once every goal's baseline has passed (R-SYNTH-86, R-SYNTH-88).
+pub(crate) struct Analysis<S, R> {
+    pub(crate) baseline: fn(&Replay<'_>) -> Result<S, Vec<Diagnostic>>,
+    pub(crate) analyze: fn(&Replay<'_>, S) -> Result<R, Vec<Diagnostic>>,
+}
+
+/// Runs `analysis` on the selected goals, in source order, after the preflight every locked analysis shares.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn analyze_locked<S, R>(
+    program: &Program,
+    goals: &[GoalId],
+    source: &str,
+    file: &str,
+    lock: &Lock,
+    store: &Store,
+    options: &Options,
+    command: &Arc<Watchdog>,
+    load_time: &mut Duration,
+    analysis: &Analysis<S, R>,
+) -> Result<Vec<R>, Vec<MutationFailure>> {
     let mut goals = goals.to_vec();
     goals.sort_unstable_by_key(|goal| goal.0);
     goals.dedup();
@@ -345,8 +385,8 @@ fn test_locked(
             options,
             command,
         };
-        match within(command, target).and_then(|()| replay.baseline()) {
-            Ok((suite, coverage)) => prepared.push((replay, suite, coverage)),
+        match within(command, target).and_then(|()| (analysis.baseline)(&replay)) {
+            Ok(kept) => prepared.push((replay, kept)),
             Err(found)
                 if found
                     .iter()
@@ -363,8 +403,8 @@ fn test_locked(
     }
     prepared
         .into_iter()
-        .map(|(replay, suite, coverage)| {
-            analyze(&replay, &suite, coverage).map_err(|found| found.into_iter().map(|d| replay.failure(d)).collect())
+        .map(|(replay, kept)| {
+            (analysis.analyze)(&replay, kept).map_err(|found| found.into_iter().map(|d| replay.failure(d)).collect())
         })
         .collect()
 }
@@ -449,14 +489,18 @@ fn analyze(
     Ok(report)
 }
 
-struct Replay<'a> {
-    program: Arc<Program>,
-    goal: GoalId,
-    target: &'a Goal,
-    source: &'a str,
-    registry: &'a Registry,
-    options: Options,
-    command: &'a Arc<Watchdog>,
+/// Sees each case the locked body completed, with its index in the suite, before its checks run.
+pub(crate) type Completed<'a> = dyn FnMut(usize, &Invocation, &VerificationMeter) + 'a;
+
+/// One selected goal whose locks are current, ready to replay on its suite.
+pub(crate) struct Replay<'a> {
+    pub(crate) program: Arc<Program>,
+    pub(crate) goal: GoalId,
+    pub(crate) target: &'a Goal,
+    pub(crate) source: &'a str,
+    pub(crate) registry: &'a Registry,
+    pub(crate) options: Options,
+    pub(crate) command: &'a Arc<Watchdog>,
 }
 
 impl Replay<'_> {
@@ -474,6 +518,7 @@ impl Replay<'_> {
         failure
     }
 
+    /// The baseline of a mutation analysis, with the branch outcomes it selects (R-RUN-40).
     fn baseline(&self) -> Result<(TestInputs, BranchCoverage), Vec<Diagnostic>> {
         let locked = self
             .registry
@@ -483,21 +528,37 @@ impl Replay<'_> {
             .then(|| BranchObserver::new(&locked.ir, || deadline(self.command, self.target)).map(Arc::new))
             .transpose()
             .map_err(|d| vec![d])?;
+        let suite = self.replay(observer.as_ref(), &mut |_, _, _| ())?;
+        Ok((
+            suite,
+            observer
+                .as_deref()
+                .map_or_else(BranchCoverage::default, BranchObserver::report),
+        ))
+    }
+
+    /// Replays the locked body on its whole suite, which must pass, and returns the suite.
+    pub(crate) fn replay(
+        &self,
+        observer: Option<&Arc<BranchObserver>>,
+        completed: &mut Completed<'_>,
+    ) -> Result<TestInputs, Vec<Diagnostic>> {
         let mut checks = GoalChecks::new(&self.program, self.goal, self.source).map_err(|d| vec![d])?;
         let mut failures = Vec::new();
         // Preserve ordinary example diagnostics and their precedence before generation. The generated replay starts
         // after these examples, so each example's root checks run exactly once.
-        for example in checks.examples().to_vec() {
+        for (case, example) in checks.examples().to_vec().into_iter().enumerate() {
             let watchdog = Watchdog::within(&self.options, self.command);
             checks.watch(Some(watchdog.interrupt()));
             let found = match self.invoke(
                 None,
-                observer.as_ref(),
+                observer,
                 example.args.clone(),
                 &VerificationEffects::Given(example.stubs.clone()),
                 &watchdog,
             ) {
                 Ok((invocation, meter)) => {
+                    completed(case, &invocation, &meter);
                     let (found, fuel, _) = example_failures(&checks, &example, &invocation);
                     if let Some(abort) = found
                         .iter()
@@ -533,15 +594,10 @@ impl Replay<'_> {
         within(self.command, self.target)?;
         test_verdict(
             self.target,
-            self.verify(&suite, suite.examples, None, observer.as_ref()).0,
+            self.verify_seen(&suite, suite.examples, None, observer, completed).0,
         )?;
         within(self.command, self.target)?;
-        Ok((
-            suite,
-            observer
-                .as_deref()
-                .map_or_else(BranchCoverage::default, BranchObserver::report),
-        ))
+        Ok(suite)
     }
 
     fn classify(&self, suite: &TestInputs, candidate: &Arc<ValidIr>) -> Result<MutationVerdict, Vec<Diagnostic>> {
@@ -576,6 +632,17 @@ impl Replay<'_> {
         candidate: Option<&Arc<ValidIr>>,
         observer: Option<&Arc<BranchObserver>>,
     ) -> (Verdict, usize) {
+        self.verify_seen(suite, first_case, candidate, observer, &mut |_, _, _| ())
+    }
+
+    fn verify_seen(
+        &self,
+        suite: &TestInputs,
+        first_case: usize,
+        candidate: Option<&Arc<ValidIr>>,
+        observer: Option<&Arc<BranchObserver>>,
+        completed: &mut Completed<'_>,
+    ) -> (Verdict, usize) {
         let mut last = first_case;
         let verdict = verify_from(
             &self.program,
@@ -587,6 +654,9 @@ impl Replay<'_> {
                 last = case;
                 let watchdog = Watchdog::within(&self.options, self.command);
                 let invocation = self.invoke(candidate, observer, inputs, effects, &watchdog);
+                if let Ok((invocation, meter)) = &invocation {
+                    completed(case, invocation, meter);
+                }
                 (invocation, Some(watchdog.interrupt()))
             },
             Some(VerificationMeter::finish_checks),
@@ -631,7 +701,7 @@ impl Replay<'_> {
     }
 }
 
-fn within(watchdog: &Watchdog, goal: &Goal) -> Result<(), Vec<Diagnostic>> {
+pub(crate) fn within(watchdog: &Watchdog, goal: &Goal) -> Result<(), Vec<Diagnostic>> {
     deadline(watchdog, goal).map_err(|d| vec![d])
 }
 

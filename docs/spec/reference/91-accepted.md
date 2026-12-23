@@ -86,6 +86,10 @@ for every goal whose lock entry is current (R-ART-22); with `--locked` it writes
   `velme test --mutants` makes small changes to a goal's own IR and lists those that no test noticed (R-CLI-36). An
   empty list isn't proof that the checks are strong: it tries at most 64 single edits per goal, changes a number only to
   zero (or zero to one), never to a nearby one such as 6 to 5, and has none to try on a wired goal (R-IR-39).
+  `velme test --shortcuts` tries a few simple answers that ignore your plan: a table of your examples with one answer for
+  everything else, an input returned unchanged, and a zero or empty value (R-CLI-42). One that passes with other answers
+  than the accepted implementation shows that your checks and examples would have accepted either. None passing isn't
+  proof: it tries only these three kinds, and none on a wired goal (R-SYNTH-88).
 - **That a run will succeed.** An untested input can still break a check, divide by zero or reach a limit. The run then
   fails with a code instead of returning the answer.
 

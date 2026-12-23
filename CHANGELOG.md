@@ -10,6 +10,9 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 - `velme test` and `velme build` say when a check wasn't tested by any case, for example an `if` whose condition was never
   true, and when a goal has no check and no example. `--json` lists them in `results[].weak_checks` (D-373, R-CLI-41).
+- `velme test --shortcuts` tries a few simple answers against each goal's checks and examples, such as a table of the
+  examples with one answer for everything else, and shows an input where a passing one differs from the accepted
+  implementation. `--json` lists them in `results[].shortcuts` (D-374, R-CLI-42).
 
 ### Security
 

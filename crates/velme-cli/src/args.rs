@@ -93,6 +93,7 @@ pub struct Cli {
     pub ollama_url: Option<String>,
     pub locked: bool,
     pub mutants: bool,
+    pub shortcuts: bool,
     pub offline: bool,
     pub allow_effects: bool,
     pub dry_run: bool,
@@ -114,6 +115,17 @@ pub struct Cli {
     pub goal: Option<String>,
     pub input: Option<String>,
     pub args: Vec<(String, String)>,
+}
+
+impl Cli {
+    /// The flag of a read-only analysis of the current locks, `--mutants` or `--shortcuts`, if one was given.
+    pub fn locked_analysis(&self) -> Option<&'static str> {
+        match (self.mutants, self.shortcuts) {
+            (true, _) => Some("--mutants"),
+            (_, true) => Some("--shortcuts"),
+            _ => None,
+        }
+    }
 }
 
 /// What the command line asked for.
@@ -225,6 +237,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
         ollama_url: None,
         locked: false,
         mutants: false,
+        shortcuts: false,
         offline: false,
         allow_effects: false,
         dry_run: false,
@@ -327,6 +340,10 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
             "--mutants" => {
                 only(arg, cmd == Cmd::Test, "only `velme test` takes it", &file)?;
                 cli.mutants = true;
+            }
+            "--shortcuts" => {
+                only(arg, cmd == Cmd::Test, "only `velme test` takes it", &file)?;
+                cli.shortcuts = true;
             }
             "--offline" => {
                 only(arg, cmd.takes_file() && cmd != Cmd::Allow, &run_only, &file)?;
@@ -539,18 +556,24 @@ pub fn parse(args: &[String]) -> Result<Parsed, Box<Bad>> {
             }
         }
     }
-    if cli.mutants {
+    if cli.mutants && cli.shortcuts {
+        return Err(bad(
+            file.as_deref(),
+            misuse("--mutants", "it can't be combined with `--shortcuts`"),
+        ));
+    }
+    if let Some(flag) = cli.locked_analysis() {
         if cli.build {
             return Err(bad(
                 file.as_deref(),
-                misuse("--build", "it can't be combined with `--mutants`"),
+                misuse("--build", &format!("it can't be combined with `{flag}`")),
             ));
         }
         if matches!(cli.backend, Some(Backend::Wasm | Backend::Auto)) {
             return Err(bad(
                 file.as_deref(),
-                misuse("--backend", "this backend can't be used with `--mutants`")
-                    .with_help("Use `--backend interp` with `--mutants`, or omit `--backend`"),
+                misuse("--backend", &format!("this backend can't be used with `{flag}`"))
+                    .with_help(format!("Use `--backend interp` with `{flag}`, or omit `--backend`")),
             ));
         }
         cli.locked = true;

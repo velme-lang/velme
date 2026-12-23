@@ -1,4 +1,4 @@
-//! The human and JSON reports from `velme test --mutants` (R-CLI-36).
+//! The human and JSON reports from `velme test --mutants` (R-CLI-36), and the locked run it shares with `--shortcuts`.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use velme_diagnostics::{Code, Diagnostic};
-use velme_runtime::{MutationCase, MutationReport, MutationVerdict, Store, test_mutants_with_details};
+use velme_runtime::{
+    Lock, MutationCase, MutationFailure, MutationReport, MutationVerdict, Options, Store, test_mutants_with_details,
+};
 use velme_sema::hir::{GoalId, Program};
 
 use crate::{Cli, GoalResult, Outcome, Project, counted, read_lock, record_timing, run_options, timed};
@@ -19,6 +21,54 @@ pub(crate) fn test(
     project: &Project,
     command_limit: Duration,
 ) -> Outcome {
+    locked(
+        cli,
+        program,
+        ids,
+        text,
+        project,
+        command_limit,
+        test_mutants_with_details,
+        |outcome, report| {
+            let goal = program.goals.get(report.goal.0)?;
+            if !cli.json {
+                append_report(&mut outcome.shown, &goal.name, &report);
+            }
+            let mut result = GoalResult::new(&goal.name, Ok(None));
+            result.trust = report.trust.clone();
+            result.mutation_report = Some(report);
+            Some(result)
+        },
+    )
+}
+
+/// An analysis of the current locks (R-SYNTH-86, R-SYNTH-88): the reports of the selected goals, in source order, or
+/// every failure that prevented them.
+type Analysis<R> = fn(
+    &Program,
+    &[GoalId],
+    &str,
+    &str,
+    &Lock,
+    &Store,
+    &Options,
+    Duration,
+    &mut Duration,
+) -> Result<Vec<R>, Vec<MutationFailure>>;
+
+/// Runs `analyze` on the project's current locks and has `report` turn each goal's findings into its result, or `None` for
+/// a goal that isn't there, which is a bug.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn locked<R>(
+    cli: &Cli,
+    program: &Program,
+    ids: &[GoalId],
+    text: &str,
+    project: &Project,
+    command_limit: Duration,
+    analyze: Analysis<R>,
+    report: impl Fn(&mut Outcome, R) -> Option<GoalResult>,
+) -> Outcome {
     let lock = match timed("load", || read_lock(project, program)) {
         Ok(lock) => lock,
         Err(diagnostics) => return Outcome::with(diagnostics),
@@ -27,7 +77,7 @@ pub(crate) fn test(
     let options = run_options(cli, &project.root);
     let mut load_time = Duration::ZERO;
     let start = Instant::now();
-    let reports = test_mutants_with_details(
+    let reports = analyze(
         program,
         ids,
         text,
@@ -71,16 +121,10 @@ pub(crate) fn test(
         }
     };
     let mut outcome = Outcome::default();
-    for report in reports {
-        let Some(goal) = program.goals.get(report.goal.0) else {
+    for found in reports {
+        let Some(result) = report(&mut outcome, found) else {
             return Outcome::with(vec![Diagnostic::internal_error()]);
         };
-        if !cli.json {
-            append_report(&mut outcome.shown, &goal.name, &report);
-        }
-        let mut result = GoalResult::new(&goal.name, Ok(None));
-        result.trust = report.trust.clone();
-        result.mutation_report = Some(report);
         outcome.results.push(result);
     }
     outcome

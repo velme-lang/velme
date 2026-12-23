@@ -12,6 +12,7 @@ mod preview;
 mod project;
 mod record;
 mod secrets;
+mod shortcuts;
 mod synth;
 mod user_store;
 
@@ -80,6 +81,7 @@ const USAGE: &str = "usage: velme check FILE [--json]\n       \
                      velme run FILE --goal G [--input FILE.json|-] [--arg NAME=JSON]... [--jobs N] [--build|--dry-run] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
                      velme test FILE [--goal G] [--jobs N] [--build] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
                      velme test FILE --mutants [--backend interp] [--goal G] [--jobs N] [--locked] [--offline] [--json]\n       \
+                     velme test FILE --shortcuts [--backend interp] [--goal G] [--jobs N] [--locked] [--offline] [--json]\n       \
                      velme explain FILE --goal G [--json]\n       \
                      velme artifact FILE --goal G [--json]\n       \
                      velme trace FILE --goal G [--input FILE.json|-] [--arg NAME=JSON]... [--jobs N] [--build] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
@@ -344,6 +346,8 @@ struct GoalResult {
     artifact: Option<LockedGoal>,
     /// The completed mutation and branch analysis (R-CLI-36).
     mutation_report: Option<velme_runtime::MutationReport>,
+    /// The completed shortcut probe (R-CLI-42).
+    shortcut_report: Option<velme_runtime::ShortcutReport>,
     /// Its checks that tested nothing, in source order; `None` if they weren't looked at (R-CLI-41).
     weak_checks: Option<Vec<WeakCheck>>,
     /// The goals it called, in source order (R-CLI-27).
@@ -372,6 +376,7 @@ impl GoalResult {
             trace: None,
             artifact: None,
             mutation_report: None,
+            shortcut_report: None,
             weak_checks: None,
             calls: Vec::new(),
             stopped_by: None,
@@ -1298,6 +1303,10 @@ fn test(cli: &Cli) -> u8 {
         let outcome = mutants::test(cli, program, &ids, text, project, velme_runtime::MUTATION_WALL_CLOCK);
         return finish(&analyzed, &outcome, cli);
     }
+    if cli.shortcuts {
+        let outcome = shortcuts::test(cli, program, &ids, text, project, velme_runtime::MUTATION_WALL_CLOCK);
+        return finish(&analyzed, &outcome, cli);
+    }
     // Before the build, so the WASM backend starts meanwhile (D-133).
     let options = run_options(cli, &project.root);
     let mut built = cli
@@ -2177,7 +2186,7 @@ fn finish(analyzed: &Analyzed, outcome: &Outcome, cli: &Cli) -> u8 {
 }
 
 fn file_diagnostics<'a>(analyzed: &'a Analyzed, outcome: &'a Outcome, cli: &Cli) -> Vec<&'a Diagnostic> {
-    if cli.mutants
+    if cli.locked_analysis().is_some()
         && outcome
             .diagnostics
             .iter()
@@ -2231,6 +2240,7 @@ fn json_outcome(
             }),
             mutation: r.mutation_report.as_ref().map(mutants::MutationJson::from),
             branch_coverage: r.mutation_report.as_ref().map(|report| &report.branch_coverage),
+            shortcuts: r.shortcut_report.as_ref().map(shortcuts::ShortcutsJson::from),
             weak_checks: r.weak_checks.as_ref().map(|weak| {
                 weak.iter()
                     .map(|weak| WeakCheckJson {
@@ -2370,6 +2380,7 @@ type JsonResult<'a> = report::JsonResult<
     &'a velme_runtime::BranchCoverage,
     &'a preview::Report,
     &'a outbound::Report,
+    shortcuts::ShortcutsJson<'a>,
 >;
 
 /// The `artifact` of `velme artifact --json` (R-CLI-22, D-111): the artifact's hash, its manifest and its IR.

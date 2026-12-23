@@ -29,6 +29,7 @@ mod sched;
 mod scope;
 /// Outbound grant validation and preparation.
 pub mod send;
+mod shortcuts;
 mod store;
 mod synth_log;
 mod trace;
@@ -75,6 +76,7 @@ pub use sched::{
     run_goal_unchecked,
 };
 pub use scope::{Grants, PublicationState};
+pub use shortcuts::{PassedShortcut, Shortcut, ShortcutDifference, ShortcutReport, test_shortcuts};
 pub use store::{ARTIFACTS_DIR, GC_MIN_AGE, LoadError, MAX_ARTIFACT_BYTES, Store, StoreError, TMP_DIR, VELME_DIR};
 pub use synth_log::SYNTH_LOG_FILE;
 #[cfg(feature = "fetch")]

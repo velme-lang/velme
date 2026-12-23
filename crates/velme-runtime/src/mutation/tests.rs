@@ -21,24 +21,24 @@ use velme_test_support::{goal_id, install, program, wired_goal};
 use super::*;
 use crate::{Clock, EffectConfig, GoalRun, Grants, Wasm, test_goal};
 
-const FILE: &str = "mutation.velme";
+pub(crate) const FILE: &str = "mutation.velme";
 const HEADER: &str = "language: velme/0.3\n\n";
 
-struct Project {
-    dir: tempfile::TempDir,
-    source: String,
-    program: Program,
-    lock: Lock,
-    store: Store,
+pub(crate) struct Project {
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) source: String,
+    pub(crate) program: Program,
+    pub(crate) lock: Lock,
+    pub(crate) store: Store,
     artifacts: BTreeMap<String, Fingerprint>,
 }
 
 impl Project {
-    fn new(source: &str, bodies: &[(&str, Value)]) -> Self {
+    pub(crate) fn new(source: &str, bodies: &[(&str, Value)]) -> Self {
         Self::with_header(HEADER, source, bodies)
     }
 
-    fn with_header(header: &str, source: &str, bodies: &[(&str, Value)]) -> Self {
+    pub(crate) fn with_header(header: &str, source: &str, bodies: &[(&str, Value)]) -> Self {
         let dir = tempfile::tempdir().expect("project");
         let source = format!("{header}{source}");
         fs::write(dir.path().join(FILE), &source).expect("source");
@@ -94,27 +94,27 @@ impl Project {
     }
 }
 
-fn literal(value: i64) -> Value {
+pub(crate) fn literal(value: i64) -> Value {
     json!({"kind":"literal","type":{"t":"Number"},"value":value})
 }
 
-fn input(name: &str) -> Value {
+pub(crate) fn input(name: &str) -> Value {
     json!({"kind":"input","name":name})
 }
 
-fn local(name: &str) -> Value {
+pub(crate) fn local(name: &str) -> Value {
     json!({"kind":"local","name":name})
 }
 
-fn binary(op: &str, left: Value, right: Value) -> Value {
+pub(crate) fn binary(op: &str, left: Value, right: Value) -> Value {
     json!({"kind":"binary","op":op,"left":left,"right":right})
 }
 
-fn condition(cond: Value, then: Value, otherwise: Value) -> Value {
+pub(crate) fn condition(cond: Value, then: Value, otherwise: Value) -> Value {
     json!({"kind":"if","cond":cond,"then":then,"else":otherwise})
 }
 
-fn boolean(value: bool) -> Value {
+pub(crate) fn boolean(value: bool) -> Value {
     json!({"kind":"literal","type":{"t":"Boolean"},"value":value})
 }
 
@@ -127,11 +127,11 @@ fn verdict(report: &MutationReport, path: &str, operator: &str) -> MutationVerdi
         .verdict
 }
 
-fn codes(found: Vec<Diagnostic>) -> Vec<Code> {
+pub(crate) fn codes(found: Vec<Diagnostic>) -> Vec<Code> {
     found.into_iter().map(|d| d.code).collect()
 }
 
-fn composite() -> Project {
+pub(crate) fn composite() -> Project {
     Project::new(
         "type Positive = Number where value > 0
 
@@ -763,7 +763,7 @@ fn assert_large_suite() {
     );
 }
 
-fn effect_project() -> Project {
+pub(crate) fn effect_project() -> Project {
     let read =
         |name| json!({"kind":"effect","op":"read_text","args":[{"kind":"literal","type":{"t":"Text"},"value":name}]});
     Project::new(
@@ -1320,7 +1320,7 @@ impl Clock for Ticking {
 }
 
 #[derive(Debug)]
-struct FuelClock(Arc<AtomicU64>);
+pub(crate) struct FuelClock(pub(crate) Arc<AtomicU64>);
 
 impl Clock for FuelClock {
     fn now(&self) -> Duration {
@@ -1329,7 +1329,7 @@ impl Clock for FuelClock {
 }
 
 #[derive(Debug)]
-struct NoLiveEffects;
+pub(crate) struct NoLiveEffects;
 
 impl EffectHandler for NoLiveEffects {
     fn perform_with_stop(
@@ -1364,7 +1364,7 @@ impl EffectHandler for ProxiedEffect {
     }
 }
 
-fn tree(path: &Path) -> BTreeMap<PathBuf, (SystemTime, Option<Vec<u8>>)> {
+pub(crate) fn tree(path: &Path) -> BTreeMap<PathBuf, (SystemTime, Option<Vec<u8>>)> {
     let mut result = BTreeMap::new();
     for entry in fs::read_dir(path).expect("directory") {
         let entry = entry.expect("directory entry");
