@@ -658,16 +658,17 @@ async function ac_web_13_panel(width) {
       await tab("Preview").click();
       await page.waitForFunction(() => JSON.parse(window.velme.shell.panel.diagnostics.bytes).selected === "Preview");
     }
-    const { generation, failures } = await diagnostics();
+    const { generation } = await diagnostics();
     await hold();
     await tab("Trace").click();
     await move();
+    assert.equal((await diagnostics()).failures, 0, name + " counts no failure");
     await shows(target, name + " after a held selection");
     assert.equal(await stored(), "Preview", name);
     if (name === "check" || name === "build") await shot(name + "-after");
     await deliver();
     await shows(target, name + " after the late commit");
-    assert.deepEqual([await stored(), failures], ["Trace", 0], name);
+    assert.equal(await stored(), "Trace", name);
     await hold();
     await tab("Trace").click();
     await shows("Trace", name + " before a held selection");
