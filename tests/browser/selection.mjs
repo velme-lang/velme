@@ -414,6 +414,9 @@ async function selection(width) {
   await edit("bad\nbad\nbad\n");
   await gone();
   await shot("build-gone");
+  // On desktop the edit's own Check opens its panel when it ends, so it goes before the build, however slow the machine.
+  const checked = () => status("Check · problems found");
+  await checked();
   await build();
   await row(0).click();
   await chose(0, 3, "Lock");
@@ -421,6 +424,7 @@ async function selection(width) {
   await button("Reset this file").click();
   await gone();
   await edit("bad\nbad\nbad");
+  await checked();
   await build();
   await row(0).click();
   await chose(0, 3, "Lock");
