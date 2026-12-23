@@ -337,7 +337,7 @@ Double  ✓ 2 examples, 62 generated inputs
   Passed: a table of your 2 examples that answers `2` for everything else
     Your checks and examples accept it, so your checks don't pin this goal down.
     On generated input 1 (`n = 0`), the accepted implementation answers `0`, but the shortcut answers `2`.
-    Add an example or a check that tells them apart.
+    Add a check that rejects this answer. Another example won't help: the table would include it.
 ```
 
 **R-CLI-27** A `results[]` entry describes the goal that was asked for. When that goal calls others, the entry may also
@@ -477,7 +477,9 @@ length/format rule for that one field, not a substitute for this one.
 Credential-bearing data fields are sanitized before escaping, truncation, JSON, trace or stderr. The exact value
 and equivalent percent spellings render as `«<name>»` using the binding's secret name, such as `«rates»`.
 The scheduler masks a secondary child read failure or `for` list-assembly failure before flattening it into a note.
-`run --build` masks buffered build progress and notices with the run's credential snapshot. Human build and rebuild
+`run --build` masks buffered build progress and notices with the run's credential snapshot. When secret setup fails
+after `--build` built, the build is still reported, and the run's remaining approved secrets are then read only to mask
+that report. Human build and rebuild
 notices print their fixed wording and goal names before fetch credentials are resolved.
 If a run seed or clock value contains a credential, omit that numeric field from traces and omit the seed's rerun
 hint. Fixed diagnostic wording is preserved (RFC 0006 §5).
@@ -915,7 +917,7 @@ writes a recording (R-RUN-43).
 | AC-CLI-53 | Every JSON command emits R-CLI-40 evidence per result, including failed verification and reduced-limit failures. Distinguish locked execution, actual verification and unavailable evidence. Check replay modes, all matching grants and secret exclusion. A dry-run preview exercises no send effect or send grant. |
 | AC-CLI-54 | `velme test` and `velme build`, on current locks, with or without `--locked`, `--offline` and `test --build`, list each weak check once: with its kind and span in its goal's `results[].weak_checks`, and as text in `notices[]` in source order. A goal with nothing weak has an empty list. The status, exit code, lock and artifacts are unchanged, and the output validates against the schema (R-CLI-41, R-CLI-15). |
 | AC-CLI-55 | Human `test`, `test --build` and `build` print each weak-check notice once, under its goal's `✓` line, and `-q` prints neither (R-CLI-41). |
-| AC-CLI-56 | When their build succeeds, `run --build` and `trace --build` carry the weak-check notices and no `weak_checks` field. When it stops, `results[]` holds the build's own entries, with the field on each goal it accepted. Without `--build` they carry neither (R-CLI-41). |
+| AC-CLI-56 | When their build succeeds, `run --build` and `trace --build` carry the weak-check notices and no `weak_checks` field. When it stops, `results[]` holds the build's own entries, with the field on each goal it accepted. When it succeeds and secret setup then fails, the notices are still reported, with the secrets that are set masked (R-CLI-17). Without `--build` they carry neither (R-CLI-41). |
 | AC-CLI-57 | `velme test --json` with weak checks is byte-identical on a second run, for `--jobs 1` and `--jobs 4`, and on every backend (R-CLI-41, INV-3). |
 | AC-CLI-58 | A failed goal has no `weak_checks` and no weak-check notice while its passing siblings keep theirs, and `test --mutants` has neither (R-CLI-41, R-CLI-36). |
 | AC-CLI-59 | `test --shortcuts` implies `--locked`, accepts explicit `--locked`, `--offline`, `--backend interp`, `--goal` and `--jobs`, and writes nothing. With `--build`, `--backend wasm`, `--backend auto` or `--mutants` it returns `VL0902`, exit 64, before reading the source or the lock, with the interpreter help for both backends. A stale lock keeps its code and exit (R-CLI-42). |

@@ -8,8 +8,8 @@ use velme_diagnostics::Span;
 use velme_diagnostics::render::LineIndex;
 use velme_interp::{BranchOutcome, Failure, Probe};
 use velme_ir::{Node, SHOWN_CHARS};
+use velme_sema::OneLine;
 use velme_sema::hir::{BinaryOp, Expr, ExprKind, Goal, Quantifier, UnaryOp};
-use velme_sema::one_line;
 
 use crate::lower::Lowered;
 
@@ -49,16 +49,33 @@ pub struct WeakCheck {
     cases: u64,
 }
 
+/// The text of the file a goal comes from, read once for all of its notices.
+#[derive(Debug)]
+pub struct NoticeSource<'a> {
+    quotes: OneLine<'a>,
+    lines: LineIndex<'a>,
+}
+
+impl<'a> NoticeSource<'a> {
+    /// Reads `text`, the whole file.
+    pub fn new(text: &'a str) -> Self {
+        NoticeSource {
+            quotes: OneLine::new(text),
+            lines: LineIndex::new(text),
+        }
+    }
+}
+
 impl WeakCheck {
-    /// The notice for a person, on one line. `source` is the text the goal named `goal` comes from, and `show` masks
+    /// The notice for a person, on one line. `source` is of the text the goal named `goal` comes from, and `show` masks
     /// what is quoted from it before anything is cut, so no cut leaves half a credential (R-CLI-17).
-    pub fn notice(&self, goal: &str, source: &str, show: &dyn Fn(&str) -> String) -> String {
+    pub fn notice(&self, goal: &str, source: &NoticeSource, show: &dyn Fn(&str) -> String) -> String {
         let goal = show(goal);
         if self.kind == WeakKind::NoCheckOrExample {
             return format!("{goal} has no check or example, so nothing says which answers are right. Add an example.");
         }
-        let quoted = |span: Span| cut(&show(&one_line(source, span)));
-        let (part, line) = (quoted(self.span), LineIndex::new(source).locate(self.span).line);
+        let quoted = |span: Span| cut(&show(&source.quotes.quote(span)));
+        let (part, line) = (quoted(self.span), source.lines.locate(self.span).line);
         let (thing, was, advice) = match self.kind {
             WeakKind::ConditionNeverTrue => (
                 "condition",

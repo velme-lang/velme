@@ -809,7 +809,10 @@ fn rebuild_notice_replay_shares_fuel_across_inputs_and_goals() {
             .split_once("Verification answers were unavailable for ")
             .expect(notice);
         let (listed, more) = tail.split_once(", and ").expect(notice);
-        let inputs: Vec<_> = listed.split(", ").collect();
+        let inputs: Vec<u32> = listed
+            .split(", ")
+            .map(|input| input.strip_prefix("input ").and_then(|n| n.parse().ok()).expect(notice))
+            .collect();
         assert_eq!(inputs.len(), 5);
         assert!(inputs.windows(2).all(|pair| pair[0] < pair[1]), "{notice}");
         assert!(more.ends_with(" more."), "{notice}");

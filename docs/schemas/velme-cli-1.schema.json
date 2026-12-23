@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://velme.dev/schemas/velme-cli-1.schema.json",
   "title": "velme-cli/1",
-  "description": "The envelope `velme --json` prints on standard output (tooling/40 R-CLI-15, R-CLI-27, D-108). Changes within velme-cli/1 only add optional properties, or new kinds of line in `notices`, the bindings summary has a closed set of properties, but the enum values (goalStatus, severity, kind, the trace version) are closed: a new value needs velme-cli/2 (D-111). Among these enum values, only `weak_checks[].kind` is open (D-373). A diagnostic with no place in a source file has span 0,0,1,1 (\"no place\") and in `file` the file it is about (velme.toml, the user config path, velme.lock, or the empty string); a breaking change ships as velme-cli/2.",
+  "description": "The envelope `velme --json` prints on standard output (tooling/40 R-CLI-15, R-CLI-27, D-108). Changes within velme-cli/1 only add optional properties, or new kinds of line in `notices`, the bindings summary has a closed set of properties, but the enum values (goalStatus, severity, kind, the trace version) are closed: a new value needs velme-cli/2 (D-111). Among these enum values, only the `kind` of a weak check and of a shortcut are open (D-373, D-374). A diagnostic with no place in a source file has span 0,0,1,1 (\"no place\") and in `file` the file it is about (velme.toml, the user config path, velme.lock, or the empty string); a breaking change ships as velme-cli/2.",
   "type": "object",
   "required": ["format", "status", "results", "diagnostics", "notices"],
   "if": { "properties": { "status": { "const": "failed" } } },

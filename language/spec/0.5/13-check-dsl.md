@@ -238,6 +238,8 @@ how weak parts are reported.
 | `if total == 200 then result == [180]`, beside an example that says the same | Any answer for every other input. | No. The example makes the condition true, so the check was tested, but it adds nothing to the example. |
 | `every x in result has round(x, 2) == round(total / 3, 2)` | Any number that rounds to the same cents: for `total` 10, both `3.33` and `3.334`. | No. Compare without `round`, or check `x` itself. Division rounds too (`language/11` R-TYP-04), so `total / 3 * 3 == total` is false when `total` is 1. |
 
+`velme test --shortcuts` (`tooling/40` R-CLI-42) can catch some answers that these forms let through.
+
 When at least one case completed, no notice means that each part was tested at least once. It doesn't mean that the checks
 are strong. When every case was omitted, the omission notice says so instead (`compiler/22` R-SYNTH-73), and nothing was
 tested.

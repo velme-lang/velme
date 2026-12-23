@@ -154,7 +154,7 @@ fn append_report(out: &mut String, goal: &Goal, report: &ShortcutReport) {
     for passed in &report.passed {
         let _ = writeln!(out, "  Passed: {}", described(passed, report.examples));
         match &passed.differs {
-            Some(differs) => append_difference(out, differs),
+            Some(differs) => append_difference(out, &passed.shortcut, differs),
             None => out.push_str(
                 "    Your checks and examples accept it, and it gives the same answers as the accepted implementation in every \
                  case.\n    Either this goal is that simple, or the test inputs are too narrow to show a difference.\n",
@@ -181,7 +181,7 @@ fn described(passed: &PassedShortcut, examples: usize) -> String {
     }
 }
 
-fn append_difference(out: &mut String, differs: &ShortcutDifference) {
+fn append_difference(out: &mut String, shortcut: &Shortcut, differs: &ShortcutDifference) {
     out.push_str("    Your checks and examples accept it, so your checks don't pin this goal down.\n");
     let case = match differs.case {
         MutationCase::Example { index } => format!("example {}", index + 1),
@@ -203,7 +203,13 @@ fn append_difference(out: &mut String, differs: &ShortcutDifference) {
         display_value(&differs.accepted),
         display_value(&differs.shortcut)
     );
-    out.push_str("    Add an example or a check that tells them apart.\n");
+    out.push_str(match shortcut {
+        // The table holds every example, so it learns a new one's answer (R-SYNTH-88).
+        Shortcut::ExampleTable => {
+            "    Add a check that rejects this answer. Another example won't help: the table would include it.\n"
+        }
+        Shortcut::Input(_) | Shortcut::Zero(_) => "    Add an example or a check that tells them apart.\n",
+    });
 }
 
 #[cfg(test)]

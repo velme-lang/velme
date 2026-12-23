@@ -270,6 +270,39 @@ fn ac_cli_56_run_build_carries_the_notices_and_no_field() {
     let args = ["run", FILE, "--goal", "Strong", "--arg", "n=1", "--build"];
     let run = velme(&dir, &args, &[]);
     assert_eq!(under(&run.stdout, "Bare"), [format!("note: {BARE}")], "{}", run.stdout);
+    let built = run.stdout;
+
+    // P12 gate F3: so does a run that stops at a missing secret after its build.
+    let dir = weak_project("run_build_secret");
+    let source = SOURCE.replace(
+        "goal Strong(n: Number) -> Number:\n",
+        "goal Strong(n: Number) -> Number:\n    effects fetch\n",
+    );
+    let program = program(&source);
+    fs::write(dir.join(FILE), &source).expect("source");
+    let mut strong =
+        serde_json::to_value(wired_goal(&program, goal_id(&program, "Strong")).expect("shell")).expect("IR");
+    strong["body"] = input("n");
+    install(&dir, FILE, &program, &strong.to_string());
+    let config = "[effects]\nfetch = [\"a.example\"]\n[effects.fetch_auth]\n\"a.example\" = { secret = \"absent\", as = \"bearer\" }\n";
+    fs::write(dir.join("velme.toml"), config).expect("config");
+    let home = user("run_build_secret_user");
+    let envs: Vec<_> = home.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    approved(&dir, &envs);
+    for command in ["run", "trace"] {
+        let args = [command, FILE, "--goal", "Strong", "--arg", "n=1", "--build"];
+        let run = velme(&dir, &args, &envs);
+        assert_eq!(run.code, 3, "{command}: {}{}", run.stdout, run.stderr);
+        assert!(run.stderr.contains("VL0804"), "{}", run.stderr);
+        assert!(
+            !run.stdout.is_empty() && built.starts_with(&run.stdout),
+            "{}",
+            run.stdout
+        );
+        let envelope = velme(&dir, &[&args[..], &["--json"]].concat(), &envs).json();
+        assert_eq!(notices(&envelope), [CHAIN, LIST, CONDITION, BARE], "{command}");
+        assert_eq!(envelope["results"], json!([]));
+    }
 
     // P12b fix B1: a build that stops the run reports its own entries, `weak_checks` included.
     let dir = weak_project("run_build_stopped");
@@ -297,6 +330,157 @@ fn ac_cli_56_run_build_carries_the_notices_and_no_field() {
         assert_eq!(weak(&envelope, "Pick").map(|found| found.len()), Some(2));
         let strong = result(&envelope, "Strong");
         assert_eq!((&strong["status"], strong.get("weak_checks")), (&json!("failed"), None));
+    }
+}
+
+/// The environment of a user with a config directory of their own, where `velme allow` saves its approval.
+fn user(test: &str) -> Vec<(&'static str, String)> {
+    let home = scratch(test).to_str().expect("UTF-8").to_owned();
+    ["HOME", "XDG_CONFIG_HOME", "APPDATA"]
+        .map(|name| (name, home.clone()))
+        .to_vec()
+}
+
+fn approved(dir: &Path, envs: &[(&str, &str)]) {
+    let allow = velme(dir, &["allow", "--yes"], envs);
+    assert_eq!(allow.code, 0, "{}{}", allow.stdout, allow.stderr);
+}
+
+/// P12 gate F3: a build that succeeded is reported beside the setup failure that follows it. Every secret that is set is
+/// masked in that report, as a run that started would, even when the missing one is what the run looks for first.
+#[test]
+fn a_missing_secret_keeps_the_builds_report_and_masks_the_others() {
+    const VALUE: &str = "kept-4711-token";
+    // The comment is a warning of the file itself, kept beside the failure.
+    let source = format!(
+        "language: velme/0.5
+
+goal Ask(n: Number) -> Text:
+    effects fetch
+    plan: \"Return done.\"
+    check:
+        - if result == \"{VALUE}\" then n > 0
+# \u{202e}
+"
+    );
+    let done = json!({"kind": "literal", "type": {"t": "Text"}, "value": "done"});
+    // The path holds the value too.
+    let dir = project(VALUE, &source, &[("Ask", done)]);
+    let config = "[effects]\nfetch = [\"a.example\", \"b.example\"]\n[effects.fetch_auth]\n\"a.example\" = { secret = \"absent\", as = \"bearer\" }\n\"b.example\" = { secret = \"shared\", as = \"bearer\" }\n";
+    fs::write(dir.join("velme.toml"), config).expect("config");
+    let home = user("missing-secret-user");
+    let mut envs: Vec<_> = home.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    approved(&dir, &envs);
+    let file = dir.join(FILE);
+    let file = file.to_str().expect("UTF-8");
+    let quoted = format!("{VALUE}\" then n");
+    let [line_feed, carriage_return, spaced] = [format!("{VALUE}\n"), format!("{VALUE}\r"), format!(" {VALUE}\t")];
+    for (set, value) in [
+        // Usable, and rejected as a bearer token: both are masked.
+        (VALUE, VALUE),
+        (&quoted, &quoted),
+        // P12 gate review 1: rejected for the whitespace around it, which the file doesn't have.
+        (&line_feed, VALUE),
+        (&carriage_return, VALUE),
+        (&spaced, VALUE),
+    ] {
+        envs.push(("VELME_SECRET_SHARED", set));
+        for command in ["run", "trace"] {
+            let args = [command, file, "--goal", "Ask", "--arg", "n=1"];
+            let human = velme(&dir, &[&args[..], &["--build"]].concat(), &envs);
+            assert_eq!(human.code, 3, "{}{}", human.stdout, human.stderr);
+            let lines = under(&human.stdout, "Ask");
+            assert!(lines.len() == 1 && lines[0].contains("«shared»"), "{}", human.stdout);
+            assert!(human.stdout.contains("1 goals up to date"), "{}", human.stdout);
+            assert!(
+                human.stderr.contains("VL0107") && human.stderr.contains("VL0804"),
+                "{}",
+                human.stderr
+            );
+            let quiet = velme(&dir, &[&args[..], &["--build", "-q"]].concat(), &envs);
+            assert_eq!((quiet.code, quiet.stdout.as_str()), (3, ""));
+
+            let json = velme(&dir, &[&args[..], &["--build", "--json"]].concat(), &envs);
+            assert_eq!(json.code, 3, "{}", json.stdout);
+            let envelope = json.json();
+            let lines = notices(&envelope);
+            assert!(lines.len() == 1 && lines[0].contains("«shared»"), "{lines:?}");
+            assert_eq!(envelope["summary"]["lock_hits"], 1);
+            assert_eq!(envelope["results"], json!([]));
+            let codes: Vec<_> = envelope["diagnostics"]
+                .as_array()
+                .expect("diagnostics")
+                .iter()
+                .map(|d| &d["code"])
+                .collect();
+            assert_eq!(codes, ["VL0107", "VL0804"]);
+            for text in [&human.stdout, &human.stderr, &json.stdout, &json.stderr] {
+                assert!(!text.contains(value), "{text}");
+            }
+
+            // Without `--build` nothing was built, so nothing is added.
+            let plain = velme(&dir, &[&args[..], &["--json"]].concat(), &envs);
+            assert_eq!(plain.code, 3);
+            let envelope = plain.json();
+            assert_eq!((notices(&envelope).len(), envelope.get("summary")), (0, None));
+            assert_eq!(velme(&dir, &args, &envs).stdout, "");
+        }
+        envs.pop();
+    }
+
+    // P12 gate review 2: a blank value masks nothing, so the report is the one of a secret that isn't set.
+    let blank = [&envs[..], &[("VELME_SECRET_SHARED", " ")]].concat();
+    for command in ["run", "trace"] {
+        let args = [command, file, "--goal", "Ask", "--arg", "n=1", "--build"];
+        let run = velme(&dir, &args, &blank);
+        assert_eq!(run.code, 3, "{}{}", run.stdout, run.stderr);
+        assert!(under(&run.stdout, "Ask")[0].contains(VALUE), "{}", run.stdout);
+        // The excerpt of the warning.
+        assert!(run.stderr.contains(" 8 │ # "), "{}", run.stderr);
+        let unset = velme(&dir, &args, &envs);
+        assert_eq!((run.stdout, run.stderr), (unset.stdout, unset.stderr));
+        let args = [&args[..], &["--json"]].concat();
+        assert_eq!(velme(&dir, &args, &blank).stdout, velme(&dir, &args, &envs).stdout);
+    }
+}
+
+/// P12 gate F3: a send route that no longer matches its approved pin is masked the same way, by its last part too.
+#[cfg(unix)]
+#[test]
+fn a_refused_send_pin_keeps_the_builds_report_and_masks_the_route() {
+    let source = "language: velme/0.5
+
+goal Tell(n: Number) -> Text:
+    effects send
+    plan: \"Return done.\"
+    check:
+        - if result == \"rotated-4711\" then n > 0
+";
+    let done = json!({"kind": "literal", "type": {"t": "Text"}, "value": "done"});
+    let dir = project("send-pin", source, &[("Tell", done)]);
+    let config = "[effects.send]\nalerts = { origin = \"https://hooks.example.net\", path = \"/hooks/{secret_path}\", methods = [\"POST\"], secret = \"hook\", as = \"url\" }\n";
+    fs::write(dir.join("velme.toml"), config).expect("config");
+    let home = user("send-pin-user");
+    let mut envs: Vec<_> = home.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    envs.push(("VELME_SECRET_HOOK", "https://hooks.example.net/hooks/original"));
+    approved(&dir, &envs);
+    envs.pop();
+    envs.push(("VELME_SECRET_HOOK", "https://hooks.example.net/hooks/rotated-4711"));
+    let args = ["run", FILE, "--goal", "Tell", "--arg", "n=1", "--build"];
+    let human = velme(&dir, &args, &envs);
+    assert_eq!(human.code, 3, "{}{}", human.stdout, human.stderr);
+    assert!(
+        human.stderr.contains("missing its approved pin or has changed"),
+        "{}",
+        human.stderr
+    );
+    let lines = under(&human.stdout, "Tell");
+    assert!(lines.len() == 1 && lines[0].contains("«"), "{}", human.stdout);
+    let json = velme(&dir, &[&args[..], &["--json"]].concat(), &envs);
+    let envelope = json.json();
+    assert!(notices(&envelope)[0].contains("«"), "{}", json.stdout);
+    for text in [&human.stdout, &human.stderr, &json.stdout, &json.stderr] {
+        assert!(!text.contains("rotated-4711"), "{text}");
     }
 }
 

@@ -1,7 +1,7 @@
 //! Lexer and layout pass: golden token streams (CC-TEST-02) and the `language/10` criteria they own.
 
 use velme_diagnostics::{Code, Diagnostic, Span};
-use velme_syntax::{SourceFile, Token, TokenKind, lex, one_line};
+use velme_syntax::{OneLine, SourceFile, Token, TokenKind, lex};
 
 fn render(tokens: &[Token], diags: &[Diagnostic]) -> String {
     let mut out = String::new();
@@ -215,6 +215,40 @@ fn one_line_drops_comments_but_not_a_hash_in_text() {
         let start = text.find(from).expect("start");
         Span::new(start, text.rfind(to).expect("end") + to.len())
     };
-    assert_eq!(one_line(text, of("f(", "g)")), "f(\"# é\",  1, g)");
-    assert_eq!(one_line(text, of("1", "1")), "1");
+    let quotes = OneLine::new(text);
+    assert_eq!(quotes.quote(of("f(", "g)")), "f(\"# é\",  1, g)");
+    assert_eq!(quotes.quote(of("1", "1")), "1");
+}
+
+/// Quoting many pieces from one lexing gives what lexing again for each gave, for every span of a text with comments, text
+/// literals, joined lines, a block, layout and characters that don't lex (P12 gate F5).
+#[test]
+fn quoting_from_one_lexing_is_the_same_for_every_span() {
+    fn lexing_each_time(text: &str, span: Span) -> String {
+        let (tokens, _) = lex(&SourceFile::new("", text));
+        let mut line = String::new();
+        let mut last = None;
+        for token in tokens.iter().map(|token| token.span) {
+            if token.start < span.start || token.end > span.end || token.start == token.end {
+                continue;
+            }
+            let gap = last.and_then(|end| text.get(end..token.start)).unwrap_or_default();
+            line.push_str(if gap.contains(['\n', '\r']) { " " } else { gap });
+            line.push_str(text.get(token.start..token.end).unwrap_or_default());
+            last = Some(token.end);
+        }
+        line
+    }
+    let text = "\u{feff}goal G(a: Text) -> Text: # é\n    plan: |\n        Say # it.\n\n        Twice.\n    check:\r\n        - f(\"# é\",  1, # \"two\"\r\n\n    # x\n   g) ~ \u{202e}\n        - \"open\n\tb == [\n1,\n2]\n";
+    let quotes = OneLine::new(text);
+    let mut quoted = 0;
+    for start in 0..=text.len() {
+        for end in start..=text.len() {
+            let span = Span::new(start, end);
+            let line = quotes.quote(span);
+            assert_eq!(line, lexing_each_time(text, span), "{start}..{end}");
+            quoted += usize::from(!line.is_empty());
+        }
+    }
+    assert!(quoted > 1000, "{quoted}");
 }

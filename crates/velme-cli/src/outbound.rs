@@ -728,9 +728,7 @@ send_unattended_max_ops = {allowance}
         else {
             panic!("missing send approval");
         };
-        SendHost::preflight(approval, false, None, lookup)
-            .expect("preflight")
-            .expect("pins")
+        SendHost::preflight(approval, false, None, lookup).expect("matching pins")
     }
 
     fn approved(root: &Path, operations: u64, allowance: u64) -> (SendHost, ProjectConfig) {

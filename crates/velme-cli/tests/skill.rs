@@ -1,4 +1,5 @@
-//! The agent skill, `skills/velme/SKILL.md`: what it says about the language and the CLI stays true.
+//! The agent skill, `skills/velme/SKILL.md`: what it says about the language and the CLI stays true. So does the recipe of
+//! `reference/91` §4.
 // `clippy.toml` allows these in `#[test]` bodies only; the helpers below are test code too.
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -11,7 +12,6 @@ use velme_test_support::{read, repo, velme_command};
 const SKILL: &str = "skills/velme/SKILL.md";
 
 struct Run {
-    #[cfg_attr(not(feature = "test-provider"), allow(dead_code))]
     stdout: String,
     stderr: String,
     code: i32,
@@ -157,6 +157,36 @@ goal Wrap(path: Text, items: List<Number>) -> Text:
     fs::write(dir.join("call.velme"), &source).expect("source");
     let run = velme(&dir, &["check", "call.velme"], &[]);
     assert_eq!(run.code, 0, "{source}\n{}", run.stderr);
+}
+
+/// P12 gate F2: each output that "Check it yourself" (`reference/91` §4) quotes under a command is what it prints.
+#[test]
+fn the_recipe_of_reference_91_shows_what_the_cli_prints() {
+    let page = read(&repo("docs/spec/reference/91-accepted.md"));
+    let (_, recipe) = page.split_once("\n## 4. Check it yourself\n").expect("the recipe");
+    let blocks = blocks(recipe);
+    let mut shown = Vec::new();
+    for pair in blocks.windows(2) {
+        let [(shell, command), (text, output)] = pair else {
+            continue;
+        };
+        if (shell.as_str(), text.as_str()) != ("sh", "text") {
+            continue;
+        }
+        let args = command
+            .trim()
+            .strip_prefix("cargo run -p velme-cli -- ")
+            .expect(command);
+        let args: Vec<_> = args.split_whitespace().collect();
+        let run = velme(&repo(""), &args, &[]);
+        assert_eq!(run.code, 0, "{command}\n{}", run.stderr);
+        let mut printed = run.stdout.lines();
+        for line in output.lines() {
+            assert!(printed.any(|l| l == line), "{line:?} isn't in\n{}", run.stdout);
+        }
+        shown.push(args[2..].join(" "));
+    }
+    assert_eq!(shown, ["--locked --offline", "--mutants", "--shortcuts"]);
 }
 
 #[test]
