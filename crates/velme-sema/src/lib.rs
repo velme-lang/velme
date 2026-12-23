@@ -11,9 +11,9 @@ mod resolve;
 pub use check::reissued;
 pub use domain::{not_a_member, not_a_member_text, number};
 use velme_diagnostics::Diagnostic;
-/// The input of [`analyze`], so its callers need not depend on `velme-syntax`.
-pub use velme_syntax::SourceFile;
 pub use velme_syntax::{LANGUAGE_VERSION, LanguageVersion};
+/// The input of [`analyze`], so its callers need not depend on `velme-syntax`.
+pub use velme_syntax::{SourceFile, one_line};
 
 /// Parses and checks a whole file (`compiler/20` §6): phases 1–6, never touching the network, the store or the clock
 /// (R-CMP-05). The program is returned only when there is no error; warnings don't count (D-69). Diagnostics are

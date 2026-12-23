@@ -215,7 +215,8 @@ file rather than to one goal, such as syntax errors and an unreadable file (D-72
 and instead of stderr, the R-SEC-12 notice lines in the order they were given, then the always-printed bug notes of the
 WASM backend (`runtime/31` R-SBX-02, R-SBX-12, D-123, D-136): a leaf `auto` ran on the interpreter because of a bug in
 Velme, or a backstop that fired. The bug notes are sorted by their UTF-8 bytes, with no repeats, and each ends with the
-`VL0607` report link. Rebuild notices also appear in `notices[]` (R-CLI-35). Notice text is for display and is not a contract: a consumer must not parse it, and a non-empty
+`VL0607` report link. Between the two stand the notices about one goal each, goal by goal in source order: the count of
+generated inputs its verification omitted (R-SYNTH-73), then its weak checks (R-CLI-41). Rebuild notices also appear in `notices[]` (R-CLI-35). Notice text is for display and is not a contract: a consumer must not parse it, and a non-empty
 `notices[]` does not by itself mean a provider was contacted. `--verbose` notes and `-v` timings never appear in
 `notices[]`. A JSON Schema, `docs/schemas/velme-cli-1.schema.json`, is this envelope's contract; M6b writes it from the
 envelope as it stands, and because it is a public contract it gets an architect review. The golden suite is every
@@ -275,6 +276,34 @@ Preparing the historical call graph counts toward the deadline. The notice lists
 when that graph cannot be validated or replay does not finish. The list may vary with system load. The notice does
 not affect the build result. There is no `--accept-changes` flag.
 
+**R-CLI-41** Weak checks (D-373). `velme test`, and every `velme build` that verifies a goal, report what the goal's checks
+never tested. This covers a new artifact, one from the store and a current lock verified again. There is one report for
+each weak part (`language/13` R-CHK-18), and one for a goal with no `check` and no `examples` of its own, planned or
+wired. Only a goal whose verification was accepted is reported. It is a notice, never an error: the status, the exit
+code, retries, artifacts and locks don't change.
+
+- Under `--json`, `results[].weak_checks[]` holds one `{kind, span}` for each, in source order. `span` has the shape of
+  R-CLI-08 and is the source to change: a check part, or the goal's name for a whole-goal finding. An entry may gain
+  optional properties. The field is present on every accepted `test` or `build` result, and empty when nothing is weak. It
+  is absent when the checks weren't looked at: a failed goal, `--mutants`, a run or trace entry, a goal with checks but no
+  completed case, or an older Velme. A goal with neither a check nor an example is reported even with no completed case.
+- `kind` is `condition_never_true`, `list_always_empty` or `no_check_or_example`. Unlike the closed enums of D-111, this set is
+  open: a later version may add kinds, and a consumer ignores an entry whose kind it doesn't know. `notices[]` holds the
+  same reports as text (R-CLI-15).
+- Human output puts one `note:` line for each under the goal's `✓` line, and `-q` drops both together. The line
+  quotes the part, on one line without its comments and cut like a long text value (`runtime/30` R-RUN-20), after any
+  credential is masked (R-CLI-17).
+- `test --build` reports each weak check once. With `--goal`, `results[]` holds only the goal tested, so the weak checks of
+  the other goals it built are in `notices[]` only. The same holds for `run --build` and `trace --build`, whose
+  `results[]` entry is the run's. When the build stops them, `results[]` holds the build's own entries, with
+  `weak_checks` as `velme build` gives them. `test --mutants` reports none (R-CLI-36).
+- The report is the same for every `--jobs` value and backend (INV-3).
+
+```text
+Pick  ✓ 0 examples, 64 generated inputs
+  note: Pick: this check wasn't tested by any case: `every x in result has x > 0` (line 9). The list was empty in all 64 cases. Add an example where it isn't.
+```
+
 **R-CLI-27** A `results[]` entry describes the goal that was asked for. When that goal calls others, the entry may also
 hold `calls[]`: one `{binding, goal, status}` per child call, in source order (D-9), with `status` as above, plus an
 optional `index` for a `for` iteration (0.3). A binding of a gate arm not taken is not a call and has no entry
@@ -291,7 +320,7 @@ listed on the failed result (`runtime/30` R-RUN-34). Published files also stay l
 `run seed N (rerun with --seed N)` to stderr after its diagnostics, `-q` or not (D-201). The schema documents each 0.3 addition
 as an optional member, added by the slice that emits it: `index` (P4d), `results[].saved` (P4m), and the trace's
 `gates[]` (P4c), `stopped` and `stopped_by` (P4d), `run_seed` (P4m, present when the run's goal declares `random`, which by `VL0309` it does whenever a goal it calls does, and below 2⁵³, D-201) `now_ms` (P4q, present when the run's goal declares `clock`) and `effects[]` (P4q) (`runtime/30` R-RUN-19). The enum values (`goalStatus`, `severity`, `kind`, the trace `version`) are closed within `velme-cli/1`: a new value needs
-`velme-cli/2` (D-111). A diagnostic with no place in a source file carries in `file` the file it is about (`velme.toml`,
+`velme-cli/2` (D-111). `weak_checks[].kind` is the exception (R-CLI-41). A diagnostic with no place in a source file carries in `file` the file it is about (`velme.toml`,
 the user config path, `velme.lock`, or the empty string when there is none) and the span `0,0,1,1`, documented in the
 schema as "no place" (D-111). Human output names the same file, or has no file header when there is none. Changes within `velme-cli/1` are additive only, as `runtime/30` R-RUN-19 already requires for the
 trace schema; a breaking change ships as `velme-cli/2` (`delivery/52` R-REL-08).
@@ -848,3 +877,8 @@ writes a recording (R-RUN-43).
 | AC-CLI-51 | Preview shows approved GETs and reads and the screened expanded destinations and bodies of prepared sends, including DELETE. Offline fetch is refused before evaluation. Preview shows the first prepared immediate request and prior requests, then reports `VL0805` and an incomplete preview. There is no send dispatch or file publication (R-CLI-37). |
 | AC-CLI-52 | Live send consent shows the same full safe request as preview, warns before an immediate write and reports local files for a staged batch. A fresh terminal answer or an approved unattended allowance admits the request, and refusal stays unsent. Human and JSON reports preserve prepared encounter order, distinguish send attempt and publication outcomes, and keep saved files under quiet mode and on dispatch failure. Reports agree across job counts (R-CLI-27, R-CLI-37). |
 | AC-CLI-53 | Every JSON command emits R-CLI-40 evidence per result, including failed verification and reduced-limit failures. Distinguish locked execution, actual verification and unavailable evidence. Check replay modes, all matching grants and secret exclusion. A dry-run preview exercises no send effect or send grant. |
+| AC-CLI-54 | `velme test` and `velme build`, on current locks, with or without `--locked`, `--offline` and `test --build`, list each weak check once: with its kind and span in its goal's `results[].weak_checks`, and as text in `notices[]` in source order. A goal with nothing weak has an empty list. The status, exit code, lock and artifacts are unchanged, and the output validates against the schema (R-CLI-41, R-CLI-15). |
+| AC-CLI-55 | Human `test`, `test --build` and `build` print each weak-check notice once, under its goal's `✓` line, and `-q` prints neither (R-CLI-41). |
+| AC-CLI-56 | When their build succeeds, `run --build` and `trace --build` carry the weak-check notices and no `weak_checks` field. When it stops, `results[]` holds the build's own entries, with the field on each goal it accepted. Without `--build` they carry neither (R-CLI-41). |
+| AC-CLI-57 | `velme test --json` with weak checks is byte-identical on a second run, for `--jobs 1` and `--jobs 4`, and on every backend (R-CLI-41, INV-3). |
+| AC-CLI-58 | A failed goal has no `weak_checks` and no weak-check notice while its passing siblings keep theirs, and `test --mutants` has neither (R-CLI-41, R-CLI-36). |

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use velme_builtins::effect::EffectStub;
 use velme_builtins::execution::{Error, Failure, Interrupt, Limits};
 use velme_builtins::{Value, send};
-use velme_check::{GoalChecks, Invocation};
+use velme_check::{GoalChecks, Invocation, WeakCheck};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::{Fingerprint, ValidIr, display_value};
 use velme_sema::hir::{GoalId, Program};
@@ -189,6 +189,9 @@ pub struct Verified {
     pub input_set: Fingerprint,
     /// The most fuel one run took, its checks included.
     pub max_fuel_observed: u64,
+    /// The checks that tested nothing on any completed case (`tooling/40` R-CLI-41), in source order; `None` if
+    /// they weren't looked at: in a mutation replay, or when no case completed.
+    pub weak_checks: Option<Vec<WeakCheck>>,
 }
 
 /// How verification ended.
@@ -348,6 +351,7 @@ fn verify_cases<M>(
     let mut max_fuel = 0;
     let mut omitted = 0;
     let mut covered = BTreeSet::new();
+    let mut strength = checks.strength();
     let has_send = target.effects.iter().any(|cap| cap == send::CAPABILITY);
     for (i, input) in generated.inputs.iter().enumerate().skip(first_case) {
         let effects = if let Some(example) = checks.examples().get(i) {
@@ -433,7 +437,11 @@ fn verify_cases<M>(
             return effects.annotate(mismatch);
         }
         checks.watch(interrupt.clone());
-        let (checked, spent) = checks.run_measured(&invocation);
+        let (checked, spent) = if mutation_replay || strength.settled() {
+            checks.run_measured(&invocation)
+        } else {
+            checks.run_watching(&invocation, &mut strength)
+        };
         let checks_passed = checked
             .as_ref()
             .is_ok_and(|checked| checked.items.iter().all(|item| item.failure.is_none()));
@@ -532,12 +540,18 @@ fn verify_cases<M>(
     let Ok(input_set) = Fingerprint::of(&identities) else {
         return Verdict::Internal(Diagnostic::internal_error());
     };
+    let weak_checks = if mutation_replay {
+        None
+    } else {
+        checks.weak(&strength, generated.inputs.len() as u64 - omitted)
+    };
     Verdict::Accepted(Verified {
         examples: generated.examples as u64,
         generated_inputs: (generated.inputs.len() - generated.examples) as u64 - omitted,
         omitted_inputs: omitted,
         input_set,
         max_fuel_observed: max_fuel,
+        weak_checks,
     })
 }
 

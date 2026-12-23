@@ -78,7 +78,11 @@ for every goal whose lock entry is current (R-ART-22); with `--locked` it writes
   threshold. Passing is evidence, not proof (`compiler/22` §7).
 - **That your checks say enough.** `check` and `examples` are both optional. With no check, a generated input only shows
   that the goal finished with an answer of the right type and domain. A check can also hold without testing anything:
-  `if A then B` holds whenever `A` is false (R-CHK-11), and `every` holds on an empty list (AC-CHK-05).
+  `if A then B` holds whenever `A` is false (R-CHK-11), and `every` holds on an empty list (AC-CHK-05). `velme test` and
+  `velme build` print a notice when that happened in every case, and for a goal with no check and no example (R-CLI-41).
+  If at least one case completed, no notice means only that each part of your checks was tested at least once, not that the
+  checks are strong: `language/13` §6.4 lists forms that read stronger than they are. If every case was left out for reaching
+  a `send`, nothing was tested, and the notice that counts the omitted cases says so (R-SYNTH-73).
   `velme test --mutants` makes small changes to a goal's own IR and lists those that no test noticed (R-CLI-36). An
   empty list isn't proof that the checks are strong: it tries at most 64 single edits per goal, changes a number only to
   zero (or zero to one), never to a nearby one such as 6 to 5, and has none to try on a wired goal (R-IR-39).
@@ -95,7 +99,7 @@ for every goal whose lock entry is current (R-ART-22); with `--locked` it writes
   `velme.toml`, so a goal that passes can still reach your project's limit in a real run (R-SYNTH-74).
 - **Wired goals,** whose `result` comes straight from a call. The compiler writes their IR and no model is involved
   (R-ART-07). They pass the same tests, but if one has no check or example of its own, nothing tests that you connected
-  the right goals.
+  the right goals. `velme test` and `velme build` print a notice for such a goal (R-CLI-41).
 - **`--locked`.** It forbids asking a model and writing the lock; it isn't itself a test (R-CLI-04). `run --locked`
   repeats no examples, while `test` runs the same tests with or without it. Use `velme test --locked` in CI.
 - **No signature.** Artifacts and locks carry hashes. A hash shows that a file matches the lock, not who wrote either

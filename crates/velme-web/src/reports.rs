@@ -173,6 +173,7 @@ impl<'a> Report<'a> {
             trace: None,
             mutation: None,
             branch_coverage: None,
+            weak_checks: None,
             calls: Vec::new(),
             saved: Vec::new(),
             outbound_preview: None,

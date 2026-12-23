@@ -30,7 +30,7 @@
     },
     "sha256": {
       "examples/professional/pricing.velme": "972abe8af44f0867f839f271935072754db4cdc84963cdf7c0006f8ef034d1cb",
-      "examples/professional/velme.lock": "674c3456303ada49c475cc79ff73e832882bd30dadb2550d5c7c043896794fc7",
+      "examples/professional/velme.lock": "89edcb3bf09eeb15489609b0d6c09a46c2fd89fa3c8d2240cd26b41871f49a01",
       "examples/professional/.velme/artifacts/b3-c78bcbe893cb231c465e776a53222e747928e1fb862551d31d879fad67c1ed94.json": "76f0b549b17610537ab11e05644744f3c005285600ff87d0d12efa3b0e1cced1"
     },
     "lesson": "Apply tiered discounts before tax and round to cents.",
@@ -52,7 +52,7 @@
     },
     "sha256": {
       "examples/professional/eligibility.velme": "46a81ce3205dffd997187199e54c33d34911af62b8937a55b20a55d4a0cdf479",
-      "examples/professional/velme.lock": "674c3456303ada49c475cc79ff73e832882bd30dadb2550d5c7c043896794fc7",
+      "examples/professional/velme.lock": "89edcb3bf09eeb15489609b0d6c09a46c2fd89fa3c8d2240cd26b41871f49a01",
       "examples/professional/.velme/artifacts/b3-3bda012f9d73e750b703b835859d97f102f6d91f04940661cac6830a4b747c4b.json": "aa38e9c0bee675162c8ea1819109a35fb52bb0a5dc35958540c98037144a51d6"
     },
     "lesson": "Use input domains to explain a credit decision.",
@@ -72,7 +72,7 @@
     },
     "sha256": {
       "examples/professional/csv_report.velme": "7172b4aa5cbe407b963917749c63b27522adc411029e8bcd4c11b7f0a64bb584",
-      "examples/professional/velme.lock": "674c3456303ada49c475cc79ff73e832882bd30dadb2550d5c7c043896794fc7",
+      "examples/professional/velme.lock": "89edcb3bf09eeb15489609b0d6c09a46c2fd89fa3c8d2240cd26b41871f49a01",
       "examples/professional/.velme/artifacts/b3-909631a329c6ad67b31c7c0ba36d83ef0c253e446145c5ca9788daf4fa8b1e27.json": "d87aaab9fc72a2152823bd1e600e856f48b1af0e7afdb1b3e4e2508a3965a7f3"
     },
     "lesson": "Group valid CSV sales by region and count rejected rows.",

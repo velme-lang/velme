@@ -28,3 +28,6 @@ goal OrderTotal(items: List<Item>) -> Number:
         discounted = Discount(subtotal)
         result = Shipping(discounted)
     plan: "Price the items, then apply the discount, then shipping."
+    examples:
+        - OrderTotal([Item(price: 10, quantity: 3), Item(price: 5, quantity: 1)]) == 40
+        - OrderTotal([Item(price: 100, quantity: 3)]) == 270

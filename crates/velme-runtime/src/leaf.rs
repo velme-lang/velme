@@ -5,14 +5,14 @@ use crate::registry::Registry;
 use crate::sched::Options;
 use std::sync::Arc;
 use velme_builtins::Value;
-use velme_check::{GoalChecks, Invocation};
+use velme_check::{GoalChecks, Invocation, WeakCheck};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::{ValidIr, contract_key};
 use velme_sema::hir::{Goal, GoalId, Program};
 use velme_synth::{ChildRunner, Verdict, goal_inputs, verify};
 
 /// What `velme test` ran for a goal that passed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tested {
     /// The `examples:` items run.
     pub examples: usize,
@@ -20,6 +20,8 @@ pub struct Tested {
     pub generated_inputs: usize,
     /// Generated cases requiring an authored outbound fixture.
     pub omitted_inputs: usize,
+    /// The checks that tested nothing (`tooling/40` R-CLI-41), in source order; `None` if they weren't looked at.
+    pub weak_checks: Option<Vec<WeakCheck>>,
 }
 
 /// Runs the examples of `goal`, leaf or composite, then its generated-input suite, through the verifier `velme build` uses
@@ -99,6 +101,7 @@ pub(crate) fn test_verdict(target: &Goal, verdict: Verdict) -> Result<Tested, Ve
             examples: usize::try_from(verified.examples).unwrap_or(usize::MAX),
             generated_inputs: usize::try_from(verified.generated_inputs).unwrap_or(usize::MAX),
             omitted_inputs: usize::try_from(verified.omitted_inputs).unwrap_or(usize::MAX),
+            weak_checks: verified.weak_checks,
         }),
         Verdict::Rejected(rejection) => {
             let d = if rejection.cause.code == Code::CheckFailed {

@@ -328,6 +328,27 @@ fn every_committed_example_passes_velme_test_locked() {
     }
 }
 
+/// No shipped example has a check that tests nothing, or a goal with no check and no example (`tooling/40` R-CLI-41).
+#[test]
+fn no_committed_example_has_a_weak_check() {
+    blessed();
+    for (example, _) in every_example() {
+        let out = velme(&repo(""), &["test", "--locked", "--json", example]);
+        assert_eq!(out.code, 0, "{example}: {}{}", out.stdout, out.stderr);
+        let envelope: serde_json::Value = serde_json::from_str(&out.stdout).expect("JSON");
+        let results = envelope["results"].as_array().expect("results");
+        assert!(!results.is_empty(), "{example}");
+        for result in results {
+            assert_eq!(
+                result["weak_checks"],
+                serde_json::json!([]),
+                "{example}: {}",
+                result["goal"]
+            );
+        }
+    }
+}
+
 #[test]
 fn pricing_rejects_negative_subtotals() {
     blessed();

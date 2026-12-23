@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use velme_builtins::Value;
+use velme_check::WeakCheck;
 use velme_diagnostics::render::{self, JsonDiagnostic, LineIndex};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_runtime::{
@@ -31,7 +32,7 @@ use velme_runtime::{
     OrderedValue, Registry, RunSnapshot, RunSources, Source, Status, Store, Trace, Wasm, decode_inputs, explain,
     find_goal, load, run_goal, test_goal,
 };
-use velme_runtime_core::report::{self, CallJson, Envelope, JSON_FORMAT, SavedJson};
+use velme_runtime_core::report::{self, CallJson, Envelope, JSON_FORMAT, SavedJson, WeakCheckJson};
 use velme_sema::hir::{GoalId, Program};
 use velme_syntax::SourceFile;
 use velme_synth::{SynthBackend, SynthOptions};
@@ -302,6 +303,11 @@ struct Outcome {
     escaped: bool,
     /// The notice lines of `tooling/41` R-SEC-12, which `--json` carries instead of stderr.
     notices: Vec<String>,
+    /// The notices about one goal each, by its place in the file, which `--json` carries after `notices` in source order
+    /// (R-CLI-15).
+    goal_notices: Vec<(usize, String)>,
+    /// The weak checks a build found that no output shows yet: [`Outcome::show_weak`] writes them.
+    weak: Vec<PendingWeak>,
     /// The build summary of `compiler/22` R-SYNTH-21, for `--json`.
     summary: Option<serde_json::Value>,
     /// The diagnostics of the file rather than of one goal (D-72), besides the analysis's own.
@@ -312,6 +318,17 @@ struct Outcome {
     results: Vec<GoalResult>,
     /// The run's credential snapshot, used when serializing results and traces (R-CLI-17).
     credentials: Option<FetchCredentials>,
+}
+
+/// A weak check of a goal just built (R-CLI-41), kept until a run's credentials are known or `velme test` reports the goal
+/// itself.
+struct PendingWeak {
+    /// The goal's place in the file.
+    goal: usize,
+    name: String,
+    /// Where in the progress text its line goes.
+    at: usize,
+    check: WeakCheck,
 }
 
 /// What a command found for one goal (R-CLI-15).
@@ -327,6 +344,8 @@ struct GoalResult {
     artifact: Option<LockedGoal>,
     /// The completed mutation and branch analysis (R-CLI-36).
     mutation_report: Option<velme_runtime::MutationReport>,
+    /// Its checks that tested nothing, in source order; `None` if they weren't looked at (R-CLI-41).
+    weak_checks: Option<Vec<WeakCheck>>,
     /// The goals it called, in source order (R-CLI-27).
     calls: Vec<CallJson>,
     stopped_by: Option<String>,
@@ -353,6 +372,7 @@ impl GoalResult {
             trace: None,
             artifact: None,
             mutation_report: None,
+            weak_checks: None,
             calls: Vec::new(),
             stopped_by: None,
             saved: Vec::new(),
@@ -446,7 +466,8 @@ fn build_command(cli: &Cli) -> u8 {
     let (Some(program), Some(text), Some(project)) = (&analyzed.program, &analyzed.text, &analyzed.project) else {
         return finish(&analyzed, &Outcome::file(&analyzed), cli);
     };
-    let outcome = build_phase(cli, &analyzed, (program, text, project), &settings);
+    let mut outcome = build_phase(cli, &analyzed, (program, text, project), &settings);
+    outcome.show_weak(text, &str::to_owned);
     finish(&analyzed, &outcome, cli)
 }
 
@@ -457,7 +478,7 @@ fn build_stopped(built: &Outcome) -> bool {
 
 /// The build of `velme build` and of `--build` on `run`, `test` and `trace` (D-28): every goal without a fresh lock entry gets
 /// a verified artifact and a lock entry. With `--locked` or `--offline` no provider is constructed. With `-v`, every attempt
-/// of a failed goal is listed (`compiler/22` R-SYNTH-13).
+/// of a failed goal is listed (`compiler/22` R-SYNTH-13). The caller shows the weak checks (R-CLI-41).
 fn build_phase(cli: &Cli, analyzed: &Analyzed, file: (&Program, &str, &Project), settings: &Settings) -> Outcome {
     timed("build", || build_untimed(cli, analyzed, file, settings))
 }
@@ -604,10 +625,25 @@ fn build_untimed(cli: &Cli, analyzed: &Analyzed, file: (&Program, &str, &Project
                 outcome.progress.push('\n');
             }
         }
+        let place = program
+            .goals
+            .iter()
+            .position(|g| g.name == goal.goal)
+            .unwrap_or_default();
         if goal.omitted_inputs != 0 {
-            outcome.notices.push(omission_notice(&goal.goal, goal.omitted_inputs));
+            let notice = omission_notice(&goal.goal, goal.omitted_inputs);
+            outcome.goal_notices.push((place, notice));
         }
+        outcome
+            .weak
+            .extend(goal.weak_checks.iter().flatten().map(|check| PendingWeak {
+                goal: place,
+                name: goal.goal.clone(),
+                at: outcome.progress.len(),
+                check: check.clone(),
+            }));
         let mut result = GoalResult::with_status(&goal.goal, status, diagnostics);
+        result.weak_checks = goal.weak_checks.clone();
         result.trust = goal.trust.clone();
         outcome.results.push(result);
     }
@@ -751,10 +787,11 @@ fn run_with_outbound(
     }
     // Before the build and the lock are read, so the WASM backend starts meanwhile (D-133).
     let options = run_options(cli, &project.root);
-    let built = cli
+    let mut built = cli
         .build
         .then(|| build_phase(cli, &analyzed, (program, text, project), &settings));
-    if let Some(built) = built.as_ref().filter(|b| build_stopped(b)) {
+    if let Some(built) = built.as_mut().filter(|b| build_stopped(b)) {
+        built.show_weak(text, &str::to_owned);
         return finish(&analyzed, built, cli);
     }
     let mut options = options;
@@ -1121,7 +1158,9 @@ fn run_with_outbound(
     };
     if let Some(mut built) = built {
         if credentials.is_some() {
-            built.redact_build(&redact);
+            built.redact_build(text, &redact);
+        } else {
+            built.show_weak(text, &str::to_owned);
         }
         outcome.merge_built(built);
     }
@@ -1261,14 +1300,15 @@ fn test(cli: &Cli) -> u8 {
     }
     // Before the build, so the WASM backend starts meanwhile (D-133).
     let options = run_options(cli, &project.root);
-    let built = cli
+    let mut built = cli
         .build
         .then(|| build_phase(cli, &analyzed, (program, text, project), &settings));
-    if let Some(built) = built.as_ref().filter(|b| build_stopped(b)) {
+    if let Some(built) = built.as_mut().filter(|b| build_stopped(b)) {
+        built.show_weak(text, &str::to_owned);
         return finish(&analyzed, built, cli);
     }
     let mut outcome = Outcome::with(Vec::new());
-    for id in ids {
+    for &id in &ids {
         let Some(g) = program.goals.get(id.0) else { continue };
         let mut options = options.clone();
         let log = velme_runtime_core::trust::Observations::default();
@@ -1295,7 +1335,8 @@ fn test(cli: &Cli) -> u8 {
                 if t.omitted_inputs == 0 {
                     format!("✓ {counts}")
                 } else {
-                    outcome.notices.push(omission_notice(&g.name, t.omitted_inputs));
+                    let notice = omission_notice(&g.name, t.omitted_inputs);
+                    outcome.goal_notices.push((id.0, notice));
                     format!(
                         "✓ {counts}, {} omitted. Add examples with send fixtures.",
                         t.omitted_inputs
@@ -1305,14 +1346,29 @@ fn test(cli: &Cli) -> u8 {
             Err(_) => "✗".to_owned(),
         };
         outcome.progress.push_str(&format!("{}  {line}\n", g.name));
+        let weak_checks = tested.as_ref().ok().and_then(|t| t.weak_checks.clone());
+        for check in weak_checks.iter().flatten() {
+            let notice = check.notice(&g.name, text, &str::to_owned);
+            outcome.progress.push_str(&weak_line(&notice));
+            outcome.goal_notices.push((id.0, notice));
+        }
         let mut result = GoalResult::new(&g.name, tested.map(|_| None));
+        result.weak_checks = weak_checks;
         result.trust = trust;
         outcome.results.push(result);
     }
-    if let Some(built) = built {
+    if let Some(mut built) = built {
+        // The test reports its goals' weak checks, so the build adds only those of the goals not tested (R-CLI-41).
+        built.weak.retain(|weak| !ids.iter().any(|id| id.0 == weak.goal));
+        built.show_weak(text, &str::to_owned);
         outcome.merge_built(built);
     }
     finish(&analyzed, &outcome, cli)
+}
+
+/// The line of a weak check's notice, under its goal's own (R-CLI-41).
+fn weak_line(notice: &str) -> String {
+    format!("  note: {notice}\n")
 }
 
 fn omission_notice(goal: &str, count: impl std::fmt::Display) -> String {
@@ -1996,12 +2052,37 @@ impl Outcome {
         self.build_progress_fields.push(start..self.progress.len());
     }
 
-    /// Mask buffered build fields before they are merged into an authenticated run's report (R-CLI-17).
-    fn redact_build(&mut self, redact: &impl Fn(&str) -> String) {
-        self.progress = velme_diagnostics::render_fields(&self.progress, &self.build_progress_fields, redact);
-        for notice in &mut self.notices {
+    /// Writes the notice of each weak check a build of `text` found, under its goal's line and for `notices[]`, what it
+    /// quotes passed through `show` (R-CLI-41).
+    fn show_weak(&mut self, text: &str, show: &dyn Fn(&str) -> String) {
+        // From the last one, so an insertion moves only what is already in place.
+        let mut notices = Vec::with_capacity(self.weak.len());
+        for weak in std::mem::take(&mut self.weak).into_iter().rev() {
+            let notice = weak.check.notice(&weak.name, text, show);
+            let line = weak_line(&notice);
+            self.progress.insert_str(weak.at, &line);
+            for field in &mut self.build_progress_fields {
+                if field.start >= weak.at {
+                    *field = field.start + line.len()..field.end + line.len();
+                }
+            }
+            notices.push((weak.goal, notice));
+        }
+        self.goal_notices.extend(notices.into_iter().rev());
+    }
+
+    /// Mask buffered build fields before they are merged into an authenticated run's report (R-CLI-17). `text` is the
+    /// source built, which weak checks quote.
+    fn redact_build(&mut self, text: &str, redact: &impl Fn(&str) -> String) {
+        for notice in self
+            .notices
+            .iter_mut()
+            .chain(self.goal_notices.iter_mut().map(|(_, notice)| notice))
+        {
             *notice = redact(notice);
         }
+        self.show_weak(text, redact);
+        self.progress = velme_diagnostics::render_fields(&self.progress, &self.build_progress_fields, redact);
         for diagnostic in &mut self.diagnostics {
             diagnostic.render_message_fields(redact);
             for label in &mut diagnostic.labels {
@@ -2023,6 +2104,7 @@ impl Outcome {
     fn merge_built(&mut self, built: Outcome) {
         self.progress.insert_str(0, &format!("{}\n", built.progress.trim_end()));
         self.notices.splice(..0, built.notices);
+        self.goal_notices.splice(..0, built.goal_notices);
         self.summary = built.summary;
         self.diagnostics = built.diagnostics;
     }
@@ -2149,6 +2231,14 @@ fn json_outcome(
             }),
             mutation: r.mutation_report.as_ref().map(mutants::MutationJson::from),
             branch_coverage: r.mutation_report.as_ref().map(|report| &report.branch_coverage),
+            weak_checks: r.weak_checks.as_ref().map(|weak| {
+                weak.iter()
+                    .map(|weak| WeakCheckJson {
+                        kind: weak.kind.as_str(),
+                        span: lines.locate(weak.span),
+                    })
+                    .collect()
+            }),
             calls: r.calls.clone(),
             saved: r.saved.clone(),
             outbound_preview: r.outbound_preview.as_ref(),
@@ -2157,13 +2247,22 @@ fn json_outcome(
             local_publication: r.local_publication,
         })
         .collect();
+    let mut goal_notices: Vec<_> = outcome.goal_notices.iter().collect();
+    // Stable: what one goal's build and test each say keeps its order.
+    goal_notices.sort_by_key(|(goal, _)| *goal);
     let failed = exit != EXIT_OK || results.iter().any(|r| r.status == "failed");
     let envelope: Envelope<JsonResult> = Envelope {
         format: JSON_FORMAT,
         status: if failed { "failed" } else { "ok" },
         results,
         diagnostics: file.iter().map(|d| JsonDiagnostic::new(d, path, &lines)).collect(),
-        notices: outcome.notices.iter().cloned().chain(notices).collect(),
+        notices: outcome
+            .notices
+            .iter()
+            .chain(goal_notices.into_iter().map(|(_, notice)| notice))
+            .cloned()
+            .chain(notices)
+            .collect(),
         summary: outcome.summary.clone(),
     };
     envelope.encode(usize::MAX)

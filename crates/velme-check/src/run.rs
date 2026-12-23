@@ -5,11 +5,12 @@ use std::collections::HashMap;
 
 use velme_builtins::Value;
 use velme_diagnostics::{Code, Diagnostic, Span};
-use velme_interp::{Error, Evaluator, Failure, Interrupt, Limits, Probe, Spent};
+use velme_interp::{Error, Evaluator, Failure, Interrupt, Limits, NoProbe, Probe, Spent};
 use velme_ir::{CheckScope, Node, TrustedExpr, display_value};
 use velme_sema::hir::{BinaryOp, Expr, ExprKind, Goal, GoalId, Program, Quantifier};
 
 use crate::lower::{Lowered, lower_check, lower_example, result_local};
+use crate::weak::{Strength, WeakCheck};
 
 /// One goal invocation, as its checks observe it (R-CHK-02, R-CHK-05).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +284,33 @@ impl<'p> GoalChecks<'p> {
         show: &dyn Fn(&Value) -> String,
         show_text: &dyn Fn(&str) -> String,
     ) -> (Result<Checked, Stopped>, Spent) {
+        self.run_probed(invocation, show, show_text, &mut NoProbe)
+    }
+
+    /// What [`GoalChecks::run_watching`] tells which parts of these checks tested nothing with (R-CHK-18).
+    pub fn strength(&self) -> Strength {
+        Strength::new(&self.goal.checks, &self.checks)
+    }
+
+    /// [`GoalChecks::run_measured`], showing `strength` which parts the invocation tests. Its outcome and what it spends
+    /// are the same.
+    pub fn run_watching(&self, invocation: &Invocation, strength: &mut Strength) -> (Result<Checked, Stopped>, Spent) {
+        self.run_probed(invocation, &display_value, &str::to_owned, strength)
+    }
+
+    /// What `strength` found weak after `cases` completed cases, every check holding on each (R-CHK-18, R-CLI-41); `None`
+    /// if there are checks and no case completed.
+    pub fn weak(&self, strength: &Strength, cases: u64) -> Option<Vec<WeakCheck>> {
+        strength.weak(self.goal, cases)
+    }
+
+    fn run_probed<P: Probe>(
+        &self,
+        invocation: &Invocation,
+        show: &dyn Fn(&Value) -> String,
+        show_text: &dyn Fn(&str) -> String,
+        probe: &mut P,
+    ) -> (Result<Checked, Stopped>, Spent) {
         let mut evaluator = match self.scope(invocation) {
             Ok(evaluator) => evaluator,
             Err(diagnostic) => {
@@ -298,7 +326,7 @@ impl<'p> GoalChecks<'p> {
             }
         };
         let mut items = Vec::with_capacity(self.checks.len());
-        let outcome = self.run_in(&mut evaluator, invocation, &mut items, show, show_text);
+        let outcome = self.run_in(&mut evaluator, invocation, &mut items, show, show_text, probe);
         let spent = evaluator.spent();
         let checked = match outcome {
             Ok(()) => Ok(Checked {
@@ -314,17 +342,18 @@ impl<'p> GoalChecks<'p> {
         (checked, spent)
     }
 
-    fn run_in<'s>(
+    fn run_in<'s, P: Probe>(
         &'s self,
         evaluator: &mut Evaluator<'s>,
         invocation: &Invocation,
         items: &mut Vec<ItemReport>,
         show: &dyn Fn(&Value) -> String,
         show_text: &dyn Fn(&str) -> String,
+        probe: &mut P,
     ) -> Result<(), Diagnostic> {
         for (check, lowered) in self.goal.checks.iter().zip(&self.checks) {
             let start = evaluator.spent();
-            let cause = match check_outcome(evaluator.eval(lowered.node.trusted())) {
+            let cause = match check_outcome(evaluator.eval_probed(lowered.node.trusted(), probe)) {
                 CheckOutcome::Passed => {
                     items.push(ItemReport {
                         span: check.span,
