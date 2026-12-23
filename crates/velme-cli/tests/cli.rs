@@ -883,6 +883,15 @@ fn ac_cli_24_bad_flags_are_vl0902_in_the_envelope_and_quiet_drops_only_progress(
     let quiet = velme(&dir, &["check", "bad.velme", "-q"]);
     assert_eq!(quiet.code, 1);
     assert!(quiet.stderr.contains("[VL0201]"), "{}", quiet.stderr);
+    let usage = velme(&dir, &["frobnicate", ADD]).stderr;
+    for form in [
+        "check FILE [--locked]",
+        "allow [FILE] [--yes]",
+        "allow [FILE] --revoke",
+        "[--allow-effects]",
+    ] {
+        assert!(usage.contains(form), "{form}: {usage}");
+    }
 }
 
 /// `--color always` colours both streams and `never` neither, `NO_COLOR` set to any value turns `auto` off, and `auto` decides

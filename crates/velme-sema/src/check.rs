@@ -2406,17 +2406,26 @@ impl<'f, 'a> Body<'f, 'a> {
         )
     }
 
-    /// `VL0207` for the path or value at `span` of type `T?` (R-TYP-12).
+    /// `VL0207` for the path or value at `span` of type `T?` (R-TYP-12). Only a path can be narrowed (R-TYP-22), so for
+    /// any other value the text doesn't suggest `is not empty`.
     fn nullable(&mut self, span: Span) {
         let source = self.source(span);
-        self.diags.push(
-            Diagnostic::new(
-                Code::NullableAccess,
-                span,
+        let path = source.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'));
+        let (message, help) = if path {
+            (
                 format!("`{source}` might be empty — check `is not empty` first."),
+                format!("write `{source} is not empty and …` before using it"),
             )
-            .with_help(format!("write `{source} is not empty and …` before using it")),
-        );
+        } else {
+            (
+                format!(
+                    "`{source}` might be empty, and `is not empty` can't rule that out for a value without a name."
+                ),
+                "compare it with `==`, or test each item: `every x in xs has …`".to_owned(),
+            )
+        };
+        self.diags
+            .push(Diagnostic::new(Code::NullableAccess, span, message).with_help(help));
     }
 
     fn unknown_name(&mut self, name: &str, span: Span) {

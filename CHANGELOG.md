@@ -16,6 +16,11 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
   examples with one answer for everything else, and shows an input where a passing one differs from the accepted
   implementation. `--json` lists them in `results[].shortcuts` (D-374, R-CLI-42).
 
+### Fixed
+
+- `VL0207` on a call such as `maximum(xs)` no longer suggests an `is not empty` check that fails the same way.
+- The usage text lists `velme allow` and every flag that `velme check`, `run` and `trace` take for locks and effects.
+
 ### Security
 
 - Dependency update: wasmtime 51.0.2 (RUSTSEC-2026-0691 to -0693).

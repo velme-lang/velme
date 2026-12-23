@@ -59,8 +59,9 @@ long to implement.
 Accepted means the implementation passed your checks and examples, including on generated inputs (up to 64 per goal).
 It's strong evidence, not a proof, so write checks that state what must always hold.
 
-**Status:** [v0.4.0-alpha.1](https://github.com/velme-lang/velme/releases/tag/v0.4.0-alpha.1)
-shipped on 11 December 2026 with maps, text and CSV builtins, and dates. `velme` checks, builds, tests, runs,
+**Status:** [v0.5.0-alpha.1](https://github.com/velme-lang/velme/releases/tag/v0.5.0-alpha.1)
+shipped on 17 December 2026 with outbound actions (`send`), authenticated fetch, `velme test --mutants` and the browser
+playground. `velme` checks, builds, tests, runs,
 traces and explains programs on a reference interpreter or a sandboxed WASM backend.
 To hear about new releases, watch this repo (Watch → Custom →
 Releases); progress notes are posted in [Discussions → Announcements](https://github.com/velme-lang/velme/discussions/categories/announcements).
