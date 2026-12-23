@@ -856,24 +856,31 @@ test("ac_web_14 choosing the stored row or tab drops only that record from the n
   assert.equal(notices.at(-1), "");
 });
 
-for (const cause of ["settings", "layout", "panel", "selection"]) {
-  test("ac_web_14 a fault of " + cause + " names every change it stopped, once", async t => {
+const busy = id => id === "settings" || id === "layout";
+const together = names => names.map(id => failures[id]).join(" ");
+const submitters = lane => ({ settings: () => lane.submit(theme).result, layout: () => lane.layout.submit(40),
+  panel: () => lane.panel.submit("Trace", "0"), selection: () => lane.selection.submit("s1") });
+
+for (const cause of Object.keys(failures)) for (const reversed of [false, true]) {
+  const waiting = Object.keys(failures).filter(id => id !== cause);
+  if (reversed) waiting.reverse();
+  test("ac_web_14 a fault of " + cause + " names every change it stopped, once, before " + waiting.join(", "), async t => {
     const { lane, latest, notices } = mixed(t);
     await turn();
     latest().ready();
-    const submit = { settings: () => lane.submit(theme).result, layout: () => lane.layout.submit(40), panel: () => lane.panel.submit("Trace", "0"),
-      selection: () => lane.selection.submit("s1") };
+    const submit = submitters(lane);
     const active = submit[cause]();
-    const waiting = ["panel", "selection"].filter(id => id !== cause);
     const stopped = waiting.map(id => submit[id]());
     latest().onerror();
     assert.equal(await active, "failed");
     assert.deepEqual(await Promise.all(stopped), waiting.map(() => "superseded"));
-    // The page announces its own records in the order they settle.
-    const own = cause === "settings" || cause === "layout" ? waiting : [cause, ...waiting];
+    // The lane names Settings and Layout in queue order. The page announces its own records in the order they settle.
+    const order = [cause, ...waiting];
+    const named = order.filter(busy), own = order.filter(id => !busy(id));
+    assert.deepEqual(notices, [together(named)]);
     for (const id of own) lane[id].returned();
     lane[own.at(-1)].returned();
-    assert.equal(notices.at(-1), [...new Set([cause, ...own])].map(id => failures[id]).join(" "));
+    assert.equal(notices.at(-1), together([...named, ...own]));
     // The next submission starts a new notice.
     const next = lane.selection.submit("s2");
     await turn();
@@ -882,5 +889,73 @@ for (const cause of ["settings", "layout", "panel", "selection"]) {
     assert.equal(await next, "refused");
     lane.selection.returned();
     assert.equal(notices.at(-1), failures.selection);
+  });
+}
+
+// `stale` is a page action that is no longer the latest, so the page never announces it.
+for (const { waiting, disabled, stale, expected } of [
+  { waiting: ["layout"], expected: [["layout"]] },
+  { waiting: ["panel"], expected: [["panel"]] },
+  { waiting: ["selection"], expected: [["selection"]] },
+  { waiting: ["panel", "layout", "settings"], expected: [["layout", "settings"], ["layout", "settings", "panel"]] },
+  { waiting: ["panel"], stale: true, expected: [] },
+  { waiting: ["selection"], stale: true, expected: [] },
+  { waiting: ["panel"], disabled: true, expected: [["panel"]] },
+  // Unchanged by the P11 gate fix: with nothing waiting the notice still reports that startup failed.
+  { waiting: ["layout"], disabled: true, expected: [["layout"]] },
+  { waiting: [], expected: [["settings"]] },
+]) {
+  test("ac_web_14 startup fails with " + (waiting.join(", ") || "nothing") + " waiting" + (stale ? ", since replaced" : "") +
+    (disabled ? " and Settings disabled" : ""), async t => {
+    const { lane, latest, notices } = mixed(t);
+    await turn();
+    const submit = submitters(lane);
+    if (disabled) {
+      latest().ready();
+      for (let i = 0; i < 3; i++) {
+        const failed = submit.settings();
+        latest().reply({}, '["persist"]');
+        assert.equal(await failed, "refused");
+      }
+      lane.reset();
+      notices.length = 0;
+    }
+    const work = waiting.map(id => submit[id]());
+    await turn();
+    latest().onerror();
+    assert.deepEqual(await Promise.all(work), waiting.map(() => "superseded"));
+    assert.equal(lane.layout.diagnostics.code, "startup");
+    if (!stale) for (const id of waiting.filter(id => !busy(id))) lane[id].returned();
+    assert.deepEqual(notices, expected.map(together));
+  });
+}
+
+for (const failed of [["panel"], ["selection"], ["layout", "panel"], ["layout", "selection"]]) for (const end of ["commit", "cancel", "reset"]) {
+  test("ac_web_14 a busy notice ended by " + end + " never repeats the page's own failure after " + failed.join(", "), async t => {
+    const { lane, latest, notices } = mixed(t);
+    await turn();
+    latest().ready();
+    const submit = submitters(lane);
+    const work = failed.map(id => submit[id]());
+    if (failed.length === 1) latest().reply({}, '["persist"]');
+    else latest().onerror();
+    assert.deepEqual(await Promise.all(work), failed.length === 1 ? ["refused"] : ["failed", "superseded"]);
+    lane[failed.at(-1)].returned();
+    assert.equal(notices.at(-1), together(failed));
+    const full = Array.from({ length: 10 }, () => lane.submit(theme));
+    assert.equal(await full[9].result, "overflow");
+    assert.match(notices.at(-1), /^Settings are busy/);
+    if (end === "commit") {
+      if (failed.length > 1) {
+        await turn();
+        latest().ready();
+      }
+      latest().reply();
+      assert.equal(await full[0].result, "committed");
+    } else if (end === "cancel") {
+      full[4].cancel();
+      assert.equal(await full[4].result, "cancelled");
+    } else lane.reset();
+    assert.equal(notices.at(-1), together(failed.filter(busy)));
   });
 }
