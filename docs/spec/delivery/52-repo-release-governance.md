@@ -29,6 +29,7 @@ velme/
 ├── fuzz/                         cargo-fuzz targets: parse, validate, differential (M7, D-118)
 ├── xtask/                        verify, ac-audit, layering check, release helpers
 ├── rfc/                          README.md, 0000-template.md, accepted RFCs
+├── skills/velme/                 SKILL.md, the agent skill (Agent Skills format)
 ├── docs/{spec,plan}/  docs/code-conventions.md
 └── .github/{workflows/{ci,release,codeql}.yml,ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md,CODEOWNERS,dependabot.yml}
 ```

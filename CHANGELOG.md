@@ -8,6 +8,8 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ### Added
 
+- An agent skill, `skills/velme/SKILL.md` (Agent Skills format), that teaches a coding agent to write, check, build and
+  test goals, and not to reach a pass by weakening examples or checks.
 - `velme test` and `velme build` say when a check wasn't tested by any case, for example an `if` whose condition was never
   true, and when a goal has no check and no example. `--json` lists them in `results[].weak_checks` (D-373, R-CLI-41).
 - `velme test --shortcuts` tries a few simple answers against each goal's checks and examples, such as a table of the
