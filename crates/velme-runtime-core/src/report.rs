@@ -32,7 +32,7 @@ pub struct Envelope<R> {
 
 /// One goal in the `--json` envelope (R-CLI-15).
 #[derive(Serialize)]
-pub struct JsonResult<'a, A = (), M = (), B = (), P = (), O = ()> {
+pub struct JsonResult<'a, A = (), M = (), B = (), P = (), O = (), S = ()> {
     /// Operation evidence, omitted by the Stage 1 adapter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trust: Option<&'a crate::trust::Trust>,
@@ -57,6 +57,9 @@ pub struct JsonResult<'a, A = (), M = (), B = (), P = (), O = ()> {
     /// Optional branch coverage (R-CLI-36).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_coverage: Option<B>,
+    /// Optional shortcut probe (R-CLI-42).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shortcuts: Option<S>,
     /// Its checks that tested nothing, in source order: empty if there are none, and left out if nobody looked (R-CLI-41).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weak_checks: Option<Vec<WeakCheckJson>>,

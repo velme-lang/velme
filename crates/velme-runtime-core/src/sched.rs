@@ -861,6 +861,11 @@ impl VerificationMeter {
         self.meter.watchdog.as_ref().map(|watchdog| watchdog.interrupt())
     }
 
+    /// The fuel the run may still spend before `max_run_fuel` stops it.
+    pub fn fuel_left(&self) -> u64 {
+        self.meter.fuel_limit.saturating_sub(self.meter.fuel)
+    }
+
     /// Charges checks against the remaining run budget.
     pub fn finish_checks(self, fuel: u64) -> Result<(), Diagnostic> {
         self.finish_root_checks(fuel, false)

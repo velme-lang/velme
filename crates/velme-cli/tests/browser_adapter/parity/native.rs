@@ -137,6 +137,7 @@ fn failed_report(
         artifact: None,
         mutation: None,
         branch_coverage: None,
+        shortcuts: None,
         weak_checks: None,
         saved: vec![],
         outbound: None,

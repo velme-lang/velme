@@ -226,6 +226,59 @@ fn walk_output(
     Ok(invocation)
 }
 
+/// Admits answers put in place of the ones a goal's body returned (`compiler/22` R-SYNTH-88), with the program's domains
+/// made once for all of them.
+#[derive(Debug)]
+pub struct AnswerGate(Membership);
+
+impl AnswerGate {
+    /// The gate for the goals of the checked `program`, whose source is `source`.
+    pub fn new(program: &Program, source: &str) -> Result<Self, Diagnostic> {
+        Membership::new(program, source).map(Self)
+    }
+
+    /// Takes back what walking its output cost `invocation`, which had passed the walk: what is left is what the body
+    /// spent, so another answer's walk is paid for in its place.
+    pub fn unwalk(
+        &self,
+        program: &Program,
+        goal: GoalId,
+        invocation: &mut Invocation,
+        interrupt: Option<Interrupt>,
+    ) -> Result<(), Diagnostic> {
+        let target = program.goals.get(goal.0).ok_or_else(Diagnostic::internal_error)?;
+        // The walk is the same from a fresh budget, which has room for it since the invocation's own did.
+        let budget = Budget::new(limits(target)).watched(interrupt);
+        let (walked, spent) = self.0.output(target, &invocation.result, budget);
+        if let Err(refused) = walked {
+            let diagnostic = refused.output_diagnostic(target);
+            return Err(match diagnostic.code {
+                Code::Timeout => diagnostic,
+                _ => Diagnostic::internal_error(),
+            });
+        }
+        invocation.fuel = invocation.fuel.saturating_sub(spent.fuel);
+        invocation.memory = invocation.memory.saturating_sub(spent.memory);
+        Ok(())
+    }
+
+    /// `invocation` as if its goal's body had just returned `invocation.result`: its output walked from what the
+    /// invocation has left, then its size enforced, as before the root checks of a candidate (R-SYNTH-86).
+    pub fn admit(
+        &self,
+        program: &Program,
+        goal: GoalId,
+        invocation: Invocation,
+        interrupt: Option<Interrupt>,
+    ) -> Result<Invocation, Diagnostic> {
+        let invocation = walk_output(program, goal, &self.0, invocation, interrupt).map_err(|stopped| stopped.0)?;
+        match oversized(program, goal, &invocation.result) {
+            Some(diagnostic) => Err(diagnostic),
+            None => Ok(invocation),
+        }
+    }
+}
+
 /// The goal's body evaluated on `inputs`, within its fuel and memory budget (R-RUN-16). A failure comes with what the
 /// invocation had spent by then.
 fn invoke(

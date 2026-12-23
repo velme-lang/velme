@@ -244,6 +244,7 @@ fn p9d3_r2_f5_missing_child_preserves_parent_validation() {
         ("trace", &["--arg", "n=1"]),
         ("test", &[]),
         ("test", &["--mutants"]),
+        ("test", &["--shortcuts"]),
     ] {
         let run = velme(
             &dir,

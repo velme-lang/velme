@@ -85,7 +85,8 @@
         "properties": { "status": { "const": "ok" } }
       },
       "allOf": [
-        { "if": { "required": ["weak_checks"] }, "then": { "properties": { "status": { "const": "ok" } } } }
+        { "if": { "required": ["weak_checks"] }, "then": { "properties": { "status": { "const": "ok" } } } },
+        { "if": { "required": ["shortcuts"] }, "then": { "properties": { "status": { "const": "ok" } } } }
       ],
       "properties": {
         "goal": { "type": "string" },
@@ -100,8 +101,9 @@
         "weak_checks": {
           "type": "array",
           "items": { "$ref": "#/$defs/weakCheck" },
-          "description": "Ways this goal's checks say less than they read, in source order: a check part that no example or generated input tested, or a goal with no check and no example. Present on an accepted `velme test` or `velme build` result, and empty when nothing is weak. Absent when the checks weren't looked at: a failed goal, `--mutants`, a run or trace, a goal with checks but no completed case, or an older Velme (R-CLI-41, D-373)."
+          "description": "Ways this goal's checks say less than they read, in source order: a check part that no example or generated input tested, or a goal with no check and no example. Present on an accepted `velme test` or `velme build` result, and empty when nothing is weak. Absent when the checks weren't looked at: a failed goal, `--mutants`, `--shortcuts`, a run or trace, a goal with checks but no completed case, or an older Velme (R-CLI-41, D-373)."
         },
+        "shortcuts": { "$ref": "#/$defs/shortcuts", "description": "Completed `velme test --shortcuts` only. Absent means the shortcuts weren't tried (R-CLI-42, D-374)." },
         "outbound": { "$ref": "#/$defs/outbound", "description": "Prepared requests of a live send run (R-CLI-37)." },
         "local_publication": { "enum": ["not_started", "committed", "rolled_back", "incomplete"], "description": "Local file publication in a live send run (R-CLI-37)." },
         "historical_send": { "$ref": "#/$defs/historicalSend", "description": "Outbound claims reconstructed from the record. Replay checks their consistency. Authenticity and current state are outside those checks (R-CLI-33)." },
@@ -138,6 +140,58 @@
       "properties": {
         "kind": { "type": "string", "minLength": 1, "description": "`condition_never_true`: the condition of an `if` was never true. `list_always_empty`: the list of a quantifier never had an element. `no_check_or_example`: the goal has neither. This set is open, unlike the closed enums of D-111: ignore an entry whose kind you don't know (D-373)." },
         "span": { "$ref": "#/$defs/span", "description": "The source to change: a check part, or the goal's name for a whole-goal finding." }
+      }
+    },
+    "shortcuts": {
+      "type": "object",
+      "description": "Simple answers that need no reading of the plan, tried against this goal's checks and examples (compiler/22 R-SYNTH-88).",
+      "required": ["examples", "generated_inputs", "tried", "passed"],
+      "properties": {
+        "examples": { "type": "integer", "minimum": 0, "description": "Examples that completed." },
+        "generated_inputs": { "type": "integer", "minimum": 0, "description": "Generated inputs that completed, without those omitted for reaching a `send`." },
+        "tried": { "type": "array", "items": { "$ref": "#/$defs/shortcut" }, "description": "In the order tried. `kind` and `parameter` together identify an entry, and no two entries share them. Empty for a wired goal, when no case completed, and when no shortcut could be tried on this goal." },
+        "passed": { "type": "array", "items": { "$ref": "#/$defs/passedShortcut" }, "description": "Those of `tried` that every completed case accepts, in the same order. Empty means none passed, which isn't proof that the checks are strong." }
+      }
+    },
+    "shortcut": {
+      "type": "object",
+      "description": "An entry may gain optional properties within velme-cli/1.",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1, "description": "`example_table`: each example's expected answer for that example, and one constant for everything else, tried only when a generated input completed. `input`: one argument, unchanged. `zero`: the zero or empty value of the output type. This set is open, unlike the closed enums of D-111: ignore an entry whose kind you don't know (D-374)." },
+        "parameter": { "type": "string", "description": "`input` only: the parameter whose argument it answers with." }
+      },
+      "if": { "properties": { "kind": { "const": "input" } } },
+      "then": { "required": ["parameter"] }
+    },
+    "passedShortcut": {
+      "$ref": "#/$defs/shortcut",
+      "allOf": [
+        { "if": { "properties": { "kind": { "const": "example_table" } } }, "then": { "required": ["fallback"] } },
+        { "if": { "properties": { "kind": { "enum": ["input", "zero"] } } }, "then": { "not": { "required": ["fallback"] } } }
+      ],
+      "properties": {
+        "fallback": { "$ref": "#/$defs/value", "description": "The constant for everything but the examples, where `null` is the value `nothing`. Always present on `example_table`, and absent on `input` and `zero`. It is the first constant that passes with a different answer somewhere, else the first that passes." },
+        "differs": {
+          "type": "object",
+          "description": "The first case it answers differently from the accepted implementation. Absent when the answers were the same in every completed case: either the goal is that simple or the test inputs are too narrow.",
+          "required": ["case", "inputs", "accepted", "shortcut"],
+          "properties": {
+            "case": { "$ref": "#/$defs/testCase" },
+            "inputs": { "type": "array", "items": { "$ref": "#/$defs/slot" }, "description": "One entry per parameter, in signature order, as in a trace's `inputs`, with whole values. The answers the goal's effects got are not included." },
+            "accepted": { "$ref": "#/$defs/value", "description": "The accepted implementation's answer." },
+            "shortcut": { "$ref": "#/$defs/value", "description": "The shortcut's answer." }
+          }
+        }
+      }
+    },
+    "testCase": {
+      "type": "object",
+      "description": "A case of the goal's test suite, with its zero-based index within its kind.",
+      "required": ["kind", "index"],
+      "properties": {
+        "kind": { "enum": ["example", "generated"] },
+        "index": { "type": "integer", "minimum": 0 }
       }
     },
     "invocationPath": {
@@ -379,14 +433,7 @@
         "path": { "$ref": "#/$defs/reportPath" },
         "operator": { "type": "string" },
         "code": { "type": "string", "pattern": "^VL[0-9]{4}$" },
-        "case": {
-          "type": "object",
-          "required": ["kind", "index"],
-          "properties": {
-            "kind": { "enum": ["example", "generated"] },
-            "index": { "type": "integer", "minimum": 0 }
-          }
-        }
+        "case": { "$ref": "#/$defs/testCase" }
       }
     },
     "branchCoverage": {

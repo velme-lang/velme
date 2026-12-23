@@ -1153,6 +1153,43 @@ diagnostics in source order and their R-CLI-16 exit precedence. A precondition f
   an invalid candidate or a duplicate. Each valid candidate carries its catalogue JSON Pointer, operator token
   and verdict.
 
+**R-SYNTH-88** Shortcut probe (D-374). It asks whether a goal's checks and examples would accept a simple answer that
+needs no reading of its `plan`. It has the preconditions, suite, watchdogs, failure precedence and isolation of
+R-SYNTH-86, and always runs on the reference interpreter.
+
+- A shortcut is an answer put in place of the accepted one. It is not IR. It stands for a body that performs the same
+  effects and spends what the accepted one spent. The accepted body runs once for each case, and each shortcut is then
+  judged on what that case kept: its inputs, the values its calls returned and the fuel and memory the body spent. Only
+  the result changes. The answer passes a case as a candidate's own would under R-SYNTH-86: the output-domain walk with
+  its size cap, the root checks, then the example comparison. The walk and the checks count toward the invocation's
+  budget and the whole run's. An answer equal to the accepted one passes, since the baseline already judged it.
+- Any rejection or deterministic stop means the shortcut didn't pass, and the probe goes on with the next one. `VL0607`
+  or a watchdog aborts the command.
+- Only cases the accepted body completed count. A case omitted for reaching a `send` (R-SYNTH-73) doesn't. With no
+  completed case, nothing is tried.
+- The shortcuts, in this order:
+  1. **Example table**, when the goal has at least one example and at least one generated case completed. It gives each
+     example's expected answer on that example's own case, and one constant on every generated case. The constants tried
+     are the distinct expected answers in source order, then the zero value if the output type has one. The one reported
+     is the first that passes and differs from the accepted answer in some case, else the first that passes. On the
+     examples alone a table passes by definition, so it says nothing about the goal.
+  2. **Input**, once for each parameter whose type equals the output type, in signature order: the argument, unchanged.
+     The comparison ignores domains, at any depth outside a record, since the output-domain walk decides. `T` and `T?`
+     are different types.
+  3. **Zero**: `0`, `""`, `false`, `[]`, `nothing`, or a record whose fields all have one. A `where` domain has the one of
+     its base type. `Date` and a `one of` domain have none, so it isn't tried for them.
+- Nothing is tried for a wired goal. The compiler writes its IR (R-IR-39), so a shortcut could not be locked.
+- Each goal reports how many examples and generated inputs completed, the shortcuts tried and those that passed every
+  case. A passing table carries its constant. Each passing shortcut carries the first case, in suite order, where its
+  answer differs from the accepted one, with the inputs and both answers. If there is no such case, the answers were the
+  same in every case: either the goal is that simple or the test inputs are too narrow.
+- Goals, shortcuts and cases are processed in order, one at a time. The report is the same for every `--jobs` value (INV-3).
+- The set of shortcuts, their order and the constants are not frozen per `language_version`, unlike the catalogue of
+  R-IR-39, because nothing stored depends on them. Reports from different Velme versions may differ.
+
+A shortcut that passes with a different answer somewhere shows that the checks and examples leave the goal open. None
+passing isn't proof that they are strong, since only these few are tried.
+
 ## 6. Verification pipeline
 
 A candidate becomes an artifact only after every step passes, in order:
@@ -1771,3 +1808,7 @@ leaves the machine (tooling/41).
 | AC-SYNTH-122 | Replay performs no live effects, calls no provider and writes no candidate. A command or per-case watchdog yields VL0603 and no report, and an internal failure aborts. Jobs 1 and 4 produce identical result bytes (R-SYNTH-86). |
 | AC-SYNTH-124 | `paste_request_and_retry_goldens` checks extraction, recipe identity, screened retries and protected candidate exclusion. `paste_cli_continuation` checks two goals, terminal, stdin and file, retry, pending EOF, stale scope, log and verified lock publication (R-SYNTH-87, R-CLI-38). |
 | AC-SYNTH-123 | A child fixture sentinel appears in the exact local failed check and in no provider request, including caller, nested-failure and omission retries. After cache re-verification fails, a matching authored send stub literal leaves only structural feedback in the first request, including descendant fixtures, decoded JSON values, synthesis replay and `VL0611`. Non-matches, values below the literal threshold and goals without transitive `send` retain the previous request bytes. |
+| AC-SYNTH-125 | The example table gives each example its own answer, two examples with the same arguments and different `given` included, and one constant for every generated case. The constant is the first, of the distinct expected answers and then the zero value, that passes with a different answer in some case, else the first that passes. None is reported if all are caught. The first differing case carries its inputs and both answers. The table isn't tried for a goal with no example, or when no generated case completed, as with 64 or more examples or an example of a goal without parameters (R-SYNTH-88). |
+| AC-SYNTH-126 | The input shortcut is tried for each parameter of the output's type, in order, with domains ignored, and for no other. It passes when the goal is the identity, with no differing case, and is refused by a check or by the output's domain. The zero shortcut covers Number, Text, Boolean, a list, an optional, a `where` domain and a record of these, and isn't tried for `Date`, a `one of` domain or a record holding one (R-SYNTH-88). |
+| AC-SYNTH-127 | A composite's shortcut is judged against the values its calls returned in each case. An error in a check, a budget stop and a whole-run fuel stop each refuse a shortcut without ending the probe. An answer's output walk is charged in place of the accepted one's, for fuel, memory and the whole run. Cases omitted for a `send` don't count: with only examples completed the table isn't tried and the others are, and with no completed case nothing is. Nothing is tried for a wired goal (R-SYNTH-88). |
+| AC-SYNTH-128 | A stale lock or a failing baseline of any selected goal, either watchdog, or an internal error leaves no report. The accepted body runs once for each case. The probe performs no live effect, writes nothing, never starts the WASM backend, and gives equal reports for `--jobs 1` and `--jobs 4` (R-SYNTH-88, INV-3). |
