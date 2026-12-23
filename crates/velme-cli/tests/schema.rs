@@ -148,7 +148,20 @@ fn the_schema_rejects_a_malformed_envelope() {
     let failing = serde_json::json!({"format": "velme-cli/1", "status": "failed", "notices": [], "diagnostics": [],
         "results": [{"goal": "G", "status": "failed", "diagnostics": [{"code": "V1", "severity": "error", "message": "m",
         "file": "f", "span": {"start": 0, "end": 0, "line": 1, "column": 1}, "labels": [], "notes": []}]}]});
-    assert!(bad(failing));
+    assert!(bad(failing.clone()));
+    // R-CLI-07: an input path is names and zero-based indices, and never empty.
+    for (path, refused) in [
+        (serde_json::json!(["a", 0, "b"]), false),
+        (serde_json::json!([]), true),
+        (serde_json::json!(["a", -1]), true),
+        (serde_json::json!(["a", ["b"]]), true),
+    ] {
+        let mut refusal = failing.clone();
+        let diagnostic = &mut refusal["results"][0]["diagnostics"][0];
+        diagnostic["code"] = serde_json::json!("VL0902");
+        diagnostic["input"] = path;
+        assert_eq!(bad(refusal.clone()), refused, "{refusal}");
+    }
 }
 
 /// An artifact object without a manifest `format`, or without its `ir`, fails the schema (D-111).

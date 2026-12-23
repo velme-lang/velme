@@ -2825,10 +2825,10 @@ write_max_files = 2000
         let mut adapter = Adapter::new(Arc::new(Fixed), BUILD_ID);
         let cli = velme(&dir, &["check", file, "--json"]);
         assert_eq!(cli.code, 0, "{}", cli.stderr);
-        assert_eq!(
-            bytes(request(&mut adapter, 1, Operation::Check(project))),
-            stage_one(&cli.stdout).as_bytes()
-        );
+        let checked = String::from_utf8(bytes(request(&mut adapter, 1, Operation::Check(project)))).expect("UTF-8");
+        // The browser's report ends with the signature the CLI's leaves out (R-WEB-16).
+        let (envelope, _) = checked.split_once(",\n  \"signature\": {").expect("signature");
+        assert_eq!(format!("{envelope}\n}}\n"), stage_one(&cli.stdout));
 
         let load = |project| Operation::LoadLocked {
             project,

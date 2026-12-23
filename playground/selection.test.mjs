@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { get } from "svelte/store";
 import { host } from "./host.ts";
-import { announce, registry, step } from "./selection.ts";
+import { announce, registry, safe, step } from "./selection.ts";
 import { initial, reduce, replay, session } from "./state.ts";
 
 globalThis.window ??= { setTimeout, clearTimeout, setInterval, clearInterval };
@@ -283,6 +283,17 @@ test("r_web_07 every build outcome shows its own status and problems", async () 
     for (const { selector } of feedback.rows) assert.equal(live(h, selector)?.list, "build", name);
     // Only a published build replaces the lock that the Check report was made with.
     assert.equal(live(h, check)?.list, status === "Build finished" ? undefined : "check", name);
+  }
+});
+
+test("r_web_16 control and bidi characters are shown as escapes, and other text is unchanged", () => {
+  // The ranges R-CLI-17 lists, each at both ends, beside the characters next to them.
+  for (const code of [0x00, 0x1b, 0x7f, 0x9f, 0x061c, 0x200e, 0x200f, 0x202a, 0x202e, 0x2066, 0x2069]) {
+    const shown = "a\\u" + code.toString(16).padStart(4, "0") + "b";
+    assert.equal(safe("a" + String.fromCharCode(code) + "b"), shown);
+  }
+  for (const code of [0x09, 0x0a, 0x20, 0xa0, 0x061b, 0x061d, 0x200d, 0x2010, 0x2029, 0x202f, 0x2065, 0x206a]) {
+    assert.equal(safe(String.fromCharCode(code)), String.fromCharCode(code));
   }
 });
 

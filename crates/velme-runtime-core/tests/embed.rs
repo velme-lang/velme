@@ -1077,6 +1077,8 @@ fn p9c1_r1_7_decimal_path_in_nested_record_and_list() {
     let error = h.call(0, frame, &[]).unwrap_err();
     assert_eq!(codes(&error), [Code::InvalidInput]);
     assert_eq!(error.diagnostics[0].notes, ["at `/row/values/2`"]);
+    let path: Vec<_> = error.diagnostics[0].input().iter().map(ToString::to_string).collect();
+    assert_eq!(path, ["row", "values", "2"]);
 }
 
 #[test]

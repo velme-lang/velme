@@ -12,6 +12,9 @@ expression: redact(&pretty)
         {
           "code": "VL0902",
           "file": "add.velme",
+          "input": [
+            "a"
+          ],
           "labels": [],
           "message": "Input `a` should be Number, but got text.",
           "notes": [],

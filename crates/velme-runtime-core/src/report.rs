@@ -147,17 +147,22 @@ impl std::fmt::Display for EncodeError {
 impl<R: Serialize> Envelope<R> {
     /// Encodes the canonical UTF-8 report, including the CLI's escaping and newline (R-CLI-17, D-295).
     pub fn encode(&self, limit: usize) -> Result<String, EncodeError> {
-        let available = limit.checked_sub(1).ok_or(EncodeError::Limit)?;
-        let mut count = ReportSink::new(available, ByteCount);
-        count.write_report(self)?;
-        let size = limit - count.remaining;
-
-        let mut output = String::new();
-        output.try_reserve_exact(size).map_err(|_| EncodeError::Limit)?;
-        ReportSink::new(size - 1, &mut output).write_report(self)?;
-        output.push('\n');
-        Ok(output)
+        encode(self, limit)
     }
+}
+
+/// Encodes a host's own `report` around an [`Envelope`] as [`Envelope::encode`] would.
+pub fn encode(report: &impl Serialize, limit: usize) -> Result<String, EncodeError> {
+    let available = limit.checked_sub(1).ok_or(EncodeError::Limit)?;
+    let mut count = ReportSink::new(available, ByteCount);
+    count.write_report(report)?;
+    let size = limit - count.remaining;
+
+    let mut output = String::new();
+    output.try_reserve_exact(size).map_err(|_| EncodeError::Limit)?;
+    ReportSink::new(size - 1, &mut output).write_report(report)?;
+    output.push('\n');
+    Ok(output)
 }
 
 struct ByteCount;

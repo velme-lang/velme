@@ -16,6 +16,18 @@ export type BuildPhase =
 export type Problem = {
   code: string; severity: string; message: string; file: string;
   span?: { line: number; column: number; start: number; end: number };
+  input?: (string | number)[];
+};
+// The goals' signature in a Check report (R-WEB-16): display data in the binding descriptor's grammar. Absent after a
+// source or config error, null when it was too big. Its names, members and conditions are untrusted text.
+export type SignatureType = string | ["ref", string] | ["list" | "optional", SignatureType];
+type SignatureField = [name: string, type: SignatureType];
+export type SignatureNode = [name: string, kind: "record", fields: SignatureField[]] |
+  [name: string, kind: "oneOf", members: string[]] |
+  [name: string, kind: "where", base: SignatureType | ["record", SignatureField[]], condition: string];
+export type Signature = {
+  goals: [name: string, params: SignatureField[], output: SignatureType, pure: boolean][];
+  types: SignatureNode[];
 };
 export type TraceGoal = {
   goal: string; artifact: string; inputs: { value: unknown }[];
@@ -25,6 +37,7 @@ export type Report = {
   status: string; diagnostics: Problem[];
   results: { result: unknown; diagnostics: Problem[]; outbound_preview?: unknown;
     trace?: { goal: TraceGoal } }[];
+  signature?: Signature | null;
 };
 // A live preview demo (D-306): Stage 0 holds only its generation, demo-scoped revision and status. The state bytes,
 // intents and queue are host data. `status` is advisory: no UI reads it, and a step that Start over discards leaves it

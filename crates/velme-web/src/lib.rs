@@ -547,6 +547,9 @@ fn check_prepared(prepared: Prepared<'_>) -> Result<Outcome, HostTag> {
     for (name, diagnostic) in failures {
         report.failed(name, &[diagnostic])?;
     }
+    if let Some(program) = &prepared.program {
+        report.signature(program, prepared.source);
+    }
     report.finish()
 }
 

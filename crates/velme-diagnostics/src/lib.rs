@@ -1,6 +1,8 @@
 //! Velme diagnostics: the `VLnnnn` code enum, spans and the `Diagnostic` type (`compiler/20` §5, `reference/90` §2).
 #![forbid(unsafe_code)]
 
+use std::fmt;
+
 use serde::{Serialize, Serializer};
 
 pub mod render;
@@ -169,6 +171,25 @@ pub struct Label {
     pub text: String,
 }
 
+/// One step into an input value (R-CLI-07).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum InputStep {
+    /// The parameter, or a record's field.
+    Field(String),
+    /// A list item, from zero.
+    Index(usize),
+}
+
+impl fmt::Display for InputStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            InputStep::Field(name) => f.write_str(name),
+            InputStep::Index(index) => write!(f, "{index}"),
+        }
+    }
+}
+
 /// A user-facing problem: code, primary span, learner message and optional labels, notes and help (R-CMP-13, P-6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -198,6 +219,7 @@ struct Details {
     effect_call: Option<String>,
     send_omission: bool,
     message_fields: Box<[std::ops::Range<usize>]>,
+    input: Box<[InputStep]>,
 }
 
 /// Render only the data fields, keeping the fixed text intact. Fields must be ordered, disjoint UTF-8 ranges.
@@ -238,6 +260,17 @@ impl Diagnostic {
     /// The structured missing-effect call, when this diagnostic has one.
     pub fn effect_call(&self) -> Option<&str> {
         self.details.as_ref()?.effect_call.as_deref()
+    }
+
+    /// Name the part of the run's input this diagnostic is about, its parameter first (R-CLI-07).
+    pub fn with_input(mut self, path: impl IntoIterator<Item = InputStep>) -> Self {
+        self.details.get_or_insert_default().input = path.into_iter().collect();
+        self
+    }
+
+    /// The part of the run's input this diagnostic is about; empty when it is about none.
+    pub fn input(&self) -> &[InputStep] {
+        self.details.as_ref().map_or(&[], |details| &details.input)
     }
 
     /// Mark a generated verification omission for scheduler precedence.
@@ -337,13 +370,22 @@ impl Diagnostic {
             size_of::<Details>()
                 + details.effect_call.as_ref().map_or(0, String::len)
                 + std::mem::size_of_val(details.message_fields.as_ref())
-        });
+        }) + self.input_heap_bytes();
         self.message.len()
             + labels
             + notes
             + details
             + self.help.as_ref().map_or(0, |help| help.len())
             + self.file.as_ref().map_or(0, |file| size_of::<String>() + file.len())
+    }
+
+    /// The heap space of a copy of [`Diagnostic::input`].
+    pub fn input_heap_bytes(&self) -> usize {
+        let names = self.input().iter().map(|step| match step {
+            InputStep::Field(name) => name.len(),
+            InputStep::Index(_) => 0,
+        });
+        std::mem::size_of_val(self.input()) + names.sum::<usize>()
     }
 
     /// Whether this diagnostic stops compilation.

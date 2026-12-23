@@ -137,6 +137,10 @@ may repeat and overrides keys from `--input`. The JSON↔type mapping is the sin
 **R-CLI-07** Missing, extra, or mistyped arguments fail before execution with `VL0902 InvalidInput`, naming the
 parameter, the expected Velme type and the JSON received. Input JSON above 16 MiB, or nested deeper than the IR
 expression-depth limit (`compiler/21` R-IR-17, 128), is rejected with `VL0902` before decoding starts (T-9).
+A `VL0902` about one value of the input carries its path in JSON as `input`, such as `["order", "items", 2, "qty"]`: the
+parameter first, a name for each field and a zero-based number for each list item. A missing or unknown field ends the
+path with its name. A value outside its domain has the path of that value. Every other diagnostic lacks the member, such
+as one about the whole input document. The message and the human output don't change.
 
 #### Generated bindings (R-CLI-39, D-345)
 
@@ -202,8 +206,9 @@ Human mode prints the result as pretty JSON using the same mapping. `--json` pri
 ```
 
 **R-CLI-08** Diagnostics carry `code`, `severity`, `message`, `file`, `span` (`start`/`end` byte offsets and 1-based
-`line`/`column`, the column counted in Unicode scalar values, D-68), `labels[]` (each a `span` and `text`), `notes[]`
-and `help?`. The human message and the JSON `message` are the same text.
+`line`/`column`, the column counted in Unicode scalar values, D-68), `labels[]` (each a `span` and `text`), `notes[]`,
+`help?` and `input?` (the part of the run's input it is about, R-CLI-07). The human message and the JSON `message` are
+the same text.
 **R-CLI-19** Every path shown to the user or written to a file — a diagnostic's `file`, a trace entry, and the lock's
 `file` field (`runtime/32` §5) — is project-relative with `/` separators on every platform, including Windows; the
 same project built on different OSes produces byte-identical `velme.lock`, diagnostics and traces. The one exception
@@ -923,3 +928,4 @@ writes a recording (R-RUN-43).
 | AC-CLI-59 | `test --shortcuts` implies `--locked`, accepts explicit `--locked`, `--offline`, `--backend interp`, `--goal` and `--jobs`, and writes nothing. With `--build`, `--backend wasm`, `--backend auto` or `--mutants` it returns `VL0902`, exit 64, before reading the source or the lock, with the interpreter help for both backends. A stale lock keeps its code and exit (R-CLI-42). |
 | AC-CLI-60 | Human `test --shortcuts` describes each passing shortcut in words, with the first differing case or the same-answers wording, and says when none passed or none was tried and why, also under `-q`. Long values are cut there and whole in JSON. `results[].shortcuts` has the documented shape, gives a `nothing` fallback as `null`, and validates against the schema (R-CLI-42). |
 | AC-CLI-61 | A completed `test --shortcuts` exits 0 whatever passes, with no `weak_checks`, `mutation` or `branch_coverage`, and is byte-identical on a second run and at `--jobs 1` and `--jobs 4`. A failing baseline leaves no result with `shortcuts`, and ordinary `test` and `--mutants` never have the field (R-CLI-42, INV-3). |
+| AC-CLI-62 | A run refused by the browser Worker or by `velme run --json` gives the same diagnostics, each `VL0902` with the input path of its value: a wrong type at the top and nested, a missing and an unknown field and parameter, a Date that doesn't exist, and a value outside a Number, closed Text and record domain. Input that isn't JSON or isn't a record, and `VL0606`, have none (R-CLI-07). |

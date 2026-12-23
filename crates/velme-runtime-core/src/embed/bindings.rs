@@ -2,8 +2,10 @@
 #![allow(clippy::indexing_slicing)] // Immutable serde_json::Value indexing returns Null for absent tuple members.
 use super::*;
 use crate::lock::Lock;
+use crate::transitive_effects;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
+use velme_sema::hir::{Expr, Type};
 
 type Mapping = (String, String, String, Option<String>);
 /// Application selection, in trusted order.
@@ -192,18 +194,18 @@ fn fields(f: &Json) -> Json {
     )
 }
 
-type Projection = (Vec<Json>, Vec<Json>, Vec<Json>);
-fn project(p: &Program, roots: &[GoalId], events: &[Event<'_>]) -> Result<Projection, Failure> {
+/// Goals in selection order and the types they reach in name order. `condition` gives the last member of a `where`
+/// node.
+fn describe(
+    p: &Program,
+    roots: &[GoalId],
+    condition: impl Fn(&Expr) -> Option<Json>,
+) -> Result<(Vec<Json>, Vec<Json>), Failure> {
     let mut nodes = BTreeMap::new();
     let mut selected = Vec::new();
-    let mut mappings = BTreeMap::new();
-    let graph = velme_ir::signature_documents(p, roots).ok_or_else(malformed)?;
+    let graph = velme_ir::signature_documents(p, roots, condition).ok_or_else(malformed)?;
     for doc in graph["goals"].as_array().ok_or_else(malformed)? {
-        let inputs = fields(&doc["inputs"]);
-        for event in events.iter().filter(|e| Some(e.goal) == doc["goal"].as_str()) {
-            mappings.insert(event.kind, json!([event.kind, event.goal, inputs[0][1], inputs[1][1]]));
-        }
-        selected.push(json!([doc["goal"], inputs, ty(&doc["output"])]));
+        selected.push(json!([doc["goal"], fields(&doc["inputs"]), ty(&doc["output"])]));
     }
     for (name, r) in graph["types"].as_object().ok_or_else(malformed)? {
         nodes
@@ -223,15 +225,65 @@ fn project(p: &Program, roots: &[GoalId], events: &[Event<'_>]) -> Result<Projec
             } else {
                 ty(&d["base"])
             };
-            json!([name, "where", base, hash(canonical(&d["where"])?.as_bytes())])
+            json!([name, "where", base, d["where"]])
         };
         nodes.insert(name.to_owned(), node);
     }
-    Ok((
-        selected,
-        nodes.into_values().collect(),
-        mappings.into_values().collect(),
-    ))
+    Ok((selected, nodes.into_values().collect()))
+}
+
+type Projection = (Vec<Json>, Vec<Json>, Vec<Json>);
+fn project(p: &Program, roots: &[GoalId], events: &[Event<'_>]) -> Result<Projection, Failure> {
+    let normal = |e: &Expr| {
+        Some(json!(hash(
+            canonical(&velme_ir::normalized_condition(p, e)?).ok()?.as_bytes()
+        )))
+    };
+    let (selected, nodes) = describe(p, roots, normal)?;
+    let mut mappings = BTreeMap::new();
+    for goal in &selected {
+        let inputs = &goal[1];
+        for event in events.iter().filter(|e| Some(e.goal) == goal[0].as_str()) {
+            mappings.insert(event.kind, json!([event.kind, event.goal, inputs[0][1], inputs[1][1]]));
+        }
+    }
+    Ok((selected, nodes, mappings.into_values().collect()))
+}
+
+/// The working memory [`describe`] may take for `roots`, whose calls reach `goals` goals of a `source`-byte program.
+/// Charge it before building the IR JSON graph. A list or optional occupies a map in both the source and cloned graph
+/// plus a projected pair and its copies. Budget four 1 KiB blocks per node.
+pub(super) fn projection_bytes(p: &Program, roots: &[GoalId], source: usize, goals: usize) -> u64 {
+    let mut scratch = source as u64 * 96 + goals as u64 * 1024;
+    let signatures = roots
+        .iter()
+        .filter_map(|id| p.goals.get(id.0))
+        .flat_map(|g| g.params.iter().map(|p| &p.ty).chain([&g.output]));
+    let fields = p.types.iter().flat_map(|r| r.fields.iter().map(|f| &f.ty));
+    for mut ty in signatures.chain(fields) {
+        scratch += 4096;
+        while let Type::List(inner) | Type::Optional(inner) | Type::Domain(_, inner) = ty {
+            scratch += 4096;
+            ty = inner;
+        }
+    }
+    scratch
+}
+
+/// The signature of every goal of the checked `p`, whose source is `source`, for display (R-WEB-16). `goals` holds
+/// `[name, [[parameter, type], …], output, pure]` and `types` the descriptor's nodes, a `where` node ending in its
+/// condition as written. `reserve` admits the working memory first, or there is no signature.
+pub fn signature(p: &Program, source: &str, reserve: impl FnOnce(u64) -> bool) -> Option<Json> {
+    let roots: Vec<_> = (0..p.goals.len()).map(GoalId).collect();
+    if !reserve(projection_bytes(p, &roots, source.len(), roots.len())) {
+        return None;
+    }
+    let written = |e: &Expr| source.get(e.span.start..e.span.end).map(|text| json!(text));
+    let (mut goals, types) = describe(p, &roots, written).ok()?;
+    for (row, id) in goals.iter_mut().zip(&roots) {
+        row.as_array_mut()?.push(json!(transitive_effects(p, *id).is_empty()));
+    }
+    Some(json!({"goals": goals, "types": types}))
 }
 
 impl Request<'_> {

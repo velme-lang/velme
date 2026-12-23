@@ -6,7 +6,7 @@ use std::fmt;
 use serde_json::Value as Json;
 use velme_builtins::limits::{MAX_LIST_SIZE, MAX_OUTPUT_BYTES};
 use velme_builtins::{Date, DateError, Number, Value};
-use velme_diagnostics::{Code, did_you_mean};
+use velme_diagnostics::{Code, InputStep, did_you_mean};
 use velme_sema::hir::{Program, RecordType, Type};
 
 use crate::json::{pointer, write_string};
@@ -15,8 +15,8 @@ use crate::{ParseError, from_json_str};
 /// Why JSON doesn't decode as a type: the first problem, in document order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodeError {
-    /// Where, as path segments from the decoded value (array indexes and object keys).
-    pub path: Vec<String>,
+    /// Where, as steps from the decoded value. In text that isn't JSON every step is a name, an array index too.
+    pub path: Vec<InputStep>,
     /// What is wrong there.
     pub problem: DecodeProblem,
 }
@@ -32,7 +32,7 @@ impl DecodeError {
 
     /// [`DecodeError::path`] as a JSON Pointer (RFC 6901).
     pub fn pointer(&self) -> String {
-        pointer(&self.path)
+        pointer(&self.path.iter().map(InputStep::to_string).collect::<Vec<_>>())
     }
 }
 
@@ -121,11 +121,11 @@ pub fn decode_str(text: &str, ty: &Type, program: &Program) -> Result<Value, Dec
 }
 
 /// The segments of a JSON Pointer (RFC 6901).
-fn segments(pointer: &str) -> Vec<String> {
+fn segments(pointer: &str) -> Vec<InputStep> {
     pointer
         .split('/')
         .skip(1)
-        .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
+        .map(|segment| InputStep::Field(segment.replace("~1", "/").replace("~0", "~")))
         .collect()
 }
 
@@ -138,7 +138,7 @@ pub fn decode_value(json: &Json, ty: &Type, program: &Program) -> Result<Value, 
     decode_at(json, ty, program, &mut path).map_err(|problem| DecodeError { path, problem })
 }
 
-fn decode_at(json: &Json, ty: &Type, program: &Program, path: &mut Vec<String>) -> Result<Value, DecodeProblem> {
+fn decode_at(json: &Json, ty: &Type, program: &Program, path: &mut Vec<InputStep>) -> Result<Value, DecodeProblem> {
     let mismatch = || DecodeProblem::Mismatch {
         expected: program.type_name(ty),
         found: json_kind(json),
@@ -159,7 +159,7 @@ fn decode_at(json: &Json, ty: &Type, program: &Program, path: &mut Vec<String>) 
         (Type::List(element), Json::Array(items)) => {
             let mut values = Vec::with_capacity(items.len());
             for (i, item) in items.iter().enumerate() {
-                path.push(i.to_string());
+                path.push(InputStep::Index(i));
                 values.push(decode_at(item, element, program, path)?);
                 path.pop();
             }
@@ -206,10 +206,10 @@ fn decode_record(
     record: &RecordType,
     members: &serde_json::Map<String, Json>,
     program: &Program,
-    path: &mut Vec<String>,
+    path: &mut Vec<InputStep>,
 ) -> Result<Value, DecodeProblem> {
     if let Some(extra) = members.keys().find(|k| record.field(k).is_none()) {
-        path.push(extra.clone());
+        path.push(InputStep::Field(extra.clone()));
         return Err(DecodeProblem::UnknownField {
             record: record.name.clone(),
             field: extra.clone(),
@@ -224,7 +224,7 @@ fn decode_record(
                 field: field.name.clone(),
             });
         };
-        path.push(field.name.clone());
+        path.push(InputStep::Field(field.name.clone()));
         fields.push((field.name.clone(), decode_at(member, &field.ty, program, path)?));
         path.pop();
     }
