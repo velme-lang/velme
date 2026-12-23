@@ -34,8 +34,8 @@ artifact      = "b3:9e3efa5f918827e1070835167bb4d1968c1aa5e19d7c2db6f8fb8167b09b
 file          = "order_total.velme"
 name          = "OrderTotal"
 signature     = "b3:2bdeddddbeb0792616c91de5bc153f97f9b3bcced8f369b57daa5f7107203338"
-contract_key  = "b3:e0c2e2ad1358cbf88215d42ff36967b8f51e55b8f9832c63a004f33a1824d8fd"
-artifact      = "b3:03964d65f2464e5a1642b108616994d391638d8c90a779b3be212852ca8c719c"
+contract_key  = "b3:68d62a9cbc4756c1ff455044310d83dec11a46abd2f23587607c3a1971a09a00"
+artifact      = "b3:013ae95c5e47f164af5bd2080693b0db73ce908c11212158bfeeec04edbdf29a"
 
 [[goal]]
 file          = "order_total.velme"

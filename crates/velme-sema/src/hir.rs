@@ -299,6 +299,7 @@ impl Goal {
             checks: Vec::new(),
             examples: Vec::new(),
             span,
+            name_span: span,
         }
     }
 }
@@ -333,6 +334,9 @@ pub struct Goal {
     pub examples: Vec<Example>,
     /// The whole declaration.
     pub span: Span,
+    /// Its name, in the declaration.
+    #[serde(skip)]
+    pub name_span: Span,
 }
 
 /// What is synthesized for a goal (`language/12` §2, `compiler/20` §3 phase 6). An artifact manifest spells it with

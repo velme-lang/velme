@@ -1,8 +1,8 @@
 # 13 — The `check` Assertion Language
 
 **Status:** v0.3 · **Area:** CHK
-**Read when:** changing check type rules, check evaluation, check failure reports, `when` conditions, or how checks are lowered for the runtime.
-**Depends on:** [SPEC](../SPEC.md), [10-syntax-grammar](10-syntax-grammar.md) §4, [11-types](11-types.md), [14-builtins](14-builtins.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-6, D-20, D-180, D-236, D-237)
+**Read when:** changing check type rules, check evaluation, check failure reports, which checks count as tested, `when` conditions, or how checks are lowered for the runtime.
+**Depends on:** [SPEC](../SPEC.md), [10-syntax-grammar](10-syntax-grammar.md) §4, [11-types](11-types.md), [14-builtins](14-builtins.md), [92-decisions-questions](../reference/92-decisions-questions.md) (D-6, D-20, D-180, D-236, D-237, D-373)
 
 ## 1. Purpose & boundaries
 
@@ -199,6 +199,49 @@ when its evaluation reads a binding that needs an unbuilt callee. A check that r
 reported as `VL0601` (exit 3) and stops evaluation of that example. An example's `given` answers are part of its
 inputs, as in the verification input identity (`compiler/22` R-SYNTH-74).
 
+### 6.4 Checks that tested nothing (D-373)
+
+**R-CHK-18** A check can hold without testing anything. To tell, split each check item into its **parts** by flattening
+its top-level `and` tree, in source order; parentheses change nothing. A part is **tested** in a case when:
+
+| Part | Tested when |
+|---|---|
+| `if A then B` | `A` was true, and `B` was tested |
+| `every x in xs has P` | `P` was tested for at least one element |
+| `not (some x in xs has P)` | at least one element was visited |
+| `A and B` below the top level | `A` or `B` was tested |
+| anything else, a hand-written `or` included | it was evaluated |
+
+Evaluating a condition or list without an error doesn't count as testing, even though a value error there would have
+failed the check (R-CHK-07).
+
+The cases are the examples and generated inputs of one verification that ran to completion. An omitted case
+(`compiler/22` R-SYNTH-73) doesn't count. A part tested in no completed case is **weak**, and the first condition or
+list found by descending from it says why: a condition that was never true, or a list that never had an element, in any case that
+reached it. Of a nested `and`, the left side gives the reason. With no completed case, no part is weak. Weak describes
+the accepted implementation's own runs: a part whose condition or list reads `result` or a call binding may still have
+rejected another implementation. Observing this changes no outcome and costs no fuel or memory. `tooling/40` R-CLI-41 says
+how weak parts are reported.
+
+#### Checks that mislead
+
+*Informative.* These forms read stronger than they are. The notice is the one of R-CLI-41.
+
+| Form | What it accepts | Does a notice catch it? |
+|---|---|---|
+| `every x in result has contains(xs, x)` | An empty `result`, whatever `xs` holds. A goal that always returns `[]` passes. | Only if the list was empty in every case. Add a check on the length, or an example with a full answer. |
+| `if total > 100 then result.length == 1` | Any answer when `total` is 100 or less. | Only if the condition was never true. Add an example where it is. |
+| `if result.length > 3 then total > 100`, when a right answer is never that long | Any answer of 3 items or fewer. It does reject a longer one when `total` is 100 or less. | Yes, since the condition was never true for the accepted implementation, though the check may have rejected another one. If the condition should never be true, check that directly: `result.length <= 3`. |
+| `every x in xs has x > 0 and (if x > 100 then total > 0)` | Any `total` while no `x` is over 100. `if A then B and C` hides a nested `if` in `C` the same way. | No. Below the top level, an `and` counts as tested once either side was. Write the `if` as its own item: `every x in xs has if x > 100 then total > 0`. |
+| `some x in xs has if x > 5 then x < 10` | Any list with one `x` of 5 or less. | No. A `some` counts as tested once it is evaluated. Use `and`: `some x in xs has x > 5 and x < 10`. |
+| `total <= 100 or result.length == 1` | The same as the row above, written with `or`. | No. An `or` counts as tested once it is evaluated. Write it with `if`. |
+| `if total == 200 then result == [180]`, beside an example that says the same | Any answer for every other input. | No. The example makes the condition true, so the check was tested, but it adds nothing to the example. |
+| `every x in result has round(x, 2) == round(total / 3, 2)` | Any number that rounds to the same cents: for `total` 10, both `3.33` and `3.334`. | No. Compare without `round`, or check `x` itself. Division rounds too (`language/11` R-TYP-04), so `total / 3 * 3 == total` is false when `total` is 1. |
+
+When at least one case completed, no notice means that each part was tested at least once. It doesn't mean that the checks
+are strong. When every case was omitted, the omission notice says so instead (`compiler/22` R-SYNTH-73), and nothing was
+tested.
+
 ## 7. Acceptance criteria
 
 | ID | Criterion |
@@ -224,3 +267,6 @@ inputs, as in the verification input identity (`compiler/22` R-SYNTH-74).
 | AC-CHK-19 | A check calling `now_ms()` is rejected with `VL0202`, like any operation not marked "checks", with the help "`now_ms` uses the `clock` effect, and checks never use effects" (R-CHK-03, `language/14` R-BLT-01). |
 | AC-CHK-20 | Under `velme/0.4`, checks `result.due == add_days(input.issued, input.term)`, `result.due.month == 3`, `years_between(input.born, input.today) >= 18` and `every r in result: r.renews >= "2026-01-01"` type-check and evaluate; `format_date(result.due, p)` with a non-literal `p` yields `VL0204`; `today() == result.due` in a check yields `VL0202` with the `clock` help; under `velme/0.3` a check calling `add_days` yields `VL0204` with the "Dates need `language: velme/0.4`" help (R-CHK-03, D-237). |
 | AC-CHK-21 | `velme check` accepts a consistent leaf example and rejects an expected value that fails a check or a second example with equal inputs and a different expected value with `VL0506`, exit 1. For a composite goal with a check that names a call binding, `velme build` rejects the same contradictions with `VL0506`, exit 1, before sending a provider request (R-CHK-17). |
+| AC-CHK-22 | `if`, `every`, `not (some …)` and an `and` below the top level, alone and nested in one another, are weak over cases that don't test them, for the reason R-CHK-18 gives, and aren't weak once a single case does. Watching them changes neither the outcome nor the fuel and memory spent. |
+| AC-CHK-23 | The parts of a top-level `and`, parenthesized or not, are judged one by one and listed in source order (R-CHK-18). |
+| AC-CHK-24 | A comparison, a hand-written `or` and a `not` of anything but `some` are never weak once evaluated, and nothing is weak when no case completed (R-CHK-18). |

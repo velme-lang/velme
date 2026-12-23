@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use velme_builtins::Value;
 pub use velme_check::Invocation;
-use velme_check::calls;
+use velme_check::{WeakCheck, calls};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_ir::{
     Fingerprint, Origin, Request, Synthesis, ValidIr, contract_key, signature, synthesis_key, to_canonical_string,
@@ -174,10 +174,15 @@ pub struct GoalOutcome {
     pub attempts: Vec<String>,
     /// Generated inputs omitted because they reached an outbound operation.
     pub omitted_inputs: u64,
+    /// Its checks that tested nothing (`tooling/40` R-CLI-41), in source order; `None` if they weren't looked
+    /// at, as when verification didn't accept it.
+    pub weak_checks: Option<Vec<WeakCheck>>,
 }
 
 impl GoalOutcome {
-    fn with_omissions(mut self, count: u64) -> Self {
+    /// What its accepted verification left out or found weak.
+    fn verified(mut self, count: u64, weak_checks: Option<Vec<WeakCheck>>) -> Self {
+        self.weak_checks = weak_checks;
         self.omitted_inputs = count;
         if count != 0 {
             self.notes.push(format!(
@@ -453,7 +458,8 @@ impl<'a, E> Build<'a, E> {
                     } else {
                         Source::Reverified
                     };
-                    return done(&name, Status::Built(source), notes).with_omissions(verified.omitted_inputs);
+                    return done(&name, Status::Built(source), notes)
+                        .verified(verified.omitted_inputs, verified.weak_checks);
                 }
                 Verdict::Rejected(rejection) => {
                     // Offline nothing is synthesized, so the entry isn't dropped: only a failed re-verification and a
@@ -538,7 +544,7 @@ impl<'a, E> Build<'a, E> {
                     Source::Reverified
                 };
                 self.built.insert(id, locked);
-                done(name, Status::Built(source), Vec::new()).with_omissions(verified.omitted_inputs)
+                done(name, Status::Built(source), Vec::new()).verified(verified.omitted_inputs, verified.weak_checks)
             }
             Verdict::Rejected(rejection) => {
                 let d = Diagnostic::new(
@@ -675,9 +681,9 @@ impl<'a, E> Build<'a, E> {
             provider: COMPILER,
             model: "",
         };
-        let omitted = verified.omitted_inputs;
+        let (omitted, weak) = (verified.omitted_inputs, verified.weak_checks.clone());
         match self.store_artifact(id, name, span, ir, verified, &synthesis, Provenance::COMPILER) {
-            Ok(()) => done(name, Status::Built(Source::Compiler), Vec::new()).with_omissions(omitted),
+            Ok(()) => done(name, Status::Built(Source::Compiler), Vec::new()).verified(omitted, weak),
             Err(d) => outcome(name, Status::Failed, vec![d]),
         }
     }
@@ -764,8 +770,8 @@ impl<'a, E> Build<'a, E> {
                     Ok(verdict) => verdict,
                     Err(d) => return fail(d),
                 };
-                let omitted = match verdict {
-                    Verdict::Accepted(verified) => verified.omitted_inputs,
+                let (omitted, weak) = match verdict {
+                    Verdict::Accepted(verified) => (verified.omitted_inputs, verified.weak_checks),
                     Verdict::Rejected(rejection) => {
                         notes.push(self.stored_note(id, &rejection.line));
                         feedback.push(previous(program, id, &locked.ir, &rejection));
@@ -792,7 +798,7 @@ impl<'a, E> Build<'a, E> {
                 self.built.insert(id, locked);
                 self.summary.store_hits += 1;
                 // The stored versions that failed before this one are of no interest once one is taken.
-                return done(name, Status::Built(Source::Store), Vec::new()).with_omissions(omitted);
+                return done(name, Status::Built(Source::Store), Vec::new()).verified(omitted, weak);
             }
         }
         // Step 3: after one `VL0404` the provider is contacted no more, so every goal that gets this far ends with it and
@@ -845,7 +851,7 @@ impl<'a, E> Build<'a, E> {
                 result
             }
             Outcome::Built(built) => {
-                let omitted = built.verified.omitted_inputs;
+                let (omitted, weak) = (built.verified.omitted_inputs, built.verified.weak_checks.clone());
                 let stored = self.store_artifact(
                     id,
                     name,
@@ -861,7 +867,7 @@ impl<'a, E> Build<'a, E> {
                             self.inputs.insert(id, Ok(Arc::new(built.inputs)));
                         }
                         self.summary.synthesized += 1;
-                        done(name, Status::Built(Source::Synthesized), notes).with_omissions(omitted)
+                        done(name, Status::Built(Source::Synthesized), notes).verified(omitted, weak)
                     }
                     Err(d) => noted(fail(d), notes),
                 }
@@ -957,6 +963,7 @@ fn outcome(goal: &str, status: Status, diagnostics: Vec<Diagnostic>) -> GoalOutc
         notes: Vec::new(),
         attempts: Vec::new(),
         omitted_inputs: 0,
+        weak_checks: None,
     }
 }
 
@@ -969,6 +976,7 @@ fn done(goal: &str, status: Status, notes: Vec<String>) -> GoalOutcome {
         notes,
         attempts: Vec::new(),
         omitted_inputs: 0,
+        weak_checks: None,
     }
 }
 

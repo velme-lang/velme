@@ -27,6 +27,25 @@ pub fn lex(file: &SourceFile) -> (Vec<Token>, Vec<Diagnostic>) {
     (lexer.tokens, lexer.diags)
 }
 
+/// The source `text` at `span` on one line, for a message that quotes it: a line end becomes a space, with the comment
+/// before it dropped. What a text literal holds stays as written, a `#` included.
+pub fn one_line(text: &str, span: Span) -> String {
+    let (tokens, _) = lex(&SourceFile::new("", text));
+    let mut line = String::new();
+    let mut last = None;
+    for token in tokens.iter().map(|token| token.span) {
+        // Layout tokens hold no text.
+        if token.start < span.start || token.end > span.end || token.start == token.end {
+            continue;
+        }
+        let gap = last.and_then(|end| text.get(end..token.start)).unwrap_or_default();
+        line.push_str(if gap.contains(['\n', '\r']) { " " } else { gap });
+        line.push_str(text.get(token.start..token.end).unwrap_or_default());
+        last = Some(token.end);
+    }
+    line
+}
+
 /// One physical line: byte range of its content, without the `\n` or `\r\n` that ends it (R-SYN-02).
 #[derive(Debug, Clone, Copy)]
 struct Line {

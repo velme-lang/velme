@@ -30,7 +30,8 @@ expression: redact(&pretty)
         "examples_rerun": true,
         "grants": [],
         "validation_cached": false
-      }
+      },
+      "weak_checks": []
     },
     {
       "diagnostics": [

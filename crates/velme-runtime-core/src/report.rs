@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 
 use serde::Serialize;
-use velme_diagnostics::render::{self, JsonDiagnostic};
+use velme_diagnostics::render::{self, JsonDiagnostic, JsonSpan};
 
 use crate::files::PublicationState;
 use crate::sched::{CallRun, CallStatus};
@@ -57,6 +57,9 @@ pub struct JsonResult<'a, A = (), M = (), B = (), P = (), O = ()> {
     /// Optional branch coverage (R-CLI-36).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_coverage: Option<B>,
+    /// Its checks that tested nothing, in source order: empty if there are none, and left out if nobody looked (R-CLI-41).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weak_checks: Option<Vec<WeakCheckJson>>,
     /// The goals it called, in source order (R-CLI-27).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<CallJson>,
@@ -75,6 +78,15 @@ pub struct JsonResult<'a, A = (), M = (), B = (), P = (), O = ()> {
     /// Optional file publication state (R-RUN-34).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_publication: Option<PublicationState>,
+}
+
+/// One check that tested nothing, in the `--json` envelope (R-CLI-41).
+#[derive(Debug, Clone, Serialize)]
+pub struct WeakCheckJson {
+    /// Why, from an open set of names.
+    pub kind: &'static str,
+    /// The source to change: a check part, or the goal's name for a whole-goal finding.
+    pub span: JsonSpan,
 }
 
 /// One file a run saved, in the `--json` envelope (R-CLI-27, D-201).

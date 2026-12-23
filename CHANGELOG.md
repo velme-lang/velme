@@ -6,6 +6,11 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+### Added
+
+- `velme test` and `velme build` say when a check wasn't tested by any case, for example an `if` whose condition was never
+  true, and when a goal has no check and no example. `--json` lists them in `results[].weak_checks` (D-373, R-CLI-41).
+
 ### Security
 
 - Dependency update: wasmtime 51.0.2 (RUSTSEC-2026-0691 to -0693).

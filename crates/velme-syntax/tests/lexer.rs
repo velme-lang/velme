@@ -1,7 +1,7 @@
 //! Lexer and layout pass: golden token streams (CC-TEST-02) and the `language/10` criteria they own.
 
-use velme_diagnostics::{Code, Diagnostic};
-use velme_syntax::{SourceFile, Token, TokenKind, lex};
+use velme_diagnostics::{Code, Diagnostic, Span};
+use velme_syntax::{SourceFile, Token, TokenKind, lex, one_line};
 
 fn render(tokens: &[Token], diags: &[Diagnostic]) -> String {
     let mut out = String::new();
@@ -204,4 +204,17 @@ fn a_run_of_unreadable_characters_is_one_error() {
         tokens.iter().filter(|t| matches!(t.kind, TokenKind::Name(_))).count(),
         2
     );
+}
+
+/// A quoted piece of source is one line: comments go with their line ends, and what a text literal holds stays (P12b fix
+/// B2).
+#[test]
+fn one_line_drops_comments_but_not_a_hash_in_text() {
+    let text = "a = f(\"# é\",  1, # one \"two\"\r\n\r\n    # three\n    g)\nb\n";
+    let of = |from: &str, to: &str| {
+        let start = text.find(from).expect("start");
+        Span::new(start, text.rfind(to).expect("end") + to.len())
+    };
+    assert_eq!(one_line(text, of("f(", "g)")), "f(\"# é\",  1, g)");
+    assert_eq!(one_line(text, of("1", "1")), "1");
 }

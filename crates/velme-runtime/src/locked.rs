@@ -161,6 +161,7 @@ fn recorded_goal(program: &Program, source: Option<&hir::Goal>, ir: &velme_ir::G
         checks: Vec::new(),
         examples: Vec::new(),
         span,
+        name_span: span,
     })
 }
 

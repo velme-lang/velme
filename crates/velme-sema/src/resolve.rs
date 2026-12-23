@@ -402,6 +402,7 @@ fn goal_signature(decl: &ast::GoalDecl, scope: &Scope<'_>, lines: &LineIndex<'_>
         checks: Vec::new(),
         examples: Vec::new(),
         span: decl.span,
+        name_span: decl.name.span,
     }
 }
 

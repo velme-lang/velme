@@ -2937,6 +2937,54 @@ fetch = ["rates.example"]
     }
 }
 
+/// The weak-check notice of a delegated build quotes the source, so a run's credential in it is masked before the quote is
+/// cut: neither the whole of it nor its start is shown (R-CLI-17, R-CLI-41).
+#[cfg(unix)]
+#[test]
+fn run_build_masks_a_credential_in_a_weak_check_notice() {
+    let dir = copy("add", "weak_check_secret");
+    let secret = "fixture-credential-value";
+    // The quoted check is cut at 80 characters, inside the credential.
+    let check = format!("if result == \"\" then result != \"{}{secret}\"", "a".repeat(35));
+    let source = format!(
+        "language: velme/0.3\n\ngoal Effects() -> Text:\n    effects fetch\n    plan: \"Return done.\"\n    check:\n        - {check}\n"
+    );
+    fs::write(dir.join("effects.velme"), &source).expect("credential fixture");
+    write_project_config(
+        &dir,
+        r#"[effects]
+fetch = ["rates.example"]
+[effects.fetch_auth]
+"rates.example" = { secret = "shared", as = "bearer" }
+"#,
+    );
+    let ir = serde_json::json!({
+        "ir_version":"0.4", "builtins_version":"0.4", "goal":"Effects", "effects":["fetch"],
+        "types":{
+            "HttpHeader":{"fields":[["name",{"t":"Text"}],["value",{"t":"Text"}]]},
+            "HttpResponse":{"fields":[["status",{"t":"Number"}],["headers",{"t":"List","of":{"t":"Record","name":"HttpHeader"}}],["body",{"t":"Text"}]]}
+        }, "domains":{}, "inputs":[], "output":{"t":"Text"},
+        "body":{"kind":"literal", "type":{"t":"Text"}, "value":"done"}
+    });
+    install(&dir, "effects.velme", &program(&source), &ir.to_string());
+    assert_eq!(velme(&dir, &["allow", "--yes"]).code, 0);
+    let args = ["run", "effects.velme", "--goal", "Effects", "--build"];
+    let env = [("VELME_SECRET_SHARED", secret)];
+    let human = velme_env(&dir, &args, &env, b"");
+    assert_eq!(human.code, 0, "{}{}", human.stdout, human.stderr);
+    let json = velme_env(&dir, &[&args[..], &["--json"]].concat(), &env, b"");
+    let notice = parsed(&json)["notices"][0].as_str().expect("a notice").to_owned();
+    assert!(notice.contains("this check wasn't tested by any case"), "{notice}");
+    assert!(
+        human.stdout.contains(&format!("  note: {notice}\n")),
+        "{}",
+        human.stdout
+    );
+    for shown in [&human.stdout, &human.stderr, &json.stdout, &json.stderr] {
+        assert!(!shown.contains("fixture-cred"), "{shown}");
+    }
+}
+
 fn put_record(dir: &Path, record: &Value) {
     fs::write(dir.join("run.json"), serde_json::to_string(record).expect("JSON")).expect("record");
 }

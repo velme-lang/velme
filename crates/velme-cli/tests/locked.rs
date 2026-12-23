@@ -436,7 +436,7 @@ fn ac_cli_46_mutants_reports_and_paths_in_human_and_json() {
     assert_eq!(result["trust"]["examples_rerun"], true);
     assert_eq!(
         result,
-        &json!({"goal": "Add", "status": "ok", "diagnostics": [], "trust":result["trust"]})
+        &json!({"goal": "Add", "status": "ok", "diagnostics": [], "weak_checks": [], "trust":result["trust"]})
     );
     assert_survivor_and_uncovered_branch_output();
     assert_runtime_stop_and_omissions_output();
