@@ -186,6 +186,29 @@ fn ac_typ_03_list_is_invariant_in_a_call() {
     assert_eq!(d.message, "Expected List<Number?>, but got List<Number>.");
 }
 
+/// Only a path narrows (R-TYP-22), so the text for a call suggests forms that check, not `is not empty` (P12e).
+#[test]
+fn a_call_that_might_be_empty_gets_advice_that_works() {
+    let d = only(&check_item("xs: List<Number>", "Number", "result <= maximum(xs)"));
+    assert_eq!(d.code, Code::NullableAccess);
+    assert_eq!(
+        d.message,
+        "`maximum(xs)` might be empty, and `is not empty` can't rule that out for a value without a name."
+    );
+    assert_eq!(
+        d.help.as_deref(),
+        Some("compare it with `==`, or test each item: `every x in xs has …`")
+    );
+    let narrowed = "maximum(xs) is not empty and result <= maximum(xs)";
+    assert_eq!(
+        codes(&check_item("xs: List<Number>", "Number", narrowed)),
+        [Code::NullableAccess]
+    );
+    for item in ["result == maximum(xs)", "every x in xs has result <= x"] {
+        assert_eq!(codes(&check_item("xs: List<Number>", "Number", item)), [], "{item}");
+    }
+}
+
 #[test]
 fn ac_typ_04_field_of_optional_needs_narrowing() {
     let d = only(&check_item("p: Player", "Player?", "result.score > 0"));

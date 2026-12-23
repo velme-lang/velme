@@ -77,15 +77,16 @@ const CHECK_LINES: [(&str, &[&str]); 3] = [
     ("✓ Call graph valid", &["VL03", "VL0605"]),
 ];
 
-const USAGE: &str = "usage: velme check FILE [--json]\n       \
+const USAGE: &str = "usage: velme check FILE [--locked] [--json]\n       \
                      velme build FILE [--provider NAME] [--paste-reply FILE|- --continuation TOKEN] [--model ID] [--external-url URL] [--ollama-url URL] [--locked] [--offline] [-v] [--json]\n       \
-                     velme run FILE --goal G [--input FILE.json|-] [--arg NAME=JSON]... [--jobs N] [--build|--dry-run] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
+                     velme run FILE --goal G [--input FILE.json|-] [--arg NAME=JSON]... [--jobs N] [--build|--dry-run] [--allow-effects] [--seed N] [--record FILE.json | --replay FILE.json [--live]] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
                      velme test FILE [--goal G] [--jobs N] [--build] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
                      velme test FILE --mutants [--backend interp] [--goal G] [--jobs N] [--locked] [--offline] [--json]\n       \
                      velme test FILE --shortcuts [--backend interp] [--goal G] [--jobs N] [--locked] [--offline] [--json]\n       \
                      velme explain FILE --goal G [--json]\n       \
                      velme artifact FILE --goal G [--json]\n       \
-                     velme trace FILE --goal G [--input FILE.json|-] [--arg NAME=JSON]... [--jobs N] [--build] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
+                     velme trace FILE --goal G [--input FILE.json|-] [--arg NAME=JSON]... [--jobs N] [--build] [--allow-effects] [--seed N] [--record FILE.json | --replay FILE.json [--live]] [--locked] [--offline] [--backend interp|wasm|auto] [--json]\n       \
+                     velme allow [FILE] [--yes] [--unattended LABEL:METHOD]... | velme allow [FILE] --revoke\n       \
                      velme gc | velme cache clean\n       \
                      velme --version\n\
                      every command also takes [--color auto|always|never] [-q] [-v]; FILE commands take [--config PATH]";
