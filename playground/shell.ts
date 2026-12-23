@@ -177,6 +177,8 @@ export class ShellLane {
         const { busy } = records[id];
         if (busy) {
           this.#busy = true;
+          // The page's own records announce an action once, so this notice ends theirs.
+          this.#message = this.#message.filter(named => records[named].busy);
           this.#notice(busy + " busy. Try again after the pending changes finish.");
         }
         return settle("overflow");
@@ -336,12 +338,13 @@ export class ShellLane {
 
   #complete(step: Step, header: string, bytes: string, intents: string, expected: object) {
     let code: "refused_step" | "refused_commit" = "refused_step";
+    const { change } = step.entry;
+    const id = owner(change);
     if (header === step.fence + ',"status":"ok"}') {
       code = "refused_commit";
       if (bytes === JSON.stringify(expected)) {
-        const { change } = step.entry;
         const accepted = commitIntents(settingsPolicy, intents,
-          () => this.#commit(bytes, { ...this.#outcome("committed", step.entry.sequence, owner(change)),
+          () => this.#commit(bytes, { ...this.#outcome("committed", step.entry.sequence, id),
             projection: { ...expected, ...(change.kind === "set_panel" && { requirement: change.requirement }) } as Projections[Id] }),
           () => this.#publishStep(step, bytes));
         if (accepted) return;
@@ -350,21 +353,22 @@ export class ShellLane {
     if (this.#active !== step) return;
     this.#active = undefined;
     step.entry.settle("refused", code);
-    const id = owner(step.entry.change);
     this.#failure(code, id);
-    this.#failed(id);
+    this.#failed([id]);
   }
 
   // The page announces an unsuccessful tab or row itself. Only a stale busy notice needs clearing here.
-  #failed(id: Id) {
-    if (records[id].busy) this.#showFailure([id]);
+  #failed(stopped: Id[]) {
+    const named = stopped.filter(id => records[id].busy);
+    if (named.length) this.#showFailure(named);
     else if (this.#busy) this.#showStatus();
+    return !!named.length;
   }
 
   // Keep the other records' failures beside its own when one fault stopped them all.
   announce(id: Id) {
     if (this.#disposed) return;
-    this.#showFailure([...new Set(this.#joined ? [...this.#message, id] : [id])]);
+    this.#showFailure(this.#joined ? [...this.#message, id] : [id]);
     this.#joined = true;
   }
 
@@ -400,7 +404,7 @@ export class ShellLane {
 
   #showFailure(named: Id[]) {
     this.#failedAt = this.#sequence;
-    this.#message = named;
+    this.#message = [...new Set(named)];
     this.#showStatus();
   }
 
@@ -410,17 +414,19 @@ export class ShellLane {
   }
 
   #fault(code: Fault) {
-    const affected = this.#active ? [owner(this.#active.entry.change)] :
-      this.#attempt?.ready ? [] : ids.filter(id => !this.inspect(id).disabled);
-    if (this.#attempt && !this.#attempt.ready) {
-      for (const id of affected) this.#record({ ...this.#outcome(code, null, id), attempt: this.#attempt.instance });
+    // Every caller holds a live attempt. A ready one is either running a step or idle with an empty queue.
+    const { ready, instance } = this.#attempt!;
+    // The notice names every change the fault stops, not only the records whose failure it counts.
+    const stopped = [...this.#active ? [this.#active.entry] : [], ...this.#queue].map(entry => owner(entry.change));
+    const affected = ready ? stopped.slice(0, 1) : ids.filter(id => !this.inspect(id).disabled);
+    if (!ready) {
+      for (const id of affected) this.#record({ ...this.#outcome(code, null, id), attempt: instance });
     }
 
     this.#retire("failed", code);
     this.#flush();
     for (const id of affected) this.#failure(code, id);
-    this.#joined = !!records[affected[0]]?.busy;
-    if (affected.length) this.#failed(affected[0]);
+    this.#joined = this.#failed(stopped.length ? stopped : affected.slice(0, 1));
   }
 
   #cancel(entry: Entry) {

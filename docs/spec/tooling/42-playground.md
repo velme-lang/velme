@@ -318,8 +318,8 @@ host-minted opaque selectors (`s<decimal>`) and returns only allowlisted local i
   p95 above 4 ms or p99 above 8 ms fails only when `VELME_LATENCY_REFERENCE=1` names the reference machine (D-130),
   and is reported everywhere else (AC-WEB-05).
 
-  Each live preview links to its source, tests and lock at the release tag (D-333). Each Settings record whose
-  state Velme manages has its own source, tests and lock links in the Settings panel (D-333).
+  Each live preview links to its source, tests and lock at the release tag (D-333). The Settings record
+  links to its source, tests and lock from the Settings panel (D-333).
   Layout, Panel and Selection have no in-app link. The project site's playground source page lists their source,
   tests and lock.
 
