@@ -241,3 +241,95 @@ This phase finds weak checks before the lock and states exactly what a locked re
 **User verifies:** a goal whose only check is `all` over an always-empty list gets the notice; a goal checked only by
 its examples gets a shortcut reported; `velme test --json` shows the trust block; an agent given only the skill
 writes a goal that passes `velme test`.
+
+### Phase A — Describe, draft, confirm, run as app (P13, P14; D-322, D-375 to D-378)
+
+A person who can't write a `.velme` file gets from "here is my chore" to a locked program they can use and share.
+P13 makes a built goal usable without JSON. P14 drafts the source, one confirmed item at a time, and edits example
+values with P13's form. Both phases are playground only, for pure goals.
+
+- **Done when:** at least 5 of 8 non-coders reach a correct locked program for their own chore in 30 minutes, unaided.
+- **Offline proxy:** the P5 programs in pure form, drafted from `requirements.md` alone, pass at least 95% of held-out
+  cases with Haiku.
+- **Not in Phase A:** a hosted key, live effects, accounts or stored projects, a general app builder or custom layout,
+  XLSX, a `velme draft` command, new language features.
+
+**Baseline study (owner, before P14a; P13 doesn't wait for it).** 5 to 8 adults who don't program, on the released
+playground, each with an assistant they already use. Same script after P14 with 8 new people:
+
+1. *Before:* ask for a small chore with clear inputs and one answer (a quote, a late fee, who is eligible, a total from
+   a list). Say that the tool is being tested, not them, that they can stop at any time, and what is written down: no
+   name, no recording without a yes.
+2. *Start (30 minutes):* open the playground. "Get this tool to do your chore. Think aloud. I can't help, but tell me
+   when you would have given up."
+3. *Observe:* the time and place of each stop, each wrong turn, each message they misread, and every example they
+   accepted without working out the answer.
+4. *Check:* they work out ten new cases by hand, some at the edges of their own rules, then run them. The program is
+   correct only if all ten match.
+5. *Ask:* "What did the tool promise you? What would make it wrong? Would you use it next week?"
+
+Record per person: reached a locked program or where they stopped, correct or not, minutes, paste round trips, wrong
+examples accepted.
+
+### P13 — Run as app
+
+A form made from a goal's signature, shared by link, running the locked goal with no key.
+
+- **P13a: signature for forms.** Spec first: the form and app-link rules in `tooling/42`. The Worker returns a goal's
+  typed signature for any project that checks, locked or not: parameters, records, closed Text sets, domains, optional
+  values and the result, in source order, reusing the binding descriptor's type projection.
+  **Read:** R-TYP-09, D-151, D-163, D-164, D-336, D-345, D-351, R-WEB-02, R-WEB-07, `runtime/33` §1.
+- **P13b: the form.** In the Run panel, with the JSON text one switch away and always the value that is sent. Number is
+  a text field so decimals stay exact; closed Text is a list to choose from; `Date` has a picker and a Today button; an
+  optional value can be left empty; a record is a group; a list of records is a table that also takes pasted or opened
+  CSV; Text can be read from a file. Deeper nesting falls back to JSON. Bad input shows its diagnostic beside the field.
+  **Read:** D-331, R-WEB-04, R-WEB-05, R-WEB-07, R-WEB-15, R-CLI-07, `language/11` JSON mapping, P13a's rules.
+- **P13c: shares that run.** Today a link leaves out the artifacts of a project built in the page, so whoever opens it
+  must build again. A link carries the artifacts its lock names, verified on open like any loaded lock (INV-8). Older
+  links still open. An app link names its goal and is offered only when that goal and everything it calls is pure and
+  locked.
+  **Read:** D-375, D-376, D-301, D-332, D-37, R-WEB-02, R-WEB-14, R-ART-15, INV-4, INV-8.
+- **P13d: app view.** An app link opens only the form, a Run button and the result (a table for a list of records, a
+  download for Text), inside the host's frame, which says who runs it, that nothing is sent and that the author is not
+  Velme. "See how it works" opens the project. Nothing runs until Run is pressed.
+  **Read:** D-376, R-WEB-04, R-WEB-05, R-WEB-08, R-WEB-09, R-WEB-14, R-WEB-15, D-312, P13a's rules.
+
+**Order:** P13a → P13b → P13c → P13d.
+**User verifies:** open `eligibility`, fill in the form and run it; edit and build a project, copy its app link, open it
+in a private window with no key and get the same result; change one byte of the link and see it refused.
+
+### P14 — Describe, draft, confirm (D-322)
+
+- **P14a: drafting contract.** Spec first, then a portable module in `velme-synth`: a prompt from a description, an
+  optional sample excerpt and the syntax a goal needs; a reply holding `velme/0.4` source; a reader that parses and
+  checks it and splits it into items (types with their goal, each check, each example). A draft has one goal where
+  possible and at most three, declares no effects, takes file contents and today's date as inputs, and puts examples on
+  both sides of each threshold. A reply that doesn't check gives a retry prompt with screened codes only. Its prompt
+  size is measured and capped in the spec.
+  **Read:** D-322, D-375, D-377, D-256, D-298, D-271, R-SYNTH-87, R-SEC-12, `language/10` §4, `language/12`, INV-1, INV-9.
+- **P14b: authoring benchmark.** The P5 programs in pure form, each with a fixed top signature. The drafter sees only the
+  requirements and that signature. The program's oracle stands in for the user: it confirms a drafted example or corrects
+  its answer, and never sees a held-out case. Offline replay first, then one live run with Haiku and Sonnet under a
+  spending cap. A miss is fixed in P14a's prompt before any page is built on it.
+  **Read:** D-378, `benchmark/p5/README.md`, `benchmark/p5/REPORT.md`, P14a's rules.
+- **P14c: confirmation.** The draft waits in page memory, outside the project. Only confirming an item writes it into the
+  source; editing it, rejecting it and undoing are per item. A goal can't be built before at least one of its examples is
+  confirmed. An unconfirmed item never enters the source, a link, a download or a build prompt.
+  **Read:** D-322, D-377, D-37, D-293, R-WEB-02, R-WEB-05, R-WEB-09, R-WEB-14, P14a's rules.
+- **P14d: the page.** "Describe what you need" on the first screen, an optional sample file whose excerpt is shown and
+  can be edited before it is copied, the disclosure, the existing paste steps, then one card per item: the goal in its
+  plan's words, examples as form values with "Is this right?", checks in words the host derives from the parsed check.
+  The build follows with the same paste panel, and ends at P13's form.
+  **Read:** D-377, R-WEB-04, R-WEB-05, R-WEB-10 to R-WEB-15, R-SEC-12, R-SYNTH-87, P13b's and P14c's rules.
+- **P14e: questions after the build.** The build summary shows weak-check notices (D-373). Then up to three questions:
+  an input that takes a branch no example takes, with the program's answer. "Yes" adds it as an example; a corrected
+  answer adds that and asks for a rebuild.
+  **Read:** D-373, D-377, D-257, D-259, D-322, R-CHK-18, R-CLI-41, R-SYNTH-48, R-WEB-12.
+- **P14f: words.** README and site say "examples you wrote or confirmed"; `reference/91` says what a confirmed draft does
+  and doesn't promise; a guide page from chore to shared app.
+  **Read:** `reference/91`, D-322, R-REL-12.
+
+**Order:** P14a → P14b → P14c → P14d → P14e → P14f, then the study with 8 new people.
+**User verifies:** describe a late-fee rule, paste the reply, correct one wrong example, confirm the rest, build, share
+the app link and run it in a private window; reject an item and find it nowhere in the source, link or download; read
+P14b's report.
