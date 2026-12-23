@@ -13,7 +13,7 @@ export type Change = { [K in Kind]: { kind: K; value: typeof bindings[K]["values
 export type Settings = { readonly [K in Kind as K extends `set_${infer Field}` ? Field : never]: typeof bindings[K]["values"][number] };
 export type Outcome = "committed" | "refused" | "cancelled" | "superseded" | "disabled" | "overflow" | "failed";
 type Fault = "worker" | "timeout" | "startup" | "handshake" | "startup_timeout";
-type Entry = { change: Submission; sequence: string; settle: (outcome: Outcome, code?: Fault | "refused_commit" | "refused_step") => void };
+type Entry = { id: Id; change: Submission; sequence: string; settle: (outcome: Outcome, code?: Fault | "refused_commit" | "refused_step") => void };
 export type Release = {
   manifest: Record<string, any>; wasm: ArrayBuffer; asset: Asset; digest: Digest;
   pin: { id: string; glueSource: string; shellWorker: string; shellWorkerSource: string; shellTable: string };
@@ -39,7 +39,7 @@ const records: Record<Id, Policy> = {
     failure: "Settings weren’t changed. Your previous settings are still active.", busy: "Settings are",
     next: (bytes, { kind, value }) => ({ ...JSON.parse(bytes), [kind.slice(4)]: value }) },
   layout: { state: "Layout", initial: '{"split":55}', events: {
-    set_split: { goal: "SetSplit", values: Array.from({ length: 101 }, (_, i) => i) },
+    set_split: { goal: "SetSplit", values: [...Array(101).keys()] },
   }, warm: { kind: "set_split", value: 55 },
     failure: "Layout wasn't changed. Your previous layout is still active.", busy: "Layout is",
     next: (_, { value }) => ({ split: Math.max(30, Math.min(70, value)) }) },
@@ -118,7 +118,7 @@ export class ShellLane {
   #attempt?: Attempt;
   #active?: Step;
   #queue: Entry[] = [];
-  #states = { settings: fresh("settings"), layout: fresh("layout"), panel: fresh("panel"), selection: fresh("selection") };
+  #states = Object.fromEntries(ids.map(id => [id, fresh(id)])) as Record<Id, ReturnType<typeof fresh>>;
   #epoch = 0n;
   #sequence = 0n;
   #instance = 0n;
@@ -183,7 +183,7 @@ export class ShellLane {
         }
         return settle("overflow");
       }
-      entry = { change: { ...change }, sequence: String(++this.#sequence), settle };
+      entry = { id, change: { ...change }, sequence: String(++this.#sequence), settle };
       this.#queue.push(entry);
       this.#drain();
     });
@@ -300,7 +300,7 @@ export class ShellLane {
     if (!attempt) return this.#start();
     if (!attempt.ready) return;
     const entry = this.#queue.shift()!;
-    const { bytes, fence } = this.#frame(attempt, entry.sequence, entry.change, this.#states[owner(entry.change)].bytes);
+    const { bytes, fence } = this.#frame(attempt, entry.sequence, entry.change, this.#states[entry.id].bytes);
     const timer = window.setTimeout(() => void yieldOnce().then(() => {
       if (this.#active?.entry === entry) this.#fault("timeout");
     }), watchdog);
@@ -319,8 +319,7 @@ export class ShellLane {
     // Only reset, retirement and commit can change the current fence. All three remove the outstanding step.
     if (!header?.startsWith(step.fence + ",")) return;
     clearTimeout(step.timer);
-    const { change } = step.entry;
-    const id = owner(change);
+    const { id, change } = step.entry;
     const expected = records[id].next(this.#states[id].bytes, change);
     // Subscribers may invalidate work synchronously during dispatch or publication.
     const deferred: (() => void)[] = [];
@@ -338,8 +337,7 @@ export class ShellLane {
 
   #complete(step: Step, header: string, bytes: string, intents: string, expected: object) {
     let code: "refused_step" | "refused_commit" = "refused_step";
-    const { change } = step.entry;
-    const id = owner(change);
+    const { id, change } = step.entry;
     if (header === step.fence + ',"status":"ok"}') {
       code = "refused_commit";
       if (bytes === JSON.stringify(expected)) {
@@ -382,7 +380,7 @@ export class ShellLane {
   #publishStep(step: Step, bytes: string) {
     if (this.#active !== step) return;
     this.#active = undefined;
-    const id = owner(step.entry.change);
+    const { id } = step.entry;
     this.#states[id].failures = 0;
     this.#states[id].code = "";
     step.entry.settle("committed");
@@ -396,7 +394,7 @@ export class ShellLane {
     this.#states[id].code = code;
     this.#states[id].failures++;
     if (this.inspect(id).disabled) this.#queue = this.#queue.filter(entry => {
-      if (owner(entry.change) !== id) return true;
+      if (entry.id !== id) return true;
       entry.settle("superseded");
       return false;
     });
@@ -417,7 +415,7 @@ export class ShellLane {
     // Every caller holds a live attempt. A ready one is either running a step or idle with an empty queue.
     const { ready, instance } = this.#attempt!;
     // The notice names every change the fault stops, not only the records whose failure it counts.
-    const stopped = [...this.#active ? [this.#active.entry] : [], ...this.#queue].map(entry => owner(entry.change));
+    const stopped = [...this.#active ? [this.#active.entry] : [], ...this.#queue].map(entry => entry.id);
     const affected = ready ? stopped.slice(0, 1) : ids.filter(id => !this.inspect(id).disabled);
     if (!ready) {
       for (const id of affected) this.#record({ ...this.#outcome(code, null, id), attempt: instance });
