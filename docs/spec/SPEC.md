@@ -47,6 +47,7 @@ Each child file states what it is for in its first five lines, so you can route 
 | Tests, golden files, fuzzing, differential testing, benchmarks, quality gates | `delivery/51` |
 | Repo layout, CI, releases, distribution, license, governance, RFCs | `delivery/52` |
 | Error codes, failure kinds, reserved words, glossary | `reference/90` |
+| What an accepted, locked goal guarantees, what it doesn't, and what that rests on | `reference/91` |
 | Why a design choice was made; open questions for the owner | `reference/92` |
 
 ### Identifier scheme
@@ -207,5 +208,6 @@ docs/spec/
     52-repo-release-governance.md repo layout, CI, releases, distribution, license, RFCs
   reference/
     90-errors-glossary.md         VL codes, failure kinds, reserved words, glossary
+    91-accepted.md                what "accepted" guarantees, what it doesn't, how to check it (informative)
     92-decisions-questions.md     design review: decisions D-n, open questions Q-n
 ```

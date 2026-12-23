@@ -2,6 +2,7 @@
 
 A teammate should be able to run the same implementation you tested. Keep the source, `velme.lock` and
 `.velme/artifacts/` together. The lock identifies each verified build. The artifact files contain the implementations.
+Read [what "accepted" guarantees](https://github.com/velme-lang/velme/blob/main/docs/spec/reference/91-accepted.md).
 
 ## Verify a locked build
 

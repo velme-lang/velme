@@ -4,7 +4,7 @@
 deterministic rules decide what's accepted.** You declare typed goals, describe what each should do in plain language,
 and state the checks and examples the result must pass. An LLM proposes an implementation as typed Velme IR; a
 deterministic compiler, validator and sandboxed runtime decide whether it is accepted, then lock it so it runs the same
-way offline.
+way offline. [What "accepted" means](docs/spec/reference/91-accepted.md) covers what that promises and what it doesn't.
 
 It's built for logic that has to be right: business rules, pricing and money calculations, data transformations and
 game rules. It's also simple enough to learn programming with.
