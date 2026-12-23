@@ -270,39 +270,6 @@ fn ac_cli_56_run_build_carries_the_notices_and_no_field() {
     let args = ["run", FILE, "--goal", "Strong", "--arg", "n=1", "--build"];
     let run = velme(&dir, &args, &[]);
     assert_eq!(under(&run.stdout, "Bare"), [format!("note: {BARE}")], "{}", run.stdout);
-    let built = run.stdout;
-
-    // P12 gate F3: so does a run that stops at a missing secret after its build.
-    let dir = weak_project("run_build_secret");
-    let source = SOURCE.replace(
-        "goal Strong(n: Number) -> Number:\n",
-        "goal Strong(n: Number) -> Number:\n    effects fetch\n",
-    );
-    let program = program(&source);
-    fs::write(dir.join(FILE), &source).expect("source");
-    let mut strong =
-        serde_json::to_value(wired_goal(&program, goal_id(&program, "Strong")).expect("shell")).expect("IR");
-    strong["body"] = input("n");
-    install(&dir, FILE, &program, &strong.to_string());
-    let config = "[effects]\nfetch = [\"a.example\"]\n[effects.fetch_auth]\n\"a.example\" = { secret = \"absent\", as = \"bearer\" }\n";
-    fs::write(dir.join("velme.toml"), config).expect("config");
-    let home = user("run_build_secret_user");
-    let envs: Vec<_> = home.iter().map(|(name, value)| (*name, value.as_str())).collect();
-    approved(&dir, &envs);
-    for command in ["run", "trace"] {
-        let args = [command, FILE, "--goal", "Strong", "--arg", "n=1", "--build"];
-        let run = velme(&dir, &args, &envs);
-        assert_eq!(run.code, 3, "{command}: {}{}", run.stdout, run.stderr);
-        assert!(run.stderr.contains("VL0804"), "{}", run.stderr);
-        assert!(
-            !run.stdout.is_empty() && built.starts_with(&run.stdout),
-            "{}",
-            run.stdout
-        );
-        let envelope = velme(&dir, &[&args[..], &["--json"]].concat(), &envs).json();
-        assert_eq!(notices(&envelope), [CHAIN, LIST, CONDITION, BARE], "{command}");
-        assert_eq!(envelope["results"], json!([]));
-    }
 
     // P12b fix B1: a build that stops the run reports its own entries, `weak_checks` included.
     let dir = weak_project("run_build_stopped");
@@ -333,7 +300,50 @@ fn ac_cli_56_run_build_carries_the_notices_and_no_field() {
     }
 }
 
+/// P12 gate F3: so do `run --build` and `trace --build` when they stop at a missing secret after the build (AC-CLI-56).
+/// Windows refuses a saved fetch approval, so no such run gets that far there.
+#[cfg(unix)]
+#[test]
+fn a_build_before_a_missing_secret_carries_the_notices() {
+    let dir = weak_project("run_build_no_secret");
+    let args = ["run", FILE, "--goal", "Strong", "--arg", "n=1", "--build"];
+    let built = velme(&dir, &args, &[]).stdout;
+    assert!(built.contains(BARE), "{built}");
+
+    let dir = weak_project("run_build_secret");
+    let source = SOURCE.replace(
+        "goal Strong(n: Number) -> Number:\n",
+        "goal Strong(n: Number) -> Number:\n    effects fetch\n",
+    );
+    let program = program(&source);
+    fs::write(dir.join(FILE), &source).expect("source");
+    let mut strong =
+        serde_json::to_value(wired_goal(&program, goal_id(&program, "Strong")).expect("shell")).expect("IR");
+    strong["body"] = input("n");
+    install(&dir, FILE, &program, &strong.to_string());
+    let config = "[effects]\nfetch = [\"a.example\"]\n[effects.fetch_auth]\n\"a.example\" = { secret = \"absent\", as = \"bearer\" }\n";
+    fs::write(dir.join("velme.toml"), config).expect("config");
+    let home = user("run_build_secret_user");
+    let envs: Vec<_> = home.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    approved(&dir, &envs);
+    for command in ["run", "trace"] {
+        let args = [command, FILE, "--goal", "Strong", "--arg", "n=1", "--build"];
+        let run = velme(&dir, &args, &envs);
+        assert_eq!(run.code, 3, "{command}: {}{}", run.stdout, run.stderr);
+        assert!(run.stderr.contains("VL0804"), "{}", run.stderr);
+        assert!(
+            !run.stdout.is_empty() && built.starts_with(&run.stdout),
+            "{}",
+            run.stdout
+        );
+        let envelope = velme(&dir, &[&args[..], &["--json"]].concat(), &envs).json();
+        assert_eq!(notices(&envelope), [CHAIN, LIST, CONDITION, BARE], "{command}");
+        assert_eq!(envelope["results"], json!([]));
+    }
+}
+
 /// The environment of a user with a config directory of their own, where `velme allow` saves its approval.
+#[cfg(unix)]
 fn user(test: &str) -> Vec<(&'static str, String)> {
     let home = scratch(test).to_str().expect("UTF-8").to_owned();
     ["HOME", "XDG_CONFIG_HOME", "APPDATA"]
@@ -341,6 +351,7 @@ fn user(test: &str) -> Vec<(&'static str, String)> {
         .to_vec()
 }
 
+#[cfg(unix)]
 fn approved(dir: &Path, envs: &[(&str, &str)]) {
     let allow = velme(dir, &["allow", "--yes"], envs);
     assert_eq!(allow.code, 0, "{}{}", allow.stdout, allow.stderr);
@@ -348,6 +359,7 @@ fn approved(dir: &Path, envs: &[(&str, &str)]) {
 
 /// P12 gate F3: a build that succeeded is reported beside the setup failure that follows it. Every secret that is set is
 /// masked in that report, as a run that started would, even when the missing one is what the run looks for first.
+#[cfg(unix)]
 #[test]
 fn a_missing_secret_keeps_the_builds_report_and_masks_the_others() {
     const VALUE: &str = "kept-4711-token";
