@@ -5,7 +5,7 @@
 //! ([`Membership::member`]).
 
 use velme_builtins::{Value, equals};
-use velme_diagnostics::{Code, Diagnostic};
+use velme_diagnostics::{Code, Diagnostic, InputStep};
 use velme_interp::{Budget, Error, Evaluator, Failure, Interrupt, Limits, Spent};
 use velme_sema::hir::{DomainId, DomainRule, DomainType, Goal, Literal, Program, RecordType, Type};
 
@@ -46,6 +46,8 @@ pub struct Outside {
     pub domain: String,
     /// The first failing path, depth first: `result`, `player.age`, `scores[2]`.
     pub path: String,
+    /// The steps of `path` after its root.
+    pub steps: Box<[InputStep]>,
     /// Why, in `reference/90`'s words: the failed constraint, or the condition and its value error.
     pub reason: String,
     /// The value error the condition raised, which makes it a non-member (R-CHK-15).
@@ -64,16 +66,23 @@ pub enum Refused {
 impl Refused {
     /// The `VL0902` of an input refused at the requested goal's entry (R-RUN-28), at the parameter `param` of `goal`.
     pub fn input_diagnostic(&self, goal: &Goal, param: usize) -> Diagnostic {
-        let span = goal.params.get(param).map_or(goal.span, |p| p.span);
+        let param = goal.params.get(param);
         match self {
-            Refused::Outside(outside) => outside.noted(Diagnostic::new(
-                Code::InvalidInput,
-                span,
-                format!(
-                    "Input `{}` is outside `{}`: {}.",
-                    outside.path, outside.domain, outside.reason
+            Refused::Outside(outside) => outside
+                .noted(Diagnostic::new(
+                    Code::InvalidInput,
+                    param.map_or(goal.span, |p| p.span),
+                    format!(
+                        "Input `{}` is outside `{}`: {}.",
+                        outside.path, outside.domain, outside.reason
+                    ),
+                ))
+                .with_input(
+                    param
+                        .map(|p| InputStep::Field(p.name.clone()))
+                        .into_iter()
+                        .chain(outside.steps.iter().cloned()),
                 ),
-            )),
             Refused::Stopped(failure) => failure.diagnostic(&goal.name, goal.span),
         }
     }
@@ -108,6 +117,15 @@ impl Outside {
 enum Step<'v> {
     Field(&'v str),
     Index(usize),
+}
+
+impl Step<'_> {
+    fn owned(&self) -> InputStep {
+        match *self {
+            Step::Field(name) => InputStep::Field(name.to_owned()),
+            Step::Index(i) => InputStep::Index(i),
+        }
+    }
 }
 
 /// How a walk pays: from an invocation's meter, or one predicate on a fresh budget of `fuel` at no visit cost, what it
@@ -301,6 +319,7 @@ impl Membership {
                 self.test(*id, value, meter).map_err(|refused| match refused {
                     Refused::Outside(mut outside) => {
                         outside.path = shown(path);
+                        outside.steps = path.iter().map(Step::owned).collect();
                         Refused::Outside(outside)
                     }
                     stopped => stopped,
@@ -364,6 +383,7 @@ impl Membership {
             Refused::Outside(Outside {
                 domain: domain.declared.name.clone(),
                 path: String::new(),
+                steps: Box::default(),
                 reason,
                 cause,
             })

@@ -15,6 +15,8 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 - `velme test --shortcuts` tries a few simple answers against each goal's checks and examples, such as a table of the
   examples with one answer for everything else, and shows an input where a passing one differs from the accepted
   implementation. `--json` lists them in `results[].shortcuts` (D-374, R-CLI-42).
+- Under `--json`, a `VL0902` about one value of a run's input carries its path as `input`, such as
+  `["order", "items", 2, "qty"]` (R-CLI-07).
 
 ### Fixed
 

@@ -176,15 +176,26 @@ pub fn signature_document(program: &Program, goal: GoalId) -> Option<Json> {
     signature_doc(program, program.goals.get(goal.0)?)
 }
 
-/// R-ART-26 signature heads in selection order with a single shared declaration graph.
-pub fn signature_documents(program: &Program, roots: &[GoalId]) -> Option<Json> {
+/// R-ART-26 signature heads in selection order with a single shared declaration graph. `condition` stands for each
+/// domain's condition: [`normalized_condition`] is many times its source.
+pub fn signature_documents(
+    program: &Program,
+    roots: &[GoalId],
+    condition: impl Fn(&Expr) -> Option<Json>,
+) -> Option<Json> {
     let mut reach = Reach::new(Reachability::Contract);
     let mut goals = Vec::with_capacity(roots.len());
     for id in roots {
         let goal = program.goals.get(id.0)?;
         goals.push(signature_head(program, goal, &mut reach)?);
     }
-    Some(json!({"goals": goals, "types": reach.types(program)?, "domains": reach.domain_nodes(program)?}))
+    let domains = reach.domain_nodes(program, &condition)?;
+    Some(json!({"goals": goals, "types": reach.types(program)?, "domains": domains}))
+}
+
+/// The normalized source of a domain's `condition` (R-ART-26).
+pub fn normalized_condition(program: &Program, condition: &Expr) -> Option<Json> {
+    Contract { program, goal: None }.expr(condition)
 }
 
 fn signature_head(program: &Program, goal: &hir::Goal, reach: &mut Reach) -> Option<Json> {
@@ -212,7 +223,10 @@ fn signature_doc(program: &Program, goal: &hir::Goal) -> Option<Json> {
     if !reach.domains.is_empty()
         && let Some(map) = doc.as_object_mut()
     {
-        map.insert("domains".to_owned(), Json::Array(reach.domain_nodes(program)?));
+        map.insert(
+            "domains".to_owned(),
+            Json::Array(reach.domain_nodes(program, &|e| normalized_condition(program, e))?),
+        );
     }
     Some(doc)
 }
@@ -228,6 +242,7 @@ pub fn declaration_hash(program: &Program, id: DomainId) -> Result<Fingerprint, 
 /// The JSON document whose hash is [`declaration_hash`] (R-ART-26), for golden tests.
 #[doc(hidden)]
 pub fn declaration_document(program: &Program, id: DomainId) -> Option<Json> {
+    let normalize = &|e: &Expr| normalized_condition(program, e);
     let mut reach = Reach::new(Reachability::Contract);
     reach.domain_parts(program, id)?;
     let mut dependencies: Vec<(&str, Json)> = reach
@@ -241,10 +256,10 @@ pub fn declaration_document(program: &Program, id: DomainId) -> Option<Json> {
     // A constructor cycle can reach the root again; it is the `declaration`, never its own dependency.
     for d in reach.domains.iter().filter(|d| **d != id) {
         let domain = program.domain(*d)?;
-        dependencies.push((domain.name.as_str(), domain_node(program, domain)?));
+        dependencies.push((domain.name.as_str(), domain_node(program, domain, normalize)?));
     }
     dependencies.sort_by(|a, b| a.0.cmp(b.0));
-    let declaration = domain_node(program, program.domain(id)?)?;
+    let declaration = domain_node(program, program.domain(id)?, normalize)?;
     let dependencies: Vec<Json> = dependencies.into_iter().map(|(_, node)| node).collect();
     Some(json!({"declaration": declaration, "dependencies": dependencies}))
 }
@@ -270,8 +285,8 @@ fn record_node(program: &Program, record: &hir::RecordType) -> Option<Json> {
 }
 
 /// A domain's full normalized declaration (R-ART-26): name, then `base` and `one_of` or `where`; a record domain has
-/// its `fields` instead of a base.
-fn domain_node(program: &Program, domain: &hir::DomainType) -> Option<Json> {
+/// its `fields` instead of a base. `normalize` gives the condition's member.
+fn domain_node(program: &Program, domain: &hir::DomainType, normalize: &dyn Fn(&Expr) -> Option<Json>) -> Option<Json> {
     let mut node = serde_json::Map::new();
     node.insert("name".to_owned(), json!(domain.name));
     match &domain.base {
@@ -284,10 +299,7 @@ fn domain_node(program: &Program, domain: &hir::DomainType) -> Option<Json> {
     }
     match &domain.rule {
         DomainRule::OneOf { members } => node.insert("one_of".to_owned(), json!(members)),
-        DomainRule::Where { condition } => {
-            let normal = Contract { program, goal: None }.expr(condition)?;
-            node.insert("where".to_owned(), normal)
-        }
+        DomainRule::Where { condition } => node.insert("where".to_owned(), normalize(condition)?),
     };
     Some(Json::Object(node))
 }
@@ -343,6 +355,14 @@ struct Reach {
     reachability: Reachability,
     records: BTreeSet<TypeId>,
     domains: BTreeSet<DomainId>,
+    /// Those in the sets whose parts are still to be walked. A source can chain more records than the browser's stack
+    /// has room for, so the walk isn't recursive.
+    pending: Vec<Declared>,
+}
+
+enum Declared {
+    Record(TypeId),
+    Domain(DomainId),
 }
 
 impl Reach {
@@ -351,6 +371,7 @@ impl Reach {
             reachability,
             records: BTreeSet::new(),
             domains: BTreeSet::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -362,69 +383,92 @@ impl Reach {
     }
 
     fn ty(&mut self, program: &Program, ty: &HirType) -> Option<()> {
-        match ty {
-            HirType::Optional(inner) | HirType::List(inner) => self.ty(program, inner)?,
-            HirType::Domain(id, _) => self.domain(program, *id)?,
-            HirType::Record(id) => match record_domain(program, *id) {
-                Some(domain) => self.domain(program, domain)?,
-                None => self.record(program, *id)?,
-            },
-            _ => {}
-        }
-        Some(())
+        self.found(program, ty);
+        self.settle(program)
     }
 
-    fn record(&mut self, program: &Program, id: TypeId) -> Option<()> {
-        if self.records.insert(id) {
-            for field in &program.record(id)?.fields {
-                self.ty(program, &field.ty)?;
+    /// What domain `id` refers to.
+    fn domain_parts(&mut self, program: &Program, id: DomainId) -> Option<()> {
+        self.visit_domain(program, id)?;
+        self.settle(program)
+    }
+
+    /// Walks every pending declaration, and those its parts find.
+    fn settle(&mut self, program: &Program) -> Option<()> {
+        while let Some(declared) = self.pending.pop() {
+            match declared {
+                Declared::Record(id) => {
+                    for field in &program.record(id)?.fields {
+                        self.found(program, &field.ty);
+                    }
+                }
+                Declared::Domain(id) => self.visit_domain(program, id)?,
             }
         }
         Some(())
     }
 
-    fn domain(&mut self, program: &Program, id: DomainId) -> Option<()> {
-        if self.domains.insert(id) {
-            self.domain_parts(program, id)?;
+    fn found(&mut self, program: &Program, ty: &HirType) {
+        let mut ty = ty;
+        while let HirType::Optional(inner) | HirType::List(inner) = ty {
+            ty = inner;
         }
-        Some(())
+        match ty {
+            HirType::Domain(id, _) => self.domain(*id),
+            HirType::Record(id) => match record_domain(program, *id) {
+                Some(domain) => self.domain(domain),
+                None => self.record(*id),
+            },
+            _ => {}
+        }
     }
 
-    /// What domain `id` itself refers to.
-    fn domain_parts(&mut self, program: &Program, id: DomainId) -> Option<()> {
+    fn record(&mut self, id: TypeId) {
+        if self.records.insert(id) {
+            self.pending.push(Declared::Record(id));
+        }
+    }
+
+    fn domain(&mut self, id: DomainId) {
+        if self.domains.insert(id) {
+            self.pending.push(Declared::Domain(id));
+        }
+    }
+
+    fn visit_domain(&mut self, program: &Program, id: DomainId) -> Option<()> {
         let domain = program.domain(id)?;
         if let HirType::Record(record) = &domain.base {
             if self.reachability == Reachability::Ir {
                 self.records.insert(*record);
             }
             for field in &program.record(*record)?.fields {
-                self.ty(program, &field.ty)?;
+                self.found(program, &field.ty);
             }
         }
         if self.reachability == Reachability::Contract
             && let DomainRule::Where { condition } = &domain.rule
         {
-            self.constructors(program, condition)?;
+            self.constructors(program, condition);
         }
         Some(())
     }
 
-    fn constructors(&mut self, program: &Program, e: &Expr) -> Option<()> {
+    fn constructors(&mut self, program: &Program, e: &Expr) {
         if let ExprKind::Record { record, .. } = &e.kind {
-            self.ty(program, &HirType::Record(*record))?;
+            self.found(program, &HirType::Record(*record));
         }
         if let ExprKind::Decode { target, .. } = &e.kind {
-            self.ty(program, target)?;
+            self.found(program, target);
         }
         for child in children(e) {
-            self.constructors(program, child)?;
+            self.constructors(program, child);
         }
-        Some(())
     }
 
     fn named_record(&mut self, program: &Program, name: &str) -> Option<()> {
         let id = program.types.iter().position(|record| record.name == name)?;
-        self.record(program, TypeId(id))
+        self.record(TypeId(id));
+        self.settle(program)
     }
 
     fn decode_type(&mut self, program: &Program, ty: &Type) -> Option<()> {
@@ -432,7 +476,8 @@ impl Reach {
             Type::Record { name } => self.named_record(program, name)?,
             Type::Domain { name } => {
                 let id = program.domains.iter().position(|domain| domain.name == *name)?;
-                self.domain(program, DomainId(id))?;
+                self.domain(DomainId(id));
+                self.settle(program)?;
             }
             Type::Optional { of } | Type::List { of } => self.decode_type(program, of)?,
             Type::Map { key, value } | Type::Entry { key, value } => {
@@ -459,13 +504,13 @@ impl Reach {
     }
 
     /// The `domains` member: each domain's node, in name order.
-    fn domain_nodes(&self, program: &Program) -> Option<Vec<Json>> {
+    fn domain_nodes(&self, program: &Program, normalize: &dyn Fn(&Expr) -> Option<Json>) -> Option<Vec<Json>> {
         let mut nodes = self
             .domains
             .iter()
             .map(|d| {
                 let domain = program.domain(*d)?;
-                Some((domain.name.as_str(), domain_node(program, domain)?))
+                Some((domain.name.as_str(), domain_node(program, domain, normalize)?))
             })
             .collect::<Option<Vec<_>>>()?;
         nodes.sort_by(|a, b| a.0.cmp(b.0));

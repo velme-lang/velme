@@ -734,3 +734,26 @@ fn ac_art_18_effects_change_child_and_parent_keys_and_have_a_canonical_position(
             .is_none()
     );
 }
+
+/// The browser's Check describes every goal's types (`tooling/42` R-WEB-16) on a Worker's stack, and a source can chain
+/// thousands of records.
+#[test]
+fn a_long_record_chain_needs_no_deep_stack() {
+    const RECORDS: usize = 1_500;
+    let mut source = String::from("language: velme/0.3\n");
+    for i in 0..RECORDS {
+        source += &format!("type R{i}:\n    next: List<R{}>\n", i + 1);
+    }
+    source += &format!("type R{RECORDS}:\n    n: Number\ngoal G(r: R0) -> Number:\n    plan: \"x\"\n");
+    let program = program(&source);
+    let types = std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let documents = velme_ir::signature_documents(&program, &[GoalId(0)], |_| None).expect("documents");
+            documents["types"].as_object().expect("types").len()
+        })
+        .expect("a thread")
+        .join()
+        .expect("the walk finishes");
+    assert_eq!(types, RECORDS + 1);
+}

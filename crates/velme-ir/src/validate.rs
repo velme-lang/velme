@@ -1811,7 +1811,8 @@ impl<'a> Validator<'a> {
                     DecodeProblem::UnknownField { help, .. } => help.clone(),
                     _ => None,
                 };
-                let segments: Vec<&str> = error.path.iter().map(String::as_str).collect();
+                let segments: Vec<String> = error.path.iter().map(ToString::to_string).collect();
+                let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
                 self.find_at(&segments, Stage::Types, "types-8", error.problem.to_string(), help);
             }
         }

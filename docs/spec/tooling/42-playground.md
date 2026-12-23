@@ -57,6 +57,9 @@ its reason.
 | AC-WEB-12 | In shadow compare the TypeScript split clamp with native and Worker results for every whole percentage from 0 through 100 starting at 30, 55 and 70. After cutover require live drag and keyboard preview, one submission per gesture, overlapping gestures in order, rollback to the last commit on refusal or fault and reset retaining the committed split. Check cancellation, focus loss, suspension and disposal, editor and Check availability, isolated failure streaks and fallback on a new action only. Reject missing Layout evidence. |
 | AC-WEB-13 | In shadow compare all 36 tab selections (6 stored tabs by 6 choices) with the TypeScript reducer, native and Worker results. After cutover hold a selection's reply across each host-required move of R-WEB-04, with the selection made before the move and after it. Require the later action to show and one commit per selection. Require display, focus and ARIA state before the reply, one submission per held key, and return on refusal, fault and overflow with one notice and without losing focus, to the newest selection still waiting when there is one. When a fault stops another record's change and a waiting tab, require both facts in the announcement. Check that a tab action cancels a queued Run's move even when its selection fails, silent reset, phone Code during an automatic check, and no Code beside active paste consent on a phone, including a page narrowed during it and a diagnostic jump. Require isolated failure streaks and fallback on a new action only. Reject missing Panel evidence. |
 | AC-WEB-14 | In shadow compare the boundary selectors (`s0`, `s9`, `s10`, the largest u64), their repeats and a seeded sequence with the TypeScript reducer, native and Worker results. Refuse every malformed selector on both sides, and a table that lists payloads for this event or drops the catalog of another. After cutover hold a selection's reply across an edit, a new check, a verified build, a lock revert, a reset, `gallery` and `open`, and require no highlight, no editor movement and no counted failure. Require the highlight, editor and status line before the reply, one submission per held key, and F8 going on after a click and after a failure. Require return on refusal, fault and overflow with one notice and without losing focus, to the newest selection still waiting when there is one. When a fault stops several records' changes, require the announcement to name each. Show no Build problem of another revision or project. Require isolated failure streaks and fallback on a new action only. Reject missing Selection evidence. |
+| AC-WEB-15 | Require R-WEB-16's signature to be equal for a project that is unlocked, locked, stale or missing its artifacts, or whose lock is malformed, and absent after a source or config error. Cover each type kind, a goal without parameters, source order against names that sort otherwise, and purity through a child, a `choose` arm and a loop body. Require `null`, with the rest of the report as it would be, when it doesn't fit, and a report for conditions near the source limit. `velme check --json` keeps its bytes. In Chromium require it from the production Worker. |
+| AC-WEB-16 | In Chromium fill the form for each kind of R-WEB-17 by keyboard and require the exact JSON text it sends. Round-trip that text through the JSON view. Keep JSON the form can't show, with its reason and unchanged bytes. Require text that isn't a number to keep its field beside its refusal. Require an unset required value to be left out, `null` distinct from empty Text and a number's token kept. Paste CSV with reordered columns, and refuse an unknown, a missing and a repeated column by name with nothing changed. Show each refusal beside the field its input path names and in the results. |
+| AC-WEB-17 | In Chromium open an app link of a project built in the page. Require one check and no run until Run is pressed, the host's statements in the trusted frame, the form and the result in the labelled area outside it, and no key, input or result sent. Refuse a missing goal, a goal with an effect in its call tree, an unlocked or stale one, and a failed check, each without a form and with "See how it works". Offer the link only where R-WEB-18 allows it. |
 
 ## 2. Static release and Worker confinement
 
@@ -249,9 +252,9 @@ chat apps may truncate the link and offers "Download project (.zip)"; Import acc
 folder `velme run --locked` runs unchanged: source, `velme.lock`, the held `.velme/artifacts/`, `input.json` and
 `playground.json`; Import also accepts the earlier single `project.json`, and checks every entry path (D-332). An opened link
 or import is an untrusted project under §2 admission limits: its lock is verified as any loaded lock, and
-nothing checks automatically, runs or builds until the user acts. A link from another release opens with a
-notice naming both releases. The disclosure states that a link carries the program into browser history and
-anywhere it is pasted.
+nothing checks automatically, runs or builds until the user acts, except the one check of an app link (R-WEB-18). A link
+from another release opens with a notice naming both releases. The disclosure states that a link carries the program
+into browser history and anywhere it is pasted.
 
 **R-WEB-15** **Accessibility.** Meet WCAG 2.2 AA. Use landmarks, ARIA tabs for the results pane and bottom bar,
 one polite live region carrying only status lines, keyboard navigation of diagnostics, trace and lock rows,
@@ -261,6 +264,61 @@ without taking focus. A polite status line says "Problem 2 of 5: " and the messa
 cut at 200 characters, once per click or key release, and drops it with the selection. When a new report removes the
 focused row and the panel stays, focus moves to the visible tab (D-368). The P7p1b gate runs axe with zero violations
 on every panel and records one VoiceOver pass.
+
+**R-WEB-16** **Signature (D-375).** The Worker's check report carries the signature of every goal whenever the
+program analyses without errors, whether its lock is absent, stale, malformed or failing. An error in the source or
+the config leaves the member out. It belongs to the check's revision like the rest of the report. It is display data and never
+authority: only the Worker's decoder decides at Run what an input may be. The optional top-level member is
+
+`"signature": {"goals": [[name, [[parameter, TYPE], …], TYPE, pure], …], "types": [NODE, …]}`
+
+- `TYPE` is the binding descriptor's (RFC 0009 §6): a name such as `"Number"`, `["ref", name]`, `["list", TYPE]` or
+  `["optional", TYPE]`. Goals, parameters and fields are in source order.
+- `NODE` is `[name, "record", [[field, TYPE], …]]`, `[name, "oneOf", [member, …]]` with members in declaration
+  order, or `[name, "where", base, condition]`. `base` is `TYPE` or `["record", fields]`, and `condition` is the source
+  text, where the descriptor has a hash. Nodes are in name order, each type once, so the size is linear in the source.
+- `pure` is true only when neither the goal nor any goal it can call, in any arm or loop body, declares an effect.
+
+The signature shares the report's working memory, charged before it is built. When it doesn't fit, the member is `null`
+and the rest of the report arrives as it would without it, so `null` means too big and an absent member means an error.
+`velme check --json` never has the member. Condition text and `oneOf` members are untrusted: they can hold comments,
+newlines and bidi controls. Render them, like every name, as text through the page's `safe()`, which escapes the
+characters R-CLI-17 lists (R-WEB-02).
+
+**R-WEB-17** **Form (D-331, D-375).** The Run panel shows the run goal's input as a form made from its signature
+(R-WEB-16), with the JSON text one switch away. The JSON text is always the value sent. The form only edits it.
+JSON the form can't show without losing something (malformed, a duplicate or unknown field, a value of another type)
+stays as JSON with the reason. One exception: a JSON string where a `Number` belongs is shown in that field as its text,
+so a refused `abc` keeps its field with the refusal beside it. The JSON keeps the string until that field is edited. The
+form never drops or rewrites a value silently.
+
+| Type | Control |
+|---|---|
+| `Number` | A text field. Its exact token is sent, never through a JavaScript number. Text that isn't a JSON number is sent as a JSON string, so the decoder refuses it. |
+| `Text` | A text field, which can be read from a UTF-8 file under the run input's size cap. A closed set is a list in declaration order. |
+| `Boolean` | Yes and No, neither preselected. |
+| `Date` | A picker and Today, which fills in the browser's local date as a value. |
+| `T?` | `T`'s control, which can also be "no value" (`null`), distinct from empty Text. |
+| record | A group of its fields in order. |
+| `List` of flat records | A table. It also takes pasted or opened CSV whose header names the fields. An unknown, missing or repeated column is refused by name and changes nothing. |
+| `List` of scalars | A table of one column. |
+
+Anything nested deeper is a JSON field for that value alone. A `where` type has its base's control and shows its
+condition. Conditions and closed-set members are untrusted text, shown through `safe()` (R-WEB-16), and the member sent
+is the exact one. A required value left unset is left out of the JSON, so the decoder names it. A refused Run shows each
+diagnostic beside the field its input path names (R-CLI-07) as well as in the results. Labels are the source names,
+under R-WEB-15.
+
+**R-WEB-18** **App link (D-375, D-376).** An app link names one goal of a shared project. It is offered only when that
+goal and everything it calls is pure and locked. It opens only the form, Run and the result. The host's statements, that
+the app runs in this browser, that nothing is sent and that Velme didn't write it, stay in the trusted frame of
+R-WEB-05. The form and the result are in a separate labelled area outside that frame, so the program's text never sits
+in the host's voice. Opening one does one check, to verify the lock and get the signature. That is the one exception to
+R-WEB-14. It never builds, and runs only when Run is pressed. A failed check, a missing goal or one that isn't pure and
+locked shows a refusal and "See how it works", which opens the project, and never a form. A check with status `ok`
+doesn't prove that a goal is locked, since it skips a goal whose pin is absent or stale. So P13c adds a second optional
+browser-only member beside `signature`, `"locked": [goal, …]`: the goals whose own artifact and every callee's loaded in
+this check. An app link needs its goal there. P13c also defines how the link is encoded.
 
 P7p also covers playground state ownership (R-WEB-03).
 

@@ -14,6 +14,7 @@ type Span = Readonly<{ start: number; end: number; line: number; column: number 
 export type JsonDiagnostic = Readonly<{
   code: string; severity: "error" | "warning"; message: string; file: string; span: Span;
   labels: readonly Readonly<{ span: Span; text: string }>[]; notes: readonly string[]; help?: string;
+  input?: readonly (string | number)[];
 }>;
 export type ValueDiagnostic = Readonly<{ code: "VL0902"; message: string; path: string }>;
 export type Diagnostic = JsonDiagnostic | ValueDiagnostic;

@@ -260,23 +260,8 @@ pub(super) fn admit(
     let slots = policy_slots(&program, &roots, events, check, detailed)?;
     if let Some(request) = binding {
         let available = host.remaining();
-        // Charge each signature node before building the IR JSON graph. A list or
-        // optional occupies a map in both the source and cloned graph plus a
-        // projected pair and its copies. Budget four 1 KiB blocks per node.
-        let mut scratch = source.len() as u64 * 96 + policy * 4 + seen.len() as u64 * 1024;
-        let signatures = roots
-            .iter()
-            .filter_map(|id| program.goals.get(id.0))
-            .flat_map(|g| g.params.iter().map(|p| &p.ty).chain([&g.output]));
-        let fields = program.types.iter().flat_map(|r| r.fields.iter().map(|f| &f.ty));
-        for mut ty in signatures.chain(fields) {
-            scratch += 4096;
-            while let Type::List(inner) | Type::Optional(inner) | Type::Domain(_, inner) = ty {
-                scratch += 4096;
-                ty = inner;
-            }
-        }
-        reserve(&host, scratch)?;
+        let scratch = super::bindings::projection_bytes(&program, &roots, source.len(), seen.len());
+        reserve(&host, scratch + policy * 4)?;
         let result = request.verify(snapshot, &program, &roots, events, &lock, &seen, bounds, &host);
         host.release(available - host.remaining());
         result?;

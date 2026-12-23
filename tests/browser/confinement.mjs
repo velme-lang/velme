@@ -160,6 +160,52 @@ async function p7p1b_stale_report_on_reload(page, load, gallery) {
   await load(gallery);
 }
 
+// AC-WEB-15, AC-CLI-62: the production Worker's reports, for a gallery project whose lock is edited in place.
+async function p13a_signature(load, run, gallery) {
+  const checked = async frame => {
+    await load(frame);
+    return JSON.parse(await run("check"));
+  };
+  const signed = await checked(gallery);
+  const number = [["x", "Number"]];
+  assert.deepEqual(signed.signature, {
+    goals: [["Double", number, "Number", true], ["AddOne", number, "Number", true], ["Main", number, "Number", true]],
+    types: [],
+  });
+  const lock = change => replace(gallery, 2, change);
+  for (const [name, frame, status] of [
+    ["unlocked", lock(() => 'version = 1\nlanguage = "0.3"\n'), "ok"],
+    ["malformed", lock(() => "not a lock"), "failed"],
+    ["stale", replace(gallery, 1, text => text.replace(/plan: "/, 'plan: "Now ')), "ok"],
+  ]) {
+    const report = await checked(frame);
+    assert.equal(report.status, status, name);
+    assert.deepEqual(report.signature, signed.signature, name);
+  }
+  const broken = await checked(replace(gallery, 1, text => text.replace("Number", "Numbr")));
+  assert.equal(broken.status, "failed");
+  assert(!("signature" in broken));
+  for (const [input, paths] of [['{"x":"4"}', [["x"]]], ['{"y":4}', [["x"], ["y"]]], ["[]", [undefined]]]) {
+    await load(replace(gallery, 4, () => input));
+    const refused = JSON.parse(await run("run"));
+    assert.deepEqual(refused.results[0].diagnostics.map(d => d.input), paths, input);
+    assert(!("signature" in refused));
+  }
+  // Conditions near the source cap: their normalized form alone passes the module's 128 MiB.
+  const types = Array.from({ length: 1123 }, (_, i) => i);
+  const sum = `value${"+1".repeat(15)}>1`;
+  const conditions = ["language: velme/0.5",
+    ...types.map(i => `type T${i} = Number where ${Array(4).fill(sum).join(" and ")}`),
+    "type All:", ...types.map(i => `    f${i}: T${i}`),
+    "goal Main(all: All) -> Number:", '    plan: "x"', ""].join("\n");
+  assert(conditions.length > 225_000 && conditions.length < 256 * 1024);
+  const heavy = await checked(replace(lock(() => 'version = 1\nlanguage = "0.5"\n'), 1, () => conditions));
+  assert.equal(heavy.status, "ok");
+  assert.equal(heavy.signature.types.length, types.length + 1);
+  assert.equal(heavy.signature.types.find(([name]) => name === "T0")[3], Array(4).fill(sum).join(" and "));
+  await load(gallery);
+}
+
 async function operations(page, { gallery, expected, snapshot }) {
   const load = frame => page.evaluate(bytes => window.velme.load(Uint8Array.from(bytes)), [...frame]);
   const run = op => page.evaluate(op => window.velme.submit(op, scope => {
@@ -190,6 +236,7 @@ async function operations(page, { gallery, expected, snapshot }) {
     ["execution", "inspect"], ["execution", "accept"], ["execution", "inspect"], ["execution", "accept"],
   ]);
   await p7p1b_stale_report_on_reload(page, load, gallery);
+  await p13a_signature(load, run, gallery);
   // load must reject the original wire header before a snapshot can normalize it.
   for (const change of [
     text => '{"build":"old",' + text.slice(1),

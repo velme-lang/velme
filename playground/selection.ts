@@ -54,8 +54,8 @@ export function step(count: number, from: number | undefined, back: boolean) {
   return (from + (back ? count - 1 : 1)) % count;
 }
 
-/** Shows control and direction characters as escapes. */
-export const safe = (value: string) => value.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
+/** Shows control and direction characters as escapes (those R-CLI-17 lists). */
+export const safe = (value: string) => value.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
   c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });

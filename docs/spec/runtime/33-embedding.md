@@ -36,9 +36,9 @@ for entry and output membership. General events accept a constrained record as s
 state has the identical nominal type. Stage 1 retains its plain record subset.
 
 Under D-338 a TypeScript failure result has `ok: false` and a `failure` discriminated by `kind`. A host failure
-carries a literal `reason`. A language failure carries ordered `diagnostics` with the native JSON fields
-`code`, `message`, `severity`, `file`, `span`, `labels`, `notes` and optional `help`. A generated validation
-diagnostic instead carries `code` (`VL0902`), `message` and a value `path` rooted at `$`, with dotted fields
+carries a literal `reason`. A language failure carries ordered `diagnostics` with the native JSON fields `code`,
+`message`, `severity`, `file`, `span`, `labels`, `notes` and optional `help` and `input` (R-CLI-07). A generated
+validation diagnostic instead carries `code` (`VL0902`), `message` and a value `path` rooted at `$`, with dotted fields
 and bracketed zero-based indices.
 
 JavaScript has no incremental own-key API, so enumeration precedes accounting for host values whose keys

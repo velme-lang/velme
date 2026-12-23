@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 
 use velme_builtins::execution::HostBudget;
 use velme_builtins::limits::{MAX_LIST_SIZE, MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES, MAX_WALL_CLOCK_MS, MIB};
-use velme_diagnostics::{Code, Diagnostic};
+use velme_diagnostics::{Code, Diagnostic, InputStep};
 use velme_interp::Limits;
 use velme_sema::hir::Goal;
 
@@ -119,8 +119,8 @@ fn path_scratch(path: &[Segment<'_>]) -> Option<u64> {
         };
         len.checked_add(1)?.checked_add(width)
     })?;
-    let parts = (path.len() as u64).checked_mul(size_of::<String>() as u64)?;
-    note.checked_mul(4)?.checked_add(parts)
+    let parts = (path.len() as u64).checked_mul((size_of::<String>() + 2 * size_of::<InputStep>()) as u64)?;
+    note.checked_mul(5)?.checked_add(parts)
 }
 
 // Keep borrowed key tokens while scanning. Decode only the path of a rejected decimal.
@@ -135,12 +135,19 @@ fn decimal_error(goal: &Goal, path: &[Segment<'_>]) -> Failure {
     let param = parts
         .first()
         .and_then(|name| goal.params.iter().find(|p| p.name == *name));
+    // An input that isn't a record names no parameter.
+    let named = matches!(path.first(), Some(Segment::Key(_)));
+    let steps = path.iter().zip(&parts).map(|(segment, part)| match segment {
+        Segment::Key(_) => InputStep::Field(part.clone()),
+        Segment::Index(index) => InputStep::Index(*index as usize),
+    });
     Diagnostic::new(
         Code::InvalidInput,
         param.map_or(goal.span, |p| p.span),
         "Give a canonical Number within the decimal range.",
     )
     .with_note(format!("at `{}`", velme_ir::json_pointer(&parts)))
+    .with_input(steps.filter(|_| named))
     .into()
 }
 
@@ -224,6 +231,10 @@ pub(super) fn charge_diagnostic(host: &HostBudget, remaining: &mut u64, diag: &D
     let escapes: u64 = std::iter::once(diag.message.as_str())
         .chain(diag.notes.iter().map(String::as_str))
         .chain(diag.help.as_deref())
+        .chain(diag.input().iter().filter_map(|step| match step {
+            InputStep::Field(name) => Some(name.as_str()),
+            InputStep::Index(_) => None,
+        }))
         .flat_map(str::bytes)
         .map(|byte| match byte {
             b'"' | b'\\' => 1,

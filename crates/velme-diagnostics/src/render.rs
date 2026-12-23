@@ -7,7 +7,7 @@ use std::ops::Range;
 use ariadne::{Config, IndexType, Label as AriadneLabel, Report, ReportKind, Source};
 use serde::Serialize;
 
-use crate::{Code, Diagnostic, Label, Severity, Span};
+use crate::{Code, Diagnostic, InputStep, Label, Severity, Span};
 
 /// Human output shows at most this many diagnostics, then "…and N more" (`language/10` R-SYN-17).
 pub const MAX_SHOWN: usize = 20;
@@ -208,6 +208,9 @@ pub struct JsonDiagnostic {
     /// A suggested fix, when there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
+    /// The part of the run's input it is about, when it is about one (R-CLI-07).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub input: Vec<InputStep>,
 }
 
 /// A span with byte offsets for tools and a 1-based line and column for people; the column counts Unicode scalar
@@ -305,6 +308,7 @@ impl JsonDiagnostic {
                 .collect(),
             notes: diag.notes.clone(),
             help: diag.help.as_deref().map(str::to_owned),
+            input: diag.input().to_vec(),
         }
     }
 }

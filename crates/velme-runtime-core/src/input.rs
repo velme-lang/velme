@@ -8,7 +8,7 @@ use std::io::Read;
 use serde_json::Value as Json;
 use velme_builtins::Value;
 use velme_builtins::limits::{MAX_LIST_SIZE, MIB};
-use velme_diagnostics::{Code, Diagnostic, Span, closest, did_you_mean};
+use velme_diagnostics::{Code, Diagnostic, InputStep, Span, closest, did_you_mean};
 use velme_ir::limits::MAX_DEPTH;
 use velme_ir::{DecodeProblem, decode_value, from_json_str, json_kind};
 use velme_sema::SourceFile;
@@ -71,7 +71,7 @@ pub(crate) fn find_goal_while(
 /// The inputs of `goal`, one per parameter in order, from the `--input` object `input` and the `--arg`s `args` (a
 /// parameter name and its JSON text each), which override its keys. Every missing, extra or mistyped argument is
 /// reported, naming the parameter, the type it needs and what it got (R-CLI-07), at the parameter it concerns or at the
-/// goal.
+/// goal, with its path in the input.
 pub fn decode_inputs(
     program: &Program,
     goal: GoalId,
@@ -137,7 +137,11 @@ pub(crate) fn decode_reporting<E>(
                     .iter()
                     .find(|p| &p.name == name)
                     .map_or(header, |p| p.span);
-                report(invalid(span, format!("Input `{name}` isn't valid JSON.")).with_note(reason))?;
+                report(
+                    invalid(span, format!("Input `{name}` isn't valid JSON."))
+                        .with_note(reason)
+                        .with_input([InputStep::Field(name.clone())]),
+                )?;
             }
         }
     }
@@ -153,7 +157,8 @@ pub(crate) fn decode_reporting<E>(
                     param.span,
                     format!("Input `{}` should be {ty}, but got no value.", param.name),
                 )
-                .with_help(format!("give it with `--arg {}=<json>`", param.name)),
+                .with_help(format!("give it with `--arg {}=<json>`", param.name))
+                .with_input([InputStep::Field(param.name.clone())]),
             )?;
             continue;
         };
@@ -181,7 +186,11 @@ pub(crate) fn decode_reporting<E>(
                         };
                         let message = format!("Input `{}` should be {expected}, but got {}.", param.name, got(problem));
                         let diag = Diagnostic::new(error.code(), param.span, message);
-                        at.map_or(diag.clone(), |at| diag.with_note(at))
+                        at.map_or(diag.clone(), |at| diag.with_note(at)).with_input(
+                            std::iter::once(InputStep::Field(param.name.clone()))
+                                .chain(error.path.iter().cloned())
+                                .chain(missing(problem)),
+                        )
                     }
                 };
                 if let DecodeProblem::UnknownField { help: Some(help), .. } = &error.problem {
@@ -192,7 +201,8 @@ pub(crate) fn decode_reporting<E>(
         }
     }
     for name in given.keys() {
-        let diag = invalid(header, format!("`{}` has no input called `{name}`.", target.name));
+        let diag = invalid(header, format!("`{}` has no input called `{name}`.", target.name))
+            .with_input([InputStep::Field(name.clone())]);
         let help = did_you_mean(name, target.params.iter().map(|p| p.name.as_str()));
         report(match help {
             Some(help) => diag.with_help(help),
@@ -212,6 +222,14 @@ fn got(problem: &DecodeProblem) -> String {
         DecodeProblem::UnknownField { record, field, .. } => format!("a field `{field}` that `{record}` doesn't have"),
         DecodeProblem::MissingField { record, field } => format!("a `{record}` without the field `{field}`"),
         DecodeProblem::TooManyItems { items } => format!("a list of {items} items"),
+    }
+}
+
+/// The field a record lacks, which the decoder's path stops short of.
+fn missing(problem: &DecodeProblem) -> Option<InputStep> {
+    match problem {
+        DecodeProblem::MissingField { field, .. } => Some(InputStep::Field(field.clone())),
+        _ => None,
     }
 }
 
